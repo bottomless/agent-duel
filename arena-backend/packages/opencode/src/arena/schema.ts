@@ -370,6 +370,8 @@ export const Snapshot = Schema.Struct({
       canDiscardWinner: Schema.Boolean,
       revealed: Schema.Boolean,
       stoppingAt: Schema.optional(Schema.String),
+      lowDiskSpace: Schema.optional(Schema.Struct({ freeBytes: Schema.Number, neededBytes: Schema.Number })),
+      waitingForDiskSince: Schema.optional(Schema.Unknown),
     }),
   ),
   history: Schema.Array(HistoryItem),
