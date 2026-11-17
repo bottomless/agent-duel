@@ -658,6 +658,12 @@ export type RunDocument = {
   selectable?: boolean
   finalizedAt?: Date
   worktreeRemovedAt?: Date
+  /**
+   * When the worktree's files were deleted while its battle waited for a vote (`ArenaUnvotedRelease`).
+   * Its `.git` link and host stay, so the worktree is still this run's; a reply, retry or resume
+   * writes the files again from the recorded result and sets this back to null.
+   */
+  filesReleasedAt?: Date | null
   projectRegistrationRemovedAt?: Date
   readonly createdAt: Date
   updatedAt: Date

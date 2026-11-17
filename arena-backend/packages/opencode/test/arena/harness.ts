@@ -14,6 +14,7 @@ import type {
   GenerationDocument,
   RawEventDocument,
   PortCursorDocument,
+  ForkLineageDocument,
   RunDocument,
   SessionArchiveDocument,
   SingleAgentRatingDocument,
@@ -246,6 +247,7 @@ export function memoryStore() {
   const reviewEvents = collection<ReviewEventDocument>()
   const battleMetrics = collection<BattleMetricsDocument>()
   const portCursors = collection<PortCursorDocument>()
+  const forkLineages = collection<ForkLineageDocument>()
   const restart = () =>
     Object.assign(Object.create(Store.prototype), {
       chats,
@@ -262,6 +264,7 @@ export function memoryStore() {
       reviewEvents,
       battleMetrics,
       portCursors,
+      forkLineages,
       artifactQueues: new Map<string, Promise<void>>(),
     }) as Store
   return {
