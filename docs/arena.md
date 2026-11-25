@@ -1468,6 +1468,10 @@ field. Each layer has its own file:
   A rate limit on the signer follows the usual retry path; it must not send that signature to the
   other provider. If no replayed signature has a recognized signer, keep the assignment's routing
   policy. This also applies to envelopes issued before signer tracking.
+  Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
+  may not accept file input. A request with `file` or `input_file` parts drops the restored
+  encrypted payloads on the way out (`arena-service/src/file-input-routing.ts`); stored history
+  keeps its envelopes, so a later call without file parts pins again. Image parts keep their pins.
   Gemini Carbon on Google AI Studio sometimes refuses a request that
   ends on plain-text tool results with a bare 400 `INVALID_ARGUMENT`, and accepts the same text in
   an object. On that exact refusal the proxy wraps each plain-text result in the pending tool batch

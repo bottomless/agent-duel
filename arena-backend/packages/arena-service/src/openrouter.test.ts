@@ -917,6 +917,114 @@ describe("OpenRouter proxy", () => {
     },
   )
 
+  test("drops encrypted reasoning pins for a file-input continuation and keeps them without files", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    const details = [
+      { type: "reasoning.encrypted", data: "upstream-pin", format: "unknown", id: "rs_upstream" },
+      { type: "reasoning.text", text: "Private thought", index: 0 },
+    ]
+    let body: Record<string, unknown> | undefined
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        return Response.json({
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: details } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as {
+      choices: { message: { reasoning_details: unknown[] } }[]
+    }
+    const assistant = {
+      role: "assistant",
+      content: "ok",
+      reasoning_details: first.choices[0]!.message.reasoning_details,
+    }
+    const file = {
+      role: "user",
+      content: [
+        { type: "text", text: "Attached media from tool result:" },
+        { type: "file", file: { filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" } },
+      ],
+    }
+    await (await invoke([assistant, file])).text()
+    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file])
+    // The same history without a file part keeps the pin, and an image is not file input.
+    const plain = { role: "user", content: "continue" }
+    await (await invoke([assistant, plain])).text()
+    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: details }, plain])
+    const image = {
+      role: "user",
+      content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
+    }
+    await (await invoke([assistant, image])).text()
+    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: details }, image])
+  })
+
+  test("drops Responses reasoning items with encrypted content for a file-input continuation", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    const item = {
+      type: "reasoning",
+      id: "rs_private",
+      summary: [{ type: "summary_text", text: "private deliberation" }],
+      encrypted_content: "upstream-pin",
+    }
+    let body: Record<string, unknown> | undefined
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        return Response.json({ id: "private-response", output: [item] })
+      },
+    })
+    const invoke = (input: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/responses", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", input }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as { output: unknown[] }
+    const file = {
+      role: "user",
+      content: [
+        { type: "input_text", text: "Attached media from tool result:" },
+        { type: "input_file", filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" },
+      ],
+    }
+    await (await invoke([...first.output, file])).text()
+    expect(body?.input).toEqual([file])
+    const plain = { role: "user", content: "continue" }
+    await (await invoke([...first.output, plain])).text()
+    expect(body?.input).toEqual([item, plain])
+  })
+
   test.each([1, 4096])(
     "reads SSE lines split across %i-byte chunks",
     async (chunkSize) => {

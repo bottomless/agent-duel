@@ -36,6 +36,7 @@ import {
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiToolResultRetry } from "./gemini-tool-results"
+import { fileInputRouting } from "./file-input-routing"
 import {
   isMediaType,
   MEDIA_FILE_BYTES,
@@ -968,7 +969,9 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     if (!media) return Response.json(mediaUnavailableError(), { status: 503 })
     if (media.tooLarge) return Response.json(mediaTooLargeError(), { status: 413 })
     if (media.missing.length > 0) return Response.json(mediaMissingError(media.missing), { status: 409 })
-    const restored = media.body as Record<string, unknown>
+    // A file part drops restored encrypted reasoning payloads that would pin routing to an
+    // endpoint without file support (`file-input-routing.ts`). Outbound only; history keeps them.
+    const restored = fileInputRouting(media.body as Record<string, unknown>)
     const generationID = requestedGenerationID || `gen_${randomUUID().replaceAll("-", "")}`
     const startedAt = Date.now()
     const endpoint = suffix === "/api/v1/responses" ? "responses" : "chat"
