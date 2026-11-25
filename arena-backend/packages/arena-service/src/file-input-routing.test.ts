@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { fileInputRouting } from "./file-input-routing"
+import { fileInputRouting, pdfOcrRetry } from "./file-input-routing"
 
 const encrypted = { type: "reasoning.encrypted", data: "upstream-pin", format: "unknown", id: "rs_upstream" }
 const text = { type: "reasoning.text", text: "Private thought", index: 0 }
@@ -74,5 +74,35 @@ describe("fileInputRouting", () => {
     })
     const output = { type: "function_call_output", call_id: "call-1", output: [inputFile] }
     expect(fileInputRouting({ input: [output, reasoningItem] })).toEqual({ input: [output] })
+  })
+})
+
+const routingError = { error: { code: 404, message: "No endpoints found that support file input" } }
+const refuse = () => Response.json(routingError, { status: 404 })
+const pdfUrl = { type: "input_file", file_url: "https://example.test/paper.PDF?token=opaque" }
+const responsesPdf = { input: [{ type: "function_call_output", call_id: "call-1", output: [pdfUrl] }] }
+
+describe("pdfOcrRetry", () => {
+  test("updates a configured parser in place without altering other plugin options or the file URL", async () => {
+    const native = { id: "file-parser", enabled: true, pdf: { engine: "native", futureOption: "keep" } }
+    const moderation = { id: "moderation", enabled: true }
+    const healing = { id: "response-healing" }
+    const request = { ...responsesPdf, plugins: [moderation, native, healing] }
+    expect(await pdfOcrRetry(request, "responses", refuse())).toEqual({
+      request: {
+        ...responsesPdf,
+        plugins: [moderation, { ...native, pdf: { ...native.pdf, engine: "mistral-ocr" } }, healing],
+      },
+      refusal: JSON.stringify(routingError),
+    })
+    expect(native.pdf.engine).toBe("native")
+  })
+
+  test.each([
+    { name: "already configured for OCR", plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] },
+    { name: "explicitly disabled", plugins: [{ id: "file-parser", enabled: false }] },
+    { name: "ambiguous", plugins: [{ id: "file-parser" }, { id: "file-parser", pdf: { engine: "native" } }] },
+  ])("does not initiate OCR when the parser is $name", async ({ plugins }) => {
+    expect(await pdfOcrRetry({ ...responsesPdf, plugins }, "responses", refuse())).toBeUndefined()
   })
 })

@@ -36,7 +36,7 @@ import {
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiToolResultRetry } from "./gemini-tool-results"
-import { fileInputRouting } from "./file-input-routing"
+import { fileInputRouting, pdfOcrRetry } from "./file-input-routing"
 import {
   isMediaType,
   MEDIA_FILE_BYTES,
@@ -1054,8 +1054,11 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       generationID,
       model: routeAssignment.model.slug,
     }
-    const retry =
-      endpoint === "chat" && !request.signal.aborted ? await geminiToolResultRetry(budget.request, response) : undefined
+    let retry: { request: Record<string, unknown>; refusal: string } | undefined
+    if (!request.signal.aborted) {
+      if (response.status === 404) retry = await pdfOcrRetry(budget.request, endpoint, response)
+      else if (endpoint === "chat") retry = await geminiToolResultRetry(budget.request, response)
+    }
     if (retry && !inspectionFailed(response.status, retry.refusal) && !request.signal.aborted) {
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)

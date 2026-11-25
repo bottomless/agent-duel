@@ -99,7 +99,136 @@ function fakeDb(input: {
   } as unknown as ArenaDb
 }
 
+const pdfData = "data:application/pdf;base64,JVBERi0xLjQ="
+const fileRoutingRefusal = { code: 404, message: "No endpoints found that support file input." }
+
+function fileRoutingProxy(fetch: ArenaServiceOptions["fetch"]) {
+  const db = fakeDb({
+    assignmentSets: () => [
+      { userId: "user-1", scopeID: "pdf", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+    ],
+  })
+  const proxy = openrouter({ db: async () => db, fetch })
+  return (route: string, body: Record<string, unknown>) =>
+    proxy(
+      new Request(`https://control.test/api/openrouter/api/v1/${route}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Arena-Assignment-ID": "opaque-id",
+          "X-Arena-Scope-ID": "pdf",
+        },
+        body: JSON.stringify({ model: "contestant", ...body }),
+      }),
+    )
+}
+
+const chatPdf = {
+  messages: [{ role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }],
+}
+
 describe("OpenRouter proxy", () => {
+  test.each([
+    { route: "chat/completions", body: chatPdf, output: { choices: [{ message: { content: "PDF read" } }] } },
+    {
+      route: "responses",
+      body: { input: [{ role: "user", content: [{ type: "input_file", filename: "paper.pdf", file_data: pdfData }] }] },
+      output: {
+        output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "PDF read" }] }],
+      },
+    },
+  ])("retries a $route PDF routing refusal with OCR on the same assignment", async ({ route, body, output }) => {
+    const sent: Record<string, unknown>[] = []
+    const send = fileRoutingProxy(async (url, init) => {
+      expect(new Request(url).url).toBe(`https://openrouter.ai/api/v1/${route}`)
+      sent.push(JSON.parse(await new Response(init?.body).text()))
+      return sent.length === 1
+        ? Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        : Response.json({ ...output, model: pool[0]!.slug, provider: "Private endpoint" })
+    })
+    const response = await send(route, body)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(output)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toMatchObject({ ...body, model: pool[0]!.slug, provider: pool[0]!.routing })
+    expect(sent[0]).not.toHaveProperty("plugins")
+    expect(sent[1]).toEqual({ ...sent[0], plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] })
+  })
+
+  test.each([
+    {
+      name: "image-only input",
+      body: {
+        messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://x.test/scan.png" } }] }],
+      },
+      status: 404,
+      error: fileRoutingRefusal,
+    },
+    {
+      name: "non-PDF file input",
+      body: {
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "file", file: { filename: "paper.pdf", file_data: "data:text/plain;base64,ABC=" } }],
+          },
+        ],
+      },
+      status: 404,
+      error: fileRoutingRefusal,
+    },
+    {
+      name: "another 404",
+      body: chatPdf,
+      status: 404,
+      error: { code: 404, message: "No endpoints found for private model." },
+    },
+    {
+      name: "quoted routing refusal",
+      body: chatPdf,
+      status: 404,
+      error: { code: 404, message: `Provider returned error: ${fileRoutingRefusal.message}` },
+    },
+    { name: "non-routing status", body: chatPdf, status: 429, error: fileRoutingRefusal },
+    {
+      name: "content refusal",
+      body: chatPdf,
+      status: 404,
+      error: { ...fileRoutingRefusal, type: "content_policy_violation" },
+    },
+  ])("does not start OCR on $name", async ({ body, status, error }) => {
+    let calls = 0
+    const send = fileRoutingProxy(async () => {
+      calls++
+      return Response.json({ error }, { status })
+    })
+    const response = await send("chat/completions", body)
+    expect(calls).toBe(1)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+  })
+
+  test("does not retry a file routing message received in a stream after output", async () => {
+    let calls = 0
+    const send = fileRoutingProxy(async () => {
+      calls++
+      return new Response(
+        `data: {"choices":[{"delta":{"content":"First answer"}}]}\n\ndata: ${JSON.stringify({ error: fileRoutingRefusal })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } },
+      )
+    })
+    const response = await send("chat/completions", { ...chatPdf, stream: true })
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).toBe(
+      'data: {"choices":[{"delta":{"content":"First answer"}}]}\n\n' +
+        'data: {"error":{"message":"Arena contestant request failed","type":"arena_upstream_error"}}\n\n',
+    )
+    expect(calls).toBe(1)
+  })
+
   test.each([
     {
       route: "chat/completions",
@@ -2358,6 +2487,7 @@ describe("OpenRouter proxy", () => {
       { models: ["other/model"] },
       { route: "fallback" },
       { plugins: [{ id: "web" }] },
+      { ...chatPdf, plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] },
       { tools: [{ type: "web_search" }] },
     ]) {
       expect((await invoke(extra)).status).toBe(400)
