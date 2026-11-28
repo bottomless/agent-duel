@@ -765,7 +765,11 @@ process's, and the send checks the pair against the checkout as it would one pre
 else, an unreadable seal included, drops the seal and leaves the pair to the refresh below. A watch
 ends with the process, so a pair a watch vouched for is never sealed. The send forks again rather
 than reuse a restored pair's forks: their port bank was reserved only in the previous process. A
-seal goes whenever its chat's warm record is written or a send takes the pair.
+seal goes whenever its chat's warm record is written or a send takes the pair. A record still pending
+at startup is cleared, a finished turn's too, since release and eviction wait while any record is
+pending (`clearInterruptedWarmPair`). A turn that has not finished keeps its record for recovery.
+Clearing an earlier turn's record keeps the seal, which describes the next pair, and the forked
+sessions that turn's runs took over (`unusedWarmSlots`).
 
 To keep the refresh off a send, startup recovery takes the most recently updated chat and, when it is
 idle with a ready pair and no single-agent pass since its last battle, trusts the pair from its seal

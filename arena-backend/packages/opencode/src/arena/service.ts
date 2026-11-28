@@ -10676,8 +10676,27 @@ export const layer: Layer.Layer<
      * pair from ever being prepared and the checkout from being evicted. Worktrees it had reached
      * stay in the pool, free for the next warm-up to adopt and sync. Cleared for a chat whose
      * checkout is missing too, since nothing else would clear it once the checkout is back.
+     * A finished turn's record still pending goes too: nothing finishes it now, and release and
+     * eviction wait while any record of the chat is pending (`warmRecordsOf`). A turn that has not
+     * finished keeps its record, since recovery may still settle that turn. Such a record can be
+     * the refresh a send claimed, whose worktrees and forked sessions became that turn's runs, so
+     * only the forked sessions no run took over go (`unusedWarmSlots`). The chat's seal describes
+     * the next pair, so clearing an earlier record keeps it.
      */
     const clearInterruptedWarmPair = Effect.fnUntraced(function* (store: Store, chat: ChatDocument) {
+      let runs: readonly RunDocument[] | undefined
+      for (const turn of yield* promise(() => store.turnsForChat(chat._id))) {
+        const stale = turn.warmPreparation
+        if (!isFinalState(turn.state) || stale?.state !== "pending" || stale.generation === chat.turnCount) continue
+        runs ??= yield* promise(() => store.runsForChat(chat._id))
+        yield* writeWarmRecordNow(store, { kind: "turn", turn }, undefined)
+        yield* disposeWarmSessions(unusedWarmSlots([stale], runs).map((slot) => slot.forkedSessionID))
+        yield* Effect.logInfo("Arena cleared a finished turn's warm record still pending", {
+          chatID: chat._id,
+          turnID: turn._id,
+          generation: stale.generation,
+        })
+      }
       const found = yield* warmRecordFor(store, chat)
       if (found?.preparation.state !== "pending") return false
       yield* writeWarmRecord(store, found.owner, undefined)
