@@ -965,6 +965,42 @@ describe("Config", () => {
     ),
   )
 
+  it.live("reloads when Agent Duel's switch file changes in an imported dir", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const global = path.join(tmp.path, "global")
+          const project = path.join(tmp.path, "project")
+          const imported = path.join(tmp.path, "agent-plugins")
+          const file = path.join(imported, "global", "agent-duel.json")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.dirname(file), { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.writeFile(file, JSON.stringify({ instructions: false }))
+          })
+          const { tracer, settled } = countReloads()
+          return yield* Effect.gen(function* () {
+            const config = yield* Config.Service
+            const watcher = yield* Watcher.Test
+            yield* settled
+            expect((yield* config.setup!())?.global).toBe(false)
+
+            const updated = yield* nextUpdate
+            yield* Effect.promise(() => fs.writeFile(file, JSON.stringify({ instructions: true })))
+            yield* watcher.emit({ type: "update", path: file })
+            yield* Fiber.join(updated).pipe(Effect.timeout("1 second"))
+            expect((yield* config.setup!())?.global).toBe(true)
+          }).pipe(
+            Effect.provide(
+              testLayer(project, global, project, undefined, Watcher.testLayer, undefined, undefined, { imported }),
+            ),
+            Effect.withTracer(tracer),
+          )
+        }),
+      ),
+    ),
+  )
+
   const nextUpdate = Bus.Service.use((bus) =>
     bus.subscribe(Event.Updated).pipe(Stream.take(1), Stream.runDrain, Effect.forkScoped({ startImmediately: true })),
   )
