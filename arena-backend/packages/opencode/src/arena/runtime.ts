@@ -4,6 +4,8 @@ import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
+import { PilotWatch, SnapshotCollector } from "./research-snapshot/collector"
+import { SnapshotTransfer } from "./research-snapshot/transfer"
 import { arenaCredentials, type ArenaCredentials } from "./credentials"
 import { createArenaBackend, type ArenaBackend } from "./backend"
 import { idleSession, KeepAlive } from "./keep-alive"
@@ -85,20 +87,48 @@ export function shellLedgerDirectory() {
 async function openLocalStore() {
   const { connectLocalStore } = await import("./local-store")
   let uploader: ResearchUploader | undefined
+  let collector: SnapshotCollector | undefined
   let backfill: Promise<void> | undefined
   const backfillController = new AbortController()
   const directory = arenaDirectory()
   const credentials = arenaCredentials()
+  // Research snapshots are hosted-only and limited to the projects in the local pilot file.
+  const snapshotDirectory = join(directory, "research-snapshots")
+  const pilot = credentials?.mode === "hosted" ? new PilotWatch(join(snapshotDirectory, "pilot.json")) : undefined
   const local = await connectLocalStore({
     directory,
     researchPartition: credentials?.mode === "hosted" ? credentials.researchPartition : undefined,
-    onMutation: () => uploader?.wake(),
+    ...(credentials?.mode === "hosted" && pilot
+      ? {
+          researchSnapshots: {
+            partition: credentials.researchPartition,
+            accountID: credentials.researchAccountID,
+            destination: credentials.controlPlaneUrl,
+            inScope: pilot.inScope,
+          },
+        }
+      : {}),
+    onMutation: () => {
+      uploader?.wake()
+      collector?.wake()
+    },
     onClose: async () => {
       backfillController.abort()
+      await collector?.close()
       await uploader?.close()
       await backfill
     },
   })
+  if (credentials?.mode === "hosted" && pilot && local.snapshotJobs) {
+    collector = new SnapshotCollector({
+      jobs: local.snapshotJobs,
+      transfer: new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token }),
+      sourceID: local.sourceID,
+      directory: snapshotDirectory,
+      pilot,
+      warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
+    })
+  }
   // Research is the hosted product's data; a BYOK build keeps everything local.
   if (credentials?.mode === "hosted") {
     if (!local.researchQueue) throw new Error("Hosted research queue is unavailable")

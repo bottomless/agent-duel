@@ -19,6 +19,7 @@ import type {
 } from "@agent-duel/arena-service/collection"
 import { Store } from "./mongo"
 import { ResearchQueue } from "./research-queue"
+import { SnapshotJobs, type AdmissionScope } from "./research-snapshot/jobs"
 import { encode, decode } from "./local-value"
 
 const documentRecordSchema = z.object({ _id: z.string() }).passthrough()
@@ -454,6 +455,8 @@ class LocalCursor<T extends ArenaRecord> implements ArenaCursor<T> {
 class LocalDatabase implements ArenaDb, ArenaClient {
   readonly sourceID: string
   readonly researchQueue: ResearchQueue | undefined
+  /** Hosted research snapshot jobs; absent in BYOK and wherever no hosted partition exists. */
+  readonly snapshotJobs: SnapshotJobs | undefined
   readonly artifactsRoot: string
   private readonly collections = new Map<string, ArenaCollection<ArenaRecord>>()
   private pendingMutations?: ArenaMutation[]
@@ -465,8 +468,13 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     private readonly onMutation?: (mutation: ArenaMutation) => void | Promise<void>,
     private readonly onClose?: () => void | Promise<void>,
     private readonly researchPartition?: string,
+    researchSnapshots?: AdmissionScope,
   ) {
     this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition) : undefined
+    this.snapshotJobs =
+      researchPartition && researchSnapshots?.partition === researchPartition
+        ? new SnapshotJobs(database, researchSnapshots)
+        : undefined
     database.query("INSERT OR IGNORE INTO arena_metadata (key, value) VALUES ('sourceID', ?)").run(randomUUID())
     database.query("INSERT OR IGNORE INTO arena_metadata (key, value) VALUES ('revision', '0')").run()
     const row = database.query<{ value: string }, []>("SELECT value FROM arena_metadata WHERE key = 'sourceID'").get()
@@ -566,6 +574,9 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       document: document ? (clone(document) as Record<string, unknown>) : null,
     }
     this.researchQueue?.enqueue(mutation)
+    this.snapshotJobs?.observe(name, id, mutation.document, (collection, rowID) =>
+      this.row(collection, rowID) as Record<string, unknown> | undefined,
+    )
     if (this.pendingMutations) {
       this.pendingMutations.push(mutation)
       return
@@ -928,6 +939,8 @@ class LocalCollection<T extends ArenaRecord> implements ArenaCollection<T> {
 export type LocalStoreConfiguration = {
   readonly directory: string
   readonly researchPartition?: string
+  /** Admission for hosted research snapshots. Must name the same partition as `researchPartition`. */
+  readonly researchSnapshots?: AdmissionScope
   readonly onMutation?: (mutation: ArenaMutation) => void | Promise<void>
   readonly onClose?: () => void | Promise<void>
 }
@@ -936,6 +949,7 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
   Store & {
     readonly sourceID: string
     readonly researchQueue: ResearchQueue | undefined
+    readonly snapshotJobs: SnapshotJobs | undefined
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) => Promise<boolean>
   }
 > {
@@ -966,10 +980,18 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
   }
   await scrubLegacyBlindedTelemetry(database)
   await reclaimArtifactFilesIfPending(database, path.join(input.directory, "artifacts", "sha256"))
-  const local = new LocalDatabase(database, input.directory, input.onMutation, input.onClose, input.researchPartition)
+  const local = new LocalDatabase(
+    database,
+    input.directory,
+    input.onMutation,
+    input.onClose,
+    input.researchPartition,
+    input.researchSnapshots,
+  )
   const store = Object.assign(new Store(local, local), {
     sourceID: local.sourceID,
     researchQueue: local.researchQueue,
+    snapshotJobs: local.snapshotJobs,
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) =>
       local.backfillResearch(accountID, signal, options),
   })

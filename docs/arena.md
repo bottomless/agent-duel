@@ -85,6 +85,28 @@ Research readers use `resolveResearchDocument` from arena-service under the same
 Deploy the control plane's updated arena-service dependency before shipping this protocol: an old
 server refuses chunks, which the desktop retains for automatic recovery after the server upgrade.
 
+For internal research, a hosted pilot can collect one frozen starting tree per battle and a
+verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
+files. Enable the project in `$PASEO_HOME/arena/research-snapshots/pilot.json` and the account
+on the control plane. BYOK creates no snapshot jobs or uploads.
+
+The capture contract is the Git tree. The worker reads Arena’s pinned objects so later edits,
+checkout filters and `export-ignore` cannot change the archive. It applies each complete binary
+patch to the starting tree in a temporary repository and checks the result against the ending
+tree ID. A policy skip on the base skips both sides because a deletion can reveal the original
+file. The battle proceeds even if collection fails.
+
+The local queue belongs to the signed-in account and destination. The daemon forwards capture
+requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
+part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
+so a packaged desktop needs no storage setting or credential. For local development against a
+loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then
+accepts that exact origin only. A hosted control plane never gets this exception. Storage
+credentials stay on the control plane. Each part URL binds its byte count and SHA-256. The
+control plane verifies the stored length and S3 multipart checksum from metadata. A dataset
+reader verifies the whole file and rebuilds the Git trees when it retrieves a battle.
+
 The desktop's per-call copies are scrubbed, so the hosted control plane keeps each contestant call
 as OpenRouter received it, with the real model, routing, cache key and restored reasoning, and its
 raw response (`arena-service/src/generation-capture.ts`, `captureGenerations`). Messages, tools and
