@@ -11465,6 +11465,7 @@ export const layer: Layer.Layer<
             finalIndexTree: winner.finalIndexTree!,
             ...(measuredCheckout ? { checkoutAction: measuredCheckout } : {}),
             ...(takeTargetFrom ? { takeTargetFrom } : {}),
+            ...(moveHere ? { baseMarkers: true } : {}),
             safetyRef: `${refRoot(turn)}/public-safety`,
             dryRun: true,
           }),
@@ -11502,6 +11503,8 @@ export const layer: Layer.Layer<
         ...(takeTargetFrom ? { takeTargetFrom } : {}),
         ...(checkoutMove ? { checkoutMove } : {}),
         ...(publicChoice ? { publicChoice } : {}),
+        // The battle's changes moved to another branch: their markers show the battle start too.
+        ...(moveHere ? { baseMarkers: true } : {}),
         writes,
         skipped,
       }
@@ -11873,6 +11876,7 @@ export const layer: Layer.Layer<
                       ...(plan.checkoutAction ? { checkoutAction: plan.checkoutAction } : {}),
                       ...(plan.takeTargetFrom ? { takeTargetFrom: plan.takeTargetFrom } : {}),
                       ...(plan.publicChoice ? { publicChoice: plan.publicChoice } : {}),
+                      ...(plan.baseMarkers ? { baseMarkers: true } : {}),
                       safetyRef,
                       retainSafetyRef: true,
                     }),

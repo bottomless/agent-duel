@@ -265,7 +265,10 @@ test("a battle commit that cannot replay onto the new branch lands as conflict m
     expect(turn.gitApplication?.state).toBe("conflicted")
     expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("main")
     expect((await $`git rev-parse main X`.cwd(directory).text()).trim().split("\n")).toEqual([startMain, startX])
-    expect(await Bun.file(path.join(directory, "notes.txt")).text()).toContain("<<<<<<<")
+    // X's "b" shows on the battle's side, and the battle start between the sides shows it was there before.
+    expect(await Bun.file(path.join(directory, "notes.txt")).text()).toBe(
+      "a\n<<<<<<< ours\n||||||| base\nb\n=======\nb\nc\n>>>>>>> theirs\n",
+    )
   })
 }, 90_000)
 

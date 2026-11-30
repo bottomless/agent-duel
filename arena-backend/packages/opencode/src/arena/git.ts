@@ -179,6 +179,12 @@ export type PromoteWinnerStateInput = {
    * Every other file merges as usual.
    */
   readonly publicChoice?: PublicChoice
+  /**
+   * Write the winner's conflicts with the battle start between the two sides (zdiff3), whatever
+   * the checkout's merge.conflictStyle. A winner moved to another branch shows the old branch's
+   * lines on its side too; the base section shows they were there before the battle.
+   */
+  readonly baseMarkers?: boolean
   /** Compute the result and report what it would conflict on or lose, writing nothing. */
   readonly dryRun?: boolean
 }
@@ -4389,7 +4395,8 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
 
   // 2. The winner's uncommitted residual (and any commit the replay could not land) merges
   //    onto the new head. Conflicts here are the winner against the moved branch.
-  const winnerWorktree = yield* mergeTrees(git, root, residualBase, residualOurs ?? headTree, resultTree, trees)
+  const style = input.baseMarkers ? "zdiff3" : undefined
+  const winnerWorktree = yield* mergeTrees(git, root, residualBase, residualOurs ?? headTree, resultTree, trees, style)
   const winnerIndex = yield* mergeTrees(
     git,
     root,
@@ -4397,6 +4404,7 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     residualOurs !== undefined ? baseIndexTree : headTree,
     finalIndexTree,
     trees,
+    style,
   )
   trees.add(winnerWorktree.tree)
   trees.add(winnerIndex.tree)
@@ -4649,6 +4657,8 @@ const mergeTrees = Effect.fn("ArenaGit.mergeTrees")(function* (
   ours: string,
   theirs: string,
   trees?: ReadonlySet<string>,
+  /** Overrides the checkout's merge.conflictStyle for this merge. */
+  style?: "zdiff3",
 ) {
   const inputs = [base, ours, theirs]
   const unresolved = [...new Set(inputs.filter((ref) => !trees?.has(ref)))]
@@ -4671,10 +4681,11 @@ const mergeTrees = Effect.fn("ArenaGit.mergeTrees")(function* (
     yield* treeCommit(git, root, oursTree, baseCommit),
     yield* treeCommit(git, root, theirsTree, baseCommit),
   ]
-  const merged = yield* git.run(["merge-tree", "--write-tree", "-z", "--name-only", oursCommit, theirsCommit], {
-    cwd: root,
-    maxOutputBytes: 16 * 1024 * 1024,
-  })
+  const config = style ? ["-c", `merge.conflictStyle=${style}`] : []
+  const merged = yield* git.run(
+    [...config, "merge-tree", "--write-tree", "-z", "--name-only", oursCommit, theirsCommit],
+    { cwd: root, maxOutputBytes: 16 * 1024 * 1024 },
+  )
   if (merged.exitCode !== 0 && merged.exitCode !== 1) {
     const detail = merged.stderr.toString("utf8").trim() || "git merge-tree failed"
     return yield* Effect.fail(new OperationError("merge_trees", detail))
