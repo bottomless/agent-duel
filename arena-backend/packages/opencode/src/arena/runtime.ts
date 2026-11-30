@@ -4,7 +4,7 @@ import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
-import { PilotWatch, SnapshotCollector } from "./research-snapshot/collector"
+import { SnapshotCollector } from "./research-snapshot/collector"
 import { SnapshotTransfer } from "./research-snapshot/transfer"
 import { arenaCredentials, type ArenaCredentials } from "./credentials"
 import { createArenaBackend, type ArenaBackend } from "./backend"
@@ -92,19 +92,16 @@ async function openLocalStore() {
   const backfillController = new AbortController()
   const directory = arenaDirectory()
   const credentials = arenaCredentials()
-  // Research snapshots are hosted-only and limited to the projects in the local pilot file.
   const snapshotDirectory = join(directory, "research-snapshots")
-  const pilot = credentials?.mode === "hosted" ? new PilotWatch(join(snapshotDirectory, "pilot.json")) : undefined
   const local = await connectLocalStore({
     directory,
     researchPartition: credentials?.mode === "hosted" ? credentials.researchPartition : undefined,
-    ...(credentials?.mode === "hosted" && pilot
+    ...(credentials?.mode === "hosted"
       ? {
           researchSnapshots: {
             partition: credentials.researchPartition,
             accountID: credentials.researchAccountID,
             destination: credentials.controlPlaneUrl,
-            inScope: pilot.inScope,
           },
         }
       : {}),
@@ -119,13 +116,12 @@ async function openLocalStore() {
       await backfill
     },
   })
-  if (credentials?.mode === "hosted" && pilot && local.snapshotJobs) {
+  if (credentials?.mode === "hosted" && local.snapshotJobs) {
     collector = new SnapshotCollector({
       jobs: local.snapshotJobs,
       transfer: new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token }),
       sourceID: local.sourceID,
       directory: snapshotDirectory,
-      pilot,
       warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
     })
   }

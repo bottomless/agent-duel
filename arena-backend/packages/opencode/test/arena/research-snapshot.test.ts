@@ -7,10 +7,10 @@ import { zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import { exportTreeArchive, SnapshotSkip } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
-import { PilotWatch, SnapshotCollector } from "../../src/arena/research-snapshot/collector"
+import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { SnapshotTransfer, allowedUploadURL } from "../../src/arena/research-snapshot/transfer"
 import { baseJobID, sideJobID } from "../../src/arena/research-snapshot/jobs"
-import { deniedPathMatcher, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
+import { deniedPathMatcher, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
@@ -335,11 +335,8 @@ describe("research snapshot patches", () => {
 })
 
 describe("research snapshot jobs", () => {
-  async function store(input: { hosted: boolean; scope?: string[] }) {
+  async function store(input: { hosted: boolean }) {
     const home = await tmpdir()
-    const pilotFile = path.join(home.path, "pilot.json")
-    await writeFile(pilotFile, JSON.stringify({ projects: input.scope ?? [] }))
-    const pilot = new PilotWatch(pilotFile)
     const local = await connectLocalStore({
       directory: path.join(home.path, "arena"),
       ...(input.hosted
@@ -349,13 +346,12 @@ describe("research snapshot jobs", () => {
               partition: "partition-a",
               accountID: "account-a",
               destination: "http://127.0.0.1:8790",
-              inScope: pilot.inScope,
               exportDelayMs: 0,
             },
           }
         : {}),
     })
-    return { home, local, pilot }
+    return { home, local }
   }
 
   async function admit(local: Awaited<ReturnType<typeof store>>["local"], root: string, userId = "account-a") {
@@ -376,10 +372,21 @@ describe("research snapshot jobs", () => {
     } as never)
   }
 
-  test("admits an in-scope hosted turn in its write transaction and follows finalized sides", async () => {
+  test("legacy project entries only add path exclusions and a local retention override", async () => {
+    await using home = await tmpdir()
+    const file = path.join(home.path, "pilot.json")
+    const settings = { projects: [{ root: home.path, deniedPaths: ["private/**"] }], localExpiryDays: 2 }
+    await writeFile(file, JSON.stringify(settings))
+    const local = readSnapshotSettings(file)!
+    expect(local.deniedPathsFor(home.path)).toEqual(["private/**"])
+    expect(local.deniedPathsFor(path.join(home.path, "unlisted"))).toEqual([])
+    expect(local.localExpiryMs).toBe(2 * 24 * 60 * 60_000)
+  })
+
+  test("admits a hosted turn without project configuration in its write transaction and follows finalized sides", async () => {
     const project = await tmpdir()
     await using _project = project
-    const { home, local } = await store({ hosted: true, scope: [project.path] })
+    const { home, local } = await store({ hosted: true })
     await using _home = home
     try {
       await admit(local, project.path)
@@ -406,18 +413,10 @@ describe("research snapshot jobs", () => {
     }
   })
 
-  test("never admits a project outside the pilot or another account's chat", async () => {
+  test("never admits another account's chat", async () => {
     const project = await tmpdir()
     await using _project = project
-    const outside = await store({ hosted: true, scope: [] })
-    await using _outside = outside.home
-    try {
-      await admit(outside.local, project.path)
-      expect(outside.local.snapshotJobs!.get(baseJobID("turn-1"))).toBeUndefined()
-    } finally {
-      await outside.local.close()
-    }
-    const foreign = await store({ hosted: true, scope: [project.path] })
+    const foreign = await store({ hosted: true })
     await using _foreign = foreign.home
     try {
       await admit(foreign.local, project.path, "account-b")
@@ -429,7 +428,7 @@ describe("research snapshot jobs", () => {
 
   test("keeps pending jobs paused while another account owns the restarted engine", async () => {
     await using project = await tmpdir()
-    const first = await store({ hosted: true, scope: [project.path] })
+    const first = await store({ hosted: true })
     await using home = first.home
     await admit(first.local, project.path)
     const jobID = baseJobID("turn-1")
@@ -437,7 +436,7 @@ describe("research snapshot jobs", () => {
     await first.local.close()
     const reopen = (partition: string, accountID: string) => connectLocalStore({
       directory: path.join(home.path, "arena"), researchPartition: partition,
-      researchSnapshots: { partition, accountID, destination: "http://127.0.0.1:8790", inScope: first.pilot.inScope },
+      researchSnapshots: { partition, accountID, destination: "http://127.0.0.1:8790" },
     })
     const other = await reopen("partition-b", "account-b")
     try {
@@ -460,7 +459,7 @@ describe("research snapshot jobs", () => {
   test("a BYOK store has no snapshot jobs at all", async () => {
     const project = await tmpdir()
     await using _project = project
-    const { home, local } = await store({ hosted: false, scope: [project.path] })
+    const { home, local } = await store({ hosted: false })
     await using _home = home
     try {
       await admit(local, project.path)
@@ -497,8 +496,6 @@ describe("research snapshot collector", () => {
     await using _home = home
     const snapshots = path.join(home.path, "research-snapshots")
     await mkdir(snapshots, { recursive: true })
-    await writeFile(path.join(snapshots, "pilot.json"), JSON.stringify({ projects: [fixture.root] }))
-    const pilot = new PilotWatch(path.join(snapshots, "pilot.json"))
     const local = await connectLocalStore({
       directory: path.join(home.path, "arena"),
       researchPartition: "partition-a",
@@ -506,7 +503,6 @@ describe("research snapshot collector", () => {
         partition: "partition-a",
         accountID: "account-a",
         destination: "http://127.0.0.1:8790",
-        inScope: pilot.inScope,
         exportDelayMs: 0,
       },
     })
@@ -557,7 +553,6 @@ describe("research snapshot collector", () => {
       transfer: new SnapshotTransfer({ url: "http://127.0.0.1:8790", token: "token", uploadOrigin: "http://127.0.0.1:4566", fetch }),
       sourceID: local.sourceID,
       directory: snapshots,
-      pilot,
       warn: () => {},
     })
     try {

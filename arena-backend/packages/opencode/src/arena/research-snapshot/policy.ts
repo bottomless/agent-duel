@@ -32,33 +32,13 @@ export interface EffectiveLimits {
   readonly deniedPaths: readonly string[]
 }
 
-/**
- * The local opt-in. Collection covers only the projects listed here, so signing in never starts
- * collecting a project on its own. The file lives at `$PASEO_HOME/arena/research-snapshots/pilot.json`:
- *
- * ```json
- * { "projects": ["/path/to/scratch", { "root": "/other", "deniedPaths": ["fixtures/private/**"] }] }
- * ```
- */
-const pilotSchema = z.object({
-  projects: z.array(
-    z.union([z.string(), z.object({ root: z.string(), deniedPaths: z.array(z.string()).optional() })]),
-  ),
-  /** Days before an unfinished local job and its staged file are released. */
+// Older desktops stored optional path exclusions and local retention in pilot.json.
+const localSettingsSchema = z.object({
+  projects: z.array(z.union([z.string(), z.object({ root: z.string(), deniedPaths: z.array(z.string()).optional() })])).optional(),
   localExpiryDays: z.number().positive().optional(),
 })
 
-export interface PilotProject {
-  readonly root: string
-  readonly deniedPaths: readonly string[]
-}
-
-export interface Pilot {
-  readonly projects: readonly PilotProject[]
-  readonly localExpiryMs: number
-}
-
-const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
+export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
 
 function canonicalRoot(root: string) {
   try {
@@ -68,43 +48,28 @@ function canonicalRoot(root: string) {
   }
 }
 
-function readText(file: string) {
+export function readSnapshotSettings(file: string) {
+  let settings: z.infer<typeof localSettingsSchema> = {}
   try {
-    return readFileSync(file, "utf8")
-  } catch {
-    return undefined
+    settings = localSettingsSchema.parse(JSON.parse(readFileSync(file, "utf8")))
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
   }
-}
-
-/** An absent or unreadable file means no project is in scope. Small and read synchronously. */
-export function readPilot(file: string): Pilot {
-  const text = readText(file)
-  if (text === undefined) return { projects: [], localExpiryMs: DEFAULT_LOCAL_EXPIRY_MS }
-  let parsed: z.infer<typeof pilotSchema>
-  try {
-    parsed = pilotSchema.parse(JSON.parse(text))
-  } catch {
-    console.warn("[arena-research-snapshot] pilot.json is invalid; no project is in scope")
-    return { projects: [], localExpiryMs: DEFAULT_LOCAL_EXPIRY_MS }
+  const exclusions = new Map<string, readonly string[]>()
+  for (const project of settings.projects ?? []) {
+    if (typeof project !== "string" && project.deniedPaths?.length) {
+      exclusions.set(canonicalRoot(project.root), project.deniedPaths)
+    }
   }
   return {
-    projects: parsed.projects.map((project) =>
-      typeof project === "string"
-        ? { root: canonicalRoot(project), deniedPaths: [] }
-        : { root: canonicalRoot(project.root), deniedPaths: project.deniedPaths ?? [] },
-    ),
-    localExpiryMs: (parsed.localExpiryDays ?? 7) * 24 * 60 * 60_000,
+    localExpiryMs: settings.localExpiryDays === undefined ? DEFAULT_LOCAL_EXPIRY_MS : settings.localExpiryDays * 24 * 60 * 60_000,
+    deniedPathsFor: (root: string) => exclusions.size ? exclusions.get(canonicalRoot(root)) ?? [] : [],
   }
 }
 
-export function pilotProject(pilot: Pilot, root: string) {
-  const resolved = canonicalRoot(root)
-  return pilot.projects.find((project) => project.root === resolved)
-}
-
-export function effectiveLimits(policy: CollectionPolicy, project: PilotProject): EffectiveLimits | undefined {
+export function effectiveLimits(policy: CollectionPolicy, extraDeniedPaths: readonly string[]): EffectiveLimits | undefined {
   if (!policy.enabled || !policy.limits) return undefined
-  return { ...policy.limits, deniedPaths: [...(policy.deniedPaths ?? []), ...project.deniedPaths] }
+  return { ...policy.limits, deniedPaths: [...(policy.deniedPaths ?? []), ...extraDeniedPaths] }
 }
 
 function globSource(pattern: string) {

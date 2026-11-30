@@ -62,8 +62,6 @@ export interface AdmissionScope {
   readonly partition: string
   readonly accountID: string
   readonly destination: string
-  /** Whether the pilot covers this project root. Read from memory: admission cannot wait. */
-  readonly inScope: (root: string) => boolean
   readonly now?: () => number
   /** Packaging waits this long after admission so it stays off the battle-start path. */
   readonly exportDelayMs?: number
@@ -161,7 +159,7 @@ export class SnapshotJobs {
     if (!chat || chat.userId !== this.scope.accountID || !record(chat.repository)) return
     const root = text(chat.repository.root)
     const projectID = text(chat.repository.projectID)
-    if (!root || !projectID || !this.scope.inScope(root)) return
+    if (!root || !projectID) return
     const checkout = record(chat.canonicalCheckout) ? chat.canonicalCheckout : undefined
     const now = this.now()
     this.database
