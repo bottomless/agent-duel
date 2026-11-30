@@ -238,7 +238,6 @@ export class SnapshotTransfer {
     readonly bytes: number
     readonly partBytes: number
     readonly done: readonly UploadedPart[]
-    readonly beforePart?: () => void
     readonly onPart: (parts: readonly UploadedPart[]) => void
     readonly signal?: AbortSignal
   }) {
@@ -273,7 +272,6 @@ export class SnapshotTransfer {
         }
         for (const { partNumber, url } of urls) {
           input.signal?.throwIfAborted()
-          input.beforePart?.()
           const { start, length } = layout(partNumber)
           const buffer = await readPart(handle, start, length)
           const checksumSHA256 = checksums.get(partNumber)!

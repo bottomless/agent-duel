@@ -5,7 +5,7 @@ import { exportTreeArchive, SnapshotSkip } from "./archive"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { exportSidePatch } from "./patch"
-import { effectiveLimits, pilotProject, readPilot, type CollectionPolicy, type Pilot } from "./policy"
+import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy } from "./policy"
 import { SnapshotTransferError, type CaptureIdentity, type SnapshotTransfer, type UploadedPart } from "./transfer"
 
 const MAX_RETRY_MS = 60_000
@@ -13,19 +13,6 @@ const MAX_EXPORT_RETRY_MS = 15 * 60_000
 const BASE_WAIT_MS = 15_000
 const POLICY_TTL_MS = 5 * 60_000
 const IDLE_CHECK_MS = 5 * 60_000
-
-/** Keeps the pilot file's current answer in memory, for admission inside a write transaction. */
-export class PilotWatch {
-  current: Pilot
-  constructor(readonly file: string) {
-    this.current = readPilot(file)
-  }
-  refresh() {
-    this.current = readPilot(this.file)
-    return this.current
-  }
-  inScope = (root: string) => pilotProject(this.current, root) !== undefined
-}
 
 export interface CollectorWarning {
   readonly jobID: string
@@ -41,7 +28,6 @@ export interface CollectorOptions {
   readonly sourceID: string
   /** `$PASEO_HOME/arena/research-snapshots`; staged files live in its `staging` directory. */
   readonly directory: string
-  readonly pilot: PilotWatch
   readonly warn: (warning: CollectorWarning) => void
   readonly now?: () => number
   readonly random?: () => number
@@ -131,12 +117,13 @@ export class SnapshotCollector {
   }
 
   private async drain() {
-    await this.housekeeping()
+    const settings = readSnapshotSettings(path.join(this.options.directory, "pilot.json"))
+    await this.housekeeping(settings?.localExpiryMs ?? DEFAULT_LOCAL_EXPIRY_MS)
     for (;;) {
       if (this.closed) return
       const job = this.options.jobs.next(this.now())
       if (!job) return
-      await this.process(job)
+      await this.process(job, settings)
     }
   }
 
@@ -144,18 +131,11 @@ export class SnapshotCollector {
     if (file) await rm(file, { force: true }).catch(() => undefined)
   }
 
-  private async housekeeping() {
-    const pilot = this.options.pilot.refresh()
+  private async housekeeping(localExpiryMs: number) {
     await mkdir(this.staging, { recursive: true })
-    for (const expired of this.options.jobs.expire(this.now(), pilot.localExpiryMs)) {
+    for (const expired of this.options.jobs.expire(this.now(), localExpiryMs)) {
       await this.removeStaged(expired.stagedPath)
       this.options.warn({ jobID: expired.jobID, state: "expired", reason: "local_expiry" })
-    }
-    for (const job of this.options.jobs.active()) {
-      if (job.partition !== this.options.jobs.partition) continue
-      if (!["pending", "staged", "uploading"].includes(job.state)) continue
-      if (pilotProject(pilot, job.projectRoot)) continue
-      this.cancel(job, "project_out_of_scope")
     }
     if (this.reconciled) return
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
@@ -216,7 +196,7 @@ export class SnapshotCollector {
     void this.removeStaged(job.stagedPath)
   }
 
-  private async process(job: SnapshotJob) {
+  private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
     try {
       if (job.state === "cancelling") return await this.finishCancel(job)
       if (job.state === "skipping") return await this.reportSkip(job)
@@ -229,7 +209,8 @@ export class SnapshotCollector {
         }
         return
       }
-      if (job.state === "pending") return await this.stage(job, policy)
+      if (!settings) throw new Error("Cannot read local snapshot path exclusions")
+      if (job.state === "pending") return await this.stage(job, policy, settings.deniedPathsFor(job.projectRoot))
       return await this.upload(job)
     } catch (error) {
       if (this.closed) return
@@ -273,10 +254,9 @@ export class SnapshotCollector {
     return { anchorHeld: ref === job.anchorCommit }
   }
 
-  private async stage(job: SnapshotJob, policy: CollectionPolicy) {
-    const project = pilotProject(this.options.pilot.current, job.projectRoot)
-    const limits = project ? effectiveLimits(policy, project) : undefined
-    if (!limits) return this.cancel(job, project ? "collection_disabled" : "project_out_of_scope")
+  private async stage(job: SnapshotJob, policy: CollectionPolicy, extraDeniedPaths: readonly string[]) {
+    const limits = effectiveLimits(policy, extraDeniedPaths)
+    if (!limits) return this.cancel(job, "collection_disabled")
     if (job.kind === "side") {
       const base = this.options.jobs.get(baseJobID(job.turnID))
       if (!base || ["skipping", "skipped", "failed", "cancelled", "cancelling", "expired"].includes(base.state)) {
@@ -363,13 +343,7 @@ export class SnapshotCollector {
       })
       return
     }
-    const checkScope = () => {
-      this.shutdown.signal.throwIfAborted()
-      if (!pilotProject(this.options.pilot.refresh(), job.projectRoot)) {
-        throw new SnapshotTransferError(403, "project_out_of_scope", "Project removed from the snapshot pilot")
-      }
-    }
-    checkScope()
+    this.shutdown.signal.throwIfAborted()
     const meta = parse<Record<string, unknown>>(job.stagedMeta, {})
     const verification =
       job.kind === "side" && typeof meta.appliedTree === "string"
@@ -393,12 +367,11 @@ export class SnapshotCollector {
       partBytes: begun.partBytes,
       done: begun.parts,
       signal: this.shutdown.signal,
-      beforePart: checkScope,
       onPart: (uploaded: readonly UploadedPart[]) => {
         this.options.jobs.update(job.jobID, job.epoch, { parts: JSON.stringify(uploaded) })
       },
     })
-    checkScope()
+    this.shutdown.signal.throwIfAborted()
     await this.options.transfer.complete({ captureID: begun.captureID, parts, ...(verification ? { verification } : {}) })
     await this.finish(job)
   }
@@ -411,11 +384,6 @@ export class SnapshotCollector {
   }
 
   private transferFailed(job: SnapshotJob, error: SnapshotTransferError) {
-    if (error.status === 403 && error.code === "project_out_of_scope") {
-      const current = this.options.jobs.get(job.jobID)
-      if (current?.epoch === job.epoch) this.cancel(current, "project_out_of_scope")
-      return
-    }
     if (error.status === 403 && error.code === "collection_disabled") {
       this.policy = { value: { enabled: false }, at: this.now() }
       const current = this.options.jobs.get(job.jobID)

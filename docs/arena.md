@@ -85,10 +85,10 @@ Research readers use `resolveResearchDocument` from arena-service under the same
 Deploy the control plane's updated arena-service dependency before shipping this protocol: an old
 server refuses chunks, which the desktop retains for automatic recovery after the server upgrade.
 
-For internal research, a hosted pilot can collect one frozen starting tree per battle and a
+For internal research, the hosted desktop collects one frozen starting tree per battle and a
 verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
-files. Enable the project in `$PASEO_HOME/arena/research-snapshots/pilot.json` and the account
-on the control plane. BYOK creates no snapshot jobs or uploads.
+files. Every hosted project is eligible under the configured storage policy. BYOK creates no
+snapshot jobs or uploads.
 
 The capture contract is the Git tree. The worker reads Arena’s pinned objects so later edits,
 checkout filters and `export-ignore` cannot change the archive. It applies each complete binary
