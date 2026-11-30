@@ -1,0 +1,314 @@
+import { createHash } from "node:crypto"
+import { open, type FileHandle } from "node:fs/promises"
+import { z } from "zod"
+import { collectionPolicySchema } from "./policy"
+
+/**
+ * The hosted control plane's research snapshot route, `POST /api/research/snapshots`. Every call
+ * names an `action`. The desktop holds no storage credential: it sends each part's SHA-256 (base64)
+ * and gets one presigned URL per multipart part that binds the part's exact size and SHA-256, so
+ * storage refuses any other bytes. The route checks the stored parts and decides whether the
+ * capture is ready. The `captureID` from `begin` names one upload attempt; a replaced attempt gets
+ * `superseded`.
+ */
+
+export class SnapshotTransferError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string | undefined,
+    message: string,
+    readonly retryAfterMs?: number,
+  ) {
+    super(message)
+    this.name = "SnapshotTransferError"
+  }
+}
+
+/** A SHA-256 digest in canonical padded base64, as `x-amz-checksum-sha256` carries it. */
+const SHA256_BASE64 = /^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/
+
+export function isChecksumSHA256(value: unknown): value is string {
+  return typeof value === "string" && SHA256_BASE64.test(value) && Buffer.from(value, "base64").toString("base64") === value
+}
+
+const partSchema = z.object({
+  partNumber: z.number().int().positive(),
+  etag: z.string().min(1),
+  /** Known for parts this desktop uploaded; a resumed upload's parts may come without it. */
+  checksumSHA256: z.string().refine(isChecksumSHA256).optional(),
+})
+export type UploadedPart = z.infer<typeof partSchema>
+
+/** One part to sign: its number and the SHA-256 of its bytes, in base64. */
+export interface PartChecksum {
+  readonly partNumber: number
+  readonly checksumSHA256: string
+}
+
+const beginSchema = z.object({
+  captureID: z.string().min(1),
+  status: z.enum(["uploading", "ready"]),
+  partBytes: z.number().int().positive(),
+  parts: z.array(partSchema),
+})
+
+const signSchema = z.object({
+  urls: z.array(z.object({ partNumber: z.number().int().positive(), url: z.string().url(), bytes: z.number().int().positive() })),
+})
+
+/** Reads `length` bytes at `start`, failing if the file is shorter. */
+async function readPart(handle: FileHandle, start: number, length: number) {
+  const buffer = Buffer.alloc(length)
+  let offset = 0
+  while (offset < length) {
+    const { bytesRead } = await handle.read(buffer, offset, length - offset, start + offset)
+    if (bytesRead === 0) throw new Error("Staged snapshot file is shorter than recorded")
+    offset += bytesRead
+  }
+  return buffer
+}
+
+function checksumOf(bytes: Uint8Array) {
+  return createHash("sha256").update(bytes).digest("base64")
+}
+
+const completeSchema = z.object({
+  status: z.literal("ready"),
+  reconstructible: z.boolean().optional(),
+})
+
+export interface CaptureIdentity {
+  readonly sourceID: string
+  readonly turnID: string
+  readonly chatID: string
+  readonly projectID: string
+  readonly kind: "base" | "side"
+  readonly side?: "a" | "b"
+  readonly formatVersion: number
+  readonly baseTree: string
+  readonly endTree?: string
+  /** The local job's epoch: a side finalized again after a reply sends a higher one. */
+  readonly epoch: number
+}
+
+export interface TransferOptions {
+  readonly url: string
+  readonly token: string
+  readonly fetch?: (url: string, init: RequestInit) => Promise<Response>
+  /** LocalStack origin for a loopback dev control plane; defaults to `RESEARCH_SNAPSHOT_S3_ENDPOINT`. */
+  readonly uploadOrigin?: string
+  readonly timeoutMs?: number
+}
+
+const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"]
+
+/**
+ * A bucket's regional virtual-hosted S3 endpoint in the commercial or GovCloud partition, such as
+ * `agent-duel-research.s3.us-east-1.amazonaws.com`. Global, dual-stack, FIPS, accelerate and
+ * website endpoints, and any other host, do not match.
+ */
+const REGIONAL_S3_HOST = /^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]\.s3\.(?!cn-)(?!.*-iso[a-z]*-)[a-z]{2}(?:-[a-z]+)+-\d{1,2}\.amazonaws\.com$/
+
+function loopback(url: URL) {
+  return ["http:", "https:"].includes(url.protocol) && LOOPBACK.includes(url.hostname) && !url.username && !url.password
+}
+
+/** A presigned SigV4 URL on a regional AWS S3 bucket endpoint, over HTTPS on the default port. */
+function regionalS3Upload(target: URL) {
+  return target.protocol === "https:" && target.port === "" && !target.username && !target.password && !target.hash &&
+    REGIONAL_S3_HOST.test(target.hostname) && target.pathname.length > 1 &&
+    target.searchParams.get("X-Amz-Algorithm") === "AWS4-HMAC-SHA256" && target.searchParams.has("X-Amz-Signature")
+}
+
+/**
+ * Whether the desktop may send file bytes to a URL the control plane signed. The desktop holds no
+ * storage setting: by default only a presigned HTTPS URL on a regional AWS S3 bucket endpoint is
+ * accepted. When a LocalStack origin (`RESEARCH_SNAPSHOT_S3_ENDPOINT`) is set beside a loopback
+ * development control plane, only that exact origin, port included, is accepted instead. A hosted
+ * control plane never gets the LocalStack exception.
+ */
+export function allowedUploadURL(value: string, options: { readonly controlPlane: string; readonly endpoint?: string }) {
+  try {
+    const target = new URL(value)
+    const endpoint = options.endpoint ?? process.env.RESEARCH_SNAPSHOT_S3_ENDPOINT
+    if (!endpoint || !loopback(new URL(options.controlPlane))) return regionalS3Upload(target)
+    const local = new URL(endpoint)
+    return loopback(local) && !target.username && !target.password && target.origin === local.origin
+  } catch {
+    return false
+  }
+}
+
+export class SnapshotTransfer {
+  constructor(private readonly options: TransferOptions) {}
+
+  private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>) {
+    const response = await (this.options.fetch ?? fetch)(
+      `${this.options.url.replace(/\/$/, "")}/api/research/snapshots`,
+      {
+        method: "POST",
+        redirect: "error",
+        headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action, ...body }),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
+      },
+    )
+    const payload = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
+    if (!response.ok) {
+      const code = typeof payload?.code === "string" ? payload.code : undefined
+      const error = typeof payload?.error === "string" ? payload.error : `HTTP ${response.status}`
+      const seconds = Number(response.headers.get("retry-after"))
+      const retryAfterMs = response.status === 429 && Number.isSafeInteger(seconds) && seconds > 0
+        ? Math.min(seconds, 86400) * 1000 : undefined
+      throw new SnapshotTransferError(response.status, code, error, retryAfterMs)
+    }
+    return schema.parse(payload)
+  }
+
+  policy() {
+    return this.call("policy", {}, collectionPolicySchema)
+  }
+
+  begin(input: CaptureIdentity & {
+    readonly objectFormat: string
+    readonly bytes: number
+    readonly sha256: string
+    readonly engine: Record<string, unknown>
+    readonly diagnostics: Record<string, unknown>
+    /** Sent with an empty patch, which has no object to upload and completes at once. */
+    readonly verification?: { readonly applied: boolean; readonly resultTree: string }
+  }) {
+    return this.call("begin", { ...input }, beginSchema)
+  }
+
+  skip(input: CaptureIdentity & { readonly reason: string; readonly detail?: string; readonly diagnostics?: object }) {
+    return this.call("skip", { ...input }, z.object({ status: z.string() }))
+  }
+
+  abort(captureID: string) {
+    return this.call("abort", { captureID }, z.object({ status: z.string() }))
+  }
+
+  complete(input: {
+    readonly captureID: string
+    readonly parts: readonly UploadedPart[]
+    readonly verification?: { readonly applied: boolean; readonly resultTree: string }
+  }) {
+    return this.call("complete", { ...input }, completeSchema)
+  }
+
+  /** Asks for one presigned URL per part, each bound to the part's SHA-256 and exact size. */
+  async sign(captureID: string, parts: readonly PartChecksum[]) {
+    for (const part of parts) {
+      if (!isChecksumSHA256(part.checksumSHA256)) {
+        throw new SnapshotTransferError(0, "invalid_checksum", `Part ${part.partNumber} has no canonical SHA-256`)
+      }
+    }
+    const signed = await this.call(
+      "sign",
+      { captureID, parts: parts.map((part) => ({ partNumber: part.partNumber, checksumSHA256: part.checksumSHA256 })) },
+      signSchema,
+    )
+    const asked = new Set(parts.map((part) => part.partNumber))
+    const answered = new Set(signed.urls.map((entry) => entry.partNumber))
+    if (signed.urls.length !== asked.size || answered.size !== asked.size || [...asked].some((part) => !answered.has(part))) {
+      throw new SnapshotTransferError(0, "sign_mismatch", "The control plane signed other parts than were asked for")
+    }
+    for (const entry of signed.urls) {
+      const allowed = allowedUploadURL(entry.url, {
+        controlPlane: this.options.url,
+        ...(this.options.uploadOrigin === undefined ? {} : { endpoint: this.options.uploadOrigin }),
+      })
+      if (!allowed) {
+        throw new SnapshotTransferError(0, "upload_destination_refused", "The upload URL is not an allowed storage destination")
+      }
+    }
+    return signed.urls
+  }
+
+  /**
+   * Uploads the parts the control plane does not have yet, reading each from `file`. Each part's
+   * SHA-256 is computed before signing, and the part is read and hashed again just before its PUT,
+   * so bytes that changed after signing are never sent. Calls `onPart` after every acknowledged part
+   * so the caller can persist progress.
+   */
+  async uploadParts(input: {
+    readonly captureID: string
+    readonly file: string
+    readonly bytes: number
+    readonly partBytes: number
+    readonly done: readonly UploadedPart[]
+    readonly beforePart?: () => void
+    readonly onPart: (parts: readonly UploadedPart[]) => void
+    readonly signal?: AbortSignal
+  }) {
+    const count = Math.max(1, Math.ceil(input.bytes / input.partBytes))
+    const parts = new Map(input.done.map((part) => [part.partNumber, part]))
+    const missing = Array.from({ length: count }, (_, index) => index + 1).filter((number) => !parts.has(number))
+    const layout = (partNumber: number) => {
+      const start = (partNumber - 1) * input.partBytes
+      return { start, length: Math.min(input.partBytes, input.bytes - start) }
+    }
+    const handle = await open(input.file, "r")
+    try {
+      for (let offset = 0; offset < missing.length; offset += 16) {
+        const batch = missing.slice(offset, offset + 16)
+        input.signal?.throwIfAborted()
+        // Hash first, holding one part at a time, so the signed URLs can bind each part's SHA-256.
+        const checksums = new Map<number, string>()
+        for (const partNumber of batch) {
+          input.signal?.throwIfAborted()
+          const { start, length } = layout(partNumber)
+          checksums.set(partNumber, checksumOf(await readPart(handle, start, length)))
+        }
+        const urls = await this.sign(
+          input.captureID,
+          batch.map((partNumber) => ({ partNumber, checksumSHA256: checksums.get(partNumber)! })),
+        )
+        for (const { partNumber, bytes } of urls) {
+          const { length } = layout(partNumber)
+          if (bytes !== length) {
+            throw new SnapshotTransferError(0, "sign_mismatch", `Part ${partNumber} was signed for ${bytes} bytes, not ${length}`)
+          }
+        }
+        for (const { partNumber, url } of urls) {
+          input.signal?.throwIfAborted()
+          input.beforePart?.()
+          const { start, length } = layout(partNumber)
+          const buffer = await readPart(handle, start, length)
+          const checksumSHA256 = checksums.get(partNumber)!
+          if (checksumOf(buffer) !== checksumSHA256) {
+            throw new SnapshotTransferError(0, "staged_file_changed", `Part ${partNumber} changed after it was signed`)
+          }
+          const response = await (this.options.fetch ?? fetch)(url, {
+            method: "PUT",
+            redirect: "error",
+            body: buffer,
+            // Both headers are signed into the URL: storage refuses other values or other bytes.
+            headers: { "Content-Length": String(length), "x-amz-checksum-sha256": checksumSHA256 },
+            signal: AbortSignal.any([AbortSignal.timeout(this.options.timeoutMs ?? 120_000), ...(input.signal ? [input.signal] : [])]),
+          })
+          await response.body?.cancel()
+          const etag = response.headers.get("etag")
+          const echoed = response.headers.get("x-amz-checksum-sha256")
+          if (!response.ok || !etag || (echoed !== null && echoed !== checksumSHA256)) {
+            // Storage's 400 (such as BadDigest) is not the control plane refusing the capture, so it
+            // is reported as a gateway failure and retried rather than treated as a final refusal.
+            throw new SnapshotTransferError(
+              response.ok || response.status === 400 ? 502 : response.status,
+              "part_upload_failed",
+              `Part ${partNumber} upload failed (HTTP ${response.status})`,
+            )
+          }
+          parts.set(partNumber, { partNumber, etag, checksumSHA256 })
+          input.onPart([...parts.values()].sort((left, right) => left.partNumber - right.partNumber))
+        }
+      }
+    } finally {
+      await handle.close()
+    }
+    return [...parts.values()].sort((left, right) => left.partNumber - right.partNumber)
+  }
+}
+
+export * as SnapshotTransferClient from "./transfer"
