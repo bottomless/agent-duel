@@ -155,6 +155,7 @@ const ReviewItem = Schema.Union([
     clash: Schema.optional(Schema.Array(Schema.String)),
     agentRef: Schema.optional(Schema.String),
     start: Schema.optional(Schema.String),
+    gone: Schema.optional(Schema.Boolean),
     choices: Schema.Array(Schema.Literals(["move", "stay"])),
   }),
   Schema.Struct({

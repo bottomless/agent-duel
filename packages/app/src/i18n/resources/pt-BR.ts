@@ -463,6 +463,11 @@ export const ptBR: TranslationResources = {
       "Se você voltar para {{from}}, o vencedor é aplicado lá, como se você não tivesse trocado.",
     applyToBranch: "Aplicar em {{branch}}",
     switchBackTo: "Voltar para {{branch}}",
+    switchedGoneTitle: "Esta batalha rodou em {{from}}, mas {{from}} não existe mais",
+    switchedGoneDetail:
+      "Se você aplicar, só os commits desta batalha são adicionados a {{to}}, o branch em que este espaço de trabalho está agora.",
+    switchedGoneClashDetail:
+      "Se você aplicar, as mudanças desta batalha são adicionadas a {{to}} como edições, com marcadores de conflito{{files}}.",
     busyTitle: "Um {{operation}} está em andamento",
     busyHelp:
       "Arena aplica as alterações vencedoras quando o {{operation}} neste espaço terminar ou for abortado.",

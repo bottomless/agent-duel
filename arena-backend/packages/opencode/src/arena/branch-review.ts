@@ -157,8 +157,9 @@ export type EditsChoice = "combine" | "agent" | "yours"
 export type OccupiedChoice = "take" | "stay"
 
 /**
- * The trunk moved to another branch while the battle ran: replay the battle's commits onto the
- * branch it is on now, or switch back to the branch the battle ran on and apply there.
+ * The trunk moved to another branch while the battle ran, or the battle's branch was renamed:
+ * replay the battle's commits onto the branch it is on now, or switch back to the branch the
+ * battle ran on and apply there, while that branch still exists.
  */
 export type SwitchedChoice = "move" | "stay"
 
@@ -225,6 +226,8 @@ export type ReviewItem =
       readonly agentRef?: string
       /** The commit the battle started from; the winner's own commits are `start..agentRef`. */
       readonly start?: string
+      /** `from` was renamed or deleted since; there is no branch to switch back to, so only `move`. */
+      readonly gone?: boolean
       readonly choices: readonly SwitchedChoice[]
     }
   | {

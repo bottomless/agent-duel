@@ -451,6 +451,11 @@ export const en = {
       "If you switch back to {{from}}, the winner is applied there, as if you had not switched.",
     applyToBranch: "Apply to {{branch}}",
     switchBackTo: "Switch back to {{branch}}",
+    switchedGoneTitle: "This battle ran on {{from}}, but {{from}} no longer exists",
+    switchedGoneDetail:
+      "If you apply it, only this battle’s commits are added to {{to}}, the branch this workspace is on now.",
+    switchedGoneClashDetail:
+      "If you apply it, this battle’s changes are added to {{to}} as edits, with conflict markers{{files}}.",
     busyTitle: "A {{operation}} is in progress",
     busyHelp:
       "Arena applies the winning changes once the {{operation}} in this workspace is finished or aborted.",

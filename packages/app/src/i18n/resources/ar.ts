@@ -448,6 +448,11 @@ export const ar: TranslationResources = {
     switchedBack: "إذا عدت إلى {{from}}، فسيُطبَّق الفائز هناك، كما لو أنك لم تبدّل.",
     applyToBranch: "تطبيق على {{branch}}",
     switchBackTo: "العودة إلى {{branch}}",
+    switchedGoneTitle: "جرت هذه المعركة على {{from}}، لكن {{from}} لم يعد موجودًا",
+    switchedGoneDetail:
+      "إذا طبّقتها، تُضاف التزامات هذه المعركة فقط إلى {{to}}، وهو الفرع الذي توجد عليه مساحة العمل هذه الآن.",
+    switchedGoneClashDetail:
+      "إذا طبّقتها، تُضاف تغييرات هذه المعركة إلى {{to}} كتعديلات، مع علامات تعارض{{files}}.",
     busyTitle: "عملية {{operation}} قيد التنفيذ",
     busyHelp: "يطبّق Arena التغييرات الفائزة بعد إنهاء أو إلغاء {{operation}} في مساحة العمل هذه.",
     discardWinningTitle: "هل تتجاهل التغييرات الفائزة؟",

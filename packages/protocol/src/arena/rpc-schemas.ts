@@ -243,6 +243,7 @@ export const ArenaReviewItemSchema = z.discriminatedUnion("kind", [
       clash: z.array(z.string()).optional(),
       agentRef: z.string().optional(),
       start: z.string().optional(),
+      gone: z.boolean().optional(),
       choices: z.array(ArenaSwitchedChoiceSchema),
     })
     .passthrough(),

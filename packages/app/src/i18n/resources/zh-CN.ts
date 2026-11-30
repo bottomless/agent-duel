@@ -437,6 +437,10 @@ export const zhCN: TranslationResources = {
     switchedBack: "如果切换回 {{from}}，获胜结果会应用到那里，就像你没有切换过一样。",
     applyToBranch: "应用到 {{branch}}",
     switchBackTo: "切换回 {{branch}}",
+    switchedGoneTitle: "此对战在 {{from}} 上运行，但 {{from}} 已不存在",
+    switchedGoneDetail: "如果应用，只会把此对战的提交添加到 {{to}}，即此工作区当前所在的分支。",
+    switchedGoneClashDetail:
+      "如果应用，此对战的更改会以编辑形式添加到 {{to}}，并带有冲突标记{{files}}。",
     busyTitle: "{{operation}} 正在进行",
     busyHelp: "此工作区中的 {{operation}} 完成或中止后，Arena 将应用获胜更改。",
     discardWinningTitle: "放弃获胜更改？",

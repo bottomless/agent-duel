@@ -456,6 +456,11 @@ export const ja: TranslationResources = {
     switchedBack: "{{from}}に戻すと、切り替えなかった場合と同じように、勝者がそこに適用されます。",
     applyToBranch: "{{branch}}に適用",
     switchBackTo: "{{branch}}に戻す",
+    switchedGoneTitle: "このバトルは {{from}} で実行されましたが、{{from}} はもう存在しません",
+    switchedGoneDetail:
+      "適用すると、このバトルのコミットだけが、このワークスペースが今いるブランチ {{to}} に追加されます。",
+    switchedGoneClashDetail:
+      "適用すると、このバトルの変更は {{to}} に編集として追加され、コンフリクトマーカーが付きます{{files}}。",
     busyTitle: "{{operation}}が進行中です",
     busyHelp:
       "このワークスペースの{{operation}}が完了または中止されると、Arenaは勝者の変更を適用します。",

@@ -9,11 +9,15 @@ import type { Snapshot } from "@/arena/schema"
 // while the contestants work. At the vote Arena asks where the winner goes: replaying only the
 // battle's commits onto main, or switching back to X and applying there. Before this question,
 // applying measured the winner's files against main and carried X's own history onto main.
+// A renamed or deleted X is asked about too, with no way back: switching back would make X again
+// at the winner's commit and leave the developer's own work on the other branch.
 
 const git = "git -c user.name=test -c user.email=test@example.com"
 const newFile = `printf 'work\\n' > work.txt && git add work.txt && ${git} commit -qm work`
 // X added "b" after "a"; appending "c" next to it cannot replay onto main, which has only "a".
 const nextToX = `printf 'c\\n' >> notes.txt && ${git} commit -qam work`
+const toMain = "git checkout -q main"
+const ownCommit = `printf 'mine\\n' > mine.txt && git add mine.txt && ${git} commit -qm mine`
 
 function stream(delta: object, finish: string) {
   const chunk = {
@@ -43,13 +47,24 @@ function shell(command: string) {
 
 type Outcome = {
   directory: string
+  rev: (ref: string) => Promise<string>
   startMain: string
   startX: string
   item: Extract<NonNullable<NonNullable<Snapshot["turn"]>["gitApplication"]>["review"], object>["items"][number]
   turn: NonNullable<Snapshot["turn"]>
 }
 
-async function battle(command: string, choice: "move" | "stay", check: (outcome: Outcome) => Promise<void>) {
+type Plan = {
+  /** What the contestants commit. */
+  command: string
+  /** What the developer runs in the checkout while the contestants work. */
+  during: string
+  choice: "move" | "stay"
+  expect: { from: string; to: string; gone?: true }
+}
+
+async function battle(plan: Plan, check: (outcome: Outcome) => Promise<void>) {
+  const { command, during, choice } = plan
   const [{ Server }, credentials, { ArenaRuntime }] = await Promise.all([
     import("@/server/server"),
     import("@/arena/credentials"),
@@ -104,7 +119,8 @@ async function battle(command: string, choice: "move" | "stay", check: (outcome:
             // The contestants are at work in their own worktrees: the developer moves the checkout.
             if (!switched) {
               switched = true
-              Bun.spawnSync(["git", "checkout", "-q", "main"], { cwd: directory })
+              const moved = Bun.spawnSync(["sh", "-c", during], { cwd: directory })
+              if (moved.exitCode !== 0) throw new Error(`${during} failed: ${moved.stderr.toString()}`)
             }
             if (body.messages.at(-1)?.role === "tool") return stream({ content: "Done" }, "stop")
             return shell(command)
@@ -174,17 +190,20 @@ async function battle(command: string, choice: "move" | "stay", check: (outcome:
         snapshot.runs.length === 2 &&
         snapshot.runs.every((run) => run.runState === "complete" && run.selectable),
     )
-    expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("main")
+    expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe(plan.expect.to)
+    const heads = () => $`git for-each-ref ${"--format=%(refname)=%(objectname)"} refs/heads`.cwd(directory).text()
+    const before = await heads()
 
     await request(`${route}/vote`, { vote: "a" })
     const parked = await until("the review", (snapshot) => snapshot.turn?.gitApplication?.state === "review")
     // Nothing is written while the question stands.
-    expect((await $`git rev-parse main X`.cwd(directory).text()).trim().split("\n")).toEqual([startMain, startX])
+    expect(await heads()).toBe(before)
     const items = parked.turn!.gitApplication!.review!.items
     expect(items.map((item) => item.kind)).toEqual(["switched"])
     const item = items[0]!
     if (item.kind !== "switched") throw new Error("expected the switched question")
-    expect([item.from, item.to]).toEqual(["X", "main"])
+    expect([item.from, item.to, item.gone]).toEqual([plan.expect.from, plan.expect.to, plan.expect.gone])
+    expect(item.choices).toEqual(plan.expect.gone ? ["move"] : ["move", "stay"])
 
     await request(`${route}/retry-resolution`, {
       answers: [{ key: item.key, fingerprint: item.fingerprint, choice }],
@@ -195,7 +214,8 @@ async function battle(command: string, choice: "move" | "stay", check: (outcome:
         snapshot.turn?.state === "complete" ||
         (snapshot.turn?.state === "application_failed" && snapshot.turn.gitApplication?.state !== "review"),
     )
-    await check({ directory, startMain, startX, item, turn: settled.turn! })
+    const rev = async (ref: string) => (await $`git rev-parse --verify --quiet ${ref}`.cwd(directory).nothrow().text()).trim()
+    await check({ directory, rev, startMain, startX, item, turn: settled.turn! })
   } finally {
     await ArenaRuntime.closeStore()
     credentials.setArenaCredentials(undefined)
@@ -211,7 +231,8 @@ async function battle(command: string, choice: "move" | "stay", check: (outcome:
 }
 
 test("moving the winner to the branch the checkout switched to replays only the battle's commits", async () => {
-  await battle(newFile, "move", async ({ directory, startMain, startX, item, turn }) => {
+  const plan = { command: newFile, during: toMain, choice: "move", expect: { from: "X", to: "main" } } as const
+  await battle(plan, async ({ directory, startMain, startX, item, turn }) => {
     if (item.kind === "switched") expect(item.clash).toBeUndefined()
     expect(turn.state).toBe("complete")
     expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("main")
@@ -226,7 +247,8 @@ test("moving the winner to the branch the checkout switched to replays only the 
 }, 90_000)
 
 test("switching back applies the winner on the branch the battle ran on", async () => {
-  await battle(newFile, "stay", async ({ directory, startMain, startX, turn }) => {
+  const plan = { command: newFile, during: toMain, choice: "stay", expect: { from: "X", to: "main" } } as const
+  await battle(plan, async ({ directory, startMain, startX, turn }) => {
     expect(turn.state).toBe("complete")
     expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("X")
     expect((await $`git status --porcelain`.cwd(directory).text()).trim()).toBe("")
@@ -237,11 +259,70 @@ test("switching back applies the winner on the branch the battle ran on", async 
 }, 90_000)
 
 test("a battle commit that cannot replay onto the new branch lands as conflict markers, not the winner's file", async () => {
-  await battle(nextToX, "move", async ({ directory, startMain, startX, item, turn }) => {
+  const plan = { command: nextToX, during: toMain, choice: "move", expect: { from: "X", to: "main" } } as const
+  await battle(plan, async ({ directory, startMain, startX, item, turn }) => {
     if (item.kind === "switched") expect(item.clash).toEqual(["notes.txt"])
     expect(turn.gitApplication?.state).toBe("conflicted")
     expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("main")
     expect((await $`git rev-parse main X`.cwd(directory).text()).trim().split("\n")).toEqual([startMain, startX])
     expect(await Bun.file(path.join(directory, "notes.txt")).text()).toContain("<<<<<<<")
+  })
+}, 90_000)
+
+test("a branch renamed with a commit of its own takes the battle's commits, with no way back", async () => {
+  const plan = {
+    command: newFile,
+    during: `git branch -m X Z && ${ownCommit}`,
+    choice: "move",
+    expect: { from: "X", to: "Z", gone: true },
+  } as const
+  await battle(plan, async ({ directory, rev, startX, turn }) => {
+    expect(turn.state).toBe("complete")
+    expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("Z")
+    expect((await $`git status --porcelain`.cwd(directory).text()).trim()).toBe("")
+    // X is not made again at the winner's commit.
+    expect(await rev("refs/heads/X")).toBe("")
+    expect((await $`git log --format=%s Z`.cwd(directory).text()).trim().split("\n")).toEqual([
+      "work",
+      "mine",
+      "ahead of main",
+      "initial",
+    ])
+    expect(await rev("Z~2")).toBe(startX)
+    expect(await $`git show Z:work.txt`.cwd(directory).text()).toBe("work\n")
+  })
+}, 90_000)
+
+test("a branch renamed with no commit takes the winner's commits as they are", async () => {
+  const plan = {
+    command: newFile,
+    during: "git branch -m X Z",
+    choice: "move",
+    expect: { from: "X", to: "Z", gone: true },
+  } as const
+  await battle(plan, async ({ directory, rev, startX, turn }) => {
+    expect(turn.state).toBe("complete")
+    expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("Z")
+    expect((await $`git status --porcelain`.cwd(directory).text()).trim()).toBe("")
+    expect(await rev("refs/heads/X")).toBe("")
+    expect(await rev("Z~1")).toBe(startX)
+    expect((await $`git log -1 --format=%s Z`.cwd(directory).text()).trim()).toBe("work")
+  })
+}, 90_000)
+
+test("a battle branch deleted after the switch is not made again", async () => {
+  const plan = {
+    command: newFile,
+    during: `${toMain} && git branch -qD X`,
+    choice: "move",
+    expect: { from: "X", to: "main", gone: true },
+  } as const
+  await battle(plan, async ({ directory, rev, startMain, turn }) => {
+    expect(turn.state).toBe("complete")
+    expect((await $`git branch --show-current`.cwd(directory).text()).trim()).toBe("main")
+    expect((await $`git status --porcelain`.cwd(directory).text()).trim()).toBe("")
+    expect(await rev("refs/heads/X")).toBe("")
+    expect(await rev("main~1")).toBe(startMain)
+    expect(await $`git show main:notes.txt`.cwd(directory).text()).toBe("a\n")
   })
 }, 90_000)

@@ -471,6 +471,11 @@ export const fr: TranslationResources = {
       "Si vous revenez à {{from}}, le gagnant y est appliqué, comme si vous n’aviez pas changé de branche.",
     applyToBranch: "Appliquer à {{branch}}",
     switchBackTo: "Revenir à {{branch}}",
+    switchedGoneTitle: "Cette bataille s’est déroulée sur {{from}}, mais {{from}} n’existe plus",
+    switchedGoneDetail:
+      "Si vous l’appliquez, seuls les commits de cette bataille sont ajoutés à {{to}}, la branche sur laquelle se trouve maintenant cet espace de travail.",
+    switchedGoneClashDetail:
+      "Si vous l’appliquez, les changements de cette bataille sont ajoutés à {{to}} sous forme de modifications, avec des marqueurs de conflit {{files}}.",
     busyTitle: "Un {{operation}} est en cours",
     busyHelp:
       "Arena applique les modifications gagnantes lorsque le {{operation}} de cet espace est terminé ou annulé.",

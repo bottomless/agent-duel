@@ -11210,15 +11210,21 @@ export const layer: Layer.Layer<
       // on the branch the battle started on, so its files measured against this one carry that
       // branch's own history along. Ask first: replay only the battle's commits onto the branch
       // the trunk is on now, or switch back to the branch the battle ran on and apply there.
-      const switchedFrom =
+      // A branch renamed or deleted since is asked about too, without the way back: switching
+      // back would make it again at the winner's commit and leave the developer's own work behind.
+      const ranOn =
         !winner.branchChanged &&
         winner.branchAtRun !== undefined &&
         !source.detached &&
         canonical.branch !== undefined &&
-        canonical.branch !== winner.branchAtRun &&
-        canonical.head !== frozenHead
+        canonical.branch !== winner.branchAtRun
           ? winner.branchAtRun
           : undefined
+      const ranOnTarget = ranOn
+        ? yield* withGit(inspectBranchTarget({ canonical: root, branch: ranOn })).pipe(Effect.mapError(error))
+        : undefined
+      const ranOnGone = ranOnTarget !== undefined && !(ranOnTarget.valid && ranOnTarget.tip)
+      const switchedFrom = ranOn && (ranOnGone || canonical.head !== frozenHead) ? ranOn : undefined
       const winnerCommits = rawHead !== undefined && rawHead !== frozenHead ? rawHead : undefined
       let moveHere = false
       let switchBack: string | undefined
@@ -11229,10 +11235,10 @@ export const layer: Layer.Layer<
               replayConflicts({ canonical: root, base: frozenHead, tip: winnerCommits, onto: canonical.head }),
             ).pipe(Effect.mapError(error))
           : []
-        const fingerprint = `${switchedFrom}:${canonical.branch}:${canonical.head}`
+        const fingerprint = `${switchedFrom}:${canonical.branch}:${canonical.head}${ranOnGone ? ":gone" : ""}`
         const answer = answerFor(answers, { key: "@switched", fingerprint })
         if (answer?.choice === "move") moveHere = true
-        else if (answer?.choice === "stay") switchBack = switchedFrom
+        else if (answer?.choice === "stay" && !ranOnGone) switchBack = switchedFrom
         else {
           const items: ReviewItem[] = [
             {
@@ -11243,7 +11249,8 @@ export const layer: Layer.Layer<
               to: canonical.branch,
               ...(switchClash.length > 0 ? { clash: [...switchClash] } : {}),
               ...(winnerCommits ? { agentRef: permanentRef, start: frozenHead } : {}),
-              choices: ["move", "stay"],
+              ...(ranOnGone ? { gone: true } : {}),
+              choices: ranOnGone ? ["move"] : ["move", "stay"],
             },
           ]
           return {
@@ -11325,7 +11332,9 @@ export const layer: Layer.Layer<
           skipped.push({
             ref: ref.ref,
             action: "skipped",
-            reason: `${refLabel(ref.ref)} was left as it was; the winner's work went to ${canonical.branch}.`,
+            reason: ranOnGone
+              ? `${refLabel(ref.ref)} no longer exists, so the winner's work went to ${canonical.branch}.`
+              : `${refLabel(ref.ref)} was left as it was; the winner's work went to ${canonical.branch}.`,
           })
           continue
         }
@@ -11425,9 +11434,16 @@ export const layer: Layer.Layer<
       // apply cleanly. Otherwise everything the winner changed lands as edits, with conflict markers
       // where it meets this branch; never the winner's whole copy of a file, which holds the other
       // branch's history too.
+      // A branch renamed with no commit of its own is still at the battle start: it takes the
+      // winner's commits as they are.
       if (moveHere && winnerCommits && switchClash.length === 0 && !checkoutOpen && !checkoutAction) {
-        checkoutAction = { action: "agent_on_yours", start: frozenHead, agent: winnerCommits }
-        checkoutMove = { ref: `refs/heads/${canonical.branch}`, before: canonical.head, how: "agent_on_yours" }
+        if (canonical.head === frozenHead) {
+          checkoutAction = { action: "agent", start: frozenHead, agent: winnerCommits }
+          checkoutMove = { ref: `refs/heads/${canonical.branch}`, before: canonical.head }
+        } else {
+          checkoutAction = { action: "agent_on_yours", start: frozenHead, agent: winnerCommits }
+          checkoutMove = { ref: `refs/heads/${canonical.branch}`, before: canonical.head, how: "agent_on_yours" }
+        }
       }
 
       // Measure the result against the developer's own files: their uncommitted edits, and their

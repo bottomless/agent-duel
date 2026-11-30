@@ -264,6 +264,32 @@ describe("review callout", () => {
     expect(prompt).toContain("not the older work on X");
     expect(prompt).toContain("0123456789ab..refs/battles/x/turn-0/a");
   });
+
+  it("offers no way back to a battle branch that was renamed or deleted", () => {
+    const gone: ArenaReviewItem = {
+      kind: "switched",
+      key: "@switched",
+      fingerprint: "X:Z:c0ffee:gone",
+      from: "X",
+      to: "Z",
+      gone: true,
+      choices: ["move"],
+    };
+    const copy = reviewCallout([gone]);
+    expect(copy.title).toBe("This battle ran on X, but X no longer exists");
+    expect(copy.detail).toBe(
+      "If you apply it, only this battle’s commits are added to Z, the branch this workspace is on now.",
+    );
+    expect(copy.notes).toEqual([]);
+    expect(copy.actions.map((action) => action.label)).toEqual([
+      "Let an agent resolve",
+      "Apply to Z",
+    ]);
+    expect(reviewAnswers([gone], "mine")[0]?.choice).toBe("move");
+    expect(resolvePrompt([{ ...gone, clash: ["notes.txt"] }])).toContain(
+      "Z keeps its own work and gets only the battle's changes",
+    );
+  });
 });
 
 describe("heldResolveStep", () => {

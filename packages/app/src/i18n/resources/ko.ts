@@ -452,6 +452,11 @@ export const ko: TranslationResources = {
     switchedBack: "{{from}}로 다시 전환하면, 전환하지 않았을 때처럼 승자가 그곳에 적용됩니다.",
     applyToBranch: "{{branch}}에 적용",
     switchBackTo: "{{branch}}로 다시 전환",
+    switchedGoneTitle: "이 배틀은 {{from}}에서 실행되었지만 {{from}}은(는) 더 이상 없습니다",
+    switchedGoneDetail:
+      "적용하면 이 배틀의 커밋만 이 워크스페이스가 지금 있는 브랜치 {{to}}에 추가됩니다.",
+    switchedGoneClashDetail:
+      "적용하면 이 배틀의 변경 사항이 충돌 마커와 함께 {{to}}에 편집으로 추가됩니다{{files}}.",
     busyTitle: "{{operation}} 진행 중",
     busyHelp:
       "이 작업 공간의 {{operation}}이 완료되거나 중단되면 Arena가 승자 변경 사항을 적용합니다.",

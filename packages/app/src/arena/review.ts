@@ -184,6 +184,19 @@ function refStory(item: RefItem): ReviewStory {
   };
 }
 
+/** The battle's branch was renamed or deleted: the winner can only go to the branch this workspace is on. */
+function goneStory(item: SwitchedItem): ReviewStory {
+  return {
+    title: i18n.t("arena.switchedGoneTitle", { from: item.from }),
+    note: i18n.t("arena.switchedNote", { to: item.to }),
+    detail: item.clash?.length
+      ? i18n.t("arena.switchedGoneClashDetail", { to: item.to, files: filesNote(item.clash) })
+      : i18n.t("arena.switchedGoneDetail", { to: item.to }),
+    mine: "",
+    winner: i18n.t("arena.applyToBranch", { branch: item.to }),
+  };
+}
+
 function story(item: Exclude<ArenaReviewItem, BusyItem>): ReviewStory {
   switch (item.kind) {
     case "ref":
@@ -199,6 +212,7 @@ function story(item: Exclude<ArenaReviewItem, BusyItem>): ReviewStory {
       };
     }
     case "switched":
+      if (item.gone) return goneStory(item);
       return {
         title: i18n.t("arena.switchedTitle", { from: item.from, to: item.to }),
         note: i18n.t("arena.switchedNote", { to: item.to }),
@@ -280,6 +294,12 @@ function branchRow(item: Exclude<ArenaReviewItem, BusyItem>): ReviewRow[] {
   return [];
 }
 
+/** A battle branch that no longer exists has no way back, so it has no "mine". */
+function calloutModes(single: Exclude<ArenaReviewItem, BusyItem> | undefined): ReviewMode[] {
+  if (single?.kind === "switched" && !single.choices.includes("stay")) return ["resolve", "winner"];
+  return ["resolve", "winner", "mine"];
+}
+
 /** The callout for every item but `busy`, which is a wait rather than a choice. */
 export function reviewCallout(
   items: readonly ArenaReviewItem[],
@@ -308,7 +328,7 @@ export function reviewCallout(
   };
   // An agent is always on offer, and it is the filled button: it keeps the developer's work and
   // asks before removing any of it.
-  const modes: ReviewMode[] = ["resolve", "winner", "mine"];
+  const modes = calloutModes(single);
   return {
     title: told?.title ?? i18n.t("arena.answerNeeded"),
     detail: told?.detail ?? i18n.t("arena.nothingApplied"),
@@ -367,7 +387,7 @@ export function reviewAnswers(
           {
             key: item.key,
             fingerprint: item.fingerprint,
-            choice: mode === "mine" ? "stay" : "move",
+            choice: mode === "mine" && item.choices.includes("stay") ? "stay" : "move",
           },
         ];
       case "busy":
@@ -384,10 +404,15 @@ function switchedLines(item: SwitchedItem): string[] {
     item.agentRef && item.start
       ? ` The winning agent's own commits are ${item.start.slice(0, 12)}..${item.agentRef}.`
       : "";
-  const moved = `The battle ran on ${item.from}, and this workspace is on ${item.to} now.`;
+  const moved = item.gone
+    ? `The battle ran on ${item.from}, which no longer exists, and this workspace is on ${item.to} now.`
+    : `The battle ran on ${item.from}, and this workspace is on ${item.to} now.`;
   if (item.clash?.length) {
+    const goal = item.gone
+      ? `${item.to} keeps its own work and gets only the battle's changes`
+      : `${item.to} gets only the battle's changes, not the older work on ${item.from}`;
     return [
-      `${moved} I applied the winning agent's changes to ${item.to} with conflict markers in ${item.clash.join(", ")}. Resolve them so that ${item.to} gets only the battle's changes, not the older work on ${item.from}.${range}`,
+      `${moved} I applied the winning agent's changes to ${item.to} with conflict markers in ${item.clash.join(", ")}. Resolve them so that ${goal}.${range}`,
     ];
   }
   return [
