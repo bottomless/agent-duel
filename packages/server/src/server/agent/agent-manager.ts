@@ -20,6 +20,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -5180,6 +5181,7 @@ export class AgentManager {
     // Read after the provider has finished and live buffers have flushed. Arena grafts
     // normally append; edits, rewinds and differently coalesced history still need a reset.
     const rows = preserveArenaPrefix ? this.timelineStore.getRows(agent.id) : [];
+    const previous = this.timelineItems(agent.id);
     const appendOnly =
       preserveArenaPrefix &&
       !this.hasInFlightRun(agent.id) &&
@@ -5218,8 +5220,26 @@ export class AgentManager {
         });
       }
     }
-    this.touchUpdatedAt(agent);
+    this.touchIfTimelineChanged(agent, previous);
     this.emitState(agent);
+  }
+
+  /** The items an agent's timeline holds, or none before it has a timeline. */
+  private timelineItems(agentId: string): AgentTimelineItem[] {
+    return this.timelineStore.has(agentId)
+      ? this.timelineStore.getRows(agentId).map((row) => row.item)
+      : [];
+  }
+
+  /**
+   * Reloading the history a chat already holds is not activity. Opening an Arena chat loads its
+   * winner again, and the sidebar, sorted by latest activity, put every opened chat on top.
+   */
+  private touchIfTimelineChanged(
+    agent: ManagedAgent,
+    previous: readonly AgentTimelineItem[],
+  ): void {
+    if (!isDeepStrictEqual(this.timelineItems(agent.id), previous)) this.touchUpdatedAt(agent);
   }
 
   private async primeTimelineFromLegacyProviderHistory(

@@ -348,6 +348,8 @@ neither, so resuming carries the stored attention and the stored last-activity t
 untouched. Forging either makes a background resume look like the user read a workspace and like the
 agent worked in it just now, which rewrites the sidebar timestamp permanently — persisted
 `updatedAt` is what workspace `statusEnteredAt` is re-derived from on the next daemon start.
+Reloading a timeline from provider history, as opening an Arena chat does for its winner, moves
+the last-activity time only when the timeline changed.
 
 The `failed` bucket follows unread `error` attention, not lifecycle status. An agent stays `error`
 until its next turn starts, so reading the chat dismisses the red dot the same way it dismisses the
