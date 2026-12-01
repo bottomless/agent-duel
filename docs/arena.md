@@ -104,7 +104,8 @@ for the base and is skipped with it, and a control plane that does not name its 
   nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
   check of the root before and after a copy does not see a write to a file below it. Without
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
-  that does not fit is left out whole and named.
+  that does not fit is left out whole and named. The packager then leaves out the roots a project
+  can build again (see [Regenerable roots](#regenerable-roots)).
 - **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
   refs are read in the same gated step, from the contestant's host repository, and the bundle is
   written from them in the background; a retry sends the same file. A shallow clone is skipped.
@@ -129,6 +130,30 @@ project that the user names in `projects[].inputRoots` of
 a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
 (`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
 `reads`, because ignored content is where a project keeps its credentials.
+
+<a id="regenerable-roots"></a>
+The `inputs` archive leaves out ignored roots that `openai/gpt-oss-20b` names as regenerable:
+dependencies, a virtual environment, build output, a cache (`research-snapshot/classification.ts`).
+This changes what is stored and nothing else. The checkout, the contestants' worktrees and the
+frozen copy are only read, and the request runs in the collector's worker after the contestants
+started, never in the freeze a side waits for.
+
+- Only the model decides. No local rule names a dependency directory; the list of manifest and
+  lockfile names in that module selects what the model is shown. Do not add a name-based fallback:
+  without an answer every root is kept.
+- The desktop holds no model key. It sends the inventory to the signed-in control plane, which
+  checks the battle is the account's, asks the model, and stores one answer per inventory.
+- The request holds relative paths of candidate roots and of the manifests and lockfiles above
+  them. It never holds an absolute path, a file's content, a size or a digest.
+- A root is never offered when the base tree holds its path, when it holds a Git directory, or
+  when no manifest or lockfile sits above it. A root whose path names checkpoints (`checkpoints`,
+  `checkpoint-500`, `ckpt`), or that holds `.ipynb_checkpoints`, is kept whatever the model
+  answers: saved weights and a notebook's recovery copies cannot be built again, and they often
+  sit under a name such as `cache` or `tmp`. `checkpointPath` protects; it never decides an omission. An answer is refused unless it names an offered
+  root once, a listed category, and a marker offered for that root that the turn's captures hold.
+- The archive's `classification` lists each omitted root with its entry counts, the files it was
+  judged from, and `restoration`. `restoration.verified` is always false: nothing was regenerated
+  or compared. `exactReproduction` is `unavailable` when no lockfile was cited.
 
 The control plane holds each battle to one byte budget across all of its captures and answers a
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's

@@ -1,7 +1,11 @@
 import { createHash } from "node:crypto"
 import { open, type FileHandle } from "node:fs/promises"
 import { z } from "zod"
+import type { Inventory } from "./classification"
 import { collectionPolicySchema } from "./policy"
+
+/** How long the desktop waits for a classification. The control plane gives the model less. */
+const CLASSIFY_TIMEOUT_MS = 45_000
 
 /**
  * The hosted control plane's research snapshot route, `POST /api/research/snapshots`. Every call
@@ -143,7 +147,7 @@ export function allowedUploadURL(value: string, options: { readonly controlPlane
 export class SnapshotTransfer {
   constructor(private readonly options: TransferOptions) {}
 
-  private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>) {
+  private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>, timeoutMs?: number) {
     const response = await (this.options.fetch ?? fetch)(
       `${this.options.url.replace(/\/$/, "")}/api/research/snapshots`,
       {
@@ -151,7 +155,7 @@ export class SnapshotTransfer {
         redirect: "error",
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ action, ...body }),
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
+        signal: AbortSignal.timeout(timeoutMs ?? this.options.timeoutMs ?? 120_000),
       },
     )
     const payload = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
@@ -168,6 +172,21 @@ export class SnapshotTransfer {
 
   policy() {
     return this.call("policy", {}, collectionPolicySchema)
+  }
+
+  /**
+   * Asks the control plane which candidate roots of a battle's inventory a project can build
+   * again. The control plane holds the model key, checks the battle is this account's, and answers
+   * each inventory once. The answer is returned as it came: `classification.ts` validates it.
+   */
+  classify(input: {
+    readonly sourceID: string
+    readonly turnID: string
+    readonly chatID: string
+    readonly projectID: string
+    readonly inventory: Inventory
+  }) {
+    return this.call("classify", { ...input }, z.unknown(), Math.min(this.options.timeoutMs ?? CLASSIFY_TIMEOUT_MS, CLASSIFY_TIMEOUT_MS))
   }
 
   begin(input: CaptureIdentity & {

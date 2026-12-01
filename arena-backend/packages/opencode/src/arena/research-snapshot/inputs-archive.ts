@@ -4,6 +4,19 @@ import { lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises
 import path from "node:path"
 import { pipeline } from "node:stream/promises"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
+import {
+  buildInventory,
+  ClassificationDeferred,
+  CLASSIFIER_MODEL,
+  CLASSIFIER_OMISSION_REASON,
+  decide,
+  requestClassification,
+  restorationOf,
+  type Decision,
+  type Inventory,
+  type LocalInventory,
+} from "./classification"
+import type { SnapshotRepository } from "./git-objects"
 import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
 /**
@@ -19,6 +32,10 @@ import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from ".
  * `agent-duel-inputs-digest.json`, holds the content digest: SHA-256 over one line per entry,
  * `<d|f|l> <mode> <path>\0<SHA-256 of the file bytes or link target, empty for a directory>\n`,
  * in archive order. A reader recomputes it from the entries alone.
+ *
+ * The metadata's `classification` says which roots the classifier left out (`classification.ts`),
+ * what each held, the project files it cited, and what a reader cannot assume about getting the
+ * root back. Each also appears in `omitted` with the reason `regenerable_by_classifier`.
  *
  * External reads, format 1 (`reads`, one per side): the same container. The first entry is
  * `agent-duel-reads.json` with the side's recorded events in order; `blobs/<sha256>` entries follow,
@@ -148,8 +165,28 @@ export interface StagedInputs {
     readonly notStaged: number
     readonly contentDigest: string
     readonly frozenAt: string
+    readonly classification: {
+      readonly status: Decision["status"] | "not_requested"
+      readonly reason?: string
+      readonly model?: string
+      readonly inventoryDigest?: string
+      readonly offered: number
+      readonly omittedRoots: number
+      readonly omittedFiles: number
+      readonly omittedBytes: number
+    }
   }
   readonly exportMs: number
+}
+
+/** How the packager asks which frozen roots a project can build again. */
+export interface InputsClassifier {
+  /** Where the pinned base tree's objects are read from. */
+  readonly repository: SnapshotRepository
+  /** Sends the inventory to the control plane and returns its answer. Rejects when none came. */
+  readonly request: (inventory: Inventory) => Promise<unknown>
+  readonly maxCandidates?: number | undefined
+  readonly maxMarkers?: number | undefined
 }
 
 export interface StagedReads {
@@ -325,6 +362,9 @@ async function readFrozenRecord(source: string) {
  * an oversized or special file and an absolute link are left out and listed, and a root that does
  * not fit the file or byte budget is left out whole, so every root in the archive is complete apart
  * from the omissions it names. Throws `SnapshotSkip` when nothing was frozen.
+ *
+ * With `classifier`, a root the classifier names as regenerable is left out whole and described in
+ * the metadata. Every failure on that path keeps the root. The frozen copy is only read.
  */
 export async function exportInputsArchive(input: {
   /** The directory `inputsSource` names, holding `frozen.json` and the frozen roots. */
@@ -333,6 +373,7 @@ export async function exportInputsArchive(input: {
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  readonly classifier?: InputsClassifier | undefined
 }): Promise<StagedInputs> {
   const started = performance.now()
   const record = await readFrozenRecord(input.source)
@@ -341,9 +382,8 @@ export async function exportInputsArchive(input: {
   const denied = deniedPathMatcher(limits.deniedPaths)
   const base = path.join(input.source, FROZEN_TREE_DIRNAME)
   const omitted: InputOmission[] = [...record.omitted]
-  const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
-  let files = 0
-  let totalBytes = 0
+  type Scanned = Awaited<ReturnType<typeof scanRoot>>
+  const fitting: { readonly root: FrozenRecord["roots"][number]; readonly scanned: Scanned }[] = []
   for (const root of [...record.roots].sort((left, right) => byBytes(left.path, right.path))) {
     if (!safeRelativePath(root.path)) {
       omitted.push({ path: "", reason: "unsafe_path" })
@@ -353,22 +393,78 @@ export async function exportInputsArchive(input: {
       omitted.push({ path: root.path, reason: "denied_path" })
       continue
     }
+    // Each root is measured against the whole budget, so what the classifier leaves out below
+    // frees its share for the roots that stay.
     const scanned = await scanRoot({
       base,
       root: root.path,
       denied,
       limits,
-      remainingFiles: limits.maxFiles - files,
-      remainingBytes: limits.maxTotalBytes - totalBytes,
+      remainingFiles: limits.maxFiles,
+      remainingBytes: limits.maxTotalBytes,
     })
     if (scanned.refused) {
       omitted.push({ path: root.path, reason: scanned.refused })
+      continue
+    }
+    fitting.push({ root, scanned })
+  }
+  const classified = await classifyRoots(input, fitting)
+  const left = new Map(classified.decision.omit.map((omission) => [omission.path, omission]))
+  // A cited manifest or lockfile that is itself an ignored file is taken first, so the budget
+  // cannot drop the evidence an omission stands on.
+  const evidence = new Set(
+    classified.decision.omit.flatMap((omission) => omission.evidence.filter((marker) => marker.source === "staged_inputs").map((marker) => marker.path)),
+  )
+  const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
+  const leftOut: Record<string, unknown>[] = []
+  let files = 0
+  let totalBytes = 0
+  let omittedFiles = 0
+  let omittedBytes = 0
+  for (const { root, scanned } of [...fitting].sort((a, b) => Number(evidence.has(b.root.path)) - Number(evidence.has(a.root.path)))) {
+    const omission = left.get(root.path)
+    if (omission) {
+      const directories = scanned.entries.filter((entry) => entry.kind === "directory").length
+      const symlinks = scanned.entries.filter((entry) => entry.kind === "symlink").length
+      omitted.push({ path: root.path, reason: CLASSIFIER_OMISSION_REASON, bytes: scanned.bytes })
+      leftOut.push({
+        path: root.path,
+        category: omission.category,
+        entries: scanned.entries.length,
+        files: scanned.entries.length - directories - symlinks,
+        directories,
+        symlinks,
+        bytes: scanned.bytes,
+        restoration: restorationOf(omission),
+      })
+      omittedFiles += scanned.files
+      omittedBytes += scanned.bytes
+      continue
+    }
+    if (files + scanned.files > limits.maxFiles) {
+      omitted.push({ path: root.path, reason: "too_many_files" })
+      continue
+    }
+    if (totalBytes + scanned.bytes > limits.maxTotalBytes) {
+      omitted.push({ path: root.path, reason: "total_too_large" })
       continue
     }
     files += scanned.files
     totalBytes += scanned.bytes
     omitted.push(...scanned.omitted)
     accepted.push({ root, entries: scanned.entries })
+  }
+  accepted.sort((a, b) => byBytes(a.root.path, b.root.path))
+  leftOut.sort((a, b) => byBytes(String(a.path), String(b.path)))
+  const summary: StagedInputs["diagnostics"]["classification"] = {
+    status: classified.status,
+    ...(classified.decision.reason ? { reason: classified.decision.reason } : {}),
+    ...(classified.local ? { model: CLASSIFIER_MODEL, inventoryDigest: classified.local.digest } : {}),
+    offered: classified.local?.inventory.candidates.length ?? 0,
+    omittedRoots: leftOut.length,
+    omittedFiles,
+    omittedBytes,
   }
   const entries = accepted.flatMap((root) => root.entries)
   const directories = entries.filter((entry) => entry.kind === "directory").length
@@ -390,6 +486,13 @@ export async function exportInputsArchive(input: {
     omittedByReason,
     notStaged: record.notStaged.slice(0, MAX_LISTED_OMISSIONS),
     notStagedTotal: record.notStaged.length,
+    classification: {
+      ...summary,
+      // Roots that were never offered to the classifier, and offered roots that stayed, with the reason.
+      protected: (classified.local?.protected ?? []).slice(0, MAX_LISTED_OMISSIONS),
+      kept: classified.decision.kept.slice(0, MAX_LISTED_OMISSIONS),
+      omitted: leftOut,
+    },
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
   }
@@ -454,9 +557,66 @@ export async function exportInputsArchive(input: {
       notStaged: record.notStaged.length,
       contentDigest,
       frozenAt: record.frozenAt,
+      classification: summary,
     },
     exportMs: Math.round(performance.now() - started),
   }
+}
+
+/**
+ * Asks the classifier about the roots that fit the archive. Only a deferred request rejects, so
+ * the job is tried again later; every other failure returns a decision that keeps every root.
+ */
+async function classifyRoots(
+  input: { readonly source: string; readonly baseTree: string; readonly classifier?: InputsClassifier | undefined },
+  fitting: readonly {
+    readonly root: FrozenRecord["roots"][number]
+    readonly scanned: { readonly entries: readonly ScannedEntry[]; readonly omitted: readonly InputOmission[] }
+  }[],
+): Promise<{ readonly status: Decision["status"] | "not_requested"; readonly decision: Decision; readonly local?: LocalInventory }> {
+  const none = (status: Decision["status"] | "not_requested", reason?: string) => ({
+    status,
+    decision: { status: "unavailable" as const, ...(reason ? { reason } : {}), omit: [], kept: [] },
+  })
+  const classifier = input.classifier
+  if (!classifier) return none("not_requested")
+  let local: LocalInventory
+  try {
+    local = await buildInventory({
+      roots: fitting.map(({ root, scanned }) => ({
+        path: root.path,
+        type: root.type,
+        holdsRepository: scanned.omitted.some((omission) => omission.reason === "git_admin"),
+        holdsNotebookCheckpoints: scanned.entries.some(
+          (entry) => entry.kind === "directory" && path.posix.basename(entry.path).toLowerCase() === ".ipynb_checkpoints",
+        ),
+      })),
+      repository: classifier.repository,
+      baseTree: input.baseTree,
+      ...(classifier.maxCandidates === undefined ? {} : { maxCandidates: classifier.maxCandidates }),
+      ...(classifier.maxMarkers === undefined ? {} : { maxMarkers: classifier.maxMarkers }),
+    })
+  } catch {
+    return none("unavailable", "inventory_failed")
+  }
+  const stagedFiles = new Set(
+    fitting.filter(({ root, scanned }) => root.type === "file" && scanned.entries.length === 1).map(({ root }) => root.path),
+  )
+  const capturedMarker = (marker: { readonly path: string }, source: "base_tree" | "staged_inputs") =>
+    source === "base_tree" || stagedFiles.has(marker.path)
+  if (local.inventory.candidates.length === 0) {
+    const decision = decide({ local, capturedMarker })
+    return { status: decision.status, decision, local }
+  }
+  let answer: Awaited<ReturnType<typeof requestClassification>>
+  try {
+    answer = await requestClassification({ source: input.source, local, request: classifier.request })
+  } catch (error) {
+    if (error instanceof ClassificationDeferred) throw error.original
+    answer = { failure: "classifier_error" }
+  }
+  const decision = decide({ local, response: answer.response, failure: answer.failure, capturedMarker })
+  return { status: decision.status, decision, local }
 }
 
 const EVENTS: readonly RecordedInput["event"][] = ["bound", "read", "attachment", "offered", "unrecorded"]

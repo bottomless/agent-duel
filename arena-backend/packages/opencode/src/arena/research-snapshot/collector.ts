@@ -2,9 +2,11 @@ import { createHash } from "node:crypto"
 import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
+import { ClassificationDeferred, CLASSIFIER_MODEL } from "./classification"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import {
   exportInputsArchive,
+  type InputsClassifier,
   exportReadsArchive,
   inputsSource,
   READS_LOG_NAME,
@@ -379,6 +381,7 @@ export class SnapshotCollector {
                 limits,
                 destination,
                 engine,
+                classifier: this.classifier(job, policy),
               })
             : await exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),
@@ -433,6 +436,39 @@ export class SnapshotCollector {
       if (error instanceof SnapshotSkip) return this.skip(job, error.reason, error.detail)
       if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
       throw error
+    }
+  }
+
+  /**
+   * The classifier for a turn's staged inputs, when the control plane names the model this build
+   * validates answers of. It runs here, in the background worker, long after the contestants
+   * started; a slow or failed answer only keeps more in the archive.
+   */
+  private classifier(job: SnapshotJob, policy: CollectionPolicy): InputsClassifier | undefined {
+    const offered = policy.classification
+    if (offered?.model !== CLASSIFIER_MODEL) return undefined
+    return {
+      repository: repository(job),
+      maxCandidates: offered.maxCandidates,
+      maxMarkers: offered.maxMarkers,
+      request: async (inventory) => {
+        try {
+          return await this.options.transfer.classify({
+            sourceID: this.options.sourceID,
+            turnID: job.turnID,
+            chatID: job.chatID,
+            projectID: job.projectID,
+            inventory,
+          })
+        } catch (error) {
+          // The battle's research records have not arrived yet, or collection went off: the job
+          // waits, as an upload would, and no attempt is counted.
+          if (error instanceof SnapshotTransferError && (error.code === "battle_not_ready" || error.code === "collection_disabled")) {
+            throw new ClassificationDeferred(error)
+          }
+          throw error
+        }
+      },
     }
   }
 
