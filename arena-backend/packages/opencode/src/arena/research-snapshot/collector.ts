@@ -15,6 +15,7 @@ import {
 import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { exportSidePatch } from "./patch"
 import { verifyRepoBundle } from "./repo-bundle"
+import type { KondoDetector } from "./regenerable"
 import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy } from "./policy"
 import { SnapshotTransferError, type CaptureIdentity, type SnapshotTransfer, type UploadedPart } from "./transfer"
 
@@ -45,6 +46,8 @@ export interface CollectorOptions {
    * packaged only after it, so the package never races the record's last write.
    */
   readonly recorded?: (turnID: string, side: "a" | "b") => Promise<void>
+  /** Answers the staged inputs' classifier in place of the shipped Kondo helper. */
+  readonly detector?: KondoDetector
   readonly now?: () => number
   readonly random?: () => number
 }
@@ -379,6 +382,8 @@ export class SnapshotCollector {
                 limits,
                 destination,
                 engine,
+                // The base job is done, so its tree is pinned in this repository.
+                regenerable: { repository: repository(job), detector: this.options.detector },
               })
             : await exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),

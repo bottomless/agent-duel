@@ -104,7 +104,8 @@ for the base and is skipped with it, and a control plane that does not name its 
   nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
   check of the root before and after a copy does not see a write to a file below it. Without
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
-  that does not fit is left out whole and named.
+  that does not fit is left out whole and named. Dependency and build directories are left out of
+  the archive too ([below](#regenerable-directories)).
 - **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
   refs are read in the same gated step, from the contestant's host repository, and the bundle is
   written from them in the background; a retry sends the same file. A shallow clone is skipped.
@@ -129,6 +130,43 @@ project that the user names in `projects[].inputRoots` of
 a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
 (`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
 `reads`, because ignored content is where a project keeps its credentials.
+
+<a id="regenerable-directories"></a>
+The `inputs` archive leaves out a frozen directory root that
+[Kondo](https://github.com/tbillington/kondo) names as a project's dependency or build directory
+(`research-snapshot/regenerable.ts`). This decides what is stored and nothing else: the checkout,
+both contestants' worktrees and the frozen copy keep every file. Only Kondo identifies a project
+and its artifact directories. Do not add a directory name or a language rule to the engine; the
+`agent-duel-kondo` helper (`arena-backend/packages/kondo-detector`) links one pinned `kondo-lib` and
+never calls its `clean`. The desktop build ships the helper beside the engine, and
+`npm run dev:desktop` builds it for a source run, so both need Rust.
+
+The evidence is the starting environment: the pinned base tree's directory listings and the freeze's
+record of ignored roots, never the live checkout. Kondo's scan stops at the first project on the way
+down, so the engine asks about every directory above a candidate on its own: a `node_modules` in a
+workspace package is found under a Cargo root. For each such directory it builds one shallow probe
+of the directory's own entries, files and directories by name, and the helper scans that probe once.
+Kondo then sees all of a directory's markers together and picks the type itself. Do not probe one
+marker at a time: a directory with `Cargo.toml` and `package.json` would lose both `target` and
+`node_modules`, where Kondo picks one project, and a marker that is a directory, such as React
+Native's `ios` and `android`, would never match. Where several types match, the pick follows the
+order Kondo lists the probe in, as it does on a real directory. A probe never goes below the
+directory's entries and its links lead nowhere.
+
+A root is left out only when its whole path is one of the artifact directories of the project Kondo
+picked for the nearest such directory. The engine's own checks can only keep more. A directory with
+an entry of unknown kind gets no probe, and its candidates stay. So do a path the base tree also
+holds, a root with a `.git` in it, and a root whose inventory does not finish. Recovery data stays
+whatever Kondo says, because nothing rebuilds it: Jupyter's `.ipynb_checkpoints`, also inside
+another root, Unreal's `Saved` and Unity's `MemoryCaptures` (`RECOVERY_DATA`). Any classifier
+failure, a missing helper included, keeps every root.
+
+Each omission is in the archive's metadata under `regenerable` and in `omitted` as
+`regenerable_kondo`: the project type Kondo picked, the helper's and `kondo-lib`'s versions, a
+count and metadata digest of what the root held, and the lockfile-like files the capture has. The
+record identifies a directory. Nobody ran an install or a build, so `restoration.verified` is always
+false, and nothing checked that a listed lockfile pins the omitted directory. The toolchain, the
+registries and any hand edit inside an omitted directory are not captured.
 
 The control plane holds each battle to one byte budget across all of its captures and answers a
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's

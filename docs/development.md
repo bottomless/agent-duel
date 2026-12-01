@@ -7,6 +7,9 @@ does not install Bun or provide an OpenRouter key.
 
 - Node.js 22 with npm
 - Bun 1.4.4 for `arena-backend`, the version its `package.json` names in `packageManager`
+- Rust (stable, with `cargo`) for the Kondo helper research snapshots use
+  ([arena](arena.md#regenerable-directories)). `npm run dev:desktop` builds it and only warns when
+  `cargo` is missing; the macOS desktop build fails without it
 - An OpenRouter API key for battles
 
 Run `npm install` after cloning and after each pull. Every daemon build (`npm run build:server`,

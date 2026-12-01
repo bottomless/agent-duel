@@ -324,6 +324,8 @@ export class SnapshotInputs {
       const roots: FrozenRecord["roots"][number][] = []
       const omitted: InputOmission[] = []
       const notStaged: InputOmission[] = []
+      // Null-prototype: a path is a key here, and `__proto__` is a legal file name.
+      const kinds: Record<string, FreezeEntry["type"]> = Object.create(null)
       // One allowance for every root that has to be copied byte for byte, so a filesystem without
       // copy-on-write costs a battle a bounded amount of disk and time before its tools open.
       const allowance = this.options.plainCopy ?? { bytes: PLAIN_COPY_BYTES, files: PLAIN_COPY_FILES, ms: PLAIN_COPY_MS }
@@ -338,6 +340,7 @@ export class SnapshotInputs {
           ;(entry.state === "copied" ? omitted : notStaged).push({ path: "", reason: "unsafe_path" })
           continue
         }
+        kinds[relative] = entry.type
         if (entry.state !== "copied") {
           notStaged.push({ path: relative, reason: entry.omissionReason ?? "omitted" })
           continue
@@ -376,6 +379,7 @@ export class SnapshotInputs {
         roots,
         omitted,
         notStaged,
+        kinds,
       }
       await writeFile(path.join(partial, FROZEN_RECORD_NAME), `${JSON.stringify(frozen)}\n`, { mode: 0o600 })
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
