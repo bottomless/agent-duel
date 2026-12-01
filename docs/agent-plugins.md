@@ -39,7 +39,7 @@ the user's own setup only when they chose it:
 
 | Entry                                                    | Files                                                                                                                    | Default |
 | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
-| This project's instructions (`instructions:project`)     | The project's `AGENTS.md`, or its `CLAUDE.md` where it has none                                                          | On      |
+| This project's instructions (`instructions:project`)     | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder                                 | On      |
 | Your own instructions and skills (`instructions:global`) | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it; skills in `~/.claude/skills` and `~/.agents/skills` | Off     |
 
 The project entry is pending like a project plugin, so the line below the composer asks once, and
@@ -47,15 +47,24 @@ its files keep loading until the user turns them off. The global entry is never 
 switched off in the global review and in Settings until the user turns it on, and switching it is
 not the global review. Skills in a project's `.claude/skills` and `.agents/skills` have no switch.
 
+A subfolder's file loads mid-turn, when the agent reads a file in or below that folder
+(`tool/plugin/read.ts` in core), so the switch has to stop that path too. The daemon lists the
+subfolder files with `git ls-files`, and a project with only subfolder files still gets the entry.
+
+Files an `opencode.json` names in `instructions` follow the switch of the config that names them:
+the project's for a config inside the project, the global one for the user's OpenCode config. Config
+from anywhere else, such as `OPENCODE_CONFIG`, still loads its files.
+
 The daemon writes each scope's switch as `agent-duel.json` (`{ "instructions": boolean }`) into the
 imported folder, also when it holds no plugins; `config/imported-setup.ts` in the engine's core
 reads it, and the instruction and skill discovery follow it without a restart. A missing file means
 the defaults above. Without `AGENT_DUEL_IMPORTED_CONFIG`, upstream discovery applies, except that
 `CLAUDE.md` never loads (`routeOptions` in `arena-backend/packages/opencode/src/server/server.ts`).
 
-Each side's run records what its prompt loaded (`loadedSetup`, `arena/loaded-setup.ts`): the
-instruction files by scope and project- or `~/`-relative path with a hash of their text, and the
-skill names by scope. It carries no file text or absolute path, since runs mirror to research.
+Each side's run records what it loaded (`loadedSetup`, `arena/loaded-setup.ts`): the instruction
+files by scope and project- or `~/`-relative path with a hash of their text, and the skill names by
+scope. Its prompt sets the record, and the subfolder files its sessions loaded join it when the
+run ends. It carries no file text or absolute path, since runs mirror to research.
 
 ## Decisions
 
