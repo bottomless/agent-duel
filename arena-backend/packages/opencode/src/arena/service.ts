@@ -71,7 +71,7 @@ import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
 import { canonicalizeTranscriptPaths } from "./canonical-path"
-import { captureLoadedSetup } from "./loaded-setup"
+import { captureLoadedSetup, turnInstructions, withTurnInstructions } from "./loaded-setup"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import {
   arenaTurnEnvironments,
@@ -5421,15 +5421,15 @@ export const layer: Layer.Layer<
         }),
       )
       // Beside the prompt, not before it: the record must never delay or fail a side.
-      if (prompt) {
-        yield* captureLoadedSetup(locations, run.worktree.directory).pipe(
-          Effect.flatMap((loadedSetup) => promise(() => store.updateRun(run.runID, { loadedSetup }))),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("Arena could not record the side's loaded setup", { runID: run.runID, cause }),
-          ),
-          Effect.forkIn(scope),
-        )
-      }
+      const promptSetup = prompt
+        ? yield* captureLoadedSetup(locations, run.worktree.directory).pipe(
+            Effect.flatMap((loadedSetup) => promise(() => store.updateRun(run.runID, { loadedSetup }))),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not record the side's loaded setup", { runID: run.runID, cause }),
+            ),
+            Effect.forkIn(scope),
+          )
+        : undefined
       const beforeDispatch = yield* promise(() => store.turn(run.turnID))
       if (beforeDispatch?.state === "stopping" || beforeDispatch?.state === "early_selected") return Exit.void
       if (prompt) yield* allowReading(run.worktree.directory, run.sessionID, prompt.readable)
@@ -5518,6 +5518,25 @@ export const layer: Layer.Layer<
         )
       }
       yield* promise(() => store.updateRun(run.runID, { completedAt: new Date() }))
+      // A read can add a folder's AGENTS.md mid-turn, after the prompt-time record was taken.
+      yield* Effect.gen(function* () {
+        // A turn can end before the prompt's record is written, which would then replace this one.
+        if (promptSetup) yield* Fiber.await(promptSetup)
+        const stored = yield* promise(() => store.run(run.runID))
+        if (!stored?.loadedSetup) return
+        const messages = yield* Effect.forEach([stored.rootSessionID, ...stored.descendantSessionIDs], (sessionID) =>
+          inDirectory(run.worktree.directory, sessions.canonicalMessages(SessionID.make(sessionID))),
+        )
+        const next = withTurnInstructions(
+          stored.loadedSetup,
+          turnInstructions(run.worktree.directory, messages.flat()),
+        )
+        if (next !== stored.loadedSetup) yield* promise(() => store.updateRun(run.runID, { loadedSetup: next }))
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not record the side's turn instructions", { runID: run.runID, cause }),
+        ),
+      )
       yield* settleChildren(run).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Arena could not stop a contestant's child agents", { runID: run.runID, cause }),
