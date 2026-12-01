@@ -81,6 +81,8 @@ const start = Effect.fnUntraced(function* (ctx = host()) {
 })
 
 const configured = (instructions: string[]) => new Document({ type: "document", info: new Info({ instructions }) })
+const configuredIn = (file: string, instructions: string[]) =>
+  new Document({ type: "document", path: AbsolutePath.make(file), info: new Info({ instructions }) })
 
 const readFailure = (tag: "NotFound" | "Unknown", code: string, file: string) =>
   PlatformError.systemError({
@@ -201,6 +203,72 @@ describe("InstructionDiscovery", () => {
 })
 
 describe("ConfigInstructionPlugin.Plugin", () => {
+  it.live("follows Agent Duel's switches for the files a project's or the user's config names", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const checkout = path.join(tmp.path, "repo")
+        // A battle slot: its own root, inside the checkout whose config the upward walk also finds.
+        const slot = path.join(checkout, ".agent-duel", "worktrees", "w", "generation-1-a")
+        const checkoutRules = path.join(slot, "CONTRIBUTING.md")
+        const slotRules = path.join(slot, "STYLE.md")
+        const personalRules = path.join(global, "notes.md")
+        const explicitRules = path.join(tmp.path, "team.md")
+        const configs = {
+          checkout: path.join(checkout, "opencode.json"),
+          slot: path.join(slot, ".opencode", "opencode.json"),
+          personal: path.join(global, "opencode.json"),
+          // Outside the walk, as OPENCODE_CONFIG can name.
+          explicit: path.join(tmp.path, "elsewhere", "explicit.json"),
+        }
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            for (const file of Object.values(configs)) {
+              await fs.mkdir(path.dirname(file), { recursive: true })
+              await fs.writeFile(file, "{}")
+            }
+            await fs.writeFile(checkoutRules, "checkout rules")
+            await fs.writeFile(slotRules, "slot rules")
+            await fs.writeFile(personalRules, "personal rules")
+            await fs.writeFile(explicitRules, "team rules")
+          })
+          const config = yield* Config.Test
+          yield* config.setEntries([
+            configuredIn(configs.checkout, [checkoutRules]),
+            configuredIn(configs.slot, [slotRules]),
+            configuredIn(configs.personal, [personalRules]),
+            configuredIn(configs.explicit, [explicitRules]),
+          ])
+          yield* config.setSetup({ project: false, global: false })
+          const events = yield* PubSub.unbounded<ReturnType<typeof configUpdated>>()
+          const discovery = yield* start(host({ event: { subscribe: () => Stream.fromPubSub(events) } }))
+          const off = (yield* readInitial(yield* discovery.load())).text
+          expect(off).toBe(`Instructions from: ${explicitRules}\nteam rules`)
+
+          yield* config.setSetup({ project: true, global: true })
+          yield* triggerAndWait(PubSub.publish(events, configUpdated()).pipe(Effect.asVoid))
+          const on = (yield* readInitial(yield* discovery.load())).text
+          for (const rules of ["checkout rules", "slot rules", "personal rules", "team rules"]) {
+            expect(on).toContain(rules)
+          }
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home: tmp.path,
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location({ directory: AbsolutePath.make(slot) }, { projectDirectory: AbsolutePath.make(slot) }),
+                ),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("follows Agent Duel's switches for project and global files", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((tmp) => {
