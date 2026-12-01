@@ -1,15 +1,22 @@
 import type { Database } from "bun:sqlite"
 import { ARCHIVE_FORMAT_VERSION } from "./archive"
+import { INPUTS_FORMAT_VERSION, READS_FORMAT_VERSION, turnKey } from "./inputs-archive"
 import { PATCH_FORMAT_VERSION } from "./patch"
+import { REPO_FORMAT_VERSION } from "./repo-bundle"
 
 /**
  * Durable research snapshot jobs, in the same SQLite database as the canonical Arena records.
  * `observe` runs inside the local write transaction, so a turn admitted for collection and its
  * job commit together, and a turn removed before it ran takes its job with it. A failure here
  * rolls back only the job, never the canonical write.
+ *
+ * A turn has one `base` job (the frozen tree), one `inputs` job (the staged ignored roots) and one
+ * `repo` job (the history bundle), both admitted once frozen, and per side a `side` job (the patch)
+ * and a `reads` job (the external inputs recorded while it ran). Everything but `base` waits for
+ * the base and is skipped with it.
  */
 
-export type JobKind = "base" | "side"
+export type JobKind = "base" | "side" | "inputs" | "reads" | "repo"
 export type JobState =
   | "pending"
   | "staged"
@@ -39,6 +46,7 @@ export interface SnapshotJob {
   readonly baseTree: string
   readonly anchorRef: string
   readonly anchorCommit: string
+  /** A side's ending tree. On a `reads` job, the key of the finalization it follows, not a tree ID. */
   readonly endTree: string | null
   readonly epoch: number
   readonly formatVersion: number
@@ -88,6 +96,18 @@ export function baseJobID(turnID: string) {
 
 export function sideJobID(turnID: string, side: string) {
   return `side:${turnID}:${side}`
+}
+
+export function inputsJobID(turnID: string) {
+  return `inputs:${turnID}`
+}
+
+export function readsJobID(turnID: string, side: string) {
+  return `reads:${turnID}:${side}`
+}
+
+export function repoJobID(turnID: string) {
+  return `repo:${turnID}`
 }
 
 export class SnapshotJobs {
@@ -201,32 +221,91 @@ export class SnapshotJobs {
     if (!turnID || !side || !endTree || !endCommit || !resultRef || !run.refVerifiedAt) return
     const base = this.get(baseJobID(turnID))
     if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return
-    const jobID = sideJobID(turnID, side)
-    const existing = this.get(jobID)
     const now = this.now()
-    if (existing?.endTree === endTree) return
-    if (existing) {
-      // A reply finalized the side again. The new result supersedes the old one; work on the
-      // previous epoch finds its row changed and drops its result.
+    // The side's recorded external inputs follow its finalization, not its tree: a reply that
+    // finalizes the side again packages the whole record again with whatever it read since, also
+    // when the reply changed no file. Each finalization verifies the result ref anew, so that
+    // moment is the key. The collector waits for the record's writes before it packages.
+    const finalized = `${endTree}@${JSON.stringify(run.refVerifiedAt)}`
+    for (const job of [
+      { jobID: sideJobID(turnID, side), kind: "side", formatVersion: PATCH_FORMAT_VERSION, key: endTree },
+      { jobID: readsJobID(turnID, side), kind: "reads", formatVersion: READS_FORMAT_VERSION, key: finalized },
+    ] as const) {
+      const existing = this.get(job.jobID)
+      if (existing?.endTree === job.key) continue
+      if (existing) {
+        // A reply finalized the side again. The new result supersedes the old one; work on the
+        // previous epoch finds its row changed and drops its result.
+        this.database
+          .query(
+            `UPDATE arena_snapshot_jobs SET end_tree = ?, anchor_ref = ?, anchor_commit = ?, epoch = epoch + 1,
+            state = 'pending', reason = NULL, detail = NULL, attempts = 0, next_attempt = ?, staged_path = NULL,
+            staged_bytes = NULL, staged_sha256 = NULL, staged_meta = NULL, capture_id = NULL, parts = NULL,
+            updated_at = ? WHERE job_id = ?`,
+          )
+          .run(job.key, resultRef, endCommit, now, now, job.jobID)
+        continue
+      }
       this.database
         .query(
-          `UPDATE arena_snapshot_jobs SET end_tree = ?, anchor_ref = ?, anchor_commit = ?, epoch = epoch + 1,
-          state = 'pending', reason = NULL, detail = NULL, attempts = 0, next_attempt = ?, staged_path = NULL,
-          staged_bytes = NULL, staged_sha256 = NULL, staged_meta = NULL, capture_id = NULL, parts = NULL,
-          updated_at = ? WHERE job_id = ?`,
+          `INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
+          project_id, project_root, git_dir, side, base_tree, anchor_ref, anchor_commit, end_tree, format_version,
+          engine, state, next_attempt, admitted_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
         )
-        .run(endTree, resultRef, endCommit, now, now, jobID)
-      return
+        .run(
+          job.jobID,
+          job.kind,
+          base.partition,
+          base.accountID,
+          base.destination,
+          turnID,
+          base.chatID,
+          base.projectID,
+          base.projectRoot,
+          base.gitDir,
+          side,
+          base.baseTree,
+          resultRef,
+          endCommit,
+          job.key,
+          job.formatVersion,
+          base.engine,
+          now,
+          now,
+          now,
+        )
     }
+  }
+
+  /** The repository of a turn this partition collects, or undefined for any other turn. */
+  repositoryOf(turnID: string) {
+    const base = this.get(baseJobID(turnID))
+    if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return undefined
+    return { root: base.projectRoot, ...(base.gitDir ? { gitDir: base.gitDir } : {}) }
+  }
+
+  /**
+   * Admits the turn's staged inputs or history bundle once frozen on disk, or records why it was
+   * not. Called outside any canonical write, after the freeze. False when the turn has no base job
+   * in this partition (BYOK, another account, a turn removed meanwhile) or was admitted already.
+   */
+  admitFrozen(kind: "inputs" | "repo", turnID: string, skip?: { readonly reason: string; readonly detail: string }) {
+    const base = this.get(baseJobID(turnID))
+    if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return false
+    const jobID = kind === "inputs" ? inputsJobID(turnID) : repoJobID(turnID)
+    if (this.get(jobID)) return false
+    const now = this.now()
     this.database
       .query(
         `INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
-        project_id, project_root, git_dir, side, base_tree, anchor_ref, anchor_commit, end_tree, format_version,
-        engine, state, next_attempt, admitted_at, updated_at)
-        VALUES (?, 'side', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)`,
+        project_id, project_root, git_dir, side, base_tree, anchor_ref, anchor_commit, format_version, engine,
+        state, reason, detail, next_attempt, admitted_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         jobID,
+        kind,
         base.partition,
         base.accountID,
         base.destination,
@@ -235,17 +314,38 @@ export class SnapshotJobs {
         base.projectID,
         base.projectRoot,
         base.gitDir,
-        side,
         base.baseTree,
-        resultRef,
-        endCommit,
-        endTree,
-        PATCH_FORMAT_VERSION,
+        base.anchorRef,
+        base.anchorCommit,
+        kind === "inputs" ? INPUTS_FORMAT_VERSION : REPO_FORMAT_VERSION,
         base.engine,
+        skip ? "skipping" : "pending",
+        skip?.reason ?? null,
+        skip?.detail.slice(0, 512) ?? null,
         now,
         now,
         now,
       )
+    return true
+  }
+
+  /**
+   * The local source directory of every `inputs`, `repo` and `reads` job of this partition, as
+   * `<turn key>/<inputs|repo|reads-a|reads-b>`, with whether the job still needs it.
+   */
+  sources() {
+    const rows = this.database
+      .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, [string]>(
+        `SELECT turn_id AS turnID, kind, side, state, updated_at AS updatedAt FROM arena_snapshot_jobs
+        WHERE partition = ? AND kind IN ('inputs', 'repo', 'reads')`,
+      )
+      .all(this.scope.partition)
+    return new Map(
+      rows.map((row) => [
+        `${turnKey(row.turnID)}/${row.kind === "reads" ? `reads-${row.side}` : row.kind}`,
+        { active: !TERMINAL_STATES.includes(row.state), updatedAt: row.updatedAt },
+      ]),
+    )
   }
 
   private cancelTurn(turnID: string, reason: string) {

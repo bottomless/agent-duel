@@ -1,10 +1,20 @@
 import { createHash } from "node:crypto"
-import { mkdir, readdir, rm, stat } from "node:fs/promises"
+import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
+import {
+  exportInputsArchive,
+  exportReadsArchive,
+  inputsSource,
+  READS_LOG_NAME,
+  readsSource,
+  repoSource,
+  sourcesDirectory,
+} from "./inputs-archive"
 import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { exportSidePatch } from "./patch"
+import { verifyRepoBundle } from "./repo-bundle"
 import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy } from "./policy"
 import { SnapshotTransferError, type CaptureIdentity, type SnapshotTransfer, type UploadedPart } from "./transfer"
 
@@ -13,6 +23,7 @@ const MAX_EXPORT_RETRY_MS = 15 * 60_000
 const BASE_WAIT_MS = 15_000
 const POLICY_TTL_MS = 5 * 60_000
 const IDLE_CHECK_MS = 5 * 60_000
+const SOURCE_SWEEP_MS = 60 * 60_000
 
 export interface CollectorWarning {
   readonly jobID: string
@@ -29,13 +40,27 @@ export interface CollectorOptions {
   /** `$PASEO_HOME/arena/research-snapshots`; staged files live in its `staging` directory. */
   readonly directory: string
   readonly warn: (warning: CollectorWarning) => void
+  /**
+   * Resolves once every external input recorded so far for the side is on disk. A side's reads are
+   * packaged only after it, so the package never races the record's last write.
+   */
+  readonly recorded?: (turnID: string, side: "a" | "b") => Promise<void>
   readonly now?: () => number
   readonly random?: () => number
 }
 
 function stagingName(job: SnapshotJob) {
   const hash = createHash("sha256").update(job.jobID).digest("hex").slice(0, 32)
-  return `${hash}-e${job.epoch}.${job.kind === "base" ? "tar.zst" : "patch"}`
+  return `${hash}-e${job.epoch}.${job.kind === "side" ? "patch" : "tar.zst"}`
+}
+
+/** The staged inputs, history bundle and external reads, which only a control plane that names their format takes. */
+function extended(job: Pick<SnapshotJob, "kind">): job is { readonly kind: "inputs" | "reads" | "repo" } {
+  return job.kind === "inputs" || job.kind === "reads" || job.kind === "repo"
+}
+
+function accepts(policy: CollectionPolicy, job: Pick<SnapshotJob, "kind" | "formatVersion">) {
+  return !extended(job) || policy.formatVersions?.[job.kind] === job.formatVersion
 }
 
 function repository(job: SnapshotJob): SnapshotRepository {
@@ -52,7 +77,8 @@ function identity(job: SnapshotJob, sourceID: string): CaptureIdentity {
     ...(job.side ? { side: job.side } : {}),
     formatVersion: job.formatVersion,
     baseTree: job.baseTree,
-    ...(job.endTree ? { endTree: job.endTree } : {}),
+    // A reads job keeps its side's ending tree only to follow a newer result; it is no part of its identity.
+    ...(job.kind === "side" && job.endTree ? { endTree: job.endTree } : {}),
     epoch: job.epoch,
   }
 }
@@ -78,6 +104,7 @@ export class SnapshotCollector {
   private readonly shutdown = new AbortController()
   private closed = false
   private reconciled = false
+  private sourcesSweptAt = -Infinity
   private policy: { readonly value: CollectionPolicy; readonly at: number } | undefined
   private readonly now: () => number
   private readonly staging: string
@@ -137,15 +164,57 @@ export class SnapshotCollector {
       await this.removeStaged(expired.stagedPath)
       this.options.warn({ jobID: expired.jobID, state: "expired", reason: "local_expiry" })
     }
+    await this.sweepSources(localExpiryMs).catch(() => undefined)
     if (this.reconciled) return
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
     // a crash left half written, goes.
     const keep = this.options.jobs.referencedStagingFiles()
     for (const name of await readdir(this.staging).catch(() => [] as string[])) {
       const file = path.join(this.staging, name)
-      if (!keep.has(file)) await rm(file, { force: true }).catch(() => undefined)
+      if (!keep.has(file)) await rm(file, { recursive: true, force: true }).catch(() => undefined)
     }
     this.reconciled = true
+  }
+
+  /**
+   * Removes the local copies no job needs any more, at most once an hour. A finished `inputs` or
+   * `repo` job has no further use for its frozen copy. A side's `reads` record stays for the local expiry,
+   * because a reply can finalize the side again and package the record again; so does a directory
+   * with no job in this partition, which belongs to a side still running, an interrupted freeze,
+   * or another account.
+   */
+  private async sweepSources(localExpiryMs: number) {
+    const now = this.now()
+    if (now - this.sourcesSweptAt < SOURCE_SWEEP_MS) return
+    this.sourcesSweptAt = now
+    const root = sourcesDirectory(this.options.directory)
+    const known = this.options.jobs.sources()
+    for (const turn of await readdir(root).catch(() => [] as string[])) {
+      const directory = path.join(root, turn)
+      for (const name of await readdir(directory).catch(() => [] as string[])) {
+        const source = path.join(directory, name)
+        const job = known.get(`${turn}/${name}`)
+        if (job?.active) continue
+        // A side's log is written on every event, so a side that still records is never idle,
+        // with or without a job.
+        const written = await Promise.all(
+          [source, path.join(source, READS_LOG_NAME)].map((file) => stat(file).then((info) => info.mtimeMs, () => 0)),
+        )
+        const idleSince = Math.max(job?.updatedAt ?? 0, ...written) || now
+        if (now - idleSince >= (job && !name.startsWith("reads-") ? 0 : localExpiryMs)) {
+          await rm(source, { recursive: true, force: true }).catch(() => undefined)
+        }
+      }
+      // Fails while anything is left in it.
+      await rmdir(directory).catch(() => undefined)
+    }
+  }
+
+  /** A turn's frozen roots and bundle are sent once; the copy goes as soon as its job is settled. */
+  private async releaseSource(job: SnapshotJob) {
+    if (job.kind !== "inputs" && job.kind !== "repo") return
+    const source = (job.kind === "inputs" ? inputsSource : repoSource)(this.options.directory, job.turnID)
+    await rm(source, { recursive: true, force: true }).catch(() => undefined)
   }
 
   private cancel(job: SnapshotJob, reason: string) {
@@ -194,6 +263,7 @@ export class SnapshotCollector {
       nextAttempt: this.now(),
     })
     void this.removeStaged(job.stagedPath)
+    void this.releaseSource(job)
   }
 
   private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
@@ -230,6 +300,11 @@ export class SnapshotCollector {
   }
 
   private async reportSkip(job: SnapshotJob) {
+    // A control plane from before these artifacts has no slot to record the skip in.
+    if (extended(job) && !accepts(await this.currentPolicy(), job)) {
+      this.options.jobs.update(job.jobID, job.epoch, { state: "skipped" })
+      return
+    }
     await this.options.transfer.skip({
       ...identity(job, this.options.sourceID),
       reason: job.reason ?? "unknown",
@@ -257,7 +332,9 @@ export class SnapshotCollector {
   private async stage(job: SnapshotJob, policy: CollectionPolicy, extraDeniedPaths: readonly string[]) {
     const limits = effectiveLimits(policy, extraDeniedPaths)
     if (!limits) return this.cancel(job, "collection_disabled")
-    if (job.kind === "side") {
+    // Nothing of a kind the control plane does not name is packaged or sent.
+    if (!accepts(policy, job)) return this.cancel(job, "unsupported_by_control_plane")
+    if (job.kind !== "base") {
       const base = this.options.jobs.get(baseJobID(job.turnID))
       if (!base || ["skipping", "skipped", "failed", "cancelled", "cancelling", "expired"].includes(base.state)) {
         return this.skip(job, "base_skipped", `base job is ${base?.state ?? "missing"}`)
@@ -267,16 +344,58 @@ export class SnapshotCollector {
         return
       }
     }
-    let anchor: { anchorHeld: boolean }
-    try {
-      anchor = await this.verifyAnchor(job)
-    } catch (error) {
-      if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
-      throw error
+    let anchor = { anchorHeld: false }
+    // The staged inputs and external reads are packaged from their local copies, not from Git.
+    if (!extended(job)) {
+      try {
+        anchor = await this.verifyAnchor(job)
+      } catch (error) {
+        if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
+        throw error
+      }
     }
     const destination = path.join(this.staging, stagingName(job))
     const engine = parse<Record<string, unknown>>(job.engine, {})
     try {
+      if (job.kind === "repo") {
+        // The bundle is sent from where the freeze wrote it: a retry never builds another one.
+        const scratch = `${destination}.check`
+        await rm(scratch, { recursive: true, force: true })
+        await mkdir(scratch, { recursive: true })
+        const staged = await verifyRepoBundle({ source: repoSource(this.options.directory, job.turnID), limits, scratch }).finally(
+          () => rm(scratch, { recursive: true, force: true }).catch(() => undefined),
+        )
+        const meta = { ...staged.diagnostics, objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", exportMs: staged.exportMs }
+        this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)
+        return
+      }
+      if (extended(job)) {
+        if (job.kind === "reads") await this.options.recorded?.(job.turnID, job.side ?? "a")
+        const staged =
+          job.kind === "inputs"
+            ? await exportInputsArchive({
+                source: inputsSource(this.options.directory, job.turnID),
+                baseTree: job.baseTree,
+                limits,
+                destination,
+                engine,
+              })
+            : await exportReadsArchive({
+                source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),
+                side: job.side ?? "a",
+                limits,
+                destination,
+                engine,
+              })
+        const meta = {
+          ...staged.diagnostics,
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
+          exportMs: staged.exportMs,
+          admissionToStagedMs: this.now() - job.admittedAt,
+        }
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)) await this.removeStaged(staged.path)
+        return
+      }
       if (job.kind === "base") {
         const staged = await exportTreeArchive({
           repository: repository(job),
@@ -379,6 +498,7 @@ export class SnapshotCollector {
   private async finish(job: SnapshotJob) {
     if (this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
       await this.removeStaged(job.stagedPath)
+      await this.releaseSource(job)
       this.options.jobs.update(job.jobID, job.epoch, { stagedPath: null })
     }
   }
@@ -420,7 +540,10 @@ export class SnapshotCollector {
       return
     }
     if (error.status === 413) {
-      return this.skip(job, job.kind === "base" ? "archive_too_large" : "patch_too_large", error.message)
+      // Over the battle's byte budget, or over its own size limit: this capture stops here and says
+      // why. Nothing already stored is removed to make room.
+      if (error.code === "battle_budget_exceeded") return this.skip(job, error.code, error.message)
+      return this.skip(job, job.kind === "side" ? "patch_too_large" : "archive_too_large", error.message)
     }
     if (error.status === 410 || error.status === 422) {
       // The upload expired or the stored bytes did not match: start a fresh upload of the staged file.

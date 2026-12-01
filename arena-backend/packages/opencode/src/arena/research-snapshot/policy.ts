@@ -8,7 +8,16 @@ import { z } from "zod"
  */
 export const collectionPolicySchema = z.object({
   enabled: z.boolean(),
-  formatVersions: z.object({ archive: z.number().int().positive(), patch: z.number().int().positive() }).optional(),
+  formatVersions: z
+    .object({
+      archive: z.number().int().positive(),
+      patch: z.number().int().positive(),
+      /** Absent on a control plane from before staged inputs and external reads; nothing of either kind is sent to it. */
+      inputs: z.number().int().positive().optional(),
+      reads: z.number().int().positive().optional(),
+      repo: z.number().int().positive().optional(),
+    })
+    .optional(),
   limits: z
     .object({
       maxArchiveBytes: z.number().int().positive(),
@@ -16,6 +25,8 @@ export const collectionPolicySchema = z.object({
       maxTotalBytes: z.number().int().positive(),
       maxFiles: z.number().int().positive(),
       maxPatchBytes: z.number().int().positive(),
+      /** The largest history bundle. The control plane also counts it against the battle's budget. */
+      maxRepoBytes: z.number().int().positive().optional(),
     })
     .optional(),
   deniedPaths: z.array(z.string()).optional(),
@@ -29,16 +40,80 @@ export interface EffectiveLimits {
   readonly maxTotalBytes: number
   readonly maxFiles: number
   readonly maxPatchBytes: number
+  readonly maxRepoBytes?: number | undefined
   readonly deniedPaths: readonly string[]
 }
 
-// Older desktops stored optional path exclusions and local retention in pilot.json.
+// pilot.json holds the optional local settings: per-project path exclusions, the external input
+// roots a project's battles are recorded from, and local retention.
 const localSettingsSchema = z.object({
-  projects: z.array(z.union([z.string(), z.object({ root: z.string(), deniedPaths: z.array(z.string()).optional() })])).optional(),
+  projects: z
+    .array(
+      z.union([
+        z.string(),
+        z.object({
+          root: z.string(),
+          deniedPaths: z.array(z.string()).optional(),
+          /**
+           * Directories outside the project whose files are this project's inputs. A file a
+           * contestant opens there with the read tool is recorded with its bytes. Naming a root
+           * opens nothing to a contestant; it only decides what is recorded.
+           */
+          inputRoots: z.array(z.string()).optional(),
+        }),
+      ]),
+    )
+    .optional(),
   localExpiryDays: z.number().positive().optional(),
 })
 
 export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * Paths the staged inputs and external reads never freeze, record or package, whatever the control
+ * plane's list says. Ignored content is where a project keeps its credentials, and these artifacts
+ * are built before any policy answer is at hand, so the floor is local. The control plane's list
+ * and the per-project exclusions are added to it when an artifact is packaged.
+ */
+export const LOCAL_DENIED_PATHS: readonly string[] = [
+  ".env",
+  ".env.*",
+  ".envrc",
+  "*.pem",
+  "*.key",
+  "*.p12",
+  "*.pfx",
+  "*.jks",
+  "*.keystore",
+  "id_rsa",
+  "id_rsa.*",
+  "id_dsa",
+  "id_dsa.*",
+  "id_ecdsa",
+  "id_ecdsa.*",
+  "id_ed25519",
+  "id_ed25519.*",
+  ".npmrc",
+  ".yarnrc.yml",
+  ".pypirc",
+  ".netrc",
+  ".git-credentials",
+  ".ssh",
+  ".aws",
+  ".azure",
+  ".gnupg",
+  ".docker",
+  ".kube",
+  ".terraform",
+  "*.tfstate",
+  "*.tfstate.*",
+  "*.tfvars",
+]
+
+/** The control plane's limits with the local floor of denied paths in front. */
+export function withLocalDeniedPaths(limits: EffectiveLimits): EffectiveLimits {
+  return { ...limits, deniedPaths: [...LOCAL_DENIED_PATHS, ...limits.deniedPaths] }
+}
 
 function canonicalRoot(root: string) {
   try {
@@ -56,14 +131,17 @@ export function readSnapshotSettings(file: string) {
     if ((error as NodeJS.ErrnoException).code !== "ENOENT") return undefined
   }
   const exclusions = new Map<string, readonly string[]>()
+  const inputRoots = new Map<string, readonly string[]>()
   for (const project of settings.projects ?? []) {
-    if (typeof project !== "string" && project.deniedPaths?.length) {
-      exclusions.set(canonicalRoot(project.root), project.deniedPaths)
-    }
+    if (typeof project === "string") continue
+    if (project.deniedPaths?.length) exclusions.set(canonicalRoot(project.root), project.deniedPaths)
+    if (project.inputRoots?.length) inputRoots.set(canonicalRoot(project.root), project.inputRoots)
   }
   return {
     localExpiryMs: settings.localExpiryDays === undefined ? DEFAULT_LOCAL_EXPIRY_MS : settings.localExpiryDays * 24 * 60 * 60_000,
     deniedPathsFor: (root: string) => exclusions.size ? exclusions.get(canonicalRoot(root)) ?? [] : [],
+    /** The project's authorized external input roots, in the order the settings list them. */
+    inputRootsFor: (root: string) => (inputRoots.size ? inputRoots.get(canonicalRoot(root)) ?? [] : []),
   }
 }
 

@@ -5,6 +5,8 @@ import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
 import { SnapshotCollector } from "./research-snapshot/collector"
+import { SnapshotInputs } from "./research-snapshot/inputs"
+import { readSnapshotSettings } from "./research-snapshot/policy"
 import { SnapshotTransfer } from "./research-snapshot/transfer"
 import { arenaCredentials, type ArenaCredentials } from "./credentials"
 import { createArenaBackend, type ArenaBackend } from "./backend"
@@ -84,6 +86,20 @@ export function shellLedgerDirectory() {
   return join(arenaDirectory(), "engine-shells")
 }
 
+let inputs: SnapshotInputs | undefined
+
+/**
+ * Freezes and records what the research snapshots hold beyond Git: undefined unless this engine
+ * collects them (hosted, with the local store open).
+ */
+export function snapshotInputs() {
+  return inputs
+}
+
+export function setSnapshotInputsForTest(next: SnapshotInputs | undefined) {
+  inputs = next
+}
+
 async function openLocalStore() {
   const { connectLocalStore } = await import("./local-store")
   let uploader: ResearchUploader | undefined
@@ -111,6 +127,8 @@ async function openLocalStore() {
     },
     onClose: async () => {
       backfillController.abort()
+      // A freeze still running ends on its own; its admission fails quietly against the closed store.
+      inputs = undefined
       await collector?.close()
       await uploader?.close()
       await backfill
@@ -123,8 +141,16 @@ async function openLocalStore() {
       sourceID: local.sourceID,
       directory: snapshotDirectory,
       warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
+      recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
     })
-  }
+    const wake = collector.wake.bind(collector)
+    inputs = new SnapshotInputs({
+      directory: snapshotDirectory,
+      jobs: local.snapshotJobs,
+      wake,
+      inputRoots: (checkout) => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))?.inputRootsFor(checkout) ?? [],
+    })
+  } else inputs = undefined
   // Research is the hosted product's data; a BYOK build keeps everything local.
   if (credentials?.mode === "hosted") {
     if (!local.researchQueue) throw new Error("Hosted research queue is unavailable")

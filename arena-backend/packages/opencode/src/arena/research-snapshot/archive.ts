@@ -40,6 +40,12 @@ export type SkipReason =
   | "missing_object"
   | "zstd_unavailable"
   | "base_skipped"
+  | "inputs_not_frozen"
+  | "repo_not_frozen"
+  | "repo_shallow"
+  | "repo_changed"
+  | "repo_unsupported_ref"
+  | "battle_budget_exceeded"
 
 export class SnapshotSkip extends Error {
   constructor(
@@ -87,7 +93,7 @@ export interface StagedArchive {
 const LFS_POINTER = Buffer.from("version https://git-lfs.github.com/spec/")
 const decoder = new TextDecoder("utf-8", { fatal: true })
 
-function isUtf8(bytes: Buffer) {
+export function isUtf8(bytes: Buffer) {
   try {
     decoder.decode(bytes)
     return true
@@ -204,14 +210,14 @@ function octal(value: number, width: number) {
   return Buffer.from(`${value.toString(8).padStart(width - 1, "0")}\0`, "latin1")
 }
 
-function paxRecord(key: string, value: Buffer) {
+export function paxRecord(key: string, value: Buffer) {
   const body = Buffer.concat([Buffer.from(` ${key}=`, "latin1"), value, Buffer.from("\n")])
   let length = body.length + 1
   while (String(length).length + body.length !== length) length = String(length).length + body.length
   return Buffer.concat([Buffer.from(String(length), "latin1"), body])
 }
 
-function header(input: { name: Buffer; mode: number; size: number; type: string; linkname?: Buffer }) {
+export function header(input: { name: Buffer; mode: number; size: number; type: string; linkname?: Buffer }) {
   const block = Buffer.alloc(512)
   input.name.copy(block, 0, 0, Math.min(100, input.name.length))
   octal(input.mode, 8).copy(block, 100)
@@ -230,16 +236,16 @@ function header(input: { name: Buffer; mode: number; size: number; type: string;
   return block
 }
 
-function padding(size: number) {
+export function padding(size: number) {
   const remainder = size % 512
   return remainder === 0 ? Buffer.alloc(0) : Buffer.alloc(512 - remainder)
 }
 
-function asciiName(file: Buffer) {
+export function asciiName(file: Buffer) {
   return file.length <= 100 && /^[\x20-\x7e]*$/.test(file.toString("latin1")) ? file : Buffer.from("agent-duel-entry")
 }
 
-function paxEntry(records: Buffer[]) {
+export function paxEntry(records: Buffer[]) {
   const data = Buffer.concat(records)
   return [header({ name: Buffer.from("PaxHeader"), mode: 0o644, size: data.length, type: "x" }), data, padding(data.length)]
 }
@@ -293,7 +299,7 @@ async function* tarEntries(input: {
   yield Buffer.alloc(1024)
 }
 
-class Meter extends Transform {
+export class Meter extends Transform {
   readonly hash = createHash("sha256")
   bytes = 0
   constructor(private readonly limit: number) {
