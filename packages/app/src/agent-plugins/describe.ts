@@ -41,11 +41,20 @@ export function contentsSummary(plugin: AgentPlugin, t: TFunction): string {
   return parts.filter((part): part is string => part !== null).join(" · ");
 }
 
+const SHOWN_FILES = 3;
+
+/** A monorepo can have an AGENTS.md in every package, so a long list ends in a count. */
+function shownFiles(files: readonly string[], t: TFunction): string[] {
+  if (files.length <= SHOWN_FILES) return [...files];
+  const shown = files.slice(0, SHOWN_FILES - 1);
+  return [...shown, t("agentPlugins.instructions.more", { count: files.length - shown.length })];
+}
+
 /** "~/.claude/CLAUDE.md · 3 skills" */
 function instructionsSummary(plugin: AgentPlugin, t: TFunction): string {
   const { skills } = plugin.contents;
   const parts = [
-    ...plugin.files,
+    ...shownFiles(plugin.files, t),
     skills > 0 ? t("agentPlugins.plugin.skills", { count: skills }) : null,
   ];
   return parts.filter((part): part is string => part !== null).join(" · ");
@@ -78,6 +87,6 @@ export function bannerTitle(plugins: readonly AgentPlugin[], t: TFunction): stri
  */
 export function bannerItem(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "plugin") return plugin.name;
-  if (plugin.kind === "instructions") return plugin.files.join(", ");
+  if (plugin.kind === "instructions") return shownFiles(plugin.files, t).join(", ");
   return contentsSummary(plugin, t) || pluginLabel(plugin, t);
 }

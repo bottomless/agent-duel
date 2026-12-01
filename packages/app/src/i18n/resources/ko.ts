@@ -2719,6 +2719,7 @@ export const ko: TranslationResources = {
       global: "내 지침과 스킬",
       sectionTitle: "지침과 스킬",
       projectSectionTitle: "지침",
+      more: "외 {{count}}개",
       info: "내 CLAUDE.md 또는 AGENTS.md와 ~/.claude/skills, ~/.agents/skills의 스킬입니다. 기본값은 꺼짐이므로 배틀은 개인 설정 없이 모델을 비교합니다.",
     },
     plugin: {

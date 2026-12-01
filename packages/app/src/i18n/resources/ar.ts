@@ -2696,6 +2696,7 @@ export const ar: TranslationResources = {
       global: "تعليماتك ومهاراتك الخاصة",
       sectionTitle: "التعليمات والمهارات",
       projectSectionTitle: "التعليمات",
+      more: "{{count}} أخرى",
       info: "ملف CLAUDE.md أو AGENTS.md الخاص بك والمهارات في ‎~/.claude/skills و‎~/.agents/skills. معطّلة افتراضيًا، لتقارن المعارك بين النماذج دون إعدادك الشخصي.",
     },
     plugin: {

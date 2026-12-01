@@ -2774,6 +2774,7 @@ export const es: TranslationResources = {
       global: "Tus propias instrucciones y skills",
       sectionTitle: "Instrucciones y skills",
       projectSectionTitle: "Instrucciones",
+      more: "{{count}} más",
       info: "Tu propio CLAUDE.md o AGENTS.md y las skills de ~/.claude/skills y ~/.agents/skills. Desactivado por defecto, para que las batallas comparen los modelos sin tu configuración personal.",
     },
     plugin: {

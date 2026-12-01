@@ -2737,6 +2737,7 @@ export const en = {
       global: "Your own instructions and skills",
       sectionTitle: "Instructions and skills",
       projectSectionTitle: "Instructions",
+      more: "{{count}} more",
       info: "Your own CLAUDE.md or AGENTS.md and the skills in ~/.claude/skills and ~/.agents/skills. Off by default, so battles compare the models without your personal setup.",
     },
     plugin: {

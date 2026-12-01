@@ -2748,6 +2748,7 @@ export const ru: TranslationResources = {
       global: "Ваши собственные инструкции и навыки",
       sectionTitle: "Инструкции и навыки",
       projectSectionTitle: "Инструкции",
+      more: "ещё {{count}}",
       info: "Ваш собственный CLAUDE.md или AGENTS.md и навыки из ~/.claude/skills и ~/.agents/skills. По умолчанию выключено, чтобы битвы сравнивали модели без ваших личных настроек.",
     },
     plugin: {

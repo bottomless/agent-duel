@@ -248,7 +248,7 @@ export function createAgentPlugins(options: {
       // A project's own files load until the user turns them off, as before the switch existed.
       setup: { instructions: !decisions.off.includes(INSTRUCTIONS_IDS.project) },
     });
-    const instructions = await detectProjectInstructions(root);
+    const instructions = await detectProjectInstructions(root, options.runGit);
     const instructionsState = (): AgentPluginState => {
       const id = INSTRUCTIONS_IDS.project;
       if (decisions.off.includes(id)) return "off";

@@ -2741,6 +2741,7 @@ export const ja: TranslationResources = {
       global: "自分の指示とスキル",
       sectionTitle: "指示とスキル",
       projectSectionTitle: "指示",
+      more: "他 {{count}} 件",
       info: "自分の CLAUDE.md または AGENTS.md と、~/.claude/skills と ~/.agents/skills のスキル。既定ではオフで、バトルは個人の設定なしでモデルを比較します。",
     },
     plugin: {

@@ -506,6 +506,28 @@ describe("agent plugins", () => {
     expect(await readJson(path.join(target, "agent-duel.json"))).toEqual({ instructions: false });
   });
 
+  it("lists the AGENTS.md or CLAUDE.md in each subfolder, also without one at the root", async () => {
+    await write(path.join(sandbox.project, "packages", "api", "AGENTS.md"), "Api rules\n");
+    await write(path.join(sandbox.project, "packages", "web", "AGENTS.md"), "Web rules\n");
+    await write(path.join(sandbox.project, "packages", "web", "CLAUDE.md"), "Web Claude rules\n");
+    await write(path.join(sandbox.project, "docs", "CLAUDE.md"), "Docs rules\n");
+    await write(path.join(sandbox.project, ".gitignore"), "vendor/\n");
+    await write(path.join(sandbox.project, "vendor", "lib", "AGENTS.md"), "Ignored rules\n");
+
+    const nestedOnly = projectOf(await sandbox.plugins.getStatus(sandbox.project));
+
+    expect(plugin(nestedOnly, "instructions:project").files).toEqual([
+      "docs/CLAUDE.md",
+      "packages/api/AGENTS.md",
+      "packages/web/AGENTS.md",
+    ]);
+
+    await write(path.join(sandbox.project, "AGENTS.md"), "Repo rules\n");
+    const withRoot = projectOf(await sandbox.plugins.getStatus(sandbox.project));
+
+    expect(plugin(withRoot, "instructions:project").files[0]).toBe("AGENTS.md");
+  });
+
   it("offers a project's CLAUDE.md when it has no AGENTS.md", async () => {
     await write(path.join(sandbox.project, "CLAUDE.md"), "Claude rules\n");
 
