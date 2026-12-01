@@ -259,6 +259,7 @@ function sameIdentity(left: SourceIdentity, right: SourceIdentity) {
   )
 }
 
+
 /**
  * The same directory with its own mode, though entries in it may have changed: a child added,
  * removed or renamed moves a directory's mtime and ctime, and that alone is what a patch covers.

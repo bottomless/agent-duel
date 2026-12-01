@@ -96,6 +96,44 @@ patch to the starting tree in a temporary repository and checks the result again
 tree ID. A policy skip on the base skips both sides because a deletion can reveal the original
 file. The battle proceeds even if collection fails.
 
+Three more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+for the base and is skipped with it, and a control plane that does not name its format gets none.
+
+- **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
+  symlinks. They are copied out of side A's staged worktree before that side's tools open, so
+  nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
+  check of the root before and after a copy does not see a write to a file below it. Without
+  copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
+  that does not fit is left out whole and named.
+- **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
+  refs are read in the same gated step, from the contestant's host repository, and the bundle is
+  written from them in the background; a retry sends the same file. A shallow clone is skipped.
+  Before upload every path of every commit is screened, not one name per object, and a denied or
+  unsafe path anywhere in the history, a deleted or renamed file's included, holds the whole bundle
+  back, the same way one holds the base back.
+- **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads
+  them (`ReadTool.Observer`, a vendor patch in Core) and before it renders them, plus the payloads
+  a message carried. A paged read of a large file keeps the file from its start as far as the tool
+  read and says so (`complete: false`).
+
+`reads` is a record of observed reads, not of everything a contestant saw. Shell commands, the
+processes they start, glob and grep are not recorded, and each archive lists that under
+`unsupported`. Never infer a read from a permission request or a command line. A read is recorded
+with its bytes only in the turn's uploads and the project's authorized input roots; anywhere else,
+the main checkout included, it is counted without its path. Where the file really is decides, at
+the moment the read completes, so a link out of a root is not a read in it. The worker packages a
+side's reads only after the recorder wrote them, and again after every finalization of the side,
+also one that changed no file. An input root is a directory outside the
+project that the user names in `projects[].inputRoots` of
+`$PASEO_HOME/arena/research-snapshots/pilot.json`, as an absolute path. Naming one opens nothing to
+a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
+(`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
+`reads`, because ignored content is where a project keeps its credentials.
+
+The control plane holds each battle to one byte budget across all of its captures and answers a
+capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
+skip; it never removes a stored capture to make room.
+
 The local queue belongs to the signed-in account and destination. The daemon forwards capture
 requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
 part URLs the signed-in control plane returns, and follows no redirect. It accepts only

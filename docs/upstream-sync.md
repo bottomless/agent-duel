@@ -111,6 +111,13 @@ battle:
   ended before its result arrived.
 - **The test harness.** A service an upstream tool starts reading breaks every engine test that
   builds that tool (v2.3.2's write tools read Config and Flag).
+- **The read tool's file reads.** `ReadTool.Observer` in `core/src/tool/plugin/read.ts` (vendor
+  patch) wraps the `Files` the tool reads through, so the research snapshot records the bytes a
+  contestant's read took from the file (the `reads` artifact in [arena.md](arena.md)). It sees only reads
+  that go through `ReadToolFileSystem.read(target.environment.files, …)`. If upstream reads a file
+  another way (a new stream API, a cache, a second code path for media), those reads go unrecorded
+  with no error. After a sync, read an authorized input file in a battle and check that the side's
+  `reads` archive holds its bytes with `complete: true`.
 
 ## Test it
 

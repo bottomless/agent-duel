@@ -1,0 +1,496 @@
+import { describe, expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { zstdDecompressSync } from "node:zlib"
+import { SnapshotSkip } from "../../src/arena/research-snapshot/archive"
+import {
+  exportInputsArchive,
+  exportReadsArchive,
+  inputsSource,
+  INPUTS_DIGEST_NAME,
+  INPUTS_META_NAME,
+  READS_META_NAME,
+  readsSource,
+  repoSource,
+} from "../../src/arena/research-snapshot/inputs-archive"
+import { SnapshotInputs, type FreezeEntry, type ReadChunk } from "../../src/arena/research-snapshot/inputs"
+import type { EffectiveLimits } from "../../src/arena/research-snapshot/policy"
+import { freezeRepository, readRepoRecord, verifyRepoBundle } from "../../src/arena/research-snapshot/repo-bundle"
+import { tmpdir } from "../../../core/test/fixture/tmpdir"
+
+const limits: EffectiveLimits = {
+  maxArchiveBytes: 64 * 1024 * 1024,
+  maxFileBytes: 1024 * 1024,
+  maxTotalBytes: 16 * 1024 * 1024,
+  maxFiles: 10_000,
+  maxPatchBytes: 16 * 1024 * 1024,
+  deniedPaths: ["*.pem"],
+}
+
+// An isolated Git: no system or global configuration can change what these fixtures contain.
+function git(cwd: string, args: string[], stdin?: Uint8Array) {
+  const result = Bun.spawnSync(["git", ...args], {
+    cwd,
+    stdin: stdin ?? "ignore",
+    env: {
+      PATH: process.env.PATH ?? "",
+      HOME: cwd,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_AUTHOR_NAME: "Fixture",
+      GIT_AUTHOR_EMAIL: "fixture@localhost",
+      GIT_COMMITTER_NAME: "Fixture",
+      GIT_COMMITTER_EMAIL: "fixture@localhost",
+    },
+  })
+  if (result.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${result.stderr.toString()}`)
+  return result.stdout.toString().trim()
+}
+
+async function commit(root: string, file: string, content: string, message: string) {
+  await mkdir(path.dirname(path.join(root, file)), { recursive: true })
+  await writeFile(path.join(root, file), content)
+  git(root, ["add", "-A"])
+  git(root, ["commit", "-q", "-m", message])
+  return git(root, ["rev-parse", "HEAD"])
+}
+
+interface TarEntry {
+  path: string
+  type: string
+  link?: string
+  mode?: string
+  data: Buffer
+}
+
+/** A minimal pax reader written for this test, independent of the exporter. */
+function readTar(file: Buffer) {
+  const archive = zstdDecompressSync(file)
+  const entries: TarEntry[] = []
+  let offset = 0
+  let pax = new Map<string, Buffer>()
+  while (offset + 512 <= archive.length) {
+    const block = archive.subarray(offset, offset + 512)
+    if (block.every((byte) => byte === 0)) break
+    const size = Number.parseInt(block.subarray(124, 136).toString("latin1").replace(/\0.*$/, ""), 8)
+    const type = String.fromCharCode(block[156]!)
+    const data = archive.subarray(offset + 512, offset + 512 + size)
+    offset += 512 + Math.ceil(size / 512) * 512
+    if (type === "x") {
+      pax = new Map()
+      let cursor = 0
+      while (cursor < data.length) {
+        const space = data.indexOf(0x20, cursor)
+        const length = Number(data.subarray(cursor, space).toString("latin1"))
+        const record = data.subarray(space + 1, cursor + length - 1)
+        const equals = record.indexOf(0x3d)
+        pax.set(record.subarray(0, equals).toString("latin1"), Buffer.from(record.subarray(equals + 1)))
+        cursor += length
+      }
+      continue
+    }
+    const name = block.subarray(0, 100)
+    entries.push({
+      path: (pax.get("path") ?? name.subarray(0, name.indexOf(0) < 0 ? 100 : name.indexOf(0))).toString("utf8"),
+      type,
+      link: pax.get("linkpath")?.toString("utf8"),
+      mode: pax.get("AGENTDUEL.mode")?.toString("latin1"),
+      data: Buffer.from(data),
+    })
+    pax = new Map()
+  }
+  return entries
+}
+
+const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex")
+
+const entry = (relativePath: string, type: FreezeEntry["type"]): FreezeEntry => ({ relativePath, type, state: "copied" })
+
+function fakeJobs(root: string | undefined) {
+  const admitted: { kind: string; turnID: string; skip?: { reason: string; detail: string } }[] = []
+  return {
+    admitted,
+    repositoryOf: () => (root ? { root } : undefined),
+    admitFrozen(kind: "inputs" | "repo", turnID: string, skip?: { reason: string; detail: string }) {
+      admitted.push({ kind, turnID, ...(skip ? { skip } : {}) })
+      return true
+    },
+  }
+}
+
+// A plain copy, so the fixtures do not depend on the filesystem's copy-on-write support.
+const copyClone = async (source: string, target: string) => {
+  await cp(source, target, { recursive: true, verbatimSymlinks: true })
+  return "test-copy"
+}
+
+/** What the read tool's file handle would answer for the whole file at this moment. */
+async function whole(file: string): Promise<ReadChunk[]> {
+  const bytes = await readFile(file)
+  return [{ path: file, offset: 0, bytes, size: bytes.length }]
+}
+
+describe("staged inputs", () => {
+  test("freezes the staged ignored roots once and packages them with modes and symlinks", async () => {
+    const dir = await tmpdir()
+    const root = path.join(dir.path, "project")
+    // A staged contestant worktree and its host repository, as staging leaves them.
+    const staged = path.join(dir.path, "worktree-a")
+    const directory = path.join(dir.path, "snapshots")
+    await mkdir(root, { recursive: true })
+    await mkdir(path.join(staged, "node_modules", "pkg"), { recursive: true })
+    git(root, ["init", "-q", "-b", "main"])
+    const head = await commit(root, "README.md", "hello\n", "first")
+    git(dir.path, ["clone", "-q", "--bare", root, `${staged}.git`])
+    const nested = path.join(staged, "node_modules", "pkg", "run.sh")
+    await writeFile(nested, "#!/bin/sh\necho one\n")
+    await chmod(nested, 0o755)
+    await symlink("run.sh", path.join(staged, "node_modules", "pkg", "link"))
+    await writeFile(path.join(staged, "node_modules", "pkg", "server.pem"), "nested secret\n")
+    await writeFile(path.join(staged, "local.db"), "db\n")
+    await writeFile(path.join(staged, ".env"), "TOKEN=1\n")
+
+    const jobs = fakeJobs(root)
+    // No copy-on-write here: the roots are copied byte for byte within the turn's allowance.
+    const inputs = new SnapshotInputs({ directory, jobs, clone: async () => undefined })
+    const outcome = await inputs.freeze({
+      turnID: "turn-1",
+      stagedRoot: staged,
+      head,
+      entries: [
+        entry("node_modules", "directory"),
+        entry("local.db", "file"),
+        entry(".env", "file"),
+        entry("moved.cache", "file"),
+        { relativePath: "huge", type: "directory", state: "omitted", omissionReason: "ignored_total_limit" },
+      ],
+    })
+    expect(outcome).toBe("frozen")
+    // The contestant starts and rewrites a nested file; a commit lands in the user's repository.
+    await writeFile(nested, "#!/bin/sh\necho two\n")
+    await commit(root, "later.txt", "later\n", "after staging")
+    await inputs.flush()
+    expect(jobs.admitted).toEqual([{ kind: "inputs", turnID: "turn-1" }, { kind: "repo", turnID: "turn-1" }])
+    expect((await readRepoRecord(repoSource(directory, "turn-1")))?.refs).toEqual([{ name: "refs/heads/main", oid: head }])
+    expect(await inputs.freeze({ turnID: "turn-1", stagedRoot: staged, entries: [] })).toBe("exists")
+
+    const packaged = await exportInputsArchive({
+      source: inputsSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits,
+      destination: path.join(dir.path, "inputs.tar.zst"),
+      engine: {},
+    })
+    const entries = readTar(await readFile(packaged.path))
+    const byPath = new Map(entries.map((item) => [item.path, item]))
+    expect(byPath.get("ignored/node_modules/pkg/run.sh")?.data.toString()).toBe("#!/bin/sh\necho one\n")
+    expect(byPath.get("ignored/node_modules/pkg/run.sh")?.mode).toBe("100755")
+    expect(byPath.get("ignored/node_modules/pkg/link")?.link).toBe("run.sh")
+    expect(byPath.get("ignored/node_modules/pkg/link")?.mode).toBe("120000")
+    expect(byPath.get("ignored/local.db")?.data.toString()).toBe("db\n")
+    expect(entries.some((item) => item.path.includes(".env") || item.path.endsWith(".pem") || item.path.includes("moved"))).toBe(false)
+
+    const meta = JSON.parse(byPath.get(INPUTS_META_NAME)!.data.toString())
+    const reasons = Object.fromEntries(meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
+    expect(reasons[".env"]).toBe("denied_path")
+    expect(reasons["moved.cache"]).toBe("not_in_staged_worktree")
+    expect(meta.roots.map((frozen: { method: string }) => frozen.method)).toEqual(["copy", "copy"])
+    expect(reasons["node_modules/pkg/server.pem"]).toBe("denied_path")
+    expect(meta.notStaged).toEqual([{ path: "huge", reason: "ignored_total_limit" }])
+    expect(JSON.stringify(meta)).not.toContain(dir.path)
+
+    // The content digest is recomputable from the entries alone.
+    const digest = createHash("sha256")
+    for (const item of entries) {
+      if (!item.path.startsWith("ignored/")) continue
+      const relative = item.path.slice("ignored/".length)
+      const [letter, content] =
+        item.type === "5" ? ["d", ""] : item.type === "2" ? ["l", sha256(item.link!)] : ["f", sha256(item.data)]
+      digest.update(Buffer.concat([Buffer.from(`${letter} ${item.mode} ${relative}`), Buffer.from([0]), Buffer.from(`${content}\n`)]))
+    }
+    const recorded = JSON.parse(byPath.get(INPUTS_DIGEST_NAME)!.data.toString())
+    expect(recorded.contentDigest).toBe(digest.digest("hex"))
+    expect(packaged.diagnostics.contentDigest).toBe(recorded.contentDigest)
+  })
+
+  test("freezes nothing for a turn that is not collected", async () => {
+    const dir = await tmpdir()
+    const jobs = fakeJobs(undefined)
+    const inputs = new SnapshotInputs({ directory: path.join(dir.path, "snapshots"), jobs, clone: copyClone })
+    expect(await inputs.freeze({ turnID: "turn-1", stagedRoot: dir.path, entries: [] })).toBe("not_collected")
+    expect(jobs.admitted).toEqual([])
+  })
+
+  test("leaves a root out whole when a plain copy does not fit the allowance", async () => {
+    const dir = await tmpdir()
+    const staged = path.join(dir.path, "worktree-a")
+    const directory = path.join(dir.path, "snapshots")
+    await mkdir(path.join(staged, "cache"), { recursive: true })
+    // Twelve bytes in two files against an allowance of ten: the second file does not fit.
+    await writeFile(path.join(staged, "cache", "a"), "123456")
+    await writeFile(path.join(staged, "cache", "b"), "123456")
+    await writeFile(path.join(staged, "small.txt"), "kept\n")
+    const inputs = new SnapshotInputs({
+      directory,
+      jobs: fakeJobs(dir.path),
+      clone: async () => undefined,
+      plainCopy: { bytes: 10, files: 100, ms: 60_000 },
+    })
+    await inputs.freeze({ turnID: "turn-1", stagedRoot: staged, entries: [entry("cache", "directory"), entry("small.txt", "file")] })
+    const record = JSON.parse(await readFile(path.join(inputsSource(directory, "turn-1"), "frozen.json"), "utf8"))
+    expect(record.omitted).toEqual([{ path: "cache", reason: "plain_copy_budget" }])
+    // Nothing of the refused root stays on disk, and a root that fits is still kept.
+    expect(await lstat(path.join(inputsSource(directory, "turn-1"), "ignored", "cache")).catch(() => undefined)).toBeUndefined()
+    expect(record.roots).toEqual([{ path: "small.txt", type: "file", method: "copy" }])
+  })
+})
+
+describe("history bundle", () => {
+  async function fixture() {
+    const dir = await tmpdir()
+    const root = path.join(dir.path, "project")
+    await mkdir(root, { recursive: true })
+    git(root, ["init", "-q", "-b", "main"])
+    const first = await commit(root, "README.md", "one\n", "first")
+    await commit(root, "old.pem", "an old key\n", "add a key")
+    // The same bytes under a second, innocent name: the object listing shows one name per object.
+    await commit(root, "a-copy.txt", "an old key\n", "copy the key")
+    git(root, ["rm", "-q", "old.pem"])
+    git(root, ["commit", "-q", "-m", "remove the key"])
+    git(root, ["tag", "-a", "v1", "-m", "one", first])
+    git(root, ["checkout", "-q", "-b", "feature"])
+    const feature = await commit(root, "feature.txt", "feature\n", "feature work")
+    // Arena's own refs and the stash never leave the machine.
+    git(root, ["update-ref", "refs/heads/agent-duel/side-a", feature])
+    git(root, ["update-ref", "refs/battles/turn/base", feature])
+    git(root, ["checkout", "-q", "--detach", first])
+    return { dir, root, first, feature }
+  }
+
+  test("bundles the refs as frozen and restores them in a fresh repository", async () => {
+    const { dir, root, first, feature } = await fixture()
+    const source = path.join(dir.path, "repo-source")
+    const record = await freezeRepository({ repository: { root }, destination: source, head: first, now: "2026-01-01T00:00:00.000Z" })
+    expect(record.head).toEqual({ oid: first, ref: null })
+    expect(record.refs.map((ref) => ref.name).sort()).toEqual(["refs/heads/feature", "refs/heads/main", "refs/tags/v1"])
+
+    // A ref that moves after the freeze is not in the bundle a retry sends.
+    git(root, ["checkout", "-q", "feature"])
+    const later = await commit(root, "later.txt", "later\n", "after the freeze")
+    const scratch = path.join(dir.path, "scratch")
+    await mkdir(scratch)
+    const staged = await verifyRepoBundle({ source, limits: { ...limits, deniedPaths: [] }, scratch })
+    expect(staged.diagnostics.refsDigest).toBe(record.refsDigest)
+    expect(staged.diagnostics).toMatchObject({ branches: 2, tags: 1, remotes: 0 })
+    expect(staged.sha256).toBe(sha256(await readFile(staged.path)))
+
+    const fresh = path.join(dir.path, "fresh.git")
+    git(dir.path, ["init", "-q", "--bare", fresh])
+    git(fresh, ["fetch", "-q", "--no-tags", staged.path, "+refs/*:refs/*", "+HEAD:refs/restored/HEAD"])
+    const restored = git(fresh, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"]).split("\n").sort()
+    expect(restored).toEqual(record.refs.map((ref) => `${ref.oid} ${ref.name}`).sort())
+    expect(git(fresh, ["rev-parse", "refs/restored/HEAD"])).toBe(first)
+    // History that HEAD does not reach came along; the later commit did not.
+    expect(git(fresh, ["cat-file", "-t", feature])).toBe("commit")
+    expect(git(fresh, ["cat-file", "-t", "refs/tags/v1"])).toBe("tag")
+    expect(() => git(fresh, ["cat-file", "-e", later])).toThrow()
+    // Arena's own refs stay behind.
+    expect(git(fresh, ["for-each-ref", "refs/heads/agent-duel", "refs/battles"])).toBe("")
+  })
+
+  test("holds the bundle back for a denied path that only the history holds", async () => {
+    const { dir, root, first } = await fixture()
+    const source = path.join(dir.path, "repo-source")
+    await freezeRepository({ repository: { root }, destination: source, head: first, now: "2026-01-01T00:00:00.000Z" })
+    const scratch = path.join(dir.path, "scratch")
+    await mkdir(scratch)
+    const error = await verifyRepoBundle({ source, limits, scratch }).catch((caught) => caught)
+    expect(error).toBeInstanceOf(SnapshotSkip)
+    expect((error as SnapshotSkip).reason).toBe("denied_path")
+  })
+
+  test("screens every entry of a tree only a tag reaches, and holds back a tag on a blob", async () => {
+    const dir = await tmpdir()
+    const root = path.join(dir.path, "project")
+    await mkdir(root, { recursive: true })
+    git(root, ["init", "-q", "-b", "main"])
+    await commit(root, "README.md", "one\n", "first")
+    // One blob under two names in a tree no commit holds. Git lists the blob once, under the innocent name.
+    const blob = git(root, ["hash-object", "-w", "--stdin"], Buffer.from("a key\n"))
+    const tree = git(root, ["mktree"], Buffer.from(`100644 blob ${blob}\ta-copy.txt\n100644 blob ${blob}\tserver.pem\n`))
+    git(root, ["tag", "-a", "tagged-tree", "-m", "a tree", tree])
+    const check = async (name: string, deniedPaths: string[]) => {
+      const source = path.join(dir.path, `source-${name}`)
+      const scratch = path.join(dir.path, `scratch-${name}`)
+      await mkdir(scratch)
+      await freezeRepository({ repository: { root }, destination: source, now: "now" })
+      return verifyRepoBundle({ source, limits: { ...limits, deniedPaths }, scratch }).catch((caught) => caught)
+    }
+    expect(((await check("denied", ["*.pem"])) as SnapshotSkip).reason).toBe("denied_path")
+    expect((await check("allowed", [])) as { bytes: number }).toMatchObject({ bytes: expect.any(Number) })
+
+    // A blob has no path its bytes could be screened under.
+    git(root, ["tag", "tagged-blob", blob])
+    expect(((await check("blob", [])) as SnapshotSkip).reason).toBe("repo_unsupported_ref")
+  })
+
+  test("does not bundle a shallow clone, and the recorder reports why", async () => {
+    const { dir, root } = await fixture()
+    const shallow = path.join(dir.path, "shallow")
+    git(dir.path, ["clone", "-q", "--depth", "1", "--branch", "main", `file://${root}`, shallow])
+    const error = await freezeRepository({ repository: { root: shallow }, destination: path.join(dir.path, "s"), now: "now" }).catch(
+      (caught) => caught,
+    )
+    expect((error as SnapshotSkip).reason).toBe("repo_shallow")
+
+    const jobs = fakeJobs(shallow)
+    const directory = path.join(dir.path, "snapshots")
+    const inputs = new SnapshotInputs({ directory, jobs, clone: copyClone })
+    git(dir.path, ["clone", "-q", "--bare", `file://${root}`, path.join(dir.path, "wt.git")])
+    await inputs.freeze({ turnID: "turn-1", stagedRoot: path.join(dir.path, "wt"), entries: [] })
+    await inputs.flush()
+    expect(jobs.admitted.find((job) => job.kind === "repo")?.skip?.reason).toBe("repo_shallow")
+    expect(await readRepoRecord(repoSource(directory, "turn-1"))).toBeUndefined()
+  })
+})
+
+describe("external reads", () => {
+  test("keeps the bytes each side read, by side and version, and nothing it did not read", async () => {
+    const dir = await tmpdir()
+    const checkout = path.join(dir.path, "project")
+    const sibling = path.join(dir.path, "sibling-data")
+    const elsewhere = path.join(dir.path, "elsewhere")
+    const directory = path.join(dir.path, "snapshots")
+    for (const made of [checkout, sibling, elsewhere]) await mkdir(made, { recursive: true })
+    await writeFile(path.join(checkout, "notes.txt"), "project notes\n")
+    await writeFile(path.join(sibling, "data.csv"), "id,value\n1,one\n")
+    await writeFile(path.join(sibling, "unread.csv"), "never opened\n")
+    await writeFile(path.join(sibling, ".env"), "TOKEN=1\n")
+    await writeFile(path.join(elsewhere, "host.conf"), "host file\n")
+
+    const inputs = new SnapshotInputs({
+      directory,
+      jobs: fakeJobs(checkout),
+      tmpOf: (session) => path.join(dir.path, "tmp", session),
+      // The second root is refused: it holds the project itself.
+      inputRoots: () => [sibling, dir.path, "relative/root"],
+    })
+    for (const side of ["a", "b"] as const) {
+      const worktree = path.join(dir.path, "worktrees", side)
+      await mkdir(worktree, { recursive: true })
+      await writeFile(path.join(worktree, "own.txt"), "its own work\n")
+      inputs.bind({ rootSessionID: `session-${side}`, turnID: "turn-1", side, worktree, checkout })
+    }
+
+    const v1 = await readFile(path.join(sibling, "data.csv"))
+    // Side A asks for two lines; the record holds the file the tool read, not the two lines.
+    inputs.recordRead("session-a", { path: path.join(sibling, "data.csv"), offset: 2, limit: 1, chunks: await whole(path.join(sibling, "data.csv")) })
+    inputs.recordRead("session-a", { path: path.join(checkout, "notes.txt"), chunks: await whole(path.join(checkout, "notes.txt")) })
+    inputs.recordRead("session-a", { path: path.join(sibling, ".env"), chunks: await whole(path.join(sibling, ".env")) })
+    inputs.recordRead("session-a", { path: path.join(elsewhere, "host.conf"), chunks: await whole(path.join(elsewhere, "host.conf")) })
+    inputs.recordRead("session-a", { path: path.join(dir.path, "worktrees", "a", "own.txt"), chunks: await whole(path.join(dir.path, "worktrees", "a", "own.txt")) })
+    inputs.recordRead("session-a", { path: sibling, chunks: [] })
+    await writeFile(path.join(sibling, "private-notes.csv"), "kept local\n")
+    inputs.recordRead("session-a", { path: path.join(sibling, "private-notes.csv"), chunks: await whole(path.join(sibling, "private-notes.csv")) })
+    // A link inside the authorized root that leads out of it is judged by where the file really is.
+    await symlink(path.join(elsewhere, "host.conf"), path.join(sibling, "link.conf"))
+    inputs.recordRead("session-a", { path: path.join(sibling, "link.conf"), chunks: await whole(path.join(sibling, "link.conf")) })
+    inputs.recordRead("unknown-session", { path: path.join(sibling, "data.csv"), chunks: await whole(path.join(sibling, "data.csv")) })
+
+    // The file changes before side B reads it.
+    await writeFile(path.join(sibling, "data.csv"), "id,value\n1,one\n2,two\n")
+    const v2 = await readFile(path.join(sibling, "data.csv"))
+    inputs.recordRead("session-b", { path: path.join(sibling, "data.csv"), chunks: await whole(path.join(sibling, "data.csv")) })
+    // A paged read of a large file: the tool stopped after the first 4 of 10 bytes.
+    inputs.recordRead("session-b", {
+      path: path.join(sibling, "big.bin"),
+      chunks: [{ path: path.join(sibling, "big.bin"), offset: 0, bytes: Buffer.from("abcd"), size: 10 }],
+    })
+    await inputs.flush()
+
+    const packaged = async (side: "a" | "b") => {
+      await inputs.flushSide("turn-1", side)
+      const staged = await exportReadsArchive({
+        source: readsSource(directory, "turn-1", side),
+        side,
+        limits: { ...limits, deniedPaths: ["private-*"] },
+        destination: path.join(dir.path, `reads-${side}.tar.zst`),
+        engine: {},
+      })
+      const entries = readTar(await readFile(staged.path))
+      const text = entries.find((item) => item.path === READS_META_NAME)!.data.toString()
+      return { meta: JSON.parse(text), text, blobs: new Map(entries.filter((item) => item.path.startsWith("blobs/")).map((item) => [item.path.slice(6), item.data])) }
+    }
+    const a = await packaged("a")
+    const b = await packaged("b")
+    const reads = (meta: { events: Record<string, unknown>[] }) => meta.events.filter((event) => event.event !== "bound")
+
+    expect(reads(a.meta)).toMatchObject([
+      { event: "read", root: "authorized", path: "input-1/data.csv", sha256: sha256(v1), complete: true, fileBytes: v1.length, window: { offset: 2, limit: 1 } },
+      { event: "unrecorded", root: "checkout", gap: "not_authorized" },
+      { event: "read", root: "authorized", path: "input-1/.env", gap: "denied_path" },
+      { event: "unrecorded", root: "other", gap: "not_authorized" },
+      { event: "read", root: "authorized", path: "input-1", kind: "directory" },
+      // The user's own exclusion, applied when the record is packaged: the event stays, the bytes go.
+      { event: "read", root: "authorized", path: "input-1/private-notes.csv", gap: "denied_path" },
+      { event: "unrecorded", root: "other", gap: "not_authorized" },
+    ])
+    expect(reads(a.meta).some((event) => "path" in event && String(event.path).includes("notes.txt"))).toBe(false)
+    // The exact file bytes, not the two lines the tool rendered.
+    expect(a.blobs.get(sha256(v1))?.equals(v1)).toBe(true)
+    expect([...a.blobs.keys()]).toEqual([sha256(v1)])
+
+    expect(reads(b.meta)).toMatchObject([
+      { event: "read", root: "authorized", path: "input-1/data.csv", sha256: sha256(v2), complete: true },
+      { event: "read", root: "authorized", path: "input-1/big.bin", sha256: sha256("abcd"), complete: false, fileBytes: 10, bytes: 4 },
+    ])
+    expect(b.blobs.has(sha256(v1))).toBe(false)
+    expect(b.blobs.get(sha256(v2))?.equals(v2)).toBe(true)
+
+    for (const side of [a, b]) {
+      // No machine path, no unread sibling, no denied or unrelated bytes, and the gaps are said.
+      expect(side.text).not.toContain(dir.path)
+      expect(side.text).not.toContain("unread.csv")
+      expect(side.text).not.toContain("host.conf")
+      expect([...side.blobs.values()].some((bytes) => bytes.includes("TOKEN") || bytes.includes("host file"))).toBe(false)
+      expect(side.meta.unsupported.some((line: string) => line.startsWith("shell:"))).toBe(true)
+    }
+  })
+
+  test("keeps a message's payloads and records an upload only when it is read", async () => {
+    const dir = await tmpdir()
+    const checkout = path.join(dir.path, "project")
+    const upload = path.join(dir.path, "uploads", "turn-1")
+    const directory = path.join(dir.path, "snapshots")
+    for (const made of [checkout, upload, path.join(dir.path, "wt")]) await mkdir(made, { recursive: true })
+    await writeFile(path.join(upload, "report.csv"), "a,b\n")
+    await writeFile(path.join(upload, "spare.csv"), "c,d\n")
+    const inputs = new SnapshotInputs({ directory, jobs: fakeJobs(checkout), tmpOf: () => path.join(dir.path, "tmp") })
+    inputs.bind({ rootSessionID: "session-a", turnID: "turn-1", side: "a", worktree: path.join(dir.path, "wt"), checkout })
+    inputs.recordMessage(
+      "session-a",
+      [{ type: "file", url: `data:image/png;base64,${Buffer.from("png bytes").toString("base64")}`, filename: "shot.png", mime: "image/png" }],
+      [upload],
+    )
+    inputs.recordRead("session-a", { path: path.join(upload, "report.csv"), chunks: await whole(path.join(upload, "report.csv")) })
+    await inputs.flush()
+    const staged = await exportReadsArchive({
+      source: readsSource(directory, "turn-1", "a"),
+      side: "a",
+      limits,
+      destination: path.join(dir.path, "reads.tar.zst"),
+      engine: {},
+    })
+    const entries = readTar(await readFile(staged.path))
+    const meta = JSON.parse(entries.find((item) => item.path === READS_META_NAME)!.data.toString())
+    expect(meta.events.filter((event: { event: string }) => event.event !== "bound")).toMatchObject([
+      { event: "attachment", root: "attachment", path: "shot.png", sha256: sha256("png bytes") },
+      { event: "read", root: "upload", path: "turn-1/report.csv", sha256: sha256("a,b\n"), complete: true },
+    ])
+    expect(entries.map((item) => item.path).filter((name) => name.startsWith("blobs/")).sort()).toEqual(
+      [`blobs/${sha256("png bytes")}`, `blobs/${sha256("a,b\n")}`].sort(),
+    )
+    expect(JSON.stringify(meta)).not.toContain("spare.csv")
+  })
+})
