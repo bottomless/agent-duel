@@ -92,7 +92,8 @@ const testLayer = AppNodeBuilder.build(
   ],
 )
 
-const it = testEffect(testLayer)
+// Merge by reference so Config.Test resolves to the instance the read tool sees.
+const it = testEffect(Layer.mergeAll(testLayer, config))
 
 const identity = {
   agent: Agent.ID.make("build"),
@@ -219,6 +220,33 @@ describe("SessionInstructions", () => {
         `Instructions from: ${deepClaude}\ndeep-claude\n\nInstructions from: ${subAgents}\nsub-agents`,
       )
     }),
+  )
+
+  it.live("loads no instructions above a read while Agent Duel's project switch is off", () =>
+    Effect.gen(function* () {
+      const location = yield* Location.Service
+      const dir = location.directory
+      const subPath = path.resolve(dir, "sub", "AGENTS.md")
+      yield* mkdir(path.dirname(subPath))
+      yield* writeAgents(subPath, "sub-instructions")
+      yield* Effect.promise(() => fs.writeFile(path.resolve(dir, "sub", "file.txt"), "content"))
+
+      const config = yield* Config.Test
+      const session = yield* Session.Service
+      const registry = yield* Tool.Service
+      const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
+
+      yield* config.setSetup({ project: false, global: false })
+      const read = yield* executeTool(registry, readCall(sessionID, "call-off", "sub/file.txt"))
+      expect(read.status).toBe("completed")
+      expect(yield* synthetics(sessionID)).toEqual([])
+
+      yield* config.setSetup({ project: true, global: false })
+      yield* executeTool(registry, readCall(sessionID, "call-on", "sub/file.txt"))
+      const injected = yield* synthetics(sessionID)
+      expect(injected).toHaveLength(1)
+      expect(injected[0]!.text).toBe(`Instructions from: ${subPath}\nsub-instructions`)
+    }).pipe(Effect.ensuring(Config.Test.use((config) => config.setSetup(undefined)))),
   )
 
   it.live("does not re-inject paths already recorded in durable session history", () =>

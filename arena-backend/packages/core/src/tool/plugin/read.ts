@@ -162,6 +162,9 @@ export const Plugin = {
               // skipped, and discovery failures never fail the read.
               yield* Effect.gen(function* () {
                 if (result.target.externalDirectory !== undefined) return
+                // Agent Duel's project switch covers every AGENTS.md and CLAUDE.md in the project,
+                // including the ones a read reaches below the root.
+                if (config.setup && (yield* config.setup())?.project === false) return
                 // Discovery walks this server's files, so it follows only a target on the Location's own environment.
                 // A cwd on a paired machine brings its instructions with it in a later change.
                 if (result.target.environment.id !== environment.id) return
