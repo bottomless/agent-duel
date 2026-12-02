@@ -253,6 +253,19 @@ List every changed file in path order, with contents fetched only when its row o
 stay open; open the first diverging file automatically and preserve that choice when the other
 result arrives. After eight rows, use Show more while keeping open rows visible.
 
+An open diff has no height cap and no scroll of its own: the chat is the one scroll, as on a code
+review page. A capped box inside the chat made two scrolls to manage. Instead the open file's row
+sticks under the pane headings while its diff is in view, and the diff's header with Expand and
+Back sticks under the row (`sticky-top.ts`). Nothing between them and the chat may clip with
+`overflow: hidden`, which stops sticking; use `clip`. Anything that changes the review's height
+(a row, a tab, the layout, Expand and Back, unfolded lines) holds its place first
+(`useHoldStreamPosition`): at the chat's end the chat follows its output, which now means the bottom
+of a long diff. Review telemetry's scroll depth measures each open diff against the chat's height,
+and counts only scrolls that follow the reader's input, since the chat also scrolls on its own. The
+chat region turns selection off; the diff's code turns it back on without its line numbers. Side by
+side, A's and B's lines alternate in the page, so a selection stays in one column: A until the
+reader presses in B.
+
 Open on Difference summary while a report is pending or available; otherwise open Files changed, as for
 a stopped battle or a failed side. Read the turn's `comparisonState` before the comparison record
 exists (`battleSummaryStatus`): the review keeps its initial tab, so relying on the record opens it

@@ -85,6 +85,16 @@ export function resolveDesktopSidebarWidth(input: {
 }
 
 /**
+ * Whether a drag of the sidebar's edge has gone far enough past the minimum width to close the
+ * sidebar, as an editor's sidebar folds away, rather than stop at the minimum. Half the minimum is
+ * a guess at where a drag stops meaning "narrower" and starts meaning "away".
+ */
+export function shouldCollapseDesktopSidebar(requestedWidth: number): boolean {
+  "worklet";
+  return requestedWidth < MIN_SIDEBAR_WIDTH / 2;
+}
+
+/**
  * Width the center must keep before app navigation stops taking layout width.
  * A workspace protects a battle's two side-by-side panes; settings protects its
  * own list + detail split. Everywhere else nothing outranks the panel, and it

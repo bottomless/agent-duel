@@ -1,5 +1,13 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useContainerWidth } from "@/hooks/use-container-width";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -8,7 +16,9 @@ import type {
   ArenaSide,
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
+import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
+import { isWeb } from "@/constants/platform";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -370,9 +380,17 @@ export function BattleReview({
     file: openFiles[0] ?? null,
     revision: diff ? comparisonRevision(diff) : undefined,
   });
+  // The tabs differ in height by as much as a whole diff, so the review holds its place on screen
+  // as they switch, rather than the chat following its end down to the bottom of a long diff.
+  const frameRef = useRef<View>(null);
+  const holdStreamPosition = useHoldStreamPosition();
   const setTab = useCallback(
-    (next: ArenaReviewTab) => setStoreTab(turnId, next),
-    [setStoreTab, turnId],
+    (next: ArenaReviewTab) => {
+      const frame = frameRef.current;
+      if (isWeb && frame instanceof HTMLElement) holdStreamPosition?.(frame);
+      setStoreTab(turnId, next);
+    },
+    [holdStreamPosition, setStoreTab, turnId],
   );
   // A file the reader opens is the one they are reading now, even when they opened it before;
   // closing one records nothing.
@@ -457,7 +475,7 @@ export function BattleReview({
 
   if (hidden) return null;
   return (
-    <ReviewFrame onLayout={onLayout} turnId={turnId}>
+    <ReviewFrame frameRef={frameRef} onLayout={onLayout} turnId={turnId}>
       <ReviewHeader
         tabs={tabs}
         tab={tab}
@@ -474,10 +492,12 @@ export function BattleReview({
 
 /** The review in the chat under the answers, on their text edge. */
 function ReviewFrame({
+  frameRef,
   onLayout,
   turnId,
   children,
 }: {
+  frameRef: RefObject<View | null>;
   onLayout: (event: LayoutChangeEvent) => void;
   turnId: string;
   children: ReactNode;
@@ -487,6 +507,8 @@ function ReviewFrame({
   const reviewData = useMemo(() => ({ reviewTurn: turnId }), [turnId]);
   return (
     <View
+      ref={frameRef}
+      collapsable={false}
       style={styles.review}
       onLayout={onLayout}
       testID="arena-battle-comparison"

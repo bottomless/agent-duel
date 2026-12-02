@@ -57,16 +57,49 @@ function types() {
   return sent.map((event) => event.type);
 }
 
-/** A diff viewer for `file`, inside the review of `turn`, or outside any review for null. */
-function diffViewer(turn: string | null, file: string) {
+/** Pins an element's box, which jsdom does not lay out. */
+function placeAt(element: Element, top: number, height: number) {
+  element.getBoundingClientRect = () => ({ top, bottom: top + height, height }) as DOMRect;
+}
+
+/** The chat's scroll, 600px tall at the top of the window. */
+function chatScroll() {
+  const scroller = document.createElement("div");
+  placeAt(scroller, 0, 600);
+  container.appendChild(scroller);
+  return scroller;
+}
+
+/**
+ * A diff viewer for `file`, inside the review of `turn` (or outside any review for null) in the
+ * chat, at `top` in the window and `height` tall.
+ */
+function diffViewer(
+  scroller: HTMLElement,
+  turn: string | null,
+  file: string,
+  { top = 0, height = 2000 }: { top?: number; height?: number } = {},
+) {
   const review = document.createElement("div");
   if (turn) review.setAttribute("data-review-turn", turn);
   const viewer = document.createElement("div");
   viewer.setAttribute("data-testid", "arena-inline-diff");
   viewer.setAttribute("data-diff-file", file);
+  placeAt(viewer, top, height);
   review.appendChild(viewer);
-  container.appendChild(review);
+  scroller.appendChild(review);
   return viewer;
+}
+
+/** The reader turning the wheel over the chat, which is what makes the next scroll theirs. */
+function wheel(scroller: HTMLElement) {
+  scroller.dispatchEvent(new Event("wheel", { bubbles: true }));
+}
+
+function scrolled() {
+  return sent.flatMap((event) =>
+    event.type === "diff.scrolled" ? [{ file: event.file, depth: event.depth }] : [],
+  );
 }
 
 beforeEach(() => {
@@ -115,33 +148,75 @@ describe("useArenaReviewTelemetry", () => {
     expect(files.map((event) => "index" in event && event.index)).toEqual([0, 1]);
   });
 
-  it("credits a scroll to the diff that scrolled, not the file opened last", () => {
-    // Several diffs can be open at once. Reading the first one after opening a
-    // second must not be booked against the second.
+  it("measures how far the chat has scrolled through each open diff", () => {
+    // The diffs scroll with the chat. Several can be open at once, and each is credited with its
+    // own depth, not the file opened last. 2000px in a 600px view leaves 1400px to scroll.
     mount();
     act(() => {
       useArenaReviewStore.getState().setShownFile(TURN, "src/a.ts", 0);
       useArenaReviewStore.getState().setShownFile(TURN, "src/b.ts", 1);
     });
-    const viewer = diffViewer(TURN, "src/a.ts");
+    const scroller = chatScroll();
+    const a = diffViewer(scroller, TURN, "src/a.ts", { top: -700, height: 2000 });
+    const b = diffViewer(scroller, TURN, "src/b.ts", { top: 1400, height: 2000 });
     act(() => {
-      viewer.dispatchEvent(new Event("scroll"));
+      wheel(scroller);
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    // Further down, A's end is in view and B's top has reached the top.
+    placeAt(a, -1500, 2000);
+    placeAt(b, 0, 2000);
+    act(() => {
+      wheel(scroller);
+      scroller.dispatchEvent(new Event("scroll"));
     });
     act(() => {
       root.unmount();
     });
-    const scrolled = sent.filter((event) => event.type === "diff.scrolled");
-    expect(scrolled.map((event) => "file" in event && event.file)).toEqual(["src/a.ts"]);
+    expect(scrolled()).toEqual([
+      { file: "src/a.ts", depth: 0.5 },
+      { file: "src/a.ts", depth: 1 },
+    ]);
   });
 
-  it("ignores a scroll in another battle's diff", () => {
-    // An archived battle in the side panel draws its diffs with the same viewer.
+  it("records nothing when the chat scrolls on its own", () => {
+    // Opening a chat at its end, or following its output, carries a long diff past the view
+    // without the reader reading any of it.
     mount();
-    const other = diffViewer("turn-2", "src/a.ts");
-    const loose = diffViewer(null, "src/b.ts");
+    const scroller = chatScroll();
+    diffViewer(scroller, TURN, "src/a.ts", { top: -1400, height: 2000 });
     act(() => {
-      other.dispatchEvent(new Event("scroll"));
-      loose.dispatchEvent(new Event("scroll"));
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    act(() => {
+      root.unmount();
+    });
+    expect(types()).not.toContain("diff.scrolled");
+  });
+
+  it("records nothing for a diff that fits in the view", () => {
+    mount();
+    const scroller = chatScroll();
+    diffViewer(scroller, TURN, "src/a.ts", { top: -100, height: 400 });
+    act(() => {
+      wheel(scroller);
+      scroller.dispatchEvent(new Event("scroll"));
+    });
+    act(() => {
+      root.unmount();
+    });
+    expect(types()).not.toContain("diff.scrolled");
+  });
+
+  it("ignores another battle's diff", () => {
+    // An archived battle in the chat draws its diffs with the same viewer.
+    mount();
+    const scroller = chatScroll();
+    diffViewer(scroller, "turn-2", "src/a.ts", { top: -700 });
+    diffViewer(scroller, null, "src/b.ts", { top: -700 });
+    act(() => {
+      wheel(scroller);
+      scroller.dispatchEvent(new Event("scroll"));
     });
     act(() => {
       root.unmount();
