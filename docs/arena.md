@@ -692,8 +692,9 @@ checkout's state:
   syncs the checkout. A plain name matches at any depth; `|name|` does not. The edit keeps every
   other line byte for byte. OneDrive reads the file only at start, so the engine restarts it once per
   account (`/shutdown`, wait for `OneDrive.Sync.Service.exe` too, kill what is left, start with
-  `/background`). The registry can keep a `Business1` key for an account that was never set up, so
-  only an account with a settings folder counts.
+  `/background` through `cmd /c start`). Started as the engine's child, the client died with the
+  engine, because the daemon stops it with `taskkill /T`. The registry can keep a `Business1` key for
+  an account that was never set up, so only an account with a settings folder counts.
 - **Check.** The rule covers only folders created after OneDrive loaded it. The engine creates the
   folder and waits for both pin attributes together (`0x180000`, Explorer's "excluded"). When they
   never come, the checkout's state moves to `%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel`
@@ -701,11 +702,21 @@ checkout's state:
   reads the same `checkout` record (`packages/server/src/utils/local-state-fallback.ts`), so a New
   worktree lands beside the pool. The path keeps its `.agent-duel` segment because the sandbox, the
   transcript rewrite and the app find a pool by that segment. Change the layout on both sides together.
+- **Copies.** OneDrive's full scan, which runs whenever it starts, takes a synced file that
+  disappeared and a file with the same name, size and modification time in an excluded folder for one
+  file moved there. It refuses the move, moves the excluded file back into the checkout, and gives the
+  checkout's current file a conflict name (`index-<user>`). Git replaces `.git/index` on most commands,
+  so the checkout's index went back to a host's copy, and seeded `.env` files left the worktrees.
+  Robocopy and `CopyFile` keep a file's times, so every copy from the checkout into an excluded folder
+  gets them moved back 2 s (`worktree/onedrive/copies.ts`). Send any new copy into the pool through it.
 - **Migration.** A `.agent-duel` OneDrive already syncs stays synced, and so does any synced folder
   renamed to that name. Once no battle is running in the checkout, the engine releases its chats and
-  spares, renames the folder to `.agent-duel-old-<ms>`, waits for the renamed folder's `InSyncState`
-  to drop and come back (1.3 to 2 s), and creates the new one. Created sooner, OneDrive takes the new
-  folder for the renamed one and keeps syncing it. A checkout holding the user's own New worktree
+  spares, and waits until every folder in the tree has read in sync for 5 s: renamed while OneDrive
+  still works through recent deletes, folders come back empty under the old name. It then renames
+  the folder to `.agent-duel-old-<ms>`, waits for the renamed folder's `InSyncState` to drop and come
+  back (1.3 to 2 s), and creates the new one. Created sooner, OneDrive takes the new folder for the
+  renamed one and keeps syncing it. A folder OneDrive put back anyway is emptied when excluded and
+  renamed away as another old copy when synced. A checkout holding the user's own New worktree
   worktrees moves to the fallback instead, and only Arena's rebuildable pool is moved aside. The old
   copy is deleted 50 files every 30 s and one folder every 8 s, under the mass-delete prompt's
   thresholds (100 files, 2 folders). Old copies are found by name at startup, so a restart resumes.
