@@ -130,6 +130,24 @@ async function whole(file: string): Promise<ReadChunk[]> {
 }
 
 describe("staged inputs", () => {
+  test("historical archives describe only the files they retain under the current policy", async () => {
+    await using dir = await tmpdir()
+    const files = ["local.csv", "excluded.csv"]
+    await mkdir(path.join(dir.path, "ignored"))
+    for (const file of files) await writeFile(path.join(dir.path, "ignored", file), file)
+    await writeFile(path.join(dir.path, "frozen.json"), JSON.stringify({
+      format: "agent-duel-frozen-inputs", formatVersion: 1, frozenAt: "2026-01-01",
+      roots: files.map((path) => ({ path, type: "file", method: "historical_copy" })), omitted: [], notStaged: [],
+      recovery: { kind: "historical", collectedAt: "2026-02-01", files: files.map((path) => ({ path, source: "project" })) },
+    }))
+    const packaged = await exportInputsArchive({
+      source: dir.path, baseTree: "0".repeat(40), limits: { ...limits, deniedPaths: ["excluded.csv"] },
+      destination: path.join(dir.path, "inputs.tar.zst"), engine: {},
+    })
+    const metadata = readTar(await readFile(packaged.path)).find((entry) => entry.path === INPUTS_META_NAME)!
+    expect(JSON.parse(metadata.data.toString()).recovery.files).toEqual([{ path: "local.csv", source: "project" }])
+  })
+
   test("freezes the staged ignored roots once and packages them with modes and symlinks", async () => {
     const dir = await tmpdir()
     const root = path.join(dir.path, "project")
