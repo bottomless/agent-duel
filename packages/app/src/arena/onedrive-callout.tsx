@@ -73,7 +73,9 @@ function LocalOneDriveCallout({ serverId }: { serverId: string }) {
       title: t("oneDrive.callout.title"),
       description: t("oneDrive.callout.description"),
       dismissible: true,
-      priority: 50,
+      // Above the plugins line: the sidebar shows one callout at a time, and this one reports a
+      // change already made to the user's OneDrive, with its only Undo.
+      priority: 150,
       actions: [
         {
           label: t("oneDrive.callout.undo"),
