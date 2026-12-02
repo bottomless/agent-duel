@@ -116,7 +116,15 @@ export function systemProcessControl(env: Readonly<Record<string, string | undef
       await execFileAsync(file, [...args], { windowsHide: true, timeout: 60_000 })
     },
     start: (file, args) => {
-      const child = spawn(file, [...args], { detached: true, stdio: "ignore" })
+      // Through `start`, so the client's parent is a cmd that exits at once. Started directly, it
+      // is the engine's child, and the daemon stops the engine with `taskkill /T`, which takes
+      // every descendant with it: quitting Agent Duel would quit OneDrive.
+      const child = spawn(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"start "" "${file}" ${args.join(" ")}"`], {
+        detached: true,
+        stdio: "ignore",
+        windowsHide: true,
+        windowsVerbatimArguments: true,
+      })
       child.on("error", () => undefined)
       child.unref()
     },

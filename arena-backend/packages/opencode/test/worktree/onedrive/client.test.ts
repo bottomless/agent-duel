@@ -1,11 +1,16 @@
 import { describe, expect, test } from "bun:test"
+import { spawn, execFileSync } from "child_process"
+import { writeFile } from "fs/promises"
+import path from "path"
 import {
   CLIENT_IMAGE,
   SERVICE_IMAGE,
   parseTasklist,
   restartClient,
+  systemProcessControl,
   type ProcessControl,
 } from "@/worktree/onedrive/client"
+import { tempDirectory } from "./fakes"
 
 const ENV = { ProgramFiles: "C:\\Program Files", LOCALAPPDATA: "C:\\Users\\dev\\AppData\\Local" }
 const MACHINE_EXE = "C:\\Program Files\\Microsoft OneDrive\\OneDrive.exe"
@@ -107,5 +112,35 @@ describe("parseTasklist", () => {
       { image: "OneDrive.Sync.Service.exe", pid: 88 },
     ])
     expect(parseTasklist("INFO: No tasks are running which match the specified criteria.\r\n")).toEqual([])
+  })
+})
+
+describe("starting OneDrive", () => {
+  // The daemon stops the engine with `taskkill /T`; a client started as the engine's child went with it.
+  test.skipIf(process.platform !== "win32")("outlives the engine's process tree", async () => {
+    await using tmp = await tempDirectory()
+    const control = systemProcessControl(process.env)
+    const image = "PING.EXE"
+    const before = new Set((await control.list([image])).map((entry) => entry.pid))
+    const script = path.join(tmp.path, "engine.ts")
+    const client = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", image)
+    const module = JSON.stringify(path.join(import.meta.dir, "../../../src/worktree/onedrive/client.ts"))
+    await writeFile(
+      script,
+      [
+        `import { systemProcessControl } from ${module}`,
+        `systemProcessControl(process.env).start(${JSON.stringify(client)}, ["-n", "30", "127.0.0.1"])`,
+        `console.log("started")`,
+        `setInterval(() => undefined, 1_000)`,
+      ].join("\n"),
+    )
+    const engine = spawn(process.execPath, [script], { stdio: ["ignore", "pipe", "inherit"] })
+    await new Promise<void>((resolve) => engine.stdout.once("data", () => resolve()))
+    const started = async () => (await control.list([image])).filter((entry) => !before.has(entry.pid))
+    for (let tries = 0; (await started()).length === 0 && tries < 40; tries++) await Bun.sleep(100)
+    execFileSync("taskkill.exe", ["/T", "/F", "/PID", String(engine.pid)], { stdio: "ignore" })
+    const survivors = await started()
+    for (const entry of survivors) await control.kill(entry.pid).catch(() => undefined)
+    expect(survivors.length).toBe(1)
   })
 })
