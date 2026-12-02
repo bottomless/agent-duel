@@ -49,8 +49,10 @@ in Settings until the user turns it on, and switching it is not the global revie
 project's `.claude/skills` and `.agents/skills` have no switch.
 
 A subfolder's file loads mid-turn, when the agent reads a file in or below that folder
-(`tool/plugin/read.ts` in core), so the switch has to stop that path too. The daemon lists the
-subfolder files with `git ls-files`, and a project with only subfolder files still gets the entry.
+(`tool/plugin/read.ts` in core), so the switch has to stop that path too. The file arrives as a
+message, so it stays in the history of a chat that loaded it before the switch went off, and that
+chat's later runs still record it; check a switch in a new chat. The daemon lists the subfolder
+files with `git ls-files`, and a project with only subfolder files still gets the entry.
 
 Files an `opencode.json` names in `instructions` follow the switch of the config that names them:
 the project's for a config inside the project, the global one for the user's OpenCode config. Config
