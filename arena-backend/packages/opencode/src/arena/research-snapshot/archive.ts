@@ -10,11 +10,12 @@ import {
   objectHash,
   ObjectReader,
   parseTree,
+  projectTrees,
   type EntryKind,
   type ObjectFormat,
   type SnapshotRepository,
 } from "./git-objects"
-import { deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
+import { deniedBytesMatcher, deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
 
 /**
  * Archive format 1: a POSIX pax tar, zstd compressed. The first entry is
@@ -66,6 +67,8 @@ interface ListedEntry {
 
 /** What the tree holds beyond plain files, so a restore can name what it cannot rebuild. */
 export interface TreeDiagnostics {
+  readonly retainedBaseTree?: string
+  readonly omittedByPolicy?: number
   readonly files: number
   readonly directories: number
   readonly symlinks: number
@@ -174,18 +177,18 @@ async function checkPolicy(input: PolicyCheckInput) {
       size = (await input.reader.info(entry.oid)).size
       sizes.set(entry.oid, size)
     }
-    if (size > input.limits.maxFileBytes) throw new SnapshotSkip("file_too_large", `${file} (${size} bytes)`)
     totalBytes += size
     largestFileBytes = Math.max(largestFileBytes, size)
-    if (totalBytes > input.limits.maxTotalBytes) {
-      throw new SnapshotSkip("total_too_large", `more than ${input.limits.maxTotalBytes} bytes`)
-    }
     const base = file.slice(file.lastIndexOf("/") + 1)
     if (base === ".gitmodules") hasGitmodules = true
     if (base === ".gitattributes") {
-      const text = (await input.reader.read(entry.oid, "blob")).toString("utf8")
-      if (/(^|\s)filter=/m.test(text)) checkoutFilters = true
-      if (/(^|\s)export-(ignore|subst)\b/m.test(text)) exportAttributes = true
+      let tail = ""
+      for await (const data of input.reader.chunks(entry.oid, "blob")) {
+        const text = tail + data.toString("latin1")
+        if (/(^|\s)filter=/m.test(text)) checkoutFilters = true
+        if (/(^|\s)export-(ignore|subst)\b/m.test(text)) exportAttributes = true
+        tail = text.slice(-16)
+      }
     }
   }
   const caseCollisions = [...folded.values()].filter((count) => count > 1).length
@@ -346,10 +349,16 @@ export async function exportTreeArchive(input: {
   readonly engine: Record<string, unknown>
 }): Promise<StagedArchive> {
   const started = performance.now()
-  const reader = new ObjectReader(input.repository)
+  const projection = await projectTrees({
+    repository: input.repository,
+    trees: [input.tree],
+    drop: deniedBytesMatcher(input.limits.deniedPaths),
+  })
+  const retained = projection.trees[0]!
+  const reader = new ObjectReader(projection.repository)
   const partial = `${input.destination}.partial`
   try {
-    const entries = await listTree(reader, input.tree)
+    const entries = await listTree(reader, retained.oid)
     const diagnostics = await checkPolicy({ reader, entries, limits: input.limits })
     let lfsPointers = 0
     const meter = new Meter(input.limits.maxArchiveBytes)
@@ -358,13 +367,13 @@ export async function exportTreeArchive(input: {
     await pipeline(
       tarEntries({
         reader,
-        tree: input.tree,
+        tree: retained.oid,
         entries,
         meta: {
           format: "agent-duel-tree-archive",
           formatVersion: ARCHIVE_FORMAT_VERSION,
           objectFormat,
-          tree: input.tree,
+          tree: retained.oid,
           entries: entries.length,
           engine: input.engine,
         },
@@ -383,14 +392,14 @@ export async function exportTreeArchive(input: {
       bytes: meter.bytes,
       sha256: meter.hash.digest("hex"),
       objectFormat,
-      diagnostics: { ...diagnostics, lfsPointers },
+      diagnostics: { ...diagnostics, lfsPointers, retainedBaseTree: retained.oid, omittedByPolicy: retained.removed },
       exportMs: Math.round(performance.now() - started),
     }
   } catch (error) {
     await rm(partial, { force: true }).catch(() => undefined)
     throw error
   } finally {
-    await reader.close()
+    await reader.close().finally(() => projection.dispose())
   }
 }
 

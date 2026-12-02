@@ -21,8 +21,6 @@ export const collectionPolicySchema = z.object({
   limits: z
     .object({
       maxArchiveBytes: z.number().int().positive(),
-      maxFileBytes: z.number().int().positive(),
-      maxTotalBytes: z.number().int().positive(),
       maxFiles: z.number().int().positive(),
       maxPatchBytes: z.number().int().positive(),
       /** The largest history bundle. The control plane also counts it against the battle's budget. */
@@ -34,10 +32,13 @@ export const collectionPolicySchema = z.object({
 })
 export type CollectionPolicy = z.infer<typeof collectionPolicySchema>
 
+/**
+ * What bounds a capture: the stored size of each artifact and the number of files. Nothing bounds
+ * a file's own uncompressed size or their sum; the battle's byte budget on the control plane and
+ * the freeze's own disk allowance are separate.
+ */
 export interface EffectiveLimits {
   readonly maxArchiveBytes: number
-  readonly maxFileBytes: number
-  readonly maxTotalBytes: number
   readonly maxFiles: number
   readonly maxPatchBytes: number
   readonly maxRepoBytes?: number | undefined
@@ -75,10 +76,10 @@ export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
  * are built before any policy answer is at hand, so the floor is local. The control plane's list
  * and the per-project exclusions are added to it when an artifact is packaged.
  */
+const ENVIRONMENT_PATHS = [".env", ".env.*", ".envrc"] as const
+
 export const LOCAL_DENIED_PATHS: readonly string[] = [
-  ".env",
-  ".env.*",
-  ".envrc",
+  ...ENVIRONMENT_PATHS,
   "*.pem",
   "*.key",
   "*.p12",
@@ -147,7 +148,14 @@ export function readSnapshotSettings(file: string) {
 
 export function effectiveLimits(policy: CollectionPolicy, extraDeniedPaths: readonly string[]): EffectiveLimits | undefined {
   if (!policy.enabled || !policy.limits) return undefined
-  return { ...policy.limits, deniedPaths: [...(policy.deniedPaths ?? []), ...extraDeniedPaths] }
+  const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes } = policy.limits
+  return {
+    maxArchiveBytes,
+    maxFiles,
+    maxPatchBytes,
+    ...(maxRepoBytes === undefined ? {} : { maxRepoBytes }),
+    deniedPaths: [...new Set([...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? []), ...extraDeniedPaths])],
+  }
 }
 
 function globSource(pattern: string) {
@@ -180,6 +188,16 @@ export function deniedPathMatcher(patterns: readonly string[]) {
         : new RegExp(`(?:^|/)${globSource(anchored)}(?:/.*)?$`, "i")
     })
   return (file: string) => expressions.find((expression) => expression.test(file))?.source
+}
+
+/**
+ * The same matcher over a Git path's raw bytes, for the exports that leave denied paths out. A
+ * pattern that matches a directory matches everything below it, so a denied directory is left out
+ * whole without being opened.
+ */
+export function deniedBytesMatcher(patterns: readonly string[]) {
+  const denied = deniedPathMatcher(patterns)
+  return (file: Buffer) => denied(file.toString("utf8")) !== undefined
 }
 
 /** Names that are never safe to restore, whatever the platform. */

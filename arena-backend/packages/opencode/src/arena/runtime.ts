@@ -4,6 +4,8 @@ import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
+import { HistoricalBackfill } from "./research-snapshot/historical-backfill"
+import { historicalInputsAdapter } from "./research-snapshot/historical-inputs"
 import { SnapshotCollector } from "./research-snapshot/collector"
 import { SnapshotInputs } from "./research-snapshot/inputs"
 import { readSnapshotSettings } from "./research-snapshot/policy"
@@ -105,6 +107,7 @@ async function openLocalStore() {
   let uploader: ResearchUploader | undefined
   let collector: SnapshotCollector | undefined
   let backfill: Promise<void> | undefined
+  let historical: HistoricalBackfill | undefined
   const backfillController = new AbortController()
   const directory = arenaDirectory()
   const credentials = arenaCredentials()
@@ -135,20 +138,34 @@ async function openLocalStore() {
     },
   })
   if (credentials?.mode === "hosted" && local.snapshotJobs) {
+    const transfer = new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token })
     collector = new SnapshotCollector({
       jobs: local.snapshotJobs,
-      transfer: new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token }),
+      transfer,
       sourceID: local.sourceID,
       directory: snapshotDirectory,
       warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
       recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
     })
     const wake = collector.wake.bind(collector)
+    const settings = () => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))
+    const inputRootsFor = (checkout: string) => settings()?.inputRootsFor(checkout) ?? []
+    if (local.historicalWorklist) {
+      historical = new HistoricalBackfill({
+        worklist: local.historicalWorklist, jobs: local.snapshotJobs, transfer, directory: snapshotDirectory, wake,
+        inputs: historicalInputsAdapter({ sourceID: local.sourceID, transfer, inputRootsFor, attachmentRoots: [join(directory, "..", "uploads")] }),
+        async deniedPathsFor(checkout) {
+          const current = settings()
+          const policy = await transfer.policy()
+          return current && policy.enabled && policy.limits ? [...(policy.deniedPaths ?? []), ...current.deniedPathsFor(checkout)] : undefined
+        },
+      })
+    }
     inputs = new SnapshotInputs({
       directory: snapshotDirectory,
       jobs: local.snapshotJobs,
       wake,
-      inputRoots: (checkout) => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))?.inputRootsFor(checkout) ?? [],
+      inputRoots: inputRootsFor,
     })
   } else inputs = undefined
   // Research is the hosted product's data; a BYOK build keeps everything local.
@@ -169,7 +186,9 @@ async function openLocalStore() {
       let retryUnavailable = true
       while (!signal.aborted) {
         try {
-          if (await local.backfillResearch(accountID, signal, { retryUnavailable })) return
+          const documentsDone = await local.backfillResearch(accountID, signal, { retryUnavailable })
+          const snapshots = await historical?.run(signal)
+          if (documentsDone && (!snapshots || snapshots === "done")) return
         } catch {
           console.warn("[arena-research] Historical backfill pending; will retry")
         } finally {

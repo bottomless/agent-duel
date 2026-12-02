@@ -10,12 +10,12 @@ import {
   gitBytes,
   gitText,
   objectFormatOf,
-  ObjectReader,
+  projectTrees,
   repositoryArgs,
   repositoryEnvironment,
   type SnapshotRepository,
 } from "./git-objects"
-import { deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
+import { deniedBytesMatcher, deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
 
 /**
  * Patch format 1: the bytes of `git diff-tree -p --binary --full-index --no-renames` from the
@@ -27,6 +27,8 @@ import { deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
 export const PATCH_FORMAT_VERSION = 1
 
 export interface PatchSummary {
+  readonly retainedBaseTree?: string
+  readonly retainedEndTree?: string
   readonly files: number
   readonly additions: number
   readonly deletions: number
@@ -83,49 +85,35 @@ async function checkChangedFiles(input: {
     ]),
   )
   const denied = deniedPathMatcher(input.limits.deniedPaths)
-  const reader = new ObjectReader(input.repository)
   let modeChanges = 0
   let symlinks = 0
   let gitlinks = 0
   let deletedFiles = 0
   let changedFiles = 0
-  let changedBytes = 0
-  try {
-    for (let index = 0; index + 1 < raw.length; index += 2) {
-      const meta = raw[index]!.toString("latin1")
-      const file = raw[index + 1]!
-      const [srcMode, dstMode, srcOid, dstOid, status] = meta.replace(/^:/, "").split(" ")
-      if (!srcMode || !dstMode || !srcOid || !dstOid || !status) throw new Error(`Unexpected diff-tree line: ${meta}`)
-      const text = file.toString("utf8")
-      if (file.toString("latin1").split("/").some((name) => unsafeName(Buffer.from(name, "latin1")))) {
-        throw new SnapshotSkip("unsafe_path", text)
-      }
-      if (srcMode !== dstMode && !ZERO.test(srcMode) && !ZERO.test(dstMode)) modeChanges++
-      // A deletion or replacement can carry the old file's bytes under a newer export policy.
-      if (denied(text)) throw new SnapshotSkip("denied_path", text)
-      if (!ZERO.test(srcMode) && srcMode !== "160000") {
-        const { size } = await reader.info(srcOid)
-        if (size > input.limits.maxFileBytes) throw new SnapshotSkip("file_too_large", `${text} (${size} bytes)`)
-      }
-      if (status.startsWith("D")) {
-        deletedFiles++
-        continue
-      }
-      const type = Number.parseInt(dstMode, 8) & 0o170000
-      if (type === 0o160000) {
-        gitlinks++
-        continue
-      }
-      if (type === 0o120000) symlinks++
-      changedFiles++
-      if (changedFiles > input.limits.maxFiles) throw new SnapshotSkip("too_many_files", `more than ${input.limits.maxFiles}`)
-      const { size } = await reader.info(dstOid)
-      changedBytes += size
-      if (changedBytes > input.limits.maxTotalBytes) throw new SnapshotSkip("total_too_large", `more than ${input.limits.maxTotalBytes} bytes`)
-      if (size > input.limits.maxFileBytes) throw new SnapshotSkip("file_too_large", `${text} (${size} bytes)`)
+  for (let index = 0; index + 1 < raw.length; index += 2) {
+    const meta = raw[index]!.toString("latin1")
+    const file = raw[index + 1]!
+    const [srcMode, dstMode, srcOid, dstOid, status] = meta.replace(/^:/, "").split(" ")
+    if (!srcMode || !dstMode || !srcOid || !dstOid || !status) throw new Error(`Unexpected diff-tree line: ${meta}`)
+    const text = file.toString("utf8")
+    if (file.toString("latin1").split("/").some((name) => unsafeName(Buffer.from(name, "latin1")))) {
+      throw new SnapshotSkip("unsafe_path", text)
     }
-  } finally {
-    await reader.close()
+    if (srcMode !== dstMode && !ZERO.test(srcMode) && !ZERO.test(dstMode)) modeChanges++
+    // A deletion or replacement can carry the old file's bytes under a newer export policy.
+    if (denied(text)) throw new SnapshotSkip("denied_path", text)
+    if (status.startsWith("D")) {
+      deletedFiles++
+      continue
+    }
+    const type = Number.parseInt(dstMode, 8) & 0o170000
+    if (type === 0o160000) {
+      gitlinks++
+      continue
+    }
+    if (type === 0o120000) symlinks++
+    changedFiles++
+    if (changedFiles > input.limits.maxFiles) throw new SnapshotSkip("too_many_files", `more than ${input.limits.maxFiles}`)
   }
   return { modeChanges, symlinks, gitlinks, deletedFiles }
 }
@@ -293,7 +281,7 @@ export async function applyInIsolation(input: {
 }
 
 /** Writes and verifies one side's patch. A policy breach throws `SnapshotSkip`. */
-export async function exportSidePatch(input: {
+export async function exportSidePatch(source: {
   readonly repository: SnapshotRepository
   readonly baseTree: string
   readonly endTree: string
@@ -301,6 +289,12 @@ export async function exportSidePatch(input: {
   readonly destination: string
 }): Promise<StagedPatch> {
   const started = performance.now()
+  const projection = await projectTrees({
+    repository: source.repository,
+    trees: [source.baseTree, source.endTree],
+    drop: deniedBytesMatcher(source.limits.deniedPaths),
+  })
+  const input = { ...source, repository: projection.repository, baseTree: projection.trees[0]!.oid, endTree: projection.trees[1]!.oid }
   const partial = `${input.destination}.partial`
   try {
     const changes = await checkChangedFiles(input)
@@ -321,13 +315,15 @@ export async function exportSidePatch(input: {
     return {
       path: input.destination,
       ...written,
-      summary: { ...counts, ...changes },
+      summary: { ...counts, ...changes, retainedBaseTree: input.baseTree, retainedEndTree: input.endTree },
       appliedTree,
       exportMs: Math.round(performance.now() - started),
     }
   } catch (error) {
     await rm(partial, { force: true }).catch(() => undefined)
     throw error
+  } finally {
+    await projection.dispose()
   }
 }
 

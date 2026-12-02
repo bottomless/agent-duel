@@ -62,8 +62,39 @@ export interface SnapshotJob {
   readonly stagedMeta: string | null
   readonly captureID: string | null
   readonly parts: string | null
+  /**
+   * Null on a job admitted while its battle ran. On a job the historical backfill admitted, the
+   * JSON provenance of what it was recovered from; the collector sends it with the capture.
+   */
+  readonly recovery: string | null
   readonly admittedAt: number
   readonly updatedAt: number
+}
+
+/** One artifact of a battle from before collection, as the historical backfill recovered it. */
+export const revisableSkip = (reason: string | null | undefined) =>
+  reason != null && ["file_too_large", "total_too_large", "denied_path", "base_skipped"].includes(reason)
+
+export interface HistoricalAdmission {
+  readonly alreadyStored?: boolean
+  readonly remoteEpoch?: number
+  readonly kind: JobKind
+  readonly turnID: string
+  readonly chatID: string
+  readonly projectID: string
+  readonly projectRoot: string
+  readonly gitDir: string | null
+  readonly side?: "a" | "b"
+  readonly baseTree: string
+  readonly anchorRef: string
+  readonly anchorCommit: string
+  /** A side's ending tree, or the key a `reads` job is filed under. */
+  readonly endTree?: string
+  readonly engine: Record<string, unknown>
+  /** Where the artifact comes from. Never empty: it is what marks the job as historical. */
+  readonly recovery: Record<string, unknown>
+  /** Set when the artifact could not be recovered; the job then only reports why. */
+  readonly skip?: { readonly reason: string; readonly detail: string }
 }
 
 export interface AdmissionScope {
@@ -80,7 +111,24 @@ const columns = `job_id AS jobID, kind, partition, account_id AS accountID, dest
   base_tree AS baseTree, anchor_ref AS anchorRef, anchor_commit AS anchorCommit, end_tree AS endTree, epoch,
   format_version AS formatVersion, engine, state, reason, detail, attempts, next_attempt AS nextAttempt,
   staged_path AS stagedPath, staged_bytes AS stagedBytes, staged_sha256 AS stagedSha256,
-  staged_meta AS stagedMeta, capture_id AS captureID, parts, admitted_at AS admittedAt, updated_at AS updatedAt`
+  staged_meta AS stagedMeta, capture_id AS captureID, parts, recovery, admitted_at AS admittedAt, updated_at AS updatedAt`
+
+const FORMAT_VERSIONS: Record<JobKind, number> = {
+  base: ARCHIVE_FORMAT_VERSION,
+  side: PATCH_FORMAT_VERSION,
+  inputs: INPUTS_FORMAT_VERSION,
+  reads: READS_FORMAT_VERSION,
+  repo: REPO_FORMAT_VERSION,
+}
+
+/** The job ID of one artifact of a turn. */
+export function jobIDOf(kind: JobKind, turnID: string, side?: string) {
+  if (kind === "base") return baseJobID(turnID)
+  if (kind === "inputs") return inputsJobID(turnID)
+  if (kind === "repo") return repoJobID(turnID)
+  if (!side) throw new Error(`A ${kind} job needs a side`)
+  return kind === "side" ? sideJobID(turnID, side) : readsJobID(turnID, side)
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -111,6 +159,9 @@ export function repoJobID(turnID: string) {
 }
 
 export class SnapshotJobs {
+  /** A migration can rebuild the source for a settled legacy skip while the collector is sweeping. */
+  readonly preparingHistoricalSources = new Set<string>()
+
   constructor(
     private readonly database: Database,
     private readonly scope: AdmissionScope,
@@ -128,6 +179,94 @@ export class SnapshotJobs {
       "CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_work ON arena_snapshot_jobs(partition, state, next_attempt)",
     )
     database.run("CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_turn ON arena_snapshot_jobs(turn_id)")
+    // Added with the historical backfill; a table from before it has no such column.
+    const present = database.query<{ name: string }, []>("PRAGMA table_info(arena_snapshot_jobs)").all()
+    if (!present.some((column) => column.name === "recovery")) {
+      database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN recovery TEXT")
+    }
+  }
+
+  /**
+   * Admits one recovered artifact, reopening only skips from the previous size or path policies.
+   * A job ID is unique across partitions, so a turn another account or control plane already
+   * holds a job for is left alone, as is one whose base was cancelled (a removed turn, a deleted
+   * capture). Returns whether a row was written.
+   */
+  admitHistorical(job: HistoricalAdmission) {
+    const jobID = jobIDOf(job.kind, job.turnID, job.side)
+    const existing = this.get(jobID)
+    if (existing && !(existing.state === "skipped" && revisableSkip(existing.reason))) return false
+    if (!existing && this.database.query("SELECT 1 FROM arena_snapshot_jobs WHERE job_id = ?").get(jobID)) return false
+    if (job.kind !== "base") {
+      const base = this.get(baseJobID(job.turnID))
+      if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return false
+    }
+    const now = this.now()
+    // HistoricalWorklist.commit holds an immediate transaction across the replacement and insert.
+    if (existing) this.database.query("DELETE FROM arena_snapshot_jobs WHERE job_id = ? AND partition = ?").run(jobID, this.partition)
+    const epoch = Math.max(1, (existing?.epoch ?? 0) + 1, (job.remoteEpoch ?? 0) + (job.alreadyStored ? 0 : 1))
+    this.database
+      .query(
+        `INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
+        project_id, project_root, git_dir, side, base_tree, anchor_ref, anchor_commit, end_tree, format_version,
+        engine, state, reason, detail, next_attempt, recovery, admitted_at, updated_at, epoch)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        jobID,
+        job.kind,
+        this.scope.partition,
+        this.scope.accountID,
+        this.scope.destination,
+        job.turnID,
+        job.chatID,
+        job.projectID,
+        job.projectRoot,
+        job.gitDir,
+        job.side ?? null,
+        job.baseTree,
+        job.anchorRef,
+        job.anchorCommit,
+        job.endTree ?? null,
+        FORMAT_VERSIONS[job.kind],
+        JSON.stringify(job.engine),
+        job.alreadyStored ? "done" : job.skip ? "skipping" : "pending",
+        job.skip?.reason ?? null,
+        job.skip?.detail.slice(0, 512) ?? null,
+        now,
+        JSON.stringify(job.recovery),
+        now,
+        now,
+        epoch,
+      )
+    return true
+  }
+
+  /** Every job of a turn in any partition: whose it is, and whether the backfill admitted it. */
+  claims(turnID: string) {
+    return this.database
+      .query<{ jobID: string; partition: string; historical: number }, [string]>(
+        `SELECT job_id AS jobID, partition, recovery IS NOT NULL AS historical FROM arena_snapshot_jobs
+        WHERE turn_id = ? ORDER BY job_id`,
+      )
+      .all(turnID)
+      .map((row) => ({ jobID: row.jobID, partition: row.partition, historical: row.historical === 1 }))
+  }
+
+  /** How many backfilled jobs of this partition are still unfinished. The backfill paces itself by it. */
+  historicalBacklog() {
+    return (
+      this.database
+        .query<{ count: number }, [string]>(
+          `SELECT COUNT(*) AS count FROM arena_snapshot_jobs WHERE partition = ? AND recovery IS NOT NULL
+          AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')`,
+        )
+        .get(this.scope.partition)?.count ?? 0
+    )
+  }
+
+  get scopeOf(): Pick<AdmissionScope, "partition" | "accountID" | "destination"> {
+    return { partition: this.scope.partition, accountID: this.scope.accountID, destination: this.scope.destination }
   }
 
   get partition() {
@@ -221,6 +360,9 @@ export class SnapshotJobs {
     if (!turnID || !side || !endTree || !endCommit || !resultRef || !run.refVerifiedAt) return
     const base = this.get(baseJobID(turnID))
     if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return
+    // A backfilled battle is over. Its side jobs are the ones the backfill recovered, and a run
+    // record written again later (the research backfill does that) must not add to or restart them.
+    if (base.recovery !== null) return
     const now = this.now()
     // The side's recorded external inputs follow its finalization, not its tree: a reply that
     // finalizes the side again packages the whole record again with whatever it read since, also
@@ -353,7 +495,7 @@ export class SnapshotJobs {
     this.database
       .query(
         `UPDATE arena_snapshot_jobs SET state = CASE WHEN capture_id IS NULL THEN 'cancelled' ELSE 'cancelling' END,
-        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND state IN ('pending', 'staged', 'uploading')`,
+        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping')`,
       )
       .run(reason, now, now, turnID, this.scope.partition)
   }
@@ -372,6 +514,16 @@ export class SnapshotJobs {
       .all(turnID, this.scope.partition)
   }
 
+  /** A battle can be deleted or reassigned while this partition is closed. */
+  ownsHistoricalTurn(job: SnapshotJob) {
+    return !!this.database.query(
+      `SELECT 1 FROM arena_documents t JOIN arena_documents c
+      ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+      WHERE t.collection = 'turns' AND t.id = ? AND c.id = ?
+      AND json_extract(c.document, '$.userId') = ? AND json_extract(c.document, '$.repository.projectID') = ?`
+    ).get(job.turnID, job.chatID, this.scope.accountID, job.projectID)
+  }
+
   /** The next job this partition may work on, base jobs first. */
   next(now: number) {
     return (
@@ -379,7 +531,7 @@ export class SnapshotJobs {
         .query<SnapshotJob, [string, number]>(
           `SELECT ${columns} FROM arena_snapshot_jobs
           WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')
-          AND next_attempt <= ? ORDER BY CASE kind WHEN 'base' THEN 0 ELSE 1 END, admitted_at, job_id LIMIT 1`,
+          AND next_attempt <= ? ORDER BY recovery IS NOT NULL, CASE kind WHEN 'base' THEN 0 ELSE 1 END, admitted_at, job_id LIMIT 1`,
         )
         .get(this.scope.partition, now) ?? undefined
     )
