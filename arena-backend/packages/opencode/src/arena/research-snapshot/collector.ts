@@ -16,7 +16,8 @@ import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { exportSidePatch } from "./patch"
 import { verifyRepoBundle } from "./repo-bundle"
 import type { KondoDetector } from "./regenerable"
-import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy } from "./policy"
+import { exportStoredSidePatch, storedPatchSource } from "./historical-backfill"
+import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy, type EffectiveLimits } from "./policy"
 import { SnapshotTransferError, type CaptureIdentity, type SnapshotTransfer, type UploadedPart } from "./transfer"
 
 const MAX_RETRY_MS = 60_000
@@ -204,6 +205,7 @@ export class SnapshotCollector {
           [source, path.join(source, READS_LOG_NAME)].map((file) => stat(file).then((info) => info.mtimeMs, () => 0)),
         )
         const idleSince = Math.max(job?.updatedAt ?? 0, ...written) || now
+        if (this.options.jobs.preparingHistoricalSources.has(turn)) continue
         if (now - idleSince >= (job && !name.startsWith("reads-") ? 0 : localExpiryMs)) {
           await rm(source, { recursive: true, force: true }).catch(() => undefined)
         }
@@ -215,6 +217,9 @@ export class SnapshotCollector {
 
   /** A turn's frozen roots and bundle are sent once; the copy goes as soon as its job is settled. */
   private async releaseSource(job: SnapshotJob) {
+    if (job.kind === "side" && job.recovery && job.side) {
+      await rm(storedPatchSource(this.options.directory, job.turnID, job.side), { force: true }).catch(() => undefined)
+    }
     if (job.kind !== "inputs" && job.kind !== "repo") return
     const source = (job.kind === "inputs" ? inputsSource : repoSource)(this.options.directory, job.turnID)
     await rm(source, { recursive: true, force: true }).catch(() => undefined)
@@ -272,6 +277,11 @@ export class SnapshotCollector {
   private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
     try {
       if (job.state === "cancelling") return await this.finishCancel(job)
+      if (job.recovery && !this.options.jobs.ownsHistoricalTurn(job)) {
+        this.cancel(job, "turn_removed")
+        await this.releaseSource(job)
+        return
+      }
       if (job.state === "skipping") return await this.reportSkip(job)
       const policy = await this.currentPolicy()
       if (!policy.enabled) {
@@ -283,7 +293,22 @@ export class SnapshotCollector {
         return
       }
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
-      if (job.state === "pending") return await this.stage(job, policy, settings.deniedPathsFor(job.projectRoot))
+      const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
+      if (!limits) return this.cancel(job, "collection_disabled")
+      const policyDigest = createHash("sha256").update(JSON.stringify([job.kind === "inputs" ? "projected-kondo-v1" : "projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
+      if (job.state === "pending") return await this.stage(job, policy, limits, policyDigest)
+      if (parse<Record<string, unknown>>(job.stagedMeta, {}).policyDigest !== policyDigest) {
+        // A queued multipart upload can survive an upgrade or a change to the exclusions.
+        if (job.captureID) await this.options.transfer.abort(job.captureID).catch((error: unknown) => {
+          if (!(error instanceof SnapshotTransferError && error.status === 404)) throw error
+        })
+        // Older workers could stage the original repo bundle in place. Keep that source for reprojection.
+        if (job.stagedPath && path.dirname(job.stagedPath) === this.staging) await this.removeStaged(job.stagedPath)
+        this.options.jobs.update(job.jobID, job.epoch, {
+          state: "pending", stagedMeta: null, stagedBytes: null, stagedSha256: null, stagedPath: null, captureID: null, parts: null,
+        })
+        return
+      }
       return await this.upload(job)
     } catch (error) {
       if (this.closed) return
@@ -312,7 +337,7 @@ export class SnapshotCollector {
       ...identity(job, this.options.sourceID),
       reason: job.reason ?? "unknown",
       ...(job.detail ? { detail: job.detail } : {}),
-      diagnostics: parse(job.stagedMeta, {}),
+      diagnostics: { ...parse<Record<string, unknown>>(job.stagedMeta, {}), ...(job.recovery ? { recovery: parse(job.recovery, {}) } : {}) },
     })
     this.options.jobs.update(job.jobID, job.epoch, { state: "skipped" })
     this.options.warn({ jobID: job.jobID, state: "skipped", reason: job.reason ?? undefined })
@@ -332,9 +357,7 @@ export class SnapshotCollector {
     return { anchorHeld: ref === job.anchorCommit }
   }
 
-  private async stage(job: SnapshotJob, policy: CollectionPolicy, extraDeniedPaths: readonly string[]) {
-    const limits = effectiveLimits(policy, extraDeniedPaths)
-    if (!limits) return this.cancel(job, "collection_disabled")
+  private async stage(job: SnapshotJob, policy: CollectionPolicy, limits: EffectiveLimits, policyDigest: string) {
     // Nothing of a kind the control plane does not name is packaged or sent.
     if (!accepts(policy, job)) return this.cancel(job, "unsupported_by_control_plane")
     if (job.kind !== "base") {
@@ -349,7 +372,9 @@ export class SnapshotCollector {
     }
     let anchor = { anchorHeld: false }
     // The staged inputs and external reads are packaged from their local copies, not from Git.
-    if (!extended(job)) {
+    const recovery = parse<Record<string, unknown>>(job.recovery, {})
+    const storedPatch = job.kind === "side" && recovery.recoveredFrom === "stored_patch"
+    if (!extended(job) && !storedPatch) {
       try {
         anchor = await this.verifyAnchor(job)
       } catch (error) {
@@ -361,15 +386,15 @@ export class SnapshotCollector {
     const engine = parse<Record<string, unknown>>(job.engine, {})
     try {
       if (job.kind === "repo") {
-        // The bundle is sent from where the freeze wrote it: a retry never builds another one.
+        // Package the frozen refs under the same path policy as the starting tree.
         const scratch = `${destination}.check`
         await rm(scratch, { recursive: true, force: true })
         await mkdir(scratch, { recursive: true })
-        const staged = await verifyRepoBundle({ source: repoSource(this.options.directory, job.turnID), limits, scratch }).finally(
+        const staged = await verifyRepoBundle({ source: repoSource(this.options.directory, job.turnID), limits, scratch, destination }).finally(
           () => rm(scratch, { recursive: true, force: true }).catch(() => undefined),
         )
         const meta = { ...staged.diagnostics, objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", exportMs: staged.exportMs }
-        this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
         return
       }
       if (extended(job)) {
@@ -398,7 +423,7 @@ export class SnapshotCollector {
           exportMs: staged.exportMs,
           admissionToStagedMs: this.now() - job.admittedAt,
         }
-        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)) await this.removeStaged(staged.path)
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
         return
       }
       if (job.kind === "base") {
@@ -416,10 +441,12 @@ export class SnapshotCollector {
           admissionToStagedMs: this.now() - job.admittedAt,
           anchorHeld: anchor.anchorHeld,
         }
-        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)) await this.removeStaged(staged.path)
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
         return
       }
-      const staged = await exportSidePatch({
+      const exportPatch = storedPatch ? exportStoredSidePatch : exportSidePatch
+      const staged = await exportPatch({
+        patchFile: storedPatchSource(this.options.directory, job.turnID, job.side!),
         repository: repository(job),
         baseTree: job.baseTree,
         endTree: job.endTree!,
@@ -433,7 +460,7 @@ export class SnapshotCollector {
         objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
         anchorHeld: anchor.anchorHeld,
       }
-      if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, meta)) await this.removeStaged(staged.path)
+      if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
     } catch (error) {
       if (error instanceof SnapshotSkip) return this.skip(job, error.reason, error.detail)
       if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
@@ -447,7 +474,7 @@ export class SnapshotCollector {
       stagedPath: file,
       stagedBytes: bytes,
       stagedSha256: sha256,
-      stagedMeta: JSON.stringify(meta),
+      stagedMeta: JSON.stringify(job.recovery ? { ...meta, recovery: parse(job.recovery, {}) } : meta),
       attempts: 0,
       nextAttempt: this.now(),
       detail: null,
@@ -471,7 +498,7 @@ export class SnapshotCollector {
     const meta = parse<Record<string, unknown>>(job.stagedMeta, {})
     const verification =
       job.kind === "side" && typeof meta.appliedTree === "string"
-        ? { applied: meta.appliedTree === job.endTree, resultTree: meta.appliedTree }
+        ? { applied: meta.appliedTree === (meta.retainedEndTree ?? job.endTree), resultTree: meta.appliedTree }
         : undefined
     const begun = await this.options.transfer.begin({
       ...identity(job, this.options.sourceID),

@@ -21,8 +21,6 @@ import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
   maxArchiveBytes: 64 * 1024 * 1024,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
   maxFiles: 10_000,
   maxPatchBytes: 16 * 1024 * 1024,
   deniedPaths: ["*.pem"],
@@ -299,40 +297,83 @@ describe("history bundle", () => {
     expect(git(fresh, ["for-each-ref", "refs/heads/agent-duel", "refs/battles"])).toBe("")
   })
 
-  test("holds the bundle back for a denied path that only the history holds", async () => {
-    const { dir, root, first } = await fixture()
+  test("removes denied historical files while retaining branches, tags, merges and allowed copies", async () => {
+    const { dir, root, first, feature } = await fixture()
+    git(root, ["checkout", "-q", "main"])
+    await commit(root, "config/.ENV.example", "unique excluded bytes\n", "add configuration template")
+    const secret = git(root, ["rev-parse", "HEAD:config/.ENV.example"])
+    git(root, ["merge", "-q", "--no-ff", "-m", "merge feature", "feature"])
+    git(root, ["tag", "-a", "after-merge", "-m", "release notes"])
+    git(root, ["tag", "-a", "outer", "-m", "outer notes", "after-merge"])
+    const originalHead = git(root, ["rev-parse", "HEAD"])
     const source = path.join(dir.path, "repo-source")
-    await freezeRepository({ repository: { root }, destination: source, head: first, now: "2026-01-01T00:00:00.000Z" })
+    const record = await freezeRepository({ repository: { root }, destination: source, now: "now" })
     const scratch = path.join(dir.path, "scratch")
     await mkdir(scratch)
-    const error = await verifyRepoBundle({ source, limits, scratch }).catch((caught) => caught)
-    expect(error).toBeInstanceOf(SnapshotSkip)
-    expect((error as SnapshotSkip).reason).toBe("denied_path")
+    const staged = await verifyRepoBundle({ source, limits: { ...limits, deniedPaths: ["*.pem", ".env.*"] }, scratch })
+    expect(staged.path).not.toBe(path.join(source, "repo.bundle"))
+    expect(staged.diagnostics.refsDigest).not.toBe(record.refsDigest)
+    expect(staged.diagnostics.excludedPaths).toBeGreaterThan(0)
+    const fresh = path.join(dir.path, "restored.git")
+    git(dir.path, ["init", "-q", "--bare", fresh])
+    git(fresh, ["fetch", "-q", "--no-tags", staged.path, "+refs/*:refs/*"])
+    expect(git(fresh, ["show", "main:a-copy.txt"])).toBe("an old key")
+    expect(git(fresh, ["show", "main:feature.txt"])).toBe("feature")
+    expect(git(fresh, ["log", "--all", "--format=%H", "--", "config/.ENV.example", "old.pem"])).toBe("")
+    expect(git(fresh, ["rev-parse", "main^2"])).toBe(git(fresh, ["rev-parse", "feature"]))
+    expect(git(fresh, ["rev-parse", "v1^{}"])).toBe(first)
+    expect(git(fresh, ["rev-parse", "outer^{}"])).toBe(staged.diagnostics.head.oid!)
+    expect(git(fresh, ["cat-file", "tag", "outer"])).toContain("outer notes")
+    expect(() => git(fresh, ["cat-file", "-e", originalHead])).toThrow()
+    expect(() => git(fresh, ["cat-file", "-e", secret])).toThrow()
+    expect(() => git(fresh, ["cat-file", "-e", feature])).toThrow()
+    expect(git(root, ["rev-parse", "HEAD"])).toBe(originalHead)
   })
 
-  test("screens every entry of a tree only a tag reaches, and holds back a tag on a blob", async () => {
+  test("projects trees reached only through tags and omits standalone blob refs", async () => {
     const dir = await tmpdir()
     const root = path.join(dir.path, "project")
     await mkdir(root, { recursive: true })
     git(root, ["init", "-q", "-b", "main"])
     await commit(root, "README.md", "one\n", "first")
-    // One blob under two names in a tree no commit holds. Git lists the blob once, under the innocent name.
     const blob = git(root, ["hash-object", "-w", "--stdin"], Buffer.from("a key\n"))
     const tree = git(root, ["mktree"], Buffer.from(`100644 blob ${blob}\ta-copy.txt\n100644 blob ${blob}\tserver.pem\n`))
     git(root, ["tag", "-a", "tagged-tree", "-m", "a tree", tree])
-    const check = async (name: string, deniedPaths: string[]) => {
-      const source = path.join(dir.path, `source-${name}`)
-      const scratch = path.join(dir.path, `scratch-${name}`)
-      await mkdir(scratch)
-      await freezeRepository({ repository: { root }, destination: source, now: "now" })
-      return verifyRepoBundle({ source, limits: { ...limits, deniedPaths }, scratch }).catch((caught) => caught)
-    }
-    expect(((await check("denied", ["*.pem"])) as SnapshotSkip).reason).toBe("denied_path")
-    expect((await check("allowed", [])) as { bytes: number }).toMatchObject({ bytes: expect.any(Number) })
-
-    // A blob has no path its bytes could be screened under.
     git(root, ["tag", "tagged-blob", blob])
-    expect(((await check("blob", [])) as SnapshotSkip).reason).toBe("repo_unsupported_ref")
+    const source = path.join(dir.path, "source")
+    const scratch = path.join(dir.path, "scratch")
+    await mkdir(scratch)
+    await freezeRepository({ repository: { root }, destination: source, now: "now" })
+    const result = await verifyRepoBundle({ source, limits, scratch })
+    expect(result.diagnostics.omittedRefs).toBe(1)
+    const fresh = path.join(dir.path, "fresh.git")
+    git(dir.path, ["init", "-q", "--bare", fresh])
+    git(fresh, ["fetch", "-q", "--no-tags", result.path, "+refs/*:refs/*"])
+    expect(git(fresh, ["ls-tree", "-r", "--name-only", "tagged-tree^{}"])).toBe("a-copy.txt")
+    expect(git(fresh, ["tag", "-l"])).toBe("tagged-tree")
+  })
+
+  test("only the retained bytes count toward the history size limit, including for HEAD-only recovery", async () => {
+    const { dir, root } = await fixture()
+    git(root, ["checkout", "-q", "main"])
+    await writeFile(path.join(root, "private.pem"), crypto.getRandomValues(new Uint8Array(64 * 1024)))
+    git(root, ["add", "private.pem"])
+    git(root, ["commit", "-q", "-m", "large key"])
+    const source = path.join(dir.path, "source")
+    const original = await freezeRepository({
+      repository: { root }, destination: source, now: "now",
+      frozen: { objectFormat: "sha1", shallow: false, head: { oid: git(root, ["rev-parse", "HEAD"]), ref: null }, refs: [] },
+    })
+    expect(original.bundleBytes).toBeGreaterThan(32_768)
+    const scratch = path.join(dir.path, "scratch")
+    await mkdir(scratch)
+    const result = await verifyRepoBundle({ source, limits: { ...limits, maxRepoBytes: 32_768 }, scratch })
+    expect(result.bytes).toBeLessThan(32_768)
+    expect(git(root, ["bundle", "list-heads", result.path])).toBe(`${result.diagnostics.head.oid} HEAD`)
+    const over = path.join(dir.path, "over")
+    await mkdir(over)
+    await expect(verifyRepoBundle({ source, limits: { ...limits, maxRepoBytes: 10 }, scratch: over }))
+      .rejects.toMatchObject({ reason: "archive_too_large" })
   })
 
   test("does not bundle a shallow clone, and the recorder reports why", async () => {

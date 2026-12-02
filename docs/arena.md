@@ -90,11 +90,11 @@ verified patch to each contestant’s ending tree. This includes stopped runs th
 files. Every hosted project is eligible under the configured storage policy. BYOK creates no
 snapshot jobs or uploads.
 
-The capture contract is the Git tree. The worker reads Arena’s pinned objects so later edits,
-checkout filters and `export-ignore` cannot change the archive. It applies each complete binary
-patch to the starting tree in a temporary repository and checks the result against the ending
-tree ID. A policy skip on the base skips both sides because a deletion can reveal the original
-file. The battle proceeds even if collection fails.
+Before export, project both contestants' Git trees through the same path exclusions. Environment
+files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
+trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
+ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
 Three more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
@@ -109,9 +109,11 @@ for the base and is skipped with it, and a control plane that does not name its 
 - **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
   refs are read in the same gated step, from the contestant's host repository, and the bundle is
   written from them in the background; a retry sends the same file. A shallow clone is skipped.
-  Before upload every path of every commit is screened, not one name per object, and a denied or
-  unsafe path anywhere in the history, a deleted or renamed file's included, holds the whole bundle
-  back, the same way one holds the base back.
+  Before upload the worker packs a fresh bundle from the retained trees. A file excluded by path
+  is left out of every revision that held it. Removing it changes the IDs of that commit, its
+  descendants and tags that point to them. Branches keep their names and merge topology. A ref
+  pointing directly or through tags to a standalone blob is omitted because it has no file path to
+  check. The restore verifies the retained refs. The local frozen bundle never goes to S3.
 - **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads
   them (`ReadTool.Observer`, a vendor patch in Core) and before it renders them, plus the payloads
   a message carried. A paged read of a large file keeps the file from its start as far as the tool
@@ -130,6 +132,19 @@ project that the user names in `projects[].inputRoots` of
 a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
 (`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
 `reads`, because ignored content is where a project keeps its credentials.
+
+On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
+control plane which captures the account still needs and resumes from its local queue on restart.
+The frozen starting tree can contain uncommitted edits and untracked files. A surviving comparison
+patch can recover a contestant's ending when it still reproduces the recorded tree. If only the
+starting commit survives for history, the manifest identifies that limitation.
+
+For other files, recovery uses the original copy records, surviving contestant worktrees, project
+folder, attachments and authorized input roots. A hosted model examines path references in each
+contestant's transcript for evidence of reads and changes. The copy records and explicit tool calls
+still work when the model is unavailable. A copy found later carries its source, size, timestamps
+and any matching historical evidence. Request these copies explicitly for scoring. A default
+evaluation fetch uses only inputs established at battle time.
 
 <a id="regenerable-directories"></a>
 The `inputs` archive leaves out a frozen directory root that

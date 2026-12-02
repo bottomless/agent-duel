@@ -21,8 +21,6 @@ import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
   maxArchiveBytes: 64 * 1024 * 1024,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
   maxFiles: 10_000,
   maxPatchBytes: 16 * 1024 * 1024,
   deniedPaths: [],
@@ -261,6 +259,21 @@ function rootsIn(paths: readonly string[]) {
 const without = (...omitted: string[]) => ALL_ROOTS.filter((root) => !omitted.includes(root))
 
 describe("regenerable staged inputs", () => {
+  test("keeps recovery provenance only for candidate files the Kondo archive retains", async () => {
+    const { source, pack } = await fixture()
+    const marker = path.join(source,"frozen.json")
+    const record = JSON.parse(await readFile(marker,"utf8"))
+    record.recovery = { kind:"historical", verification:"unverified", collectedAt:record.frozenAt,
+      files:[{path:"node_modules/pkg/file.js"},{path:"data/fixture.bin"}] }
+    await writeFile(marker,JSON.stringify(record))
+    const archive = await pack("recovered",stubDetector())
+    const {meta, paths} = readArchive(await readFile(archive.path))
+    expect(meta.recovery.files).toEqual([{path:"data/fixture.bin"}])
+    expect(meta.regenerable.omitted.map((item:{path:string})=>item.path)).toContain("node_modules")
+    expect(meta.recovered).toBe(true)
+    expect(paths).toContain("ignored/data/fixture.bin")
+  })
+
   test("leaves out the directories of the project Kondo picks, in nested projects too, and keeps everything else", async () => {
     const { dir, root, staged, source, pack } = await fixture()
     const before = { root: await fingerprint(root), staged: await fingerprint(staged), source: await fingerprint(source) }
