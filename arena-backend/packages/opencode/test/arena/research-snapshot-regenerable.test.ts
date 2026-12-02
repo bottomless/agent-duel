@@ -274,6 +274,20 @@ describe("regenerable staged inputs", () => {
     expect(paths).toContain("ignored/data/fixture.bin")
   })
 
+  test("preserves the surviving bytes of a partially recovered dependency folder", async () => {
+    const { source, pack } = await fixture()
+    const marker = path.join(source, "frozen.json")
+    const record = JSON.parse(await readFile(marker, "utf8"))
+    record.recovery = { kind: "historical", verification: "unverified", collectedAt: record.frozenAt }
+    // A dangling symlink in the original worktree produced a recorded gap before packaging.
+    record.omitted.push({ path: "node_modules/.bin/missing", reason: "historical_copy_unavailable" })
+    await writeFile(marker, JSON.stringify(record))
+    const { paths, meta } = readArchive(await readFile((await pack("partial", stubDetector())).path))
+    expect(paths).toContain("ignored/node_modules/pkg/index.js")
+    expect(meta.omitted).toContainEqual({ path: "node_modules/.bin/missing", reason: "historical_copy_unavailable" })
+    expect(meta.regenerable.omitted.map((item: {path: string}) => item.path)).toContain("packages/app/node_modules")
+  })
+
   test("leaves out the directories of the project Kondo picks, in nested projects too, and keeps everything else", async () => {
     const { dir, root, staged, source, pack } = await fixture()
     const before = { root: await fingerprint(root), staged: await fingerprint(staged), source: await fingerprint(source) }

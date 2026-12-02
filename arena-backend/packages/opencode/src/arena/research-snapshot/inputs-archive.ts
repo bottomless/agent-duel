@@ -417,15 +417,15 @@ export async function exportInputsArchive(input: {
     const kind = Object.hasOwn(kinds, file) ? kinds[file] : undefined
     return kind === "file" || kind === "directory" || kind === "symlink" || kind === "special" ? kind : "unknown"
   }
+  // A missing subtree could contain a nested repository or files only the user can restore.
+  const canClassify = (root: string) =>
+    !record.recovery || !record.omitted.some(entry => !entry.path || entry.path === root || entry.path.startsWith(root + "/"))
   const classified = input.regenerable
     ? await classifyRegenerable({
         repository: input.regenerable.repository,
         baseTree: input.baseTree,
         frozen: base,
-        candidates: usable.filter(root => root.type === "directory" && !(record.recovery && record.omitted.some(entry =>
-          (entry.path === root.path || entry.path.startsWith(root.path + "/")) &&
-          (entry.reason === "contains_git_admin" || entry.reason === "directory_unreadable")
-        ))).map(root => root.path),
+        candidates: usable.filter(root => root.type === "directory" && canClassify(root.path)).map(root => root.path),
         ignored: [
           ...usable.map((root): IgnoredPath => ({ path: root.path, type: root.type })),
           ...unstaged.flatMap((entry): IgnoredPath[] => (safeRelativePath(entry.path) ? [{ path: entry.path, type: kindOf(entry.path) }] : [])),
