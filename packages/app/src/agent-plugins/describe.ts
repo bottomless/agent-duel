@@ -6,15 +6,6 @@ export function isPlugin(plugin: AgentPlugin): boolean {
   return plugin.kind !== "instructions";
 }
 
-/**
- * Whether the engine loads it now. An undecided plugin waits for the user, but an undecided
- * instruction file loads, so its switch shows on until the user turns it off.
- */
-export function isLoaded(plugin: AgentPlugin): boolean {
-  if (plugin.state === "on") return true;
-  return plugin.state === "pending" && !isPlugin(plugin);
-}
-
 /** A repository's own setup has no plugin name, so it is named after where it came from. */
 export function pluginLabel(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "plugin") return plugin.name;
@@ -73,10 +64,8 @@ export function pluginSummary(plugin: AgentPlugin, t: TFunction): string {
 
 /** The banner's heading names where the project's plugins come from. */
 export function bannerTitle(plugins: readonly AgentPlugin[], t: TFunction): string {
-  const installed = plugins.filter(isPlugin);
-  if (installed.length === 0) return t("agentPlugins.banner.titleInstructions");
-  const claude = installed.some((plugin) => plugin.source === "claude-code");
-  const codex = installed.some((plugin) => plugin.source === "codex");
+  const claude = plugins.some((plugin) => plugin.source === "claude-code");
+  const codex = plugins.some((plugin) => plugin.source === "codex");
   if (claude && codex) return t("agentPlugins.banner.titleBoth");
   return codex ? t("agentPlugins.banner.titleCodex") : t("agentPlugins.banner.titleClaude");
 }
@@ -87,6 +76,5 @@ export function bannerTitle(plugins: readonly AgentPlugin[], t: TFunction): stri
  */
 export function bannerItem(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "plugin") return plugin.name;
-  if (plugin.kind === "instructions") return shownFiles(plugin.files, t).join(", ");
   return contentsSummary(plugin, t) || pluginLabel(plugin, t);
 }

@@ -71,7 +71,8 @@ function ProjectPluginsSheet({
       visible={visible}
       title={t("agentPlugins.sheet.projectTitle", { project: basename(project.projectRoot) })}
       hint={t("agentPlugins.sheet.projectHint")}
-      plugins={project.plugins}
+      // The instruction files load unless switched off in the project's settings; nothing asks.
+      plugins={project.plugins.filter(isPlugin)}
       nativeSkills={project.nativeSkills}
       footnote={footnote}
       isSaving={isSaving}

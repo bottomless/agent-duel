@@ -42,10 +42,11 @@ the user's own setup only when they chose it:
 | This project's instructions (`instructions:project`)     | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder                                 | On      |
 | Your own instructions and skills (`instructions:global`) | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it; skills in `~/.claude/skills` and `~/.agents/skills` | Off     |
 
-The project entry is pending like a project plugin, so the line below the composer asks once, and
-its files keep loading until the user turns them off. The global entry is never pending: it sits
-switched off in the global review and in Settings until the user turns it on, and switching it is
-not the global review. Skills in a project's `.claude/skills` and `.agents/skills` have no switch.
+Neither entry is ever pending. The project entry loads until the user turns it off on the
+project's settings page; the line below the composer asks only about plugins, since a project's
+instructions are almost always wanted. The global entry sits switched off in the global review and
+in Settings until the user turns it on, and switching it is not the global review. Skills in a
+project's `.claude/skills` and `.agents/skills` have no switch.
 
 A subfolder's file loads mid-turn, when the agent reads a file in or below that folder
 (`tool/plugin/read.ts` in core), so the switch has to stop that path too. The daemon lists the

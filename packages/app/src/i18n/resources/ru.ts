@@ -2770,7 +2770,6 @@ export const ru: TranslationResources = {
       titleClaude: "Используйте настройки Claude Code этого проекта в Agent Duel",
       titleCodex: "Используйте настройки Codex этого проекта в Agent Duel",
       titleBoth: "Используйте настройки Claude Code и Codex этого проекта в Agent Duel",
-      titleInstructions: "Использовать инструкции этого проекта в Agent Duel",
       review: "Просмотреть",
       import: "Импортировать",
       dismiss: "Не сейчас",

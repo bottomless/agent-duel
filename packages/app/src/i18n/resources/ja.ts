@@ -2763,7 +2763,6 @@ export const ja: TranslationResources = {
       titleClaude: "このプロジェクトの Claude Code の設定を Agent Duel で使う",
       titleCodex: "このプロジェクトの Codex の設定を Agent Duel で使う",
       titleBoth: "このプロジェクトの Claude Code と Codex の設定を Agent Duel で使う",
-      titleInstructions: "このプロジェクトの指示を Agent Duel で使う",
       review: "確認",
       import: "インポート",
       dismiss: "後で",

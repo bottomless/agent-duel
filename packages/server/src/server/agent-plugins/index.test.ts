@@ -480,16 +480,14 @@ describe("agent plugins", () => {
   it("loads a project's AGENTS.md until the user turns it off", async () => {
     await write(path.join(sandbox.project, "AGENTS.md"), "Repo rules\n");
     await write(path.join(sandbox.project, "CLAUDE.md"), "Claude rules\n");
-    const target = projectImportDirectory(
-      resolveAgentPluginsLayout(sandbox.paseoHome),
-      sandbox.project,
-    );
+    const layout = resolveAgentPluginsLayout(sandbox.paseoHome);
+    const target = projectImportDirectory(layout, sandbox.project);
 
-    const pending = projectOf(await sandbox.plugins.getStatus(sandbox.project));
+    const fresh = projectOf(await sandbox.plugins.getStatus(sandbox.project));
 
-    expect(plugin(pending, "instructions:project")).toMatchObject({
+    expect(plugin(fresh, "instructions:project")).toMatchObject({
       kind: "instructions",
-      state: "pending",
+      state: "on",
       files: ["AGENTS.md"],
     });
     expect(await readJson(path.join(target, "agent-duel.json"))).toEqual({ instructions: true });
@@ -504,6 +502,20 @@ describe("agent plugins", () => {
 
     expect(plugin(off, "instructions:project").state).toBe("off");
     expect(await readJson(path.join(target, "agent-duel.json"))).toEqual({ instructions: false });
+
+    const on = projectOf(
+      await sandbox.plugins.saveSelection({
+        scope: { kind: "project", projectRoot: sandbox.project },
+        enabled: ["instructions:project"],
+        disabled: [],
+      }),
+    );
+
+    expect(plugin(on, "instructions:project").state).toBe("on");
+    expect(await readJson(path.join(target, "agent-duel.json"))).toEqual({ instructions: true });
+    expect(await readJson(layout.state)).toMatchObject({
+      projects: { [sandbox.project]: { on: [], off: [] } },
+    });
   });
 
   it("lists the AGENTS.md or CLAUDE.md in each subfolder, also without one at the root", async () => {

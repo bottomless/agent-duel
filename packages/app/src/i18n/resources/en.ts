@@ -2759,7 +2759,6 @@ export const en = {
       titleClaude: "Use this project's Claude Code setup in Agent Duel",
       titleCodex: "Use this project's Codex setup in Agent Duel",
       titleBoth: "Use this project's Claude Code and Codex setup in Agent Duel",
-      titleInstructions: "Use this project's instructions in Agent Duel",
       review: "Review",
       import: "Import",
       dismiss: "Not now",

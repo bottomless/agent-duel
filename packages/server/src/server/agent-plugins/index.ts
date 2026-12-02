@@ -249,16 +249,13 @@ export function createAgentPlugins(options: {
       setup: { instructions: !decisions.off.includes(INSTRUCTIONS_IDS.project) },
     });
     const instructions = await detectProjectInstructions(root, options.runGit);
-    const instructionsState = (): AgentPluginState => {
-      const id = INSTRUCTIONS_IDS.project;
-      if (decisions.off.includes(id)) return "off";
-      return decisions.on.includes(id) ? "on" : "pending";
-    };
+    // Never pending: a project's instructions are almost always wanted, so nothing asks about them.
+    const instructionsState = decisions.off.includes(INSTRUCTIONS_IDS.project) ? "off" : "on";
     return {
       projectRoot: root,
       plugins: [
         ...plugins.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
-        ...(instructions ? [instructionsToWire(instructions, instructionsState())] : []),
+        ...(instructions ? [instructionsToWire(instructions, instructionsState)] : []),
       ],
       nativeSkills: await listNativeSkills(root),
     };
@@ -315,7 +312,8 @@ export function createAgentPlugins(options: {
         if (!projectRoot) throw new AgentPluginsProjectNotFoundError(scope.projectRoot);
         const decisions = state.projects[projectRoot] ?? { on: [], off: [] };
         state.projects[projectRoot] = {
-          on: updateIds(decisions.on, { add: enabled, remove: disabled }),
+          // The instructions switch is on unless it is in `off`, so `on` holds plugins only.
+          on: updateIds(decisions.on, { add: withoutInstructions(enabled), remove: disabled }),
           off: updateIds(decisions.off, { add: disabled, remove: enabled }),
         };
         return status({ state, detected, projectRoot });

@@ -9,14 +9,14 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { openSettingsSection } from "@/navigation/settings-navigation";
 import { settingsStyles } from "@/styles/settings";
-import { isLoaded, isPlugin, pluginLabel } from "./describe";
+import { isPlugin, pluginLabel } from "./describe";
 import { SettingsPluginRow } from "./settings-section";
 import { useAgentPlugins } from "./use-agent-plugins";
 
 /**
- * Project settings → Instructions, skills and MCP: this project's instruction file and plugins,
+ * Project settings → Instructions, skills and MCP: this project's instruction files and plugins,
  * each switched on or off on its own. An undecided plugin shows as off until the user decides, here
- * or in the line below the composer; an undecided instruction file shows as on, since it loads.
+ * or in the line below the composer. The instruction files are switched only here.
  */
 export function ProjectPluginsSettings({
   serverId,
@@ -37,7 +37,7 @@ export function ProjectPluginsSettings({
   const toggle = useCallback(
     (plugin: AgentPlugin) => {
       if (!projectRoot) return;
-      const on = !isLoaded(plugin);
+      const on = plugin.state !== "on";
       setToggleError(null);
       save({
         scope: { kind: "project", projectRoot },

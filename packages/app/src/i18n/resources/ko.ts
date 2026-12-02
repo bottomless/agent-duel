@@ -2741,7 +2741,6 @@ export const ko: TranslationResources = {
       titleClaude: "이 프로젝트의 Claude Code 설정을 Agent Duel에서 사용하세요",
       titleCodex: "이 프로젝트의 Codex 설정을 Agent Duel에서 사용하세요",
       titleBoth: "이 프로젝트의 Claude Code 및 Codex 설정을 Agent Duel에서 사용하세요",
-      titleInstructions: "Agent Duel에서 이 프로젝트의 지침 사용",
       review: "검토",
       import: "가져오기",
       dismiss: "나중에",

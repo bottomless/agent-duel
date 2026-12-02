@@ -2718,7 +2718,6 @@ export const ar: TranslationResources = {
       titleClaude: "استخدم إعداد Claude Code لهذا المشروع في Agent Duel",
       titleCodex: "استخدم إعداد Codex لهذا المشروع في Agent Duel",
       titleBoth: "استخدم إعداد Claude Code وCodex لهذا المشروع في Agent Duel",
-      titleInstructions: "استخدم تعليمات هذا المشروع في Agent Duel",
       review: "مراجعة",
       import: "استيراد",
       dismiss: "ليس الآن",

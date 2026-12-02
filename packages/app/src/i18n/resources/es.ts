@@ -2796,7 +2796,6 @@ export const es: TranslationResources = {
       titleClaude: "Usa la configuración de Claude Code de este proyecto en Agent Duel",
       titleCodex: "Usa la configuración de Codex de este proyecto en Agent Duel",
       titleBoth: "Usa la configuración de Claude Code y Codex de este proyecto en Agent Duel",
-      titleInstructions: "Usa las instrucciones de este proyecto en Agent Duel",
       review: "Revisar",
       import: "Importar",
       dismiss: "Ahora no",

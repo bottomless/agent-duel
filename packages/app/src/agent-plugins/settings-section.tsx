@@ -6,7 +6,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
-import { isLoaded, isPlugin, pluginLabel } from "./describe";
+import { isPlugin, pluginLabel } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { PluginRow } from "./review-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
@@ -30,7 +30,7 @@ export function AgentPluginsSection({ serverId }: { serverId: string }) {
 
   const toggle = useCallback(
     (plugin: AgentPlugin) => {
-      const on = !isLoaded(plugin);
+      const on = plugin.state !== "on";
       setToggleError(null);
       save({
         scope: { kind: "global" },
@@ -148,7 +148,7 @@ export function SettingsPluginRow({
   return (
     <PluginRow
       plugin={plugin}
-      checked={isLoaded(plugin)}
+      checked={plugin.state === "on"}
       disabled={disabled}
       onToggle={handleToggle}
     />
