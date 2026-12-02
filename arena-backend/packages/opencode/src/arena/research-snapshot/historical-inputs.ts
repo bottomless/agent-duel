@@ -610,6 +610,10 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     allowDirectory: boolean,
                   ): Promise<"file" | "directory" | undefined> {
                     if (request.signal.aborted) throw request.signal.reason
+                    if (path.basename(name).toLowerCase() === ".git") {
+                      omitted.push({ path: path.posix.dirname(name), reason: "contains_git_admin" })
+                      return
+                    }
                     if (seen.has(name) || blocked(name, deny) || tracked.has(name)) return
                     seen.add(name)
                     const dest = path.join(heldRoot, name)

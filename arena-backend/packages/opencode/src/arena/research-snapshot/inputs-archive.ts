@@ -409,6 +409,14 @@ export async function exportInputsArchive(input: {
   const directories = entries.filter((entry) => entry.kind === "directory").length
   const symlinks = entries.filter((entry) => entry.kind === "symlink").length
   const omittedByReason = countBy(omitted.map((omission) => omission.reason))
+  let recovery = record.recovery
+  if (recovery && Array.isArray(recovery.files)) {
+    const retained = new Set(entries.filter((entry) => entry.kind === "file").map((entry) => entry.path))
+    recovery = {
+      ...recovery,
+      files: recovery.files.filter((file) => file && typeof file.path === "string" && retained.has(file.path)),
+    }
+  }
   const meta = {
     format: "agent-duel-staged-inputs",
     formatVersion: INPUTS_FORMAT_VERSION,
@@ -428,7 +436,7 @@ export async function exportInputsArchive(input: {
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
     // Said in the archive itself: these roots are what the machine held later, not the battle's start.
-    ...(record.recovery ? { recovered: true, recovery: record.recovery } : {}),
+    ...(recovery ? { recovered: true, recovery } : {}),
   }
   const digest = createHash("sha256")
   let contentDigest = ""
