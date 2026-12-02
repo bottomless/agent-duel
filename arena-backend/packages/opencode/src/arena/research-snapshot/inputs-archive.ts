@@ -444,7 +444,16 @@ export async function exportInputsArchive(input: {
     }
     fitting.push({ root, scanned })
   }
-  const classified = await classifyRoots(input, fitting, denied)
+  const partial = new Set<string>()
+  if (record.recovery) {
+    for (const omission of record.omitted) {
+      if (!safeRelativePath(omission.path)) continue
+      for (let directory = omission.path; directory !== "." && !partial.has(directory); directory = path.posix.dirname(directory)) {
+        partial.add(directory)
+      }
+    }
+  }
+  const classified = await classifyRoots(input, fitting, denied, partial)
   const left = new Map(classified.decision.omit.map((omission) => [omission.path, omission]))
   // A cited manifest or lockfile that is itself an ignored file is taken first, so the budget
   // cannot drop the evidence an omission stands on.
@@ -501,6 +510,14 @@ export async function exportInputsArchive(input: {
   const directories = entries.filter((entry) => entry.kind === "directory").length
   const symlinks = entries.filter((entry) => entry.kind === "symlink").length
   const omittedByReason = countBy(omitted.map((omission) => omission.reason))
+  let recovery = record.recovery
+  if (recovery && Array.isArray(recovery.files)) {
+    const retained = new Set(entries.filter((entry) => entry.kind === "file").map((entry) => entry.path))
+    recovery = {
+      ...recovery,
+      files: recovery.files.filter((file) => file && typeof file.path === "string" && retained.has(file.path)),
+    }
+  }
   const meta = {
     format: "agent-duel-staged-inputs",
     formatVersion: INPUTS_FORMAT_VERSION,
@@ -527,7 +544,7 @@ export async function exportInputsArchive(input: {
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
     // Said in the archive itself: these roots are what the machine held later, not the battle's start.
-    ...(record.recovery ? { recovered: true, recovery: record.recovery } : {}),
+    ...(recovery ? { recovered: true, recovery } : {}),
   }
   const digest = createHash("sha256")
   let contentDigest = ""
@@ -608,6 +625,7 @@ async function classifyRoots(
     readonly scanned: { readonly entries: readonly ScannedEntry[]; readonly omitted: readonly InputOmission[] }
   }[],
   denied: (path: string) => string | undefined,
+  partial: ReadonlySet<string>,
 ): Promise<{ readonly status: Decision["status"] | "not_requested"; readonly decision: Decision; readonly local?: LocalInventory }> {
   const none = (status: Decision["status"] | "not_requested", reason?: string) => ({
     status,
@@ -621,6 +639,7 @@ async function classifyRoots(
       roots: fitting.map(({ root, scanned }) => ({
         path: root.path,
         type: root.type,
+        partialRecovery: partial.has(root.path),
         holdsRepository: scanned.omitted.some((omission) => omission.reason === "git_admin"),
         holdsNotebookCheckpoints: scanned.entries.some(
           (entry) => entry.kind === "directory" && path.posix.basename(entry.path).toLowerCase() === ".ipynb_checkpoints",

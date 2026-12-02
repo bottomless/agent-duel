@@ -451,14 +451,42 @@ describe("staged inputs classification", () => {
     const recordPath = path.join(source, FROZEN_RECORD_NAME)
     const record = JSON.parse(await readFile(recordPath, "utf8"))
     const recovery = { kind: "historical", verification: "unverified", collectedAt: "2026-12-02T12:00:00Z" }
-    await writeFile(recordPath, JSON.stringify({ ...record, recovery }))
+    const retained = { path: "local-data/customers.csv", verification: "unverified" }
+    const dependency = { path: "node_modules/left-pad/index.js", verification: "unverified" }
+    await writeFile(recordPath, JSON.stringify({ ...record, recovery: { ...recovery, files: [dependency, retained] } }))
     const plane = controlPlane(fixture, classified(NAMED))
     const result = await packaged(fixture, source, "historical-classified", plane.classifier)
     expect(plane.requests).toHaveLength(1)
     expect(result.meta).toMatchObject({ recovered: true, recovery, classification: { status: "classified" } })
     expect(result.staged.diagnostics).toMatchObject({ recovered: true, classification: { omittedRoots: 3 } })
+    expect(result.meta.recovery.files).toEqual([retained])
     expect(result.entries.some((entry) => entry.path.endsWith("/local-data/customers.csv"))).toBe(true)
     expect(result.entries.some((entry) => entry.path.endsWith("/node_modules/left-pad/index.js"))).toBe(false)
+  })
+
+  test("keeps partial historical directories and excludes them from the model request", async () => {
+    const fixture = await project()
+    const source = await freeze(fixture)
+    const recordPath = path.join(source, FROZEN_RECORD_NAME)
+    const record = JSON.parse(await readFile(recordPath, "utf8"))
+    await writeFile(recordPath, JSON.stringify({
+      ...record,
+      omitted: [
+        { path: "node_modules/a/dangling", reason: "historical_copy_unavailable" },
+        { path: "services/api/.venv", reason: "directory_unreadable" },
+        { path: "mixed/vendor", reason: "contains_git_admin" },
+      ],
+      recovery: { kind: "historical", collectedAt: "2026-12-02" },
+    }))
+    const plane = controlPlane(fixture, classified(NAMED))
+    const result = await packaged(fixture, source, "partial-history", plane.classifier)
+    const offered = plane.requests.flatMap((request) => (request.inventory as Inventory).candidates.map((candidate) => candidate.path))
+    expect(offered).toContain("dist")
+    for (const root of ["node_modules", "services/api/.venv", "mixed"]) {
+      expect(offered).not.toContain(root)
+      expect(result.meta.classification.protected).toContainEqual({ path: root, reason: "incomplete_historical_directory" })
+      expect(result.entries.some((entry) => entry.path.startsWith("ignored/" + root + "/"))).toBe(true)
+    }
   })
 
   test("keeps a dependency folder when the projected base excludes its only project markers", async () => {
@@ -672,7 +700,24 @@ describe("staged inputs classification", () => {
       await inputs.flush()
       const before = { project: await listing(fixture.root, [".git"]), staged: await listing(fixture.staged) }
 
+      // A desktop upgrade can inherit an inputs archive staged by the foundation collector.
+      const old = await exportInputsArchive({
+        source: inputsSource(snapshots, "turn-1"),
+        baseTree: fixture.baseTree,
+        limits,
+        destination: path.join(snapshots, "staging", "before-gpt.tar.zst"),
+        engine: {},
+      })
+      const base = local.snapshotJobs!.get(baseJobID("turn-1"))!
+      const pending = local.snapshotJobs!.get(inputsJobID("turn-1"))!
+      const { policyDigest } = JSON.parse(base.stagedMeta!)
+      expect(typeof policyDigest).toBe("string")
+      local.snapshotJobs!.update(pending.jobID, pending.epoch, {
+        state: "staged", stagedPath: old.path, stagedBytes: old.bytes, stagedSha256: old.sha256,
+        stagedMeta: JSON.stringify({ ...old.diagnostics, policyDigest }),
+      })
       await collector.flush()
+      expect(await lstat(old.path).catch(() => undefined)).toBeUndefined()
       expect(local.snapshotJobs!.get(inputsJobID("turn-1"))!.state).toBe("done")
       const asked = calls.filter((call) => call.action === "classify")
       expect(asked).toHaveLength(1)

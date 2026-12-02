@@ -134,6 +134,7 @@ export interface ScannedRoot {
   readonly type: "file" | "directory" | "symlink"
   /** True when the scan found a Git directory inside the root. */
   readonly holdsRepository: boolean
+  readonly partialRecovery: boolean
   /** True when the scan found a notebook recovery directory (`.ipynb_checkpoints`) inside the root. */
   readonly holdsNotebookCheckpoints: boolean
 }
@@ -251,6 +252,10 @@ export async function buildInventory(input: {
       const protect = (reason: string) => protectedRoots.push({ path: plainPath(root.path) ? root.path : "", reason })
       if (!plainPath(root.path)) {
         protect("unusual_path")
+        continue
+      }
+      if (root.partialRecovery) {
+        protect("incomplete_historical_directory")
         continue
       }
       if (root.holdsRepository) {

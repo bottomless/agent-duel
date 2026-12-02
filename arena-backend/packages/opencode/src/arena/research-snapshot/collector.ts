@@ -233,7 +233,7 @@ export class SnapshotCollector {
     if (!job.captureID) void this.removeStaged(job.stagedPath)
   }
 
-  private async currentPolicy() {
+  private async currentPolicy(): Promise<CollectionPolicy> {
     const now = this.now()
     if (this.policy && now - this.policy.at < POLICY_TTL_MS) return this.policy.value
     try {
@@ -294,7 +294,11 @@ export class SnapshotCollector {
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
-      const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
+      // Re-stage previously packaged inputs when the classifier or its advertised inventory limits change.
+      const projection = job.kind === "inputs"
+        ? ["projected-gpt-v2", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
+        : ["projected-v1"]
+      const policyDigest = createHash("sha256").update(JSON.stringify([...projection, ...[...limits.deniedPaths].sort()])).digest("hex")
       if (job.state === "pending") return await this.stage(job, policy, limits, policyDigest)
       if (parse<Record<string, unknown>>(job.stagedMeta, {}).policyDigest !== policyDigest) {
         // A queued multipart upload can survive an upgrade or a change to the exclusions.
