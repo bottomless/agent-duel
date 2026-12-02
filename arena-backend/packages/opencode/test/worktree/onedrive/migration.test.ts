@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { existsSync, mkdirSync } from "fs"
-import { mkdir, readdir, readFile, writeFile } from "fs/promises"
+import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises"
 import path from "path"
 import { EXCLUDED_ATTRIBUTES } from "@/worktree/onedrive/exclusion"
 import {
@@ -10,6 +10,7 @@ import {
   OLD_COPY_EXCLUDE,
   OLD_COPY_PREFIX,
   oldCopies,
+  removeExcludedTree,
   swapLocalState,
   type Win32Files,
 } from "@/worktree/onedrive/migration"
@@ -230,5 +231,25 @@ describe("drainTree", () => {
       folders: 3,
       complete: true,
     })
+  })
+})
+
+describe("removeExcludedTree", () => {
+  // Bun's recursive rm resolves with most of the tree left when another delete runs in it, as a
+  // retired spare's background delete does while an Undo empties the pool.
+  test("deletes a tree another delete is working in at the same time", async () => {
+    await using tmp = await tempDirectory()
+    for (let run = 0; run < 4; run++) {
+      const root = path.join(tmp.path, `pool-${run}`)
+      const grave = path.join(root, "_spares", ".trash", "spare-1")
+      await tree(
+        grave,
+        Array.from({ length: 300 }, (_, index) => `d${index % 15}/sub/f${index}`),
+      )
+      const concurrent = rm(grave, { recursive: true, force: true }).catch(() => undefined)
+      await removeExcludedTree(root)
+      expect(existsSync(root)).toBe(false)
+      await concurrent
+    }
   })
 })

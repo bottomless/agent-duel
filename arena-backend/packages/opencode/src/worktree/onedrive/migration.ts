@@ -247,9 +247,31 @@ async function walk(root: string) {
   return { files, folders }
 }
 
-/** Delete a tree OneDrive does not sync, at full speed: nothing of it reaches the cloud. */
+const REMOVE_ATTEMPTS = 20
+const REMOVE_RETRY_MS = 250
+
+/**
+ * Delete a tree OneDrive does not sync, at full speed: nothing of it reaches the cloud.
+ *
+ * Repeated until the tree is gone. Bun's recursive `rm` resolves with most of the tree still there
+ * when another delete runs in it at the same time, as a retired spare's background delete does
+ * while an Undo empties the pool, and it throws on a busy file at once, ignoring `maxRetries`. An
+ * Undo that took the early return for done removed the rule with the rest still in the checkout.
+ */
 export async function removeExcludedTree(target: string) {
-  await rm(target, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
+  for (let attempt = 1; ; attempt++) {
+    const failure = await rm(target, { recursive: true, force: true }).then(
+      () => undefined,
+      (cause: unknown) => cause,
+    )
+    const left = await lstat(target).then(
+      () => true,
+      () => false,
+    )
+    if (!left) return
+    if (attempt >= REMOVE_ATTEMPTS) throw failure ?? new Error(`Could not delete ${target}`)
+    await realPoll.sleep(REMOVE_RETRY_MS)
+  }
 }
 
 function message(error: unknown) {
