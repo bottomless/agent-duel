@@ -236,6 +236,16 @@ export class SnapshotTransfer {
     return this.call("incrementalCandidates", { ...identity, ids }, z.object({ candidates: z.array(candidateSchema).max(256) }))
   }
 
+  indexContents(identity: CaptureIdentity, input: { objectID: string; page: number; hashes: string[] }) {
+    return this.call("indexContents", { ...identity, ...input }, z.object({ indexed: z.boolean() }))
+  }
+
+  findContents(identity: CaptureIdentity, input: { policyDigest: string; hashes: string[] }) {
+    return this.call("findContents", { ...identity, ...input }, z.object({
+      matches: z.array(z.object({ sha256: objectID, candidate: candidateSchema })).max(256),
+    }))
+  }
+
   begin(input: CaptureIdentity & {
     readonly incremental?: { readonly version: 1; readonly dependencies: string[] }
     readonly objectFormat: string

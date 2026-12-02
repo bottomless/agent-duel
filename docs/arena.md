@@ -137,8 +137,10 @@ The first available capture in a chat is a checkpoint. For a follow-up, the work
 current frozen tree with an earlier retained starting tree or the applied winner. A user edit
 between prompts belongs to the new starting tree. The worker can send a verified difference,
 reuse Git history already captured, and reference unchanged ignored or external file contents.
-It chooses a full checkpoint when a donor is unavailable or a delta would be larger. The two
-contestants still have independent ending patches.
+For ignored and external files, a desktop can look up retained content by SHA-256 across the
+same account, even after its local cache is cleared. The lookup sends hashes of eligible files.
+The worker chooses a full checkpoint when a donor is unavailable or the delta saves no bytes.
+The two contestants still have independent ending patches.
 
 On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
 control plane which captures the account still needs and resumes from its local queue on restart.

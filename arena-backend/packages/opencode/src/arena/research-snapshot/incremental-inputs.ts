@@ -42,7 +42,7 @@ import type { IncrementalCandidate } from "./transfer"
  *   `f <sha256> <size> <mode> <JSON path>`. Paths are archive paths (`ignored/…`, `blobs/…`). A path
  *   that is gone since an earlier capture is not listed; nothing else marks a deletion.
  * - `sources/<000000…>`: one line per distinct content taken from a dependency,
- *   `<sha256> <dependency index> <JSON path of a file entry in that dependency's archive>`.
+ *   `<sha256> <dependency index> <JSON path of a file entry in that dependency's archive>`. The token `@sha256` requests lookup by digest.
  * - `objects/<sha256>`: every other distinct non-empty content, once, in the order first used.
  *
  * Content is matched by SHA-256 alone, so a renamed file, a file read by both sides and a blob that
@@ -59,6 +59,7 @@ export const INPUTS_DELTA_FORMAT_VERSION = 1
 export const INPUTS_DELTA_META_NAME = "agent-duel-inputs-delta.json"
 /** The most object IDs `knownInputs` offers, which is the most the control plane takes. */
 export const MAX_KNOWN_INPUTS = 128
+export const CONTENT_INDEX_PAGE_SIZE = 256
 /** The most earlier objects one delta names. */
 export const MAX_DELTA_DEPENDENCIES = 8
 
@@ -657,6 +658,7 @@ export async function makeInputsDelta(input: {
   readonly fullMeta: Record<string, unknown>
   readonly output: string
   readonly candidates: readonly IncrementalCandidate[]
+  readonly findContents?: (hashes: string[]) => Promise<{ matches: { sha256: string; candidate: IncrementalCandidate }[] }>
   readonly limits: EffectiveLimits
   readonly cacheDirectory: string
   readonly bounds?: Partial<CatalogBounds>
@@ -668,7 +670,7 @@ export async function makeInputsDelta(input: {
     await rm(input.output, { force: true })
     const catalog = catalogOf(input)
     const donors = await usableDonors(catalog, input.job, input.candidates)
-    if (donors.length === 0) return undefined
+    if (donors.length === 0 && !input.findContents) return undefined
     const scan = await scanOf(catalog, kind, input.fullPath)
     if (scan.contentBytes > MAX_LOGICAL_BYTES || !agrees(kind, scan, input.fullMeta)) return undefined
     const needed = await distinctContents(catalog.indexes, scan)
@@ -710,7 +712,38 @@ export async function makeInputsDelta(input: {
       for (const [sha256, source] of claims) sources.set(sha256, { dependency, path: source })
       reusedBytes += gain
     }
-    if (chosen.length === 0) return undefined
+    const dependencies = chosen.map(({ candidate, record }) => ({ id: candidate.id, kind: record.kind, sha256: candidate.sha256, depth: candidate.depth }))
+    const policyDigest = input.fullMeta.policyDigest
+    if (input.findContents && typeof policyDigest === "string" && SHA256_HEX.test(policyDigest)) {
+      const missing = [...needed.keys()].filter(hash => !sources.has(hash))
+      const remote = new Map<string, { candidate: IncrementalCandidate; hashes: string[]; bytes: number }>()
+      for (let offset = 0; dependencies.length < MAX_DELTA_DEPENDENCIES && offset < missing.length; offset += CONTENT_INDEX_PAGE_SIZE) {
+        const hashes = missing.slice(offset, offset + CONTENT_INDEX_PAGE_SIZE)
+        const requested = new Set(hashes)
+        // An older or temporarily unavailable control plane can still use the local catalog.
+        const answer = await input.findContents(hashes).catch(() => undefined)
+        if (!answer) break
+        for (const { sha256, candidate } of answer.matches) {
+          if (candidate.kind !== "inputs" && candidate.kind !== "reads") continue
+          if (candidate.policyDigest !== policyDigest || ownSlot(input.job, candidate) || candidate.depth >= MAX_RESULT_DEPTH) continue
+          if (!requested.delete(sha256)) continue
+          const donor = remote.get(candidate.id) ?? { candidate, hashes: [], bytes: 0 }
+          donor.hashes.push(sha256)
+          donor.bytes += needed.get(sha256)!
+          remote.set(candidate.id, donor)
+        }
+      }
+      for (const { candidate, hashes, bytes } of [...remote.values()].sort((a, b) => b.bytes - a.bytes)) {
+        let dependency = dependencies.findIndex(d => d.id === candidate.id)
+        if (dependency === -1) {
+          if (dependencies.length >= MAX_DELTA_DEPENDENCIES || (candidate.kind !== "inputs" && candidate.kind !== "reads")) continue
+          dependency = dependencies.push({ id: candidate.id, kind: candidate.kind, sha256: candidate.sha256, depth: candidate.depth }) - 1
+        }
+        for (const hash of hashes) sources.set(hash, { dependency, path: "@sha256" })
+        reusedBytes += bytes
+      }
+    }
+    if (dependencies.length === 0) return undefined
 
     const objects = new Set<string>()
     let objectBytes = 0
@@ -737,7 +770,7 @@ export async function makeInputsDelta(input: {
           files: scan.files,
           contentBytes: scan.contentBytes,
         },
-        dependencies: chosen.map(({ candidate, record }) => ({ id: candidate.id, kind: record.kind, sha256: candidate.sha256, depth: candidate.depth })),
+        dependencies,
         objects: objects.size,
         objectBytes,
         reused: { contents: sources.size, bytes: reusedBytes },
@@ -757,7 +790,7 @@ export async function makeInputsDelta(input: {
         () => undefined,
       )
     }
-    return { dependencies: chosen.map(({ candidate }) => candidate.id), bytes: written.bytes, sha256: written.sha256 }
+    return { dependencies: dependencies.map(({ id }) => id), bytes: written.bytes, sha256: written.sha256 }
   } catch (error) {
     await rm(input.output, { force: true }).catch(() => undefined)
     report("the full archive is sent", error)
@@ -826,6 +859,18 @@ export async function rememberInputs(input: {
   } catch (error) {
     report("the uploaded object is not remembered", error)
   }
+}
+
+/** Sorted, distinct nonempty file digests for stable, restartable catalog pages. */
+export async function uploadedContentHashes(input: { job: SnapshotJob; fullPath: string; cacheDirectory: string }) {
+  const kind = supplemental(input.job)
+  const { logical } = uploadedPayload(input.job, input.fullPath)
+  if (!kind || !logical) return []
+  const catalog = catalogOf(input)
+  const indexed = await readHeader(catalog.indexes, logical)
+  const scan = indexed?.kind === kind ? indexed : await scanOf(catalog, kind, input.fullPath)
+  if (scan.sha256 !== logical) return []
+  return [...(await distinctContents(catalog.indexes, scan)).keys()].sort()
 }
 
 /**
