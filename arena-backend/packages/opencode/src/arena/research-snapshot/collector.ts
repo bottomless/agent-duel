@@ -15,7 +15,7 @@ import {
 } from "./inputs-archive"
 import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { makeGitDelta, rememberGit } from "./incremental-git"
-import { knownInputs, makeInputsDelta, rememberInputs } from "./incremental-inputs"
+import { CONTENT_INDEX_PAGE_SIZE, knownInputs, makeInputsDelta, rememberInputs, uploadedContentHashes } from "./incremental-inputs"
 import { exportSidePatch } from "./patch"
 import { verifyRepoBundle } from "./repo-bundle"
 import type { KondoDetector } from "./regenerable"
@@ -99,8 +99,14 @@ function parse<T>(value: string | null, fallback: T): T {
   }
 }
 
+interface ContentIndexProgress {
+  objectID: string
+  page: number
+  failures: number
+}
+
 function stagedMetadata(job: SnapshotJob) {
-  return parse<Record<string, unknown> & { transport?: { dependencies: string[]; fullBytes: number; fullSha256: string } }>(job.stagedMeta, {})
+  return parse<Record<string, unknown> & { contentIndex?: ContentIndexProgress; transport?: { dependencies: string[]; fullBytes: number; fullSha256: string } }>(job.stagedMeta, {})
 }
 
 /**
@@ -249,7 +255,7 @@ export class SnapshotCollector {
     if (!job.captureID) void this.removeStaged(job.stagedPath)
   }
 
-  private async currentPolicy() {
+  private async currentPolicy(): Promise<CollectionPolicy> {
     const now = this.now()
     if (this.policy && now - this.policy.at < POLICY_TTL_MS) return this.policy.value
     try {
@@ -311,6 +317,11 @@ export class SnapshotCollector {
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
       const policyDigest = createHash("sha256").update(JSON.stringify([job.kind === "inputs" ? "projected-kondo-v1" : "projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
+      const staged = stagedMetadata(job)
+      if (staged.contentIndex) {
+        if (policy.incrementalVersion !== 1 || staged.policyDigest !== policyDigest) return await this.markDone(job)
+        return await this.publishContentIndex(job, staged.contentIndex)
+      }
       if (job.state === "pending") return await this.stage(job, policy, limits, policyDigest)
       if (parse<Record<string, unknown>>(job.stagedMeta, {}).policyDigest !== policyDigest) {
         // A queued multipart upload can survive an upgrade or a change to the exclusions.
@@ -324,7 +335,7 @@ export class SnapshotCollector {
         })
         return
       }
-      return await this.upload(job)
+      return await this.upload(job, policy)
     } catch (error) {
       if (this.closed) return
       if (error instanceof SnapshotTransferError) return this.transferFailed(job, error)
@@ -502,16 +513,24 @@ export class SnapshotCollector {
       const input = { job, fullPath: full.path, fullMeta, output, limits, cacheDirectory }
       const supplemental = job.kind === "inputs" || job.kind === "reads"
       const ids = supplemental ? await knownInputs(input).catch(() => []) : []
-      const offered = await this.options.transfer.incrementalCandidates(identity(job, this.options.sourceID), ids)
+      const capture = identity(job, this.options.sourceID)
+      const offered = await this.options.transfer.incrementalCandidates(capture, ids).catch(() => ({ candidates: [] }))
       // A delta can carry deleted bytes or keep an older object alive. Never reuse a donor
       // captured under a different set of path exclusions.
       const candidates = offered.candidates.filter(candidate =>
         candidate.policyDigest === fullMeta.policyDigest && !(candidate.turnID === job.turnID && candidate.kind === job.kind && (candidate.side ?? null) === job.side)
       )
-      if (candidates.length) {
-        const encode = supplemental ? makeInputsDelta : makeGitDelta
-        const delta = await encode({ ...input, candidates }).catch(() => undefined)
-        if (delta && delta.dependencies.length && delta.dependencies.every(id => candidates.some(c => c.id === id))) {
+      if (candidates.length || supplemental) {
+        const policyDigest = fullMeta.policyDigest
+        const delta = supplemental
+          ? await makeInputsDelta({
+              ...input, candidates,
+              ...(typeof policyDigest === "string" ? {
+                findContents: (hashes: string[]) => this.options.transfer.findContents(capture, { policyDigest, hashes }),
+              } : {}),
+            })
+          : await makeGitDelta({ ...input, candidates }).catch(() => undefined)
+        if (delta?.dependencies.length && (supplemental || delta.dependencies.every(id => candidates.some(c => c.id === id)))) {
           const bytes = (await stat(output)).size
           if (bytes > 0 && bytes < full.bytes) {
             const digest = createHash("sha256")
@@ -542,7 +561,7 @@ export class SnapshotCollector {
     })
   }
 
-  private async upload(job: SnapshotJob) {
+  private async upload(job: SnapshotJob, policy: CollectionPolicy) {
     const present = job.stagedPath ? await stat(job.stagedPath).then((info) => info.size, () => undefined) : undefined
     if (!job.stagedPath || job.stagedBytes === null || !job.stagedSha256 || present !== job.stagedBytes) {
       // The staged file is gone or changed size since it was recorded: export it again.
@@ -571,7 +590,7 @@ export class SnapshotCollector {
       ...(transport ? { incremental: { version: 1 as const, dependencies: transport.dependencies } } : {}),
       ...(job.stagedBytes === 0 && verification ? { verification } : {}),
     })
-    if (begun.status === "ready") return this.finish(job, begun.objectID)
+    if (begun.status === "ready") return this.finish(job, policy, begun.objectID)
     if (!this.options.jobs.update(job.jobID, job.epoch, { state: "uploading", captureID: begun.captureID })) return
     const parts = await this.options.transfer.uploadParts({
       captureID: begun.captureID,
@@ -586,16 +605,76 @@ export class SnapshotCollector {
     })
     this.shutdown.signal.throwIfAborted()
     const completed = await this.options.transfer.complete({ captureID: begun.captureID, parts, ...(verification ? { verification } : {}) })
-    await this.finish(job, completed?.objectID)
+    await this.finish(job, policy, completed?.objectID)
   }
 
-  private async finish(job: SnapshotJob, objectID?: string) {
+  private async finish(job: SnapshotJob, policy: CollectionPolicy, objectID?: string) {
     if (objectID && job.stagedPath) {
       const fullPath = job.stagedPath.replace(/\.delta$/, "")
-      const remember = job.kind === "inputs" || job.kind === "reads" ? rememberInputs : rememberGit
+      const supplemental = job.kind === "inputs" || job.kind === "reads"
+      if (supplemental && policy.incrementalVersion === 1) {
+        const contentIndex = { objectID, page: 0, failures: 0 }
+        // Once the object is ready, retries have only catalog pages to send. Persist this before
+        // touching the local index or making a catalog request.
+        if (!this.uploadActive(job) || !this.options.jobs.update(job.jobID, job.epoch, { state: "staged", captureID: null, parts: null,
+          stagedMeta: JSON.stringify({ ...stagedMetadata(job), contentIndex }) })) return
+        const current = this.options.jobs.get(job.jobID)
+        if (!current || current.epoch !== job.epoch) return
+        return this.publishContentIndex(current, contentIndex)
+      }
+      const remember = supplemental ? rememberInputs : rememberGit
       await remember({ job, fullPath, objectID, cacheDirectory: this.cacheDirectory }).catch(() => undefined)
     }
-    if (this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
+    return this.markDone(job)
+  }
+
+  private async publishContentIndex(job: SnapshotJob, progress: ContentIndexProgress) {
+    const { objectID } = progress
+    let page = progress.page
+    const meta = stagedMetadata(job)
+    const checkpoint = (failures: number, nextAttempt: number) =>
+      this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, {
+        stagedMeta: JSON.stringify({ ...meta, contentIndex: { objectID, page, failures } }),
+        nextAttempt,
+      })
+    try {
+      const fullPath = job.stagedPath?.replace(/\.delta$/, "")
+      if (!fullPath) return await this.markDone(job)
+      const input = { job, fullPath, cacheDirectory: this.cacheDirectory }
+      if (page === 0) await rememberInputs({ ...input, objectID })
+      const hashes = await uploadedContentHashes(input)
+      const capture = identity(job, this.options.sourceID)
+      while (page * CONTENT_INDEX_PAGE_SIZE < hashes.length) {
+        if (this.closed || !this.uploadActive(job)) return
+        const start = page * CONTENT_INDEX_PAGE_SIZE
+        const result = await this.options.transfer.indexContents(capture, { objectID, page, hashes: hashes.slice(start, start + CONTENT_INDEX_PAGE_SIZE) })
+        if (!result.indexed) break
+        page++
+        // Large catalogs yield the worker to other captures while retaining every accepted page.
+        const yieldWorker = page % 32 === 0 && page * CONTENT_INDEX_PAGE_SIZE < hashes.length
+        if (!checkpoint(0, this.now() + (yieldWorker ? 100 : 0)) || yieldWorker) return
+      }
+    } catch (error) {
+      if (this.closed) return
+      const failures = (page === progress.page ? progress.failures : 0) + 1
+      const transient = !(error instanceof SnapshotTransferError) || error.status === 0 || error.status === 429 || error.status >= 500
+      if (transient && failures < 3) {
+        const wait = error instanceof SnapshotTransferError ? error.retryAfterMs ?? 0 : 0
+        checkpoint(failures, this.now() + Math.min(MAX_RETRY_MS, Math.max(1000 * 2 ** failures, wait)))
+        return
+      }
+      this.options.warn({ jobID: job.jobID, state: "done", reason: "content_index_unavailable" })
+    }
+    return this.markDone(job)
+  }
+
+  private uploadActive(job: SnapshotJob) {
+    const current = this.options.jobs.get(job.jobID)
+    return current?.epoch === job.epoch && (current.state === "staged" || current.state === "uploading")
+  }
+
+  private async markDone(job: SnapshotJob) {
+    if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
       await this.removeStaged(job.stagedPath)
       await this.releaseSource(job)
       this.options.jobs.update(job.jobID, job.epoch, { stagedPath: null })
