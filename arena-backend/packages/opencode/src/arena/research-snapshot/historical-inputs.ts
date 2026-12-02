@@ -613,7 +613,7 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                   ): Promise<"file" | "directory" | undefined> {
                     if (request.signal.aborted) throw request.signal.reason
                     if (path.basename(name).toLowerCase() === ".git") {
-                      omitted.push({path:path.posix.dirname(name), reason:"contains_git_admin"})
+                      omitted.push({ path: path.posix.dirname(name), reason: "contains_git_admin" })
                       return
                     }
                     if (seen.has(name) || blocked(name, deny) || tracked.has(name)) return

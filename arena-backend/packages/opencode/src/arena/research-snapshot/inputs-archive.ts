@@ -475,8 +475,11 @@ export async function exportInputsArchive(input: {
   const report = classified && settleEvidence(classified, (file) => archivedFiles.has(file))
   let recovery = record.recovery
   if (recovery && Array.isArray(recovery.files)) {
-    const retained = new Set(entries.filter(entry => entry.kind === "file").map(entry => entry.path))
-    recovery = { ...recovery, files: recovery.files.filter(file => file && typeof file.path === "string" && retained.has(file.path)) }
+    const retained = new Set(entries.filter((entry) => entry.kind === "file").map((entry) => entry.path))
+    recovery = {
+      ...recovery,
+      files: recovery.files.filter((file) => file && typeof file.path === "string" && retained.has(file.path)),
+    }
   }
   const meta = {
     format: "agent-duel-staged-inputs",
