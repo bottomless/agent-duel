@@ -7,6 +7,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { Maximize2, Minimize2 } from "lucide-react-native";
 import type { HighlightToken } from "@getpaseo/highlight";
 import type { ArenaFileContent, ArenaThreeWayFile } from "@getpaseo/protocol/arena/rpc-schemas";
+import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
@@ -15,13 +16,7 @@ import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { tokenizeToLines } from "@/utils/highlight-cache";
 import { bothChanged, buildBaseRelativeDiff, type BaseRelativeDiff } from "./base-relative-diff";
 import { syntaxExtension, tokensSpelling } from "./combined-tokens";
-import {
-  CARD_DIFF_MAX_HEIGHT,
-  MAX_RENDERED_ROWS,
-  diffRowHeight,
-  diffRowInset,
-  diffTextHeight,
-} from "./diff-metrics";
+import { MAX_RENDERED_ROWS, diffRowHeight, diffRowInset, diffTextHeight } from "./diff-metrics";
 import type { ArenaDiffLayout } from "./diff-layout";
 import { PaneIconAction } from "./pane-icon-action";
 import {
@@ -33,6 +28,7 @@ import {
 } from "./three-way-diff";
 import { ExpandBand } from "./three-way-file-diff";
 import { BATTLE_GUTTER } from "./battle-layout";
+import { useArenaStickyTop } from "./sticky-top";
 import { TokenText } from "./token-text";
 
 type Side = "a" | "b";
@@ -40,11 +36,20 @@ type Tokens = Record<"base" | Side, Map<number, HighlightToken[]>>;
 const SIDES: readonly Side[] = ["a", "b"];
 const HEADER_DATA = { diffHeader: "true" };
 const labelFor = (side: Side) => i18n.t("arena.agentSide", { side: side.toUpperCase() });
-const STICKY_STYLE = isWeb
-  ? ({ position: "sticky", top: 0, zIndex: 2 } as unknown as ViewStyle)
-  : null;
+// A blank line holds a no-break space, so it has a line to select; a copy empties that line again.
+// A plain space would be indistinguishable from a line of code that is one space.
+const BLANK = "\u00a0";
+
+/** A selection of the diff's code as plain text, with its blank lines empty again. */
+export function copiedCode(selection: string): string {
+  return selection.replace(/^\u00a0$/gm, "");
+}
+// The diff scrolls with the chat, so its header pins under whatever sticks above it (the file's row,
+// the pane headings) for as long as the diff is in view, keeping Expand and Back in reach.
+const stickyHeaderStyle = (top: number) =>
+  isWeb ? ({ position: "sticky", top, zIndex: 2 } as unknown as ViewStyle) : null;
 // Stacked, a side's label pins under the header for as long as its rows are in view, so a tall
-// region scrolled inside the viewer still says whose version it is.
+// region still says whose version it is.
 const stickyLabelStyle = (top: number) =>
   isWeb ? ({ position: "sticky", top, zIndex: 1 } as unknown as TextStyle) : null;
 
@@ -158,20 +163,27 @@ function WrappedCode({
   side,
   tokens,
   dataSet,
+  selectable,
 }: {
   row: ThreeWayRow;
   side: Side;
   tokens: Tokens;
   dataSet: ShownRow["dataSet"];
+  selectable: boolean;
 }) {
   const cell = row[side];
   const removed = cell?.type === "remove";
   const source = removed ? tokens.base : tokens[side];
   const line = removed ? row.base?.lineNumber : cell?.lineNumber;
   const matched = cell && line != null ? tokensSpelling(source.get(line), cell.content) : undefined;
+  // The empty slot facing the other side's extra line is not part of either file, so it never
+  // selects.
   return (
-    <View style={styles.wrappedCode} dataSet={dataSet}>
-      {cell && matched ? (
+    <View
+      style={[styles.wrappedCode, (!selectable || !cell) && styles.unselectable]}
+      dataSet={dataSet}
+    >
+      {cell && matched && cell.content !== "" ? (
         <TokenText
           tokens={matched}
           segments={cell.segments}
@@ -179,7 +191,7 @@ function WrappedCode({
           highlightStyle={removed ? styles.removeHighlight : styles.addHighlight}
         />
       ) : (
-        <Text style={styles.codeText}>{cell?.content || " "}</Text>
+        <Text style={styles.codeText}>{cell?.content || BLANK}</Text>
       )}
     </View>
   );
@@ -194,11 +206,13 @@ function WrappedLine({
   side,
   tokens,
   numberStyle,
+  selectable = true,
 }: {
   shown: ShownRow;
   side: Side;
   tokens: Tokens;
   numberStyle: NumberStyle;
+  selectable?: boolean;
 }) {
   const { row, cell, oldNumber, sharedLabel, dataSet } = shown;
   const tone = toneFor(cell?.type);
@@ -213,7 +227,13 @@ function WrappedLine({
           </Text>
         </View>
       </View>
-      <WrappedCode row={row} side={side} tokens={tokens} dataSet={dataSet} />
+      <WrappedCode
+        row={row}
+        side={side}
+        tokens={tokens}
+        dataSet={dataSet}
+        selectable={selectable}
+      />
     </View>
   );
 }
@@ -221,6 +241,9 @@ function WrappedLine({
 /**
  * A and B side by side. Each row is drawn across both columns at once, so a line
  * that wraps further on one side grows the row on both and the sides stay level.
+ * That puts A's and B's lines in turn in the page, so a selection started in one
+ * column would take the other's lines with it: only the column the reader pressed
+ * in can be selected.
  */
 function PairedRegion({
   rows,
@@ -230,6 +253,7 @@ function PairedRegion({
   numberWidth,
   showStatus,
   gutter,
+  selectSide,
 }: {
   rows: ThreeWayRow[];
   sides: readonly Side[];
@@ -239,6 +263,8 @@ function PairedRegion({
   showStatus: boolean;
   /** On the answers' columns: A and B part by the battle's gutter. */
   gutter: boolean;
+  /** The column the reader last pressed in, A until they press. */
+  selectSide: Side;
 }) {
   const { t } = useTranslation();
   const pairStyle = gutter ? styles.pairGutter : styles.pair;
@@ -263,6 +289,7 @@ function PairedRegion({
                 side={side}
                 tokens={tokens}
                 numberStyle={numberStyle}
+                selectable={selectSide === side}
               />
             </View>
           ))}
@@ -331,6 +358,7 @@ function DiffHeader({
   mode,
   layout,
   waitingFor,
+  top,
   onExpandA,
   onExpandB,
   onBack,
@@ -340,15 +368,18 @@ function DiffHeader({
   mode: Side | null;
   layout: ArenaDiffLayout;
   waitingFor: Side | undefined;
+  /** Where it pins: under the file's row and whatever sticks above that. */
+  top: number;
   onExpandA: () => void;
   onExpandB: () => void;
   onBack: () => void;
   onLayout: (event: LayoutChangeEvent) => void;
 }) {
   const { t } = useTranslation();
+  const sticky = useMemo(() => stickyHeaderStyle(top), [top]);
   return (
     <View
-      style={[styles.header, columns && styles.headerOnColumns, STICKY_STYLE]}
+      style={[styles.header, columns && styles.headerOnColumns, sticky]}
       dataSet={HEADER_DATA}
       onLayout={onLayout}
     >
@@ -425,6 +456,15 @@ function DiffHeader({
   );
 }
 
+/** The box the chat scrolls in, which carries the diff since the diff has no scroll of its own. */
+function scrollingAncestor(node: HTMLElement): HTMLElement | null {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const { overflowY } = getComputedStyle(parent);
+    if (overflowY === "auto" || overflowY === "scroll") return parent;
+  }
+  return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
+}
+
 function ReadyDiff({
   file,
   diff,
@@ -445,12 +485,21 @@ function ReadyDiff({
 }) {
   const { t } = useTranslation();
   const viewportRef = useRef<View>(null);
+  const stickyTop = useArenaStickyTop();
+  const holdStreamPosition = useHoldStreamPosition();
   const [mode, setMode] = useState<Side | null>(null);
   const [full, setFull] = useState(false);
   const [revealed, setRevealed] = useState<ReadonlySet<number>>(() => new Set());
   const [seenLayout, setSeenLayout] = useState(layout);
   const [headerHeight, setHeaderHeight] = useState(0);
-  const saved = useRef<{ scrollTop: number; anchor: string | null; side: Side } | null>(null);
+  // A until the reader presses in a column, so a keyboard select-all never takes both.
+  const [selectSide, setSelectSide] = useState<Side>("a");
+  const saved = useRef<{
+    viewerTop: number;
+    anchor: string | null;
+    anchorTop: number;
+    side: Side;
+  } | null>(null);
   if (seenLayout !== layout) {
     setSeenLayout(layout);
     setMode(null);
@@ -459,53 +508,66 @@ function ReadyDiff({
     const node = viewportRef.current;
     return isWeb && node instanceof HTMLElement ? node : null;
   }, []);
+  // Holds the diff where it is on screen through a change of its height, rather than the chat
+  // following its end: Expand, Back, and unfolding lines.
+  const holdDiff = useCallback(() => {
+    const node = viewport();
+    if (node) holdStreamPosition?.(node);
+  }, [holdStreamPosition, viewport]);
+  // The diff has no scroll of its own: Expand keeps the row being read where it is on screen,
+  // and Back puts the diff back where it was on screen, whatever changed above it meanwhile. Both
+  // hold the diff where they leave it, so the chat does not follow its end as the diff resizes.
   const expand = useCallback(
     (side: Side) => {
       const node = viewport();
       const header = node?.querySelector<HTMLElement>('[data-diff-header="true"]');
-      const top = (node?.getBoundingClientRect().top ?? 0) + (header?.offsetHeight ?? 0);
+      const top = header?.getBoundingClientRect().bottom ?? 0;
       const firstVisible = node
         ? Array.from(node.querySelectorAll<HTMLElement>("[data-row-key]")).find(
             (row) => row.getBoundingClientRect().bottom > top,
           )
         : null;
       saved.current = {
-        scrollTop: node?.scrollTop ?? 0,
+        viewerTop: node?.getBoundingClientRect().top ?? 0,
         anchor: firstVisible?.dataset.rowKey ?? null,
+        anchorTop: firstVisible?.getBoundingClientRect().top ?? 0,
         side,
       };
+      holdDiff();
       setMode(side);
     },
-    [viewport],
+    [holdDiff, viewport],
   );
   const expandA = useCallback(() => expand("a"), [expand]);
   const expandB = useCallback(() => expand("b"), [expand]);
-  const back = useCallback(() => setMode(null), []);
+  const back = useCallback(() => {
+    holdDiff();
+    setMode(null);
+  }, [holdDiff]);
   useLayoutEffect(() => {
     const node = viewport();
     const previous = saved.current;
     if (!node || !previous) return;
+    const scroller = scrollingAncestor(node);
     if (mode) {
       const row = previous.anchor
         ? node.querySelector<HTMLElement>(`[data-row-key="${previous.anchor}"]`)
         : null;
-      const header = node.querySelector<HTMLElement>('[data-diff-header="true"]');
-      if (row)
-        node.scrollTop +=
-          row.getBoundingClientRect().top -
-          node.getBoundingClientRect().top -
-          (header?.offsetHeight ?? 0);
+      if (row && scroller)
+        scroller.scrollTop += row.getBoundingClientRect().top - previous.anchorTop;
       node
         .querySelector<HTMLElement>('[data-testid="arena-diff-back"]')
         ?.focus({ preventScroll: true });
     } else {
-      node.scrollTop = previous.scrollTop;
+      if (scroller) scroller.scrollTop += node.getBoundingClientRect().top - previous.viewerTop;
       node
         .querySelector<HTMLElement>(`[data-testid="arena-diff-expand-${previous.side}"]`)
         ?.focus({ preventScroll: true });
       saved.current = null;
     }
-  }, [mode, layout, viewport]);
+    // Where it is now, after the move above.
+    holdStreamPosition?.(node);
+  }, [holdStreamPosition, mode, layout, viewport]);
   useEffect(() => {
     const node = viewport();
     if (!node || !mode) return;
@@ -518,16 +580,44 @@ function ReadyDiff({
     node.addEventListener("keydown", onKeyDown);
     return () => node.removeEventListener("keydown", onKeyDown);
   }, [back, mode, viewport]);
+  // A press picks the column a selection may cover, before the drag reaches the other one. A copy
+  // takes the code as plain text, with blank lines empty again.
+  useEffect(() => {
+    const node = viewport();
+    if (!node) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Element ? event.target : null;
+      const side = target?.closest("[data-comparison-side]")?.getAttribute("data-comparison-side");
+      if (side === "a" || side === "b") setSelectSide(side);
+    };
+    const onCopy = (event: ClipboardEvent) => {
+      const text = window.getSelection()?.toString();
+      if (!text || !event.clipboardData) return;
+      event.clipboardData.setData("text/plain", copiedCode(text));
+      event.preventDefault();
+    };
+    node.addEventListener("pointerdown", onPointerDown);
+    node.addEventListener("copy", onCopy);
+    return () => {
+      node.removeEventListener("pointerdown", onPointerDown);
+      node.removeEventListener("copy", onCopy);
+    };
+  }, [viewport]);
   const reveal = useCallback(
-    (start: number, end: number) =>
+    (start: number, end: number) => {
+      holdDiff();
       setRevealed((previous) => {
         const next = new Set(previous);
         for (let index = start; index < end; index++) next.add(index);
         return next;
-      }),
-    [],
+      });
+    },
+    [holdDiff],
   );
-  const showAll = useCallback(() => setFull(true), []);
+  const showAll = useCallback(() => {
+    holdDiff();
+    setFull(true);
+  }, [holdDiff]);
   const measureHeader = useCallback(
     (event: LayoutChangeEvent) => setHeaderHeight(event.nativeEvent.layout.height),
     [],
@@ -555,7 +645,7 @@ function ReadyDiff({
       );
     return Math.max(20, String(largest).length * 8);
   }, [diff]);
-  const labelSticky = stickyLabelStyle(headerHeight);
+  const labelSticky = stickyLabelStyle(stickyTop + headerHeight);
   const stacked = layout === "single" || mode !== null;
   const sides = mode ? [mode] : SIDES;
   // Side by side under the battle's answers: A's code under A, B's under B, each in its own box,
@@ -597,6 +687,7 @@ function ReadyDiff({
             numberWidth={numberWidth}
             showStatus={showStatus}
             gutter={columns}
+            selectSide={selectSide}
           />
         ) : null}
         {paired
@@ -659,6 +750,7 @@ function ReadyDiff({
         mode={mode}
         layout={layout}
         waitingFor={waitingFor}
+        top={stickyTop}
         onExpandA={expandA}
         onExpandB={expandB}
         onBack={back}
@@ -756,16 +848,14 @@ export function BaseRelativeFileView({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // No height cap and no scroll of its own: the chat is the one scroll, as on a code review page.
+  // Nothing clips it either, since a clipping box would stop its header sticking in the chat.
   viewer: {
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.base,
     backgroundColor: theme.colors.surface0,
-    maxHeight: CARD_DIFF_MAX_HEIGHT,
     minWidth: 0,
-    ...(isWeb
-      ? { overflowY: "auto" as const, overflowX: "hidden" as const }
-      : { overflow: "hidden" as const }),
   },
   // One band of the Changes list rather than a box of its own, so no card nests in the list.
   viewerEmbedded: {
@@ -884,13 +974,20 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: diffRowInset(theme),
     flexGrow: 1,
   },
-  wrappedGutterBg: { backgroundColor: theme.colors.surface1 },
+  // The chat region turns selection off (`agent-panel.tsx`); the code turns it back on and the
+  // numbers and signs stay out of a copy.
+  wrappedGutterBg: {
+    backgroundColor: theme.colors.surface1,
+    ...(isWeb ? { userSelect: "none" as const } : null),
+  },
   wrappedCode: {
     flex: 1,
     minWidth: 0,
     paddingHorizontal: theme.spacing[1],
     paddingVertical: diffRowInset(theme),
+    ...(isWeb ? { userSelect: "text" as const } : null),
   },
+  unselectable: isWeb ? { userSelect: "none" as const } : {},
   codeText: {
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.code,
@@ -903,8 +1000,16 @@ const styles = StyleSheet.create((theme) => ({
   remove: { backgroundColor: tint(theme.colors.diffDeletion, 13) },
   addText: { color: theme.colors.diffAddition },
   removeText: { color: theme.colors.diffDeletion },
-  addHighlight: { backgroundColor: tint(theme.colors.diffAddition, 28) },
-  removeHighlight: { backgroundColor: tint(theme.colors.diffDeletion, 28) },
+  // A changed word drops its syntax colour for the plain foreground, as GitHub's does: a muted
+  // colour such as a comment's sits too close to the tint to read on it.
+  addHighlight: {
+    backgroundColor: tint(theme.colors.diffAddition, 28),
+    color: theme.colors.foreground,
+  },
+  removeHighlight: {
+    backgroundColor: tint(theme.colors.diffDeletion, 28),
+    color: theme.colors.foreground,
+  },
   notice: {
     padding: theme.spacing[2],
     color: theme.colors.foregroundMuted,

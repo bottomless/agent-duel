@@ -35,6 +35,7 @@ import { SidebarCloseButton } from "@/components/headers/sidebar-close-button";
 import {
   resolveDesktopSidebarInsetLeft,
   resolveDesktopSidebarWidth,
+  shouldCollapseDesktopSidebar,
 } from "@/components/desktop-sidebar-layout";
 import { useWindowLayout, resolveDesktopDivisionLayout } from "@/window-layout";
 import {
@@ -671,6 +672,7 @@ function DesktopSidebar({
   const hasActiveHostFilter = useSidebarViewStore((state) => state.hostFilters.length > 0);
   const listView = useSidebarViewStore((state) => state.listView);
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
+  const closeDesktopAgentList = usePanelStore((state) => state.closeDesktopAgentList);
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const viewportWidth = windowWidth - insets.left - insets.right;
@@ -699,13 +701,18 @@ function DesktopSidebar({
   );
   const startWidth = useSharedValue(visibleSidebarWidth);
   const resizeWidth = useSharedValue(visibleSidebarWidth);
+  // Past the collapse point the sidebar folds to nothing while the drag lasts, and closes on
+  // release; dragging back out before then brings it back.
+  const collapsing = useSharedValue(false);
   const [resizePressed, setResizePressed] = useState(false);
   const showResizeGrip = useCallback(() => setResizePressed(true), []);
   const hideResizeGrip = useCallback(() => setResizePressed(false), []);
 
+  // Closing keeps the saved width, so the sidebar opens again at the width it had before the drag.
   useEffect(() => {
+    collapsing.value = false;
     resizeWidth.value = visibleSidebarWidth;
-  }, [resizeWidth, visibleSidebarWidth]);
+  }, [collapsing, resizeWidth, visibleSidebarWidth, overlay]);
 
   const resizeGesture = useMemo(
     () =>
@@ -723,22 +730,32 @@ function DesktopSidebar({
         .onStart((event) => {
           startWidth.value = visibleSidebarWidth - event.translationX;
           resizeWidth.value = visibleSidebarWidth;
+          collapsing.value = false;
         })
         .onUpdate((event) => {
           // Dragging right (positive translationX) increases width
           const newWidth = startWidth.value + event.translationX;
-          resizeWidth.value = resolveDesktopSidebarWidth({
-            requestedWidth: newWidth,
-            viewportWidth,
-          });
+          collapsing.value = shouldCollapseDesktopSidebar(newWidth);
+          resizeWidth.value = collapsing.value
+            ? 0
+            : resolveDesktopSidebarWidth({ requestedWidth: newWidth, viewportWidth });
         })
         .onEnd((_event, success) => {
-          if (success) runOnJS(setSidebarWidth)(resizeWidth.value);
+          if (!success) {
+            // A cancelled drag changes nothing, even one folded past the collapse point.
+            collapsing.value = false;
+            resizeWidth.value = visibleSidebarWidth;
+            return;
+          }
+          if (collapsing.value) runOnJS(closeDesktopAgentList)();
+          else runOnJS(setSidebarWidth)(resizeWidth.value);
         })
         .onFinalize(() => {
           scheduleOnRN(hideResizeGrip);
         }),
     [
+      closeDesktopAgentList,
+      collapsing,
       divisionLayout,
       hideResizeGrip,
       resizeWidth,
@@ -752,6 +769,8 @@ function DesktopSidebar({
 
   const resizeAnimatedStyle = useAnimatedStyle(() => ({
     width: divisionLayout?.sidebarWidth ?? resizeWidth.value,
+    // Folded to nothing, its content must not spill over the workspace.
+    overflow: collapsing.value ? ("hidden" as const) : ("visible" as const),
   }));
   // The panel host gets no width of its own: the dock sizes to this view and the overlay fills the
   // window. A Reanimated width on the host reached Android after React had switched presentation,
