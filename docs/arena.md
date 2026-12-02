@@ -132,6 +132,13 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 (`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
 `reads`, because ignored content is where a project keeps its credentials.
 
+The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
+current frozen tree with an earlier retained starting tree or the applied winner. A user edit
+between prompts belongs to the new starting tree. The worker can send a verified difference,
+reuse Git history already captured, and reference unchanged ignored or external file contents.
+It chooses a full checkpoint when a donor is unavailable or a delta would be larger. The two
+contestants still have independent ending patches.
+
 On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
 control plane which captures the account still needs and resumes from its local queue on restart.
 The frozen starting tree can contain uncommitted edits and untracked files. A surviving comparison

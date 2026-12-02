@@ -1,3 +1,4 @@
+import { createReadStream } from "node:fs"
 import { createHash } from "node:crypto"
 import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
@@ -13,6 +14,8 @@ import {
   sourcesDirectory,
 } from "./inputs-archive"
 import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
+import { makeGitDelta, rememberGit } from "./incremental-git"
+import { knownInputs, makeInputsDelta, rememberInputs } from "./incremental-inputs"
 import { exportSidePatch } from "./patch"
 import { verifyRepoBundle } from "./repo-bundle"
 import { exportStoredSidePatch, storedPatchSource } from "./historical-backfill"
@@ -93,6 +96,10 @@ function parse<T>(value: string | null, fallback: T): T {
   }
 }
 
+function stagedMetadata(job: SnapshotJob) {
+  return parse<Record<string, unknown> & { transport?: { dependencies: string[]; fullBytes: number; fullSha256: string } }>(job.stagedMeta, {})
+}
+
 /**
  * One bounded background worker per hosted engine. It works only on its own partition (verified
  * account and control plane), so another account's jobs wait, untouched, until that account signs
@@ -109,10 +116,13 @@ export class SnapshotCollector {
   private policy: { readonly value: CollectionPolicy; readonly at: number } | undefined
   private readonly now: () => number
   private readonly staging: string
+  private readonly cacheDirectory: string
 
   constructor(private readonly options: CollectorOptions) {
     this.now = options.now ?? Date.now
     this.staging = path.join(options.directory, "staging")
+    const partition = createHash("sha256").update(JSON.stringify([options.jobs.partition, options.sourceID])).digest("hex")
+    this.cacheDirectory = path.join(options.directory, "incremental", partition)
     this.wake()
   }
 
@@ -156,7 +166,11 @@ export class SnapshotCollector {
   }
 
   private async removeStaged(file: string | null) {
-    if (file) await rm(file, { force: true }).catch(() => undefined)
+    if (!file) return
+    await rm(file, { force: true }).catch(() => undefined)
+    if (file.endsWith(".delta") && path.dirname(file) === this.staging) {
+      await rm(file.slice(0, -".delta".length), { force: true }).catch(() => undefined)
+    }
   }
 
   private async housekeeping(localExpiryMs: number) {
@@ -170,6 +184,7 @@ export class SnapshotCollector {
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
     // a crash left half written, goes.
     const keep = this.options.jobs.referencedStagingFiles()
+    for (const file of [...keep]) if (file.endsWith(".delta")) keep.add(file.slice(0, -".delta".length))
     for (const name of await readdir(this.staging).catch(() => [] as string[])) {
       const file = path.join(this.staging, name)
       if (!keep.has(file)) await rm(file, { recursive: true, force: true }).catch(() => undefined)
@@ -379,6 +394,12 @@ export class SnapshotCollector {
         throw error
       }
     }
+    // A full checkpoint can exceed the upload limit while its delta fits. Bound local staging by
+    // the battle allowance; begin still enforces the physical payload limit for every format.
+    const stagingLimits = policy.incrementalVersion === 1 && policy.battleBytes
+      ? { ...limits, maxArchiveBytes: Math.max(limits.maxArchiveBytes, policy.battleBytes),
+          maxRepoBytes: Math.max(limits.maxRepoBytes ?? limits.maxArchiveBytes, policy.battleBytes) }
+      : limits
     const destination = path.join(this.staging, stagingName(job))
     const engine = parse<Record<string, unknown>>(job.engine, {})
     try {
@@ -387,11 +408,11 @@ export class SnapshotCollector {
         const scratch = `${destination}.check`
         await rm(scratch, { recursive: true, force: true })
         await mkdir(scratch, { recursive: true })
-        const staged = await verifyRepoBundle({ source: repoSource(this.options.directory, job.turnID), limits, scratch, destination }).finally(
+        const staged = await verifyRepoBundle({ source: repoSource(this.options.directory, job.turnID), limits: stagingLimits, scratch, destination }).finally(
           () => rm(scratch, { recursive: true, force: true }).catch(() => undefined),
         )
         const meta = { ...staged.diagnostics, objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", exportMs: staged.exportMs }
-        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        await this.recordArtifact(job, staged, { ...meta, policyDigest }, policy, limits)
         return
       }
       if (extended(job)) {
@@ -401,14 +422,14 @@ export class SnapshotCollector {
             ? await exportInputsArchive({
                 source: inputsSource(this.options.directory, job.turnID),
                 baseTree: job.baseTree,
-                limits,
+                limits: stagingLimits,
                 destination,
                 engine,
               })
             : await exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),
                 side: job.side ?? "a",
-                limits,
+                limits: stagingLimits,
                 destination,
                 engine,
               })
@@ -418,14 +439,14 @@ export class SnapshotCollector {
           exportMs: staged.exportMs,
           admissionToStagedMs: this.now() - job.admittedAt,
         }
-        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        await this.recordArtifact(job, staged, { ...meta, policyDigest }, policy, limits)
         return
       }
       if (job.kind === "base") {
         const staged = await exportTreeArchive({
           repository: repository(job),
           tree: job.baseTree,
-          limits,
+          limits: stagingLimits,
           destination,
           engine,
         })
@@ -436,7 +457,7 @@ export class SnapshotCollector {
           admissionToStagedMs: this.now() - job.admittedAt,
           anchorHeld: anchor.anchorHeld,
         }
-        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        await this.recordArtifact(job, staged, { ...meta, policyDigest }, policy, limits)
         return
       }
       const exportPatch = storedPatch ? exportStoredSidePatch : exportSidePatch
@@ -461,6 +482,46 @@ export class SnapshotCollector {
       if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
       throw error
     }
+  }
+
+  private async recordArtifact(
+    job: SnapshotJob,
+    full: { path: string; bytes: number; sha256: string },
+    fullMeta: Record<string, unknown>,
+    policy: CollectionPolicy,
+    limits: EffectiveLimits,
+  ) {
+    const output = full.path + ".delta"
+    const cacheDirectory = this.cacheDirectory
+    if (policy.incrementalVersion === 1) {
+      const input = { job, fullPath: full.path, fullMeta, output, limits, cacheDirectory }
+      const supplemental = job.kind === "inputs" || job.kind === "reads"
+      const ids = supplemental ? await knownInputs(input).catch(() => []) : []
+      const offered = await this.options.transfer.incrementalCandidates(identity(job, this.options.sourceID), ids)
+      // A delta can carry deleted bytes or keep an older object alive. Never reuse a donor
+      // captured under a different set of path exclusions.
+      const candidates = offered.candidates.filter(candidate =>
+        candidate.policyDigest === fullMeta.policyDigest && !(candidate.turnID === job.turnID && candidate.kind === job.kind && (candidate.side ?? null) === job.side)
+      )
+      if (candidates.length) {
+        const encode = supplemental ? makeInputsDelta : makeGitDelta
+        const delta = await encode({ ...input, candidates }).catch(() => undefined)
+        if (delta && delta.dependencies.length && delta.dependencies.every(id => candidates.some(c => c.id === id))) {
+          const bytes = (await stat(output)).size
+          if (bytes > 0 && bytes < full.bytes) {
+            const digest = createHash("sha256")
+            for await (const chunk of createReadStream(output)) digest.update(chunk)
+            const transport = { version: 1, dependencies: delta.dependencies, fullBytes: full.bytes, fullSha256: full.sha256 }
+            if (!this.stageRecorded(job, output, bytes, digest.digest("hex"), { ...fullMeta, transport })) {
+              await this.removeStaged(output)
+            }
+            return
+          }
+        }
+        await rm(output, { force: true })
+      }
+    }
+    if (!this.stageRecorded(job, full.path, full.bytes, full.sha256, fullMeta)) await this.removeStaged(full.path)
   }
 
   private stageRecorded(job: SnapshotJob, file: string, bytes: number, sha256: string, meta: object) {
@@ -490,7 +551,7 @@ export class SnapshotCollector {
       return
     }
     this.shutdown.signal.throwIfAborted()
-    const meta = parse<Record<string, unknown>>(job.stagedMeta, {})
+    const { transport, ...meta } = stagedMetadata(job)
     const verification =
       job.kind === "side" && typeof meta.appliedTree === "string"
         ? { applied: meta.appliedTree === (meta.retainedEndTree ?? job.endTree), resultTree: meta.appliedTree }
@@ -502,9 +563,10 @@ export class SnapshotCollector {
       sha256: job.stagedSha256,
       engine: parse(job.engine, {}),
       diagnostics: meta,
+      ...(transport ? { incremental: { version: 1 as const, dependencies: transport.dependencies } } : {}),
       ...(job.stagedBytes === 0 && verification ? { verification } : {}),
     })
-    if (begun.status === "ready") return this.finish(job)
+    if (begun.status === "ready") return this.finish(job, begun.objectID)
     if (!this.options.jobs.update(job.jobID, job.epoch, { state: "uploading", captureID: begun.captureID })) return
     const parts = await this.options.transfer.uploadParts({
       captureID: begun.captureID,
@@ -518,11 +580,16 @@ export class SnapshotCollector {
       },
     })
     this.shutdown.signal.throwIfAborted()
-    await this.options.transfer.complete({ captureID: begun.captureID, parts, ...(verification ? { verification } : {}) })
-    await this.finish(job)
+    const completed = await this.options.transfer.complete({ captureID: begun.captureID, parts, ...(verification ? { verification } : {}) })
+    await this.finish(job, completed?.objectID)
   }
 
-  private async finish(job: SnapshotJob) {
+  private async finish(job: SnapshotJob, objectID?: string) {
+    if (objectID && job.stagedPath) {
+      const fullPath = job.stagedPath.replace(/\.delta$/, "")
+      const remember = job.kind === "inputs" || job.kind === "reads" ? rememberInputs : rememberGit
+      await remember({ job, fullPath, objectID, cacheDirectory: this.cacheDirectory }).catch(() => undefined)
+    }
     if (this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
       await this.removeStaged(job.stagedPath)
       await this.releaseSource(job)
@@ -530,7 +597,21 @@ export class SnapshotCollector {
     }
   }
 
-  private transferFailed(job: SnapshotJob, error: SnapshotTransferError) {
+  private async transferFailed(job: SnapshotJob, error: SnapshotTransferError) {
+    if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".delta")) {
+      const { transport, ...meta } = stagedMetadata(job)
+      if (transport) {
+        const fullPath = job.stagedPath.slice(0, -".delta".length)
+        if (job.captureID) await this.options.transfer.abort(job.captureID).catch((err: unknown) => {
+          if (!(err instanceof SnapshotTransferError && [404, 409, 410].includes(err.status))) throw err
+        })
+        if (this.options.jobs.update(job.jobID, job.epoch, {
+          state: "staged", captureID: null, parts: null, stagedPath: fullPath, stagedBytes: transport.fullBytes,
+          stagedSha256: transport.fullSha256, stagedMeta: JSON.stringify(meta), nextAttempt: this.now(),
+        })) await rm(job.stagedPath, { force: true })
+        return
+      }
+    }
     if (error.status === 403 && error.code === "collection_disabled") {
       this.policy = { value: { enabled: false }, at: this.now() }
       const current = this.options.jobs.get(job.jobID)
