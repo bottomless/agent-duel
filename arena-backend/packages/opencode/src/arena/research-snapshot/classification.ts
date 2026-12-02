@@ -223,6 +223,7 @@ export async function buildInventory(input: {
   readonly roots: readonly ScannedRoot[]
   readonly repository: SnapshotRepository
   readonly baseTree: string
+  readonly denied: (path: string) => string | undefined
   readonly maxCandidates?: number
   readonly maxMarkers?: number
 }): Promise<LocalInventory> {
@@ -230,7 +231,10 @@ export async function buildInventory(input: {
   const maxMarkers = Math.min(input.maxMarkers ?? DEFAULT_MAX_MARKERS, DEFAULT_MAX_MARKERS)
   const tree = new BaseTreeDirectories(input.repository, input.baseTree)
   const protectedRoots: { path: string; reason: string }[] = []
-  const markers = new Map<string, { readonly kind: "manifest" | "lockfile"; readonly source: "base_tree" | "staged_inputs" }>()
+  const markers = new Map<
+    string,
+    { readonly kind: "manifest" | "lockfile"; readonly source: "base_tree" | "staged_inputs" }
+  >()
   const offered: { readonly path: string; readonly markers: readonly string[] }[] = []
   // An ignored manifest or lockfile is evidence too, where this archive keeps it as a file root.
   const stagedFiles = new Map<string, string[]>()
@@ -277,9 +281,11 @@ export async function buildInventory(input: {
         for (const file of stagedFiles.get(directory) ?? []) {
           if (markerKind(file)) found.push({ file, source: "staged_inputs" })
         }
-        for (const marker of found.sort((left, right) => Buffer.compare(Buffer.from(left.file), Buffer.from(right.file)))) {
+        for (const marker of found.sort((left, right) =>
+          Buffer.compare(Buffer.from(left.file), Buffer.from(right.file)),
+        )) {
           const markerPath = directory ? `${directory}/${marker.file}` : marker.file
-          if (own.length >= MAX_MARKERS_PER_CANDIDATE || !plainPath(markerPath)) continue
+          if (own.length >= MAX_MARKERS_PER_CANDIDATE || !plainPath(markerPath) || input.denied(markerPath)) continue
           if (!markers.has(markerPath)) {
             if (markers.size >= maxMarkers) continue
             markers.set(markerPath, { kind: markerKind(marker.file)!, source: marker.source })
@@ -299,7 +305,9 @@ export async function buildInventory(input: {
   }
   // A marker no offered root names is not sent.
   const used = new Set(offered.flatMap((candidate) => candidate.markers))
-  const markerList = [...markers].filter(([markerPath]) => used.has(markerPath)).sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
+  const markerList = [...markers]
+    .filter(([markerPath]) => used.has(markerPath))
+    .sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
   const markerID = new Map(markerList.map(([markerPath], index) => [markerPath, `m${index + 1}`]))
   const inventory: Inventory = {
     version: INVENTORY_VERSION,
@@ -308,7 +316,11 @@ export async function buildInventory(input: {
       path: candidate.path,
       markers: candidate.markers.map((markerPath) => markerID.get(markerPath)!),
     })),
-    markers: markerList.map(([markerPath, marker]) => ({ id: markerID.get(markerPath)!, path: markerPath, kind: marker.kind })),
+    markers: markerList.map(([markerPath, marker]) => ({
+      id: markerID.get(markerPath)!,
+      path: markerPath,
+      kind: marker.kind,
+    })),
   }
   return {
     inventory,

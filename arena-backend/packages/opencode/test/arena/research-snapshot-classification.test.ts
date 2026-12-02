@@ -14,8 +14,9 @@ import {
   type Inventory,
   type LocalInventory,
 } from "../../src/arena/research-snapshot/classification"
+import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
-import { exportInputsArchive, inputsSource, INPUTS_META_NAME, type InputsClassifier } from "../../src/arena/research-snapshot/inputs-archive"
+import { exportInputsArchive, FROZEN_RECORD_NAME, inputsSource, INPUTS_META_NAME, type InputsClassifier } from "../../src/arena/research-snapshot/inputs-archive"
 import { SnapshotInputs, type FreezeEntry } from "../../src/arena/research-snapshot/inputs"
 import { baseJobID, inputsJobID } from "../../src/arena/research-snapshot/jobs"
 import type { EffectiveLimits } from "../../src/arena/research-snapshot/policy"
@@ -24,8 +25,6 @@ import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
   maxArchiveBytes: 64 * 1024 * 1024,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
   maxFiles: 10_000,
   maxPatchBytes: 16 * 1024 * 1024,
   deniedPaths: [],
@@ -252,11 +251,11 @@ function controlPlane(fixture: Project, answer: (inventory: Inventory) => unknow
   return { requests, classifier }
 }
 
-async function packaged(fixture: Project, source: string, name: string, classifier?: InputsClassifier) {
+async function packaged(fixture: Project, source: string, name: string, classifier?: InputsClassifier, deniedPaths: readonly string[] = []) {
   const staged = await exportInputsArchive({
     source,
     baseTree: fixture.baseTree,
-    limits,
+    limits: { ...limits, deniedPaths },
     destination: path.join(fixture.dir.path, `${name}.tar.zst`),
     engine: {},
     classifier,
@@ -444,6 +443,43 @@ describe("staged inputs classification", () => {
     })
     await expect(deferred).rejects.toBe(notReady)
     expect(await lstat(path.join(source, CLASSIFICATION_RECORD_NAME)).catch(() => undefined)).toBeUndefined()
+  })
+
+  test("keeps the historical provenance when classifying recovered ignored roots", async () => {
+    const fixture = await project()
+    const source = await freeze(fixture)
+    const recordPath = path.join(source, FROZEN_RECORD_NAME)
+    const record = JSON.parse(await readFile(recordPath, "utf8"))
+    const recovery = { kind: "historical", verification: "unverified", collectedAt: "2026-12-02T12:00:00Z" }
+    await writeFile(recordPath, JSON.stringify({ ...record, recovery }))
+    const plane = controlPlane(fixture, classified(NAMED))
+    const result = await packaged(fixture, source, "historical-classified", plane.classifier)
+    expect(plane.requests).toHaveLength(1)
+    expect(result.meta).toMatchObject({ recovered: true, recovery, classification: { status: "classified" } })
+    expect(result.staged.diagnostics).toMatchObject({ recovered: true, classification: { omittedRoots: 3 } })
+    expect(result.entries.some((entry) => entry.path.endsWith("/local-data/customers.csv"))).toBe(true)
+    expect(result.entries.some((entry) => entry.path.endsWith("/node_modules/left-pad/index.js"))).toBe(false)
+  })
+
+  test("keeps a dependency folder when the projected base excludes its only project markers", async () => {
+    const fixture = await project()
+    const frozen = await freeze(fixture, "turn-1", [entry("node_modules", "directory")])
+    const plane = controlPlane(fixture, classified(NAMED))
+    const deniedPaths = ["package.json", "package-lock.json"]
+    const base = await exportTreeArchive({
+      tree: fixture.baseTree,
+      repository: { root: fixture.root },
+      limits: { ...limits, deniedPaths },
+      engine: {},
+      destination: path.join(fixture.dir.path, "projected-base.tar.zst"),
+    })
+    const captured = readTar(await readFile(base.path)).map((item) => item.path)
+    expect(captured.some((file) => file.endsWith("src/index.js"))).toBe(true)
+    expect(captured.some((file) => deniedPaths.some((name) => file.endsWith(name)))).toBe(false)
+    const result = await packaged(fixture, frozen, "excluded-markers", plane.classifier, deniedPaths)
+    expect(plane.requests).toEqual([])
+    expect(result.meta.classification.protected).toContainEqual({ path: "node_modules", reason: "no_project_evidence" })
+    expect(result.entries.some((entry) => entry.path.endsWith("/node_modules/left-pad/index.js"))).toBe(true)
   })
 
   test("offers nothing without a project file above the root, or when the base tree cannot be read", async () => {

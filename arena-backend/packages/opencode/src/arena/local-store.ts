@@ -19,6 +19,7 @@ import type {
 } from "@agent-duel/arena-service/collection"
 import { Store } from "./mongo"
 import { ResearchQueue } from "./research-queue"
+import { HistoricalWorklist } from "./research-snapshot/historical-backfill"
 import { SnapshotJobs, type AdmissionScope } from "./research-snapshot/jobs"
 import { encode, decode } from "./local-value"
 
@@ -456,6 +457,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
   readonly sourceID: string
   readonly researchQueue: ResearchQueue | undefined
   /** Hosted research snapshot jobs; absent in BYOK and wherever no hosted partition exists. */
+  readonly historicalWorklist: HistoricalWorklist | undefined
   readonly snapshotJobs: SnapshotJobs | undefined
   readonly artifactsRoot: string
   private readonly collections = new Map<string, ArenaCollection<ArenaRecord>>()
@@ -481,6 +483,27 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     if (!row) throw new Error("Arena database identity is missing")
     this.sourceID = row.value
     this.artifactsRoot = path.join(directory, "artifacts", "sha256")
+    if (this.snapshotJobs && researchSnapshots) {
+      this.historicalWorklist = new HistoricalWorklist(database, { ...researchSnapshots, sourceID: this.sourceID }, this.snapshotJobs, {
+        row: (name, id) => this.row(name, id),
+        worktreeOwned: (runID, worktree) => {
+          const owners = database.query<{ id: string; removed: string | null }, [string]>(
+            "SELECT id, json_extract(document, '$.worktreeRemovedAt') AS removed FROM arena_documents WHERE collection = 'runs' AND json_extract(document, '$.worktree') = ? LIMIT 2",
+          ).all(worktree)
+          return owners.length === 1 && owners[0]?.id === runID && !owners[0].removed
+        },
+        artifact: async (id) => {
+          const artifact = this.row("artifacts", id)
+          if (!artifact) return undefined
+          try {
+            return await this.hydrate(artifact)
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined
+            throw error
+          }
+        },
+      })
+    }
   }
   cacheVersion(collection: string) {
     // data_version changes for commits from other SQLite connections, including recovery tools.
@@ -574,6 +597,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       document: document ? (clone(document) as Record<string, unknown>) : null,
     }
     this.researchQueue?.enqueue(mutation)
+    if (name === "turns" && !document) this.historicalWorklist?.remove(id)
     this.snapshotJobs?.observe(name, id, mutation.document, (collection, rowID) =>
       this.row(collection, rowID) as Record<string, unknown> | undefined,
     )
@@ -949,6 +973,7 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
   Store & {
     readonly sourceID: string
     readonly researchQueue: ResearchQueue | undefined
+    readonly historicalWorklist: HistoricalWorklist | undefined
     readonly snapshotJobs: SnapshotJobs | undefined
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) => Promise<boolean>
   }
@@ -992,6 +1017,7 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     sourceID: local.sourceID,
     researchQueue: local.researchQueue,
     snapshotJobs: local.snapshotJobs,
+    historicalWorklist: local.historicalWorklist,
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) =>
       local.backfillResearch(accountID, signal, options),
   })

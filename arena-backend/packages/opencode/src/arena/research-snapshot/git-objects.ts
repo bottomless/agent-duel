@@ -1,9 +1,17 @@
 import { createHash } from "node:crypto"
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { devNull, tmpdir } from "node:os"
+import path from "node:path"
+import { deflateSync } from "node:zlib"
 
 /**
  * Raw object access for research snapshots. Everything here reads objects as Git stores them:
  * no attributes, filters, textconv or replace refs apply, and a partial clone's missing object
  * is an error rather than a fetch, so the collector never contacts a remote.
+ *
+ * It also holds the privacy projection: a tree with the entries an export leaves out removed,
+ * written as new tree objects into a temporary repository of the collector's own. The user's
+ * repository is only ever read.
  */
 
 /** Where the collector finds a repository's objects without touching its working tree or index. */
@@ -47,6 +55,11 @@ export function repositoryEnvironment(extra: Record<string, string> = {}) {
     LC_ALL: "C",
     ...extra,
   }
+}
+
+/** The environment for a repository of the collector's own: no system or user configuration applies. */
+export function isolatedEnvironment(extra: Record<string, string> = {}) {
+  return repositoryEnvironment({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: "1", ...extra })
 }
 
 export function repositoryArgs(repository: SnapshotRepository) {
@@ -162,9 +175,9 @@ export class ObjectReader {
   private buffered = 0
   private done = false
 
-  constructor(repository: SnapshotRepository) {
+  constructor(repository: SnapshotRepository, env: Record<string, string> = repositoryEnvironment()) {
     this.child = Bun.spawn(["git", ...repositoryArgs(repository), "cat-file", "--batch-command"], {
-      env: repositoryEnvironment(),
+      env,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -276,6 +289,206 @@ export class ObjectReader {
     } catch {}
     this.child.kill()
     await this.child.exited.catch(() => undefined)
+  }
+}
+
+/** An empty bare repository of the collector's own, with the environment its commands run in. */
+export interface IsolatedRepository {
+  readonly repository: { readonly gitDir: string; readonly root: string }
+  readonly env: Record<string, string>
+}
+
+/**
+ * Creates an empty bare repository with no template, hooks or configuration of the user's.
+ * `alternates` are object directories it borrows objects from without copying or changing them.
+ */
+export async function createIsolatedRepository(input: {
+  readonly directory: string
+  readonly objectFormat: ObjectFormat
+  readonly alternates?: readonly string[]
+}): Promise<IsolatedRepository> {
+  const env = isolatedEnvironment()
+  await gitBytes(
+    { root: path.dirname(input.directory) },
+    "init_repository",
+    ["init", "--quiet", "--bare", "--template=", `--object-format=${input.objectFormat}`, input.directory],
+    { env },
+  )
+  if (input.alternates?.length) {
+    const info = path.join(input.directory, "objects", "info")
+    await mkdir(info, { recursive: true })
+    await writeFile(path.join(info, "alternates"), input.alternates.map((directory) => `${directory}\n`).join(""))
+  }
+  return { repository: { gitDir: input.directory, root: input.directory }, env }
+}
+
+/** The directory a repository's objects live in, shared by all of its worktrees. */
+export function objectsDirectory(repository: SnapshotRepository) {
+  return gitText(repository, "find_objects_directory", ["rev-parse", "--path-format=absolute", "--git-path", "objects"])
+}
+
+/**
+ * Stores one object as a loose object of `gitDir` and returns its ID. The bytes are kept exactly
+ * as given, so an object rebuilt from another keeps every byte this code did not change. Only ever
+ * called on a repository `createIsolatedRepository` made.
+ */
+export async function writeLooseObject(gitDir: string, format: ObjectFormat, type: "tree" | "commit" | "tag", body: Buffer) {
+  const header = Buffer.from(`${type} ${body.length}\0`, "latin1")
+  const oid = createHash(format).update(header).update(body).digest("hex")
+  const directory = path.join(gitDir, "objects", oid.slice(0, 2))
+  await mkdir(directory, { recursive: true })
+  await writeFile(path.join(directory, oid.slice(2)), deflateSync(Buffer.concat([header, body])), { flag: "wx", mode: 0o444 }).catch(
+    (error: NodeJS.ErrnoException) => {
+      // The same object written before holds the same bytes.
+      if (error.code !== "EEXIST") throw error
+    },
+  )
+  return oid
+}
+
+const SLASH = Buffer.from("/")
+const NUL = Buffer.from([0])
+
+export function treeEntryBytes(entry: RawTreeEntry) {
+  return Buffer.concat([Buffer.from(`${entry.mode} `, "latin1"), entry.name, NUL, Buffer.from(entry.oid, "hex")])
+}
+
+/**
+ * Decides whether one tree entry is left out. `file` is the entry's path from the root of the tree,
+ * as raw bytes. A directory that is left out is never opened. It may throw to refuse the whole tree.
+ */
+export type DropEntry = (file: Buffer, entry: RawTreeEntry) => boolean
+
+export interface ProjectedTree {
+  /** The retained tree: the tree itself when nothing under it was left out. */
+  readonly oid: string
+  /** Entries left out under this tree. A directory left out counts once, whatever it holds. */
+  readonly removed: number
+  readonly empty: boolean
+}
+
+/**
+ * Rebuilds trees without the entries `drop` names. A tree with nothing left out keeps its ID, and
+ * every other byte of a rebuilt tree is the original's: entry order, modes as spelled, names. A
+ * directory that loses its last entry is removed with it, because Git's index holds no empty
+ * directory and a patch could never produce one. A directory that was already empty stays.
+ *
+ * Results are remembered per tree and path, so projecting every commit of a history reads each
+ * distinct directory once.
+ */
+export class TreeProjector {
+  private readonly known = new Map<string, ProjectedTree>()
+  /** Entries left out so far, counted once per distinct tree and path. */
+  dropped = 0
+
+  constructor(
+    private readonly options: {
+      /** Reads the original trees. Nothing is read from it while another request is open. */
+      readonly reader: ObjectReader
+      readonly format: ObjectFormat
+      readonly drop: DropEntry
+      /** Stores a rebuilt tree object and returns its ID. */
+      readonly write: (body: Buffer) => Promise<string>
+    },
+  ) {}
+
+  async project(tree: string, prefix: Buffer = Buffer.alloc(0)): Promise<ProjectedTree> {
+    // The same tree object under another path can hold other denied paths.
+    const key = `${tree}:${prefix.toString("latin1")}`
+    const known = this.known.get(key)
+    if (known) return known
+    const body = await this.options.reader.read(tree, "tree")
+    const kept: Buffer[] = []
+    let removed = 0
+    let changed = false
+    for (const entry of parseTree(body, this.options.format)) {
+      const file = prefix.length === 0 ? entry.name : Buffer.concat([prefix, SLASH, entry.name])
+      if (this.options.drop(file, entry)) {
+        removed++
+        this.dropped++
+        changed = true
+        continue
+      }
+      if (entryKind(entry.mode) === "tree") {
+        const child = await this.project(entry.oid, file)
+        if (child.oid !== entry.oid) {
+          removed += child.removed
+          changed = true
+          if (!child.empty) kept.push(treeEntryBytes({ ...entry, oid: child.oid }))
+          continue
+        }
+      }
+      kept.push(treeEntryBytes(entry))
+    }
+    const result: ProjectedTree = changed
+      ? { oid: await this.options.write(Buffer.concat(kept)), removed, empty: kept.length === 0 }
+      : { oid: tree, removed: 0, empty: body.length === 0 }
+    this.known.set(key, result)
+    return result
+  }
+}
+
+export interface TreeProjection {
+  /** One per requested tree, in order. */
+  readonly trees: readonly ProjectedTree[]
+  /** Where the retained trees are read: the source repository when nothing was left out. */
+  readonly repository: SnapshotRepository
+  /** The environment for commands on `repository`; undefined for the source repository's own. */
+  readonly env: Record<string, string> | undefined
+  /** The object directory that holds the rebuilt trees, when any was written. */
+  readonly objects: string | undefined
+  /** Removes the temporary repository. */
+  dispose(): Promise<void>
+}
+
+/**
+ * Projects `trees` of `repository`. Rebuilt trees go to a temporary repository that borrows the
+ * source's objects, made only when a tree changes. Nothing is written to the source.
+ */
+export async function projectTrees(input: {
+  readonly repository: SnapshotRepository
+  readonly trees: readonly string[]
+  readonly drop: DropEntry
+}): Promise<TreeProjection> {
+  const first = input.trees[0]
+  if (first === undefined) throw new Error("No tree to project")
+  const format = objectFormatOf(first)
+  const state: { directory?: string; workspace?: IsolatedRepository } = {}
+  const dispose = async () => {
+    if (state.directory) await rm(state.directory, { recursive: true, force: true }).catch(() => undefined)
+  }
+  const reader = new ObjectReader(input.repository)
+  try {
+    const projector = new TreeProjector({
+      reader,
+      format,
+      drop: input.drop,
+      write: async (body) => {
+        if (!state.workspace) {
+          state.directory = await mkdtemp(path.join(tmpdir(), "agent-duel-snapshot-project-"))
+          state.workspace = await createIsolatedRepository({
+            directory: path.join(state.directory, "projected.git"),
+            objectFormat: format,
+            alternates: [await objectsDirectory(input.repository)],
+          })
+        }
+        return writeLooseObject(state.workspace.repository.gitDir, format, "tree", body)
+      },
+    })
+    const trees: ProjectedTree[] = []
+    for (const tree of input.trees) trees.push(await projector.project(tree))
+    return {
+      trees,
+      repository: state.workspace?.repository ?? input.repository,
+      env: state.workspace?.env,
+      objects: state.workspace ? path.join(state.workspace.repository.gitDir, "objects") : undefined,
+      dispose,
+    }
+  } catch (error) {
+    await dispose()
+    throw error
+  } finally {
+    await reader.close()
   }
 }
 

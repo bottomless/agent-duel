@@ -1,11 +1,10 @@
 import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
-import { existsSync } from "node:fs"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
-import { exportTreeArchive, SnapshotSkip } from "../../src/arena/research-snapshot/archive"
+import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { SnapshotTransfer, allowedUploadURL } from "../../src/arena/research-snapshot/transfer"
@@ -15,8 +14,6 @@ import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
   maxArchiveBytes: 64 * 1024 * 1024,
-  maxFileBytes: 1024 * 1024,
-  maxTotalBytes: 16 * 1024 * 1024,
   maxFiles: 10_000,
   maxPatchBytes: 16 * 1024 * 1024,
   deniedPaths: [".env", "*.pem"],
@@ -211,38 +208,34 @@ describe("research snapshot archive", () => {
     })
   })
 
-  test("a file one byte over the limit skips the whole snapshot and leaves no file", async () => {
+  test("a compressible tree above one GiB and files above 25 MiB fit the stored archive budget", async () => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir
-    const destination = path.join(fixture.root, "..", `skip-${Date.now()}.tar.zst`)
-    const error = await exportTreeArchive({
-      repository: { root: fixture.root },
-      tree: fixture.tree,
-      limits: { ...limits, maxFileBytes: fixture.binary.length - 1 },
-      destination,
-      engine: {},
-    }).catch((caught: unknown) => caught)
-    expect(error).toBeInstanceOf(SnapshotSkip)
-    expect((error as SnapshotSkip).reason).toBe("file_too_large")
-    expect(existsSync(destination)).toBe(false)
-    expect(existsSync(`${destination}.partial`)).toBe(false)
-  })
+    const size = 26 * 1024 * 1024
+    const oid = blob(fixture.root, Buffer.alloc(size, 1))
+    const tree = mktree(fixture.root, Array.from({ length: 40 }, (_, i) => ({
+      name: `file-${i}`, mode: "100644", type: "blob" as const, oid,
+    })))
+    const archive = await exportTreeArchive({ repository: { root: fixture.root }, tree, limits,
+      destination: path.join(fixture.root, "large.tar.zst"), engine: {} })
+    expect(archive.diagnostics.totalBytes).toBe(40 * size)
+    expect(archive.diagnostics.retainedBaseTree).toBe(tree)
+    expect(archive.bytes).toBeLessThan(limits.maxArchiveBytes)
+  }, 60_000)
 
-  test("a denied path skips the snapshot", async () => {
+  test("an excluded environment file leaves the rest of the archive verifiable", async () => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir
-    const secret = mktree(fixture.root, [
-      { mode: "100644", type: "blob", oid: fixture.files.readme, name: ".env" },
-      { mode: "100644", type: "blob", oid: fixture.files.readme, name: "ok.txt" },
+    const allowed = { mode: "100644", type: "blob" as const, oid: fixture.files.readme, name: "ok.txt" }
+    const tree = mktree(fixture.root, [
+      { mode: "100644", type: "blob", oid: blob(fixture.root, "sensitive fixture value"), name: ".env" }, allowed,
     ])
-    const error = await exportTreeArchive({
-      repository: { root: fixture.root },
-      tree: secret,
-      limits,
-      destination: path.join(fixture.root, "..", `denied-${Date.now()}.tar.zst`),
-      engine: {},
-    }).catch((caught: unknown) => caught)
-    expect((error as SnapshotSkip).reason).toBe("denied_path")
+    const archive = await exportTreeArchive({ repository: { root: fixture.root }, tree, limits,
+      destination: path.join(fixture.root, "filtered.tar.zst"), engine: {} })
+    expect(archive.diagnostics.retainedBaseTree).toBe(mktree(fixture.root, [allowed]))
+    const plain = zstdDecompressSync(await readFile(archive.path))
+    expect(plain.includes(Buffer.from("sensitive fixture value"))).toBe(false)
+    expect(readTar(plain).map(entry => entry.path.toString())).toEqual(["agent-duel-snapshot.json", "tree/ok.txt"])
   })
 
   test("denied path patterns match like gitignore and ignore case", () => {
@@ -317,20 +310,19 @@ describe("research snapshot patches", () => {
     expect(staged.appliedTree).toBe(fixture.tree)
   })
 
-  test("a new file over the size limit skips the side", async () => {
+  test("a patch for a deleted environment file contains only permitted changes", async () => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir
-    const end = mktree(fixture.root, [
-      { mode: "100644", type: "blob", oid: blob(fixture.root, Buffer.alloc(2048, 1)), name: "big.bin" },
-    ])
-    const error = await exportSidePatch({
-      repository: { root: fixture.root },
-      baseTree: fixture.tree,
-      endTree: end,
-      limits: { ...limits, maxFileBytes: 2047 },
-      destination: path.join(fixture.root, "..", `big-${Date.now()}.patch`),
-    }).catch((caught: unknown) => caught)
-    expect((error as SnapshotSkip).reason).toBe("file_too_large")
+    const old = blob(fixture.root, "SECRET-CANARY")
+    const baseTree = mktree(fixture.root, [{ mode: "100644", type: "blob", oid: old, name: ".env" }])
+    const endTree = mktree(fixture.root, [{ mode: "100644", type: "blob", oid: blob(fixture.root, "public"), name: "notes" }])
+    const patch = await exportSidePatch({
+      repository: { root: fixture.root }, baseTree, endTree, limits,
+      destination: path.join(fixture.root, "visible.patch"),
+    })
+    expect(patch.summary.retainedBaseTree).toBe(mktree(fixture.root, []))
+    expect(patch.appliedTree).toBe(endTree)
+    expect(await readFile(patch.path, "utf8")).not.toMatch(/SECRET-CANARY|\.env/)
   })
 })
 
@@ -476,7 +468,7 @@ describe("research snapshot jobs", () => {
 })
 
 describe("research snapshot collector", () => {
-  test("uploads the base and a side through the control plane and reports a skipped side", async () => {
+  test("restages a legacy multipart upload and verifies the base and both sides", async () => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir
     const commit = git(fixture.root, ["commit-tree", fixture.tree, "-m", "base"])
@@ -495,7 +487,8 @@ describe("research snapshot collector", () => {
     const home = await tmpdir()
     await using _home = home
     const snapshots = path.join(home.path, "research-snapshots")
-    await mkdir(snapshots, { recursive: true })
+    const legacyStage = path.join(snapshots, "staging", "legacy-archive")
+    await mkdir(path.dirname(legacyStage), { recursive: true })
     const local = await connectLocalStore({
       directory: path.join(home.path, "arena"),
       researchPartition: "partition-a",
@@ -520,10 +513,11 @@ describe("research snapshot collector", () => {
       }
       const body = JSON.parse(String(init.body)) as Record<string, unknown>
       calls.push(body)
+      if (body.action === "abort") return Response.json({ error: "not_found" }, { status: 404 })
       if (body.action === "policy") {
         return Response.json({
           enabled: true,
-          limits: { ...limits, maxFileBytes: 2048 },
+          limits,
           deniedPaths: [".env"],
           partBytes: 5 * 1024 * 1024,
         })
@@ -569,7 +563,14 @@ describe("research snapshot collector", () => {
         frozenBaseSHA: commit,
         baseSnapshot: { canonicalHead: commit, tree: fixture.tree, indexTree: fixture.tree, permanentRef: "refs/battles/x/turn-0/base" },
       } as never)
+      const original = local.snapshotJobs!.get(baseJobID("turn-1"))!
+      await writeFile(legacyStage, "old unfiltered bytes")
+      expect(local.snapshotJobs!.update(original.jobID, original.epoch, {
+        state: "uploading", captureID: "legacy-attempt", stagedPath: legacyStage, stagedMeta: "{}",
+      })).toBe(true)
       await collector.flush()
+      expect(calls.some((call) => call.action === "abort" && call.captureID === "legacy-attempt")).toBe(true)
+      expect(calls.some((call) => call.action === "sign" && call.captureID === "legacy-attempt")).toBe(false)
       expect(local.snapshotJobs!.get(baseJobID("turn-1"))!.state).toBe("done")
       for (const [side, tree, commitID] of [
         ["a", endTree, endCommit],
@@ -588,11 +589,11 @@ describe("research snapshot collector", () => {
       await collector.flush()
       expect(local.snapshotJobs!.get(sideJobID("turn-1", "a"))!.state).toBe("done")
       const b = local.snapshotJobs!.get(sideJobID("turn-1", "b"))!
-      expect(b).toMatchObject({ state: "skipped", reason: "file_too_large" })
+      expect(b.state).toBe("done")
       const completion = calls.find((call) => call.action === "complete" && call.captureID === "capture-side-a")
       expect(completion?.verification).toEqual({ applied: true, resultTree: endTree })
       expect(completion?.parts).toEqual([{ partNumber: 1, etag: expect.any(String), checksumSHA256: expect.stringMatching(/^[A-Za-z0-9+/]{43}=$/) }])
-      expect(calls.some((call) => call.action === "skip" && call.side === "b")).toBe(true)
+      expect(calls.some((call) => call.action === "skip" && call.side === "b")).toBe(false)
       // Every byte went to the local endpoint; finished jobs leave no staged file behind.
       expect([...stored.keys()].every((url) => url.startsWith("http://127.0.0.1:4566/"))).toBe(true)
       expect(await readdir(path.join(snapshots, "staging"))).toEqual([])

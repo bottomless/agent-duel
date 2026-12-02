@@ -81,6 +81,24 @@ const completeSchema = z.object({
   reconstructible: z.boolean().optional(),
 })
 
+const slotSchema = z.object({
+  status: z.string(), skipReason: z.string().optional(), epoch: z.number().int().positive().optional(),
+  baseTree: z.string().optional(),
+})
+const sidesSchema = z.object({ a: slotSchema, b: slotSchema })
+const backfillStatusSchema = z.object({ turns: z.array(z.object({
+  turnID: z.string(), state: z.enum(["not_eligible", "deleted", "expired", "missing", "skipped", "partial", "complete"]),
+  reason: z.string().optional(), captures: z.object({
+    base: slotSchema, repo: slotSchema, inputs: slotSchema, sides: sidesSchema, reads: sidesSchema,
+  }).optional(),
+})).length(1) })
+
+export interface BackfillStatus {
+  readonly status: "eligible" | "deleted" | "expired" | "not_eligible"
+  readonly reason?: string | undefined
+  readonly captures: readonly (z.infer<typeof slotSchema> & { kind: CaptureIdentity["kind"]; side?: "a" | "b" })[]
+}
+
 export interface CaptureIdentity {
   readonly sourceID: string
   readonly turnID: string
@@ -187,6 +205,35 @@ export class SnapshotTransfer {
     readonly inventory: Inventory
   }) {
     return this.call("classify", { ...input }, z.unknown(), Math.min(this.options.timeoutMs ?? CLASSIFY_TIMEOUT_MS, CLASSIFY_TIMEOUT_MS))
+  }
+
+
+  /** Whether this account may still send a battle from before collection, and what of it is stored. */
+  async backfillStatus(input: {
+    readonly sourceID: string
+    readonly turnID: string
+    readonly chatID: string
+    readonly projectID: string
+  }) {
+    const { sourceID, ...turn } = input
+    const response = await this.call("backfillStatus", { sourceID, turns: [turn] }, backfillStatusSchema)
+    const answer = response.turns[0]
+    if (!answer || answer.turnID !== turn.turnID) throw new Error("Mismatched historical battle response")
+    const { captures, state } = answer
+    if (state === "deleted" || state === "expired" || state === "not_eligible") {
+      return { status: state, reason: answer.reason, captures: [] } satisfies BackfillStatus
+    }
+    if (!captures) throw new Error("Missing historical capture slots")
+    return { status: "eligible", captures: [
+      { kind: "base", ...captures.base }, { kind: "inputs", ...captures.inputs }, { kind: "repo", ...captures.repo },
+      ...(["a", "b"] as const).flatMap((side) => [
+        { kind: "side" as const, side, ...captures.sides[side] }, { kind: "reads" as const, side, ...captures.reads[side] },
+      ]),
+    ] } satisfies BackfillStatus
+  }
+
+  backfillEvidence(input: Record<string, unknown>) {
+    return this.call("backfillEvidence", input, z.unknown())
   }
 
   begin(input: CaptureIdentity & {
