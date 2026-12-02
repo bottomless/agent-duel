@@ -22,6 +22,24 @@ const signal = new AbortController().signal
 const reopen = (directory: string) =>
   connectLocalStore({ directory, researchPartition: scope.partition, researchSnapshots: scope })
 
+test("queues earlier turns before follow-ups even when their IDs sort the other way", async () => {
+  await using home = await tmpdir()
+  const local = await reopen(home.path)
+  try {
+    await local.chats.insertOne({ _id: "chat", userId: scope.accountID } as never)
+    for (const [id, turnIndex] of [["a-follow-up", 1], ["z-first", 0]] as const) {
+      await local.turns.insertOne({ _id: id, chatID: "chat", state: "complete", turnIndex } as never)
+    }
+    const work = local.historicalWorklist!
+    work.seed()
+    expect(work.next(Date.now())?.turnID).toBe("z-first")
+    work.settle("z-first", { state: "admitted" })
+    expect(work.next(Date.now())?.turnID).toBe("a-follow-up")
+  } finally {
+    await local.close()
+  }
+})
+
 async function fixture(root: string) {
   git(root, "init", "-q", "-b", "main")
   git(root, "config", "user.name", "Test")

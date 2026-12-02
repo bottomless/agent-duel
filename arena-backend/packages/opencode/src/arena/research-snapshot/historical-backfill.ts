@@ -206,9 +206,16 @@ export class HistoricalWorklist {
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_snapshot_backfill (
       partition TEXT NOT NULL, turn_id TEXT NOT NULL, account_id TEXT NOT NULL, destination TEXT NOT NULL,
-      source_id TEXT NOT NULL, chat_id TEXT NOT NULL, state TEXT NOT NULL, reason TEXT, detail TEXT,
+      source_id TEXT NOT NULL, chat_id TEXT NOT NULL, turn_index INTEGER, state TEXT NOT NULL, reason TEXT, detail TEXT,
       artifacts TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_attempt INTEGER NOT NULL DEFAULT 0,
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY(partition, turn_id))`)
+    if (!database.query<{ name: string }, []>("PRAGMA table_info(arena_snapshot_backfill)").all().some(column => column.name === "turn_index")) {
+      database.transaction(() => {
+        database.run("ALTER TABLE arena_snapshot_backfill ADD COLUMN turn_index INTEGER")
+        database.run(`UPDATE arena_snapshot_backfill SET turn_index = (
+          SELECT json_extract(document, '$.turnIndex') FROM arena_documents WHERE collection = 'turns' AND id = turn_id)`)
+      }).immediate()
+    }
     database.run(
       "CREATE INDEX IF NOT EXISTS arena_snapshot_backfill_work ON arena_snapshot_backfill(partition, state, next_attempt)",
     )
@@ -247,13 +254,12 @@ export class HistoricalWorklist {
         this.database
           .query(
             `INSERT OR IGNORE INTO arena_snapshot_backfill (partition, turn_id, account_id, destination, source_id,
-            chat_id, state, next_attempt, created_at, updated_at)
-            SELECT ?1, t.id, ?2, ?3, ?4, json_extract(t.document, '$.chatID'), 'pending', 0, ?5, ?5
+            chat_id, turn_index, state, next_attempt, created_at, updated_at)
+            SELECT ?1, t.id, ?2, ?3, ?4, json_extract(t.document, '$.chatID'), json_extract(t.document, '$.turnIndex'), 'pending', 0, ?5, ?5
             FROM arena_documents t
             WHERE t.collection = 'turns'
             AND json_extract(t.document, '$.chatID') IN (
-              SELECT id FROM arena_documents WHERE collection = 'chats' AND json_extract(document, '$.userId') = ?2)
-            ORDER BY json_extract(t.document, '$.chatID'), t.id`,
+              SELECT id FROM arena_documents WHERE collection = 'chats' AND json_extract(document, '$.userId') = ?2)`,
           )
           .run(this.scope.partition, this.scope.accountID, this.scope.destination, this.scope.sourceID, now)
         this.database.query("INSERT INTO arena_metadata (key, value) VALUES (?, ?)").run(this.marker, String(now))
@@ -293,7 +299,7 @@ export class HistoricalWorklist {
         .query<WorklistRow, [string, number]>(
           `SELECT ${HistoricalWorklist.columns} FROM arena_snapshot_backfill
           WHERE partition = ? AND state IN ('pending', 'waiting') AND next_attempt <= ?
-          ORDER BY chat_id, turn_id LIMIT 1`,
+          ORDER BY chat_id, turn_index IS NULL, turn_index, turn_id LIMIT 1`,
         )
         .get(this.scope.partition, now) ?? undefined
     )

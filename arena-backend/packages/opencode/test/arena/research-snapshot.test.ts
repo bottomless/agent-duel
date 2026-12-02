@@ -9,7 +9,7 @@ import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snap
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { SnapshotTransfer, allowedUploadURL } from "../../src/arena/research-snapshot/transfer"
 import { baseJobID, sideJobID } from "../../src/arena/research-snapshot/jobs"
-import { deniedPathMatcher, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
+import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
@@ -468,6 +468,55 @@ describe("research snapshot jobs", () => {
 })
 
 describe("research snapshot collector", () => {
+  test("resumes an incremental job and uses the saved checkpoint if its donor expired", async () => {
+    await using home = await tmpdir()
+    const directory = path.join(home.path, "snapshots")
+    const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const policy = { enabled: true, incrementalVersion: 1 as const, limits, deniedPaths: [".env"] }
+    const fullPath = path.join(directory, "staging", "checkpoint")
+    const delta = Buffer.from("delta")
+    const full = Buffer.from("larger full checkpoint")
+    const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
+    await mkdir(path.dirname(fullPath), { recursive: true })
+    await writeFile(fullPath, full)
+    await writeFile(fullPath + ".delta", delta)
+    const declarations: Record<string, unknown>[] = []
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "test", fetch: async (_url, init) => {
+      const request = JSON.parse(String(init.body))
+      if (request.action === "policy") return Response.json(policy)
+      expect(request.action).toBe("begin")
+      declarations.push(request)
+      if (request.incremental) return Response.json({ code: "dependency_unavailable" }, { status: 409 })
+      return Response.json({ status: "ready", captureID: "ready", parts: [], partBytes: 1024 })
+    } })
+    const ref = "refs/battles/test/base"
+    const tree = "1".repeat(40)
+    const donor = "a".repeat(64)
+    await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: home.path } } as never)
+    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: tree,
+      baseSnapshot: { tree, permanentRef: ref } } as never)
+    const job = jobs.get(baseJobID("t"))!
+    const exclusions = effectiveLimits(policy, [])!.deniedPaths
+    const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...exclusions].sort()])).digest("hex")
+    jobs.update(job.jobID, job.epoch, { state: "staged", stagedPath: fullPath + ".delta", stagedBytes: delta.length,
+      stagedSha256: sha(delta), stagedMeta: JSON.stringify({ policyDigest, transport: { version: 1, dependencies: [donor], fullBytes: full.length, fullSha256: sha(full) } }) })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, warn() {} })
+    try {
+      await collector.flush()
+      expect(jobs.get(job.jobID)?.state).toBe("done")
+      expect(declarations).toHaveLength(2)
+      expect(declarations[0]).toMatchObject({ sha256: sha(delta), incremental: { version: 1, dependencies: [donor] } })
+      expect(declarations[1]).toMatchObject({ sha256: sha(full), bytes: full.length })
+      expect(declarations[1]).not.toHaveProperty("incremental")
+      expect(await readdir(path.dirname(fullPath))).toEqual([])
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
   test("restages a legacy multipart upload and verifies the base and both sides", async () => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir
