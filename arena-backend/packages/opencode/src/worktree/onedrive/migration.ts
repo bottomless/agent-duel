@@ -1,7 +1,14 @@
-import { appendFile, mkdir, readdir, readFile, rm, rmdir } from "fs/promises"
+import { appendFile, lstat, mkdir, readdir, readFile, rm, rmdir } from "fs/promises"
 import path from "path"
 import { renameRetrying } from "@/util/rename-retry"
-import { waitForExclusion, waitForRenameProcessed, type Poll, realPoll } from "./exclusion"
+import {
+  isExcludedAttributes,
+  waitForExclusion,
+  waitForRenameProcessed,
+  waitForTreeSettled,
+  type Poll,
+  realPoll,
+} from "./exclusion"
 import { FILE_ATTRIBUTE_READONLY, type PlaceholderState } from "./native"
 import { LOCAL_STATE_DIRNAME, OLD_LOCAL_STATE_PREFIX } from "../layout"
 
@@ -54,6 +61,7 @@ export type SwapOptions = {
   readonly files: Win32Files
   readonly poll?: Poll
   readonly now?: () => number
+  readonly settleTimeoutMs?: number
   readonly renameTimeoutMs?: number
   readonly exclusionTimeoutMs?: number
 }
@@ -64,7 +72,14 @@ export type SwapOptions = {
  */
 export async function swapLocalState(checkout: string, options: SwapOptions): Promise<SwapOutcome> {
   const current = path.join(checkout, LOCAL_STATE_DIRNAME)
-  const old = path.join(checkout, `${OLD_COPY_PREFIX}${(options.now ?? Date.now)()}`)
+  const now = options.now ?? Date.now
+  if (!(await lstat(current).catch(() => undefined))) return { kind: "postponed", reason: `${current} is missing` }
+  const settled = await waitForTreeSettled(current, options.files.placeholder, {
+    poll: options.poll,
+    timeoutMs: options.settleTimeoutMs,
+  })
+  if (!settled) return { kind: "postponed", reason: "OneDrive is still syncing changes in it" }
+  const old = path.join(checkout, `${OLD_COPY_PREFIX}${now()}`)
   try {
     await renameRetrying(current, old)
   } catch (error) {
@@ -79,14 +94,48 @@ export async function swapLocalState(checkout: string, options: SwapOptions): Pr
     await renameRetrying(old, current).catch(() => undefined)
     return { kind: "postponed", reason: "OneDrive did not process the rename" }
   }
-  await mkdir(current)
+  for (let attempt = 1; !(await createFolder(current)); attempt++) {
+    // OneDrive put the old name back: folders it had not caught up with return, empty.
+    if (isExcludedAttributes(options.files.attributes(current))) {
+      await emptyExcluded(current)
+      return { kind: "swapped", old }
+    }
+    if (attempt > 2) return { kind: "not-excluded", old }
+    // Synced again, so it goes the way of the first copy. Old copies are found by their prefix.
+    const again = path.join(checkout, `${OLD_COPY_PREFIX}${now()}-${attempt}`)
+    await renameRetrying(current, again)
+    await waitForRenameProcessed(again, options.files.placeholder, {
+      poll: options.poll,
+      timeoutMs: options.renameTimeoutMs,
+    })
+  }
   const excluded = await waitForExclusion(current, options.files.attributes, {
     poll: options.poll,
     timeoutMs: options.exclusionTimeoutMs,
   })
-  if (excluded) return { kind: "swapped", old }
-  await rmdir(current).catch(() => undefined)
-  return { kind: "not-excluded", old }
+  if (!excluded) {
+    await rmdir(current).catch(() => undefined)
+    return { kind: "not-excluded", old }
+  }
+  // Whatever OneDrive brought back into the new folder before marking it is excluded with it.
+  await emptyExcluded(current)
+  return { kind: "swapped", old }
+}
+
+/** False when something already has the name. */
+async function createFolder(directory: string) {
+  return mkdir(directory).then(
+    () => true,
+    (error: NodeJS.ErrnoException) => {
+      if (error.code === "EEXIST") return false
+      throw error
+    },
+  )
+}
+
+/** Empty a folder OneDrive excludes; the caller holds the repository's lock, so it is all leftovers. */
+async function emptyExcluded(directory: string) {
+  for (const entry of await readdir(directory)) await removeExcludedTree(path.join(directory, entry))
 }
 
 /**

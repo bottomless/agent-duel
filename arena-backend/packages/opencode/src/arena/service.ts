@@ -9011,9 +9011,11 @@ export const layer: Layer.Layer<
             Effect.catchCause((cause) => Effect.succeed({ done: false, reason: Cause.pretty(cause) })),
           )
           yield* Effect.logInfo("Arena OneDrive state move", { root, ...outcome })
-          if (outcome.done) return
+          if (outcome.done) break
           yield* Effect.sleep(Duration.millis(LOCAL_STATE_MOVE_RETRY_MS))
         }
+        // Every old copy, not only this move's: one an attempt left behind when it failed halfway.
+        for (const old of yield* Effect.promise(() => oldCopies(root))) yield* queueOldCopy(old)
       }).pipe(Effect.ensuring(Effect.sync(() => localStateMoves.delete(key))), Effect.forkIn(scope))
       localStateMoves.set(key, fiber)
     })
