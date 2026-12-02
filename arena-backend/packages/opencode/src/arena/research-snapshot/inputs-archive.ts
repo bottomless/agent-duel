@@ -2,7 +2,9 @@ import { createHash } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
 import path from "node:path"
+import type { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
+import * as zlib from "node:zlib"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
 import {
   buildInventory,
@@ -348,7 +350,7 @@ async function scanRoot(input: {
   return { entries, omitted, files, bytes, refused }
 }
 
-function metaEntry(name: string, value: unknown) {
+export function metaEntry(name: string, value: unknown) {
   const body = Buffer.from(`${JSON.stringify(value)}\n`)
   return [header({ name: Buffer.from(name), mode: 0o644, size: body.length, type: "0" }), body, padding(body.length)]
 }
@@ -357,12 +359,12 @@ function modeRecord(mode: string) {
   return paxRecord("AGENTDUEL.mode", Buffer.from(mode, "latin1"))
 }
 
-function sizeRecords(size: number) {
+export function sizeRecords(size: number) {
   return size >= 0o77777777777 ? [paxRecord("size", Buffer.from(String(size)))] : []
 }
 
 /** Compresses `entries` to `destination` through a size meter, leaving no partial file on failure. */
-async function writeArchive(entries: AsyncGenerator<Buffer>, destination: string, limit: number) {
+export async function writeArchive(entries: AsyncGenerator<Buffer>, destination: string, limit: number) {
   const partial = `${destination}.partial`
   try {
     const meter = new Meter(limit)
@@ -374,6 +376,156 @@ async function writeArchive(entries: AsyncGenerator<Buffer>, destination: string
   } catch (error) {
     await rm(partial, { force: true }).catch(() => undefined)
     throw error
+  }
+}
+
+/** One entry of an archive in this container, as `readArchive` yields it. */
+export interface ArchiveEntry {
+  readonly path: Buffer
+  /** The tar type: `0` for a file, `5` for a directory, `2` for a symlink. */
+  readonly type: string
+  readonly size: number
+  /** `AGENTDUEL.mode`. The metadata entries carry none. */
+  readonly mode?: string
+  readonly link?: Buffer
+  /** The entry's bytes. What a consumer leaves unread is skipped before the next entry. */
+  readonly body: AsyncIterable<Buffer>
+}
+
+const MAX_PAX_BYTES = 1024 * 1024
+const MAX_ENTRY_PATH_BYTES = 4096
+
+/** The decompressed bytes of a zstd file. Both streams are closed when the consumer stops, early or not. */
+export async function* zstdChunks(file: string): AsyncGenerator<Buffer> {
+  const create = (zlib as { createZstdDecompress?: () => Transform }).createZstdDecompress
+  if (!create) {
+    const whole = (zlib as { zstdDecompressSync?: (bytes: Buffer) => Buffer }).zstdDecompressSync
+    if (!whole) throw new SnapshotSkip("zstd_unavailable", "this runtime has no zstd decompressor")
+    yield whole(await readFile(file))
+    return
+  }
+  const source = createReadStream(file)
+  const decoder = create()
+  // The iteration below reports a failure; these keep a late one from being an unhandled event.
+  decoder.on("error", () => undefined)
+  source.on("error", (error) => decoder.destroy(error))
+  source.pipe(decoder)
+  try {
+    for await (const chunk of decoder) yield chunk as Buffer
+  } finally {
+    source.destroy()
+    decoder.destroy()
+  }
+}
+
+function tarNumber(block: Buffer, start: number, length: number) {
+  const text = block
+    .subarray(start, start + length)
+    .toString("latin1")
+    .replace(/\0[\s\S]*$/, "")
+    .trim()
+  if (!/^[0-7]*$/.test(text)) throw new Error("The archive holds a number this reader does not support")
+  return text ? Number.parseInt(text, 8) : 0
+}
+
+function paxRecords(data: Buffer) {
+  const records = new Map<string, Buffer>()
+  let offset = 0
+  while (offset < data.length) {
+    const space = data.indexOf(0x20, offset)
+    const length = space < 0 ? Number.NaN : Number(data.subarray(offset, space).toString("latin1"))
+    if (!Number.isSafeInteger(length) || length <= space - offset + 1 || offset + length > data.length) {
+      throw new Error("The archive holds a malformed pax record")
+    }
+    const record = data.subarray(space + 1, offset + length - 1)
+    const equals = record.indexOf(0x3d)
+    if (equals < 0) throw new Error("The archive holds a malformed pax record")
+    records.set(record.subarray(0, equals).toString("latin1"), Buffer.from(record.subarray(equals + 1)))
+    offset += length
+  }
+  return records
+}
+
+/**
+ * Reads back an archive this module wrote (`inputs` or `reads`, format 1), one entry at a time and
+ * in order, holding no more than one chunk of a body. For the incremental codec, which compares a
+ * staged archive's files with earlier ones; it checks the container, not what the entries mean.
+ */
+export async function* readArchive(file: string): AsyncGenerator<ArchiveEntry> {
+  const chunks = zstdChunks(file)
+  let held: Buffer = Buffer.alloc(0)
+  let ended = false
+  /** Makes `count` bytes available in `held`, or answers false when the archive ends first. */
+  const want = async (count: number) => {
+    const parts = held.length > 0 ? [held] : []
+    let have = held.length
+    while (have < count && !ended) {
+      const next = await chunks.next()
+      if (next.done) ended = true
+      else if (next.value.length > 0) {
+        parts.push(next.value)
+        have += next.value.length
+      }
+    }
+    if (parts.length > 1) held = Buffer.concat(parts)
+    else if (parts.length === 1) held = parts[0]!
+    return have >= count
+  }
+  const cut = (count: number) => {
+    const head = held.subarray(0, count)
+    held = held.subarray(count)
+    return head
+  }
+  try {
+    let pax = new Map<string, Buffer>()
+    for (;;) {
+      if (!(await want(512))) throw new Error("The archive ends without its trailer")
+      const block = cut(512)
+      if (block.every((byte) => byte === 0)) return
+      let sum = 0
+      for (let index = 0; index < 512; index++) sum += index >= 148 && index < 156 ? 0x20 : block[index]!
+      if (sum !== tarNumber(block, 148, 8)) throw new Error("The archive holds a damaged header")
+      const type = String.fromCharCode(block[156] || 0x30)
+      const recorded = tarNumber(block, 124, 12)
+      if (type === "x") {
+        const padded = Math.ceil(recorded / 512) * 512
+        if (recorded > MAX_PAX_BYTES) throw new Error("The archive holds an oversized pax header")
+        if (!(await want(padded))) throw new Error("The archive is truncated")
+        pax = paxRecords(cut(padded).subarray(0, recorded))
+        continue
+      }
+      const sized = pax.get("size")
+      const size = sized ? Number(sized.toString("latin1")) : recorded
+      if (!Number.isSafeInteger(size) || size < 0) throw new Error("The archive holds an entry without a size")
+      const name = block.subarray(0, 100)
+      const end = name.indexOf(0)
+      const entryPath = pax.get("path") ?? Buffer.from(name.subarray(0, end < 0 ? 100 : end))
+      if (entryPath.length === 0 || entryPath.length > MAX_ENTRY_PATH_BYTES) throw new Error("The archive holds an entry without a usable path")
+      const link = pax.get("linkpath")
+      const mode = pax.get("AGENTDUEL.mode")?.toString("latin1")
+      pax = new Map()
+      let left = size
+      const body = (async function* () {
+        while (left > 0) {
+          if (held.length === 0 && !(await want(1))) throw new Error("The archive is truncated")
+          const piece = cut(Math.min(left, held.length))
+          left -= piece.length
+          yield piece
+        }
+      })()
+      yield { path: entryPath, type, size, ...(mode ? { mode } : {}), ...(link ? { link } : {}), body }
+      while (left > 0) {
+        if (held.length === 0 && !(await want(1))) throw new Error("The archive is truncated")
+        left -= cut(Math.min(left, held.length)).length
+      }
+      const rest = (512 - (size % 512)) % 512
+      if (rest > 0) {
+        if (!(await want(rest))) throw new Error("The archive is truncated")
+        cut(rest)
+      }
+    }
+  } finally {
+    await chunks.return(undefined)
   }
 }
 

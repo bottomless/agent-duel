@@ -1,0 +1,800 @@
+import { createReadStream, createWriteStream } from "node:fs"
+import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { pipeline } from "node:stream/promises"
+import { header, Meter, padding, paxEntry, paxRecord, syncFile, zstdCompressor } from "./archive"
+import {
+  createIsolatedRepository,
+  GitCommandError,
+  gitBytes,
+  gitText,
+  objectFormatOf,
+  projectTrees,
+  repositoryArgs,
+  repositoryEnvironment,
+  type IsolatedRepository,
+  type ObjectFormat,
+  type SnapshotRepository,
+} from "./git-objects"
+import type { SnapshotJob } from "./jobs"
+import { applyInIsolation } from "./patch"
+import { deniedBytesMatcher, type EffectiveLimits } from "./policy"
+import { refsDigest, type FrozenRef } from "./repo-bundle"
+
+/**
+ * Git delta format 1, the incremental transport of a `base` archive or a `repo` bundle. The logical
+ * artifact stays format 1: the control plane rebuilds a full archive or bundle from the delta and
+ * the immutable objects it names, and every existing check runs on that.
+ *
+ * A delta is a zstd-compressed pax tar. Its first entry, `agent-duel-git-delta.json`, names one
+ * dependency by its opaque object ID. A `base` delta is either `identity` (the retained starting
+ * tree is the dependency's tree) or `patch` (the entry `delta.patch`, in the side patch format,
+ * turns the dependency's tree into it). A `repo` delta lists every ref and HEAD and carries, as
+ * `delta.pack`, a thin pack of the objects the dependency's bundle does not hold.
+ *
+ * Only retained trees and retained history go in. A dependency's tree must come out the same from
+ * today's path policy before a patch against it is written, because a patch holds the lines it
+ * removes. Anything that does not hold returns `undefined`, and the collector sends the full file.
+ */
+export const GIT_DELTA_FORMAT = "agent-duel-git-delta"
+export const GIT_DELTA_VERSION = 1
+export const GIT_DELTA_HEADER_NAME = "agent-duel-git-delta.json"
+export const GIT_DELTA_PATCH_NAME = "delta.patch"
+export const GIT_DELTA_PACK_NAME = "delta.pack"
+
+/** The control plane refuses a longer chain; a candidate this deep starts a full checkpoint instead. */
+const MAX_DEPENDENCY_DEPTH = 16
+const MAX_PATCH_CANDIDATES = 3
+/** Recent commits remembered with a bundle's refs, so a rewritten tip still finds shared history. */
+const MAX_HAVES = 1024
+/** A bundle up to this size is opened when it is remembered, to list those commits. */
+const REMEMBER_UNBUNDLE_BYTES = 256 * 1024 * 1024
+const MAX_RECORD_BYTES = 8 * 1024 * 1024
+const CACHE_EXPIRY_MS = 90 * 24 * 60 * 60_000
+const STALE_WORK_MS = 24 * 60 * 60_000
+const CACHE_LIMITS = {
+  objects: { files: 256, bytes: 64 * 1024 * 1024 },
+  trees: { files: 512, bytes: 1024 * 1024 },
+  haves: { files: 16, bytes: 4 * 1024 * 1024 },
+} as const
+
+const OBJECT_ID = /^[0-9a-f]{64}$/
+const EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+/** One immutable object the control plane offers as a dependency. */
+export interface IncrementalCandidate {
+  readonly id: string
+  readonly kind: "base" | "side" | "repo" | "inputs" | "reads"
+  readonly turnID: string
+  readonly chatID: string
+  readonly side?: "a" | "b" | undefined
+  /** A side's retained ending tree, or a base's retained starting tree. */
+  readonly tree?: string | undefined
+  /** The SHA-256 of the object as stored. */
+  readonly sha256: string
+  readonly depth: number
+}
+
+export interface GitDeltaInput {
+  readonly job: SnapshotJob
+  /** The staged, verified format 1 file: a tree archive or a retained history bundle. */
+  readonly fullPath: string
+  readonly fullMeta: Record<string, unknown>
+  readonly output: string
+  readonly candidates: readonly IncrementalCandidate[]
+  readonly limits: EffectiveLimits
+  readonly cacheDirectory?: string | undefined
+}
+
+interface RepoRecord {
+  readonly format: "agent-duel-git-cache"
+  readonly version: 1
+  readonly kind: "repo"
+  readonly objectID: string
+  readonly chatID: string
+  readonly projectID: string
+  readonly turnID: string
+  readonly objectFormat: ObjectFormat
+  readonly refsDigest: string
+  readonly refs: readonly FrozenRef[]
+  readonly head: string | null
+  readonly haves: readonly string[]
+  /** The SHA-256 of the object as uploaded, which a candidate repeats. */
+  readonly sha256: string | null
+  readonly at: number
+}
+
+function text(value: unknown) {
+  return typeof value === "string" && value.length > 0 ? value : undefined
+}
+
+function record(value: string | null): Record<string, unknown> {
+  if (!value) return {}
+  try {
+    const parsed: unknown = JSON.parse(value)
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {}
+  } catch {
+    return {}
+  }
+}
+
+function oidPattern(format: ObjectFormat) {
+  return format === "sha1" ? /^[0-9a-f]{40}$/ : /^[0-9a-f]{64}$/
+}
+
+function repositoryOf(job: SnapshotJob): SnapshotRepository {
+  return job.gitDir ? { gitDir: job.gitDir, root: job.projectRoot } : { root: job.projectRoot }
+}
+
+/** Git history is shared only inside one chat, and never through an object the control plane would refuse. */
+function eligible(candidate: IncrementalCandidate, job: SnapshotJob) {
+  return (
+    OBJECT_ID.test(candidate.id) &&
+    candidate.chatID === job.chatID &&
+    Number.isInteger(candidate.depth) &&
+    candidate.depth >= 0 &&
+    candidate.depth < MAX_DEPENDENCY_DEPTH
+  )
+}
+
+function cacheRoot(cacheDirectory: string) {
+  return path.join(cacheDirectory, "git-v1")
+}
+
+async function writeAtomic(file: string, body: string) {
+  await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
+  const partial = `${file}.${process.pid}.${Date.now()}.partial`
+  try {
+    await writeFile(partial, body, { mode: 0o600, flag: "wx" })
+    await rename(partial, file)
+  } catch (error) {
+    await rm(partial, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+async function readJSON(file: string, limit: number): Promise<unknown> {
+  try {
+    if ((await stat(file)).size > limit) return undefined
+    return JSON.parse(await readFile(file, "utf8"))
+  } catch {
+    return undefined
+  }
+}
+
+/** Keeps each cache directory inside its file count, byte total and age, oldest first out. */
+async function prune(root: string, now = Date.now()) {
+  for (const [name, limit] of Object.entries(CACHE_LIMITS)) {
+    const directory = path.join(root, name)
+    const files: { file: string; bytes: number; at: number }[] = []
+    for (const entry of await readdir(directory).catch(() => [] as string[])) {
+      const file = path.join(directory, entry)
+      const info = await stat(file).catch(() => undefined)
+      if (!info) continue
+      if (now - info.mtimeMs > CACHE_EXPIRY_MS || (entry.endsWith(".partial") && now - info.mtimeMs > STALE_WORK_MS)) {
+        await rm(file, { recursive: true, force: true }).catch(() => undefined)
+        continue
+      }
+      files.push({ file, bytes: info.size, at: info.mtimeMs })
+    }
+    files.sort((left, right) => right.at - left.at)
+    let bytes = 0
+    for (const [index, item] of files.entries()) {
+      bytes += item.bytes
+      if (index >= limit.files || bytes > limit.bytes) await rm(item.file, { force: true }).catch(() => undefined)
+    }
+  }
+  // A crash can leave a scratch directory behind.
+  for (const entry of await readdir(root).catch(() => [] as string[])) {
+    if (!entry.startsWith("work-")) continue
+    const directory = path.join(root, entry)
+    const info = await stat(directory).catch(() => undefined)
+    if (info && now - info.mtimeMs > STALE_WORK_MS)
+      await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * Remembers which tree a retained tree was projected from. A retained tree that lost entries exists
+ * only while it is exported, so a later patch against it has to build it again from this.
+ */
+async function rememberTree(cacheDirectory: string, retained: string, original: string) {
+  if (retained === original) return
+  const root = cacheRoot(cacheDirectory)
+  await writeAtomic(path.join(root, "trees", `${retained}.json`), `${JSON.stringify({ original, at: Date.now() })}\n`)
+  await prune(root)
+}
+
+async function originalOf(cacheDirectory: string | undefined, retained: string) {
+  if (!cacheDirectory) return undefined
+  const known = await readJSON(path.join(cacheRoot(cacheDirectory), "trees", `${retained}.json`), 4096)
+  const original =
+    typeof known === "object" && known !== null ? text((known as Record<string, unknown>).original) : undefined
+  return original && original.length === retained.length && /^[0-9a-f]+$/.test(original) ? original : undefined
+}
+
+async function* chunksOf(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader()
+  try {
+    for (;;) {
+      const chunk = await reader.read()
+      if (chunk.done) return
+      yield chunk.value
+    }
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+/** Streams a Git command's output to a new file. More than `limit` bytes fails, and the delta with it. */
+async function gitToFile(input: {
+  readonly repository: SnapshotRepository
+  readonly operation: string
+  readonly args: readonly string[]
+  readonly env: Record<string, string>
+  readonly stdin?: Uint8Array
+  readonly destination: string
+  readonly limit: number
+}) {
+  const child = Bun.spawn(["git", ...repositoryArgs(input.repository), ...input.args], {
+    env: input.env,
+    stdin: input.stdin ?? "ignore",
+    stdout: "pipe",
+    stderr: "pipe",
+  })
+  const stderr = new Response(child.stderr).text()
+  const meter = new Meter(input.limit)
+  try {
+    await pipeline(chunksOf(child.stdout), meter, createWriteStream(input.destination, { flags: "wx", mode: 0o600 }))
+    if ((await child.exited) !== 0) {
+      throw new GitCommandError(input.operation, (await stderr).trim() || `git ${input.args[0]} failed`)
+    }
+    return { bytes: meter.bytes, sha256: meter.hash.digest("hex") }
+  } finally {
+    child.kill()
+    await child.exited.catch(() => undefined)
+  }
+}
+
+async function* containerEntries(input: {
+  readonly header: Record<string, unknown>
+  readonly payload?: { readonly name: string; readonly file: string; readonly bytes: number } | undefined
+}): AsyncGenerator<Buffer> {
+  const head = Buffer.from(`${JSON.stringify(input.header)}\n`)
+  if (head.length > 32 * 1024 * 1024) throw new Error("Delta metadata exceeds the reader limit")
+  yield header({ name: Buffer.from(GIT_DELTA_HEADER_NAME), mode: 0o644, size: head.length, type: "0" })
+  yield head
+  yield padding(head.length)
+  if (input.payload) {
+    const { name, file, bytes } = input.payload
+    if (bytes >= 0o77777777777) yield* paxEntry([paxRecord("size", Buffer.from(String(bytes)))])
+    yield header({ name: Buffer.from(name), mode: 0o644, size: bytes, type: "0" })
+    let written = 0
+    for await (const chunk of createReadStream(file)) {
+      written += (chunk as Buffer).length
+      yield chunk as Buffer
+    }
+    if (written !== bytes) throw new Error("The delta payload changed while it was packaged")
+    yield padding(bytes)
+  }
+  yield Buffer.alloc(1024)
+}
+
+/** Writes one delta file and returns its size. A delta of more than `limit` bytes is no saving and fails. */
+async function writeContainer(input: {
+  readonly output: string
+  readonly header: Record<string, unknown>
+  readonly payload?: { readonly name: string; readonly file: string; readonly bytes: number } | undefined
+  readonly limit: number
+}) {
+  const partial = `${input.output}.partial`
+  await rm(partial, { force: true })
+  const meter = new Meter(input.limit)
+  try {
+    await pipeline(
+      containerEntries(input),
+      zstdCompressor(),
+      meter,
+      createWriteStream(partial, { flags: "wx", mode: 0o600 }),
+    )
+    await syncFile(partial)
+    await rename(partial, input.output)
+    return meter.bytes
+  } catch (error) {
+    await rm(partial, { force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+async function hasTree(repository: SnapshotRepository, tree: string) {
+  return (await gitText(repository, "probe_delta_tree", ["cat-file", "-t", tree]).catch(() => undefined)) === "tree"
+}
+
+/** Whether Git writes this exact tree back from an index, which is how the control plane rebuilds it. */
+async function reproducible(repository: SnapshotRepository, tree: string) {
+  return (await applyInIsolation({ repository, baseTree: tree, patchFile: "", empty: true })) === tree
+}
+
+/** The side patch format, between two retained trees. */
+function writeTreePatch(input: {
+  readonly repository: SnapshotRepository
+  readonly from: string
+  readonly to: string
+  readonly destination: string
+  readonly limit: number
+}) {
+  return gitToFile({
+    repository: input.repository,
+    operation: "write_base_delta",
+    env: repositoryEnvironment(),
+    args: [
+      "diff-tree",
+      "-p",
+      "--binary",
+      "--full-index",
+      "--no-renames",
+      "--no-textconv",
+      "--no-ext-diff",
+      "--no-color",
+      "--submodule=short",
+      "--ignore-submodules=none",
+      "--src-prefix=a/",
+      "--dst-prefix=b/",
+      "-r",
+      input.from,
+      input.to,
+    ],
+    destination: input.destination,
+    limit: input.limit,
+  })
+}
+
+async function baseDelta(input: GitDeltaInput, work: string) {
+  const { job, limits } = input
+  // These are the reader's per-expansion bounds. Bigger verified trees remain full checkpoints.
+  if (
+    Number(input.fullMeta.totalBytes) > 64 * 1024 ** 3 ||
+    Number(input.fullMeta.files) + Number(input.fullMeta.directories) > 2_000_000
+  )
+    return undefined
+  const target = text(input.fullMeta.retainedBaseTree)
+  if (!target) return undefined
+  const objectFormat = objectFormatOf(job.baseTree)
+  if (objectFormatOf(target) !== objectFormat) return undefined
+  if (input.cacheDirectory) await rememberTree(input.cacheDirectory, target, job.baseTree).catch(() => undefined)
+  // Nothing of this turn is a dependency of its own starting tree: not its earlier attempt, and
+  // never a side, whose result an evaluation holds out.
+  const usable = input.candidates.filter(
+    (candidate) =>
+      (candidate.kind === "base" || candidate.kind === "side") &&
+      eligible(candidate, job) &&
+      candidate.turnID !== job.turnID &&
+      candidate.tree !== undefined &&
+      oidPattern(objectFormat).test(candidate.tree),
+  )
+  if (!usable.length) return undefined
+  const fullBytes = (await stat(input.fullPath)).size
+  const repository = repositoryOf(job)
+  const drop = deniedBytesMatcher(limits.deniedPaths)
+  const common = {
+    format: GIT_DELTA_FORMAT,
+    version: GIT_DELTA_VERSION,
+    kind: "base",
+    objectFormat,
+    tree: target,
+    engine: record(job.engine),
+  }
+  const dependencyOf = (candidate: IncrementalCandidate) => ({
+    id: candidate.id,
+    kind: candidate.kind,
+    tree: candidate.tree,
+  })
+  const identity = async (candidate: IncrementalCandidate) => {
+    await writeContainer({
+      output: input.output,
+      header: { ...common, mode: "identity", dependency: dependencyOf(candidate) },
+      limit: fullBytes - 1,
+    })
+    return { dependencies: [candidate.id] }
+  }
+
+  const same = usable.filter((candidate) => candidate.tree === target).sort((left, right) => left.depth - right.depth)
+  // An earlier archive of the same tree is copied entry by entry, whatever the tree holds.
+  const copy = same.find((candidate) => candidate.kind === "base")
+  if (copy) return identity(copy)
+  const winner = same[0]
+  if (winner) {
+    // The winner's result became this turn's start. The control plane rebuilds it with Git, which
+    // writes neither legacy modes nor empty directories.
+    const projection = await projectTrees({ repository, trees: [job.baseTree], drop })
+    try {
+      if (projection.trees[0]!.oid !== target || !(await reproducible(projection.repository, target))) return undefined
+    } finally {
+      await projection.dispose()
+    }
+    return identity(winner)
+  }
+
+  let best: { readonly file: string; readonly bytes: number; readonly id: string } | undefined
+  const ordered = [...usable].sort(
+    (left, right) => Number(right.kind === "side") - Number(left.kind === "side") || left.depth - right.depth,
+  )
+  for (const [index, candidate] of ordered.slice(0, MAX_PATCH_CANDIDATES).entries()) {
+    const prior = candidate.tree!
+    const original = (await originalOf(input.cacheDirectory, prior)) ?? prior
+    if (!(await hasTree(repository, original))) continue
+    const projection = await projectTrees({ repository, trees: [original, job.baseTree], drop }).catch(() => undefined)
+    if (!projection) continue
+    try {
+      // Today's policy must retain exactly the tree that was stored: the patch carries its lines.
+      if (projection.trees[0]!.oid !== prior || projection.trees[1]!.oid !== target) continue
+      const patchFile = path.join(work, `${index}.patch`)
+      const patch: { bytes: number; sha256: string } | undefined = await writeTreePatch({
+        repository: projection.repository,
+        from: prior,
+        to: target,
+        destination: patchFile,
+        limit: limits.maxPatchBytes,
+      }).catch(() => undefined)
+      if (!patch) continue
+      const applied: string | undefined = await applyInIsolation({
+        repository: projection.repository,
+        baseTree: prior,
+        patchFile,
+        empty: patch.bytes === 0,
+      }).catch(() => undefined)
+      if (applied !== target) continue
+      const file = path.join(work, `${index}.delta`)
+      const bytes = await writeContainer({
+        output: file,
+        header: {
+          ...common,
+          mode: "patch",
+          dependency: dependencyOf(candidate),
+          patch: { bytes: patch.bytes, sha256: patch.bytes === 0 ? EMPTY_SHA256 : patch.sha256 },
+        },
+        payload: patch.bytes === 0 ? undefined : { name: GIT_DELTA_PATCH_NAME, file: patchFile, bytes: patch.bytes },
+        limit: (best?.bytes ?? fullBytes) - 1,
+      }).catch(() => undefined)
+      if (bytes === undefined) continue
+      best = { file, bytes, id: candidate.id }
+      if (bytes * 2 <= fullBytes) break
+    } finally {
+      await projection.dispose()
+    }
+  }
+  if (!best) return undefined
+  await rename(best.file, input.output)
+  return { dependencies: [best.id] }
+}
+
+interface BundleHeads {
+  readonly refs: readonly FrozenRef[]
+  readonly head: string | null
+  readonly refsDigest: string
+}
+
+/** The refs a bundle lists, read from its header alone. */
+async function bundleHeads(
+  scratch: IsolatedRepository,
+  bundle: string,
+  objectFormat: ObjectFormat,
+): Promise<BundleHeads | undefined> {
+  const listed = (
+    await gitText(scratch.repository, "delta_bundle_heads", ["bundle", "list-heads", bundle], { env: scratch.env })
+  )
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => ({ oid: line.slice(0, line.indexOf(" ")), name: line.slice(line.indexOf(" ") + 1) }))
+  if (!listed.length || listed.some((ref) => !oidPattern(objectFormat).test(ref.oid) || !ref.name)) return undefined
+  const head = listed.find((ref) => ref.name === "HEAD")?.oid ?? null
+  const refs = listed.filter((ref) => ref.name !== "HEAD")
+  return { refs, head, refsDigest: refsDigest(refs, head) }
+}
+
+async function fetchBundle(scratch: IsolatedRepository, bundle: string, heads: BundleHeads) {
+  await gitBytes(
+    scratch.repository,
+    "delta_fetch_bundle",
+    [
+      "fetch",
+      "--quiet",
+      "--no-tags",
+      bundle,
+      ...(heads.refs.length ? ["+refs/*:refs/*"] : []),
+      ...(heads.head ? ["+HEAD:refs/agent-duel-frozen/HEAD"] : []),
+    ],
+    { env: scratch.env },
+  )
+}
+
+async function recentCommits(scratch: IsolatedRepository) {
+  const listed = await gitText(
+    scratch.repository,
+    "delta_recent_commits",
+    ["rev-list", `--max-count=${MAX_HAVES}`, "--all"],
+    {
+      env: scratch.env,
+    },
+  ).catch(() => "")
+  return listed.split("\n").filter(Boolean)
+}
+
+/** The objects of `oids` this repository holds that can bound a history walk. */
+async function present(scratch: IsolatedRepository, oids: readonly string[]) {
+  if (!oids.length) return []
+  const answered = await gitText(scratch.repository, "delta_probe_objects", ["cat-file", "--batch-check"], {
+    env: scratch.env,
+    stdin: Buffer.from(oids.map((oid) => `${oid}\n`).join("")),
+  })
+  const found: string[] = []
+  for (const line of answered.split("\n")) {
+    const [oid, type] = line.split(" ")
+    if (oid && (type === "commit" || type === "tag" || type === "tree")) found.push(oid)
+  }
+  return found
+}
+
+function havesFile(cacheDirectory: string, digest: string) {
+  return path.join(cacheRoot(cacheDirectory), "haves", `${digest}.json`)
+}
+
+async function readHaves(cacheDirectory: string, digest: string, objectFormat: ObjectFormat) {
+  const stored = await readJSON(havesFile(cacheDirectory, digest), MAX_RECORD_BYTES)
+  if (!Array.isArray(stored)) return undefined
+  return stored
+    .filter((oid): oid is string => typeof oid === "string" && oidPattern(objectFormat).test(oid))
+    .slice(0, MAX_HAVES)
+}
+
+async function readRepoRecord(
+  cacheDirectory: string,
+  candidate: IncrementalCandidate,
+  job: SnapshotJob,
+  objectFormat: ObjectFormat,
+) {
+  const stored = await readJSON(
+    path.join(cacheRoot(cacheDirectory), "objects", `${candidate.id}.json`),
+    MAX_RECORD_BYTES,
+  )
+  if (typeof stored !== "object" || stored === null) return undefined
+  const known = stored as Partial<RepoRecord>
+  if (known.format !== "agent-duel-git-cache" || known.version !== 1 || known.kind !== "repo") return undefined
+  if (known.objectID !== candidate.id || known.chatID !== job.chatID || known.projectID !== job.projectID)
+    return undefined
+  if (
+    known.objectFormat !== objectFormat ||
+    !text(known.refsDigest) ||
+    !Array.isArray(known.refs) ||
+    !Array.isArray(known.haves)
+  )
+    return undefined
+  // The ID must still name the bytes this record describes.
+  if (known.sha256 && known.sha256 !== candidate.sha256) return undefined
+  const valid = oidPattern(objectFormat)
+  const refs = known.refs.filter(
+    (ref) => typeof ref?.name === "string" && typeof ref.oid === "string" && valid.test(ref.oid),
+  )
+  if (refs.length !== known.refs.length) return undefined
+  const head = typeof known.head === "string" && valid.test(known.head) ? known.head : null
+  if (refsDigest(refs, head) !== known.refsDigest) return undefined
+  return {
+    refsDigest: known.refsDigest!,
+    refs,
+    head,
+    haves: known.haves.filter((oid) => typeof oid === "string" && valid.test(oid)),
+  }
+}
+
+async function repoDelta(input: GitDeltaInput, work: string) {
+  const { job, cacheDirectory } = input
+  // Without a record of what an earlier bundle held there is nothing to build on.
+  if (!cacheDirectory) return undefined
+  const objectFormat = objectFormatOf(job.baseTree)
+  const usable = input.candidates.filter(
+    (candidate) => candidate.kind === "repo" && eligible(candidate, job) && candidate.turnID !== job.turnID,
+  )
+  if (!usable.length) return undefined
+  const scratch = await createIsolatedRepository({ directory: path.join(work, "full.git"), objectFormat })
+  const heads = await bundleHeads(scratch, input.fullPath, objectFormat)
+  if (!heads || heads.refs.length > 500_000) return undefined
+  const expected = text(input.fullMeta.refsDigest)
+  if (expected && expected !== heads.refsDigest) return undefined
+  const tips = [...new Set([...heads.refs.map((ref) => ref.oid), ...(heads.head ? [heads.head] : [])])]
+  const known: {
+    readonly candidate: IncrementalCandidate
+    readonly prior: NonNullable<Awaited<ReturnType<typeof readRepoRecord>>>
+    readonly shared: number
+  }[] = []
+  for (const candidate of usable) {
+    const prior = await readRepoRecord(cacheDirectory, candidate, job, objectFormat)
+    if (!prior) continue
+    const held = new Set([...prior.refs.map((ref) => ref.oid), ...(prior.head ? [prior.head] : [])])
+    known.push({ candidate, prior, shared: tips.filter((oid) => held.has(oid)).length })
+  }
+  if (!known.length) return undefined
+  const fullBytes = (await stat(input.fullPath)).size
+  const headRef = text((input.fullMeta.head as { ref?: unknown } | null | undefined)?.ref)
+  const common = {
+    format: GIT_DELTA_FORMAT,
+    version: GIT_DELTA_VERSION,
+    kind: "repo",
+    objectFormat,
+    refsDigest: heads.refsDigest,
+    refs: heads.refs,
+    head: {
+      oid: heads.head,
+      ref: headRef && heads.refs.some((ref) => ref.name === headRef && ref.oid === heads.head) ? headRef : null,
+    },
+  }
+
+  const same = known
+    .filter((item) => item.prior.refsDigest === heads.refsDigest)
+    .sort((left, right) => left.candidate.depth - right.candidate.depth)[0]
+  if (same) {
+    await writeContainer({
+      output: input.output,
+      header: {
+        ...common,
+        mode: "identity",
+        dependency: { id: same.candidate.id, kind: "repo", refsDigest: same.prior.refsDigest },
+      },
+      limit: fullBytes - 1,
+    })
+    // The same refs reach the same history, so its remembered commits carry over unread.
+    if (same.prior.haves.length) {
+      await writeAtomic(havesFile(cacheDirectory, heads.refsDigest), `${JSON.stringify(same.prior.haves)}\n`).catch(
+        () => undefined,
+      )
+    }
+    return { dependencies: [same.candidate.id] }
+  }
+
+  const chosen = known.sort(
+    (left, right) => right.shared - left.shared || left.candidate.depth - right.candidate.depth,
+  )[0]!
+  await fetchBundle(scratch, input.fullPath, heads)
+  // Whoever remembers this bundle after its upload finds its recent commits here, already listed.
+  await writeAtomic(
+    havesFile(cacheDirectory, heads.refsDigest),
+    `${JSON.stringify(await recentCommits(scratch))}\n`,
+  ).catch(() => undefined)
+  // Everything the dependency holds that this history still reaches bounds the walk. A tip that
+  // was rewritten or deleted is not here, and the remembered commits behind it stand in.
+  const prerequisites = await present(scratch, [
+    ...new Set([
+      ...chosen.prior.refs.map((ref) => ref.oid),
+      ...(chosen.prior.head ? [chosen.prior.head] : []),
+      ...chosen.prior.haves,
+    ]),
+  ])
+  // No shared history: a delta would hold everything and still need its dependency.
+  if (!prerequisites.length || prerequisites.length > 65_536) return undefined
+  const packFile = path.join(work, GIT_DELTA_PACK_NAME)
+  const pack = await gitToFile({
+    repository: scratch.repository,
+    operation: "write_repo_delta",
+    env: scratch.env,
+    args: ["-c", "pack.threads=1", "pack-objects", "--revs", "--thin", "--stdout", "--delta-base-offset", "-q"],
+    stdin: Buffer.from([...tips, ...prerequisites.map((oid) => `^${oid}`)].map((line) => `${line}\n`).join("")),
+    destination: packFile,
+    limit: fullBytes,
+  })
+  const objects = await packObjects(packFile)
+  const dependency = { id: chosen.candidate.id, kind: "repo", refsDigest: chosen.prior.refsDigest }
+  await writeContainer({
+    output: input.output,
+    header: objects
+      ? {
+          ...common,
+          mode: "pack",
+          dependency,
+          prerequisites,
+          pack: { bytes: pack.bytes, sha256: pack.sha256, objects },
+        }
+      : { ...common, mode: "refs", dependency, prerequisites: [] },
+    payload: objects ? { name: GIT_DELTA_PACK_NAME, file: packFile, bytes: pack.bytes } : undefined,
+    limit: fullBytes - 1,
+  })
+  return { dependencies: [chosen.candidate.id] }
+}
+
+/** How many objects a pack file declares in its header. */
+async function packObjects(file: string) {
+  const handle = await open(file, "r")
+  try {
+    const head = Buffer.alloc(12)
+    const { bytesRead } = await handle.read(head, 0, 12, 0)
+    if (bytesRead !== 12 || head.toString("latin1", 0, 4) !== "PACK") throw new Error("Git wrote no pack")
+    return head.readUInt32BE(8)
+  } finally {
+    await handle.close()
+  }
+}
+
+/**
+ * Writes the delta of a staged `base` archive or `repo` bundle to `output` and returns the objects
+ * it depends on. `undefined` means the full file is sent: no candidate fits, the delta is not
+ * smaller, or anything failed. It reads the local repository and the staged file and nothing else.
+ */
+export async function makeGitDelta(input: GitDeltaInput): Promise<{ dependencies: string[] } | undefined> {
+  const { job } = input
+  if ((job.kind !== "base" && job.kind !== "repo") || !input.candidates.length) return undefined
+  const work = `${input.output}.work`
+  await rm(input.output, { force: true })
+  await rm(work, { recursive: true, force: true })
+  await mkdir(work, { recursive: true, mode: 0o700 })
+  try {
+    return await (job.kind === "base" ? baseDelta(input, work) : repoDelta(input, work))
+  } catch {
+    // A capture never waits on its delta: the collector sends the full file.
+    await rm(input.output, { force: true }).catch(() => undefined)
+    return undefined
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+/**
+ * Records what a stored object holds, so a later capture can be a delta of it. For a `repo` job,
+ * `fullPath` is the staged full bundle, also when its delta was what went up. A `base` or `side`
+ * job records only which tree its retained tree was projected from, and reads no file.
+ */
+export async function rememberGit(input: {
+  readonly job: SnapshotJob
+  readonly fullPath: string
+  readonly objectID: string
+  readonly cacheDirectory: string
+}): Promise<void> {
+  const { job } = input
+  if (!OBJECT_ID.test(input.objectID)) return
+  const meta = record(job.stagedMeta)
+  if (job.kind === "base" || job.kind === "side") {
+    const original = job.kind === "base" ? job.baseTree : job.endTree
+    const retained = text(job.kind === "base" ? meta.retainedBaseTree : meta.retainedEndTree)
+    if (original && retained) await rememberTree(input.cacheDirectory, retained, original)
+    return
+  }
+  if (job.kind !== "repo") return
+  const root = cacheRoot(input.cacheDirectory)
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const work = await mkdtemp(path.join(root, "work-"))
+  try {
+    const objectFormat = objectFormatOf(job.baseTree)
+    const scratch = await createIsolatedRepository({ directory: path.join(work, "full.git"), objectFormat })
+    const heads = await bundleHeads(scratch, input.fullPath, objectFormat)
+    if (!heads) return
+    let haves = await readHaves(input.cacheDirectory, heads.refsDigest, objectFormat)
+    if (!haves && (await stat(input.fullPath)).size <= REMEMBER_UNBUNDLE_BYTES) {
+      await fetchBundle(scratch, input.fullPath, heads)
+      haves = await recentCommits(scratch)
+    }
+    const known: RepoRecord = {
+      format: "agent-duel-git-cache",
+      version: 1,
+      kind: "repo",
+      objectID: input.objectID,
+      chatID: job.chatID,
+      projectID: job.projectID,
+      turnID: job.turnID,
+      objectFormat,
+      refsDigest: heads.refsDigest,
+      refs: heads.refs,
+      head: heads.head,
+      haves: haves ?? [],
+      sha256: job.stagedSha256,
+      at: Date.now(),
+    }
+    const body = `${JSON.stringify(known)}\n`
+    // A repository with more refs than fit is sent whole each time.
+    if (Buffer.byteLength(body) > MAX_RECORD_BYTES) return
+    await writeAtomic(path.join(root, "objects", `${input.objectID}.json`), body)
+    await prune(root)
+  } finally {
+    await rm(work, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+export * as SnapshotIncrementalGit from "./incremental-git"

@@ -49,7 +49,22 @@ export interface PartChecksum {
   readonly checksumSHA256: string
 }
 
+const objectID = z.string().regex(/^[a-f0-9]{64}$/)
+const candidateSchema = z.object({
+  id: objectID,
+  kind: z.enum(["base", "side", "repo", "inputs", "reads"]),
+  turnID: z.string(),
+  chatID: z.string(),
+  side: z.enum(["a", "b"]).optional(),
+  tree: z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/).optional(),
+  sha256: objectID,
+  depth: z.number().int().nonnegative(),
+  policyDigest: objectID.optional(),
+})
+export type IncrementalCandidate = z.infer<typeof candidateSchema>
+
 const beginSchema = z.object({
+  objectID: objectID.optional(),
   captureID: z.string().min(1),
   status: z.enum(["uploading", "ready"]),
   partBytes: z.number().int().positive(),
@@ -77,6 +92,7 @@ function checksumOf(bytes: Uint8Array) {
 }
 
 const completeSchema = z.object({
+  objectID: objectID.optional(),
   status: z.literal("ready"),
   reconstructible: z.boolean().optional(),
 })
@@ -236,7 +252,12 @@ export class SnapshotTransfer {
     return this.call("backfillEvidence", input, z.unknown())
   }
 
+  incrementalCandidates(identity: CaptureIdentity, ids: string[]) {
+    return this.call("incrementalCandidates", { ...identity, ids }, z.object({ candidates: z.array(candidateSchema).max(256) }))
+  }
+
   begin(input: CaptureIdentity & {
+    readonly incremental?: { readonly version: 1; readonly dependencies: string[] }
     readonly objectFormat: string
     readonly bytes: number
     readonly sha256: string
