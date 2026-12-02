@@ -180,7 +180,7 @@ function WrappedCode({
   // selects.
   return (
     <View
-      style={[styles.wrappedCode, (!selectable || !cell) && styles.unselectable]}
+      style={selectable && cell ? styles.wrappedCode : styles.wrappedCodeUnselectable}
       dataSet={dataSet}
     >
       {cell && matched && cell.content !== "" ? (
@@ -987,7 +987,15 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: diffRowInset(theme),
     ...(isWeb ? { userSelect: "text" as const } : null),
   },
-  unselectable: isWeb ? { userSelect: "none" as const } : {},
+  // A whole style, not a `userSelect`-only one: a View style with no other key fails typecheck
+  // without Expo's generated web types, which CI never generates.
+  wrappedCodeUnselectable: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: theme.spacing[1],
+    paddingVertical: diffRowInset(theme),
+    ...(isWeb ? { userSelect: "none" as const } : null),
+  },
   codeText: {
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.code,
