@@ -14,7 +14,7 @@ import {
   Settings,
 } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { useDesktopPanelPresentation } from "@/components/use-desktop-panel-presentation";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
@@ -103,14 +103,15 @@ export function CommandCenterRootActions() {
   const settingsRoute = useMemo<Href>(() => buildSettingsRoute(), []);
   const homeRoute = useMemo<Href>(() => buildOpenProjectRoute(), []);
   const pathname = usePathname();
-  const isCompact = useIsCompactFormFactor();
+  // Floating, compact or not, the list keeps its open state where the compact drawer does.
+  const agentListFloats = useDesktopPanelPresentation().agentList === "overlay";
   const hosts = useHosts();
   // Read when "Archived chats" runs, so moving between routes does not re-register every
   // root action.
-  const placementRef = useRef({ pathname, isCompact, hosts });
+  const placementRef = useRef({ pathname, agentListFloats, hosts });
   useEffect(() => {
-    placementRef.current = { pathname, isCompact, hosts };
-  }, [hosts, isCompact, pathname]);
+    placementRef.current = { pathname, agentListFloats, hosts };
+  }, [agentListFloats, hosts, pathname]);
   const setShortcutsDialogOpen = useKeyboardShortcutsStore((state) => state.setShortcutsDialogOpen);
   // Narrow selector on purpose: a whole-store subscription would re-register every root action
   // each time host filters are reconciled.
@@ -120,7 +121,7 @@ export function CommandCenterRootActions() {
   const openAgentListForLayout = usePanelStore((state) => state.openAgentListForLayout);
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
-  const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  const toggleAgentList = agentListFloats ? toggleMobileAgentList : toggleDesktopAgentList;
   const shortcutPlatform = useMemo(
     () => ({ isMac: getShortcutOs() === "mac", usesDesktopBindings }),
     [],
@@ -204,7 +205,7 @@ export function CommandCenterRootActions() {
             router.push(homeRoute);
           }
           setListView("archived");
-          openAgentListForLayout({ isCompact: placement.isCompact });
+          openAgentListForLayout({ isCompact: placement.agentListFloats });
         },
         presentation: {
           kind: "action",
