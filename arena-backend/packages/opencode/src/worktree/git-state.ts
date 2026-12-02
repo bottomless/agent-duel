@@ -2,6 +2,7 @@ import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from 
 import path from "path"
 import { cloneTree } from "../util/copy-tree"
 import { renameRetrying } from "../util/rename-retry"
+import { unmatchSyncedCopy } from "./onedrive/copies"
 
 export type CopyGitStateInput = {
   /** Canonical common git directory, absolute. */
@@ -95,6 +96,7 @@ export async function copyGitState(input: CopyGitStateInput) {
   }
   await gitConfig(partial, ["--unset", "core.worktree"], [0, 5])
   if (input.excludeRefPrefixes?.length) await dropRefs(partial, input.excludeRefPrefixes, refStorage)
+  await unmatchSyncedCopy(partial)
   await renameRetrying(partial, input.target)
 }
 

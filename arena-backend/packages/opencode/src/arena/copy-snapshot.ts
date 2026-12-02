@@ -29,6 +29,7 @@ import {
 import { discardTree, TRASH_DIRNAME } from "@/util/discard-tree"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isLocalStateEntry, isolatedRoot, LOCAL_STATE_DIRNAME, localStatePath } from "@/worktree/layout"
+import { unmatchSyncedCopy } from "@/worktree/onedrive/copies"
 import {
   decideIgnoredCopy,
   decideIgnoredTreeCopy,
@@ -815,8 +816,25 @@ async function copyReadable(input: {
   return unreadable
 }
 
-/** Put one recorded root from the checkout at its place in a contestant directory. */
+/**
+ * Put one recorded root from the checkout at its place in a contestant directory. In a pool
+ * OneDrive excludes, the copy's times then move back, or OneDrive would take it for the checkout's
+ * file and move it out (`unmatchSyncedCopy`). Before the caller records the copy.
+ */
 async function seedEntry(
+  source: string,
+  target: string,
+  entry: CopyManifestEntry,
+  clone: Clone,
+  trash: string,
+  signal?: AbortSignal,
+) {
+  const result = await placeSeed(source, target, entry, clone, trash, signal)
+  if (entry.type !== "symlink") await unmatchSyncedCopy(target)
+  return result
+}
+
+async function placeSeed(
   source: string,
   target: string,
   entry: CopyManifestEntry,
@@ -1330,13 +1348,14 @@ async function patchEntry(input: {
       continue
     }
     if (type === "file") {
-      if (await cloneFile(source, target)) continue
-      // A whole-root clone keeps each file's times, so a patched file does too.
-      await copyFile(source, target, constants.COPYFILE_EXCL)
-      await lutimes(target, stats.atime, stats.mtime)
-      continue
-    }
-    if (!(await input.clone(source, target))) await copyDirectory(source, target)
+      if (!(await cloneFile(source, target))) {
+        // A whole-root clone keeps each file's times, so a patched file does too.
+        await copyFile(source, target, constants.COPYFILE_EXCL)
+        await lutimes(target, stats.atime, stats.mtime)
+      }
+    } else if (!(await input.clone(source, target))) await copyDirectory(source, target)
+    // As a seeded root's are, and for the same reason (`seedEntry`).
+    await unmatchSyncedCopy(target)
   }
 }
 

@@ -12,6 +12,7 @@ import { Slug } from "@opencode/core/util/slug"
 import { errorMessage } from "../util/error"
 import { copyTree } from "../util/copy-tree"
 import { copyGitState } from "./git-state"
+import { unmatchSyncedCopy } from "./onedrive/copies"
 import { renameRetrying } from "../util/rename-retry"
 import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
@@ -658,7 +659,11 @@ export const layer: Layer.Layer<
       for (const entry of seed) {
         const started = performance.now()
         const copied = Effect.tryPromise({
-          try: () => copyTree(entry.source, pathSvc.join(directory, entry.target)),
+          try: async () => {
+            const target = pathSvc.join(directory, entry.target)
+            // In a pool OneDrive excludes, a copy that keeps its times is moved out (`unmatchSyncedCopy`).
+            if ((await copyTree(entry.source, target)) !== "skipped") await unmatchSyncedCopy(target)
+          },
           catch: errorMessage,
         })
         if (required) {
