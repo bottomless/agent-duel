@@ -114,7 +114,6 @@ export interface ReadInput {
 const PLAIN_COPY_BYTES = 256 * 1024 * 1024
 const PLAIN_COPY_FILES = 20_000
 const PLAIN_COPY_MS = 20_000
-const MAX_BLOB_BYTES = 25 * 1024 * 1024
 const MAX_SIDE_BYTES = 256 * 1024 * 1024
 const MAX_SIDE_EVENTS = 20_000
 const MAX_BINDINGS = 256
@@ -185,7 +184,7 @@ function assemble(chunks: readonly ReadChunk[]) {
   const parts: Uint8Array[] = []
   let end = 0
   for (const chunk of own) {
-    if (chunk.offset > end || end > MAX_BLOB_BYTES) break
+    if (chunk.offset > end || end > MAX_SIDE_BYTES) break
     const fresh = chunk.bytes.subarray(end - chunk.offset)
     parts.push(fresh)
     end += fresh.length
@@ -193,7 +192,7 @@ function assemble(chunks: readonly ReadChunk[]) {
   return {
     path: file.path,
     // Copied now: the event is written later, and the tool keeps using its buffers.
-    bytes: end > MAX_BLOB_BYTES ? undefined : Buffer.concat(parts),
+    bytes: end > MAX_SIDE_BYTES ? undefined : Buffer.concat(parts),
     read: end,
     fileBytes: file.size,
     complete: end === file.size && own.every((chunk) => chunk.size === file.size),
@@ -617,7 +616,7 @@ export class SnapshotInputs {
       await this.append(binding, { ...event, gap: "denied_path" })
       return
     }
-    if (bytes.length > MAX_BLOB_BYTES) {
+    if (bytes.length > MAX_SIDE_BYTES) {
       await this.append(binding, { ...event, bytes: bytes.length, gap: "file_too_large" })
       return
     }

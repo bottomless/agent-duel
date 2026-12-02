@@ -37,6 +37,26 @@ export const FROZEN_RECORD_NAME = "frozen.json"
 export const FROZEN_TREE_DIRNAME = "ignored"
 export const READS_LOG_NAME = "log.jsonl"
 export const READS_BLOBS_DIRNAME = "blobs"
+/** Beside a side's log when the record was recovered after the battle (`historical-inputs.ts`). */
+export const RECOVERY_RECORD_NAME = "recovery.json"
+
+/**
+ * Marks a source that was put together after its battle, from what the machine still held. Nothing
+ * under it was taken at the battle's start, so both archives repeat it and say `recovered`.
+ */
+export interface RecoveryRecord {
+  readonly kind: "historical"
+  readonly verification: "unverified"
+  readonly collectedAt: string
+  readonly [detail: string]: unknown
+}
+
+function recoveryRecord(value: unknown): RecoveryRecord | undefined {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return undefined
+  const candidate = value as Partial<RecoveryRecord>
+  if (candidate.kind !== "historical" || typeof candidate.collectedAt !== "string") return undefined
+  return { ...candidate, kind: "historical", verification: "unverified", collectedAt: candidate.collectedAt }
+}
 
 /** The most omissions an archive lists one by one; the counts by reason are always complete. */
 const MAX_LISTED_OMISSIONS = 5_000
@@ -79,6 +99,8 @@ export interface FrozenRecord {
   readonly omitted: readonly InputOmission[]
   /** Ignored roots the contestants were not staged with, as the copy manifest recorded them. */
   readonly notStaged: readonly InputOmission[]
+  /** Present when the roots were recovered after the battle; `frozenAt` is then when they were collected. */
+  readonly recovery?: RecoveryRecord
 }
 
 /** One line of a side's external input log. */
@@ -88,11 +110,17 @@ export interface RecordedInput {
    * `bound`: recording began for the side in this process. `read`: the read tool returned content.
    * `attachment`: a payload the user's message carried. `offered`: an upload the message named,
    * which is recorded as read only when the side opens it. `unrecorded`: a read that kept nothing.
+   * `recovered`: an input found after the battle from the side's stored transcript; its bytes, when
+   * kept, are the file as it stood when collected, not as the side read it. `outcome`: a file the
+   * transcript shows the side created or changed, named without bytes so it is never taken for an input.
    */
-  readonly event: "bound" | "read" | "attachment" | "offered" | "unrecorded"
+  readonly event: "bound" | "read" | "attachment" | "offered" | "unrecorded" | "recovered" | "outcome"
   readonly tool?: string
   /** `authorized`: one of the project's input roots, named in `path` as `input-<n>/…` by its place in the settings. */
-  /** `checkout` and `other` appear only on `unrecorded` events: seen, with no path and no bytes. */
+  /**
+   * `checkout` and `other` appear on `unrecorded` events: seen, with no path and no bytes. A
+   * `recovered` or `outcome` event names a project path under `checkout`, also without bytes.
+   */
   readonly root?: "checkout" | "upload" | "authorized" | "attachment" | "other"
   /** Relative to its root. Never absolute. */
   readonly path?: string
@@ -108,6 +136,10 @@ export interface RecordedInput {
   /** The lines the tool was asked for. */
   readonly window?: { readonly offset?: number; readonly limit?: number }
   readonly gap?: string
+  /** On an `outcome` event. */
+  readonly change?: "created" | "changed"
+  /** On a `recovered` or `outcome` event: where it comes from and what the file looked like when collected. */
+  readonly recovery?: Readonly<Record<string, unknown>>
 }
 
 export function turnKey(turnID: string) {
@@ -148,6 +180,8 @@ export interface StagedInputs {
     readonly notStaged: number
     readonly contentDigest: string
     readonly frozenAt: string
+    /** True when the roots were recovered after the battle and are not its verified starting state. */
+    readonly recovered?: boolean
   }
   readonly exportMs: number
 }
@@ -166,6 +200,10 @@ export interface StagedReads {
     readonly totalBytes: number
     readonly gaps: number
     readonly gapsByReason: Readonly<Record<string, number>>
+    /** True when the record was recovered after the battle from the side's stored transcript. */
+    readonly recovered?: boolean
+    readonly recoveredInputs?: number
+    readonly outcomes?: number
   }
   readonly exportMs: number
 }
@@ -211,13 +249,12 @@ async function scanRoot(input: {
   readonly denied: (file: string) => string | undefined
   readonly limits: EffectiveLimits
   readonly remainingFiles: number
-  readonly remainingBytes: number
 }) {
   const entries: ScannedEntry[] = []
   const omitted: InputOmission[] = []
   let files = 0
   let bytes = 0
-  let refused: "too_many_files" | "total_too_large" | undefined
+  let refused: "too_many_files" | undefined
   const visit = async (relative: string): Promise<void> => {
     if (refused) return
     const absolute = path.join(input.base, ...relative.split("/"))
@@ -265,14 +302,9 @@ async function scanRoot(input: {
       return
     }
     const size = Number(stats.size)
-    if (size > input.limits.maxFileBytes) {
-      omitted.push({ path: relative, reason: "file_too_large", bytes: size })
-      return
-    }
     files++
     bytes += size
     if (files > input.remainingFiles) refused = "too_many_files"
-    else if (bytes > input.remainingBytes) refused = "total_too_large"
     else entries.push({ path: relative, absolute, kind: "file", mode: (0o100000 | permissions).toString(8), size })
   }
   await visit(input.root)
@@ -314,6 +346,10 @@ async function readFrozenRecord(source: string) {
   try {
     const parsed = JSON.parse(text) as FrozenRecord
     if (parsed.format !== "agent-duel-frozen-inputs" || !Array.isArray(parsed.roots)) return undefined
+    // A recovery marker that does not read as one still marks the source: it is never dropped to "frozen".
+    if (parsed.recovery !== undefined) {
+      return { ...parsed, recovery: recoveryRecord(parsed.recovery) ?? { kind: "historical", verification: "unverified", collectedAt: parsed.frozenAt } }
+    }
     return parsed
   } catch {
     return undefined
@@ -359,7 +395,6 @@ export async function exportInputsArchive(input: {
       denied,
       limits,
       remainingFiles: limits.maxFiles - files,
-      remainingBytes: limits.maxTotalBytes - totalBytes,
     })
     if (scanned.refused) {
       omitted.push({ path: root.path, reason: scanned.refused })
@@ -392,6 +427,8 @@ export async function exportInputsArchive(input: {
     notStagedTotal: record.notStaged.length,
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
+    // Said in the archive itself: these roots are what the machine held later, not the battle's start.
+    ...(record.recovery ? { recovered: true, recovery: record.recovery } : {}),
   }
   const digest = createHash("sha256")
   let contentDigest = ""
@@ -454,12 +491,13 @@ export async function exportInputsArchive(input: {
       notStaged: record.notStaged.length,
       contentDigest,
       frozenAt: record.frozenAt,
+      ...(record.recovery ? { recovered: true } : {}),
     },
     exportMs: Math.round(performance.now() - started),
   }
 }
 
-const EVENTS: readonly RecordedInput["event"][] = ["bound", "read", "attachment", "offered", "unrecorded"]
+const EVENTS: readonly RecordedInput["event"][] = ["bound", "read", "attachment", "offered", "unrecorded", "recovered", "outcome"]
 const SHA256_HEX = /^[0-9a-f]{64}$/
 
 /** A log line as this module wrote it, or undefined for anything else. */
@@ -494,6 +532,17 @@ export async function exportReadsArchive(input: {
   const denied = deniedPathMatcher(limits.deniedPaths)
   const log = await readFile(path.join(input.source, READS_LOG_NAME), "utf8").catch(() => undefined)
   const recorded = log !== undefined
+  const recovery = await readFile(path.join(input.source, RECOVERY_RECORD_NAME), "utf8").then(
+    (text) => {
+      try {
+        // A marker that cannot be read still marks the record as recovered.
+        return recoveryRecord(JSON.parse(text)) ?? { kind: "historical" as const, verification: "unverified" as const, collectedAt: "" }
+      } catch {
+        return { kind: "historical" as const, verification: "unverified" as const, collectedAt: "" }
+      }
+    },
+    () => undefined,
+  )
   const lines = (log ?? "").split("\n").filter(Boolean)
   const events: (RecordedInput & { readonly seq: number })[] = []
   const blobs = new Map<string, number>()
@@ -529,16 +578,8 @@ export async function exportReadsArchive(input: {
       withoutBytes("bytes_missing")
       continue
     }
-    if (size > limits.maxFileBytes) {
-      withoutBytes("file_too_large")
-      continue
-    }
     if (blobs.size >= limits.maxFiles) {
       withoutBytes("too_many_files")
-      continue
-    }
-    if (totalBytes + size > limits.maxTotalBytes) {
-      withoutBytes("total_too_large")
       continue
     }
     blobs.set(sha256, size)
@@ -558,6 +599,7 @@ export async function exportReadsArchive(input: {
     gapsByReason: countBy(gaps),
     unsupported: READS_UNSUPPORTED,
     engine: input.engine,
+    ...(recovery ? { recovered: true, recovery } : {}),
   }
   async function* tar(): AsyncGenerator<Buffer> {
     yield* metaEntry(READS_META_NAME, meta)
@@ -594,6 +636,13 @@ export async function exportReadsArchive(input: {
       totalBytes,
       gaps: gaps.length,
       gapsByReason: meta.gapsByReason,
+      ...(recovery
+        ? {
+            recovered: true,
+            recoveredInputs: events.filter((event) => event.event === "recovered").length,
+            outcomes: events.filter((event) => event.event === "outcome").length,
+          }
+        : {}),
     },
     exportMs: Math.round(performance.now() - started),
   }
