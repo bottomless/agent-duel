@@ -5960,6 +5960,61 @@ test("setAgentThinkingOption surfaces a failed state read and keeps the previous
   expect(persisted?.config?.thinkingOptionId).toBe("low");
 });
 
+// The sidebar sorts by latest activity. A provider reporting the model and thinking the agent
+// already runs, as after the same pick is made again, moved the chat to the top.
+test("a model or thinking event moves the activity time only when it changes them", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-selection-echo-"));
+  let session!: TestAgentSession;
+  class EchoClient extends TestAgentClient {
+    override async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+      session = new TestAgentSession(config);
+      return session;
+    }
+  }
+  const manager = new AgentManager({ clients: { codex: new EchoClient() }, logger });
+  try {
+    const snapshot = await manager.createAgent(
+      { provider: "codex", cwd: workdir, model: "gpt-5.4" },
+      undefined,
+      { workspaceId: undefined },
+    );
+    const updatedAt = () => manager.getAgent(snapshot.id)!.updatedAt.getTime();
+    const runtimeInfo = { ...manager.getAgent(snapshot.id)!.runtimeInfo! };
+    const before = updatedAt();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+
+    session.pushEvent({ type: "model_changed", provider: "codex", runtimeInfo });
+    session.pushEvent({
+      type: "thinking_option_changed",
+      provider: "codex",
+      thinkingOptionId: null,
+    });
+    await manager.flush();
+    expect(updatedAt()).toBe(before);
+
+    session.pushEvent({
+      type: "thinking_option_changed",
+      provider: "codex",
+      thinkingOptionId: "high",
+    });
+    await manager.flush();
+    const afterThinking = updatedAt();
+    expect(afterThinking).toBeGreaterThan(before);
+
+    session.pushEvent({
+      type: "model_changed",
+      provider: "codex",
+      runtimeInfo: { ...runtimeInfo, model: "gpt-5.5", thinkingOptionId: "high" },
+    });
+    await manager.flush();
+    expect(updatedAt()).toBeGreaterThan(afterThinking);
+  } finally {
+    for (const agent of manager.listAgents()) await manager.closeAgent(agent.id);
+    await manager.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("session config drift events update state through the stream channel", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-session-config-events-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
