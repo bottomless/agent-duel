@@ -65,8 +65,22 @@ import { Form } from "@opencode/schema/form"
 const QuestionID = Form.ID
 import { hostRepoPath, isolatedRoot, Worktree } from "@/worktree"
 import { TRASH_DIRNAME } from "@/util/discard-tree"
-import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { checkoutStatePath, LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
+import { renameRetrying } from "@/util/rename-retry"
+import { systemOneDriveLocalState, type OneDriveStatus, type ProjectState } from "@/worktree/onedrive"
+import { isExcludedAttributes } from "@/worktree/onedrive/exclusion"
+import { enableFallback } from "@/worktree/onedrive/fallback"
+import {
+  drainTree,
+  excludeOldCopies,
+  keptEntries,
+  OLD_COPY_PREFIX,
+  oldCopies,
+  removeExcludedTree,
+  swapLocalState,
+} from "@/worktree/onedrive/migration"
+import { windowsNative } from "@/worktree/onedrive/native"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
@@ -911,6 +925,8 @@ const PROJECT_SPARE_TARGET = 2
 const PROJECT_SPARE_MIN_FREE_BYTES = 10_000_000_000
 /** The longest a new chat's first send waits for a prewarm still building its spare pair. */
 const PROJECT_PREWARM_WAIT_MS = 30_000
+/** How often a checkout whose `.agent-duel` OneDrive syncs is tried again while it is busy. */
+const LOCAL_STATE_MOVE_RETRY_MS = 2 * 60_000
 
 /**
  * Whether a repository keeps a spare pair for its next new chat (`ensureProjectSpares`). On by
@@ -1417,6 +1433,10 @@ export interface Interface {
   readonly trimEnvironments: (keep: number, volumeOf?: string) => Effect.Effect<ArenaEnvironmentTrim, Error>
   /** Build a repository's spare pair for its first battle in the background; see `prewarmProject`. */
   readonly prewarmProject: (directory: string) => Effect.Effect<void, Error>
+  /** Whether Agent Duel's OneDrive rule is in place, for the app's one-time line; Windows only. */
+  readonly oneDriveStatus: () => Effect.Effect<OneDriveStatus, Error>
+  /** Take Agent Duel's OneDrive rule back; finishes in the background. */
+  readonly undoOneDrive: () => Effect.Effect<OneDriveStatus, Error>
   readonly snapshot: (chatID: string, afterSequence?: number) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly turn: (turnID: string, afterSequence?: number) => Effect.Effect<ReturnType<typeof project>, Error>
   /** One of a run's parts whole; a snapshot sends its large fields shortened (`withPartPreviews`). */
@@ -1895,7 +1915,9 @@ export const layer: Layer.Layer<
       return {
         tmp: ArenaContestant.tmpDirectory(sessionID),
         readOnly: spellings(repositoryRoot),
-        blocked: spellings(localStatePath(repositoryRoot)),
+        // The checkout's own `.agent-duel` too, when the state moved to the fallback: New worktree
+        // folders made before the move stay there.
+        blocked: [...new Set([localStatePath(repositoryRoot), checkoutStatePath(repositoryRoot)])].flatMap(spellings),
         own: [...spellings(worktree), ...spellings(hostRepoPath(worktree))],
       } satisfies ArenaContestant.Sandbox
     }
@@ -7458,6 +7480,9 @@ export const layer: Layer.Layer<
       // the same chat lock that warming uses, so startup cannot wait on itself.
       const receivedAt = Date.now()
       const store = yield* available()
+      // Before anything puts a worktree in the checkout's state: OneDrive may need to exclude it first.
+      const starting = yield* promise(() => store.chat(id))
+      if (starting) yield* ensureLocalState(starting.repository.root)
       const lock = turnStartLock(id)
       // A skipped decided index starts the admission again on the next one, a few times at most.
       const admission = startTurnUnlocked(
@@ -8768,6 +8793,11 @@ export const layer: Layer.Layer<
      * battles (`forkProjectSpares`).
      */
     const prewarmProject = Effect.fn("Arena.prewarmProject")(function* (directory: string) {
+      // A project added in OneDrive gets its rule and its excluded `.agent-duel` now, before its first battle.
+      yield* ensureLocalState(directory).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Arena could not settle a project's local state", { cause })),
+        Effect.forkIn(scope),
+      )
       if (!projectSparesEnabled()) return
       const store = yield* available()
       const inspected = yield* Effect.exit(withGit(inspectCanonical(directory)))
@@ -8814,6 +8844,253 @@ export const layer: Layer.Layer<
         ),
         true,
       )
+    })
+
+    /**
+     * OneDrive on Windows (`worktree/onedrive`): settle where a checkout's state lives before a
+     * battle puts anything there, move a `.agent-duel` OneDrive already syncs once the checkout is
+     * idle, and delete what a move left behind slowly enough that OneDrive never asks the user.
+     */
+    const oneDrive = systemOneDriveLocalState((message, fields) => console.info(`[arena] ${message}`, fields ?? {}))
+    const localStateMoves = new Map<string, Fiber.Fiber<void>>()
+    const oldCopyDrains: string[] = []
+    let oldCopyDrainer: Fiber.Fiber<void> | undefined
+    let oneDriveUndo: Fiber.Fiber<void> | undefined
+
+    const ensureLocalState = Effect.fnUntraced(function* (root: string) {
+      const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
+      if (outcome.kind === "needs-migration") yield* scheduleLocalStateMove(root)
+      return outcome
+    })
+
+    /** Delete old copies one at a time, at the pace OneDrive tolerates; see `drainTree`. */
+    const queueOldCopy = Effect.fnUntraced(function* (directory: string) {
+      if (!oldCopyDrains.includes(directory)) oldCopyDrains.push(directory)
+      if (oldCopyDrainer) return
+      oldCopyDrainer = yield* Effect.gen(function* () {
+        const files = yield* Effect.promise(() => windowsNative())
+        if (!files) return
+        while (oldCopyDrains.length > 0) {
+          const next = oldCopyDrains[0]!
+          const outcome = yield* Effect.promise(() => drainTree(next, { files }))
+          yield* Effect.logInfo("Arena deleted part of an old .agent-duel copy", { directory: next, ...outcome })
+          oldCopyDrains.shift()
+        }
+      }).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Arena could not delete an old .agent-duel copy", { cause })),
+        Effect.ensuring(Effect.sync(() => (oldCopyDrainer = undefined))),
+        Effect.forkIn(scope),
+      )
+    })
+
+    /**
+     * Everything Arena keeps in a checkout's state, given up so the state can move: every chat's
+     * worktrees and the repository's spare pair. Nothing is given up unless every chat can let go,
+     * so a busy chat leaves the others warm.
+     */
+    const releaseCheckoutState = Effect.fnUntraced(function* (store: Store, root: string) {
+      const identity = directoryIdentity(root)
+      const chats = (yield* promise(() => store.chats.find({}).toArray())).filter(
+        (chat) =>
+          chat.status !== "archived" && !chat.checkoutEvicted && directoryIdentity(chat.repository.root) === identity,
+      )
+      for (const chat of chats) {
+        if (chat.status === "failed") continue
+        if (chat.status !== "ready" || chat.activeTurnID) return { released: false, reason: `a chat is ${chat.status}` }
+        if (watchedChats.has(chat._id)) return { released: false, reason: "the app shows a chat" }
+        if (waitingStarts.has(chat._id)) return { released: false, reason: "a send is waiting" }
+        if (activeNormalTurns.active(chat.canonicalSessionID)) return { released: false, reason: "an agent is working" }
+      }
+      for (const chat of chats) {
+        if (chat.status === "failed") continue
+        const outcome = yield* releaseChatEnvironments(store, chat._id)
+        if (outcome.kind === "kept") return { released: false, reason: outcome.reason }
+      }
+      const spares = projectSpareState(store)
+      const build = spares.builds.get(identity)
+      if (build) yield* Fiber.interrupt(build.fiber)
+      const owner: SlotOwner = { _id: `project:${identity}`, repository: { root } }
+      for (const directory of spares.ready.get(identity) ?? []) yield* retireSlot(owner, directory).pipe(Effect.ignore)
+      spares.ready.delete(identity)
+      spares.cleared.delete(identity)
+      return { released: true, reason: undefined }
+    })
+
+    /**
+     * Move a checkout's state out of OneDrive's sync. With nothing but Arena's own worktrees there,
+     * the synced folder is renamed away and an excluded one made in its place (`swapLocalState`).
+     * Worktrees the user made with New worktree stay where they are, and Arena's part moves to the
+     * fallback instead, as everything does once the user has undone the rule. An excluded folder
+     * never reached the cloud, so what it holds is deleted at once; a synced one is drained slowly.
+     */
+    const moveLocalState = Effect.fnUntraced(function* (root: string) {
+      const store = yield* available()
+      const files = yield* Effect.promise(() => windowsNative())
+      if (!files) return { done: true, reason: "not Windows" }
+      const state = join(root, LOCAL_STATE_DIRNAME)
+      const present = yield* Effect.promise(() =>
+        lstat(state).then(
+          () => true,
+          () => false,
+        ),
+      )
+      const undo = yield* Effect.promise(() => oneDrive.undoRequested())
+      const excluded = isExcludedAttributes(files.attributes(state))
+      if (!present || (excluded && !undo)) return { done: true, reason: "nothing to move" }
+      const released = yield* releaseCheckoutState(store, root)
+      if (!released.released) return { done: false, reason: released.reason }
+      const kept = yield* Effect.promise(() => keptEntries(state))
+      const commonGitDir = yield* canonicalCommonDir({
+        _id: `project:${directoryIdentity(root)}`,
+        repository: { root },
+      })
+      const account = (yield* Effect.promise(() => oneDrive.projects())).find(
+        (project) => directoryIdentity(project.checkout) === directoryIdentity(root),
+      )?.account
+      const record = (projectState: ProjectState) =>
+        account ? Effect.promise(() => oneDrive.recordProject(root, account, projectState)) : Effect.void
+      if (!excluded && kept.length === 0 && !undo) {
+        const swapped = yield* withRepositoryMutation(
+          commonGitDir,
+          Effect.promise(async () => {
+            await excludeOldCopies(commonGitDir)
+            return swapLocalState(root, { files })
+          }),
+        )
+        if (swapped.kind === "postponed") return { done: false, reason: swapped.reason }
+        if (swapped.kind === "not-excluded") {
+          yield* Effect.promise(() => enableFallback(root))
+          yield* record("fallback")
+        } else yield* record("excluded")
+        oneDrive.forget(root)
+        yield* queueOldCopy(swapped.old)
+        return { done: true, reason: swapped.kind }
+      }
+      const old = yield* withRepositoryMutation(
+        commonGitDir,
+        Effect.promise(async () => {
+          await enableFallback(root)
+          const top = (await readdir(state).catch(() => [] as string[])).filter(
+            (name) => name !== "worktrees" && !kept.includes(name),
+          )
+          const pool = (await readdir(join(state, "worktrees")).catch(() => [] as string[]))
+            .filter((name) => !kept.includes(`worktrees/${name}`))
+            .map((name) => join("worktrees", name))
+          const rebuildable = [...top, ...pool]
+          if (excluded) {
+            for (const entry of rebuildable) await removeExcludedTree(join(state, entry))
+            if (kept.length === 0) await removeExcludedTree(state)
+            return undefined
+          }
+          const destination = join(root, `${OLD_COPY_PREFIX}${Date.now()}`)
+          await excludeOldCopies(commonGitDir)
+          if (kept.length === 0) {
+            await renameRetrying(state, destination)
+            return destination
+          }
+          for (const entry of rebuildable) {
+            await mkdir(dirname(join(destination, entry)), { recursive: true })
+            await renameRetrying(join(state, entry), join(destination, entry))
+          }
+          return destination
+        }),
+      )
+      yield* record("fallback")
+      oneDrive.forget(root)
+      if (old) yield* queueOldCopy(old)
+      return { done: true, reason: kept.length > 0 ? "kept user worktrees" : "fallback" }
+    })
+
+    /** Try `moveLocalState` until it is done, every few minutes while the checkout is busy. */
+    const scheduleLocalStateMove = Effect.fnUntraced(function* (root: string) {
+      const key = directoryIdentity(root)
+      if (localStateMoves.has(key)) return
+      const fiber = yield* Effect.gen(function* () {
+        for (;;) {
+          const outcome = yield* moveLocalState(root).pipe(
+            Effect.catchCause((cause) => Effect.succeed({ done: false, reason: Cause.pretty(cause) })),
+          )
+          yield* Effect.logInfo("Arena OneDrive state move", { root, ...outcome })
+          if (outcome.done) return
+          yield* Effect.sleep(Duration.millis(LOCAL_STATE_MOVE_RETRY_MS))
+        }
+      }).pipe(Effect.ensuring(Effect.sync(() => localStateMoves.delete(key))), Effect.forkIn(scope))
+      localStateMoves.set(key, fiber)
+    })
+
+    /**
+     * After a restart: settle every checkout a chat battles in, resume moves and deletions an
+     * earlier process did not finish, and finish an Undo still waiting.
+     */
+    const resumeOneDrive = Effect.fnUntraced(function* (store: Store) {
+      if (!(yield* Effect.promise(() => windowsNative()))) return
+      const chats = (yield* promise(() => store.chats.find({}).toArray())).filter(
+        (chat) => chat.status !== "archived" && !chat.checkoutEvicted,
+      )
+      const roots = new Map<string, string>()
+      for (const chat of chats) roots.set(directoryIdentity(chat.repository.root), chat.repository.root)
+      for (const project of yield* Effect.promise(() => oneDrive.projects())) {
+        roots.set(directoryIdentity(project.checkout), project.checkout)
+      }
+      for (const root of roots.values()) {
+        for (const old of yield* Effect.promise(() => oldCopies(root))) yield* queueOldCopy(old)
+      }
+      if (yield* Effect.promise(() => oneDrive.undoRequested())) {
+        if ((yield* Effect.promise(() => oneDrive.status())).undo === "pending") yield* startOneDriveUndo()
+        return
+      }
+      for (const root of roots.values()) {
+        if (
+          yield* Effect.promise(() =>
+            lstat(root).then(
+              () => false,
+              () => true,
+            ),
+          )
+        )
+          continue
+        yield* ensureLocalState(root)
+      }
+    })
+
+    /**
+     * Undo the rule: first take Arena's worktrees out of every excluded `.agent-duel` (they would
+     * upload the moment OneDrive stops excluding them) and point those checkouts at the fallback,
+     * then remove the rule and restart OneDrive. A busy checkout holds the last step back; the
+     * Undo finishes once it is idle, after a restart too.
+     */
+    const startOneDriveUndo = Effect.fnUntraced(function* () {
+      yield* Effect.promise(() => oneDrive.requestUndo())
+      if (oneDriveUndo) return
+      oneDriveUndo = yield* Effect.gen(function* () {
+        for (;;) {
+          let waiting = 0
+          for (const project of yield* Effect.promise(() => oneDrive.projects())) {
+            if (project.state === "fallback") continue
+            const outcome = yield* moveLocalState(project.checkout).pipe(
+              Effect.catchCause((cause) => Effect.succeed({ done: false, reason: Cause.pretty(cause) })),
+            )
+            yield* Effect.logInfo("Arena OneDrive undo move", { root: project.checkout, ...outcome })
+            if (!outcome.done) waiting++
+          }
+          if (waiting === 0) break
+          yield* Effect.sleep(Duration.millis(LOCAL_STATE_MOVE_RETRY_MS))
+        }
+        yield* Effect.promise(() => oneDrive.finishUndo())
+      }).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Arena could not undo the OneDrive rule", { cause })),
+        Effect.ensuring(Effect.sync(() => (oneDriveUndo = undefined))),
+        Effect.forkIn(scope),
+      )
+    })
+
+    const oneDriveStatus = Effect.fn("Arena.oneDriveStatus")(function* () {
+      return yield* Effect.promise(() => oneDrive.status())
+    })
+
+    const undoOneDrive = Effect.fn("Arena.undoOneDrive")(function* () {
+      yield* startOneDriveUndo()
+      return yield* Effect.promise(() => oneDrive.status())
     })
 
     /**
@@ -10952,7 +11229,10 @@ export const layer: Layer.Layer<
         { concurrency: 1, discard: true },
       )
       // In the background: recovery gates every call, and a failure only leaves the send to refresh.
-      yield* rewarmLatestPair(store).pipe(
+      // OneDrive goes first, since the re-warm builds worktrees in the checkouts it settles.
+      yield* resumeOneDrive(store).pipe(
+        Effect.catchCause((cause) => Effect.logWarning("Arena could not resume its OneDrive work", { cause })),
+        Effect.andThen(rewarmLatestPair(store)),
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not re-warm the latest pair after a restart", { cause }),
         ),
@@ -13160,6 +13440,8 @@ export const layer: Layer.Layer<
       releaseCheckout,
       trimEnvironments,
       prewarmProject,
+      oneDriveStatus,
+      undoOneDrive,
       snapshot,
       turn: turnSnapshot,
       runPart,

@@ -2736,6 +2736,16 @@ export const es: TranslationResources = {
     rename: "Rebautizar",
     saving: "Guardando...",
   },
+  oneDrive: {
+    callout: {
+      title: "Le dijimos a OneDrive que no sincronice las carpetas .agent-duel",
+      description:
+        "Guardan los worktrees de las batallas, que cambian todo el tiempo. Los archivos de tu proyecto se siguen sincronizando.",
+      undo: "Deshacer",
+    },
+    undone:
+      "Agent Duel está sacando sus archivos de trabajo de OneDrive. La regla de OneDrive se quitará cuando termine.",
+  },
   sidebarCallout: {
     dismiss: "Despedir",
   },

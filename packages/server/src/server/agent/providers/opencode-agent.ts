@@ -2,7 +2,10 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { applyProviderOptionsPatch } from "../option-controls.js";
 import { assertChangesAreLive, validateProviderOptions } from "../provider-options.js";
 import { ArenaSessionActivitySchema } from "@getpaseo/protocol/arena/activity";
-import { ArenaEnvironmentTrimSchema } from "@getpaseo/protocol/arena/rpc-schemas";
+import {
+  ArenaEnvironmentTrimSchema,
+  ArenaOneDriveStatusSchema,
+} from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   parseOpenCodeTodoList,
   parseOpenCodeTodoWriteState,
@@ -1774,6 +1777,25 @@ export class OpenCodeAgentClient implements AgentClient {
   ): Promise<ArenaCheckoutCleanupSource | null> {
     if (!this.arenaMode) return null;
     let acquisition = await this.serverManager.acquireCurrent();
+    const oneDrive = async (path: string, method: "GET" | "POST" = "GET"): Promise<unknown> => {
+      const current = await this.serverManager.acquireCurrent();
+      await acquisition.release();
+      acquisition = current;
+      const response = await fetch(new URL(path, acquisition.server.url), {
+        method,
+        headers: {
+          Accept: "application/json",
+          "x-opencode-directory": openCodeDirectoryHeader(sourceRepoRoot),
+          "x-paseo-control-token": acquisition.server.controlToken,
+        },
+        signal: AbortSignal.timeout(30_000),
+      });
+      if (!response.ok) {
+        const detail = await response.text().catch(() => "");
+        throw new Error(`Arena OneDrive request failed with status ${response.status}: ${detail}`);
+      }
+      return response.json();
+    };
     const request = async (operation: "inspect" | "prepare" | "release", worktreeRoot: string) => {
       const current = await this.serverManager.acquireCurrent();
       await acquisition.release();
@@ -1856,6 +1878,10 @@ export class OpenCodeAgentClient implements AgentClient {
         }
         return ArenaEnvironmentTrimSchema.parse(await response.json());
       },
+      oneDriveStatus: async () =>
+        ArenaOneDriveStatusSchema.parse(await oneDrive("/arena/onedrive")),
+      undoOneDrive: async () =>
+        ArenaOneDriveStatusSchema.parse(await oneDrive("/arena/onedrive/undo", "POST")),
       close: () => acquisition.release(),
     };
   }

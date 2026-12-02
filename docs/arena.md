@@ -636,7 +636,8 @@ The checkout is the one the workspace was created in. The new-workspace screen's
 decides which: Local runs in the source checkout, switched to the picked branch, and New worktree
 cuts a worktree at the picked ref with a detached HEAD, seeded with the checkout's ignored content
 the way a contestant is. That worktree lives at `<project>/.agent-duel/worktrees/<id>`, in the same
-excluded directory as the contestants, so deleting the project deletes everything it produced.
+excluded directory as the contestants, so deleting the project deletes everything it produced. A
+Windows checkout whose state moved out of OneDrive is the exception; see below.
 No branch is created or checked out, so the ref can already be checked out elsewhere; "Create branch
 here" in the workspace menu gives the worktree a branch once its work is worth keeping.
 
@@ -678,6 +679,48 @@ original beside them has the same bytes (`excludeSyncConflictCopies` in `arena/g
 `add -A` would carry the secret into a result and on into the checkout. A nested directory left
 with only its ignored original still prepares; it needs no public placeholder file. Already tracked
 files with similar names stay part of the battle.
+
+On Windows, OneDrive has no attribute that works. Synced, the pool's churn failed git with `EBUSY`
+and `EPERM`, OneDrive set its tracked folders ReadOnly, its mass-delete prompt came up, and it uploaded
+gigabytes. Junctions, symlinks, attributes and the Cloud Files excluded pin all failed; OneDrive
+follows a junction and uploads through it. What works is OneDrive's own, undocumented ignore file,
+`%LOCALAPPDATA%\Microsoft\OneDrive\settings\<account>\odignore.txt`, so the engine manages
+`.agent-duel` through it (`worktree/onedrive/`) before a turn or a project prewarm first touches a
+checkout's state:
+
+- **Rule.** A `.agent-duel` line under `# OneDrive-ODIgnore: folders` in the file of the account that
+  syncs the checkout. A plain name matches at any depth; `|name|` does not. The edit keeps every
+  other line byte for byte. OneDrive reads the file only at start, so the engine restarts it once per
+  account (`/shutdown`, wait for `OneDrive.Sync.Service.exe` too, kill what is left, start with
+  `/background`). The registry can keep a `Business1` key for an account that was never set up, so
+  only an account with a settings folder counts.
+- **Check.** The rule covers only folders created after OneDrive loaded it. The engine creates the
+  folder and waits for both pin attributes together (`0x180000`, Explorer's "excluded"). When they
+  never come, the checkout's state moves to `%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel`
+  for good. `localStatePath` is the one place that answers where the state lives, and the daemon
+  reads the same `checkout` record (`packages/server/src/utils/local-state-fallback.ts`), so a New
+  worktree lands beside the pool. The path keeps its `.agent-duel` segment because the sandbox, the
+  transcript rewrite and the app find a pool by that segment. Change the layout on both sides together.
+- **Migration.** A `.agent-duel` OneDrive already syncs stays synced, and so does any synced folder
+  renamed to that name. Once no battle is running in the checkout, the engine releases its chats and
+  spares, renames the folder to `.agent-duel-old-<ms>`, waits for the renamed folder's `InSyncState`
+  to drop and come back (1.3 to 2 s), and creates the new one. Created sooner, OneDrive takes the new
+  folder for the renamed one and keeps syncing it. A checkout holding the user's own New worktree
+  worktrees moves to the fallback instead, and only Arena's rebuildable pool is moved aside. The old
+  copy is deleted 50 files every 30 s and one folder every 8 s, under the mass-delete prompt's
+  thresholds (100 files, 2 folders). Old copies are found by name at startup, so a restart resumes.
+  Until then an old copy sits in the checkout, so an `info/exclude` line keeps it out of git and
+  `isLocalStateEntry` keeps it out of the ignored-content copy, or it would land in a battle's base.
+- **Undo.** The app says once that the rule went in and offers Undo. Removing the rule alone makes
+  OneDrive upload everything it had excluded. So Undo first sends every project's state to the
+  fallback, deleting the rebuildable pool while it is still excluded, then takes the rule out (and
+  the file, when the engine created it and nothing else is in it) and restarts OneDrive. The user's
+  New worktree worktrees left inside a checkout sync again, as they did before. Nothing adds the
+  rule back after an Undo.
+
+A synced folder is ReadOnly, and git's `rmdir` does not clear the bit, so on Windows both the engine
+and the daemon delete a worktree with Node's `rm` and then run `git worktree prune` instead of
+`git worktree remove`.
 
 A slot serves one generation at a time, at that generation's path, `generation-<n>-<side>`. `n`
 counts from 1 so the directory reads as the turn number the UI shows; turn indices stay 0-based in

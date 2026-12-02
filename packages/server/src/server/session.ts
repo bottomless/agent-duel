@@ -69,6 +69,7 @@ import { homedir } from "node:os";
 import { CLIENT_CAPS, type ClientCapability } from "@getpaseo/protocol/client-capabilities";
 import type {
   ArenaEnvironmentStatus,
+  ArenaOneDriveStatus,
   ArenaEnvironmentTrim,
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
@@ -601,6 +602,8 @@ export interface SessionOptions {
   preserveArchivedWorktree?: ArchiveDependencies["preserveWorktree"];
   trimArenaEnvironments?: (keep: number) => Promise<ArenaEnvironmentTrim>;
   getArenaEnvironmentStatus?: () => Promise<ArenaEnvironmentStatus>;
+  getArenaOneDriveStatus?: () => Promise<ArenaOneDriveStatus>;
+  undoArenaOneDrive?: () => Promise<ArenaOneDriveStatus>;
   waitForWorkspaceCleanupReady?: () => Promise<void>;
   publishScriptStatusUpdate?: (message: ScriptStatusUpdateMessage) => void;
   logger: pino.Logger;
@@ -912,6 +915,8 @@ export class Session {
   private readonly trimArenaEnvironments: SessionOptions["trimArenaEnvironments"];
   private readonly preserveArchivedWorktree: SessionOptions["preserveArchivedWorktree"];
   private readonly getArenaEnvironmentStatus: SessionOptions["getArenaEnvironmentStatus"];
+  private readonly getArenaOneDriveStatus: SessionOptions["getArenaOneDriveStatus"];
+  private readonly undoArenaOneDrive: SessionOptions["undoArenaOneDrive"];
   private readonly arenaByok: ArenaByokService | null;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -1069,6 +1074,8 @@ export class Session {
     this.trimArenaEnvironments = options.trimArenaEnvironments;
     this.preserveArchivedWorktree = options.preserveArchivedWorktree;
     this.getArenaEnvironmentStatus = options.getArenaEnvironmentStatus;
+    this.getArenaOneDriveStatus = options.getArenaOneDriveStatus;
+    this.undoArenaOneDrive = options.undoArenaOneDrive;
     this.arenaByok = options.arenaByok ?? null;
     this.browserToolsBroker = options.browserToolsBroker;
     this.clientId = clientId;
@@ -3429,6 +3436,9 @@ export class Session {
         return this.handleArenaEnvironmentsTrimRequest(msg);
       case "arena.environments.get_status.request":
         return this.handleArenaEnvironmentsStatusRequest(msg);
+      case "arena.onedrive.get_status.request":
+      case "arena.onedrive.undo.request":
+        return this.handleArenaOneDriveRequest(msg);
       default:
         return undefined;
     }
@@ -3451,6 +3461,36 @@ export class Session {
           requestId: msg.requestId,
           status: null,
           error: getErrorMessageOr(error, "Storage status is unavailable"),
+        },
+      });
+    }
+  }
+
+  private async handleArenaOneDriveRequest(
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "arena.onedrive.get_status.request" | "arena.onedrive.undo.request" }
+    >,
+  ): Promise<void> {
+    const type =
+      msg.type === "arena.onedrive.undo.request"
+        ? "arena.onedrive.undo.response"
+        : "arena.onedrive.get_status.response";
+    try {
+      const run =
+        msg.type === "arena.onedrive.undo.request"
+          ? this.undoArenaOneDrive
+          : this.getArenaOneDriveStatus;
+      if (!run) throw new Error("The OneDrive setting is not available");
+      const status = await run();
+      this.emit({ type, payload: { requestId: msg.requestId, status, error: null } });
+    } catch (error) {
+      this.emit({
+        type,
+        payload: {
+          requestId: msg.requestId,
+          status: null,
+          error: getErrorMessageOr(error, "The OneDrive setting is unavailable"),
         },
       });
     }

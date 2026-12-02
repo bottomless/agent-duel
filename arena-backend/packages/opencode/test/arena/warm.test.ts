@@ -14,6 +14,7 @@ describe("Arena warm copies", () => {
           ".git/worktrees/x",
           ".agent-duel/",
           ".agent-duel/worktrees/a",
+          ".agent-duel-old-1764600000000/",
         ].join("\0"),
       ),
     ).toEqual(["node_modules", ".env"])

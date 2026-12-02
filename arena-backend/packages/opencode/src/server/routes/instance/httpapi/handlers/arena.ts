@@ -158,6 +158,8 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("prewarmProject", (ctx) =>
         map(arena.prewarmProject(ctx.payload.root).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
       )
+      .handle("oneDriveStatus", () => map(arena.oneDriveStatus()))
+      .handle("undoOneDrive", () => map(arena.undoOneDrive()))
       .handle("seedWorktree", (ctx) =>
         map(
           Effect.tryPromise({

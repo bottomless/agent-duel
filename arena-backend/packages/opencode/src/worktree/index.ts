@@ -1008,7 +1008,7 @@ export const layer: Layer.Layer<
           const attempts = process.platform === "win32" ? 50 : 5
           for (const attempt of Array.from({ length: attempts }, (_, i) => i)) {
             try {
-              await fsp.rm(target, { recursive: true, force: true })
+              await fsp.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
               return
             } catch (error) {
               if (attempt === attempts - 1) throw error
@@ -1248,9 +1248,15 @@ export const layer: Layer.Layer<
         return true
       }
 
-      const removed = yield* git(["worktree", "remove", "--force", entry.path], {
-        cwd: repo,
-      })
+      // On Windows OneDrive marks the folders it syncs ReadOnly, and git's rmdir does not clear the
+      // bit, so git removes the files and fails on the folders. Delete the tree here instead (rm
+      // clears it) and let prune drop the admin entry.
+      const removed =
+        process.platform === "win32"
+          ? yield* cleanDirectory(entry.path).pipe(Effect.andThen(git(["worktree", "prune"], { cwd: repo })))
+          : yield* git(["worktree", "remove", "--force", entry.path], {
+              cwd: repo,
+            })
       if (removed.code !== 0) {
         const next = yield* git(["worktree", "list", "--porcelain"], { cwd: repo })
         if (next.code !== 0) {
@@ -1324,7 +1330,9 @@ export const layer: Layer.Layer<
           // turn does, so the caller is a user waiting on a prompt, and the tree being cleared
           // is the previous turn's — a hundred thousand files they have no reason to wait for.
           if (!(yield* discardDirectory(entry.path))) {
-            yield* git(["worktree", "remove", "--force", entry.path], { cwd: repo })
+            // ReadOnly folders from OneDrive stop git's rmdir; see `remove`.
+            if (process.platform === "win32") yield* cleanDirectory(entry.path)
+            else yield* git(["worktree", "remove", "--force", entry.path], { cwd: repo })
           }
         }
       }

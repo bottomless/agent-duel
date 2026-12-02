@@ -159,6 +159,10 @@ import {
   ArenaEnvironmentsTrimResponseSchema,
   ArenaEnvironmentsGetStatusRequestSchema,
   ArenaEnvironmentsGetStatusResponseSchema,
+  ArenaOneDriveGetStatusRequestSchema,
+  ArenaOneDriveGetStatusResponseSchema,
+  ArenaOneDriveUndoRequestSchema,
+  ArenaOneDriveUndoResponseSchema,
 } from "./arena/rpc-schemas.js";
 import { BrowserAutomationHostCapabilitySchema } from "./browser-automation/capabilities.js";
 import {
@@ -3782,6 +3786,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ArenaRunPermissionReplyRequestSchema,
   ArenaEnvironmentsTrimRequestSchema,
   ArenaEnvironmentsGetStatusRequestSchema,
+  ArenaOneDriveGetStatusRequestSchema,
+  ArenaOneDriveUndoRequestSchema,
   VoiceAudioChunkMessageSchema,
   AbortRequestMessageSchema,
   AudioPlayedMessageSchema,
@@ -7697,6 +7703,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArenaRunPermissionReplyResponseSchema,
   ArenaEnvironmentsTrimResponseSchema,
   ArenaEnvironmentsGetStatusResponseSchema,
+  ArenaOneDriveGetStatusResponseSchema,
+  ArenaOneDriveUndoResponseSchema,
   PluginCatalogGetResponseSchema,
   PluginListResponseSchema,
   PluginLogsGetResponseSchema,
