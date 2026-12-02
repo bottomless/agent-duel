@@ -524,14 +524,15 @@ export class SnapshotJobs {
     ).get(job.turnID, job.chatID, this.scope.accountID, job.projectID)
   }
 
-  /** The next job this partition may work on, base jobs first. */
+  /** Live jobs take priority. Finish older historical captures first so their follow-ups can reuse them. */
   next(now: number) {
     return (
       this.database
         .query<SnapshotJob, [string, number]>(
           `SELECT ${columns} FROM arena_snapshot_jobs
           WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')
-          AND next_attempt <= ? ORDER BY recovery IS NOT NULL, CASE kind WHEN 'base' THEN 0 ELSE 1 END, admitted_at, job_id LIMIT 1`,
+          AND next_attempt <= ? ORDER BY recovery IS NOT NULL, CASE WHEN recovery IS NULL AND kind = 'base' THEN 0 ELSE 1 END,
+          admitted_at, CASE kind WHEN 'base' THEN 0 ELSE 1 END, job_id LIMIT 1`,
         )
         .get(this.scope.partition, now) ?? undefined
     )
