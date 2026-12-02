@@ -23,7 +23,7 @@ export type ProcessControl = {
   /** Run and wait, for `/shutdown`. */
   readonly run: (file: string, args: readonly string[]) => Promise<void>
   /** Start without waiting and without tying the child to Agent Duel's lifetime. */
-  readonly start: (file: string, args: readonly string[]) => void
+  readonly start: (file: string, args: readonly string[]) => Promise<void>
   readonly exists: (file: string) => boolean
   readonly sleep: (ms: number) => Promise<void>
   readonly now: () => number
@@ -80,7 +80,7 @@ export async function restartClient(options: RestartOptions): Promise<RestartOut
       await control.sleep(pollMs)
     }
   }
-  control.start(executable, ["/background"])
+  await control.start(executable, ["/background"])
   return { kind: "restarted", killed: remaining.length }
 }
 
@@ -115,10 +115,24 @@ export function systemProcessControl(env: Readonly<Record<string, string | undef
     run: async (file, args) => {
       await execFileAsync(file, [...args], { windowsHide: true, timeout: 60_000 })
     },
-    start: (file, args) => {
-      // Through `start`, so the client's parent is a cmd that exits at once. Started directly, it
-      // is the engine's child, and the daemon stops the engine with `taskkill /T`, which takes
-      // every descendant with it: quitting Agent Duel would quit OneDrive.
+    start: async (file, args) => {
+      // The daemon stops the engine with `taskkill /T`, which takes every process whose parent PID
+      // is in the tree. Started as the engine's child, the client went with it: quitting Agent Duel
+      // quit OneDrive. Started through a `cmd` that exits at once, it went too once Windows gave
+      // that PID to a process in the tree, minutes later in testing. Through WMI the parent is the
+      // WMI provider host, which keeps running and so keeps its PID. The client still runs in the
+      // user's desktop session.
+      const commandLine = [`"${file}"`, ...args].join(" ").replaceAll("'", "''")
+      const script = `$r = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = '${commandLine}' }; exit $r.ReturnValue`
+      const created = await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+        windowsHide: true,
+        timeout: 30_000,
+      }).then(
+        () => true,
+        () => false,
+      )
+      if (created) return
+      // Without WMI the client still starts, with the PID risk above.
       const child = spawn(env.ComSpec ?? "cmd.exe", ["/d", "/s", "/c", `"start "" "${file}" ${args.join(" ")}"`], {
         detached: true,
         stdio: "ignore",

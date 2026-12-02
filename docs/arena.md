@@ -692,9 +692,12 @@ checkout's state:
   syncs the checkout. A plain name matches at any depth; `|name|` does not. The edit keeps every
   other line byte for byte. OneDrive reads the file only at start, so the engine restarts it once per
   account (`/shutdown`, wait for `OneDrive.Sync.Service.exe` too, kill what is left, start with
-  `/background` through `cmd /c start`). Started as the engine's child, the client died with the
-  engine, because the daemon stops it with `taskkill /T`. The registry can keep a `Business1` key for
-  an account that was never set up, so only an account with a settings folder counts.
+  `/background` through WMI). The daemon stops the engine with `taskkill /T`, which takes every
+  process whose parent PID is in the tree: the client died as the engine's child, and again when
+  started through `cmd /c start` once Windows gave the exited `cmd`'s PID to a process in the tree.
+  Through WMI its parent is the WMI provider host, which keeps running. The registry can keep a
+  `Business1` key for an account that was never set up, so only an account with a settings folder
+  counts.
 - **Check.** The rule covers only folders created after OneDrive loaded it. The engine creates the
   folder and waits for both pin attributes together (`0x180000`, Explorer's "excluded"). When they
   never come, the checkout's state moves to `%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel`

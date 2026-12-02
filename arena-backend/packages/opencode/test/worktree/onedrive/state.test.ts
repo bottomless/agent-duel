@@ -40,7 +40,7 @@ async function machine(tmp: string, options: { running?: boolean; ruleWorks?: bo
       calls.push(args.join(" "))
       running = false
     },
-    start: (_file, args) => {
+    start: async (_file, args) => {
       calls.push(args.join(" "))
       loadedRule = existsSync(path.join(settings, ODIGNORE_FILENAME))
       running = true
