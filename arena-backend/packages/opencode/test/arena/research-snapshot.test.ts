@@ -468,7 +468,9 @@ describe("research snapshot jobs", () => {
 })
 
 describe("research snapshot collector", () => {
-  test("resumes an incremental job and uses the saved checkpoint if its donor expired", async () => {
+  test.each([false, true])("resumes a delta whose donor expired (lazy checkpoint: %s)", async (lazy) => {
+    const fixture = await fixtureRepository()
+    await using _dir = fixture.dir
     await using home = await tmpdir()
     const directory = path.join(home.path, "snapshots")
     const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0 }
@@ -480,7 +482,7 @@ describe("research snapshot collector", () => {
     const full = Buffer.from("larger full checkpoint")
     const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex")
     await mkdir(path.dirname(fullPath), { recursive: true })
-    await writeFile(fullPath, full)
+    if (!lazy) await writeFile(fullPath, full)
     await writeFile(fullPath + ".delta", delta)
     const declarations: Record<string, unknown>[] = []
     const transfer = new SnapshotTransfer({ url: scope.destination, token: "test", fetch: async (_url, init) => {
@@ -492,23 +494,29 @@ describe("research snapshot collector", () => {
       return Response.json({ status: "ready", captureID: "ready", parts: [], partBytes: 1024 })
     } })
     const ref = "refs/battles/test/base"
-    const tree = "1".repeat(40)
+    const tree = fixture.tree
+    const commit = git(fixture.root, ["commit-tree", tree, "-m", "frozen start"])
+    git(fixture.root, ["update-ref", ref, commit])
     const donor = "a".repeat(64)
-    await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: home.path } } as never)
-    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: tree,
+    await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: commit,
       baseSnapshot: { tree, permanentRef: ref } } as never)
     const job = jobs.get(baseJobID("t"))!
     const exclusions = effectiveLimits(policy, [])!.deniedPaths
     const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...exclusions].sort()])).digest("hex")
     jobs.update(job.jobID, job.epoch, { state: "staged", stagedPath: fullPath + ".delta", stagedBytes: delta.length,
-      stagedSha256: sha(delta), stagedMeta: JSON.stringify({ policyDigest, transport: { version: 1, dependencies: [donor], fullBytes: full.length, fullSha256: sha(full) } }) })
+      stagedSha256: sha(delta), stagedMeta: JSON.stringify({ policyDigest, transport: { version: 1, dependencies: [donor], ...(lazy ? { lazy: true } : { fullBytes: full.length, fullSha256: sha(full) }) } }) })
     const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, warn() {} })
     try {
       await collector.flush()
       expect(jobs.get(job.jobID)?.state).toBe("done")
       expect(declarations).toHaveLength(2)
       expect(declarations[0]).toMatchObject({ sha256: sha(delta), incremental: { version: 1, dependencies: [donor] } })
-      expect(declarations[1]).toMatchObject({ sha256: sha(full), bytes: full.length })
+      if (lazy) {
+        expect(declarations[1]?.baseTree).toBe(tree)
+        expect(declarations[1]?.bytes).toBeGreaterThan(0)
+        expect(declarations[1]?.sha256).not.toBe(sha(delta))
+      } else expect(declarations[1]).toMatchObject({ sha256: sha(full), bytes: full.length })
       expect(declarations[1]).not.toHaveProperty("incremental")
       expect(await readdir(path.dirname(fullPath))).toEqual([])
     } finally {
