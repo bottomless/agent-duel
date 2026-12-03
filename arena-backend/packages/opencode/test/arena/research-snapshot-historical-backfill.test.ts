@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 import { connectLocalStore } from "../../src/arena/local-store"
+import { MigrationWorkers } from "../../src/arena/research-snapshot/migration-workers"
 import { HistoricalBackfill } from "../../src/arena/research-snapshot/historical-backfill"
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { SnapshotTransfer, type BackfillStatus } from "../../src/arena/research-snapshot/transfer"
@@ -168,7 +169,7 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
             deniedPaths: [".env*"],
             partBytes: 5 * 2 ** 20,
           })
-        if (body.action === "skip") return Response.json({})
+        if (body.action === "skip") return Response.json({ status: "skipped" })
         if (body.action === "begin") {
           const job = recovered.snapshotJobs!.get(body.side ? body.kind + ":turn:" + body.side : body.kind + ":turn")!
           const bytes = await readFile(job.stagedPath!)
@@ -182,7 +183,9 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
         throw new Error("Unexpected action " + body.action)
       },
     })
+    const workers = new MigrationWorkers(directory, async () => 2)
     const collector = new SnapshotCollector({
+      migrationWorkers: workers,
       directory,
       jobs: recovered.snapshotJobs!,
       sourceID: recovered.sourceID,
@@ -191,6 +194,12 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
     })
     try {
       await collector.flush()
+      expect(recovered.snapshotJobs!.get("side:turn:a")?.state).toBe("pending")
+      const migration = new HistoricalBackfill({
+        directory, worklist, jobs: recovered.snapshotJobs!, transfer, deniedPathsFor: async () => [".env*"],
+        migration: { workers, packageTurn: collector.packageHistoricalTurn.bind(collector) },
+      })
+      expect(await migration.run(signal)).toBe("done")
       expect(recovered.snapshotJobs!.get("side:turn:a")).toMatchObject({ state: "done" })
       expect(declarations.filter((entry) => entry.side === "b")).toHaveLength(0)
       const side = declarations.find((entry) => entry.kind === "side")!

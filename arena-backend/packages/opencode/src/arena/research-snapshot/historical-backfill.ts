@@ -1,3 +1,4 @@
+import type { MigrationTask, MigrationWorkers } from "./migration-workers"
 import type { Database } from "bun:sqlite"
 import { createHash, randomUUID } from "node:crypto"
 import { realpathSync } from "node:fs"
@@ -305,6 +306,33 @@ export class HistoricalWorklist {
     )
   }
 
+  /** Rank before filtering retries so a delayed predecessor keeps its place within the chat. */
+  nextMigration(now: number, busy: readonly string[], backlogLimit: number) {
+    const row = this.database.query<Omit<MigrationTask, "packaging"> & { packaging: number }, [string, string, number, number]>(
+      `WITH unfinished AS (
+        SELECT turn_id, chat_id, MIN(next_attempt) AS due FROM arena_snapshot_jobs
+        WHERE partition = ?1 AND recovery IS NOT NULL
+          AND state IN ('pending','staged','uploading','skipping','cancelling') GROUP BY turn_id, chat_id
+      ), candidates AS (
+        SELECT b.chat_id, b.turn_id, b.turn_index, COALESCE(j.due,b.next_attempt) AS due,
+          j.turn_id IS NOT NULL AS packaging
+        FROM arena_snapshot_backfill b LEFT JOIN unfinished j ON j.turn_id = b.turn_id
+        WHERE b.partition = ?1 AND (b.state IN ('pending','waiting') OR j.turn_id IS NOT NULL)
+        UNION ALL
+        SELECT chat_id, turn_id, NULL, due, 1 FROM unfinished j WHERE NOT EXISTS (
+          SELECT 1 FROM arena_snapshot_backfill b WHERE b.partition = ?1 AND b.turn_id = j.turn_id)
+      ), ranked AS (
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY turn_index IS NULL, turn_index, turn_id) AS position,
+          MAX(packaging) OVER (PARTITION BY chat_id) AS has_jobs FROM candidates
+        WHERE chat_id NOT IN (SELECT value FROM json_each(?2))
+      )
+      SELECT chat_id AS chatID, turn_id AS turnID, packaging FROM ranked
+      WHERE position = 1 AND due <= ?3 AND (has_jobs OR ?4)
+      ORDER BY packaging DESC, chat_id LIMIT 1`
+    ).get(this.partition, JSON.stringify(busy), now, Number(this.jobs.historicalBacklog() < backlogLimit))
+    return row ? { ...row, packaging: Boolean(row.packaging) } : undefined
+  }
+
   /** How many battles are still undecided, due or not. */
   open() {
     return (
@@ -503,6 +531,10 @@ export interface HistoricalBackfillOptions {
   readonly inputs?: HistoricalInputs
   /** Called once jobs were admitted, so the collector looks at them. */
   readonly wake?: () => void
+  readonly migration?: {
+    readonly workers: MigrationWorkers
+    readonly packageTurn: (turnID: string, signal: AbortSignal) => Promise<void>
+  }
   readonly maxBacklog?: number
 }
 
@@ -569,27 +601,34 @@ export class HistoricalBackfill {
     return this.options.worklist.status()
   }
 
-  /** Decides every battle that is due, one at a time. Never throws. */
+  /** Process due historical work until the queue drains, capacity runs out, or a retry is due later. */
   async run(signal: AbortSignal): Promise<BackfillPass> {
     const { worklist, jobs } = this.options
     try {
-      worklist.seed()
-      if (!this.requeued) {
-        this.requeued = true
-        worklist.requeueFailed()
+      const migration = this.options.migration
+      if (migration) {
+        return await migration.workers.exclusive(async (): Promise<BackfillPass> => {
+          this.seed()
+          await migration.workers.drain(signal,
+            busy => worklist.nextMigration(worklist.now(), busy, this.options.maxBacklog ?? DEFAULT_MAX_BACKLOG),
+            async task => {
+              if (task.packaging) return migration.packageTurn(task.turnID, signal)
+              const row = worklist.get(task.turnID)
+              if (row) {
+                await this.prepare(row, signal)
+                await migration.packageTurn(task.turnID, signal)
+              }
+            })
+          return worklist.open() || jobs.historicalBacklog() ? "pending" : "done"
+        }) ?? "pending"
       }
+      this.seed()
       for (;;) {
         if (signal.aborted) return "pending"
         const row = worklist.next(worklist.now())
         if (!row) break
         if (jobs.historicalBacklog() >= (this.options.maxBacklog ?? DEFAULT_MAX_BACKLOG)) return "pending"
-        const key = turnKey(row.turnID)
-        jobs.preparingHistoricalSources.add(key)
-        try {
-          await this.decide(row, signal)
-        } finally {
-          jobs.preparingHistoricalSources.delete(key)
-        }
+        await this.prepare(row, signal)
         await new Promise<void>((resolve) => setImmediate(resolve))
       }
       return worklist.open() === 0 ? "done" : "pending"
@@ -598,6 +637,23 @@ export class HistoricalBackfill {
       // The store closed under the pass, or the table could not be read: the next call starts over.
       if (!signal.aborted) console.warn("[arena-research-snapshot] Historical backfill pass stopped", errorName(error))
       return "pending"
+    }
+  }
+
+  private seed() {
+    this.options.worklist.seed()
+    if (this.requeued) return
+    this.options.worklist.requeueFailed()
+    this.requeued = true
+  }
+
+  private async prepare(row: WorklistRow, signal: AbortSignal) {
+    const key = turnKey(row.turnID)
+    this.options.jobs.preparingHistoricalSources.add(key)
+    try {
+      await this.decide(row, signal)
+    } finally {
+      this.options.jobs.preparingHistoricalSources.delete(key)
     }
   }
 
