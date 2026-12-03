@@ -7,6 +7,7 @@ import {
   ArenaComparisonDiffSchema,
   ArenaComparisonFileDiffSchema,
   ArenaReviewIngestResultSchema,
+  ArenaSummaryConversationSchema,
   ArenaSnapshotSchema,
   type ArenaComparisonDiff,
   type ArenaComparisonFileDiff,
@@ -207,6 +208,23 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
         method: "POST",
         body: { resolution, ...(discardReason ? { discardReason } : {}) },
       }),
+    summaryConversation: (turnId) =>
+      request(
+        `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation`,
+        ArenaSummaryConversationSchema.nullable(),
+      ),
+    sendSummaryMessage: (turnId, prompt, submissionID) =>
+      request(
+        `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation`,
+        ArenaSummaryConversationSchema,
+        { method: "POST", body: { prompt, submissionID } },
+      ),
+    stopSummaryConversation: (turnId) =>
+      request(
+        `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation/stop`,
+        ArenaSummaryConversationSchema.nullable(),
+        { method: "POST" },
+      ),
     retryComparison: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, { method: "POST" }),
     retryResolution: (turnId, mode, answers) =>

@@ -8,13 +8,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import {
-  View,
-  Pressable,
-  Text,
-  StyleSheet as RNStyleSheet,
-  type PressableStateCallbackType,
-} from "react-native";
+import { View, Pressable, Text, StyleSheet as RNStyleSheet } from "react-native";
 import type { TFunction } from "i18next";
 import {
   useState,
@@ -35,7 +29,6 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import {
   controlSizingForLayout,
   TOOLBAR_DISC_GLYPH_SIZES,
-  TOOLBAR_DISC_SIZE,
   TOOLBAR_RINGS,
   toolbarSlot,
 } from "@/components/ui/control-geometry";
@@ -44,7 +37,6 @@ import { usePointerCapabilities } from "@/hooks/pointer-capabilities";
 import { useShallow } from "zustand/shallow";
 import {
   ArrowUp,
-  Square,
   Pencil,
   CircleDot,
   FileText,
@@ -105,9 +97,7 @@ import {
 } from "@/composer/actions";
 import { useToast } from "@/contexts/toast-context";
 import { recordFeedbackMessageSent } from "@/feedback/prompt-store";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { Shortcut } from "@/components/ui/shortcut";
-import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
+import { ComposerStopButton } from "./stop-button";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
 import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
@@ -252,18 +242,6 @@ function resolveCheckoutRemoteUrl(
   checkoutStatus: ReturnType<typeof useCheckoutStatusQuery>["status"],
 ): string | null {
   return checkoutStatus?.remoteUrl ?? null;
-}
-
-function buildCancelButtonStyle(
-  pressed: boolean,
-  isConnected: boolean,
-  isCancellingAgent: boolean,
-): object[] {
-  const pressedStyle = pressed ? styles.discPressed : undefined;
-  const disabled = !isConnected || isCancellingAgent ? styles.buttonDisabled : undefined;
-  return [styles.cancelButton, pressedStyle, disabled].filter((value): value is object =>
-    Boolean(value),
-  );
 }
 
 function buildAgentStateSelector(serverId: string, agentId: string) {
@@ -1065,55 +1043,6 @@ function ComposerForgeBinding({
   return null;
 }
 
-interface ComposerCancelButtonProps {
-  discGlyphSize: number;
-  cancelButtonStyle: (state: PressableStateCallbackType) => object[];
-  handleCancelAgent: () => void;
-  isConnected: boolean;
-  isCancellingAgent: boolean;
-  agentInterruptKeys: ReturnType<typeof useShortcutKeys>;
-  t: TFunction;
-}
-
-function ComposerCancelButton({
-  discGlyphSize,
-  cancelButtonStyle,
-  handleCancelAgent,
-  isConnected,
-  isCancellingAgent,
-  agentInterruptKeys,
-  t,
-}: ComposerCancelButtonProps) {
-  const accessibilityLabel = isCancellingAgent
-    ? t("composer.cancel.cancelingAgent")
-    : t("composer.cancel.stopAgent");
-  const icon = isCancellingAgent ? (
-    <LoadingSpinner size="small" color="white" />
-  ) : (
-    <Square size={discGlyphSize} color="white" fill="white" />
-  );
-  const shortcutNode = agentInterruptKeys ? <Shortcut chord={agentInterruptKeys} /> : null;
-  return (
-    <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger
-        onPress={handleCancelAgent}
-        disabled={!isConnected || isCancellingAgent}
-        accessibilityLabel={accessibilityLabel}
-        accessibilityRole="button"
-        style={cancelButtonStyle}
-      >
-        <View style={styles.cancelButtonDisc}>{icon}</View>
-      </TooltipTrigger>
-      <TooltipContent side="top" align="center" offset={8}>
-        <View style={styles.tooltipRow}>
-          <Text style={styles.tooltipText}>{t("composer.cancel.interrupt")}</Text>
-          {shortcutNode}
-        </View>
-      </TooltipContent>
-    </Tooltip>
-  );
-}
-
 // A plugin modal can refuse to close; the request then tries the cursor anyway and settles.
 const OVERLAY_CLOSE_TIMEOUT_MS = 1_000;
 
@@ -1223,7 +1152,6 @@ function ComposerContentImpl({
   const toast = useToast();
   const toastErrorRef = useRef(toast.error);
   toastErrorRef.current = toast.error;
-  const agentInterruptKeys = useShortcutKeys("agent-interrupt");
   const isDictationReady = useIsDictationReady({
     serverId,
     isConnected,
@@ -2119,33 +2047,16 @@ function ComposerContentImpl({
     [agentId, recall, replaceUserInput, serverId],
   );
 
-  const cancelButtonStyle = useCallback(
-    (state: PressableStateCallbackType) =>
-      buildCancelButtonStyle(state.pressed, isConnected, isCancellingAgent),
-    [isConnected, isCancellingAgent],
-  );
-
   const activeActionContent = useMemo(
     () => (
-      <ComposerCancelButton
-        discGlyphSize={discGlyphSize}
-        cancelButtonStyle={cancelButtonStyle}
-        handleCancelAgent={handleCancelAgent}
-        isConnected={isConnected}
-        isCancellingAgent={isCancellingAgent}
-        agentInterruptKeys={agentInterruptKeys}
-        t={t}
+      <ComposerStopButton
+        iconSize={discGlyphSize}
+        onPress={handleCancelAgent}
+        disabled={!isConnected}
+        stopping={isCancellingAgent}
       />
     ),
-    [
-      agentInterruptKeys,
-      discGlyphSize,
-      cancelButtonStyle,
-      handleCancelAgent,
-      isCancellingAgent,
-      isConnected,
-      t,
-    ],
+    [discGlyphSize, handleCancelAgent, isCancellingAgent, isConnected],
   );
 
   const showContextWindowMeter = shouldShowComposerContextWindow({
@@ -2702,44 +2613,16 @@ const styles = StyleSheet.create((theme: Theme) => ({
     width: "100%",
     gap: theme.spacing[3],
   },
-  cancelButton: {
-    ...toolbarSlot(),
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  cancelButtonDisc: {
-    width: TOOLBAR_DISC_SIZE,
-    height: TOOLBAR_DISC_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.palette.red[600],
-    alignItems: "center",
-    justifyContent: "center",
-  },
   contextWindowMeterSlot: {
     ...toolbarSlot(),
     flexShrink: 0,
     alignItems: "center",
     justifyContent: "center",
   },
-  discPressed: {
-    opacity: 0.7,
-  },
   attachmentTray: {
     flexDirection: "row",
     gap: theme.spacing[2],
     flexWrap: "wrap",
-  },
-  tooltipRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  tooltipText: {
-    fontSize: theme.fontSize.base,
-    color: theme.colors.popoverForeground,
-  },
-  buttonDisabled: {
-    opacity: 0.5,
   },
   queueTrack: {
     flexDirection: "column",

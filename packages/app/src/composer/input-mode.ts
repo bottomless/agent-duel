@@ -1,13 +1,9 @@
 /**
- * What a composer is being used for. `Composer` and `MessageInput` are one
- * component with two jobs, not two components: a terminal prompt still wants
- * the same bordered surface, grow-on-newline, submit button, focus handling,
- * and keyboard shift that a chat message gets.
- *
- * Callers pick a mode and nothing else. What a mode implies lives here, so the
- * two presentations cannot drift apart one prop at a time.
+ * Composer surfaces share editing, sizing, and submission controls. Each purpose
+ * selects its supported affordances here. The summarizing agent accepts text and
+ * uses a fixed read-only tool set, so it has no attachment or agent controls.
  */
-export type ComposerInputMode = "chat" | "terminal";
+export type ComposerInputMode = "chat" | "terminal" | "summary";
 
 export interface ComposerInputModePresentation {
   /** Attachments, dictation/voice, slash-and-@ autocomplete, and the model/mode
@@ -23,6 +19,14 @@ export interface ComposerInputModePresentation {
 }
 
 const PRESENTATION_BY_MODE: Record<ComposerInputMode, ComposerInputModePresentation> = {
+  summary: {
+    showAttachments: false,
+    showVoice: false,
+    showAutocomplete: false,
+    showAgentControls: false,
+    isMonospace: false,
+    accessibilityLabelKey: "composer.input.accessibilityLabel",
+  },
   chat: {
     showAttachments: true,
     showVoice: true,

@@ -2808,6 +2808,7 @@ export class Session {
   ): Promise<void> | undefined {
     return (
       this.dispatchArenaStreamMessage(msg, source) ??
+      this.dispatchArenaSummaryMessage(msg) ??
       this.dispatchArenaMessage(msg, source) ??
       this.dispatchArenaRunMessage(msg) ??
       this.dispatchArenaEnvironmentsMessage(msg) ??
@@ -3374,6 +3375,17 @@ export class Session {
       }
       case "arena.byok.key.set.request":
         return this.handleArenaByokKeySet(msg);
+      default:
+        return undefined;
+    }
+  }
+
+  private dispatchArenaSummaryMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+    switch (msg.type) {
+      case "arena.summary.get.request":
+      case "arena.summary.send.request":
+      case "arena.summary.stop.request":
+        return this.handleArenaRequest(msg);
       default:
         return undefined;
     }
@@ -6052,6 +6064,34 @@ export class Session {
           this.emit({
             type: "arena.turn.resolve_stop.response",
             payload: { requestId: msg.requestId, snapshot: result },
+          });
+          return;
+        }
+        case "arena.summary.get.request": {
+          const conversation = await arena.summaryConversation(msg.turnId);
+          this.emit({
+            type: "arena.summary.get.response",
+            payload: { requestId: msg.requestId, conversation },
+          });
+          return;
+        }
+        case "arena.summary.send.request": {
+          const conversation = await arena.sendSummaryMessage(
+            msg.turnId,
+            msg.prompt,
+            msg.submissionId,
+          );
+          this.emit({
+            type: "arena.summary.send.response",
+            payload: { requestId: msg.requestId, conversation },
+          });
+          return;
+        }
+        case "arena.summary.stop.request": {
+          const conversation = await arena.stopSummaryConversation(msg.turnId);
+          this.emit({
+            type: "arena.summary.stop.response",
+            payload: { requestId: msg.requestId, conversation },
           });
           return;
         }

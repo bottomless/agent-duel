@@ -28,6 +28,7 @@ import {
   Columns2,
   Rows2,
   Plus,
+  MessageSquare,
   SquareTerminal,
   X,
 } from "lucide-react-native";
@@ -155,6 +156,8 @@ const extraMutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregrou
 const EMPTY_SEAT_SIDES: readonly ArenaSide[] = [];
 const TERMINAL_ICON = <ThemedSquareTerminal size={14} uniProps={mutedColorMapping} />;
 const BROWSER_ICON = <ThemedGlobe size={14} uniProps={mutedColorMapping} />;
+const ThemedMessageSquare = withUnistyles(MessageSquare);
+const SUMMARY_CHAT_ICON = <ThemedMessageSquare size={14} uniProps={mutedColorMapping} />;
 const CHANGES_ICON = <ThemedGitCompareArrows size={14} uniProps={mutedColorMapping} />;
 const FILES_ICON = <ThemedFolderTree size={14} uniProps={mutedColorMapping} />;
 const PULL_REQUEST_ICON = <ThemedGitPullRequest size={14} uniProps={mutedColorMapping} />;
@@ -172,6 +175,7 @@ export interface SidePanelLaunchers {
   changes: boolean;
   files: boolean;
   pullRequest: boolean;
+  summaryChat?: Extract<WorkspaceTabTarget, { kind: "arena_summary" }>;
 }
 
 const DEFAULT_SIDE_PANEL_LAUNCHERS: SidePanelLaunchers = {
@@ -262,6 +266,7 @@ interface SidePanelTabRowExtrasProps {
   onOpenChanges: () => void;
   onOpenFiles: () => void;
   onOpenPullRequest: () => void;
+  onOpenSummaryChat: () => void;
   onCreateTerminal: () => void;
   onCreateBrowser: () => void;
   showCreateBrowserTab: boolean;
@@ -292,14 +297,15 @@ function SeatTerminalMenuItem({ side, disabled, onSelect }: SeatTerminalMenuItem
 }
 
 /**
- * The side pane's "+" menu: the launcher that lives in the side panel. Chats
- * are absent on purpose; a workspace holds one, created from the sidebar.
+ * The side pane's "+" menu: the launcher that lives in the side panel. The main
+ * chat is created from the sidebar; summarizer conversations open beside it.
  */
 function SidePanelTabRowExtras({
   launchers,
   onOpenChanges,
   onOpenFiles,
   onOpenPullRequest,
+  onOpenSummaryChat,
   onCreateTerminal,
   onCreateBrowser,
   showCreateBrowserTab,
@@ -346,7 +352,16 @@ function SidePanelTabRowExtras({
             {t("workspace.tabs.actions.openPullRequest")}
           </DropdownMenuItem>
         ) : null}
-        {launchers.changes || launchers.files || launchers.pullRequest ? (
+        {launchers.summaryChat ? (
+          <DropdownMenuItem
+            testID="workspace-side-panel-menu-summary-chat"
+            leading={SUMMARY_CHAT_ICON}
+            onSelect={onOpenSummaryChat}
+          >
+            Chat with summarizing agent
+          </DropdownMenuItem>
+        ) : null}
+        {launchers.changes || launchers.files || launchers.pullRequest || launchers.summaryChat ? (
           <DropdownMenuSeparator />
         ) : null}
         {/* Always the same shape: what a new terminal would stand in, listed. A battle chat adds
@@ -1339,6 +1354,9 @@ function ResolvedWorkspaceDesktopTabsRow({
   const handleOpenPullRequest = useCallback(() => {
     onOpenSidePanelTab?.({ kind: "pull_request" });
   }, [onOpenSidePanelTab]);
+  const handleOpenSummaryChat = useCallback(() => {
+    if (sidePanelLaunchers.summaryChat) onOpenSidePanelTab?.(sidePanelLaunchers.summaryChat);
+  }, [onOpenSidePanelTab, sidePanelLaunchers.summaryChat]);
 
   const terminalDisabled = disableCreateTerminal || isWaitingOnTerminalReadiness;
 
@@ -1503,6 +1521,7 @@ function ResolvedWorkspaceDesktopTabsRow({
           onOpenChanges={handleOpenChanges}
           onOpenFiles={handleOpenFiles}
           onOpenPullRequest={handleOpenPullRequest}
+          onOpenSummaryChat={handleOpenSummaryChat}
           onCreateTerminal={handleCreateTerminal}
           onCreateBrowser={handleCreateBrowser}
           showCreateBrowserTab={showCreateBrowserTab}

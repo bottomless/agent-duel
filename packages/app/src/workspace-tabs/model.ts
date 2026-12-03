@@ -38,6 +38,7 @@ export type WorkspaceTabTarget =
   | { kind: "draft"; draftId: string; setup?: WorkspaceDraftTabSetup }
   | { kind: "agent"; agentId: string }
   | { kind: "provider_subagent"; parentAgentId: string; subagentId: string }
+  | { kind: "arena_summary"; agentId: string; turnId: string }
   | { kind: "terminal"; terminalId: string }
   // A contestant's shell. Identified by the instance the seat opened rather than by a terminal,
   // because the worktree behind it is replaced every turn and the tab has to outlive that. The

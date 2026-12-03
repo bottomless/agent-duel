@@ -21,6 +21,7 @@ import type {
   ArenaComparisonFileDiff,
   ArenaReviewEvent,
   ArenaReviewIngestResult,
+  ArenaSummaryConversation,
   ArenaSnapshot,
   ArenaVote,
 } from "@getpaseo/protocol/arena/rpc-schemas";
@@ -886,6 +887,13 @@ export interface AgentSession {
       resolution: "discard" | "apply_a" | "apply_b",
       discardReason?: ArenaDiscardReason,
     ): Promise<ArenaSnapshot>;
+    summaryConversation(turnId: string): Promise<ArenaSummaryConversation | null>;
+    sendSummaryMessage(
+      turnId: string,
+      prompt: string,
+      submissionId: string,
+    ): Promise<ArenaSummaryConversation>;
+    stopSummaryConversation(turnId: string): Promise<ArenaSummaryConversation | null>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;
     retryResolution(
       turnId: string,

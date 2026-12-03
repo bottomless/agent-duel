@@ -8,6 +8,7 @@ import { Image } from "@/image/image"
 import { InstanceStore } from "@/project/instance-store"
 import { Worktree } from "@/worktree"
 import { ArenaService } from "./service"
+import { createSummarizerPlugin } from "./summarizer/plugin"
 import { createArenaEnginePlugin } from "./engine-runtime/plugin"
 import { createArenaWebSearchPlugin } from "./websearch"
 import { Service as V2EventsService, layer as v2EventsLayer } from "./v2-events"
@@ -22,6 +23,7 @@ export const enginePluginLayer = Layer.effectDiscard(
     const plugins = yield* SdkPlugins.Service
     yield* plugins.register(createArenaEnginePlugin())
     yield* plugins.register(createArenaWebSearchPlugin())
+    yield* plugins.register(createSummarizerPlugin())
   }),
 )
 

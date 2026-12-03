@@ -52,6 +52,7 @@ import { ArenaRunThread } from "./run-thread";
 import { arenaSessionQueryKey, useArenaStartMutation } from "./use-arena-session";
 import { ArenaTransitionRow } from "./transition-row";
 import { formatDuration } from "@/utils/time";
+import { canChatWithSummarizer } from "./summary-panel";
 import { BattleReview } from "./battle-review";
 import { BATTLE_GUTTER, BATTLE_RAIL, SHOWN_SUMMARY_STACKED_BREAKPOINT } from "./battle-layout";
 import { SummaryStackedBreakpoint } from "./summary-columns-view";
@@ -495,10 +496,13 @@ const noop = () => {};
 function ShownBattleComparison(props: Parameters<typeof ArchivedBattleComparison>[0]) {
   const { comparison, diff, bothComplete } = props;
   const reviewable =
-    bothComplete && !diff?.treesEqual && (comparison?.output || hasBattleDiff(diff));
+    props.chatReady ||
+    (bothComplete && !diff?.treesEqual && (comparison?.output || hasBattleDiff(diff)));
   if (!reviewable) return <ArchivedBattleComparison {...props} />;
   return (
     <BattleReview
+      workspaceId={props.workspaceId}
+      chatReady={props.chatReady}
       serverId={props.serverId}
       agentId={props.agentId}
       turnId={props.turnId}
@@ -535,6 +539,8 @@ function ArchivedBattleComparison({
   serverId: string;
   agentId: string;
   turnId: string;
+  workspaceId: string;
+  chatReady: boolean;
   selectedEarly: boolean;
   bothComplete: boolean;
   comparison: ArenaSnapshot["comparison"];
@@ -641,7 +647,12 @@ function ExpandedBattleSummary({
       <BattleThreads runA={settledHistoryRun(runA)} runB={settledHistoryRun(runB)} item={item} />
       <View style={styles.shownReview}>
         <SummaryStackedBreakpoint.Provider value={SHOWN_SUMMARY_STACKED_BREAKPOINT}>
-          <ShownBattleReview serverId={serverId} agentId={agentId} item={item} />
+          <ShownBattleReview
+            workspaceId={workspaceId}
+            serverId={serverId}
+            agentId={agentId}
+            item={item}
+          />
         </SummaryStackedBreakpoint.Provider>
       </View>
       <ShownBattleEnd agentId={agentId} item={item} />
@@ -654,10 +665,12 @@ function ExpandedBattleSummary({
  * review under the chat: once decided, the review is part of the record and scrolls with its turn.
  */
 function ShownBattleReview({
+  workspaceId,
   serverId,
   agentId,
   item,
 }: {
+  workspaceId: string;
   serverId: string;
   agentId: string;
   item: ArenaHistoryItem;
@@ -724,6 +737,8 @@ function ShownBattleReview({
   }, [retryComparisonRequest, toast]);
   return (
     <ShownBattleComparison
+      workspaceId={workspaceId}
+      chatReady={canChatWithSummarizer(snapshot)}
       serverId={serverId}
       agentId={agentId}
       turnId={item.id}

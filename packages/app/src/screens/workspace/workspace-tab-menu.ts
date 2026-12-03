@@ -132,6 +132,9 @@ function buildCloseAfterTestIDSuffix(surface: WorkspaceTabMenuSurface): string {
 }
 
 function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
+  if (tab.target.kind === "arena_summary") {
+    return `workspace-summary-close-${encodeFilePathForPathSegment(tab.target.turnId)}`;
+  }
   if (tab.target.kind === "agent") {
     return `workspace-agent-close-${tab.target.agentId}`;
   }

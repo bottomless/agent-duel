@@ -100,6 +100,7 @@ function manyFiles(count: number, firstDiverging?: number) {
 }
 
 function render(input: {
+  chatReady?: boolean;
   summaryAvailable: boolean;
   waitingFor?: "a" | "b";
   onOpenInPanel?: (file: string | null) => void;
@@ -110,6 +111,8 @@ function render(input: {
   act(() => {
     root.render(
       <BattleReview
+        workspaceId="workspace-1"
+        chatReady={input.chatReady ?? false}
         serverId="server-1"
         agentId="agent-1"
         turnId="turn-1"
@@ -131,6 +134,11 @@ function render(input: {
 }
 
 describe("BattleReview", () => {
+  it("offers follow-up chat when the saved results have no report", () => {
+    render({ summaryAvailable: false, chatReady: true });
+    expect(byTestId("arena-summary-open-chat")).not.toBeNull();
+    expect(byTestId("arena-review-tab-verdict")).not.toBeNull();
+  });
   it("opens the summary when it is on its way, unless the reader chose Changes", () => {
     render({ summaryAvailable: false, waitingFor: "b" });
     expect(byTestId("arena-summary-waiting")).not.toBeNull();

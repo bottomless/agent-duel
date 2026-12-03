@@ -215,13 +215,13 @@ export async function reserveRoutingAssignment(db: ArenaDb, userId: string, scop
   return undefined
 }
 
-export async function hasActiveComparisonScope(db: ArenaDb, userId: string, scopeID: string) {
+export async function hasComparisonScope(db: ArenaDb, userId: string, scopeID: string, includeResolved = false) {
   const document = await collection(db).findOne({
     _id: setID(userId, "battle", scopeID),
     userId,
     kind: "battle",
     scopeID,
-    decision: { $exists: false },
+    ...(includeResolved ? {} : { decision: { $exists: false } }),
   })
   return document !== null
 }

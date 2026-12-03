@@ -96,6 +96,11 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
           }),
         ),
       )
+      .handle("summaryConversation", (ctx) => map(arena.summaryConversation(ctx.params.turnID)))
+      .handle("sendSummaryMessage", (ctx) =>
+        map(arena.sendSummaryMessage(ctx.params.turnID, ctx.payload.prompt, ctx.payload.submissionID)),
+      )
+      .handle("stopSummaryConversation", (ctx) => map(arena.stopSummaryConversation(ctx.params.turnID)))
       .handle("diff", (ctx) => map(arena.diff(ctx.params.turnID)))
       .handle("fileDiff", (ctx) => map(arena.fileDiff(ctx.params.turnID, ctx.query.path)))
       .handle("inspect", (ctx) => map(arena.inspect(ctx.params.chatID, ctx.params.turnID, ctx.params.side)))

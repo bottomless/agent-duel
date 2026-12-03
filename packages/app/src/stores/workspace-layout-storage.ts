@@ -29,6 +29,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
     setup: WorkspaceDraftTabSetupStorageSchema.optional(),
   }),
   z.strictObject({ kind: z.literal("agent"), agentId: z.string() }),
+  z.strictObject({ kind: z.literal("arena_summary"), agentId: z.string(), turnId: z.string() }),
   z.strictObject({
     kind: z.literal("provider_subagent"),
     parentAgentId: z.string(),

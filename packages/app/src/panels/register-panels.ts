@@ -1,5 +1,6 @@
 import { agentPanelRegistration } from "@/panels/agent-panel";
 import { arenaTerminalPanelRegistration } from "@/panels/arena-terminal-panel";
+import { arenaSummaryPanelRegistration } from "@/panels/arena-summary-panel";
 import { browserPanelRegistration } from "@/desktop/browser/panel";
 import { changesPanelRegistration } from "@/panels/changes-panel";
 import {
@@ -31,6 +32,7 @@ export function ensurePanelsRegistered(): void {
   registerPanel(setupPanelRegistration);
   registerPanel(terminalPanelRegistration);
   registerPanel(arenaTerminalPanelRegistration);
+  registerPanel(arenaSummaryPanelRegistration);
   registerPanel(browserPanelRegistration);
   registerPanel(filePanelRegistration);
   registerPanel(filesPanelRegistration);

@@ -17,6 +17,19 @@ describe("New tab identity", () => {
   });
 });
 
+describe("summarizer panel identity", () => {
+  it("reopens the same battle without merging conversations from other battles", () => {
+    const target = { kind: "arena_summary", agentId: "agent", turnId: "turn-1" } as const;
+    expect(normalizeWorkspaceTabTarget({ ...target, turnId: " turn-1 " })).toEqual(target);
+    expect(workspaceTabTargetsEqual(target, { ...target })).toBe(true);
+    expect(workspaceTabTargetsEqual(target, { ...target, turnId: "turn-2" })).toBe(false);
+    expect(buildDeterministicWorkspaceTabId(target)).not.toBe(
+      buildDeterministicWorkspaceTabId({ ...target, turnId: "turn-2" }),
+    );
+    expect(normalizeWorkspaceTabTarget({ ...target, agentId: "" })).toBeNull();
+  });
+});
+
 describe("provider subagent tab identity", () => {
   test("normalizes and compares the parent and provider child as one tab identity", () => {
     const target = normalizeWorkspaceTabTarget({

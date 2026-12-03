@@ -273,6 +273,10 @@ export class OpenCodeV2Session implements AgentSession {
       stop: (turnId) => api().stop(turnId),
       resolveStop: (turnId, resolution, discardReason) =>
         api().resolveStop(turnId, resolution, discardReason),
+      summaryConversation: (turnId) => api().summaryConversation(turnId),
+      sendSummaryMessage: (turnId, prompt, submissionId) =>
+        api().sendSummaryMessage(turnId, prompt, submissionId),
+      stopSummaryConversation: (turnId) => api().stopSummaryConversation(turnId),
       retryComparison: (turnId) => api().retryComparison(turnId),
       retryResolution: (turnId, mode, answers) => api().retryResolution(turnId, mode, answers),
       diff: (turnId) => api().diff(turnId),
