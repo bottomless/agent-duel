@@ -237,6 +237,7 @@ export const CompatibilityPlugin = define({
     const fs = yield* FSUtil.Service
     const sources = yield* sourceWatches()
     const skills: Skill.Info[] = []
+    const loadedRoots: { current: unknown } = { current: undefined }
     const compatibility = () =>
       config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
 
@@ -244,6 +245,7 @@ export const CompatibilityPlugin = define({
       function* () {
         yield* sources.clear
         const roots = yield* compatibility()
+        loadedRoots.current = roots
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
         for (const directory of directories) {
@@ -268,6 +270,12 @@ export const CompatibilityPlugin = define({
         Effect.map(compatibility(), (roots) => isCompatibilitySource(roots, update.path)),
       ),
       Stream.runForEach((update) => sources.publish(update.path)),
+      Effect.forkScoped({ startImmediately: true }),
+    )
+    // Agent Duel's switch for the user's own skills changes the roots without touching their files.
+    yield* ctx.event.subscribe({ types: ["config.updated"] }).pipe(
+      Stream.filterEffect(() => Effect.map(compatibility(), (roots) => !isDeepStrictEqual(roots, loadedRoots.current))),
+      Stream.runForEach(() => refresh().pipe(Effect.andThen(ctx.skill.reload()))),
       Effect.forkScoped({ startImmediately: true }),
     )
     yield* refresh()

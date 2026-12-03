@@ -8,6 +8,7 @@ import path from "path"
 import { Effect, FiberMap, PlatformError, PubSub, Result, Semaphore, Stream } from "effect"
 import { HttpClient, HttpClientRequest } from "effect/http"
 import { Config } from "../../config.js"
+import { ConfigImportedSetup } from "../imported-setup.js"
 import { Environment } from "../../environment/index.js"
 import { Watcher } from "../../filesystem/watcher.js"
 import { InstructionDiscovery } from "../../instruction-discovery.js"
@@ -45,7 +46,10 @@ export const Plugin = define({
       // Non-local locations (remote workspaces, bare workerd) skip the eager project walk and host
       // watchers here; SessionCwdInstructions loads remote workspace instructions lazily per step.
       const project = environment.local && discovery.project && containsDirectory(root, start)
-      const stop = home !== undefined && containsDirectory(home, start) ? home : root
+      // Agent Duel's project switch covers the project's own files, so its walk ends at the project
+      // root; upstream walks on to the home folder, which would load every ancestor's files with it.
+      const imported = config.setup ? (yield* config.setup()) !== undefined : false
+      const stop = !imported && home !== undefined && containsDirectory(home, start) ? home : root
       const names = InstructionDiscovery.filenames(discovery)
       // ~/.claude/CLAUDE.md stands in for the global AGENTS.md when it is missing.
       const globalFiles =
@@ -56,10 +60,18 @@ export const Plugin = define({
             ]
           : []
       const loaded: { current: Loaded } = { current: { type: "available", files: [] } }
-      const configured: { sources: string[]; remote: Map<string, InstructionDiscovery.File> } = {
+      const configured: {
+        sources: string[]
+        remote: Map<string, InstructionDiscovery.File>
+        setup: ConfigImportedSetup.Setup | undefined
+      } = {
         sources: [],
         remote: new Map(),
+        setup: undefined,
       }
+      // Agent Duel's switches narrow discovery further; without imports both scopes keep their options.
+      const projectOn = () => project && (configured.setup?.project ?? true)
+      const globalOn = () => discovery.global && (configured.setup?.global ?? true)
 
       const publish = (update: Watcher.Update) => PubSub.publish(changes, update.path).pipe(Effect.asVoid)
       // The ancestor walk can reach the global file when the location sits
@@ -84,20 +96,20 @@ export const Plugin = define({
         environment.local ? SessionInstructions.readFile(environment, filepath) : readHostFile(fs, filepath)
 
       const globalSource = Effect.fn("ConfigInstructionPlugin.globalSource")(function* () {
-        if (!discovery.global || globalFiles.length === 0) return []
+        if (!globalOn() || globalFiles.length === 0) return []
         const outcomes = yield* Effect.forEach(globalFiles, readHost, { concurrency: "unbounded" })
         const found = outcomes.find((outcome) => outcome !== undefined)
         return found instanceof InstructionDiscovery.File ? [found] : found === undefined ? [] : found
       })
 
       const projectSource = Effect.fn("ConfigInstructionPlugin.projectSource")(function* () {
-        if (!project) return []
+        if (!projectOn()) return []
         const discovered = yield* SessionInstructions.discoverUp({
           environment,
           start,
           stop,
           names,
-          exclude: discovery.global ? undefined : new Set(globalFiles),
+          exclude: globalOn() ? undefined : new Set(globalFiles),
         })
         return discovered.unavailable ? Instructions.unavailable : discovered.files
       })
@@ -161,15 +173,36 @@ export const Plugin = define({
         return unavailable ? Instructions.unavailable : files
       })
 
+      // Agent Duel's switches also cover the files config names: the user's OpenCode config follows the
+      // global switch, and config the upward walk found (`config/discovery.ts`) follows the project's.
+      // That walk passes the root, so a battle slot under `<checkout>/.agent-duel/` also loads the
+      // checkout's config. Config from anywhere else, such as OPENCODE_CONFIG, keeps loading its files.
+      const followsSwitches = Effect.fn("ConfigInstructionPlugin.followsSwitches")(function* (
+        file: string | undefined,
+        setup: ConfigImportedSetup.Setup | undefined,
+      ) {
+        if (!setup || !file) return true
+        const resolved = yield* fs.resolve(file)
+        if (FSUtil.contains(yield* fs.resolve(global.config), resolved)) return setup.global
+        const folder = path.dirname(resolved)
+        const owner = path.basename(folder) === ".opencode" ? path.dirname(folder) : folder
+        if (FSUtil.contains(owner, start)) return setup.project
+        return true
+      })
+
       // Remote instructions are fetched only when config loads, not on every file rescan.
       // A failed fetch keeps the last good copy or skips the URL, so an unreachable URL
       // never makes the whole instruction set unavailable.
       const reconfigure = Effect.fn("ConfigInstructionPlugin.reconfigure")(
         function* () {
           const entries = yield* config.entries()
-          const sources = Array.from(
-            new Set(entries.flatMap((entry) => (entry.type === "document" ? (entry.info.instructions ?? []) : []))),
-          )
+          const setup = config.setup ? yield* config.setup() : undefined
+          const named: string[] = []
+          for (const entry of entries) {
+            if (entry.type !== "document" || !(yield* followsSwitches(entry.path, setup))) continue
+            named.push(...(entry.info.instructions ?? []))
+          }
+          const sources = Array.from(new Set(named))
           const fetched = yield* Effect.forEach(
             sources.filter(isUrl),
             (url) =>
@@ -187,6 +220,7 @@ export const Plugin = define({
             { concurrency: 4 },
           )
           configured.sources = sources
+          configured.setup = setup
           configured.remote = new Map(
             fetched.filter((file) => file !== undefined).map((file) => [file.path, file] as const),
           )
