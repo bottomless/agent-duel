@@ -218,6 +218,7 @@ const fixture = Effect.gen(function* () {
         Layer.mock(Question, {}),
         Layer.mock(Worktree.Service, {}),
         Layer.mock(MoveSessionService, {}),
+        Layer.mock(LocationServiceMap.Service, {}),
       ),
     ),
   )

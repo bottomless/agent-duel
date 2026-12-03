@@ -30,6 +30,7 @@ import { InstanceStore } from "@/project/instance-store"
 import { MessageID, SessionID } from "@/session/schema"
 import { Worktree } from "@/worktree"
 import { installOpenRouterStub, waitForTurn } from "./harness"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 
 afterEach(() => {
   delete process.env.OPENCODE_ARENA
@@ -433,6 +434,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               if (rec) rec.info = { ...rec.info, directory }
             }),
         }),
+        Layer.mock(LocationServiceMap.Service, {}),
       ),
     ),
   )
