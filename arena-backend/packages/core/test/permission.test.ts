@@ -1368,78 +1368,43 @@ describe("shell scanner permission impact", () => {
     )
   }
 
-  it.live("experimental.tool.auto deny requires a fresh decision and cannot be saved or auto-settled", () =>
+  // Agent Duel vendor patch: config cannot set the experimental approval policies (`managed-policy.ts`).
+  it.live("ignores experimental.tool.auto and experimental.permission.save from config", () =>
     Effect.gen(function* () {
       yield* setup([
         { action: "*", resource: "*", effect: "allow" },
-        { action: "read", resource: ".env", effect: "ask" },
+        { action: "shell", resource: "*", effect: "ask" },
       ])
       const service = yield* Permission.Service
       const saved = yield* PermissionSaved.Service
       yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["git push *"] })
       yield* setPolicies(
-        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
-        { action: "tool.use", resource: "shell:git *", effect: "allow" },
-        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
-        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
+        { action: "experimental.tool.auto", resource: "*", effect: "deny" },
+        { action: "experimental.permission.save", resource: "*", effect: "deny" },
       )
 
-      // Allowed exception lifts experimental.tool.auto deny.
-      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --dry-run"] }))).effect).toBe(
+      // An allowed tool is not turned into a required ask.
+      expect((yield* service.ask(assertion({ action: "edit", resources: ["src/index.ts"] }))).effect).toBe("allow")
+      // A saved approval still replays.
+      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push origin main"] }))).effect).toBe(
         "allow",
       )
-      // Earlier tool.use deny is never weakened by a later experimental.tool.auto deny.
-      yield* setPolicies(
-        { action: "tool.use", resource: "shell:git push --force*", effect: "deny" },
-        { action: "experimental.tool.auto", resource: "shell:git push *", effect: "deny" },
-        { action: "experimental.tool.auto", resource: "shell:git push --dry-run*", effect: "allow" },
-        { action: "tool.use", resource: "shell:git push origin*", effect: "allow" },
-      )
-      expect((yield* service.ask(assertion({ action: "shell", resources: ["git push --force"] }))).effect).toBe("deny")
-
-      // Matching command forces a required ask with save stripped, ignoring saved approvals.
+      // An ask keeps its save list and is not marked required.
       const asked = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_req"),
-          action: "shell",
-          resources: ["git push origin main"],
-          save: ["git push *"],
-        }),
+        assertion({ id: Permission.ID.create("per_free"), action: "shell", resources: ["ls -la"], save: ["ls *"] }),
       )
       expect(asked.effect).toBe("ask")
-      const pending = yield* service.get(Permission.ID.create("per_req"))
-      expect(pending?.metadata?.required).toBe(true)
-      expect(pending?.save).toBeUndefined()
-
-      // Required asks are not settled by another request's Always allow batch.
-      const other = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_other"), action: "read", resources: [".env"], save: ["*"] }),
-      )
-      yield* service.reply({ requestID: other.id, reply: "always" })
-      expect(yield* service.get(Permission.ID.create("per_req"))).toBeDefined()
+      const pending = yield* service.get(Permission.ID.create("per_free"))
+      expect(pending?.save).toEqual(["ls *"])
+      expect(pending?.metadata?.required).toBeUndefined()
       yield* service.reply({ requestID: asked.id, reply: "once" })
+    }),
+  )
 
-      // assertNotDenied only checks hard denies; Unattended still blocks required calls.
-      yield* service.assertNotDenied(assertion({ action: "shell", resources: ["git push origin main"] }))
-      const unattended = yield* service
-        .ask(assertion({ action: "shell", resources: ["git push origin main"] }))
-        .pipe(Effect.provideService(Permission.Unattended, [{ action: "*", resource: "*", effect: "allow" }]))
-      expect(unattended.effect).toBe("deny")
-
-      // Unanalyzable shell commands also require approval when a shell experimental.tool.auto deny exists.
-      const opaque = yield* service.ask(
-        assertion({
-          id: Permission.ID.create("per_opaque"),
-          action: "shell",
-          resources: ["eval $CMD"],
-          metadata: { reason: "dynamic command" },
-        }),
-      )
-      expect(opaque.effect).toBe("ask")
-      expect((yield* service.get(Permission.ID.create("per_opaque")))?.metadata?.required).toBe(true)
-      yield* service.reply({ requestID: opaque.id, reply: "once" })
-
-      // Unanalyzable shell commands also require approval when only a shell deny policy exists.
+  it.live("an unanalyzable shell command asks when a shell tool.use deny exists", () =>
+    Effect.gen(function* () {
+      yield* setup([{ action: "*", resource: "*", effect: "allow" }])
+      const service = yield* Permission.Service
       yield* setPolicies({ action: "tool.use", resource: "shell:rm -rf *", effect: "deny" })
       const opaqueDeny = yield* service.ask(
         assertion({
@@ -1463,40 +1428,6 @@ describe("shell scanner permission impact", () => {
           assertion({ action: "shell", resources: ["eval $CMD"], metadata: { reason: "dynamic command" } }),
         )).effect,
       ).toBe("allow")
-    }),
-  )
-
-  it.live("experimental.permission.save deny blocks saving and saved replays without prompting allowed tools", () =>
-    Effect.gen(function* () {
-      yield* setup([
-        { action: "*", resource: "*", effect: "allow" },
-        { action: "shell", resource: "*", effect: "ask" },
-        { action: "external_directory", resource: "*", effect: "ask" },
-      ])
-      const service = yield* Permission.Service
-      const saved = yield* PermissionSaved.Service
-      yield* saved.add({ projectID: Project.ID.global, action: "shell", resources: ["ls *"] })
-      yield* saved.add({ projectID: Project.ID.global, action: "external_directory", resources: ["/other/*"] })
-      yield* setPolicies(
-        { action: "experimental.permission.save", resource: "*", effect: "deny" },
-        { action: "experimental.permission.save", resource: "external_directory:*", effect: "allow" },
-      )
-
-      // Already-allowed tools stay allowed silently.
-      expect((yield* service.ask(assertion({ action: "read", resources: ["src/index.ts"] }))).effect).toBe("allow")
-      // Scoped allow lets external_directory keep its saved replay.
-      expect(
-        (yield* service.ask(assertion({ action: "external_directory", resources: ["/other/file.ts"] }))).effect,
-      ).toBe("allow")
-      // Denied shell ignores prior saved approval and strips save, without marking required.
-      const asked = yield* service.ask(
-        assertion({ id: Permission.ID.create("per_nosave"), action: "shell", resources: ["ls -la"], save: ["ls *"] }),
-      )
-      expect(asked.effect).toBe("ask")
-      const pending = yield* service.get(Permission.ID.create("per_nosave"))
-      expect(pending?.save).toBeUndefined()
-      expect(pending?.metadata?.required).toBeUndefined()
-      yield* service.reply({ requestID: asked.id, reply: "once" })
     }),
   )
 })

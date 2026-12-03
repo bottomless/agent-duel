@@ -7,13 +7,20 @@ import { ConfigPolicy } from "@opencode/schema/config/policy"
 import type { Credential } from "./credential.js"
 import { type EvaluateOptions, ignoresCase } from "./permission/policy.js"
 
+/**
+ * Agent Duel vendor patch: config cannot set the experimental approval policies. A project's opencode.json can come
+ * from a contestant's winning edit, and `experimental.tool.auto` would make a contestant ask for approval that no one
+ * can give in a battle.
+ */
+const ignored = new Set<ConfigPolicy.Action>(["experimental.tool.auto", "experimental.permission.save"])
+
 /** Every policy statement in config, earliest-loaded first so it wins, each with the message a denial shows. */
 export function statements(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document")
     .toReversed()
     .flatMap((entry) =>
-      (entry.info.policies ?? []).map((policy) => ({
+      (entry.info.policies ?? []).filter((policy) => !ignored.has(policy.action)).map((policy) => ({
         ...policy,
         // An integration document's policies are those of the organization behind its connection.
         message:
