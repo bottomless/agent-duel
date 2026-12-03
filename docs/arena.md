@@ -2036,9 +2036,12 @@ again once both have settled, as after a reply. Each run gets two retries
 by the other side or a new prompt. Use `canRetryRun` in `arena/domain.ts` for both the service
 refusal and the app's button.
 
-An Arena model request that gets no response headers, or no SSE event, for 150 seconds fails with
-`Response headers timed out` or `SSE read timed out`. Pre-header and mid-stream timeouts keep
-separate budgets (`engine-runtime/idle.ts`).
+An Arena model request that gets no response headers for 150 seconds fails with `Response headers
+timed out`, and one that gets no SSE event for 330 seconds fails with `SSE read timed out`. Keep the
+silence limit above 310 seconds: Gemini writes a large tool call in one piece and sends only
+keep-alives meanwhile, a slow call and a dead one look the same on the wire, and Google ends a dead
+one itself after about 310 seconds with a 502 the engine retries (`arena/model-idle.ts`). Pre-header
+and mid-stream timeouts keep separate budgets (`engine-runtime/idle.ts`).
 
 A mid-stream `SSE read timed out` uses the continuation policy above, shows **Continuing after
 model timeout** until the recovery stream ends, and recovers three timeouts in a row
@@ -2105,7 +2108,7 @@ same assignment, within the manual retry limit above. Each side can recover inde
 when both summaries failed; the other side's work and the vote rules stay unchanged.
 
 A connection can also die without closing. On some mobile networks the hosted function finishes the
-response while the desktop never receives another byte or a close, and only the 150-second deadline
+response while the desktop never receives another byte or a close, and only the 330-second silence deadline
 ends the wait. The control plane writes a heartbeat comment into any contestant stream that is quiet
 for 10 seconds and says so with `x-arena-heartbeat-ms`; the engine's proxy treats three missed
 heartbeats as a dead connection (`arena/proxy.ts`). It ends that request and fetches the same
@@ -2136,7 +2139,7 @@ row that also keeps its usage, since the response ended. A row keeps the `provid
 OpenRouter's `upstreamGenerationID` when the stream showed them; an early end also keeps `quietMs`,
 the silence since the last upstream data event, so a stall is measurable after the runtime logs
 expire. A Stop or a vote also ends open streams as `cancelled`, so count stalls by a `quietMs` near
-the 150-second idle deadline. The proxy's `stream ended early` log follows the same split: an error
+the 330-second idle deadline. The proxy's `stream ended early` log follows the same split: an error
 for those and for `failed`, info for any other cancel. A `complete` row without `finishReason` is a stream that closed before
 its finish, often a provider cutting it. The legacy `arena model response idle` log is emitted by `session/llm.ts`; the V2 fetch
 adapter does not emit it.
