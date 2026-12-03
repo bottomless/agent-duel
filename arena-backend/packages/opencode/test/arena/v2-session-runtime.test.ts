@@ -28,6 +28,7 @@ import * as Prompt from "@opencode/schema/prompt"
 import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
+import type { Tool } from "@opencode/schema/tool"
 import {
   Session as ArenaSession,
   SessionPrompt as ArenaPrompt,
@@ -126,6 +127,52 @@ function seedGraftMessage(input: { sessionID: Session.ID; message: SessionMessag
         data,
       })
       .run()
+  })
+}
+
+/** A session holding one finished `shell` call whose result is `content`. */
+function seedToolResult(content: Tool.Content[]) {
+  return Effect.gen(function* () {
+    const sessions = yield* CoreSession.Service
+    const session = yield* sessions.create({
+      location: Location.Ref.make({ directory: AbsolutePath.make("/arena-runtime-test") }),
+    })
+    yield* seedGraftMessage({
+      sessionID: session.id,
+      seq: 0,
+      message: {
+        id: SessionMessage.ID.make("msg_tool_result"),
+        type: "assistant",
+        agent: Agent.ID.make("build"),
+        model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+        content: [
+          {
+            type: "tool",
+            id: "call_tool_result",
+            name: "shell",
+            state: { status: "completed", input: { command: "npm run dev", background: true }, content },
+            time: { created: at, ran: at, completed: at },
+          },
+        ],
+        time: { created: at, completed: at },
+        finish: "tool-calls",
+      },
+    })
+    return session.id
+  })
+}
+
+/** Writes the call's projected part back with `edit` applied to its output, as a fork does, and reads the result. */
+function writeBackToolOutput(sessionID: Session.ID, edit: (output: string) => string) {
+  return Effect.gen(function* () {
+    const arena = yield* ArenaSession
+    const tool = project(yield* arena.canonicalMessages(sessionID), sessionID)[0]?.parts[0]
+    if (tool?.type !== "tool" || tool.state.status !== "completed") throw new Error("tool projection missing")
+    yield* arena.updatePart({ ...tool, state: { ...tool.state, output: edit(tool.state.output) } })
+    const [message] = yield* arena.canonicalMessages(sessionID)
+    const stored = message?.type === "assistant" ? message.content[0] : undefined
+    if (stored?.type !== "tool" || stored.state.status !== "completed") throw new Error("tool result missing")
+    return stored.state.content.map((item) => (item.type === "text" ? item.text : item.type))
   })
 }
 
@@ -734,6 +781,50 @@ describe("Arena V2 native session storage", () => {
         throw new Error("native tool copy missing")
       expect(nativeTool.native).toEqual({ provider: "tool-state" })
       expect(nativeTool.state.content).toEqual([{ type: "text", text: "[Old tool result content cleared]" }])
+    }),
+  )
+
+  // A contestant fork writes every projected part back, and the projection joins a tool's text items into one output.
+  it.effect("keeps a tool result's text items apart when its projected part is written back", () =>
+    Effect.gen(function* () {
+      const started =
+        "Command moved to the background (shell ID: sh_1).\nPID: 42\nOutput is streaming to: $TMPDIR/sh_1.out"
+      const notice = "You will be notified automatically when the command finishes."
+      const session = yield* seedToolResult([
+        { type: "text", text: started },
+        { type: "text", text: notice },
+      ])
+
+      expect(yield* writeBackToolOutput(session, (output) => output)).toEqual([started, notice])
+      const localized = started.replace("$TMPDIR", "/tmp/side")
+      expect(yield* writeBackToolOutput(session, (output) => output.replace("$TMPDIR", "/tmp/side"))).toEqual([
+        localized,
+        notice,
+      ])
+      expect(yield* writeBackToolOutput(session, (output) => output.replace("notified", "told"))).toEqual([
+        localized,
+        notice.replace("notified", "told"),
+      ])
+      // Text alone cannot place the boundary between two changed items, so they become one item and nothing repeats.
+      expect(
+        yield* writeBackToolOutput(session, (output) => output.replace("sh_1", "sh_2").replace("told", "notified")),
+      ).toEqual([localized.replace("sh_1", "sh_2") + notice])
+    }),
+  )
+
+  it.effect("keeps text added at the end of a tool result's text item with that item", () =>
+    Effect.gen(function* () {
+      const session = yield* seedToolResult([
+        { type: "text", text: "Root: /repo" },
+        { type: "file", uri: "data:image/png;base64,AA==", mime: "image/png", name: "shot.png" },
+        { type: "text", text: "\nfiles: 3" },
+      ])
+      const slot = "/repo/.agent-duel/worktrees/chat/slot"
+      expect(yield* writeBackToolOutput(session, (output) => output.replace("/repo", slot))).toEqual([
+        `Root: ${slot}`,
+        "file",
+        "\nfiles: 3",
+      ])
     }),
   )
 
