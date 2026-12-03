@@ -695,7 +695,11 @@ checkout's state:
   `/background` through WMI). The daemon stops the engine with `taskkill /T`, which takes every
   process whose parent PID is in the tree: the client died as the engine's child, and again when
   started through `cmd /c start` once Windows gave the exited `cmd`'s PID to a process in the tree.
-  Through WMI its parent is the WMI provider host, which keeps running. The registry can keep a
+  Through WMI its parent is the WMI provider host, which keeps running. Quitting Agent Duel during
+  the restart's 30 s wait left OneDrive shut down until the next Windows sign-in, so before
+  `/shutdown` the engine starts a guard through WMI: a hidden PowerShell that, once the engine is
+  gone, waits for the old processes, kills what is left and starts the client. The engine also
+  starts the client when the stop fails. The registry can keep a
   `Business1` key for an account that was never set up, so only an account with a settings folder
   counts.
 - **Check.** The rule covers only folders created after OneDrive loaded it. The engine creates the
@@ -720,7 +724,10 @@ checkout's state:
   back (1.3 to 2 s), and creates the new one. Created sooner, OneDrive takes the new folder for the
   renamed one and keeps syncing it. A folder OneDrive put back anyway is emptied when excluded and
   renamed away as another old copy when synced. A checkout holding the user's own New worktree
-  worktrees moves to the fallback instead, and only Arena's rebuildable pool is moved aside. The old
+  worktrees moves to the fallback instead, and only Arena's rebuildable pool is moved aside, one
+  entry at a time after the checkout already points at the fallback. A move cut short leaves the
+  rest syncing, so a fallback checkout whose `.agent-duel` still holds Arena entries is moved again
+  the first time the engine settles it after a start. The old
   copy is deleted 50 files every 30 s and one folder every 8 s, under the mass-delete prompt's
   thresholds (100 files, 2 folders). Old copies are found by name at startup, so a restart resumes.
   Until then an old copy sits in the checkout, so an `info/exclude` line keeps it out of git and

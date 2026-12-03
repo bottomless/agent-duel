@@ -45,6 +45,7 @@ async function machine(tmp: string, options: { running?: boolean; ruleWorks?: bo
       loadedRule = existsSync(path.join(settings, ODIGNORE_FILENAME))
       running = true
     },
+    guard: async () => undefined,
     exists: (file) => file === exe,
     sleep: async () => undefined,
     now: () => 0,
