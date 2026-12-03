@@ -175,6 +175,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
   let hangNextGit = false
   let interruptedGit: readonly string[] | undefined
   let failNextWorktreeRemove = false
+  const failingWorktreeRemovals = new Set<string>()
   let hungFolder: string | undefined
   let heldGit: ((cwd: string, args: readonly string[]) => boolean) | undefined
   let wedgedGitDirectory: string | undefined
@@ -411,6 +412,9 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
                 failNextWorktreeRemove = false
                 return Effect.fail(new Error("Simulated worktree removal failure"))
               }
+              if (failingWorktreeRemovals.has(directory)) {
+                return Effect.fail(new Error("Simulated persistent worktree removal failure"))
+              }
               return (holdRemovals ? Deferred.await(removalGate) : Effect.void).pipe(
                 Effect.andThen(
                   Effect.promise(async () => {
@@ -453,6 +457,12 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
     },
     failNextWorktreeRemove: () => {
       failNextWorktreeRemove = true
+    },
+    failWorktreeRemovesFor: (directory: string) => {
+      failingWorktreeRemovals.add(directory)
+    },
+    allowWorktreeRemovesFor: (directory: string) => {
+      failingWorktreeRemovals.delete(directory)
     },
     /** Git in matching folders waits for `releaseGit`, then runs: slow, not broken. */
     holdGit: (matches: (cwd: string, args: readonly string[]) => boolean) => {
@@ -1416,7 +1426,12 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
 
             // Side A answers and enters Git save while the battle is still running (unbounded).
             yield* Effect.promise(() =>
-              waitForRun(store, turnID, (run) => run._id === firstRun._id && run.runState === "complete", "side a answered"),
+              waitForRun(
+                store,
+                turnID,
+                (run) => run._id === firstRun._id && run.runState === "complete",
+                "side a answered",
+              ),
             )
             // Past the limit: a running battle does not bound the save.
             yield* Effect.sleep("4000 millis")
@@ -1498,12 +1513,89 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             // stranded worktree and marks cleanup complete.
             for (const run of strandedRuns) {
               const removed = yield* Effect.promise(() =>
-                waitForRun(store, turnID, (candidate) => candidate._id === run._id && !!candidate.worktreeRemovedAt, "background retry"),
+                waitForRun(
+                  store,
+                  turnID,
+                  (candidate) => candidate._id === run._id && !!candidate.worktreeRemovedAt,
+                  "background retry",
+                ),
               )
               expect(removed.retention).toBe("none")
               expect(existsSync(run.worktree)).toBe(false)
             }
             expect((yield* Effect.promise(() => store.turn(turnID)))?.cleanup?.state).toBe("complete")
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
+  test("lets a retry run even when cleaning up a prior turn's stranded worktree still fails", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS = "100"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const first = yield* arena.startTurn(resolved.chat.id, "First attempt whose cleanup fails.")
+            const firstTurnID = first.turn!.id
+            yield* Effect.promise(() =>
+              waitForRun(store, firstTurnID, (run) => run.runState === "complete" && !!run.finalizedAt, "first side"),
+            )
+            yield* arena.stop(firstTurnID)
+            yield* Effect.promise(() => waitForTurn(store, firstTurnID, "awaiting_stop_resolution"))
+
+            const firstRuns = yield* Effect.promise(() => store.runsForTurn(firstTurnID))
+            const strandedTarget = firstRuns[0]!
+            fixture.failWorktreeRemovesFor(strandedTarget.worktree)
+
+            const discarded = yield* arena.resolveStop(firstTurnID, "discard")
+            expect(discarded.chat.status).toBe("ready")
+            const stranded = yield* Effect.promise(() => store.run(strandedTarget._id))
+            expect(stranded?.retention).toBe("cleanup_failed")
+            expect(stranded?.worktreeRemovedAt).toBeUndefined()
+
+            // Start a retry while the prior turn's worktree removal still fails: the new battle
+            // must not abort during cleanup of the prior turn.
+            const retry = yield* arena.startTurn(resolved.chat.id, "Retry while prior cleanup fails.")
+            const retryTurnID = retry.turn!.id
+            yield* Effect.promise(() => waitForTurn(store, retryTurnID, "running"))
+            const retryRuns = yield* Effect.promise(() => store.runsForTurn(retryTurnID))
+            expect(retryRuns).toHaveLength(2)
+            for (const run of retryRuns) expect(existsSync(run.worktree)).toBe(true)
+
+            // Once removal recovers, background retry cleans up the stranded worktree without
+            // interrupting the active retry battle.
+            fixture.allowWorktreeRemovesFor(strandedTarget.worktree)
+            const cleaned = yield* Effect.promise(() =>
+              waitForRun(
+                store,
+                firstTurnID,
+                (run) => run._id === strandedTarget._id && !!run.worktreeRemovedAt,
+                "stranded cleanup after retry",
+              ),
+            )
+            expect(cleaned.retention).toBe("none")
+            expect(existsSync(strandedTarget.worktree)).toBe(false)
+            expect((yield* Effect.promise(() => store.turn(firstTurnID)))?.cleanup?.state).toBe("complete")
+
+            yield* arena.stop(retryTurnID)
+            yield* Effect.promise(() => waitForTurn(store, retryTurnID, "awaiting_stop_resolution"))
+            const resolvedRetry = yield* arena.resolveStop(retryTurnID, "discard")
+            expect(resolvedRetry.chat.status).toBe("ready")
           }),
         ).pipe(Effect.provide(fixture.layer)),
       )
