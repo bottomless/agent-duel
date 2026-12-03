@@ -717,7 +717,10 @@ checkout's state:
   Robocopy and `CopyFile` keep a file's times, so every copy from the checkout into an excluded folder
   gets them moved back 2 s (`worktree/onedrive/copies.ts`). Send any new copy into the pool through it.
 - **Migration.** A `.agent-duel` OneDrive already syncs stays synced, and so does any synced folder
-  renamed to that name. Once no battle is running in the checkout, the engine releases its chats and
+  renamed to that name. Git fails to set up a battle's worktrees in it (`Contestant worktree does not
+match snapshot`, both first battles in testing), so a send moves the folder before its battle and
+  waits, giving OneDrive 15 s to settle; past that the battle runs synced and the move is retried
+  every 2 min. Once no battle is running in the checkout, the engine releases its chats and
   spares, and waits until every folder in the tree has read in sync for 5 s: renamed while OneDrive
   still works through recent deletes, folders come back empty under the old name. It then renames
   the folder to `.agent-duel-old-<ms>`, waits for the renamed folder's `InSyncState` to drop and come

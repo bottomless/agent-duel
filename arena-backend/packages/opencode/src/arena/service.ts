@@ -928,6 +928,12 @@ const PROJECT_SPARE_MIN_FREE_BYTES = 10_000_000_000
 const PROJECT_PREWARM_WAIT_MS = 30_000
 /** How often a checkout whose `.agent-duel` OneDrive syncs is tried again while it is busy. */
 const LOCAL_STATE_MOVE_RETRY_MS = 2 * 60_000
+/**
+ * The longest a send waits for OneDrive to finish syncing a `.agent-duel` it is about to move. The
+ * rename and the exclusion check after it add a few seconds, 45 s more at worst. Past it the battle
+ * runs in the synced folder and the move is tried again later.
+ */
+const SEND_MOVE_SETTLE_TIMEOUT_MS = 15_000
 
 /**
  * Whether a repository keeps a spare pair for its next new chat (`ensureProjectSpares`). On by
@@ -7483,7 +7489,7 @@ export const layer: Layer.Layer<
       const store = yield* available()
       // Before anything puts a worktree in the checkout's state: OneDrive may need to exclude it first.
       const starting = yield* promise(() => store.chat(id))
-      if (starting) yield* ensureLocalState(starting.repository.root)
+      if (starting) yield* ensureLocalState(starting.repository.root, starting._id)
       const lock = turnStartLock(id)
       // A skipped decided index starts the admission again on the next one, a few times at most.
       const admission = startTurnUnlocked(
@@ -8298,12 +8304,14 @@ export const layer: Layer.Layer<
     const releaseChatEnvironments = Effect.fn("Arena.releaseChatEnvironments")(function* (
       store: Store,
       chatID: string,
+      /** A send to this chat waits on the release, so the app showing it does not hold it. */
+      sending = false,
     ) {
       const outcome = yield* turnStartLock(chatID).withPermits(1)(
         Effect.gen(function* () {
           const kept = (reason: string): EnvironmentRelease => ({ kind: "kept", reason })
           const wanted = () =>
-            watchedChats.has(chatID)
+            !sending && watchedChats.has(chatID)
               ? "the app shows the chat"
               : waitingStarts.has(chatID)
                 ? "a send to the chat is waiting"
@@ -8854,14 +8862,28 @@ export const layer: Layer.Layer<
      */
     const oneDrive = systemOneDriveLocalState((message, fields) => console.info(`[arena] ${message}`, fields ?? {}))
     const localStateMoves = new Map<string, Fiber.Fiber<void>>()
+    const localStateMoveLocks = new Map<string, Semaphore.Semaphore>()
     const oldCopyDrains: string[] = []
     let oldCopyDrainer: Fiber.Fiber<void> | undefined
     let oneDriveUndo: Fiber.Fiber<void> | undefined
     const fallbackLeftoversChecked = new Set<string>()
 
-    const ensureLocalState = Effect.fnUntraced(function* (root: string) {
+    /**
+     * `sending` is the chat a send is about to start a battle in. Its worktrees would land in a
+     * `.agent-duel` OneDrive still syncs, where git fails to set them up (`Contestant worktree does
+     * not match snapshot`), so the move runs first and the send waits for it.
+     */
+    const ensureLocalState = Effect.fnUntraced(function* (root: string, sending?: string) {
       const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
-      if (outcome.kind === "needs-migration") yield* scheduleLocalStateMove(root)
+      if (outcome.kind === "needs-migration") {
+        const moved = sending
+          ? yield* moveLocalState(root, { sending, settleTimeoutMs: SEND_MOVE_SETTLE_TIMEOUT_MS }).pipe(
+              Effect.catchCause((cause) => Effect.succeed({ done: false, reason: Cause.pretty(cause) })),
+              Effect.tap((result) => Effect.logInfo("Arena OneDrive state move before a send", { root, ...result })),
+            )
+          : undefined
+        if (!moved?.done) yield* scheduleLocalStateMove(root)
+      }
       if (outcome.kind === "fallback") yield* moveFallbackLeftovers(root)
       return outcome
     })
@@ -8902,9 +8924,10 @@ export const layer: Layer.Layer<
     /**
      * Everything Arena keeps in a checkout's state, given up so the state can move: every chat's
      * worktrees and the repository's spare pair. Nothing is given up unless every chat can let go,
-     * so a busy chat leaves the others warm.
+     * so a busy chat leaves the others warm. The app shows the `sending` chat because the user is
+     * sending to it; its battle builds what it needs again, so that alone does not hold it.
      */
-    const releaseCheckoutState = Effect.fnUntraced(function* (store: Store, root: string) {
+    const releaseCheckoutState = Effect.fnUntraced(function* (store: Store, root: string, sending?: string) {
       const identity = directoryIdentity(root)
       const chats = (yield* promise(() => store.chats.find({}).toArray())).filter(
         (chat) =>
@@ -8913,13 +8936,14 @@ export const layer: Layer.Layer<
       for (const chat of chats) {
         if (chat.status === "failed") continue
         if (chat.status !== "ready" || chat.activeTurnID) return { released: false, reason: `a chat is ${chat.status}` }
-        if (watchedChats.has(chat._id)) return { released: false, reason: "the app shows a chat" }
+        if (chat._id !== sending && watchedChats.has(chat._id))
+          return { released: false, reason: "the app shows a chat" }
         if (waitingStarts.has(chat._id)) return { released: false, reason: "a send is waiting" }
         if (activeNormalTurns.active(chat.canonicalSessionID)) return { released: false, reason: "an agent is working" }
       }
       for (const chat of chats) {
         if (chat.status === "failed") continue
-        const outcome = yield* releaseChatEnvironments(store, chat._id)
+        const outcome = yield* releaseChatEnvironments(store, chat._id, chat._id === sending)
         if (outcome.kind === "kept") return { released: false, reason: outcome.reason }
       }
       const spares = projectSpareState(store)
@@ -8938,8 +8962,23 @@ export const layer: Layer.Layer<
      * Worktrees the user made with New worktree stay where they are, and Arena's part moves to the
      * fallback instead, as everything does once the user has undone the rule. An excluded folder
      * never reached the cloud, so what it holds is deleted at once; a synced one is drained slowly.
+     * One move per checkout at a time: a send's move and a scheduled retry would release and rename
+     * the same folder.
      */
-    const moveLocalState = Effect.fnUntraced(function* (root: string) {
+    const moveLocalState = (root: string, options: { sending?: string; settleTimeoutMs?: number } = {}) => {
+      const key = directoryIdentity(root)
+      let lock = localStateMoveLocks.get(key)
+      if (!lock) {
+        lock = Semaphore.makeUnsafe(1)
+        localStateMoveLocks.set(key, lock)
+      }
+      return lock.withPermits(1)(moveLocalStateUnlocked(root, options))
+    }
+
+    const moveLocalStateUnlocked = Effect.fnUntraced(function* (
+      root: string,
+      options: { sending?: string; settleTimeoutMs?: number },
+    ) {
       const store = yield* available()
       const files = yield* Effect.promise(() => windowsNative())
       if (!files) return { done: true, reason: "not Windows" }
@@ -8955,7 +8994,7 @@ export const layer: Layer.Layer<
       // Already reading its state from the fallback: what is left here is a move cut short.
       const inFallback = fallbackStatePath(root) !== undefined
       if (!present || (excluded && !undo && !inFallback)) return { done: true, reason: "nothing to move" }
-      const released = yield* releaseCheckoutState(store, root)
+      const released = yield* releaseCheckoutState(store, root, options.sending)
       if (!released.released) return { done: false, reason: released.reason }
       const kept = yield* Effect.promise(() => keptEntries(state))
       const commonGitDir = yield* canonicalCommonDir({
@@ -8972,7 +9011,7 @@ export const layer: Layer.Layer<
           commonGitDir,
           Effect.promise(async () => {
             await excludeOldCopies(commonGitDir)
-            return swapLocalState(root, { files })
+            return swapLocalState(root, { files, settleTimeoutMs: options.settleTimeoutMs })
           }),
         )
         if (swapped.kind === "postponed") return { done: false, reason: swapped.reason }
