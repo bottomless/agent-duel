@@ -307,8 +307,13 @@ export class HistoricalWorklist {
   }
 
   /** Rank before filtering retries so a delayed predecessor keeps its place within the chat. */
-  nextMigration(now: number, busy: readonly string[], backlogLimit: number) {
-    const row = this.database.query<Omit<MigrationTask, "packaging"> & { packaging: number }, [string, string, number, number]>(
+  nextMigration(now: number, active: readonly MigrationTask[], backlogLimit: number, packaging: boolean) {
+    const busyChats = active.filter(task => task.packaging === packaging).map(task => task.chatID)
+    // Look past only a turn currently being packaged, and only when selecting recovery.
+    // Its immediate successor can prepare. A queued or delayed successor still blocks later turns.
+    const lookPast = packaging ? [] : active.filter(task => task.packaging).map(task => task.turnID)
+    const preparing = active.filter(task => !task.packaging).map(task => task.turnID)
+    const row = this.database.query<Omit<MigrationTask, "packaging"> & { packaging: number }, [string, string, number, number, string, string, number]>(
       `WITH unfinished AS (
         SELECT turn_id, chat_id, MIN(next_attempt) AS due FROM arena_snapshot_jobs
         WHERE partition = ?1 AND recovery IS NOT NULL
@@ -325,11 +330,14 @@ export class HistoricalWorklist {
         SELECT *, ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY turn_index IS NULL, turn_index, turn_id) AS position,
           MAX(packaging) OVER (PARTITION BY chat_id) AS has_jobs FROM candidates
         WHERE chat_id NOT IN (SELECT value FROM json_each(?2))
+          AND turn_id NOT IN (SELECT value FROM json_each(?5))
       )
       SELECT chat_id AS chatID, turn_id AS turnID, packaging FROM ranked
-      WHERE position = 1 AND due <= ?3 AND (has_jobs OR ?4)
+      WHERE position = 1 AND due <= ?3 AND (has_jobs OR ?4) AND packaging = ?7
+        AND turn_id NOT IN (SELECT value FROM json_each(?6))
       ORDER BY packaging DESC, chat_id LIMIT 1`
-    ).get(this.partition, JSON.stringify(busy), now, Number(this.jobs.historicalBacklog() < backlogLimit))
+    ).get(this.partition, JSON.stringify(busyChats), now, Number(this.jobs.historicalBacklog() < backlogLimit),
+      JSON.stringify(lookPast), JSON.stringify(preparing), Number(packaging))
     return row ? { ...row, packaging: Boolean(row.packaging) } : undefined
   }
 
@@ -610,14 +618,11 @@ export class HistoricalBackfill {
         return await migration.workers.exclusive(async (): Promise<BackfillPass> => {
           this.seed()
           await migration.workers.drain(signal,
-            busy => worklist.nextMigration(worklist.now(), busy, this.options.maxBacklog ?? DEFAULT_MAX_BACKLOG),
+            (active, packaging) => worklist.nextMigration(worklist.now(), active, this.options.maxBacklog ?? DEFAULT_MAX_BACKLOG, packaging),
             async task => {
               if (task.packaging) return migration.packageTurn(task.turnID, signal)
               const row = worklist.get(task.turnID)
-              if (row) {
-                await this.prepare(row, signal)
-                await migration.packageTurn(task.turnID, signal)
-              }
+              if (row) await this.prepare(row, signal)
             })
           return worklist.open() || jobs.historicalBacklog() ? "pending" : "done"
         }) ?? "pending"

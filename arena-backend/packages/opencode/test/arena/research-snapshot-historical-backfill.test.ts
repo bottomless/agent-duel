@@ -183,7 +183,7 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
         throw new Error("Unexpected action " + body.action)
       },
     })
-    const workers = new MigrationWorkers(directory, async () => 2)
+    const workers = new MigrationWorkers(directory, async () => ({ memoryBytes: 8 * 1024 ** 3, stagingBytes: 100 * 1024 ** 3, temporaryBytes: 100 * 1024 ** 3 }))
     const collector = new SnapshotCollector({
       migrationWorkers: workers,
       directory,
