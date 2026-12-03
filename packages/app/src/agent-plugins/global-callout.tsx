@@ -3,14 +3,15 @@ import { useTranslation } from "react-i18next";
 import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useToast } from "@/contexts/toast-context";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import { isPlugin } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
 
 /**
  * Mounted once for the app. Plugins live on the user's own computer, so this follows the local
- * daemon: a permanent callout until the user first decides, then a toast for each plugin imported
- * on its own afterwards.
+ * daemon: a callout until the user first decides, in the review or with its X, then a toast for
+ * each plugin imported on its own afterwards.
  */
 export function AgentPluginsCalloutSource() {
   const serverId = useLocalDaemonServerId();
@@ -22,28 +23,39 @@ function LocalPluginsCallout({ serverId }: { serverId: string }) {
   const callouts = useSidebarCallouts();
   const toast = useToast();
   const controller = useAgentPlugins({ serverId, cwd: null });
-  const { status, acknowledgeAdded } = controller;
+  const { status, save, acknowledgeAdded } = controller;
   const [reviewing, setReviewing] = useState(false);
   const openReview = useCallback(() => setReviewing(true), []);
   const closeReview = useCallback(() => setReviewing(false), []);
 
   // The user's own instruction files wait in the sheet, switched off; they alone are no reason to ask.
-  const found = status?.global.plugins.filter(isPlugin).length ?? 0;
+  const foundIds = status?.global.plugins.filter(isPlugin).map((plugin) => plugin.id) ?? [];
+  const found = foundIds.length;
   const needsReview = status !== null && !status.global.reviewed && found > 0;
+  // Counts failed attempts to turn them off, so the callout the X removed shows again.
+  const [dismissFailures, setDismissFailures] = useState(0);
+  // The X works like Not now below the composer: the plugins found so far stay off until switched
+  // on in Settings. Saving any choice is the review, so the callout does not come back.
+  const turnOff = useStableEvent(() => {
+    save({ scope: { kind: "global" }, enabled: [], disabled: foundIds }).catch(() =>
+      setDismissFailures((count) => count + 1),
+    );
+  });
   useEffect(() => {
     if (!needsReview) return;
     return callouts.show({
       id: "agent-plugins-review",
       title: t("agentPlugins.callout.title"),
       description: t("agentPlugins.callout.description", { count: found }),
-      dismissible: false,
+      dismissible: true,
+      onDismiss: turnOff,
       priority: 100,
       actions: [
         { label: t("agentPlugins.callout.review"), onPress: openReview, variant: "primary" },
       ],
       testID: "agent-plugins-callout",
     });
-  }, [callouts, found, needsReview, openReview, t]);
+  }, [callouts, dismissFailures, found, needsReview, openReview, t, turnOff]);
 
   // Status refreshes can land again before the acknowledgement does; toast each set once.
   const announced = useRef("");
