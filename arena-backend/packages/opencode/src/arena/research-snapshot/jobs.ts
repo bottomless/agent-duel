@@ -525,26 +525,27 @@ export class SnapshotJobs {
   }
 
   /** Live jobs take priority. Finish older historical captures first so their follow-ups can reuse them. */
-  next(now: number) {
+  next(now: number, scope?: "live" | { historicalTurn: string }) {
+    const filter = scope === "live" ? "AND recovery IS NULL" : scope ? "AND recovery IS NOT NULL AND turn_id = ?3" : ""
     return (
       this.database
-        .query<SnapshotJob, [string, number]>(
+        .query<SnapshotJob, [string, number, ...string[]]>(
           `SELECT ${columns} FROM arena_snapshot_jobs
           WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')
-          AND next_attempt <= ? ORDER BY recovery IS NOT NULL, CASE WHEN recovery IS NULL AND kind = 'base' THEN 0 ELSE 1 END,
+          AND next_attempt <= ? ${filter} ORDER BY recovery IS NOT NULL, CASE WHEN recovery IS NULL AND kind = 'base' THEN 0 ELSE 1 END,
           admitted_at, CASE kind WHEN 'base' THEN 0 ELSE 1 END, job_id LIMIT 1`,
         )
-        .get(this.scope.partition, now) ?? undefined
+        .get(this.scope.partition, now, ...(typeof scope === "object" ? [scope.historicalTurn] : [])) ?? undefined
     )
   }
 
   /** When this partition next has work, or undefined when it has none. */
-  nextAttemptAt() {
+  nextAttemptAt(liveOnly = false) {
     return (
       this.database
         .query<{ at: number | null }, [string]>(
           `SELECT MIN(next_attempt) AS at FROM arena_snapshot_jobs
-          WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')`,
+          WHERE partition = ? ${liveOnly ? "AND recovery IS NULL" : ""} AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')`,
         )
         .get(this.scope.partition)?.at ?? undefined
     )
