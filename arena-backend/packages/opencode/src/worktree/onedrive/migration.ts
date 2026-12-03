@@ -1,25 +1,16 @@
-import { appendFile, lstat, mkdir, readdir, readFile, rm, rmdir } from "fs/promises"
+import { appendFile, mkdir, readdir, readFile, rm, rmdir } from "fs/promises"
 import path from "path"
 import { renameRetrying } from "@/util/rename-retry"
-import {
-  isExcludedAttributes,
-  waitForExclusion,
-  waitForRenameProcessed,
-  waitForTreeSettled,
-  type Poll,
-  realPoll,
-} from "./exclusion"
+import { enableFallback } from "./fallback"
 import { FILE_ATTRIBUTE_READONLY, type PlaceholderState } from "./native"
+import { realPoll, waitForTreeSettled, type Poll } from "./settle"
 import { LOCAL_STATE_DIRNAME, OLD_LOCAL_STATE_PREFIX } from "../layout"
 
 /**
- * Moving a checkout's `.agent-duel` that OneDrive already syncs out of sync, with no prompt.
+ * Moving a checkout's `.agent-duel` that OneDrive already syncs to the fallback, with no prompt.
  *
- * The ignore rule only catches folders created after it loads; a synced `.agent-duel` stays synced,
- * and so does a synced folder renamed to that name. Tested by hand (2026-12-02): rename the synced
- * folder away, wait until OneDrive has taken the rename in, create a new `.agent-duel` (excluded),
- * then delete the renamed copy a little at a time. Created before the rename was processed, the new
- * folder synced; deleted all at once, the old copy brings up OneDrive's mass-delete prompt.
+ * The synced folder is renamed aside once OneDrive has caught up with it, and the renamed copy is
+ * deleted a little at a time: deleted all at once, it brings up OneDrive's mass-delete prompt.
  */
 export { LOCAL_STATE_DIRNAME }
 export const OLD_COPY_PREFIX = OLD_LOCAL_STATE_PREFIX
@@ -62,92 +53,53 @@ export async function rebuildableEntries(state: string) {
   return entries
 }
 
-export type SwapOutcome =
-  | { readonly kind: "swapped"; readonly old: string }
-  /** The new folder synced: the rule does not take here. `old` still holds the previous state. */
-  | { readonly kind: "not-excluded"; readonly old: string }
+export type MoveOutcome =
+  /** The checkout reads its state from the fallback now; `old`, if any, is the synced copy to drain. */
+  | { readonly kind: "moved"; readonly old: string | undefined; readonly kept: number }
   /** Nothing changed on disk. */
   | { readonly kind: "postponed"; readonly reason: string }
 
-export type SwapOptions = {
+export type MoveOptions = {
   readonly files: Win32Files
+  /** The checkout's git directory, whose `info/exclude` gets `OLD_COPY_EXCLUDE`. */
+  readonly commonGitDir: string
+  readonly fallbackRoot?: string
   readonly poll?: Poll
   readonly now?: () => number
   readonly settleTimeoutMs?: number
-  readonly renameTimeoutMs?: number
-  readonly exclusionTimeoutMs?: number
 }
 
 /**
- * Rename the synced `.agent-duel` away and create an excluded one in its place. The caller has
- * already released everything Arena kept there and holds the repository's lock.
+ * Point the checkout at the fallback and rename what Arena kept in its `.agent-duel` aside, to be
+ * drained. With nothing else there the whole folder goes; worktrees the user made with New worktree
+ * stay where they are, and only Arena's entries move, one at a time. The caller has already
+ * released everything Arena kept there and holds the repository's lock.
  */
-export async function swapLocalState(checkout: string, options: SwapOptions): Promise<SwapOutcome> {
-  const current = path.join(checkout, LOCAL_STATE_DIRNAME)
+export async function moveToFallback(checkout: string, options: MoveOptions): Promise<MoveOutcome> {
+  const state = path.join(checkout, LOCAL_STATE_DIRNAME)
   const now = options.now ?? Date.now
-  if (!(await lstat(current).catch(() => undefined))) return { kind: "postponed", reason: `${current} is missing` }
-  const settled = await waitForTreeSettled(current, options.files.placeholder, {
+  const settled = await waitForTreeSettled(state, options.files.placeholder, {
     poll: options.poll,
     timeoutMs: options.settleTimeoutMs,
   })
   if (!settled) return { kind: "postponed", reason: "OneDrive is still syncing changes in it" }
+  const kept = await keptEntries(state)
+  const rebuildable = await rebuildableEntries(state)
+  // First, so a move cut short below leaves a checkout that reads its state from the fallback and
+  // finds the rest here as leftovers.
+  await enableFallback(checkout, options.fallbackRoot)
+  if (kept.length > 0 && rebuildable.length === 0) return { kind: "moved", old: undefined, kept: kept.length }
   const old = path.join(checkout, `${OLD_COPY_PREFIX}${now()}`)
-  try {
-    await renameRetrying(current, old)
-  } catch (error) {
-    // A process working inside the folder holds it on Windows.
-    return { kind: "postponed", reason: `could not rename ${current}: ${message(error)}` }
+  await excludeOldCopies(options.commonGitDir)
+  if (kept.length === 0) {
+    await renameRetrying(state, old)
+    return { kind: "moved", old, kept: 0 }
   }
-  const processed = await waitForRenameProcessed(old, options.files.placeholder, {
-    poll: options.poll,
-    timeoutMs: options.renameTimeoutMs,
-  })
-  if (!processed) {
-    await renameRetrying(old, current).catch(() => undefined)
-    return { kind: "postponed", reason: "OneDrive did not process the rename" }
+  for (const entry of rebuildable) {
+    await mkdir(path.dirname(path.join(old, entry)), { recursive: true })
+    await renameRetrying(path.join(state, entry), path.join(old, entry))
   }
-  for (let attempt = 1; !(await createFolder(current)); attempt++) {
-    // OneDrive put the old name back: folders it had not caught up with return, empty.
-    if (isExcludedAttributes(options.files.attributes(current))) {
-      await emptyExcluded(current)
-      return { kind: "swapped", old }
-    }
-    if (attempt > 2) return { kind: "not-excluded", old }
-    // Synced again, so it goes the way of the first copy. Old copies are found by their prefix.
-    const again = path.join(checkout, `${OLD_COPY_PREFIX}${now()}-${attempt}`)
-    await renameRetrying(current, again)
-    await waitForRenameProcessed(again, options.files.placeholder, {
-      poll: options.poll,
-      timeoutMs: options.renameTimeoutMs,
-    })
-  }
-  const excluded = await waitForExclusion(current, options.files.attributes, {
-    poll: options.poll,
-    timeoutMs: options.exclusionTimeoutMs,
-  })
-  if (!excluded) {
-    await rmdir(current).catch(() => undefined)
-    return { kind: "not-excluded", old }
-  }
-  // Whatever OneDrive brought back into the new folder before marking it is excluded with it.
-  await emptyExcluded(current)
-  return { kind: "swapped", old }
-}
-
-/** False when something already has the name. */
-async function createFolder(directory: string) {
-  return mkdir(directory).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "EEXIST") return false
-      throw error
-    },
-  )
-}
-
-/** Empty a folder OneDrive excludes; the caller holds the repository's lock, so it is all leftovers. */
-async function emptyExcluded(directory: string) {
-  for (const entry of await readdir(directory)) await removeExcludedTree(path.join(directory, entry))
+  return { kind: "moved", old, kept: kept.length }
 }
 
 /**
@@ -257,35 +209,4 @@ async function walk(root: string) {
   }
   await visit(root)
   return { files, folders }
-}
-
-const REMOVE_ATTEMPTS = 20
-const REMOVE_RETRY_MS = 250
-
-/**
- * Delete a tree OneDrive does not sync, at full speed: nothing of it reaches the cloud.
- *
- * Repeated until the tree is gone. Bun's recursive `rm` resolves with most of the tree still there
- * when another delete runs in it at the same time, as a retired spare's background delete does
- * while an Undo empties the pool, and it throws on a busy file at once, ignoring `maxRetries`. An
- * Undo that took the early return for done removed the rule with the rest still in the checkout.
- */
-export async function removeExcludedTree(target: string) {
-  for (let attempt = 1; ; attempt++) {
-    const failure = await rm(target, { recursive: true, force: true }).then(
-      () => undefined,
-      (cause: unknown) => cause,
-    )
-    const left = await lstat(target).then(
-      () => true,
-      () => false,
-    )
-    if (!left) return
-    if (attempt >= REMOVE_ATTEMPTS) throw failure ?? new Error(`Could not delete ${target}`)
-    await realPoll.sleep(REMOVE_RETRY_MS)
-  }
-}
-
-function message(error: unknown) {
-  return error instanceof Error ? error.message : String(error)
 }

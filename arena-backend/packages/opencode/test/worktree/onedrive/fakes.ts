@@ -1,7 +1,7 @@
 import { mkdtemp, realpath, rm } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
-import type { Poll } from "@/worktree/onedrive/exclusion"
+import type { Poll } from "@/worktree/onedrive/settle"
 
 /** A clock that moves only when something sleeps on it. */
 export function virtualPoll(): Poll & { readonly elapsed: () => number } {

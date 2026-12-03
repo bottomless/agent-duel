@@ -2660,14 +2660,6 @@ export const ar: TranslationResources = {
     rename: "إعادة تسمية",
     saving: "جارٍ الحفظ...",
   },
-  oneDrive: {
-    callout: {
-      title: "طلبنا من OneDrive عدم مزامنة مجلدات .agent-duel",
-      description: "تحتوي على أشجار عمل المعارك التي تتغير باستمرار. ملفات مشروعك ما زالت تتزامن.",
-      undo: "تراجع",
-    },
-    undone: "ينقل Agent Duel ملفات العمل خارج OneDrive. ستُزال قاعدة OneDrive عند انتهاء ذلك.",
-  },
   sidebarCallout: {
     dismiss: "رفض",
   },

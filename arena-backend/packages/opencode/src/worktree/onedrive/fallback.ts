@@ -4,9 +4,9 @@ import { mkdir, writeFile } from "fs/promises"
 import path from "path"
 
 /**
- * Where a checkout's Agent Duel state goes when it cannot stay inside the checkout: OneDrive did
- * not exclude its `.agent-duel` (the rule did not take, or the user undid it), so the worktrees move
- * to `%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel`.
+ * Where a checkout's Agent Duel state goes when it cannot stay inside the checkout: a checkout in
+ * OneDrive keeps its worktrees in `%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel`,
+ * which OneDrive never syncs (see `index.ts`).
  *
  * The daemon decides worktree paths from the same place (`packages/server/src/utils/worktree.ts`,
  * `fallbackStatePath`): both read the record on disk, so they agree without asking each other. The

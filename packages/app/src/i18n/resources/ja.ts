@@ -2703,16 +2703,6 @@ export const ja: TranslationResources = {
     rename: "名前を変更",
     saving: "保存中...",
   },
-  oneDrive: {
-    callout: {
-      title: "OneDrive で .agent-duel フォルダーを同期しないよう設定しました",
-      description:
-        "バトルの worktree が入っており、頻繁に変わります。プロジェクトのファイルは引き続き同期されます。",
-      undo: "元に戻す",
-    },
-    undone:
-      "Agent Duel が作業ファイルを OneDrive の外へ移しています。完了すると OneDrive のルールを外します。",
-  },
   sidebarCallout: {
     dismiss: "閉じる",
   },

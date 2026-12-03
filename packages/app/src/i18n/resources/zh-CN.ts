@@ -2622,14 +2622,6 @@ export const zhCN: TranslationResources = {
     rename: "重命名",
     saving: "正在保存...",
   },
-  oneDrive: {
-    callout: {
-      title: "我们已让 OneDrive 不同步 .agent-duel 文件夹",
-      description: "其中是对战的 worktree，会频繁变化。你的项目文件仍会同步。",
-      undo: "撤销",
-    },
-    undone: "Agent Duel 正在把工作文件移出 OneDrive，完成后会移除 OneDrive 规则。",
-  },
   sidebarCallout: {
     dismiss: "关闭",
   },

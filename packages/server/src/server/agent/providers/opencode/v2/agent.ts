@@ -52,10 +52,7 @@ import { resolveOpenCodeHomeDir } from "../paths.js";
 import { V2Runtime, managedV2ProcessEvents, type V2Connection } from "./runtime.js";
 import type { OpenCodeServiceSelection } from "./service-selection.js";
 import { modelRef, modesFromV2, modelsFromV2 } from "./mapping.js";
-import {
-  ArenaEnvironmentTrimSchema,
-  ArenaOneDriveStatusSchema,
-} from "@getpaseo/protocol/arena/rpc-schemas";
+import { ArenaEnvironmentTrimSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import { ArenaSessionActivitySchema } from "@getpaseo/protocol/arena/activity";
 import { z } from "zod";
 import {
@@ -240,19 +237,6 @@ export class OpenCodeV2AgentClient implements AgentClient {
         });
         if (!response.ok) throw new Error(`Arena environment trim failed: ${response.status}`);
         return ArenaEnvironmentTrimSchema.parse(await response.json());
-      },
-      oneDriveStatus: async () => {
-        const response = await this.arenaRequest("/arena/onedrive", sourceRepoRoot, { hold });
-        if (!response.ok) throw new Error(`Arena OneDrive status failed: ${response.status}`);
-        return ArenaOneDriveStatusSchema.parse(await response.json());
-      },
-      undoOneDrive: async () => {
-        const response = await this.arenaRequest("/arena/onedrive/undo", sourceRepoRoot, {
-          method: "POST",
-          hold,
-        });
-        if (!response.ok) throw new Error(`Arena OneDrive undo failed: ${response.status}`);
-        return ArenaOneDriveStatusSchema.parse(await response.json());
       },
       close: () => hold.close(),
     };

@@ -1,18 +1,17 @@
-import { describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync } from "fs"
-import { mkdir, readdir, readFile, rm, writeFile } from "fs/promises"
+import { afterEach, describe, expect, test } from "bun:test"
+import { existsSync } from "fs"
+import { mkdir, readFile, writeFile } from "fs/promises"
 import path from "path"
-import { EXCLUDED_ATTRIBUTES } from "@/worktree/onedrive/exclusion"
+import { fallbackStatePath, resetFallbackCache } from "@/worktree/onedrive/fallback"
 import {
   drainTree,
   excludeOldCopies,
   keptEntries,
+  moveToFallback,
   OLD_COPY_EXCLUDE,
   OLD_COPY_PREFIX,
   oldCopies,
   rebuildableEntries,
-  removeExcludedTree,
-  swapLocalState,
   type Win32Files,
 } from "@/worktree/onedrive/migration"
 import { FILE_ATTRIBUTE_READONLY } from "@/worktree/onedrive/native"
@@ -75,130 +74,80 @@ describe("excludeOldCopies", () => {
   })
 })
 
-describe("swapLocalState", () => {
-  /**
-   * OneDrive as seen through Win32: the renamed copy drops out of sync for a moment. `settlesAt`
-   * keeps the folder out of sync until then; `restores` puts `.agent-duel` back, with an empty
-   * folder in it, as soon as the rename is processed, excluded or synced.
-   */
-  function oneDrive(options: {
-    excludesNewFolder: boolean
-    processesRename?: boolean
-    settlesAt?: number
-    restores?: "excluded" | "synced"
-  }) {
+describe("moveToFallback", () => {
+  /** OneDrive as seen through Win32: every folder is in sync from `settlesAt` on. */
+  function oneDrive(settlesAt = 0) {
     const poll = virtualPoll()
-    const renamedAt = new Map<string, number>()
-    let restore = options.restores
-    let restored: "excluded" | "synced" | undefined
     const files: Win32Files = {
-      attributes: (target) => {
-        if (path.basename(target) !== ".agent-duel") return DIRECTORY
-        const excluded = restored ? restored === "excluded" : options.excludesNewFolder
-        return excluded ? DIRECTORY | EXCLUDED_ATTRIBUTES : DIRECTORY
-      },
+      attributes: () => DIRECTORY,
       setAttributes: () => true,
-      placeholder: (target) => {
-        if (!path.basename(target).startsWith(OLD_COPY_PREFIX)) {
-          return { pinState: 0, inSync: poll.elapsed() >= (options.settlesAt ?? 0) ? 1 : 0 }
-        }
-        // The synced folder OneDrive put back is gone once it is renamed away in turn.
-        if (target.endsWith("-1")) restored = undefined
-        const at = renamedAt.get(target) ?? poll.elapsed()
-        renamedAt.set(target, at)
-        const inSync = options.processesRename === false || poll.elapsed() - at < 1_500 ? 0 : 1
-        if (inSync && restore) {
-          mkdirSync(path.join(path.dirname(target), ".agent-duel", "worktrees", "generation-1-a"), { recursive: true })
-          restored = restore
-          restore = undefined
-        }
-        return { pinState: 0, inSync }
-      },
+      placeholder: () => ({ pinState: 0, inSync: poll.elapsed() >= settlesAt ? 1 : 0 }),
     }
     return { files, poll }
   }
 
-  test("renames the synced folder away and puts an excluded one in its place", async () => {
+  async function project(tmp: string, files: readonly string[]) {
+    const checkout = path.join(tmp, "app")
+    const commonGitDir = path.join(checkout, ".git")
+    await mkdir(commonGitDir, { recursive: true })
+    await tree(checkout, files)
+    return { checkout, commonGitDir, fallbackRoot: path.join(tmp, "projects") }
+  }
+
+  afterEach(() => resetFallbackCache())
+
+  test("renames the whole folder away when the user has no worktrees in it", async () => {
     await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
-    const outcome = await swapLocalState(tmp.path, { ...oneDrive({ excludesNewFolder: true }), now: () => 42 })
-    expect(outcome).toEqual({ kind: "swapped", old: path.join(tmp.path, `${OLD_COPY_PREFIX}42`) })
-    expect(await readdir(path.join(tmp.path, ".agent-duel"))).toEqual([])
-    expect(existsSync(path.join(tmp.path, `${OLD_COPY_PREFIX}42`, "worktrees", "abcd1234", "a.ts"))).toBe(true)
-    expect(await oldCopies(tmp.path)).toEqual([path.join(tmp.path, `${OLD_COPY_PREFIX}42`)])
+    const p = await project(tmp.path, [".agent-duel/worktrees/0123456789abcdef/generation-1-a/a.ts"])
+    const outcome = await moveToFallback(p.checkout, { ...oneDrive(), ...p, now: () => 42 })
+    const old = path.join(p.checkout, `${OLD_COPY_PREFIX}42`)
+    expect(outcome).toEqual({ kind: "moved", old, kept: 0 })
+    expect(existsSync(path.join(p.checkout, ".agent-duel"))).toBe(false)
+    expect(existsSync(path.join(old, "worktrees", "0123456789abcdef", "generation-1-a", "a.ts"))).toBe(true)
+    expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toStartWith(p.fallbackRoot)
+    expect(await readFile(path.join(p.commonGitDir, "info", "exclude"), "utf8")).toBe(`${OLD_COPY_EXCLUDE}
+`)
   })
 
-  test("removes the new folder again when OneDrive does not exclude it", async () => {
+  test("moves only what Arena rebuilds and leaves the user's worktrees in place", async () => {
     await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/a.txt"])
-    const outcome = await swapLocalState(tmp.path, { ...oneDrive({ excludesNewFolder: false }), now: () => 7 })
-    expect(outcome.kind).toBe("not-excluded")
-    expect(existsSync(path.join(tmp.path, ".agent-duel"))).toBe(false)
-    expect(existsSync(path.join(tmp.path, `${OLD_COPY_PREFIX}7`, "a.txt"))).toBe(true)
+    const p = await project(tmp.path, [
+      ".agent-duel/worktrees/abcd1234/a.ts",
+      ".agent-duel/worktrees/_spares/spare-1/a.ts",
+    ])
+    const outcome = await moveToFallback(p.checkout, { ...oneDrive(), ...p, now: () => 7 })
+    const old = path.join(p.checkout, `${OLD_COPY_PREFIX}7`)
+    expect(outcome).toEqual({ kind: "moved", old, kept: 1 })
+    expect(existsSync(path.join(p.checkout, ".agent-duel", "worktrees", "abcd1234", "a.ts"))).toBe(true)
+    expect(existsSync(path.join(p.checkout, ".agent-duel", "worktrees", "_spares"))).toBe(false)
+    expect(existsSync(path.join(old, "worktrees", "_spares", "spare-1", "a.ts"))).toBe(true)
+    expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeDefined()
   })
 
-  test("puts the folder back when OneDrive never takes the rename in", async () => {
+  test("leaves no old copy when only the user's worktrees are there", async () => {
     await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/a.txt"])
-    const outcome = await swapLocalState(tmp.path, {
-      ...oneDrive({ excludesNewFolder: true, processesRename: false }),
-      renameTimeoutMs: 1_000,
-    })
-    expect(outcome.kind).toBe("postponed")
-    expect(existsSync(path.join(tmp.path, ".agent-duel", "a.txt"))).toBe(true)
-    expect(await oldCopies(tmp.path)).toEqual([])
+    const p = await project(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
+    expect(await moveToFallback(p.checkout, { ...oneDrive(), ...p })).toEqual({ kind: "moved", old: undefined, kept: 1 })
+    expect(await oldCopies(p.checkout)).toEqual([])
+    expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeDefined()
   })
 
-  test("waits for OneDrive to finish with the folder before renaming it", async () => {
+  test("waits for OneDrive to finish with the folder before moving it", async () => {
     await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
-    const { files, poll } = oneDrive({ excludesNewFolder: true, settlesAt: 20_000 })
-    expect((await swapLocalState(tmp.path, { files, poll, now: () => 1 })).kind).toBe("swapped")
-    // In sync at 20 s, quiet for 5 s, then the rename and 1.5 s for OneDrive to take it in.
-    expect(poll.elapsed()).toBeGreaterThanOrEqual(26_500)
+    const p = await project(tmp.path, [".agent-duel/clone-probe-1/x"])
+    const { files, poll } = oneDrive(20_000)
+    expect((await moveToFallback(p.checkout, { files, poll, ...p, now: () => 1 })).kind).toBe("moved")
+    expect(poll.elapsed()).toBeGreaterThanOrEqual(20_000)
   })
 
   test("leaves the folder alone while OneDrive is still busy with it", async () => {
     await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/a.txt"])
-    const outcome = await swapLocalState(tmp.path, {
-      ...oneDrive({ excludesNewFolder: true, settlesAt: Infinity }),
-      settleTimeoutMs: 10_000,
-    })
+    const p = await project(tmp.path, [".agent-duel/a.txt"])
+    const outcome = await moveToFallback(p.checkout, { ...oneDrive(Infinity), ...p, settleTimeoutMs: 10_000 })
     expect(outcome.kind).toBe("postponed")
-    expect(existsSync(path.join(tmp.path, ".agent-duel", "a.txt"))).toBe(true)
-    expect(await oldCopies(tmp.path)).toEqual([])
-  })
-
-  test("empties a .agent-duel OneDrive puts back once it is excluded", async () => {
-    await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
-    const outcome = await swapLocalState(tmp.path, {
-      ...oneDrive({ excludesNewFolder: true, restores: "excluded" }),
-      now: () => 3,
-    })
-    expect(outcome).toEqual({ kind: "swapped", old: path.join(tmp.path, `${OLD_COPY_PREFIX}3`) })
-    expect(await readdir(path.join(tmp.path, ".agent-duel"))).toEqual([])
-  })
-
-  test("renames a synced .agent-duel OneDrive puts back away as well", async () => {
-    await using tmp = await tempDirectory()
-    await tree(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
-    const outcome = await swapLocalState(tmp.path, {
-      ...oneDrive({ excludesNewFolder: true, restores: "synced" }),
-      now: () => 4,
-    })
-    expect(outcome).toEqual({ kind: "swapped", old: path.join(tmp.path, `${OLD_COPY_PREFIX}4`) })
-    expect(await readdir(path.join(tmp.path, ".agent-duel"))).toEqual([])
-    expect((await oldCopies(tmp.path)).sort()).toEqual([
-      path.join(tmp.path, `${OLD_COPY_PREFIX}4`),
-      path.join(tmp.path, `${OLD_COPY_PREFIX}4-1`),
-    ])
-  })
-
-  test("postpones when there is nothing to rename", async () => {
-    await using tmp = await tempDirectory()
-    expect((await swapLocalState(tmp.path, oneDrive({ excludesNewFolder: true }))).kind).toBe("postponed")
+    expect(existsSync(path.join(p.checkout, ".agent-duel", "a.txt"))).toBe(true)
+    expect(await oldCopies(p.checkout)).toEqual([])
+    expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeUndefined()
   })
 })
 
@@ -249,25 +198,5 @@ describe("drainTree", () => {
       folders: 3,
       complete: true,
     })
-  })
-})
-
-describe("removeExcludedTree", () => {
-  // Bun's recursive rm resolves with most of the tree left when another delete runs in it, as a
-  // retired spare's background delete does while an Undo empties the pool.
-  test("deletes a tree another delete is working in at the same time", async () => {
-    await using tmp = await tempDirectory()
-    for (let run = 0; run < 4; run++) {
-      const root = path.join(tmp.path, `pool-${run}`)
-      const grave = path.join(root, "_spares", ".trash", "spare-1")
-      await tree(
-        grave,
-        Array.from({ length: 300 }, (_, index) => `d${index % 15}/sub/f${index}`),
-      )
-      const concurrent = rm(grave, { recursive: true, force: true }).catch(() => undefined)
-      await removeExcludedTree(root)
-      expect(existsSync(root)).toBe(false)
-      await concurrent
-    }
   })
 })

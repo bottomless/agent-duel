@@ -10,7 +10,6 @@ import { isPaseoOwnedWorktreeCwd, type WorktreeSeedFn } from "../../utils/worktr
 import type {
   ArenaEnvironmentStatus,
   ArenaEnvironmentTrim,
-  ArenaOneDriveStatus,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   DEFAULT_WORKTREE_RETENTION,
@@ -308,42 +307,6 @@ export class WorkspaceCleanupService {
     const trimmed = await this.trimThroughBackend(keep);
     if (trimmed === "unavailable") throw new Error("The Agent Duel backend is unavailable");
     return trimmed;
-  }
-
-  /**
-   * Whether the backend told OneDrive to skip `.agent-duel` folders. The rule is per machine, so
-   * any open project's checkout can carry the request; with none open there is nothing to show.
-   */
-  async oneDriveStatus(): Promise<ArenaOneDriveStatus> {
-    return this.throughBackend(
-      (source) => source.oneDriveStatus(),
-      () => ({ rule: null, undo: null }),
-    );
-  }
-
-  /** Moves every project's Agent Duel state out of OneDrive, then takes the rule back out. */
-  async undoOneDrive(): Promise<ArenaOneDriveStatus> {
-    return this.throughBackend(
-      (source) => source.undoOneDrive(),
-      () => {
-        throw new Error("Open a project to undo the OneDrive setting");
-      },
-    );
-  }
-
-  private async throughBackend<T>(
-    call: (source: ArenaCheckoutCleanupSource) => Promise<T>,
-    noProject: () => T,
-  ): Promise<T> {
-    const [anchor] = await this.projectRoots();
-    if (!anchor) return noProject();
-    const source = await this.deps.openSource(anchor);
-    if (!source) throw new Error("The Agent Duel backend is unavailable");
-    try {
-      return await call(source);
-    } finally {
-      await source.close();
-    }
   }
 
   /** `unavailable` when no backend serves Arena, as in a daemon running without it. */

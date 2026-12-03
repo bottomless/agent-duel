@@ -1,8 +1,5 @@
 import type { ArenaSessionActivity } from "@getpaseo/protocol/arena/activity";
-import type {
-  ArenaEnvironmentTrim,
-  ArenaOneDriveStatus,
-} from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaEnvironmentTrim } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaStreamFrame, ArenaStreamTarget } from "@getpaseo/protocol/arena/stream";
 import type {
   AgentOptionControl,
@@ -972,10 +969,6 @@ export interface ArenaCheckoutCleanupSource {
    * whose environments are on that path's volume.
    */
   trimEnvironments(keep: number, volumeOf?: string): Promise<ArenaEnvironmentTrim>;
-  /** Whether the backend told OneDrive to skip `.agent-duel` folders on this machine. */
-  oneDriveStatus(): Promise<ArenaOneDriveStatus>;
-  /** Moves every project's state out of OneDrive, then takes the rule back out. */
-  undoOneDrive(): Promise<ArenaOneDriveStatus>;
   close(): Promise<void>;
 }
 

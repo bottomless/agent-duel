@@ -1044,42 +1044,8 @@ export const ArenaEnvironmentsGetStatusResponseSchema = z.object({
   }),
 });
 
-/** Whether Agent Duel told OneDrive to skip `.agent-duel` folders on this machine (Windows). */
-export const ArenaOneDriveStatusSchema = z.object({
-  /** When the rule went into OneDrive's ignore list, or null when Agent Duel never added it. */
-  rule: z.object({ addedAt: z.string() }).nullable(),
-  /** The Undo the user asked for: still moving projects' state out, or finished. */
-  undo: z.enum(["pending", "done"]).nullable(),
-});
-export const ArenaOneDriveGetStatusRequestSchema = z.object({
-  type: z.literal("arena.onedrive.get_status.request"),
-  requestId: z.string(),
-});
-export const ArenaOneDriveGetStatusResponseSchema = z.object({
-  type: z.literal("arena.onedrive.get_status.response"),
-  payload: z.object({
-    requestId: z.string(),
-    status: ArenaOneDriveStatusSchema.nullable(),
-    error: z.string().nullable(),
-  }),
-});
-/** Takes the rule back out; projects' state moves out of OneDrive first so nothing uploads. */
-export const ArenaOneDriveUndoRequestSchema = z.object({
-  type: z.literal("arena.onedrive.undo.request"),
-  requestId: z.string(),
-});
-export const ArenaOneDriveUndoResponseSchema = z.object({
-  type: z.literal("arena.onedrive.undo.response"),
-  payload: z.object({
-    requestId: z.string(),
-    status: ArenaOneDriveStatusSchema.nullable(),
-    error: z.string().nullable(),
-  }),
-});
-
 export type ArenaSnapshot = z.infer<typeof ArenaSnapshotSchema>;
 export type ArenaEnvironmentStatus = z.infer<typeof ArenaEnvironmentStatusSchema>;
-export type ArenaOneDriveStatus = z.infer<typeof ArenaOneDriveStatusSchema>;
 export type ArenaEnvironmentTrim = z.infer<typeof ArenaEnvironmentTrimSchema>;
 export type ArenaRun = z.infer<typeof ArenaRunSchema>;
 export type ArenaHistoryItem = z.infer<typeof ArenaHistoryItemSchema>;

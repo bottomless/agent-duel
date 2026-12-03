@@ -3,9 +3,9 @@ import path from "path"
 import type { RegistryReader } from "./native"
 
 /**
- * A signed-in OneDrive account on this PC: the folders it syncs and the settings folder its
- * `odignore.txt` lives in. The account key (`Personal`, `Business1`, ...) names both the registry
- * key under `HKCU\Software\Microsoft\OneDrive\Accounts` and the settings folder under
+ * A signed-in OneDrive account on this PC: the folders it syncs and its settings folder. The
+ * account key (`Personal`, `Business1`, ...) names both the registry key under
+ * `HKCU\Software\Microsoft\OneDrive\Accounts` and the settings folder under
  * `%LOCALAPPDATA%\Microsoft\OneDrive\settings`.
  */
 export type OneDriveAccount = {
@@ -27,7 +27,7 @@ export type AccountSources = {
  *
  * An account key can outlive its sign-in: a PC that once started business setup keeps a
  * `Business1` key naming the same folder as `Personal`, with no settings folder. Only a key whose
- * settings folder exists counts, so the rule goes where OneDrive reads it.
+ * settings folder exists counts as an account OneDrive runs.
  *
  * Besides `UserFolder`, an account syncs the folders in `ScopeIdToMountPointPathCache` and, for a
  * work account, the SharePoint libraries named under `Tenants\<name>`.

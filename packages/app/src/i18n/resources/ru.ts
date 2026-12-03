@@ -2710,16 +2710,6 @@ export const ru: TranslationResources = {
     rename: "Переименовать",
     saving: "Сохранение...",
   },
-  oneDrive: {
-    callout: {
-      title: "Мы попросили OneDrive не синхронизировать папки .agent-duel",
-      description:
-        "В них лежат worktree батлов, которые постоянно меняются. Файлы проекта по-прежнему синхронизируются.",
-      undo: "Отменить",
-    },
-    undone:
-      "Agent Duel переносит рабочие файлы из OneDrive. Правило OneDrive будет снято после этого.",
-  },
   sidebarCallout: {
     dismiss: "Закрыть",
   },

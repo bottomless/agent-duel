@@ -2700,16 +2700,6 @@ export const en = {
     rename: "Rename",
     saving: "Saving...",
   },
-  oneDrive: {
-    callout: {
-      title: "We told OneDrive not to sync .agent-duel folders",
-      description:
-        "They hold battle environments, which change all the time. Your project files still sync.",
-      undo: "Undo",
-    },
-    undone:
-      "Agent Duel is moving its working files out of OneDrive. The OneDrive rule comes off when that's done.",
-  },
   sidebarCallout: {
     dismiss: "Dismiss",
   },

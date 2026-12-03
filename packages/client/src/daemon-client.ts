@@ -46,7 +46,6 @@ import type {
   ArenaComparisonDiff,
   ArenaComparisonFileDiff,
   ArenaEnvironmentStatus,
-  ArenaOneDriveStatus,
   ArenaEnvironmentTrim,
   ArenaReplyTarget,
   ArenaSingleAgentVote,
@@ -4317,29 +4316,6 @@ export class DaemonClient {
         message: { type: "arena.environments.get_status.request" },
       });
     if (!payload.status) throw new Error(payload.error ?? "Storage status is unavailable");
-    return payload.status;
-  }
-
-  /** Whether the backend told OneDrive to skip `.agent-duel` folders on this machine. */
-  async getArenaOneDriveStatus(requestId?: string): Promise<ArenaOneDriveStatus> {
-    const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"arena.onedrive.get_status.response">({
-        requestId,
-        message: { type: "arena.onedrive.get_status.request" },
-      });
-    if (!payload.status) throw new Error(payload.error ?? "The OneDrive setting is unavailable");
-    return payload.status;
-  }
-
-  /** Moves projects' Agent Duel state out of OneDrive, then takes the OneDrive rule back out. */
-  async undoArenaOneDrive(requestId?: string): Promise<ArenaOneDriveStatus> {
-    const payload =
-      await this.sendNamespacedCorrelatedSessionRequest<"arena.onedrive.undo.response">({
-        requestId,
-        message: { type: "arena.onedrive.undo.request" },
-      });
-    if (!payload.status)
-      throw new Error(payload.error ?? "The OneDrive setting could not be undone");
     return payload.status;
   }
 

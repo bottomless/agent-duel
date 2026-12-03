@@ -2683,15 +2683,6 @@ export const ko: TranslationResources = {
     rename: "이름 변경",
     saving: "저장하는 중...",
   },
-  oneDrive: {
-    callout: {
-      title: "OneDrive가 .agent-duel 폴더를 동기화하지 않도록 설정했습니다",
-      description: "자주 바뀌는 배틀 worktree가 들어 있습니다. 프로젝트 파일은 계속 동기화됩니다.",
-      undo: "실행 취소",
-    },
-    undone:
-      "Agent Duel이 작업 파일을 OneDrive 밖으로 옮기는 중입니다. 끝나면 OneDrive 규칙을 제거합니다.",
-  },
   sidebarCallout: {
     dismiss: "닫기",
   },

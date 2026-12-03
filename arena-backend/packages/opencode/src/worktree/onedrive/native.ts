@@ -1,5 +1,5 @@
 /**
- * The few Win32 calls the OneDrive exclusion needs, through `bun:ffi`: file attributes, the
+ * The few Win32 calls the OneDrive handling needs, through `bun:ffi`: file attributes, the
  * Cloud Files placeholder state, and the current user's registry. Each is one syscall where a
  * PowerShell child would take half a second, and the registry is read as UTF-16, so a user folder
  * with non-ASCII letters (`C:\Users\Ünal\OneDrive`) survives, which `reg query` piped through the
@@ -11,10 +11,6 @@
 
 /** `FILE_ATTRIBUTE_READONLY`: OneDrive sets it on every folder it tracks. */
 export const FILE_ATTRIBUTE_READONLY = 0x1
-/** `FILE_ATTRIBUTE_PINNED`: always keep this item local. */
-export const FILE_ATTRIBUTE_PINNED = 0x80000
-/** `FILE_ATTRIBUTE_UNPINNED`: never keep this item local. */
-export const FILE_ATTRIBUTE_UNPINNED = 0x100000
 
 const INVALID_FILE_ATTRIBUTES = 0xffffffff
 const FILE_READ_ATTRIBUTES = 0x80

@@ -169,10 +169,6 @@ export const EnvironmentTrimResult = Schema.Struct({
   released: Schema.Number,
   kept: Schema.Number,
 })
-export const OneDriveStatusResult = Schema.Struct({
-  rule: Schema.NullOr(Schema.Struct({ addedAt: Schema.String })),
-  undo: Schema.NullOr(Schema.Literals(["pending", "done"])),
-})
 export const QuestionReplyPayload = Schema.Struct({ answers: Schema.Array(Schema.Array(Schema.String)) })
 export const ForkSessionPayload = Schema.Struct({
   destination: Schema.String,
@@ -703,34 +699,6 @@ const group = HttpApiGroup.make("arena")
         summary: "Prepare a project's first battle",
         description:
           "Build the repository's spare contestant worktrees in the background, so its first battle adopts them instead of copying every ignored root. Returns at once, and does nothing where spares are off.",
-      }),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.get("oneDriveStatus", "/arena/onedrive", {
-      query: WorkspaceRoutingQuery,
-      success: OneDriveStatusResult,
-      error: ArenaApiError,
-    }).annotateMerge(
-      OpenApi.annotations({
-        identifier: "arena.onedrive.status",
-        summary: "Whether Agent Duel's OneDrive rule is in place",
-        description:
-          "On Windows, Agent Duel asks OneDrive not to sync `.agent-duel` folders. `rule` is set while its rule is in place, for the app's one-time notice; `undo` says whether the user took it back.",
-      }),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.post("undoOneDrive", "/arena/onedrive/undo", {
-      query: WorkspaceRoutingQuery,
-      success: OneDriveStatusResult,
-      error: ArenaApiError,
-    }).annotateMerge(
-      OpenApi.annotations({
-        identifier: "arena.onedrive.undo",
-        summary: "Take Agent Duel's OneDrive rule back",
-        description:
-          "Moves Arena's worktrees out of every excluded `.agent-duel` to the fallback under LocalAppData, then removes the rule and restarts OneDrive. Returns at once; a busy checkout delays the last step.",
       }),
     ),
   )

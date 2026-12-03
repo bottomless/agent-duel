@@ -1836,8 +1836,6 @@ export class VoiceAssistantWebSocketServer {
       preserveArchivedWorktree: (worktreePath) => this.preserveArchivedWorktree(worktreePath),
       trimArenaEnvironments: (keep) => this.workspaceCleanup.trimEnvironments(keep),
       getArenaEnvironmentStatus: () => this.workspaceCleanup.environmentStatus(),
-      getArenaOneDriveStatus: () => this.workspaceCleanup.oneDriveStatus(),
-      undoArenaOneDrive: () => this.workspaceCleanup.undoOneDrive(),
       waitForWorkspaceCleanupReady: () => this.workspaceCleanupReady,
       connectedHosts: this.connectedHosts,
       getConnectedHostBufferedAmount: () => {

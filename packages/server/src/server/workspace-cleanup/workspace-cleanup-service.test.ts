@@ -100,8 +100,6 @@ async function setup(
       released.push(root);
     },
     trimEnvironments: async () => ({ chats: 0, released: 0, kept: 0 }),
-    oneDriveStatus: async () => ({ rule: null, undo: null }),
-    undoOneDrive: async () => ({ rule: null, undo: null }),
     close: async () => {},
   };
   const seeded: Array<{ sourceCwd: string; worktreePath: string }> = [];
@@ -397,8 +395,6 @@ async function environmentSetup(
               await backend.gate;
               return { chats: 3, released: 1, kept: 0 };
             },
-            oneDriveStatus: async () => ({ rule: null, undo: null }),
-            undoOneDrive: async () => ({ rule: null, undo: null }),
             close: async () => {},
           }
         : null,
