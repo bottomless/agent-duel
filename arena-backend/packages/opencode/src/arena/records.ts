@@ -600,6 +600,8 @@ export type RunDocument = {
   finalIndexTree?: string
   fullyCommitted?: boolean
   baseIsAncestor?: boolean
+  /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
+  changesFrom?: string
   applicability?: "unknown" | "applicable" | "non_descendant" | "blocked"
   permanentRef?: string
   refVerifiedAt?: Date

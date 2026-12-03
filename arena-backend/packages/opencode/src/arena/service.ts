@@ -2605,6 +2605,8 @@ export const layer: Layer.Layer<
       // has a result to review as soon as one side finishes. Keep the diff inspectable by
       // representing a side without a result as the frozen base revision; the public run still
       // reports that the side has no result.
+      const aCommit = (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA
+      const bCommit = (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA
       return {
         turn,
         a,
@@ -2612,8 +2614,10 @@ export const layer: Layer.Layer<
         input: {
           canonical: chat.repository.root,
           baseCommit: turn.frozenBaseSHA,
-          aCommit: (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA,
-          bCommit: (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA,
+          aCommit,
+          bCommit,
+          ...(a?.changesFrom && aCommit === a.finalCommit ? { aFrom: a.changesFrom } : {}),
+          ...(b?.changesFrom && bCommit === b.finalCommit ? { bFrom: b.changesFrom } : {}),
         },
       }
     })
@@ -2669,19 +2673,20 @@ export const layer: Layer.Layer<
         binary?: boolean
       }> = []
       if (run.finalCommit) {
+        const from = run.changesFrom ?? turn.frozenBaseSHA
         const [statusResult, patchResult, statsResult] = yield* Effect.all([
           git.run(["show", "--no-patch", "--format=%h %s", run.finalCommit], {
             cwd: chat.repository.root,
             maxOutputBytes: 64 * 1024,
           }),
-          git.run(
-            ["diff", "--patch", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: 5 * 1024 * 1024 },
-          ),
-          git.run(
-            ["diff", "--numstat", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: maxSummaryBytes },
-          ),
+          git.run(["diff", "--patch", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: 5 * 1024 * 1024,
+          }),
+          git.run(["diff", "--numstat", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: maxSummaryBytes,
+          }),
         ])
         status = statusResult.text().trim()
         patch = patchResult.text()
@@ -5054,6 +5059,7 @@ export const layer: Layer.Layer<
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
+                  ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
                 }),
               ).pipe(gitDeadline("saving worktree changes")),
             ),
@@ -5155,6 +5161,7 @@ export const layer: Layer.Layer<
             finalIndexTree: result.finalIndexTree,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
+            changesFrom: result.changesFrom,
             // Where the winner's history went is the review's question at the vote, not a reason to
             // refuse it here.
             applicability: "applicable",
@@ -5929,12 +5936,24 @@ export const layer: Layer.Layer<
         return
       }
       yield* promise(() => store.updateTurn(turn._id, { comparisonState: "running" }))
+      // Where each side's changes start: the base, or an older commit for a side that moved to a
+      // branch whose history leaves the base's (`FinalizedResult.changesFrom`).
+      const startOf = (side: Side, commit: string) => {
+        const run = runs.find((item) => item._id === turn.runIDs[side])
+        return run?.changesFrom && run.finalCommit === commit && run.changesFrom !== turn.frozenBaseSHA
+          ? run.changesFrom
+          : undefined
+      }
+      const aFrom = startOf("a", a.result.finalCommit)
+      const bFrom = startOf("b", b.result.finalCommit)
       const evidence = yield* withGit(
         compare({
           canonical,
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
+          ...(aFrom ? { aFrom } : {}),
+          ...(bFrom ? { bFrom } : {}),
         }),
       ).pipe(Effect.mapError(error))
       const patchArtifacts = [
@@ -5972,6 +5991,15 @@ export const layer: Layer.Layer<
               Effect.catch(() => Effect.succeed<string[]>([])),
             )
           : []
+      // What the base gained since a side's older start. That side's result lacks it because of
+      // where it started, not because it edited those files. Best effort, like the earlier files.
+      const gainedSince = (from: string | undefined) =>
+        from
+          ? withGit(changedBetweenBases({ canonical, from, to: turn.frozenBaseSHA })).pipe(
+              Effect.catch(() => Effect.succeed<string[]>([])),
+            )
+          : Effect.succeed<string[]>([])
+      const [behindA, behindB] = yield* Effect.all([gainedSince(aFrom), gainedSince(bFrom)])
       const comparison = yield* promise(() =>
         generateComparison({
           store,
@@ -5980,6 +6008,8 @@ export const layer: Layer.Layer<
           userPrompt: turn.userPrompt,
           userAttachments: ArenaAttachments.describeForJudge(turn.userAttachments),
           earlierFiles,
+          ...(aFrom ? { olderStartA: behindA } : {}),
+          ...(bFrom ? { olderStartB: behindB } : {}),
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,

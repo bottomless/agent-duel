@@ -1402,8 +1402,10 @@ omitted or zero, and an explicit positive timeout is honored up to the ten-minut
 foreground command that outlives its timeout to the background, where the side waits for it like any
 other.
 
-Terminal state and the actual Git state are recorded under the generation's private battle refs, numstat is stored, and
-applicability is set to `applicable` only when the frozen base is an ancestor of the result. A
+Terminal state and the actual Git state are recorded under the generation's private battle refs, and
+numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
+vote's [review](#the-review): `baseIsAncestor` only records whether the contestant's `HEAD`
+descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A
 companion private ref transports the final index tree. Recording must preserve empty and multiple
 commits, commit-plus-residual state, and the index and dirty working tree; Arena does not add a
 wrapper commit to the developer-visible history. A dev server or build watcher the contestant left
@@ -1422,6 +1424,16 @@ apply. When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background
 (`startUtility` in `arena/service.ts`). A failed side skips comparison generation; see [review behavior](#what-this-is-for). A failed
 comparison never blocks a vote.
+
+A side's changes are measured from the base, except for a side that moved to another branch whose
+history leaves the base's, such as an open PR's tip (`changesFrom` in `finalize`). That side wins as
+its own branch and leaves the battle's branch alone, so it is measured from where the two histories
+meet. Measured from the base, it was credited with undoing everything the base gained after the
+branch forked. Files changed, the difference summary, the pane totals and the metrics use that
+commit, and the summary is told which files the base changed since, so their A/B differences are
+not read as edits. An opened file still shows the base as its one original. A side still on the
+battle's branch or detached head is measured from the base, because winning moves that branch,
+rewinds included.
 
 ## Blinding
 
