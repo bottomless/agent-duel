@@ -36,9 +36,9 @@ export function migrationSlots(memory: number, staging: number, temporary: numbe
   return Math.floor(Math.min(memory / MEMORY_PER_WORKER, staging / DISK_PER_WORKER, temporary / DISK_PER_WORKER))
 }
 
-async function capacity(directory: string) {
+export async function readMigrationCapacity(directory: string) {
   const [memory, staging, temp] = await Promise.all([availableMemory(), statfs(directory), statfs(tmpdir())])
-  return migrationSlots(memory, staging.bavail * staging.bsize, temp.bavail * temp.bsize)
+  return { memoryBytes: memory, stagingBytes: staging.bavail * staging.bsize, temporaryBytes: temp.bavail * temp.bsize }
 }
 
 export interface MigrationTask {
@@ -48,7 +48,7 @@ export interface MigrationTask {
 }
 
 export class MigrationWorkers {
-  constructor(private readonly directory: string, private readonly slots = capacity) {}
+  constructor(private readonly directory: string, private readonly capacity = readMigrationCapacity) {}
 
   // A separate SQLite file lets the OS release ownership on exit or crash without locking the arena store.
   // All engines sharing the desktop store use the same reservation budget and staging directory.
@@ -69,22 +69,34 @@ export class MigrationWorkers {
     }
   }
 
-  // The caller holds exclusive ownership. Reserve a chat synchronously before starting its task.
-  async drain(signal: AbortSignal, next: (busy: readonly string[]) => MigrationTask | undefined,
-    run: (task: MigrationTask) => Promise<void>) {
-    const active = new Map<string, Promise<void>>()
+  // A 4 GiB worker can prepare one turn while packaging another. Each active phase also
+  // needs staging headroom. The worklist enforces turn order at the packaging boundary.
+  async drain(
+    signal: AbortSignal,
+    next: (active: readonly MigrationTask[], packaging: boolean) => MigrationTask | undefined,
+    run: (task: MigrationTask) => Promise<void>,
+  ) {
+    const active = new Map<MigrationTask, Promise<void>>()
     let failure: { error: unknown } | undefined
     try {
       while (!signal.aborted && !failure) {
-        const task = next([...active.keys()])
-        const available = task ? await this.slots(this.directory).catch(() => 0) : 0
-        if (task && active.size < available && !signal.aborted && !failure) {
-          const worker = Promise.resolve()
-            .then(() => run(task))
-            .catch(error => { failure = { error } })
-            .finally(() => { active.delete(task.chatID) })
-          active.set(task.chatID, worker)
-          continue
+        const budget = await this.capacity(this.directory).catch(() => undefined)
+        if (signal.aborted || failure) break
+        const tasks = [...active.keys()]
+        const slots = budget ? migrationSlots(budget.memoryBytes, budget.stagingBytes, budget.temporaryBytes) : 0
+        const diskSlots = budget ? Math.floor(Math.min(budget.stagingBytes, budget.temporaryBytes) / DISK_PER_WORKER) : 0
+        const packing = tasks.filter(task => task.packaging).length
+        if (tasks.length < diskSlots) {
+          const pack = packing < slots ? next(tasks, true) : undefined
+          const task = pack ?? (tasks.length - packing < slots ? next(tasks, false) : undefined)
+          if (task) {
+            const worker = Promise.resolve()
+              .then(() => run(task))
+              .catch(error => { failure = { error } })
+              .finally(() => { active.delete(task) })
+            active.set(task, worker)
+            continue
+          }
         }
         if (!active.size) break
         await Promise.race(active.values())
