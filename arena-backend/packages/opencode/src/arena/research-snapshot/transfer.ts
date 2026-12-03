@@ -253,7 +253,11 @@ export class SnapshotTransfer {
   }
 
   incrementalCandidates(identity: CaptureIdentity, ids: string[]) {
-    return this.call("incrementalCandidates", { ...identity, ids }, z.object({ candidates: z.array(candidateSchema).max(256) }))
+    return this.call("incrementalCandidates", { ...identity, ids }, z.object({
+      candidates: z.array(candidateSchema).max(256),
+      hasContentCatalog: z.boolean().optional(),
+      maxPayloadBytes: z.number().int().nonnegative().optional(),
+    }))
   }
 
   indexContents(identity: CaptureIdentity, input: { objectID: string; page: number; hashes: string[] }) {

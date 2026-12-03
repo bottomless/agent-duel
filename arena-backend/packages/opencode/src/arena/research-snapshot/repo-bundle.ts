@@ -4,9 +4,12 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import { pipeline } from "node:stream/promises"
 import path from "node:path"
 import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { saveHistoryProjection } from "./history-checkpoint"
+import { pinObjectFiles } from "./pinned-repo"
 import { Meter, SnapshotSkip, syncFile } from "./archive"
 import {
   GitCommandError,
+  isolatedEnvironment,
   createIsolatedRepository,
   ObjectReader,
   TreeProjector,
@@ -25,7 +28,8 @@ import { deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
  * a Git bundle of every branch, tag and remote-tracking ref and of HEAD, attached or detached.
  *
  * The refs are read once, when the turn is admitted, and the bundle is written then from exactly
- * those ref values. A retry sends the same file, so a ref that moves later never reaches it. The
+ * those ref values. A local clone of the object store (or a standalone bundle) pins them, so refs
+ * that move later cannot change the snapshot. The
  * bundle holds objects reachable from the frozen refs and nothing else: no config, hooks, index,
  * reflog, stash, Arena's own refs, or unreachable objects.
  *
@@ -54,6 +58,7 @@ export interface RepoRecord {
   readonly refs: readonly FrozenRef[]
   /** SHA-256 over `<oid> <name>\n` for every ref and `HEAD`, in byte order of the names. */
   readonly refsDigest: string
+  readonly pinned?: true
   readonly bundleBytes: number
   readonly bundleSha256: string
 }
@@ -93,7 +98,7 @@ function parseRefs(text: string): FrozenRef[] {
     .map((line) => ({ oid: line.slice(0, line.indexOf(" ")), name: line.slice(line.indexOf(" ") + 1) }))
 }
 
-async function fileDigest(file: string) {
+export async function fileDigest(file: string) {
   const hash = createHash("sha256")
   let bytes = 0
   for await (const chunk of createReadStream(file)) {
@@ -104,7 +109,7 @@ async function fileDigest(file: string) {
 }
 
 /** Install only the named roots. An unborn HEAD must not adopt a branch from the init template. */
-async function installRefs(isolated: IsolatedRepository, refs: readonly FrozenRef[], head: FrozenRefs["head"]) {
+export async function installRefs(isolated: IsolatedRepository, refs: readonly FrozenRef[], head: FrozenRefs["head"]) {
   const { repository, env } = isolated
   const updates = refs.map((ref) => `create ${ref.name} ${ref.oid}\n`).join("")
   if (updates) await gitBytes(repository, "install_refs", ["update-ref", "--stdin"], { env, stdin: Buffer.from(updates) })
@@ -159,6 +164,7 @@ export async function readFrozenRefs(input: {
  */
 export async function freezeRepository(input: {
   readonly repository: SnapshotRepository
+  readonly pinObjects?: boolean
   readonly frozen?: FrozenRefs
   readonly destination: string
   readonly head?: string | undefined
@@ -185,6 +191,24 @@ export async function freezeRepository(input: {
     })
     const { repository, env } = isolated
     await installRefs(isolated, refs, head)
+    if (input.pinObjects) {
+      try {
+        const pinned = await createIsolatedRepository({ directory: path.join(stage,"pinned.git"), objectFormat })
+        const loose = gitLines(repository, "reachable_loose_objects", ["rev-list","--objects","--all","--no-object-names","--unpacked"], env)
+        await pinObjectFiles(path.join(pinned.repository.gitDir,"objects"), [path.join(common, "objects"), ...(input.alternates ?? [])],loose)
+        await installRefs(pinned, refs, head)
+        // The source is independent of the checkout. An in-flight repack or missing alternate takes the old path.
+        await gitBytes(pinned.repository,"verify_frozen_reachability",["rev-list","--all","--objects","--quiet","--missing=error"],{env:pinned.env})
+        const record: RepoRecord = { format:"agent-duel-frozen-repo",formatVersion:1,frozenAt:input.now,objectFormat,
+          head,refs,refsDigest:refsDigest(refs,head.oid),pinned:true,bundleBytes:0,bundleSha256:"" }
+        await rename(pinned.repository.gitDir,path.join(input.destination,"pinned.git"))
+        await writeFile(path.join(stage,REPO_RECORD_NAME), JSON.stringify(record), {mode:0o600})
+        await rename(path.join(stage,REPO_RECORD_NAME),path.join(input.destination,REPO_RECORD_NAME))
+        return record
+      } catch {
+        // File clones are unavailable across volumes and some filesystems. The ordinary freeze also handles racing repacks.
+      }
+    }
     const partial = path.join(stage, REPO_BUNDLE_NAME)
     await gitBytes(repository, "bundle_create", ["bundle", "create", "--quiet", partial, "--all"], { env })
     const digest = await fileDigest(partial)
@@ -259,6 +283,22 @@ export async function readRepoRecord(source: string) {
 }
 
 /** Fetch into a repository with no alternates: this checks the bundle is self-contained. */
+export async function openPinnedHistory(source: string, record: RepoRecord): Promise<IsolatedRepository> {
+  const gitDir = path.join(source,"pinned.git")
+  const repository = {root:gitDir,gitDir}
+  const env = isolatedEnvironment()
+  const observed = parseRefs(await gitText(repository,"verify_pinned_refs",["for-each-ref","--format=%(objectname) %(refname)"],{env}))
+  const head = await gitText(repository,"verify_pinned_head",["rev-parse","--verify","--quiet","HEAD"],{env}).catch(()=>null)
+  if (!record.pinned || record.refsDigest !== refsDigest(record.refs, record.head.oid) ||
+    refsDigest(observed,head) !== record.refsDigest ||
+    (record.head.ref !== null && !record.refs.some(r=>r.name===record.head.ref && r.oid===record.head.oid)) ||
+    (head && (await gitText(repository,"verify_pinned_symbolic_head",["symbolic-ref","--quiet","HEAD"],{env}).catch(()=>null)) !== record.head.ref) ||
+    record.refs.some(r=>!REF_NAMESPACES.some(ns=>r.name.startsWith(ns)) || PRIVATE_REF_PREFIXES.some(ns=>r.name.startsWith(ns)))) {
+    throw new SnapshotSkip("repo_changed","the pinned refs do not match the capture")
+  }
+  return {repository,env}
+}
+
 async function fetchBundle(isolated: IsolatedRepository, bundle: string, expected: string) {
   const { repository, env } = isolated
   const listed = parseRefs(await gitText(repository, "bundle_heads", ["bundle", "list-heads", bundle], { env }))
@@ -289,7 +329,7 @@ function encodeMetadata(headers: readonly string[], message: Buffer) {
  * Rebuild trees and history in dependency order. An untouched object keeps its ID; a changed
  * parent changes every descendant's ID even when its child's own files were unaffected.
  */
-async function projectHistory(source: IsolatedRepository, output: IsolatedRepository, record: RepoRecord, limits: EffectiveLimits) {
+export async function projectHistory(source: IsolatedRepository, output: IsolatedRepository, record: RepoRecord, limits: EffectiveLimits, prior?: { commits: ReadonlyMap<string,string>; boundaries: string[] }) {
   const reader = new ObjectReader(source.repository, source.env)
   try {
     const denied = deniedPathMatcher(limits.deniedPaths)
@@ -308,8 +348,8 @@ async function projectHistory(source: IsolatedRepository, output: IsolatedReposi
         return false
       },
     })
-    const commits = new Map<string, string>()
-    for await (const line of gitLines(source.repository, "ordered_commits", ["rev-list", "--reverse", "--topo-order", "--all"], source.env)) {
+    const commits = new Map<string, string>(prior?.commits)
+    for await (const line of gitLines(source.repository, "ordered_commits", ["rev-list", "--reverse", "--topo-order", "--all", ...(prior?.boundaries ?? []).map(oid=>"^"+oid)], source.env)) {
       const original = line.toString("ascii")
       const { headers, message } = metadata(await reader.read(original, "commit"))
       let changed = false
@@ -362,7 +402,7 @@ async function projectHistory(source: IsolatedRepository, output: IsolatedReposi
     const head = { ...record.head, oid: record.head.oid ? await target(record.head.oid) : null }
     if (!head.oid && !refs.length) throw new SnapshotSkip("repo_unsupported_ref", "no ref has a commit or a tree to retain")
     await installRefs(output, refs, head)
-    return { refs, head, excludedPaths: projector.dropped, submodules, attributes }
+    return { refs, head, commits, excludedPaths: projector.dropped, submodules, attributes }
   } finally {
     await reader.close()
   }
@@ -397,21 +437,25 @@ export async function verifyRepoBundle(input: {
   readonly limits: EffectiveLimits
   readonly scratch: string
   readonly destination?: string
+  readonly rememberProjection?: boolean
 }): Promise<StagedRepo> {
   const started = performance.now()
   const record = await readRepoRecord(input.source)
   if (!record) throw new SnapshotSkip("repo_not_frozen", "the turn's history was not frozen")
+  const pinned = record.pinned ? await openPinnedHistory(input.source,record) : undefined
   const bundle = path.join(input.source, REPO_BUNDLE_NAME)
+  if (!pinned) {
   const size = await stat(bundle).then((info) => info.size, () => -1)
   if (size !== record.bundleBytes) throw new SnapshotSkip("repo_not_frozen", "the frozen bundle is gone")
   if ((await fileDigest(bundle)).sha256 !== record.bundleSha256) throw new SnapshotSkip("repo_changed", "the frozen bundle changed on disk")
+  }
   if (refsDigest(record.refs, record.head.oid) !== record.refsDigest ||
       (record.head.ref !== null && !record.refs.some((r) => r.name === record.head.ref && r.oid === record.head.oid)) ||
       record.refs.some((r) => !REF_NAMESPACES.some((ns) => r.name.startsWith(ns)) || PRIVATE_REF_PREFIXES.some((ns) => r.name.startsWith(ns)))) {
     throw new SnapshotSkip("repo_changed", "the frozen metadata does not match its recorded refs")
   }
-  const frozen = await createIsolatedRepository({ directory: path.join(input.scratch, "source.git"), objectFormat: record.objectFormat })
-  await fetchBundle(frozen, bundle, record.refsDigest)
+  const frozen = pinned ?? await createIsolatedRepository({ directory: path.join(input.scratch, "source.git"), objectFormat: record.objectFormat })
+  if (!pinned) await fetchBundle(frozen, bundle, record.refsDigest)
   const retained = await createIsolatedRepository({
     directory: path.join(input.scratch, "retained.git"), objectFormat: record.objectFormat,
     alternates: [path.join(frozen.repository.gitDir, "objects")],
@@ -430,7 +474,7 @@ export async function verifyRepoBundle(input: {
     const count = (prefix: string) => result.refs.filter((ref) => ref.name.startsWith(prefix)).length
     const omittedRefs = record.refs.length - result.refs.length
     await rename(partial, destination)
-    return {
+    const staged = {
       path: destination, ...packed,
       diagnostics: {
         frozenAt: record.frozenAt, refsDigest: digest, head: result.head, refs: result.refs.length,
@@ -446,6 +490,14 @@ export async function verifyRepoBundle(input: {
       },
       exportMs: Math.round(performance.now() - started),
     }
+    if(input.rememberProjection && result.commits.size<=70_000) {
+      await saveHistoryProjection(input.source, verified, {
+        raw:{digest:record.refsDigest,tips:[...record.refs.map(r=>r.oid),...(record.head.oid?[record.head.oid]:[])].filter(oid=>result.commits.has(oid)).slice(0,1024)},
+        commits:[...result.commits],refs:result.refs,head:result.head,refsDigest:digest,format:record.objectFormat,
+        metadata:staged.diagnostics,fullBytes:packed.bytes,
+      }).catch(()=>undefined)
+    }
+    return staged
   } finally {
     await rm(stage, { recursive: true, force: true })
   }
