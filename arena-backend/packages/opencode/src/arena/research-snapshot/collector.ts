@@ -1,3 +1,4 @@
+import type { MigrationWorkers } from "./migration-workers"
 import { createReadStream } from "node:fs"
 import { createHash } from "node:crypto"
 import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
@@ -40,6 +41,7 @@ export interface CollectorWarning {
 }
 
 export interface CollectorOptions {
+  readonly migrationWorkers?: MigrationWorkers
   readonly jobs: SnapshotJobs
   readonly transfer: SnapshotTransfer
   readonly sourceID: string
@@ -143,7 +145,7 @@ export class SnapshotCollector {
   wake() {
     if (this.closed || this.inFlight) return
     const now = this.now()
-    const at = Math.max(now, Math.min(this.options.jobs.nextAttemptAt() ?? Infinity, now + IDLE_CHECK_MS))
+    const at = Math.max(now, Math.min(this.options.jobs.nextAttemptAt(Boolean(this.options.migrationWorkers)) ?? Infinity, now + IDLE_CHECK_MS))
     if (this.timer && this.timerAt <= at) return
     if (this.timer) clearTimeout(this.timer)
     this.timerAt = at
@@ -170,10 +172,24 @@ export class SnapshotCollector {
 
   private async drain() {
     const settings = readSnapshotSettings(path.join(this.options.directory, "pilot.json"))
-    await this.housekeeping(settings?.localExpiryMs ?? DEFAULT_LOCAL_EXPIRY_MS)
+    const maintain = () => this.housekeeping(settings?.localExpiryMs ?? DEFAULT_LOCAL_EXPIRY_MS)
+    if (this.options.migrationWorkers) {
+      await mkdir(this.staging, { recursive: true })
+      await this.options.migrationWorkers.exclusive(maintain)
+    } else await maintain()
     for (;;) {
       if (this.closed) return
-      const job = this.options.jobs.next(this.now())
+      const job = this.options.jobs.next(this.now(), this.options.migrationWorkers ? "live" : undefined)
+      if (!job) return
+      await this.process(job, settings)
+    }
+  }
+
+  async packageHistoricalTurn(turnID: string, signal: AbortSignal) {
+    await mkdir(this.staging, { recursive: true })
+    const settings = readSnapshotSettings(path.join(this.options.directory, "pilot.json"))
+    while (!this.closed && !signal.aborted) {
+      const job = this.options.jobs.next(this.now(), { historicalTurn: turnID })
       if (!job) return
       await this.process(job, settings)
     }
@@ -311,7 +327,9 @@ export class SnapshotCollector {
       if (job.state === "skipping") return await this.reportSkip(job)
       const policy = await this.currentPolicy()
       if (!policy.enabled) {
+        if (this.options.migrationWorkers && job.recovery) return this.cancel(job, "collection_disabled")
         for (const active of this.options.jobs.active()) {
+          if (this.options.migrationWorkers && active.recovery) continue
           if (active.partition === this.options.jobs.partition && active.state !== "cancelling") {
             this.cancel(active, "collection_disabled")
           }
