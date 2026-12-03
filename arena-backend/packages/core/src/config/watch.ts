@@ -5,6 +5,7 @@ import { Effect } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import type { Watcher } from "../filesystem/watcher.js"
 import { ConfigDiscovery } from "./discovery.js"
+import { ConfigImportedSetup } from "./imported-setup.js"
 
 // Case-insensitive everywhere: macOS volumes usually are too, and a false match only costs a reload.
 function key(file: string) {
@@ -30,6 +31,8 @@ export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sour
       ...sources.claude,
       ...sources.agents,
       ...(sources.explicit ? [sources.explicit] : []),
+      // Agent Duel's switches are read beside config, not loaded as config, so name them here.
+      ...importedRoots(sources).map((root) => path.join(root.path, ConfigImportedSetup.FILE)),
       ...references,
       ...real,
     ].map(key),

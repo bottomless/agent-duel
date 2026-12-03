@@ -1,9 +1,19 @@
 import type { TFunction } from "i18next";
 import type { AgentPlugin } from "@getpaseo/protocol/messages";
 
+/** Instruction files are switched in the same lists but are not plugins the user installed. */
+export function isPlugin(plugin: AgentPlugin): boolean {
+  return plugin.kind !== "instructions";
+}
+
 /** A repository's own setup has no plugin name, so it is named after where it came from. */
 export function pluginLabel(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "plugin") return plugin.name;
+  if (plugin.kind === "instructions") {
+    return plugin.id === "instructions:global"
+      ? t("agentPlugins.instructions.global")
+      : t("agentPlugins.instructions.project");
+  }
   return plugin.source === "claude-code"
     ? t("agentPlugins.plugin.repositoryClaude")
     : t("agentPlugins.plugin.repositoryCodex");
@@ -22,8 +32,28 @@ export function contentsSummary(plugin: AgentPlugin, t: TFunction): string {
   return parts.filter((part): part is string => part !== null).join(" · ");
 }
 
+const SHOWN_FILES = 3;
+
+/** A monorepo can have an AGENTS.md in every package, so a long list ends in a count. */
+function shownFiles(files: readonly string[], t: TFunction): string[] {
+  if (files.length <= SHOWN_FILES) return [...files];
+  const shown = files.slice(0, SHOWN_FILES - 1);
+  return [...shown, t("agentPlugins.instructions.more", { count: files.length - shown.length })];
+}
+
+/** "~/.claude/CLAUDE.md · 3 skills" */
+function instructionsSummary(plugin: AgentPlugin, t: TFunction): string {
+  const { skills } = plugin.contents;
+  const parts = [
+    ...shownFiles(plugin.files, t),
+    skills > 0 ? t("agentPlugins.plugin.skills", { count: skills }) : null,
+  ];
+  return parts.filter((part): part is string => part !== null).join(" · ");
+}
+
 /** "Claude Code · 9 skills · 5 commands · MCP: slack" */
 export function pluginSummary(plugin: AgentPlugin, t: TFunction): string {
+  if (plugin.kind === "instructions") return instructionsSummary(plugin, t);
   const source =
     plugin.source === "claude-code"
       ? t("agentPlugins.plugin.fromClaude")

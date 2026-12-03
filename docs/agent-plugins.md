@@ -2,7 +2,8 @@
 
 Agent Duel loads the plugins a user installed in Claude Code and Codex into the battle engine. The
 daemon finds them, converts them with [rulesync](https://github.com/dyoshikawa/rulesync), and writes
-OpenCode config folders the engine reads. Code: `packages/server/src/server/agent-plugins/`,
+OpenCode config folders the engine reads. The same lists switch the instruction files the engine
+reads in place (see [Instruction files](#instruction-files)). Code: `packages/server/src/server/agent-plugins/`,
 `packages/app/src/agent-plugins/`, and `importedProjectDirectory` in
 `arena-backend/packages/core/src/config/discovery.ts`.
 
@@ -31,10 +32,47 @@ itself. A Codex plugin whose `.app.json` requires a ChatGPT app is left out of e
 skills drive the app's tools, which run only through OpenAI's backend, so the user has nothing to
 decide.
 
+## Instruction files
+
+Two more entries switch files the engine reads in place rather than imports, so a battle carries
+the user's own setup only when they chose it:
+
+| Entry                                                    | Files                                                                                                                    | Default |
+| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
+| This project's instructions (`instructions:project`)     | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder                                 | On      |
+| Your own instructions and skills (`instructions:global`) | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it; skills in `~/.claude/skills` and `~/.agents/skills` | Off     |
+
+Neither entry is ever pending. The project entry loads until the user turns it off on the
+project's settings page; the line below the composer asks only about plugins, since a project's
+instructions are almost always wanted. The global entry sits switched off in the global review and
+in Settings until the user turns it on, and switching it is not the global review. Skills in a
+project's `.claude/skills` and `.agents/skills` have no switch.
+
+A subfolder's file loads mid-turn, when the agent reads a file in or below that folder
+(`tool/plugin/read.ts` in core), so the switch has to stop that path too. The file arrives as a
+message, so it stays in the history of a chat that loaded it before the switch went off, and that
+chat's later runs still record it; check a switch in a new chat. The daemon lists the subfolder
+files with `git ls-files`, and a project with only subfolder files still gets the entry.
+
+Files an `opencode.json` names in `instructions` follow the switch of the config that names them:
+the project's for a config inside the project, the global one for the user's OpenCode config. Config
+from anywhere else, such as `OPENCODE_CONFIG`, still loads its files.
+
+The daemon writes each scope's switch as `agent-duel.json` (`{ "instructions": boolean }`) into the
+imported folder, also when it holds no plugins; `config/imported-setup.ts` in the engine's core
+reads it, and the instruction and skill discovery follow it without a restart. A missing file means
+the defaults above. Without `AGENT_DUEL_IMPORTED_CONFIG`, upstream discovery applies, except that
+`CLAUDE.md` never loads (`routeOptions` in `arena-backend/packages/opencode/src/server/server.ts`).
+
+Each side's run records what it loaded (`loadedSetup`, `arena/loaded-setup.ts`): the instruction
+files by scope and project- or `~/`-relative path with a hash of their text, and the skill names by
+scope. Its prompt sets the record, and the subfolder files its sessions loaded join it when the
+run ends. It carries no file text or absolute path, since runs mirror to research.
+
 ## Decisions
 
 Global plugins wait for one review (the sidebar callout); after it, new global plugins import on
-their own and the app shows a toast; Settings → Plugins switches them later. Project plugins wait
+their own and the app shows a toast; Settings → Instructions, skills and MCP switches them later. Project plugins wait
 for a decision in that project (the line below the composer), and the project's settings page
 switches them later. Every undecided plugin starts checked. Decisions live in
 `$PASEO_HOME/agent-plugins/state.json`, never in the user's repository or OpenCode config.
