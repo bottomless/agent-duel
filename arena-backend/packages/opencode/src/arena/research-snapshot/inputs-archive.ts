@@ -755,17 +755,29 @@ export async function exportInputsArchive(input: {
   if (input.encoder && record.recovery) {
     if (Array.isArray(recovery?.files)) {
       for (const file of recovery.files) {
-        if (typeof file?.sha256 === "string" && SHA256_HEX.test(file.sha256)) historicalHints.set(file.path, file.sha256)
+        if (typeof file?.sha256 === "string" && SHA256_HEX.test(file.sha256))
+          historicalHints.set(file.path, file.sha256)
       }
     }
     // The materializer hashed its copy before publishing the frozen directory. Reuse that work
     // only for the exact frozen inode it recorded. Source/worktree timestamps cannot prove this.
-    const saved = await readFile(path.join(input.source, "frozen-hashes.json"), "utf8").then(JSON.parse).catch(() => undefined)
+    const saved = await readFile(path.join(input.source, "frozen-hashes.json"), "utf8")
+      .then(JSON.parse)
+      .catch(() => undefined)
     for (const entry of entries) {
       const prior = saved?.[entry.path]
       const actual = entry.identity
-      if (actual && prior && prior.dev === actual.dev && prior.ino === actual.ino && prior.size === actual.size &&
-          prior.mtimeNs === actual.mtimeNs && prior.ctimeNs === actual.ctimeNs && typeof prior.sha256 === "string" && SHA256_HEX.test(prior.sha256)) {
+      if (
+        actual &&
+        prior &&
+        prior.dev === actual.dev &&
+        prior.ino === actual.ino &&
+        prior.size === actual.size &&
+        prior.mtimeNs === actual.mtimeNs &&
+        prior.ctimeNs === actual.ctimeNs &&
+        typeof prior.sha256 === "string" &&
+        SHA256_HEX.test(prior.sha256)
+      ) {
         hashes.set(entry.path, prior.sha256)
       }
     }

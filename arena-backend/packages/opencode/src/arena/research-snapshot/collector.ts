@@ -367,11 +367,15 @@ export class SnapshotCollector {
       this.options.jobs.update(job.jobID, job.epoch, { state: "skipped" })
       return
     }
+    const diagnostics = stagedMetadata(job)
+    delete diagnostics.transport
+    delete diagnostics.forceFull
+    delete diagnostics.contentIndex
     await this.options.transfer.skip({
       ...identity(job, this.options.sourceID),
       reason: job.reason ?? "unknown",
       ...(job.detail ? { detail: job.detail } : {}),
-      diagnostics: { ...parse<Record<string, unknown>>(job.stagedMeta, {}), ...(job.recovery ? { recovery: parse(job.recovery, {}) } : {}) },
+      diagnostics: { ...diagnostics, ...(job.recovery ? { recovery: parse(job.recovery, {}) } : {}) },
     })
     this.options.jobs.update(job.jobID, job.epoch, { state: "skipped" })
     this.options.warn({ jobID: job.jobID, state: "skipped", reason: job.reason ?? undefined })
@@ -428,23 +432,53 @@ export class SnapshotCollector {
       if (job.kind === "repo") {
         // Package the frozen refs under the same path policy as the starting tree.
         const source = repoSource(this.options.directory, job.turnID)
-        if (this.canStageDelta(job,policy)) {
-          const offer = await this.options.transfer.incrementalCandidates(identity(job,this.options.sourceID),[]).catch(()=>undefined)
-          const candidates = offer?.candidates.filter(c=>c.kind==="repo" && c.policyDigest===policyDigest) ?? []
-          const maxBytes=Math.min(limits.maxRepoBytes ?? limits.maxArchiveBytes, offer?.maxPayloadBytes ?? Infinity)
-          if(!maxBytes) throw new SnapshotSkip("archive_too_large","no compressed bytes remain in the battle budget")
-          const output=destination+".delta"
-          const delta=candidates.length && await makePinnedRepoDelta({source,job,output,cacheDirectory:this.cacheDirectory,
-            policyDigest,candidates,limits:stagingLimits,maxBytes}).catch(()=>undefined)
-          if(delta) return this.stageLazyDelta(job,output,delta,{...delta.metadata,policyDigest})
+        if (this.canStageDelta(job, policy)) {
+          const offer = await this.options.transfer
+            .incrementalCandidates(identity(job, this.options.sourceID), [])
+            .catch((error: unknown) => {
+              // Discovery may be the only way to fit this history. Keep its frozen source for retry.
+              if (
+                !(error instanceof SnapshotTransferError) ||
+                error.status === 0 ||
+                error.status === 429 ||
+                error.status >= 500
+              )
+                throw error
+              return undefined
+            })
+          const candidates = offer?.candidates.filter((c) => c.kind === "repo" && c.policyDigest === policyDigest) ?? []
+          const maxBytes = Math.min(limits.maxRepoBytes ?? limits.maxArchiveBytes, offer?.maxPayloadBytes ?? Infinity)
+          if (!maxBytes) throw new SnapshotSkip("archive_too_large", "no compressed bytes remain in the battle budget")
+          const output = destination + ".delta"
+          const delta =
+            candidates.length &&
+            (await makePinnedRepoDelta({
+              source,
+              job,
+              output,
+              cacheDirectory: this.cacheDirectory,
+              policyDigest,
+              candidates,
+              limits: stagingLimits,
+              maxBytes,
+            }).catch(() => undefined))
+          if (delta) return this.stageLazyDelta(job, output, delta, { ...delta.metadata, policyDigest })
         }
         const scratch = `${destination}.check`
         await rm(scratch, { recursive: true, force: true })
         await mkdir(scratch, { recursive: true })
-        const staged = await verifyRepoBundle({ source, limits: stagingLimits, scratch, destination, rememberProjection:policy.incrementalVersion===1 }).finally(
-          () => rm(scratch, { recursive: true, force: true }).catch(() => undefined),
-        )
-        const meta = { ...staged.diagnostics, objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", exportMs: staged.exportMs }
+        const staged = await verifyRepoBundle({
+          source,
+          limits: stagingLimits,
+          scratch,
+          destination,
+          rememberProjection: policy.incrementalVersion === 1,
+        }).finally(() => rm(scratch, { recursive: true, force: true }).catch(() => undefined))
+        const meta = {
+          ...staged.diagnostics,
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
+          exportMs: staged.exportMs,
+        }
         await this.recordArtifact(job, staged, { ...meta, policyDigest }, policy, limits)
         return
       }
@@ -710,7 +744,12 @@ export class SnapshotCollector {
         return this.publishContentIndex(current, contentIndex)
       }
       if (job.kind === "repo" && policy.incrementalVersion === 1) {
-        await rememberHistoryProjection(repoSource(this.options.directory,job.turnID),this.cacheDirectory,objectID,job).catch(()=>undefined)
+        await rememberHistoryProjection(
+          repoSource(this.options.directory, job.turnID),
+          this.cacheDirectory,
+          objectID,
+          job,
+        ).catch(() => undefined)
       }
       const remember = supplemental ? rememberInputs : rememberGit
       await remember({ job, fullPath, objectID, cacheDirectory: this.cacheDirectory }).catch(() => undefined)
