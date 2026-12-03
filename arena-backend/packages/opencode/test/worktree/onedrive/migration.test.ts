@@ -10,6 +10,7 @@ import {
   OLD_COPY_EXCLUDE,
   OLD_COPY_PREFIX,
   oldCopies,
+  rebuildableEntries,
   removeExcludedTree,
   swapLocalState,
   type Win32Files,
@@ -40,6 +41,23 @@ describe("keptEntries", () => {
       "worktrees/abcd1234/a.ts",
     ])
     expect((await keptEntries(tmp.path)).sort()).toEqual(["notes.txt", "worktrees/abcd1234"])
+    expect((await rebuildableEntries(tmp.path)).sort()).toEqual(
+      [
+        ".eslintrc.json",
+        "clone-probe-1",
+        path.join("worktrees", ".staging"),
+        path.join("worktrees", ".trash"),
+        path.join("worktrees", "0123456789abcdef"),
+        path.join("worktrees", "_spares"),
+      ].sort(),
+    )
+  })
+
+  test("finds nothing to rebuild in a state that holds only the user's worktrees", async () => {
+    await using tmp = await tempDirectory()
+    await tree(tmp.path, ["worktrees/abcd1234/a.ts"])
+    expect(await rebuildableEntries(tmp.path)).toEqual([])
+    expect(await rebuildableEntries(path.join(tmp.path, "missing"))).toEqual([])
   })
 })
 

@@ -50,6 +50,18 @@ export async function keptEntries(state: string) {
   return kept
 }
 
+/**
+ * What `keptEntries` leaves out, relative to the state directory: Arena's own entries, each of
+ * which can go. `worktrees` itself stays, since the user's worktrees live in it.
+ */
+export async function rebuildableEntries(state: string) {
+  const top = await readdir(state).catch(() => [] as string[])
+  const entries = top.filter((name) => name !== "worktrees" && REBUILDABLE_STATE_ENTRY.test(name))
+  const pool = await readdir(path.join(state, "worktrees")).catch(() => [] as string[])
+  entries.push(...pool.filter((name) => REBUILDABLE_POOL_ENTRY.test(name)).map((name) => path.join("worktrees", name)))
+  return entries
+}
+
 export type SwapOutcome =
   | { readonly kind: "swapped"; readonly old: string }
   /** The new folder synced: the rule does not take here. `old` still holds the previous state. */

@@ -70,13 +70,14 @@ import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { renameRetrying } from "@/util/rename-retry"
 import { systemOneDriveLocalState, type OneDriveStatus, type ProjectState } from "@/worktree/onedrive"
 import { isExcludedAttributes } from "@/worktree/onedrive/exclusion"
-import { enableFallback } from "@/worktree/onedrive/fallback"
+import { enableFallback, fallbackStatePath } from "@/worktree/onedrive/fallback"
 import {
   drainTree,
   excludeOldCopies,
   keptEntries,
   OLD_COPY_PREFIX,
   oldCopies,
+  rebuildableEntries,
   removeExcludedTree,
   swapLocalState,
 } from "@/worktree/onedrive/migration"
@@ -8856,11 +8857,26 @@ export const layer: Layer.Layer<
     const oldCopyDrains: string[] = []
     let oldCopyDrainer: Fiber.Fiber<void> | undefined
     let oneDriveUndo: Fiber.Fiber<void> | undefined
+    const fallbackLeftoversChecked = new Set<string>()
 
     const ensureLocalState = Effect.fnUntraced(function* (root: string) {
       const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
       if (outcome.kind === "needs-migration") yield* scheduleLocalStateMove(root)
+      if (outcome.kind === "fallback") yield* moveFallbackLeftovers(root)
       return outcome
+    })
+
+    /**
+     * A move to the fallback stopped halfway, by quitting Agent Duel, leaves Arena's entries in the
+     * checkout's `.agent-duel`, still syncing. Nothing uses them once the checkout reads its state
+     * from the fallback, so they go the way the move would have sent them. Checked once per run.
+     */
+    const moveFallbackLeftovers = Effect.fnUntraced(function* (root: string) {
+      const key = directoryIdentity(root)
+      if (fallbackLeftoversChecked.has(key)) return
+      fallbackLeftoversChecked.add(key)
+      const leftovers = yield* Effect.promise(() => rebuildableEntries(join(root, LOCAL_STATE_DIRNAME)))
+      if (leftovers.length > 0) yield* scheduleLocalStateMove(root)
     })
 
     /** Delete old copies one at a time, at the pace OneDrive tolerates; see `drainTree`. */
@@ -8936,7 +8952,9 @@ export const layer: Layer.Layer<
       )
       const undo = yield* Effect.promise(() => oneDrive.undoRequested())
       const excluded = isExcludedAttributes(files.attributes(state))
-      if (!present || (excluded && !undo)) return { done: true, reason: "nothing to move" }
+      // Already reading its state from the fallback: what is left here is a move cut short.
+      const inFallback = fallbackStatePath(root) !== undefined
+      if (!present || (excluded && !undo && !inFallback)) return { done: true, reason: "nothing to move" }
       const released = yield* releaseCheckoutState(store, root)
       if (!released.released) return { done: false, reason: released.reason }
       const kept = yield* Effect.promise(() => keptEntries(state))
@@ -8949,7 +8967,7 @@ export const layer: Layer.Layer<
       )?.account
       const record = (projectState: ProjectState) =>
         account ? Effect.promise(() => oneDrive.recordProject(root, account, projectState)) : Effect.void
-      if (!excluded && kept.length === 0 && !undo) {
+      if (!excluded && kept.length === 0 && !undo && !inFallback) {
         const swapped = yield* withRepositoryMutation(
           commonGitDir,
           Effect.promise(async () => {
@@ -8969,14 +8987,10 @@ export const layer: Layer.Layer<
       const old = yield* withRepositoryMutation(
         commonGitDir,
         Effect.promise(async () => {
+          // First, so a move cut short below leaves a checkout that reads its state from the
+          // fallback and finds the rest here as leftovers (`moveFallbackLeftovers`).
           await enableFallback(root)
-          const top = (await readdir(state).catch(() => [] as string[])).filter(
-            (name) => name !== "worktrees" && !kept.includes(name),
-          )
-          const pool = (await readdir(join(state, "worktrees")).catch(() => [] as string[]))
-            .filter((name) => !kept.includes(`worktrees/${name}`))
-            .map((name) => join("worktrees", name))
-          const rebuildable = [...top, ...pool]
+          const rebuildable = await rebuildableEntries(state)
           if (excluded) {
             for (const entry of rebuildable) await removeExcludedTree(join(state, entry))
             if (kept.length === 0) await removeExcludedTree(state)
