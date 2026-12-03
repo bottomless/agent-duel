@@ -990,6 +990,18 @@ const stopWatchdogMs = () => {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_WATCHDOG_MS
 }
 
+/**
+ * How long Stop waits for a side's prompt to end after canceling it, before running the watchdog's
+ * recovery at once. A command the cancel cannot end, such as an ssh that outlived its kill on
+ * Windows, otherwise held the stop until the watchdog while the app offered only Discard, and a
+ * voter who took it lost the side that had finished. Tests shorten it via env.
+ */
+const DEFAULT_STOP_SIDE_GRACE_MS = 10_000
+const stopSideGraceMs = () => {
+  const raw = Number(process.env.OPENCODE_ARENA_STOP_SIDE_GRACE_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_SIDE_GRACE_MS
+}
+
 /** The worktree a host directory in a chat's worktree directory belongs to, by name. */
 function hostedWorktree(name: string) {
   for (const suffix of [".git.partial", ".git"]) {
@@ -12363,9 +12375,12 @@ export const layer: Layer.Layer<
       }
     })
 
-    const startStopWatchdog = Effect.fnUntraced(function* (store: Store, turnID: string) {
+    const startStopWatchdog = Effect.fnUntraced(function* (
+      store: Store,
+      turnID: string,
+      delay: number = stopWatchdogMs(),
+    ) {
       yield* cancelStopWatchdog(turnID)
-      const delay = stopWatchdogMs()
       let watchdog: Fiber.Fiber<void, never> | undefined
       watchdog = yield* Effect.sleep(Duration.millis(delay)).pipe(
         Effect.andThen(
@@ -12436,14 +12451,19 @@ export const layer: Layer.Layer<
           yield* Effect.yieldNow
           // A Retry can enter SessionPrompt just after the first cancellation pass.
           yield* cancel
-          yield* Effect.forEach(
+          const graceMs = stopSideGraceMs()
+          const settled = yield* Effect.forEach(
             Object.values(turn.runIDs),
             (runID) => {
               const prompt = activePrompts.get(runID)
               return prompt ? timeCancel(store, id, runID, "cancelWaitMs", Deferred.await(prompt)) : Effect.void
             },
             { concurrency: 2, discard: true },
-          )
+          ).pipe(Effect.timeoutOption(Duration.millis(graceMs)))
+          if (Option.isSome(settled)) return
+          // The watchdog runs outside the turn's work, which its recovery interrupts, this fiber included.
+          yield* Effect.logWarning("Arena stop cut off a side that did not stop", { turnID: id, graceMs })
+          yield* startStopWatchdog(store, id, 0)
         }).pipe(limitGit)
         yield* trackOperation(store, id, "stopping_agents", stopAgents).pipe(
           Effect.catchCause((cause) =>

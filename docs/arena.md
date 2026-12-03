@@ -1621,7 +1621,11 @@ actually verified. Use one utility request; increase evidence quality before add
   Keep “Canceling agents” in the stopping bar until the prompts settle. Core acknowledges an
   interrupt before its runner has unwound: `cancelMs` measures the calls, `cancelWaitMs` the wait
   after them. Neither is part of the time spent saving the result. After ten seconds, offer Discard
-  and keep it available if the watchdog moves the stop to recovery. Bound Git only where the
+  and keep it available if the watchdog moves the stop to recovery. A side whose prompt has not
+  settled ten seconds after the cancel is cut off: Stop runs the watchdog's recovery at once
+  (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
+  cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
+  watchdog's two minutes while the app offered only Discard. Bound Git only where the
   developer is leaving a battle: a stopped side’s save, restart recovery, the watchdog’s recovery,
   and Discard (`limitGit`). Stopping a battle also starts that limit for a side that already
   finished its prompt and is still saving (`TurnWork.stopped`), so a hung save ends on the Git

@@ -941,6 +941,66 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
+  // A side's command that a cancel cannot end (an ssh on Windows that outlived its kill) used to hold
+  // Stop until the two-minute watchdog. Meanwhile the app offered only Discard, and a voter who
+  // took it lost the side that had already finished.
+  test("Stop cuts off a side that does not stop and still offers the finished side", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
+    process.env.OPENCODE_ARENA_STOP_SIDE_GRACE_MS = "200"
+    setStoreForTest(store)
+
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "stuck")
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const started = yield* arena.startTurn(resolved.chat.id, "Stop a side that will not stop.")
+            const turnID = started.turn!.id
+
+            const finished = yield* Effect.promise(() =>
+              waitForRun(
+                store,
+                turnID,
+                (run) => run.runState === "complete" && run.finalizedAt !== undefined,
+                "first side finalized before stop",
+              ),
+            )
+
+            const stopping = yield* arena.stop(turnID)
+            expect(stopping.turn?.state).toBe("stopping")
+
+            // Well before the watchdog, the stuck side is cut off and the battle asks for a result.
+            const settled = yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution")).pipe(
+              Effect.timeout("10 seconds"),
+            )
+            expect(settled.state).toBe("awaiting_stop_resolution")
+
+            const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
+            const kept = runs.find((run) => run._id === finished._id)
+            const cutOff = runs.find((run) => run._id !== finished._id)
+            expect(kept?.runState).toBe("complete")
+            expect(kept?.selectable).toBe(true)
+            expect(cutOff?.runState).toBe("stopped")
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      delete process.env.OPENCODE_ARENA_STOP_SIDE_GRACE_MS
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
+
   test("allows discarding a battle directly from a stuck stopping state", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
     const store = await connectLocalStore({ directory: dataDir })
