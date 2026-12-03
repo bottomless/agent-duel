@@ -261,6 +261,7 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   fingerprintCopiedContent,
+  ignoredRootsMismatch,
   listIgnoredRoots,
   matchesIgnoredContentSnapshot,
   planIgnoredResync,
@@ -3923,10 +3924,10 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const listed = new Set(yield* promise(() => listIgnoredRoots(input.directory)))
-        const wanted = new Set(copiedRoots(input.manifest))
-        const extra = [...listed].filter((root) => !wanted.has(root)).sort()
-        const missing = [...wanted].filter((root) => !listed.has(root)).sort()
+        const { extra, missing } = ignoredRootsMismatch(
+          yield* promise(() => listIgnoredRoots(input.directory)),
+          input.manifest,
+        )
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -3986,8 +3987,8 @@ export const layer: Layer.Layer<
       const state = slotStates.get(slotKey(directory))
       if (!state) return `${basename(directory)} has no record of its ignored content in this process`
       const listed = yield* Effect.promise(() => listIgnoredRoots(directory).catch(() => undefined))
-      const wanted = new Set(copiedRoots(manifest))
-      if (!listed || listed.length !== wanted.size || listed.some((root) => !wanted.has(root))) {
+      const mismatch = listed && ignoredRootsMismatch(listed, manifest)
+      if (!mismatch || mismatch.extra.length > 0 || mismatch.missing.length > 0) {
         return `${basename(directory)} holds ignored content the checkout does not`
       }
       const files = manifest.entries.filter((entry) => entry.state === "copied" && entry.type !== "directory")
