@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Config } from "@opencode/core/config"
-import { ConfigCompactionPlugin } from "@opencode/core/config/plugin/compaction"
+import { ConfigObservers } from "@opencode/core/config/plugin/observers"
 import { SessionCompaction } from "@opencode/core/session/compaction"
 import { ConfigCompaction } from "@opencode/schema/config/compaction"
 import { Document, Info } from "@opencode/schema/config"
@@ -23,7 +23,7 @@ test("background summaries stay off when config turns them on", async () => {
     }),
   ])
   await Effect.runPromise(
-    ConfigCompactionPlugin.Plugin.effect(host({ event: { subscribe: () => Stream.empty } })).pipe(
+    ConfigObservers.compaction.effect(host({ event: { subscribe: () => Stream.empty } })).pipe(
       Effect.provide(Layer.merge(config, compaction)),
       Effect.scoped,
     ),

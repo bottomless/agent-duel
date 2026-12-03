@@ -1,6 +1,7 @@
 import { describe, expect } from "bun:test"
 import { SystemPart } from "@opencode/ai"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
@@ -31,6 +32,8 @@ const it = testEffect(
     // Registration captures these services; blocked callbacks must never reach them.
     Layer.mock(FileAccess.Service, {}),
     Layer.mock(Permission.Service, {}),
+    // Read by the OpenCode tools plugin since 2.4.4 for its worktree hint.
+    Layer.mock(Environment.Service, { local: true }),
   ),
 )
 const blocked = ["session_rename", "session_move", "worktree_create", "worktree_list", "worktree_remove", "models"]

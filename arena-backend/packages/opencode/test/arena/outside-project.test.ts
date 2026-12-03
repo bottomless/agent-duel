@@ -802,7 +802,8 @@ describe("a command Core's shell scanner cannot read", () => {
         ShellPermissions.requests({} as never, {
           command,
           program: "bash",
-          target: { absolute: project } as never,
+          // Since 2.4.4 the scan reads the target environment for `~` and path rules.
+          target: { absolute: project, environment: { local: true, path } } as never,
           policy: Effect.succeed(PermissionPolicy.fromRules([])),
         }),
       )

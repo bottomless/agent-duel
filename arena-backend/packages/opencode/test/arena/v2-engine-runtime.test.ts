@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { existsSync } from "node:fs"
 import { AISDK } from "@opencode/core/aisdk"
-import { ai, LLMClient, Media, Message } from "@opencode/ai/effect"
+import { ai, AI, Media, MediaPart, Message, TextPart } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { FetchHttpClient } from "effect/http"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
@@ -66,9 +66,9 @@ describe("Arena v2 engine runtime", () => {
       system: [{ type: "text", text: "You are a contestant." }],
       messages: [
         Message.user([
-          Message.text("Look at screenshot.png and describe it."),
-          Message.media(Media.base64(base64, "image/png"), { filename: "pasted.png" }),
-          Message.media(Media.bytes(new Uint8Array(png), "image/png"), { filename: "bytes.png" }),
+          TextPart.make("Look at screenshot.png and describe it."),
+          MediaPart.make(Media.base64(base64, "image/png"), { filename: "pasted.png" }),
+          MediaPart.make(Media.bytes(new Uint8Array(png), "image/png"), { filename: "bytes.png" }),
         ]),
         Message.assistant([{ type: "tool-call", id: "call_1", name: "read", input: { filePath: "screenshot.png" } }]),
         Message.tool({
@@ -271,7 +271,7 @@ describe("Arena v2 engine runtime", () => {
     let subagentExecute: ((input: unknown, call: { sessionID: string }) => Effect.Effect<unknown>) | undefined
     const noOp = () => Effect.succeed(registrations)
     const aisdkLayer = AISDK.locationLayer
-    const clientLayer = LLMClient.layer.pipe(
+    const clientLayer = AI.layer.pipe(
       Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
     )
     const run = Effect.gen(function* () {
@@ -504,7 +504,7 @@ describe("Arena v2 engine runtime", () => {
         model,
         system: contextEvent.system,
         messages: [...contextEvent.messages, Message.user("hello")],
-        headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }),
+        http: { headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }) },
       })
       yield* request.pipe(Stream.runDrain, Effect.provide(clientLayer))
     }).pipe(Effect.provide(aisdkLayer), Effect.scoped)
@@ -591,7 +591,7 @@ describe("Arena v2 engine runtime", () => {
     const callbacks = new Map<string, Array<(event: any) => Effect.Effect<void>>>()
     const registrations = { dispose: Effect.void }
     const noOp = () => Effect.succeed(registrations)
-    const clientLayer = LLMClient.layer.pipe(
+    const clientLayer = AI.layer.pipe(
       Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
     )
     const runHooks = (name: string, event: unknown) =>
@@ -627,7 +627,7 @@ describe("Arena v2 engine runtime", () => {
             .stream({
               model,
               prompt: "hello",
-              headers: requestHeaders({ sessionID, kind }),
+              http: { headers: requestHeaders({ sessionID, kind }) },
             })
             .pipe(Stream.runCollect, Effect.provide(clientLayer), Effect.result)
         })

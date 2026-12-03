@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { Media, Message, ToolCallPart, ToolResultPart } from "@opencode/ai"
+import { Media, MediaPart, Message, TextPart, ToolCallPart, ToolResultPart } from "@opencode/ai"
 import {
   IMAGE_ROOM_KEPT,
   REQUEST_BYTES_LIMIT,
@@ -40,13 +40,13 @@ function step(images: ReadonlyArray<readonly [name: string, megabytes: number, v
 
 const user = (text: string, images: ReadonlyArray<readonly [name: string, megabytes: number]> = []) =>
   Message.user([
-    Message.text(text),
+    TextPart.make(text),
     ...images.map(([name, megabytes]) =>
-      Message.media(Media.base64(payload(megabytes), "image/png"), { filename: name }),
+      MediaPart.make(Media.base64(payload(megabytes), "image/png"), { filename: name }),
     ),
   ])
 
-const answer = (text: string) => Message.assistant([Message.text(text)])
+const answer = (text: string) => Message.assistant([TextPart.make(text)])
 
 const NOTE =
   /^\[Image (\S+) (was removed|was not attached: the images|was not attached: it is|was not attached: it was)/
@@ -110,7 +110,7 @@ describe("request size", () => {
   test("images and PDFs sent by reference do not count against the hosted body limit", () => {
     // 3.3 MB of text, a 3 MB PDF and 4.5 MB of renders: only references go to the control plane.
     const messages = [
-      Message.user([Message.text("Read the spec"), Message.media(Media.base64(payload(3), "application/pdf"))]),
+      Message.user([TextPart.make("Read the spec"), MediaPart.make(Media.base64(payload(3), "application/pdf"))]),
       answer("T".repeat(3_300_000)),
       ...renders(30, 0.15),
     ]
@@ -121,7 +121,7 @@ describe("request size", () => {
     // 6.2 MB encoded is 4.65 MB of bytes: more than a hosted function takes, in the body or as an upload.
     // A 4.8 MB image is over that limit too, and under the provider's per-image limit.
     const messages = [
-      Message.user([Message.text("Read the spec"), Message.media(Media.base64(payload(6.2), "application/pdf"))]),
+      Message.user([TextPart.make("Read the spec"), MediaPart.make(Media.base64(payload(6.2), "application/pdf"))]),
       answer("I read it."),
       ...step([["poster.png", 4.8]]),
     ]
