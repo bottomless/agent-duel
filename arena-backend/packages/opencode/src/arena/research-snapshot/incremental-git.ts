@@ -805,8 +805,10 @@ async function smallerThanBundle(repo: IsolatedRepository, bytes: number, commit
   if (knownBytes !== undefined) return bytes < knownBytes
   // Each packed object starts with at least one object header and one RFC 1950 stream (at least 8 bytes).
   if (commitCount * 9 > bytes) return true
-  const child = Bun.spawn(["git", ...repositoryArgs(repo.repository), "-c", "pack.threads=1", "bundle", "create", "-", "--all"],
-    {env:repo.env, stdin:"ignore", stdout:"pipe", stderr:"ignore"})
+  const child = Bun.spawn(
+    ["git", ...repositoryArgs(repo.repository), "-c", "pack.threads=1", "bundle", "create", "-", "--all"],
+    { env: repo.env, stdin: "ignore", stdout: "pipe", stderr: "ignore" },
+  )
   try {
     let emitted = 0
     for await (const chunk of chunksOf(child.stdout)) {
@@ -816,101 +818,201 @@ async function smallerThanBundle(repo: IsolatedRepository, bytes: number, commit
     return false
   } finally {
     child.kill()
-    await child.exited.catch(()=>undefined)
+    await child.exited.catch(() => undefined)
   }
 }
 
 export async function makePinnedRepoDelta(input: {
-  source: string; job: SnapshotJob; output: string; cacheDirectory: string; policyDigest: string;
-  candidates: readonly IncrementalCandidate[]; limits: EffectiveLimits; maxBytes: number
+  source: string
+  job: SnapshotJob
+  output: string
+  cacheDirectory: string
+  policyDigest: string
+  candidates: readonly IncrementalCandidate[]
+  limits: EffectiveLimits
+  maxBytes: number
 }) {
   if (input.job.kind !== "repo" || input.maxBytes <= 0) return undefined
   const record = await readFrozenRecord(input.source)
   if (!record?.pinned) return undefined
-  const work = await mkdtemp(path.join(path.dirname(input.output),"repo-delta-"))
+  await rm(input.output, { force: true })
+  const work = await mkdtemp(path.join(path.dirname(input.output), "repo-delta-"))
   const started = performance.now()
   try {
-    const source = await openPinnedHistory(input.source,record)
-    const candidates = input.candidates.filter(c=> c.kind==="repo" && eligible(c,input.job) && c.turnID!==input.job.turnID)
-    for (const [i,candidate] of candidates.slice(0,8).entries()) {
-      const checkpoint = await readHistoryProjection(input.cacheDirectory,input.job,candidate,input.policyDigest).catch(()=>undefined)
+    const source = await openPinnedHistory(input.source, record)
+    const candidates = input.candidates.filter(
+      (c) => c.kind === "repo" && eligible(c, input.job) && c.turnID !== input.job.turnID,
+    )
+    for (const [i, candidate] of candidates.slice(0, 8).entries()) {
+      const checkpoint = await readHistoryProjection(
+        input.cacheDirectory,
+        input.job,
+        candidate,
+        input.policyDigest,
+      ).catch(() => undefined)
       if (!checkpoint) continue
-      const prior=checkpoint.projection
-      if (prior.format!==record.objectFormat || refsDigest(prior.refs,prior.head.oid)!==prior.refsDigest) continue
-      const dir = path.join(work,String(i))
-      await mkdir(dir,{mode:0o700})
+      const prior = checkpoint.projection
+      if (prior.format !== record.objectFormat || refsDigest(prior.refs, prior.head.oid) !== prior.refsDigest) continue
+      const dir = path.join(work, String(i))
+      await mkdir(dir, { mode: 0o700 })
       try {
-        const verified = await createIsolatedRepository({directory:path.join(dir,"verified.git"),objectFormat:record.objectFormat,
-          alternates:[checkpoint.objects]})
-        const original = new Map(prior.commits)
-        const same = record.refsDigest === prior.raw.digest
-        let refs=prior.refs, head={...prior.head,ref:record.head.ref}, mappings=prior.commits
-        let prerequisites:string[]=[]
-        let addedExcluded = 0, submodules = false, attributes = false
-        let pack: {bytes:number;sha256:string;objects:number} | undefined
-        const packFile=path.join(dir,"pack")
-        if (!same) {
+        const verified = await createIsolatedRepository({
+          directory: path.join(dir, "verified.git"),
+          objectFormat: record.objectFormat,
+          alternates: [checkpoint.objects],
+        })
+        const priorCommits = new Map(prior.commits)
+        const sameRawRefs = record.refsDigest === prior.raw.digest
+        let refs = prior.refs
+        let head = { ...prior.head, ref: record.head.ref }
+        let mappings = prior.commits
+        let prerequisites: string[] = []
+        let addedExcluded = 0
+        let submodules = false
+        let attributes = false
+        let pack: { bytes: number; sha256: string; objects: number } | undefined
+        const packFile = path.join(dir, "pack")
+        if (!sameRawRefs) {
           // Only the intersection of the two *frozen* reachable graphs can be a prerequisite.
-          const current=(await gitText(source.repository,"find_current_commits",["rev-list","--topo-order","--max-count=70001","--all"],{env:source.env})).split("\n").filter(Boolean)
-          if (current.length>70_000) continue
-          const boundaries=current.filter(oid=>original.has(oid)).slice(0,128)
+          const currentCommits = (
+            await gitText(
+              source.repository,
+              "find_current_commits",
+              ["rev-list", "--topo-order", "--max-count=70001", "--all"],
+              { env: source.env },
+            )
+          )
+            .split("\n")
+            .filter(Boolean)
+          if (currentCommits.length > 70_000) continue
+          const boundaries = currentCommits.filter((oid) => priorCommits.has(oid)).slice(0, 128)
           if (!boundaries.length) continue
-          const retained=await createIsolatedRepository({directory:path.join(dir,"retained.git"),objectFormat:record.objectFormat,
-            alternates:[checkpoint.objects,path.join(source.repository.gitDir,"objects")]})
-          const result=await projectHistory(source,retained,record,input.limits,{commits:original,boundaries})
-          refs=result.refs; head=result.head
-          mappings=current.map(oid=>[oid,result.commits.get(oid)!])
-          addedExcluded=result.excludedPaths; submodules=result.submodules; attributes=result.attributes
-          prerequisites=[...new Set(boundaries.map(oid=>original.get(oid)!))]
-          if(refsDigest(refs,head.oid)!==prior.refsDigest){
-            const tips=[...new Set([...refs.map(r=>r.oid),...(head.oid?[head.oid]:[])])]
-            const output=await gitToFile({repository:retained.repository,env:retained.env,operation:"pack_added_history",
-              args:["-c","pack.threads=1","pack-objects","--revs","--thin","--stdout","--delta-base-offset","-q"],
-              stdin:Buffer.from([...tips,...prerequisites.map(oid=>"^"+oid)].join("\n")+"\n"),
-              destination:packFile,limit:input.limits.maxRepoBytes ?? input.limits.maxArchiveBytes})
-            const objects=await packObjects(packFile)
-            if(objects){
-              pack={...output,objects}
+          const retained = await createIsolatedRepository({
+            directory: path.join(dir, "retained.git"),
+            objectFormat: record.objectFormat,
+            alternates: [checkpoint.objects, path.join(source.repository.gitDir, "objects")],
+          })
+          const result = await projectHistory(source, retained, record, input.limits, { commits: priorCommits, boundaries })
+          refs = result.refs
+          head = result.head
+          mappings = currentCommits.map((oid) => [oid, result.commits.get(oid)!])
+          addedExcluded = result.excludedPaths
+          submodules = result.submodules
+          attributes = result.attributes
+          prerequisites = [...new Set(boundaries.map((oid) => priorCommits.get(oid)!))]
+          if (refsDigest(refs, head.oid) !== prior.refsDigest) {
+            const tips = [...new Set([...refs.map((r) => r.oid), ...(head.oid ? [head.oid] : [])])]
+            const output = await gitToFile({
+              repository: retained.repository,
+              env: retained.env,
+              operation: "pack_added_history",
+              args: [
+                "-c",
+                "pack.threads=1",
+                "pack-objects",
+                "--revs",
+                "--thin",
+                "--stdout",
+                "--delta-base-offset",
+                "-q",
+              ],
+              stdin: Buffer.from([...tips, ...prerequisites.map((oid) => "^" + oid)].join("\n") + "\n"),
+              destination: packFile,
+              limit: Math.min(input.maxBytes, input.limits.maxRepoBytes ?? input.limits.maxArchiveBytes),
+            })
+            const objects = await packObjects(packFile)
+            if (objects) {
+              pack = { ...output, objects }
               // This repository sees only the cloud donor's retained objects and this actual payload.
-              const child=Bun.spawn(["git",...repositoryArgs(verified.repository),"index-pack","--stdin","--fix-thin","--strict"],
-                {env:verified.env,stdin:Bun.file(packFile),stdout:"ignore",stderr:"ignore"})
-              if(await child.exited!==0) continue
+              const child = Bun.spawn(
+                ["git", ...repositoryArgs(verified.repository), "index-pack", "--stdin", "--fix-thin", "--strict"],
+                { env: verified.env, stdin: Bun.file(packFile), stdout: "ignore", stderr: "ignore" },
+              )
+              if ((await child.exited) !== 0) continue
             }
           }
         }
-        await installRefs(verified,refs,head)
-        await gitBytes(verified.repository,"verify_delta_reachability",["rev-list","--all","--objects","--quiet","--missing=error"],{env:verified.env})
-        const digest=refsDigest(refs,head.oid)
-        const mode=digest===prior.refsDigest ? "identity" : pack ? "pack" : "refs"
-        const header={format:GIT_DELTA_FORMAT,version:GIT_DELTA_VERSION,kind:"repo",objectFormat:record.objectFormat,
-          refsDigest:digest,refs,head,mode,dependency:{id:candidate.id,kind:"repo",refsDigest:prior.refsDigest},
-          ...(mode==="identity"?{}:{prerequisites:pack?prerequisites:[],...(pack?{pack}:{})})}
-        const bytes=await writeContainer({output:input.output,header,
-          payload:pack?{name:GIT_DELTA_PACK_NAME,file:packFile,bytes:pack.bytes}:undefined,limit:input.maxBytes})
-        const knownBytes=digest===prior.refsDigest ? prior.fullBytes : undefined
-        if (!await smallerThanBundle(verified,bytes,new Set(mappings.map(pair=>pair[1])).size,knownBytes)) continue
-        const count=(prefix:string)=>refs.filter(ref=>ref.name.startsWith(prefix)).length
-        const gaps=Array.isArray(prior.metadata.gaps)? prior.metadata.gaps.filter((gap):gap is string=>typeof gap==="string"):[]
-        const omittedRefs=record.refs.length-refs.length
-        const metadata={...(same?prior.metadata:{}),frozenAt:record.frozenAt,refsDigest:digest,head,refs:refs.length,
-          branches:count("refs/heads/"),tags:count("refs/tags/"),remotes:count("refs/remotes/"),omittedRefs,
-          ...(!same?{excludedPathsInNewObjects:addedExcluded}:{}),gaps:[...new Set([...gaps,
-            ...(addedExcluded?["history: excluded paths were removed; affected commits and tags have new object IDs"]:[]),
-            ...(omittedRefs?["history: refs to standalone blobs without a file path were omitted"]:[]),
-            ...(submodules?["submodules: the commits submodules point at are not in the bundle"]:[]),
-            ...(attributes?["attributes: LFS objects and other filtered content are stored as committed, not as checked out"]:[]),
-          ])],objectFormat:record.objectFormat,exportMs:Math.round(performance.now()-started)}
-        const {sha256}=await fileDigest(input.output)
-        await saveHistoryProjection(input.source,verified,{raw:{digest:record.refsDigest,tips:[]},commits:mappings,
-          refs,head,refsDigest:digest,format:record.objectFormat,metadata,...(knownBytes!==undefined?{fullBytes:knownBytes}:{})}).catch(()=>undefined)
-        return {bytes,sha256,dependencies:[candidate.id],metadata}
+        await installRefs(verified, refs, head)
+        await gitBytes(
+          verified.repository,
+          "verify_delta_reachability",
+          ["rev-list", "--all", "--objects", "--quiet", "--missing=error"],
+          { env: verified.env },
+        )
+        const digest = refsDigest(refs, head.oid)
+        const mode = digest === prior.refsDigest ? "identity" : pack ? "pack" : "refs"
+        const header = {
+          format: GIT_DELTA_FORMAT,
+          version: GIT_DELTA_VERSION,
+          kind: "repo",
+          objectFormat: record.objectFormat,
+          refsDigest: digest,
+          refs,
+          head,
+          mode,
+          dependency: { id: candidate.id, kind: "repo", refsDigest: prior.refsDigest },
+          ...(mode === "identity" ? {} : { prerequisites: pack ? prerequisites : [], ...(pack ? { pack } : {}) }),
+        }
+        const bytes = await writeContainer({
+          output: input.output,
+          header,
+          payload: pack ? { name: GIT_DELTA_PACK_NAME, file: packFile, bytes: pack.bytes } : undefined,
+          limit: input.maxBytes,
+        })
+        const knownBytes = digest === prior.refsDigest ? prior.fullBytes : undefined
+        if (!(await smallerThanBundle(verified, bytes, new Set(mappings.map((pair) => pair[1])).size, knownBytes)))
+          continue
+        const count = (prefix: string) => refs.filter((ref) => ref.name.startsWith(prefix)).length
+        const gaps = Array.isArray(prior.metadata.gaps)
+          ? prior.metadata.gaps.filter((gap): gap is string => typeof gap === "string")
+          : []
+        const omittedRefs = record.refs.length - refs.length
+        const metadata = {
+          ...(sameRawRefs ? prior.metadata : {}),
+          frozenAt: record.frozenAt,
+          refsDigest: digest,
+          head,
+          refs: refs.length,
+          branches: count("refs/heads/"),
+          tags: count("refs/tags/"),
+          remotes: count("refs/remotes/"),
+          omittedRefs,
+          ...(!sameRawRefs ? { excludedPathsInNewObjects: addedExcluded } : {}),
+          gaps: [
+            ...new Set([
+              ...gaps,
+              ...(addedExcluded
+                ? ["history: excluded paths were removed; affected commits and tags have new object IDs"]
+                : []),
+              ...(omittedRefs ? ["history: refs to standalone blobs without a file path were omitted"] : []),
+              ...(submodules ? ["submodules: the commits submodules point at are not in the bundle"] : []),
+              ...(attributes
+                ? ["attributes: LFS objects and other filtered content are stored as committed, not as checked out"]
+                : []),
+            ]),
+          ],
+          objectFormat: record.objectFormat,
+          exportMs: Math.round(performance.now() - started),
+        }
+        const { sha256 } = await fileDigest(input.output)
+        await saveHistoryProjection(input.source, verified, {
+          raw: { digest: record.refsDigest },
+          commits: mappings,
+          refs,
+          head,
+          refsDigest: digest,
+          format: record.objectFormat,
+          metadata,
+          ...(knownBytes !== undefined ? { fullBytes: knownBytes } : {}),
+        }).catch(() => undefined)
+        return { bytes, sha256, dependencies: [candidate.id], metadata }
       } catch {
         // The next offer may have an intact checkpoint (for example, after local cache eviction).
       }
     }
   } finally {
-    await rm(work,{recursive:true,force:true})
+    await rm(work, { recursive: true, force: true })
   }
-  await rm(input.output,{force:true})
+  await rm(input.output, { force: true })
   return undefined
 }
