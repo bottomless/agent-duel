@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { $ } from "bun"
-import { LayerNode } from "@opencode-ai/core/effect/layer-node"
+import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
 import { compare, OperationError } from "@/arena/git"
