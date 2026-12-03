@@ -165,7 +165,15 @@ test("stages workspace and external reads directly from retained hashes under a 
   const retained = hash(shared)
   const added = hash(fresh)
   const policyDigest = "c".repeat(64)
-  const candidate = { id: "d".repeat(64), kind: "inputs" as const, sha256: "e".repeat(64), chatID: "other", turnID: "donor", policyDigest, depth: 0 }
+  const candidate = {
+    id: "d".repeat(64),
+    kind: "inputs" as const,
+    sha256: "e".repeat(64),
+    chatID: "other",
+    turnID: "donor",
+    policyDigest,
+    depth: 0,
+  }
   const limits = { maxArchiveBytes: 4_000, maxFiles: 1000, maxPatchBytes: 4_000, deniedPaths: [".env*"] }
 
   for (const kind of ["inputs", "reads"] as const) {
@@ -177,22 +185,62 @@ test("stages workspace and external reads directly from retained hashes under a 
     await writeFile(path.join(bodyDir, names[1]!), fresh)
     if (kind === "inputs") {
       const frozen = await lstat(path.join(bodyDir, names[0]!), { bigint: true })
-      await writeFile(path.join(source, "frozen-hashes.json"), JSON.stringify({ [names[0]!]: {
-        sha256: retained, dev: String(frozen.dev), ino: String(frozen.ino), size: Number(frozen.size),
-        mtimeNs: String(frozen.mtimeNs), ctimeNs: String(frozen.ctimeNs),
-      } }))
+      await writeFile(
+        path.join(source, "frozen-hashes.json"),
+        JSON.stringify({
+          [names[0]!]: {
+            sha256: retained,
+            dev: String(frozen.dev),
+            ino: String(frozen.ino),
+            size: Number(frozen.size),
+            mtimeNs: String(frozen.mtimeNs),
+            ctimeNs: String(frozen.ctimeNs),
+          },
+        }),
+      )
       await writeFile(path.join(bodyDir, ".env"), "excluded")
-      await writeFile(path.join(source, "frozen.json"), JSON.stringify({ format: "agent-duel-frozen-inputs", formatVersion: 1,
-        frozenAt: "today", roots: [...names, ".env"].map(path => ({ path, type: "file", method: "copy" })), omitted: [], notStaged: [],
-        recovery: { kind: "historical", verification: "unverified", collectedAt: "today" } }))
+      await writeFile(
+        path.join(source, "frozen.json"),
+        JSON.stringify({
+          format: "agent-duel-frozen-inputs",
+          formatVersion: 1,
+          frozenAt: "today",
+          roots: [...names, ".env"].map((path) => ({ path, type: "file", method: "copy" })),
+          omitted: [],
+          notStaged: [],
+          recovery: { kind: "historical", verification: "unverified", collectedAt: "today" },
+        }),
+      )
     } else {
-      await writeFile(path.join(source, "log.jsonl"), [retained, added].map(sha256 => JSON.stringify({ event: "read", at: "today", path: "input/any", sha256 })).join("\n"))
+      await writeFile(
+        path.join(source, "log.jsonl"),
+        [retained, added]
+          .map((sha256) => JSON.stringify({ event: "read", at: "today", path: "input/any", sha256 }))
+          .join("\n"),
+      )
     }
     const destination = path.join(source, "full")
-    const job = { partition: "p", accountID: "a", destination: "https://plane", turnID: kind, chatID: "new", kind, side: kind === "reads" ? "a" : null } as SnapshotJob
+    const job = {
+      partition: "p",
+      accountID: "a",
+      destination: "https://plane",
+      turnID: kind,
+      chatID: "new",
+      kind,
+      side: kind === "reads" ? "a" : null,
+    } as SnapshotJob
     const lookup: string[][] = []
-    const base = { job, output: destination + ".delta", cacheDirectory, limits, policyDigest, candidates: [],
-      findContents: async (hashes: string[]) => { lookup.push(hashes); return { matches: [{ sha256: retained, candidate }] } },
+    const base = {
+      job,
+      output: destination + ".delta",
+      cacheDirectory,
+      limits,
+      policyDigest,
+      candidates: [],
+      findContents: async (hashes: string[]) => {
+        lookup.push(hashes)
+        return { matches: [{ sha256: retained, candidate }] }
+      },
     }
     const encoder = supplementalEncoder(base)
     const input = { source, destination, limits, engine: {}, encoder, baseTree: "a".repeat(40), side: "a" as const }
@@ -208,7 +256,7 @@ test("stages workspace and external reads directly from retained hashes under a 
       for await (const chunk of entry.body) chunks.push(chunk)
       entries.set(entry.path.toString(), Buffer.concat(chunks))
     }
-    expect([...entries.keys()].filter(path => path.startsWith("objects/"))).toEqual(["objects/" + added])
+    expect([...entries.keys()].filter((path) => path.startsWith("objects/"))).toEqual(["objects/" + added])
     expect(entries.get("objects/" + added)).toEqual(fresh)
     expect(JSON.parse(entries.get("agent-duel-inputs-delta.json")!.toString()).logical).not.toHaveProperty("sha256")
     const meta = JSON.parse(entries.get("logical/meta")!.toString())
@@ -218,21 +266,39 @@ test("stages workspace and external reads directly from retained hashes under a 
       expect(meta.omitted).toContainEqual({ path: ".env", reason: "denied_path" })
       expect(entries.get("logical/meta")!.toString()).not.toContain("mtimeNs")
     }
-    const accepted = { ...job, stagedPath: staged.path, stagedSha256: staged.sha256,
-      stagedMeta: JSON.stringify({ transport: { lazy: true, ...staged.delta!.transport } }) }
+    const accepted = {
+      ...job,
+      stagedPath: staged.path,
+      stagedSha256: staged.sha256,
+      stagedMeta: JSON.stringify({ transport: { lazy: true, ...staged.delta!.transport } }),
+    }
     // Simulate cache eviction while the staged recipe waits for a connection.
     await rm(cacheDirectory, { recursive: true })
-    expect(await uploadedContentHashes({ job: accepted, fullPath: destination, cacheDirectory })).toEqual([retained, added].sort())
+    expect(await uploadedContentHashes({ job: accepted, fullPath: destination, cacheDirectory })).toEqual(
+      [retained, added].sort(),
+    )
 
-    const emptyCatalog = supplementalEncoder({ ...base, hasContentCatalog: false, findContents: async () => { throw new Error("unexpected lookup") } })
+    const emptyCatalog = supplementalEncoder({
+      ...base,
+      hasContentCatalog: false,
+      findContents: async () => {
+        throw new Error("unexpected lookup")
+      },
+    })
     await expect(stage({ ...input, encoder: emptyCatalog })).rejects.toThrow("compressed bytes")
-    expect((await readdir(source)).some(file => file.endsWith(".partial"))).toBe(false)
+    expect((await readdir(source)).some((file) => file.endsWith(".partial"))).toBe(false)
     const full = await stage({ ...input, encoder: emptyCatalog, limits: { ...limits, maxArchiveBytes: 1_000_000 } })
     expect(full.delta).toBeUndefined()
     expect(full.bytes).toBeGreaterThan(limits.maxArchiveBytes)
     // For a first checkpoint the encoder indexed the same stream; no reread is needed to advertise it.
     await rm(full.path)
-    expect(await uploadedContentHashes({ job: { ...job, stagedPath: full.path, stagedSha256: full.sha256 }, fullPath: full.path, cacheDirectory })).toEqual([retained, added].sort())
+    expect(
+      await uploadedContentHashes({
+        job: { ...job, stagedPath: full.path, stagedSha256: full.sha256 },
+        fullPath: full.path,
+        cacheDirectory,
+      }),
+    ).toEqual([retained, added].sort())
   }
 })
 
@@ -244,13 +310,31 @@ test("prefers a cheaper full checkpoint for a small file and disqualifies stale 
   await writeFile(held, "x")
   const stats = await lstat(held, { bigint: true })
   const old = createHash("sha256").update("x").digest("hex")
-  await writeFile(path.join(source, "frozen-hashes.json"), JSON.stringify({ x: {
-    sha256: old, dev: String(stats.dev), ino: String(stats.ino), size: Number(stats.size),
-    mtimeNs: String(stats.mtimeNs), ctimeNs: String(stats.ctimeNs),
-  } }))
-  await writeFile(path.join(source, "frozen.json"), JSON.stringify({ format: "agent-duel-frozen-inputs", formatVersion: 1,
-    frozenAt: "today", roots: [{ path: "x", type: "file", method: "copy" }], omitted: [], notStaged: [],
-    recovery: { kind: "historical", verification: "unverified", collectedAt: "today" } }))
+  await writeFile(
+    path.join(source, "frozen-hashes.json"),
+    JSON.stringify({
+      x: {
+        sha256: old,
+        dev: String(stats.dev),
+        ino: String(stats.ino),
+        size: Number(stats.size),
+        mtimeNs: String(stats.mtimeNs),
+        ctimeNs: String(stats.ctimeNs),
+      },
+    }),
+  )
+  await writeFile(
+    path.join(source, "frozen.json"),
+    JSON.stringify({
+      format: "agent-duel-frozen-inputs",
+      formatVersion: 1,
+      frozenAt: "today",
+      roots: [{ path: "x", type: "file", method: "copy" }],
+      omitted: [],
+      notStaged: [],
+      recovery: { kind: "historical", verification: "unverified", collectedAt: "today" },
+    }),
+  )
   // Same size, new inode: replay must use the current frozen bytes if its earlier identity no longer matches.
   await rm(held)
   await writeFile(held, "y")
@@ -262,13 +346,36 @@ test("prefers a cheaper full checkpoint for a small file and disqualifies stale 
   await rm(destination)
   const requests: string[][] = []
   const policyDigest = "4".repeat(64)
-  const donor = { id: "2".repeat(64), sha256: "3".repeat(64), kind: "reads" as const, side: "b" as const,
-    turnID: "another", chatID: "chat", policyDigest, depth: 0 }
+  const donor = {
+    id: "2".repeat(64),
+    sha256: "3".repeat(64),
+    kind: "reads" as const,
+    side: "b" as const,
+    turnID: "another",
+    chatID: "chat",
+    policyDigest,
+    depth: 0,
+  }
   for (const cap of [limits.maxArchiveBytes, bare.bytes]) {
     const physical = { ...limits, maxArchiveBytes: cap }
-    const encoder = supplementalEncoder({ job: { kind: "inputs", side: null, turnID: "new", partition: "p", accountID: "a", destination: "https://plane" } as SnapshotJob,
-      limits: physical, output: destination + ".delta", cacheDirectory: path.join(source, "cache"), candidates: [], policyDigest,
-      findContents: async hashes => { requests.push(hashes); return { matches: [{ sha256: updated, candidate: donor }] } },
+    const encoder = supplementalEncoder({
+      job: {
+        kind: "inputs",
+        side: null,
+        turnID: "new",
+        partition: "p",
+        accountID: "a",
+        destination: "https://plane",
+      } as SnapshotJob,
+      limits: physical,
+      output: destination + ".delta",
+      cacheDirectory: path.join(source, "cache"),
+      candidates: [],
+      policyDigest,
+      findContents: async (hashes) => {
+        requests.push(hashes)
+        return { matches: [{ sha256: updated, candidate: donor }] }
+      },
     })
     const staged = await exportInputsArchive({ ...params, limits: physical, encoder })
     expect(staged.delta).toBeUndefined()
@@ -284,19 +391,39 @@ test("an unrelated account catalog probes historical digests before opening mult
   // No bytes or files exist at these paths. Reading any of them before lookup would prevent
   // the request. The physical full writer independently streams and bounds the fallback.
   const entries = Array.from({ length: 16 }, (_, index) => ({
-    kind: "file" as const, path: "payload-" + index, absolute: path.join(home.path, "absent-" + index), size, mode: "100644",
+    kind: "file" as const,
+    path: "payload-" + index,
+    absolute: path.join(home.path, "absent-" + index),
+    size,
+    mode: "100644",
   }))
-  const historicalHints = new Map(entries.map(e => [e.path, createHash("sha256").update(e.path).digest("hex")]))
+  const historicalHints = new Map(entries.map((e) => [e.path, createHash("sha256").update(e.path).digest("hex")]))
   const hashes = new Map<string, string>()
   const queries: string[][] = []
   const encoder = supplementalEncoder({
-    job: { kind: "inputs", side: null, turnID: "test", partition: "p", accountID: "a", destination: "https://plane" } as SnapshotJob,
-    cacheDirectory: home.path, output: path.join(home.path, "delta"), policyDigest: "f".repeat(64), candidates: [], hasContentCatalog: true,
+    job: {
+      kind: "inputs",
+      side: null,
+      turnID: "test",
+      partition: "p",
+      accountID: "a",
+      destination: "https://plane",
+    } as SnapshotJob,
+    cacheDirectory: home.path,
+    output: path.join(home.path, "delta"),
+    policyDigest: "f".repeat(64),
+    candidates: [],
+    hasContentCatalog: true,
     limits: { maxArchiveBytes: 16_000, maxFiles: 1000, maxPatchBytes: 16_000, deniedPaths: [] },
-    findContents: async hashes => { queries.push(hashes); return { matches: [] } },
+    findContents: async (hashes) => {
+      queries.push(hashes)
+      return { matches: [] }
+    },
   })
-  expect(await encoder.delta({ kind: "inputs", meta: { bytes: entries.length * size }, entries, historicalHints, hashes })).toBeUndefined()
-  expect(queries.flat().sort()).toEqual([...historicalHints.values()].sort())
+  const layout = { kind: "inputs" as const, meta: { bytes: entries.length * size }, entries, historicalHints, hashes }
+  // Two staging jobs in the same process may produce the same local content index.
+  expect(await Promise.all([encoder.delta(layout), encoder.delta(layout)])).toEqual([undefined, undefined])
+  expect(queries.map(page => page.sort())).toEqual(Array(2).fill([...historicalHints.values()].sort()))
   expect(hashes.size).toBe(0)
 })
 
@@ -309,18 +436,45 @@ test("a matched historical hint is verified against the frozen file before selec
   await writeFile(file, bytes)
   const queries: string[][] = []
   const policyDigest = "f".repeat(64)
-  const donor = { id: "a".repeat(64), kind: "inputs" as const, turnID: "donor", chatID: "other", depth: 0, policyDigest, sha256: "b".repeat(64) }
+  const donor = {
+    id: "a".repeat(64),
+    kind: "inputs" as const,
+    turnID: "donor",
+    chatID: "other",
+    depth: 0,
+    policyDigest,
+    sha256: "b".repeat(64),
+  }
   const encoder = supplementalEncoder({
-    job: { kind: "inputs", side: null, turnID: "test", partition: "p", accountID: "a", destination: "https://plane" } as SnapshotJob,
-    cacheDirectory: home.path, output: path.join(home.path, "delta"), policyDigest, candidates: [], hasContentCatalog: true,
+    job: {
+      kind: "inputs",
+      side: null,
+      turnID: "test",
+      partition: "p",
+      accountID: "a",
+      destination: "https://plane",
+    } as SnapshotJob,
+    cacheDirectory: home.path,
+    output: path.join(home.path, "delta"),
+    policyDigest,
+    candidates: [],
+    hasContentCatalog: true,
     limits: { maxArchiveBytes: 16_000, maxFiles: 1000, maxPatchBytes: 16_000, deniedPaths: [] },
-    findContents: async hashes => { queries.push(hashes); return { matches: hashes.includes(hint) ? [{ candidate: donor, sha256: hint }] : [] } },
+    findContents: async (hashes) => {
+      queries.push(hashes)
+      return { matches: hashes.includes(hint) ? [{ candidate: donor, sha256: hint }] : [] }
+    },
   })
   const hashes = new Map<string, string>()
-  expect(await encoder.delta({ kind: "inputs", meta: { bytes: bytes.length },
-    entries: [{ path: "file", absolute: file, size: bytes.length, kind: "file", mode: "100644" }],
-    historicalHints: new Map([["file", hint]]), hashes,
-  })).toBeUndefined()
+  expect(
+    await encoder.delta({
+      kind: "inputs",
+      meta: { bytes: bytes.length },
+      entries: [{ path: "file", absolute: file, size: bytes.length, kind: "file", mode: "100644" }],
+      historicalHints: new Map([["file", hint]]),
+      hashes,
+    }),
+  ).toBeUndefined()
   expect(queries).toEqual([[hint], [actual]])
   expect(hashes.get("file")).toBe(actual)
 })

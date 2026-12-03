@@ -1106,7 +1106,7 @@ export class HistoricalBackfill {
         mode: 0o600,
       })
       await freezeRepository({
-        pinObjects:true,
+        pinObjects: true,
         repository,
         frozen: {
           objectFormat,
