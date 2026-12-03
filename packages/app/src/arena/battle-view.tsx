@@ -34,6 +34,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { MessageOuterSpacingProvider, UserMessage } from "@/components/message";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ArenaRunThread } from "./run-thread";
+import { ArenaWorkingInRow } from "./working-in-row";
 import { ArenaRunTaskFooter } from "./task-progress-card";
 import { openArenaWorktreeChanges } from "./explorer-selection";
 import { ARENA_RUN_META_HEIGHT, ArenaRunMeta } from "./run-meta";
@@ -322,6 +323,7 @@ function BattlePane({
   onPaneViewChange,
   inlineHeader,
   jumpRef,
+  showWorkingIn,
 }: {
   serverId: string;
   workspaceId: string;
@@ -330,6 +332,8 @@ function BattlePane({
   turnId: string;
   side: ArenaSide;
   run: ArenaRun | undefined;
+  /** The thread opens with the side's folder until the vote, which removes or moves it. */
+  showWorkingIn: boolean;
   /** Stacked panes head themselves; side by side, the sticky row above both heads them. */
   inlineHeader: boolean;
   jumpRef: MutableRefObject<JumpToMessage | null>;
@@ -516,6 +520,20 @@ function BattlePane({
       dispatched ? <ArenaRunRetry run={dispatched} serverId={serverId} agentId={agentId} /> : null,
     [dispatched, serverId, agentId],
   );
+  const worktree = dispatched?.worktree;
+  const workingIn = useMemo(
+    () =>
+      showWorkingIn && worktree ? (
+        <ArenaWorkingInRow
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={agentId}
+          side={side}
+          worktree={worktree}
+        />
+      ) : null,
+    [showWorkingIn, worktree, serverId, workspaceId, agentId, side],
+  );
   // The sticky header row above both panes reaches this pane's thread through the ref.
   useEffect(() => {
     jumpRef.current = jumpToMessage;
@@ -564,6 +582,7 @@ function BattlePane({
                 <ArenaPauseFollowProvider value={pauseFollow}>
                   <ArenaRunThread
                     run={dispatched}
+                    leading={workingIn}
                     stoppedByEarlyPick={stoppedByEarlyPick}
                     queuedSteers={queuedSteers}
                     retry={retry}
@@ -664,7 +683,7 @@ function BattlePanes({
   turnId: string;
   runA: ArenaRun | undefined;
   runB: ArenaRun | undefined;
-  turn: Pick<ArenaHistoryItem, "selectedEarly" | "appliedSide"> | undefined;
+  turn: Pick<ArenaHistoryItem, "selectedEarly" | "appliedSide" | "resolution"> | undefined;
   maxHeight: number;
   respondingA: RespondingIds;
   respondingB: RespondingIds;
@@ -802,6 +821,7 @@ function BattlePanes({
           showDivider={false}
           paneView={paneView}
           onPaneViewChange={onPaneViewChange}
+          showWorkingIn={!turn?.resolution}
         />
         <BattlePane
           serverId={serverId}
@@ -823,6 +843,7 @@ function BattlePanes({
           onPaneViewChange={onPaneViewChange}
           inlineHeader={stacked}
           jumpRef={jumpRefB}
+          showWorkingIn={!turn?.resolution}
         />
       </View>
     </>

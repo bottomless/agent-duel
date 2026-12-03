@@ -315,6 +315,7 @@ export const zhCN: TranslationResources = {
     agentWorktree: "智能体 {{side}} 工作树",
     agentWorktreeTitle: "智能体 {{side}} 的工作树",
     worktreeCopied: "已复制智能体 {{side}} 的工作树路径",
+    workingIn: "工作目录",
     chooseEarly: "提前选择 {{side}}",
     choose: "选择 {{side}}",
     chooseEarlyTitle: "提前选择 {{side}}？",

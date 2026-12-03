@@ -326,6 +326,7 @@ export const ptBR: TranslationResources = {
     agentWorktree: "Árvore de trabalho do agente {{side}}",
     agentWorktreeTitle: "Árvore de trabalho do agente {{side}}",
     worktreeCopied: "Caminho da árvore de trabalho do agente {{side}} copiado",
+    workingIn: "Trabalhando em",
     chooseEarly: "Escolher {{side}} antecipadamente",
     choose: "Escolher {{side}}",
     chooseEarlyTitle: "Escolher {{side}} antecipadamente?",

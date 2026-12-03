@@ -321,6 +321,7 @@ export const ja: TranslationResources = {
     agentWorktree: "エージェント{{side}}のワークツリー",
     agentWorktreeTitle: "エージェント{{side}}のワークツリー",
     worktreeCopied: "エージェント{{side}}のワークツリーパスをコピーしました",
+    workingIn: "作業フォルダ",
     chooseEarly: "{{side}}を早期に選択",
     choose: "{{side}}を選択",
     chooseEarlyTitle: "{{side}}を早期に選択しますか？",
