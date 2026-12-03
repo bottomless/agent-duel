@@ -25,7 +25,10 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
     const directory = path.join(tmp, "snapshots")
     const sha = (s: string) => createHash("sha256").update(s).digest("hex")
     const turnID = "turn"
+    const large = "several buffers".repeat(65000)
     const files = new Map([
+      [path.join(root, "cache", "large"), large],
+      [path.join(root, "cache", "empty"), ""],
       [path.join(root, "cache", "data.csv"), "original directory copy"],
       [path.join(worktree, "cache", "data.csv"), "surviving contestant copy"],
       [path.join(worktree, "cache", "nested", ".env.example"), "excluded"],
@@ -154,6 +157,15 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
     for (const name of ["cache/nested/.env.example", "cache/private.txt", "cache/jump/test.csv"])
       expect(await stat(path.join(staged, name)).catch(() => null)).toBeNull()
     const record = JSON.parse(await readFile(path.join(base, FROZEN_RECORD_NAME), "utf8"))
+    const index = JSON.parse(await readFile(path.join(base, "frozen-hashes.json"), "utf8"))
+    const largeFile = await stat(path.join(staged, "cache", "large"), { bigint: true })
+    expect(index["cache/large"]).toEqual({
+      dev: String(largeFile.dev), ino: String(largeFile.ino), size: large.length,
+      mtimeNs: String(largeFile.mtimeNs), ctimeNs: String(largeFile.ctimeNs), sha256: sha(large),
+    })
+    expect(await readFile(path.join(staged, "cache", "large"), "utf8")).toBe(large)
+    expect(index["cache/empty"].sha256).toBe(sha(""))
+    expect(JSON.stringify(record)).not.toContain('"ino":')
     expect(record.recovery.files.find((f: { path: string }) => f.path === "unmentioned.csv")).toMatchObject({
       originalMtimeMs: 1,
       modifiedAfterBattle: true,

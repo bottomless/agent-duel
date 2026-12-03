@@ -292,6 +292,7 @@ export class SnapshotInputs {
       if (frozen instanceof Error) throw frozen
       await rm(target, { recursive: true, force: true })
       await freezeRepository({
+        pinObjects:true,
         repository,
         frozen,
         destination: target,

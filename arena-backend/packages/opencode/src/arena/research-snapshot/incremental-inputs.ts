@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -19,6 +19,8 @@ import {
   writeArchive,
   zstdChunks,
   type ArchiveEntry,
+  type SupplementalEncoder,
+  type SupplementalLayout,
 } from "./inputs-archive"
 import type { SnapshotJob } from "./jobs"
 import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
@@ -80,6 +82,7 @@ const MAX_LOGICAL_BYTES = 64 * 1024 ** 3
 const MAX_TRAILER_BYTES = 64 * 1024
 const TABLE_CHUNK_BYTES = 1024 * 1024
 /** A delta must be this much smaller than the full archive, and a dependency must carry this much. */
+const LOGICAL_INDEX_TAG = "frozen-inputs-index-v1\0"
 const STRAY_FILE_MS = 60 * 60_000
 
 /** What bounds the catalog on disk. */
@@ -194,9 +197,13 @@ async function readJSON(file: string): Promise<unknown> {
 }
 
 async function writeJSON(file: string, value: unknown) {
-  const partial = `${file}.${process.pid}.partial`
-  await writeFile(partial, `${JSON.stringify(value)}\n`)
-  await rename(partial, file)
+  const partial = `${file}.${randomUUID()}.partial`
+  try {
+    await writeFile(partial, `${JSON.stringify(value)}\n`, { flag: "wx" })
+    await rename(partial, file)
+  } finally {
+    await rm(partial, { force: true })
+  }
 }
 
 async function fileIdentity(file: string) {
@@ -277,7 +284,7 @@ async function readHeader(indexes: string, sha256: string) {
 async function buildIndex(kind: SupplementalKind, fullPath: string, identity: { sha256: string; bytes: number }, indexes: string) {
   await mkdir(indexes, { recursive: true })
   const target = path.join(indexes, `${identity.sha256}.idx`)
-  const partial = `${target}.${process.pid}.partial`
+  const partial = `${target}.${randomUUID()}.partial`
   const totals = { metaSha256: "", metaBytes: 0, trailer: null as string | null, contentDigest: null as string | null, entries: 0, files: 0, contentBytes: 0 }
   async function* lines(): AsyncGenerator<Buffer> {
     const digest = createHash("sha256")
@@ -568,6 +575,7 @@ async function* table(prefix: string, lines: AsyncIterable<string> | Iterable<st
 
 async function writeDelta(input: {
   readonly fullPath: string
+  readonly frozen?: SupplementalLayout | undefined
   readonly scan: IndexHeader
   readonly indexes: string
   readonly manifest: Record<string, unknown>
@@ -579,7 +587,7 @@ async function writeDelta(input: {
 }) {
   const { scan } = input
   const changed = () => new NotIndexable("the staged archive changed while its delta was written")
-  const archive = readArchive(input.fullPath)
+  const archive = input.frozen ? frozenEntries(input.frozen) : readArchive(input.fullPath)
   async function* tar(): AsyncGenerator<Buffer> {
     yield* metaEntry(INPUTS_DELTA_META_NAME, input.manifest)
     const first = await archive.next()
@@ -656,6 +664,7 @@ export async function makeInputsDelta(input: {
   readonly fullPath: string
   /** The job's staged metadata: the diagnostics the full archive was recorded with. */
   readonly fullMeta: Record<string, unknown>
+  readonly frozen?: { layout: SupplementalLayout; scan: IndexHeader; verifyHints?: () => Promise<boolean> }
   readonly output: string
   readonly candidates: readonly IncrementalCandidate[]
   readonly findContents?: (hashes: string[]) => Promise<{ matches: { sha256: string; candidate: IncrementalCandidate }[] }>
@@ -671,7 +680,7 @@ export async function makeInputsDelta(input: {
     const catalog = catalogOf(input)
     const donors = await usableDonors(catalog, input.job, input.candidates)
     if (donors.length === 0 && !input.findContents) return undefined
-    const scan = await scanOf(catalog, kind, input.fullPath)
+    const scan = input.frozen?.scan ?? await scanOf(catalog, kind, input.fullPath)
     if (scan.contentBytes > MAX_LOGICAL_BYTES || !agrees(kind, scan, input.fullMeta)) return undefined
     const needed = await distinctContents(catalog.indexes, scan)
     const total = [...needed.values()].reduce((sum, size) => sum + size, 0)
@@ -744,6 +753,7 @@ export async function makeInputsDelta(input: {
       }
     }
     if (dependencies.length === 0) return undefined
+    if (input.frozen?.verifyHints && !(await input.frozen.verifyHints())) return undefined
 
     const objects = new Set<string>()
     let objectBytes = 0
@@ -754,6 +764,7 @@ export async function makeInputsDelta(input: {
     }
     const written = await writeDelta({
       fullPath: input.fullPath,
+      frozen: input.frozen?.layout,
       scan,
       indexes: catalog.indexes,
       manifest: {
@@ -761,8 +772,7 @@ export async function makeInputsDelta(input: {
         formatVersion: INPUTS_DELTA_FORMAT_VERSION,
         kind,
         logical: {
-          sha256: scan.sha256,
-          bytes: scan.bytes,
+          ...(input.frozen ? {} : { sha256: scan.sha256, bytes: scan.bytes }),
           metaSha256: scan.metaSha256,
           metaBytes: scan.metaBytes,
           ...(scan.contentDigest === null ? {} : { contentDigest: scan.contentDigest }),
@@ -779,9 +789,9 @@ export async function makeInputsDelta(input: {
       objects,
       output: input.output,
       // A delta as large as the full archive is of no use; stop writing as soon as it is.
-      limit: Math.min(input.limits.maxArchiveBytes, scan.bytes),
+      limit: input.frozen ? input.limits.maxArchiveBytes : Math.min(input.limits.maxArchiveBytes, scan.bytes),
     })
-    if (written.bytes >= scan.bytes) {
+    if (!input.frozen && written.bytes >= scan.bytes) {
       await rm(input.output, { force: true })
       return undefined
     }
@@ -798,17 +808,198 @@ export async function makeInputsDelta(input: {
   }
 }
 
+/** A lazy entry body is opened only if its bytes must be sent inline in the recipe. */
+async function* frozenEntries(layout: SupplementalLayout): AsyncGenerator<ArchiveEntry> {
+  const meta = Buffer.from(JSON.stringify(layout.meta) + "\n")
+  yield { path: Buffer.from(layout.kind === "inputs" ? INPUTS_META_NAME : READS_META_NAME), type: "0", size: meta.length, body: (async function* () { yield meta })() }
+  const prefix = layout.kind === "inputs" ? INPUTS_PREFIX : BLOBS_PREFIX
+  for (const entry of layout.entries) {
+    async function* body(): AsyncGenerator<Buffer> {
+      if (entry.kind === "file" && entry.size) yield* createReadStream(entry.absolute)
+    }
+    yield { path: Buffer.from(prefix + entry.path), type: entry.kind === "file" ? "0" : entry.kind === "symlink" ? "2" : "5",
+      size: entry.size, mode: entry.mode, ...(entry.link ? { link: entry.link } : {}), body: body() }
+  }
+}
+
+/** Index the actual retained layout. For full artifacts the tar writer supplies hashes as it
+ * streams the files, so their archive does not have to be decompressed again after publication. */
+async function indexLayout(catalog: Catalog, layout: SupplementalLayout, full?: { sha256: string; bytes: number }) {
+  if (layout.entries.length > MAX_INDEX_ENTRIES || Number(layout.meta.bytes) > MAX_LOGICAL_BYTES) return
+  const meta = Buffer.from(JSON.stringify(layout.meta) + "\n")
+  const metaSha256 = createHash("sha256").update(meta).digest("hex")
+  const logical = createHash("sha256").update(LOGICAL_INDEX_TAG).update(metaSha256)
+  const digest = createHash("sha256")
+  const lines: string[] = []
+  const prefix = layout.kind === "inputs" ? INPUTS_PREFIX : BLOBS_PREFIX
+  let files = 0
+  let contentBytes = 0
+  for (const entry of layout.entries) {
+    const name = prefix + entry.path
+    const letter = entry.kind === "file" ? "f" : entry.kind === "symlink" ? "l" : "d"
+    let hash = ""
+    let line: string
+    if (entry.kind === "file") {
+      files++
+      contentBytes += entry.size
+      if (contentBytes > MAX_LOGICAL_BYTES) return
+      const recorded = layout.hashes.get(entry.path) ?? layout.historicalHints?.get(entry.path)
+      if (recorded) hash = recorded
+      else {
+        const observed = await fileIdentity(entry.absolute)
+        if (observed.bytes !== entry.size) throw new NotIndexable("a frozen file changed size")
+        hash = observed.sha256
+        layout.hashes.set(entry.path, hash)
+      }
+      line = `f ${hash} ${entry.size} ${entry.mode} ${JSON.stringify(name)}\n`
+    } else if (entry.kind === "symlink") {
+      hash = createHash("sha256").update(entry.link!).digest("hex")
+      line = `l ${entry.mode} ${JSON.stringify([name, textOf(entry.link!)])}\n`
+    } else {
+      line = `d ${entry.mode} ${JSON.stringify(name)}\n`
+    }
+    if (layout.kind === "inputs") digest.update(`${letter} ${entry.mode} ${entry.path}\0${hash}\n`)
+    logical.update(line)
+    lines.push(line)
+  }
+  const contentDigest = layout.kind === "inputs" ? digest.digest("hex") : null
+  const trailer = contentDigest ? Buffer.from(JSON.stringify({ contentDigest, entries: lines.length, bytes: contentBytes }) + "\n").toString("base64") : null
+  const scan: IndexHeader = { format: "agent-duel-inputs-index", version: 1, kind: layout.kind, sha256: full?.sha256 ?? logical.digest("hex"),
+    bytes: full?.bytes ?? 0, metaSha256, metaBytes: meta.length, trailer, contentDigest, entries: lines.length, files, contentBytes }
+  await mkdir(catalog.indexes, { recursive: true })
+  const target = path.join(catalog.indexes, scan.sha256 + ".idx")
+  const partial = target + "." + randomUUID() + ".partial"
+  async function* blocks() {
+    let block = ""
+    for (const line of lines) {
+      block += line
+      if (block.length > 64 * 1024) { yield Buffer.from(block); block = "" }
+    }
+    if (block) yield Buffer.from(block)
+  }
+  try {
+    await pipeline(blocks(), zstdCompressor(), createWriteStream(partial, { flags: "wx" }))
+    await rename(partial, target)
+    await writeJSON(path.join(catalog.indexes, scan.sha256 + ".json"), scan)
+  } finally {
+    await rm(partial, { force: true })
+  }
+  return scan
+}
+
+export async function knownSupplementalObjects(input: { job: SnapshotJob; cacheDirectory: string }) {
+  const records = await sweep(catalogOf(input))
+  return records.filter(record => !ownSlot(input.job, record)).map(record => record.objectID)
+}
+
+export function supplementalEncoder(input: {
+  job: SnapshotJob; output: string; cacheDirectory: string; limits: EffectiveLimits; policyDigest: string
+  candidates: readonly IncrementalCandidate[]; hasContentCatalog?: boolean | undefined
+  findContents: NonNullable<Parameters<typeof makeInputsDelta>[0]["findContents"]>
+}): SupplementalEncoder {
+  const catalog = catalogOf(input)
+  return {
+    async delta(layout) {
+      if (!input.candidates.length && input.hasContentCatalog === false) return
+      let scan = await indexLayout(catalog, layout).catch(() => undefined)
+      if (!scan) return
+      let stale = false
+      // Older frozen directories recorded copy-time digests without a frozen inode identity.
+      // Probe those digests first. If there are no donors, the capped full writer is the only
+      // consumer of file bytes. Before emitting a recipe verify every unresolved file.
+      const verifyHints = async () => {
+        for (const entry of layout.entries) {
+          if (entry.kind !== "file" || layout.hashes.has(entry.path)) continue
+          const observed = await fileIdentity(entry.absolute)
+          if (observed.bytes !== entry.size) throw new NotIndexable("a frozen file changed size")
+          layout.hashes.set(entry.path, observed.sha256)
+          if (observed.sha256 !== layout.historicalHints?.get(entry.path)) stale = true
+        }
+        return !stale
+      }
+      const options = { ...input, fullPath: "", fullMeta: { policyDigest: input.policyDigest } }
+      let encoded = await makeInputsDelta({ ...options, frozen: { layout, scan, verifyHints } })
+      if (stale) {
+        scan = await indexLayout(catalog, layout).catch(() => undefined)
+        if (!scan) return
+        encoded = await makeInputsDelta({ ...options, frozen: { layout, scan } })
+      }
+      if (!encoded) return
+      return { ...encoded, transport: { inputsIndex: scan.sha256 }, ...(scan.contentDigest ? { contentDigest: scan.contentDigest } : {}) }
+    },
+    async indexFull(layout, stored) {
+      await indexLayout(catalog, layout, stored).catch(error => report("the local index could not be saved", error))
+    },
+  }
+}
+
+/** A staged recipe outlives cache eviction and contains the exact entry table to publish. */
+async function readRecipeIndex(catalog: Catalog, job: SnapshotJob, key: string, kind: SupplementalKind) {
+  if (!job.stagedPath) return
+  const entries = readArchive(job.stagedPath)
+  const target = path.join(catalog.indexes, key + ".idx")
+  const partial = target + "." + randomUUID() + ".partial"
+  await mkdir(catalog.indexes, { recursive: true })
+  try {
+    const first = await entries.next()
+    if (first.done || textOf(first.value.path) !== INPUTS_DELTA_META_NAME || first.value.size > 64 * 1024) return
+    const chunks: Buffer[] = []
+    for await (const chunk of first.value.body) chunks.push(chunk)
+    const manifest = JSON.parse(Buffer.concat(chunks).toString("utf8"))
+    if (manifest.kind !== kind || manifest.format !== "agent-duel-inputs-delta") return
+    const scan = indexHeaderSchema.parse({ ...manifest.logical, format: "agent-duel-inputs-index", version: 1, kind, sha256: key, bytes: 0,
+      trailer: null, contentDigest: manifest.logical?.contentDigest ?? null })
+    const meta = await entries.next()
+    if (meta.done || textOf(meta.value.path) !== LOGICAL_META_NAME || meta.value.size !== scan.metaBytes || await hashBody(meta.value) !== scan.metaSha256) return
+    const logical = createHash("sha256").update(LOGICAL_INDEX_TAG).update(scan.metaSha256)
+    if (kind === "inputs") {
+      const trailer = await entries.next()
+      if (trailer.done || textOf(trailer.value.path) !== LOGICAL_TRAILER_NAME || trailer.value.size > MAX_TRAILER_BYTES) return
+      const chunks: Buffer[] = []
+      for await (const chunk of trailer.value.body) chunks.push(chunk)
+      scan.trailer = Buffer.concat(chunks).toString("base64")
+    }
+    async function* lines() {
+      for await (const entry of entries) {
+        if (!textOf(entry.path).startsWith(ENTRIES_PREFIX)) break
+        for await (const chunk of entry.body) { logical.update(chunk); yield chunk }
+      }
+    }
+    await pipeline(lines(), zstdCompressor(), createWriteStream(partial, { flags: "wx" }))
+    if (logical.digest("hex") !== key) return
+    await rename(partial, target)
+    await writeJSON(path.join(catalog.indexes, key + ".json"), scan)
+    return scan
+  } finally {
+    await entries.return(undefined)
+    await rm(partial, { force: true })
+  }
+}
+
 /** What the job says it uploaded: the stored bytes, and the full archive they stand for. */
 function uploadedPayload(job: SnapshotJob, fullPath: string) {
   const stored = job.stagedSha256 && SHA256_HEX.test(job.stagedSha256) ? job.stagedSha256 : null
-  if (!job.stagedPath || !stored) return { stored: null, logical: null }
-  if (path.resolve(job.stagedPath) === path.resolve(fullPath)) return { stored, logical: stored }
+  if (!job.stagedPath || !stored) return { stored: null, logical: null, lazy: false }
+  if (path.resolve(job.stagedPath) === path.resolve(fullPath)) return { stored, logical: stored, lazy: false }
   // A delta was uploaded; the job's metadata names the full archive it was made from.
-  const meta = z.object({ transport: z.object({ fullSha256: sha256Schema }) }).safeParse(await0(job.stagedMeta))
-  return { stored, logical: meta.success ? meta.data.transport.fullSha256 : null }
+  const meta = z.object({ transport: z.object({ inputsIndex: sha256Schema.optional(), fullSha256: sha256Schema.optional() }) }).safeParse(parseStagedMetadata(job.stagedMeta))
+  return { stored, lazy: meta.success && !!meta.data.transport.inputsIndex, logical: meta.success ? meta.data.transport.inputsIndex ?? meta.data.transport.fullSha256 ?? null : null }
 }
 
-function await0(text: string | null): unknown {
+async function uploadedIndex(
+  catalog: Catalog, job: SnapshotJob, fullPath: string, kind: SupplementalKind, uploaded: ReturnType<typeof uploadedPayload>,
+) {
+  if (uploaded.logical) {
+    const cached = await readHeader(catalog.indexes, uploaded.logical)
+    if (cached?.kind === kind) return cached
+    if (uploaded.lazy) return readRecipeIndex(catalog, job, uploaded.logical, kind)
+  }
+  const scan = await scanOf(catalog, kind, fullPath)
+  if (uploaded.logical && uploaded.logical !== scan.sha256) throw new NotIndexable("the staged archive is not the one the job recorded")
+  return scan
+}
+
+function parseStagedMetadata(text: string | null): unknown {
   if (!text) return undefined
   try {
     return JSON.parse(text)
@@ -837,9 +1028,8 @@ export async function rememberInputs(input: {
   try {
     const catalog = catalogOf(input)
     const uploaded = uploadedPayload(input.job, input.fullPath)
-    const indexed = uploaded.logical ? await readHeader(catalog.indexes, uploaded.logical) : undefined
-    const scan = indexed?.kind === kind ? indexed : await scanOf(catalog, kind, input.fullPath)
-    if (uploaded.logical && scan.sha256 !== uploaded.logical) throw new NotIndexable("the staged archive is not the one the job recorded")
+    const scan = await uploadedIndex(catalog, input.job, input.fullPath, kind, uploaded)
+    if (!scan) return
     await mkdir(catalog.objects, { recursive: true })
     await writeJSON(path.join(catalog.objects, `${input.objectID}.json`), {
       version: 1,
@@ -864,12 +1054,11 @@ export async function rememberInputs(input: {
 /** Sorted, distinct nonempty file digests for stable, restartable catalog pages. */
 export async function uploadedContentHashes(input: { job: SnapshotJob; fullPath: string; cacheDirectory: string }) {
   const kind = supplemental(input.job)
-  const { logical } = uploadedPayload(input.job, input.fullPath)
-  if (!kind || !logical) return []
+  const uploaded = uploadedPayload(input.job, input.fullPath)
+  if (!kind || !uploaded.logical) return []
   const catalog = catalogOf(input)
-  const indexed = await readHeader(catalog.indexes, logical)
-  const scan = indexed?.kind === kind ? indexed : await scanOf(catalog, kind, input.fullPath)
-  if (scan.sha256 !== logical) return []
+  const scan = await uploadedIndex(catalog, input.job, input.fullPath, kind, uploaded)
+  if (!scan) return []
   return [...(await distinctContents(catalog.indexes, scan)).keys()].sort()
 }
 
