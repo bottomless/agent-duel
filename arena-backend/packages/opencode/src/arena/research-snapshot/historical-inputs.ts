@@ -1,9 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
-import { constants, createWriteStream, type Stats } from "node:fs"
-import { chmod, lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { constants, type Stats } from "node:fs"
+import { lstat, mkdir, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { homedir } from "node:os"
-import { pipeline } from "node:stream/promises"
 import { imageArtifactID, RESEARCH_IMAGE_REFERENCE } from "@agent-duel/arena-service/research-protocol"
 import { LOCAL_STATE_DIRNAME } from "@/worktree/layout"
 import { METADATA_KEY, notedUpload } from "../attachments"
@@ -418,44 +417,58 @@ function unchanged(a: Stats, b: Stats) {
   return a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs
 }
 
-/** Copy from a single open handle. Re-check the real path and file identity after streaming; discard a raced copy. */
-async function copyCandidate(root: string, relative: string, dest: string, signal: AbortSignal) {
-  const { candidate, stats } = await checked(root, relative)
+/** Copy and hash the same open file. The private hash index identifies the resulting immutable
+ * copy; the original file's times remain recovery evidence only. */
+async function copyCandidate(
+  root: string,
+  relative: string,
+  dest: string,
+  signal: AbortSignal,
+  found?: Awaited<ReturnType<typeof checked>>,
+) {
+  const { candidate, stats } = found ?? await checked(root, relative)
   if (!stats.isFile()) throw new Unavailable("not_regular_file")
   const handle = await open(candidate, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-  let saved = false
+  let destination: Awaited<ReturnType<typeof open>> | undefined
   try {
     if (!unchanged(stats, await handle.stat())) throw new Unavailable("changed_during_scan")
     const hash = createHash("sha256")
     await mkdir(path.dirname(dest), { recursive: true, mode: 0o700 })
-    async function* contents() {
-      const stream = handle.createReadStream({ autoClose: false })
-      try {
-        for await (const chunk of stream) {
-          hash.update(chunk as Buffer)
-          yield chunk
-        }
-      } finally {
-        stream.destroy()
-      }
+    destination = await open(dest, "wx", 0o600)
+    const buffer = Buffer.allocUnsafe(Math.min(stats.size, 256 * 1024))
+    let remaining = stats.size
+    while (remaining > 0) {
+      signal.throwIfAborted()
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(remaining, buffer.length))
+      if (!bytesRead) throw new Unavailable("changed_during_scan")
+      const chunk = buffer.subarray(0, bytesRead)
+      hash.update(chunk)
+      await destination.writeFile(chunk)
+      remaining -= bytesRead
     }
-    await pipeline(contents(), createWriteStream(dest, { flags: "wx", mode: 0o600 }), { signal })
-    saved = true
     const after = await checked(root, relative)
     if (!unchanged(stats, after.stats)) throw new Unavailable("changed_during_scan")
-    await chmod(dest, stats.mode & 0o777)
+    await destination.chmod(stats.mode & 0o777)
+    const stored = await destination.stat({ bigint: true })
     return {
       sha256: hash.digest("hex"),
       size: stats.size,
       mtimeMs: stats.mtimeMs,
       ctimeMs: stats.ctimeMs,
       birthtimeMs: stats.birthtimeMs,
+      frozenIdentity: {
+        dev: String(stored.dev),
+        ino: String(stored.ino),
+        size: Number(stored.size),
+        mtimeNs: String(stored.mtimeNs),
+        ctimeNs: String(stored.ctimeNs),
+      },
     }
   } catch (err) {
-    if (saved || (err as NodeJS.ErrnoException).code !== "EEXIST") await rm(dest, { force: true }).catch(() => {})
+    if (destination) await rm(dest, { force: true }).catch(() => {})
     throw err
   } finally {
-    await handle.close().catch(() => {})
+    await Promise.all([handle.close().catch(() => {}), destination?.close().catch(() => {})])
   }
 }
 
@@ -585,6 +598,12 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                   const omitted: InputOmission[] = []
                   const heldRoots: Array<FrozenRecord["roots"][number]> = []
                   const inventory: Identity[] = []
+                  const frozenHashes = new Map<
+                    string,
+                    Awaited<ReturnType<typeof copyCandidate>>["frozenIdentity"] & { sha256: string }
+                  >()
+                  // Limit outstanding filesystem work across the whole recursive traversal.
+                  let spareWorkers = 3
                   const scopes = [
                     ...sides.flatMap((s) => (s.retained ? [{ path: s.retained, from: "worktree-" + s.side }] : [])),
                     { path: projectRoot, from: "project" },
@@ -633,7 +652,25 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                         if (!names) omitted.push({ path: name, reason: "directory_unreadable" })
                         else for (const child of names) children.add(child)
                       }
-                      for (const child of [...children].sort()) await visit(path.posix.join(name, child), base, true)
+                      const ordered = [...children].sort()
+                      const extraWorkers = Math.min(Math.max(0, ordered.length - 1), spareWorkers)
+                      let index = 0
+                      async function visitNext() {
+                        while (index < ordered.length) {
+                          const child = ordered[index++]!
+                          await visit(path.posix.join(name, child), base, true)
+                        }
+                      }
+                      if (extraWorkers === 0) await visitNext()
+                      else {
+                        spareWorkers -= extraWorkers
+                        try {
+                          const results = await Promise.allSettled(Array.from({ length: extraWorkers + 1 }, visitNext))
+                          for (const result of results) if (result.status === "rejected") throw result.reason
+                        } finally {
+                          spareWorkers += extraWorkers
+                        }
+                      }
                       return "directory"
                     }
                     // Prefer a surviving version that still agrees with the individually recorded file.
@@ -646,9 +683,13 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     const versions = available
                       .filter((item) => item.stats.isFile())
                       .sort((a, b) => score(b.stats) - score(a.stats))
-                    for (const { source } of versions) {
+                    for (const version of versions) {
+                      const { source } = version
                       try {
-                        const facts = await copyCandidate(source.path, name, dest, request.signal)
+                        const { frozenIdentity, ...facts } = await copyCandidate(
+                          source.path, name, dest, request.signal, version,
+                        )
+                        frozenHashes.set(name, { ...frozenIdentity, sha256: facts.sha256 })
                         const evidence = sides.flatMap((s) => s.evidence.get("project/" + name)?.observations ?? [])
                         inventory.push({
                           path: name,
@@ -679,6 +720,19 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     const kind = await visit(base.path, base, base.type === "directory")
                     if (kind) heldRoots.push({ path: base.path, type: kind, method: "historical_copy" })
                   }
+                  // Stable manifest order is independent of which disk operation finished first.
+                  const byPath = (a: { path?: unknown }, b: { path?: unknown }) => {
+                    const left = String(a.path)
+                    const right = String(b.path)
+                    return left < right ? -1 : left > right ? 1 : 0
+                  }
+                  inventory.sort(byPath)
+                  omitted.sort(byPath)
+                  await writeFile(
+                    path.join(partial, "frozen-hashes.json"),
+                    JSON.stringify(Object.fromEntries(frozenHashes)),
+                    { mode: 0o600 },
+                  )
                   const marker: FrozenRecord = {
                     format: "agent-duel-frozen-inputs",
                     formatVersion: 1,
@@ -768,7 +822,9 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
               }
               const temp = path.join(blobs, "copy-" + randomUUID())
               try {
-                const facts = await copyCandidate(file.root.path, file.relative, temp, request.signal)
+                const copied = await copyCandidate(file.root.path, file.relative, temp, request.signal)
+                const { sha256, size, mtimeMs, ctimeMs, birthtimeMs } = copied
+                const facts = { sha256, size, mtimeMs, ctimeMs, birthtimeMs }
                 await rename(temp, path.join(blobs, facts.sha256))
                 lines.push({
                   ...event,

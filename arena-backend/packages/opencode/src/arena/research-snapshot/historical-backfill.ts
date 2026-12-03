@@ -1080,8 +1080,8 @@ export class HistoricalBackfill {
       () => undefined,
     )
     const intact = frozen
-      ? await stat(path.join(destination, REPO_BUNDLE_NAME)).then(
-          (info) => info.size === frozen.bundleBytes,
+      ? await stat(path.join(destination, frozen.pinned ? "pinned.git" : REPO_BUNDLE_NAME)).then(
+          (info) => frozen.pinned ? info.isDirectory() : info.size === frozen.bundleBytes,
           () => false,
         )
       : false
@@ -1106,6 +1106,7 @@ export class HistoricalBackfill {
         mode: 0o600,
       })
       await freezeRepository({
+        pinObjects:true,
         repository,
         frozen: {
           objectFormat,

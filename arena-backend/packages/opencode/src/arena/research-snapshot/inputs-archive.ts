@@ -189,6 +189,7 @@ export function repoSource(root: string, turnID: string) {
 }
 
 export interface StagedInputs {
+  readonly delta?: SupplementalDelta
   readonly path: string
   readonly bytes: number
   readonly sha256: string
@@ -213,6 +214,7 @@ export interface StagedInputs {
 }
 
 export interface StagedReads {
+  readonly delta?: SupplementalDelta
   readonly path: string
   readonly bytes: number
   readonly sha256: string
@@ -234,13 +236,36 @@ export interface StagedReads {
   readonly exportMs: number
 }
 
-interface ScannedEntry {
+/** Each path is relative to ignored/ (workspace) or blobs/ (external reads). */
+export interface ScannedEntry {
   readonly path: string
   readonly absolute: string
   readonly kind: "directory" | "file" | "symlink"
   readonly mode: string
   readonly size: number
   readonly link?: Buffer
+  readonly identity?: { dev: string; ino: string; size: number; mtimeNs: string; ctimeNs: string }
+}
+
+export interface SupplementalLayout {
+  kind: "inputs" | "reads"
+  meta: Record<string, unknown>
+  entries: readonly ScannedEntry[]
+  hashes: Map<string, string>
+  historicalHints?: ReadonlyMap<string, string>
+}
+
+export interface SupplementalDelta {
+  bytes: number
+  sha256: string
+  dependencies: string[]
+  transport: { inputsIndex: string }
+  contentDigest?: string
+}
+
+export interface SupplementalEncoder {
+  delta(layout: SupplementalLayout): Promise<SupplementalDelta | undefined>
+  indexFull(layout: SupplementalLayout, stored: { bytes: number; sha256: string }): Promise<void>
 }
 
 function byBytes(left: string, right: string) {
@@ -275,6 +300,7 @@ async function scanRoot(input: {
   readonly denied: (file: string) => string | undefined
   readonly limits: EffectiveLimits
   readonly remainingFiles: number
+  readonly captureIdentity?: boolean
 }) {
   const entries: ScannedEntry[] = []
   const omitted: InputOmission[] = []
@@ -284,7 +310,7 @@ async function scanRoot(input: {
   const visit = async (relative: string): Promise<void> => {
     if (refused) return
     const absolute = path.join(input.base, ...relative.split("/"))
-    const stats = await lstat(absolute)
+    const stats = await lstat(absolute, { bigint: true })
     const permissions = Number(stats.mode) & 0o777
     if (stats.isSymbolicLink()) {
       const target = await readlink(absolute)
@@ -331,7 +357,9 @@ async function scanRoot(input: {
     files++
     bytes += size
     if (files > input.remainingFiles) refused = "too_many_files"
-    else entries.push({ path: relative, absolute, kind: "file", mode: (0o100000 | permissions).toString(8), size })
+    else entries.push({ path: relative, absolute, kind: "file", mode: (0o100000 | permissions).toString(8), size,
+      ...(input.captureIdentity ? { identity: { dev: String(stats.dev), ino: String(stats.ino), size, mtimeNs: String(stats.mtimeNs), ctimeNs: String(stats.ctimeNs) } } : {}),
+    })
   }
   await visit(input.root)
   return { entries, omitted, files, bytes, refused }
@@ -364,6 +392,28 @@ export async function writeArchive(entries: AsyncGenerator<Buffer>, destination:
     await rm(partial, { force: true }).catch(() => undefined)
     throw error
   }
+}
+
+/** Once there is a recipe, comparing a small full checkpoint is cheap and avoids storing a
+ * manifest and a dependency when a few compressed bytes cost less. Large reused files stay cold. */
+async function stageSupplemental(
+  input: { encoder?: SupplementalEncoder | undefined; destination: string; limits: EffectiveLimits },
+  layout: SupplementalLayout,
+  tar: () => AsyncGenerator<Buffer>,
+): Promise<{ path: string; bytes: number; sha256: string; delta?: SupplementalDelta }> {
+  const delta = await input.encoder?.delta(layout)
+  if (!delta || Number(layout.meta.bytes) <= 64 * 1024) {
+    const limit = Math.min(input.limits.maxArchiveBytes, delta?.bytes ?? Infinity)
+    try {
+      const full = await writeArchive(tar(), input.destination, limit)
+      await input.encoder?.indexFull(layout, full)
+      if (delta) await rm(input.destination + ".delta", { force: true })
+      return { path: input.destination, ...full }
+    } catch (error) {
+      if (!delta || !(error instanceof SnapshotSkip) || error.reason !== "archive_too_large") throw error
+    }
+  }
+  return { path: input.destination + ".delta", bytes: delta.bytes, sha256: delta.sha256, delta }
 }
 
 /** One entry of an archive in this container, as `readArchive` yields it. */
@@ -549,6 +599,7 @@ export async function exportInputsArchive(input: {
   readonly engine: Record<string, unknown>
   /** Where the base tree's objects are, for the evidence the classifier reads. */
   readonly regenerable?: { readonly repository: SnapshotRepository; readonly detector?: KondoDetector | undefined } | undefined
+  readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedInputs> {
   const started = performance.now()
   const record = await readFrozenRecord(input.source)
@@ -608,6 +659,7 @@ export async function exportInputsArchive(input: {
       denied,
       limits,
       remainingFiles: limits.maxFiles - files,
+      captureIdentity: Boolean(input.encoder && record.recovery),
     })
     if (scanned.refused) {
       omitted.push({ path: root.path, reason: scanned.refused })
@@ -655,6 +707,27 @@ export async function exportInputsArchive(input: {
     // Said in the archive itself: these roots are what the machine held later, not the battle's start.
     ...(recovery ? { recovered: true, recovery } : {}),
   }
+  const hashes = new Map<string, string>()
+  const historicalHints = new Map<string, string>()
+  if (input.encoder && record.recovery) {
+    if (Array.isArray(recovery?.files)) {
+      for (const file of recovery.files) {
+        if (typeof file?.sha256 === "string" && SHA256_HEX.test(file.sha256)) historicalHints.set(file.path, file.sha256)
+      }
+    }
+    // The materializer hashed its copy before publishing the frozen directory. Reuse that work
+    // only for the exact frozen inode it recorded. Source/worktree timestamps cannot prove this.
+    const saved = await readFile(path.join(input.source, "frozen-hashes.json"), "utf8").then(JSON.parse).catch(() => undefined)
+    for (const entry of entries) {
+      const prior = saved?.[entry.path]
+      const actual = entry.identity
+      if (actual && prior && prior.dev === actual.dev && prior.ino === actual.ino && prior.size === actual.size &&
+          prior.mtimeNs === actual.mtimeNs && prior.ctimeNs === actual.ctimeNs && typeof prior.sha256 === "string" && SHA256_HEX.test(prior.sha256)) {
+        hashes.set(entry.path, prior.sha256)
+      }
+    }
+  }
+  const layout: SupplementalLayout = { kind: "inputs", meta, entries, hashes, historicalHints }
   const digest = createHash("sha256")
   let contentDigest = ""
   const prefix = `${FROZEN_TREE_DIRNAME}/`
@@ -694,16 +767,18 @@ export async function exportInputsArchive(input: {
       // The frozen copy is written once and never edited; a size that moved means it is not that copy.
       if (read !== entry.size) throw new Error("A frozen input changed size while it was packaged")
       yield padding(entry.size)
-      line("f", hash.digest("hex"))
+      const sha256 = hash.digest("hex")
+      if (input.encoder) hashes.set(entry.path, sha256)
+      line("f", sha256)
     }
     contentDigest = digest.digest("hex")
     yield* metaEntry(INPUTS_DIGEST_NAME, { contentDigest, entries: entries.length, bytes: totalBytes })
     yield Buffer.alloc(1024)
   }
-  const written = await writeArchive(tar(), input.destination, limits.maxArchiveBytes)
+  const staged = await stageSupplemental(input, layout, tar)
+  if (staged.delta) contentDigest = staged.delta.contentDigest!
   return {
-    path: input.destination,
-    ...written,
+    ...staged,
     diagnostics: {
       roots: accepted.length,
       entries: entries.length,
@@ -752,6 +827,7 @@ export async function exportReadsArchive(input: {
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedReads> {
   const started = performance.now()
   const limits = withLocalDeniedPaths(input.limits)
@@ -849,10 +925,14 @@ export async function exportReadsArchive(input: {
     }
     yield Buffer.alloc(1024)
   }
-  const written = await writeArchive(tar(), input.destination, limits.maxArchiveBytes)
+  const layout: SupplementalLayout = {
+    kind: "reads", meta,
+    entries: [...blobs].map(([sha256, size]) => ({ path: sha256, absolute: path.join(input.source, READS_BLOBS_DIRNAME, sha256), mode: "100644", kind: "file", size })),
+    hashes: new Map([...blobs.keys()].map(sha256 => [sha256, sha256])),
+  }
+  const staged = await stageSupplemental(input, layout, tar)
   return {
-    path: input.destination,
-    ...written,
+    ...staged,
     diagnostics: {
       recorded,
       events: events.length,

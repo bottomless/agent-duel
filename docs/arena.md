@@ -107,13 +107,13 @@ for the base and is skipped with it, and a control plane that does not name its 
   that does not fit is left out whole and named. Dependency and build directories are left out of
   the archive too ([below](#regenerable-directories)).
 - **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
-  refs are read in the same gated step, from the contestant's host repository, and the bundle is
-  written from them in the background; a retry sends the same file. A shallow clone is skipped.
-  Before upload the worker packs a fresh bundle from the retained trees. A file excluded by path
+  refs are recorded from the host repository during the same gated step. The worker pins their
+  Git objects locally so retries can still restore the capture after the checkout changes. A shallow
+  clone is skipped. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
   descendants and tags that point to them. Branches keep their names and merge topology. A ref
   pointing directly or through tags to a standalone blob is omitted because it has no file path to
-  check. The restore verifies the retained refs. The local frozen bundle never goes to S3.
+  check. The restore verifies the retained refs. The local object store stays on the desktop.
 - **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads
   them (`ReadTool.Observer`, a vendor patch in Core) and before it renders them, plus the payloads
   a message carried. A paged read of a large file keeps the file from its start as far as the tool
@@ -138,8 +138,10 @@ current frozen tree with an earlier retained starting tree or the applied winner
 between prompts belongs to the new starting tree. The worker can send a verified difference,
 reuse Git history already captured, and reference unchanged ignored or external file contents.
 For ignored and external files, a desktop can look up retained content by SHA-256 across the
-same account, even after its local cache is cleared. The lookup sends hashes of eligible files.
-The worker chooses a full checkpoint when a donor is unavailable or the delta saves no bytes.
+same account, even after its local cache is cleared. The lookup sends hashes of eligible files. A match lets the worker package
+only the missing file contents. When a verified local Git checkpoint matches a retained donor,
+the worker can reuse its history or pack only the new objects reachable from the frozen refs.
+If a donor disappears before upload, the worker rebuilds a standalone capture from its frozen source.
 The two contestants still have independent ending patches.
 
 On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
