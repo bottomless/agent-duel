@@ -748,6 +748,8 @@ function install(context: Context, options: InstalledOptions) {
                   args: input,
                   directory,
                   rules: root.permissions ?? [],
+                  // The shell hook below gives the same directory to the side's shells as TMPDIR.
+                  tmp: tmpDirectory(owner),
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))

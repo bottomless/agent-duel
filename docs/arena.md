@@ -1314,6 +1314,11 @@ Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It 
 run gives up its worktree: released for the
 next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
 (`removeStoppedRun`).
+File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
+(`battleToolInput`). The refusals below and a winner's history both name temp files as
+`$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the
+worktree: a read missed what the shell wrote, and a write there joined the side's result and, through
+a vote, the user's project.
 
 Keep the shared-temp restriction out of the system prompt. A denied write names the path it refused
 and the side's `$TMPDIR`, and a shared temp write says to use the same name under `$TMPDIR`: told only

@@ -39,11 +39,11 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { AssignmentRegistry } from "@/arena/proxy"
 import { contestantPermissions, tmpDirectory, tmpParent } from "@/arena/contestant"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime/plugin"
-import { shellPaths } from "@/arena/engine-runtime/outside-project"
+import { resolveExistingPrefix, shellPaths } from "@/arena/engine-runtime/outside-project"
 import { Global } from "@opencode/util/global"
 import { permissionRules, sandboxForSession } from "@/arena/engine-runtime/sandbox"
 import { canonicalizeTranscriptPaths } from "@/arena/canonical-path"
-import { battlePathDenial } from "@/arena/engine-runtime/battle-sandbox"
+import { battlePathDenial, battleToolInput } from "@/arena/engine-runtime/battle-sandbox"
 
 const rootID = Session.ID.make("ses_r04_side")
 const childID = Session.ID.make("ses_r04_child")
@@ -821,6 +821,65 @@ describe("battle shell commands the bash grammar cannot read (production 2026-11
   it("reads zsh syntax in zsh, the shell a Mac runs it in", async () => {
     expect(await shellPaths("ls -d ./*(N) > /outside/x", "/side", "write", "zsh")).toEqual(["/outside/x"])
     expect(await shellPaths("ls -d ./*(N)", "/side", "write", "zsh")).toEqual([])
+  })
+})
+
+describe("$TMPDIR in a battle file tool's path (production 2026-11)", () => {
+  // Arena's refusals send a side to `$TMPDIR`, and a winner's history names its temp files that way, so models
+  // pass `$TMPDIR/x` to file tools as well. Read literally, it named a `$TMPDIR` folder in the worktree: a read
+  // missed the file the shell had written, and a write went into the side's result.
+  it.each(["$TMPDIR/note.txt", "${TMPDIR}/note.txt", "$TMP/note.txt", "$TEMP/note.txt"])(
+    "writes %s in the side's temp directory, the shell's $TMPDIR",
+    async (file) => {
+      using f = fixture()
+      const h = harness(f)
+      const tmp = tmpDirectory(rootID)
+      mkdirSync(tmp, { recursive: true })
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            yield* h.execute("write", { path: file, content: "hello" })
+          }),
+        )
+        expect(readFileSync(path.join(tmp, "note.txt"), "utf8")).toBe("hello")
+        expect(existsSync(path.join(f.side, file.split("/")[0]))).toBe(false)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    },
+  )
+  it("points reads, searches, patches and a shell's working directory there too", async () => {
+    using f = fixture()
+    const tmp = tmpDirectory(rootID)
+    const input = (tool: string, args: Record<string, unknown>) =>
+      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp }))
+    expect(await input("read", { path: "$TMPDIR/shot.png" })).toEqual({ path: path.join(tmp, "shot.png") })
+    expect(await input("edit", { path: "$TMPDIR/a.js", oldString: "a", newString: "b" })).toEqual({
+      path: path.join(tmp, "a.js"),
+      oldString: "a",
+      newString: "b",
+    })
+    expect(await input("glob", { path: "$TMPDIR", pattern: "*.png" })).toEqual({ path: tmp, pattern: "*.png" })
+    expect(await input("grep", { path: "${TMPDIR}/logs", pattern: "error" })).toEqual({
+      path: path.join(tmp, "logs"),
+      pattern: "error",
+    })
+    expect(
+      await input("patch", { patchText: "*** Begin Patch\n*** Add File: $TMPDIR/p.txt\n+x\n*** End Patch" }),
+    ).toEqual({ patchText: `*** Begin Patch\n*** Add File: ${path.join(tmp, "p.txt")}\n+x\n*** End Patch` })
+    expect(await input("shell", { command: "ls", workdir: "$TMPDIR" })).toEqual({
+      command: "ls",
+      workdir: resolveExistingPrefix(tmp),
+    })
+  })
+  it("leaves $TMPDIR inside a path, and other variables, as written", async () => {
+    using f = fixture()
+    const input = (tool: string, args: Record<string, unknown>) =>
+      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp: tmpDirectory(rootID) }))
+    expect(await input("read", { path: "docs/$TMPDIR-notes.md" })).toEqual({ path: `${f.side}/docs/$TMPDIR-notes.md` })
+    expect(await input("read", { path: "$TMPDIRS/x" })).toEqual({ path: `${f.side}/$TMPDIRS/x` })
+    expect(await input("read", { path: "$PWD/x" })).toEqual({ path: `${f.side}/$PWD/x` })
   })
 })
 
