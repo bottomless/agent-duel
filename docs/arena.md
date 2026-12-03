@@ -418,8 +418,10 @@ Comments added while a send is pending stay as drafts for the next message. Stee
 the current tool call or response to finish, so until the next model request includes a message,
 show it as queued at the end of that contestant's thread, never as sent: a one-line bubble, a line
 naming its images and files, and under the queue one muted line with what it waits for
-(`Sends when the current command finishes`) and **Send now**. A file's contents never show in the
-queue. Each queued message has its own delete, always visible because a hover-only one went
+(`Sends when the current command finishes`) and **Send now**. An open question is the running tool,
+and it finishes only when answered, so its line reads `Sends after you answer the question`. A
+dismissed question ends the prompt the way an answer does, and the side then answers the waiting
+message rather than filing it unanswered. A file's contents never show in the queue. Each queued message has its own delete, always visible because a hover-only one went
 unnoticed; it removes that message without interrupting the current work. **Send now** interrupts
 the running work and resumes the stored messages; unlike Stop, it must not submit them again or
 finish the contestant's battle run. Paseo's ordinary queue waits for an entire run, so the battle

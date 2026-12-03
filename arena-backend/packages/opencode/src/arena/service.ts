@@ -5495,7 +5495,12 @@ export const layer: Layer.Layer<
           // arrive just as the answer ends. Close the turn only when no steer waits and no runner
           // works; otherwise answer the steer here, in the fiber that owns finalization, as 1.x's
           // loop answered a user message written before it ended.
-          const late = yield* closeTurn(store, run, Exit.isSuccess(result) && !blocked, triedSteers)
+          // A dismissed question ends the prompt with an interrupt, but the side settled on the user's
+          // answer like a finished one: a steer that waited on the question is answered, not filed
+          // unanswered (#296). Settlement still takes the decline if nothing was waiting.
+          const declined =
+            Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause) && (yield* promptDeclines.has(run.runID))
+          const late = yield* closeTurn(store, run, (Exit.isSuccess(result) || declined) && !blocked, triedSteers)
           if (!late) break
           result = yield* Effect.exit(inDirectory(run.worktree.directory, prompts.loop({ sessionID: run.sessionID })))
           continue
