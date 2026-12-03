@@ -6,6 +6,7 @@ import { existsSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { connectLocalStore } from "@/arena/local-store"
@@ -430,6 +431,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
           sweepTrash: () => Effect.void,
           drainTrash: () => Effect.void,
         }),
+        Layer.mock(LocationServiceMap.Service, {} as never),
         Layer.mock(MoveSessionService, {
           moveSession: ({ sessionID, directory }) =>
             Effect.sync(() => {
