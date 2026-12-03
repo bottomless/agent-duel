@@ -1016,11 +1016,12 @@ servers the agents left running, as the next send would: winners often leave a p
 check their build, and it would hold the chat's largest copy for as long as it lived. It then
 disposes the pool's OpenCode instances, which take a language server the engine started with them,
 and keeps the slots only if a process still works in the pool. Free up in Settings → Storage
-releases every idle chat's. While an open project's volume has less than 10 GB free, only the latest chat on
-that volume keeps its slots, whatever the limit says (`LOW_DISK_BYTES`): they can be built again, and
-a full disk fails the git writes every battle and vote depends on. Chats on other volumes keep the
-limit, since releasing them frees nothing on the full one. The Storage page shows the fullest
-volume's free space and says when this applies.
+releases every idle chat's. While the volume an open project's slots live on has less than 10 GB free,
+only the latest chat on that volume keeps its slots, whatever the limit says (`LOW_DISK_BYTES`): they
+can be built again, and a full disk fails the git writes every battle and vote depends on. Chats on
+other volumes keep the limit, since releasing them frees nothing on the full one. The Storage page
+shows the fullest volume's free space and says when this applies. Measure where the slots are, not
+the project: a OneDrive checkout's are under `%LOCALAPPDATA%`, often on another drive.
 
 Cleanup runs in the background, oldest chat activity first. Viewing a workspace does not update that
 order. Pinned workspaces, foreground work, active agents or terminals, and unresolved battles stay

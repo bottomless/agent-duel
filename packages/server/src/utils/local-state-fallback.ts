@@ -28,7 +28,7 @@ async function checkoutIdentity(checkout: string): Promise<string> {
   return process.platform === "win32" ? real.replace(/[\\/]+$/, "").toLowerCase() : real;
 }
 
-async function fallbackProjectDirectory(checkout: string, root: string): Promise<string> {
+export async function fallbackProjectDirectory(checkout: string, root: string): Promise<string> {
   const identity = await checkoutIdentity(checkout);
   const hash = createHash("sha256").update(identity).digest("hex").slice(0, 12);
   const name =

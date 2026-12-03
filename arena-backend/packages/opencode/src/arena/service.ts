@@ -16,13 +16,14 @@ import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
 import { ArenaActivity } from "./activity"
 import { withChildWaitLimit } from "./child-wait"
+import { freeBytesOnVolume } from "./free-space"
 import { createPromptDeclines } from "./prompt-declines"
 import { Stream } from "effect"
 import { createArenaStream, type Frame as ArenaStreamFrame } from "./stream"
 import { execFile as nodeExecFile } from "child_process"
 import { createHash, randomBytes } from "crypto"
 import { realpathSync, type BigIntStats } from "fs"
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, statfs } from "fs/promises"
+import { lstat, mkdir, readdir, readFile, readlink, realpath, rm } from "fs/promises"
 import {
   basename,
   dirname,
@@ -8708,12 +8709,9 @@ export const layer: Layer.Layer<
           yield* retireSlot(owner, join(root, entry.name)).pipe(Effect.ignore)
         }
       }
-      const free = yield* Effect.promise(() =>
-        statfs(owner.repository.root).then(
-          (stats) => Number(stats.bavail) * Number(stats.bsize),
-          () => Number.POSITIVE_INFINITY,
-        ),
-      )
+      // Measured where the spares go: a OneDrive checkout's are under %LOCALAPPDATA%, often on
+      // another volume than the checkout.
+      const free = yield* Effect.promise(() => freeBytesOnVolume(root))
       while (ready.length < PROJECT_SPARE_TARGET && free >= PROJECT_SPARE_MIN_FREE_BYTES) {
         const built = yield* Effect.forEach(
           Array.from({ length: Math.min(concurrency, PROJECT_SPARE_TARGET - ready.length) }),

@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import { normalizePathForIdentity } from "../../utils/path.js";
 import { runGitCommand, runWithGitCommandPriority } from "../../utils/run-git-command.js";
+import { fallbackStatePath } from "../../utils/local-state-fallback.js";
 import { isPaseoOwnedWorktreeCwd, type WorktreeSeedFn } from "../../utils/worktree.js";
 import type {
   ArenaEnvironmentStatus,
@@ -229,13 +230,13 @@ export class WorkspaceCleanupService {
     const limit = this.deps.environmentRetention?.() ?? null;
     // A daemon without the Arena backend has no environments to trim.
     if (limit !== null && (await this.trimThroughBackend(limit)) === "unavailable") return;
-    // Environments live inside their projects, so a full volume is freed only by its own chats.
-    for (const { root, freeBytes } of await this.lowVolumes()) {
+    // A full volume is freed only by the chats whose environments are on it.
+    for (const { location, freeBytes } of await this.lowVolumes()) {
       this.deps.logger.info(
-        { root, freeBytes, limit },
+        { location, freeBytes, limit },
         "Disk is low; only the latest chat on it keeps its battle environments",
       );
-      if ((await this.trimThroughBackend(1, root)) === "unavailable") return;
+      if ((await this.trimThroughBackend(1, location)) === "unavailable") return;
     }
   }
 
@@ -261,34 +262,53 @@ export class WorkspaceCleanupService {
   }
 
   /**
-   * The least free space on the volumes the open projects live on. Each chat's environments sit
-   * inside its project, so the fullest of those volumes is the one a battle can run out of.
+   * The least free space on the volumes the open projects' battle environments live on, the one a
+   * battle can run out of.
    */
   private async lowestFreeBytes(): Promise<number | null> {
     let lowest: number | null = null;
-    for (const root of await this.projectRoots()) {
-      const free = await this.freeBytesAt(root);
+    for (const location of await this.environmentLocations()) {
+      const free = await this.freeBytesAt(location);
       if (free !== null && (lowest === null || free < lowest)) lowest = free;
     }
     return lowest;
   }
 
-  /** The latest open project on each volume with less than `LOW_DISK_BYTES` free. */
-  private async lowVolumes(): Promise<Array<{ root: string; freeBytes: number }>> {
+  /**
+   * The latest open project's environment location on each volume with less than
+   * `LOW_DISK_BYTES` free.
+   */
+  private async lowVolumes(): Promise<Array<{ location: string; freeBytes: number }>> {
     const devices = new Set<number>();
-    const low: Array<{ root: string; freeBytes: number }> = [];
-    for (const root of await this.projectRoots()) {
-      const freeBytes = await this.freeBytesAt(root);
+    const low: Array<{ location: string; freeBytes: number }> = [];
+    for (const location of await this.environmentLocations()) {
+      const freeBytes = await this.freeBytesAt(location);
       if (freeBytes === null || freeBytes >= LOW_DISK_BYTES) continue;
-      const device = await fs.stat(root).then(
+      const device = await fs.stat(location).then(
         (stats) => stats.dev,
         () => null,
       );
       if (device !== null && devices.has(device)) continue;
       if (device !== null) devices.add(device);
-      low.push({ root, freeBytes });
+      low.push({ location, freeBytes });
     }
     return low;
+  }
+
+  /**
+   * Where the open projects' battle environments live, most recently active first: inside the
+   * project, or for a OneDrive checkout under `%LOCALAPPDATA%` (`local-state-fallback.ts`), which
+   * can be another volume.
+   */
+  private async environmentLocations(): Promise<string[]> {
+    const locations: string[] = [];
+    for (const root of await this.projectRoots()) {
+      const state = await fallbackStatePath(root);
+      // The record's directory, which exists before the backend creates `.agent-duel` in it.
+      const location = state ? dirname(state) : root;
+      if (!locations.includes(location)) locations.push(location);
+    }
+    return locations;
   }
 
   private async freeBytesAt(path: string): Promise<number | null> {
