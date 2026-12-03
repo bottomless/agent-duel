@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 import { connectLocalStore } from "../../src/arena/local-store"
-import { MigrationWorkers, migrationSlots } from "../../src/arena/research-snapshot/migration-workers"
+import { MigrationWorkers, migrationSlots, type MigrationTask } from "../../src/arena/research-snapshot/migration-workers"
+
+const GiB = 1024 ** 3
+const budget = (slots: number, diskGiB = 100) => ({
+  memoryBytes: slots * 4 * GiB, stagingBytes: diskGiB * GiB, temporaryBytes: diskGiB * GiB,
+})
 
 test("reserve four GiB per worker and staging headroom on both filesystems", () => {
   const gb = 1024 ** 3
@@ -14,15 +19,16 @@ test("reserve four GiB per worker and staging headroom on both filesystems", () 
 test("two engines share one owner and running workers finish under pressure", async () => {
   await using home = await tmpdir()
   let capacity = 2
-  const workers = new MigrationWorkers(home.path, async () => capacity)
+  const workers = new MigrationWorkers(home.path, async () => budget(capacity))
   const competing = new MigrationWorkers(home.path)
   const pending = new Set(["a", "b", "c"])
   const started: string[] = []
   const ready = Promise.withResolvers<void>()
   const finish = Promise.withResolvers<void>()
   const controller = new AbortController()
-  const drain = () => workers.drain(controller.signal, busy => {
-    const chatID = [...pending].find(id => !busy.includes(id))
+  const drain = () => workers.drain(controller.signal, (active, packaging) => {
+    if (packaging) return
+    const chatID = [...pending].find(id => !active.some(task => task.chatID === id))
     return chatID ? { chatID, turnID: chatID, packaging: false } : undefined
   }, async task => {
     started.push(task.chatID)
@@ -86,20 +92,60 @@ test("a delayed earlier turn blocks only its own chat, including while packaging
     const jobs = local.snapshotJobs!
     work.seed()
     const now = Date.now()
-    const next = (busy: string[] = []) => work.nextMigration(now,busy,8)?.turnID
+    const next = (active: MigrationTask[] = [], packaging = false) => work.nextMigration(now, active, 8, packaging)?.turnID
     expect(next()).toBe("a0")
-    expect(next(["a"])).toBe("b0")
+    expect(next([{ chatID: "a", turnID: "a0", packaging: false }])).toBe("b0")
     work.settle("a0",{state:"waiting",nextAttempt:now+60000})
     expect(next()).toBe("b0")
     work.settle("a0",{state:"admitted"})
-    jobs.admitHistorical({ ...scope, chatID:"a",turnID:"a0",projectID:"p",projectRoot:home.path,
-      gitDir:null,baseTree:"t",anchorCommit:"c",anchorRef:"r",engine:{},recovery:{source:"test"},kind:"base" })
+    const admitBase = (turnID: string) => {
+      jobs.admitHistorical({
+        chatID: "a", turnID, projectID: "p", projectRoot: home.path, gitDir: null,
+        baseTree: "t", anchorCommit: "c", anchorRef: "r", engine: {}, recovery: { source: "test" }, kind: "base",
+      })
+      const job = jobs.get("base:" + turnID)!
+      jobs.update(job.jobID, job.epoch, { nextAttempt: now })
+    }
+    admitBase("a0")
     const base = jobs.get("base:a0")!
+    const firstPackage = { chatID: "a", turnID: "a0", packaging: true }
+    expect(next([firstPackage])).toBe("a1")
+    expect(next([firstPackage], true)).toBeUndefined()
+    // The follow-up has published its jobs. Only the earlier turn may package until it settles.
+    admitBase("a1")
+    work.settle("a1", { state: "admitted" })
+    expect(next([], true)).toBe("a0")
+    expect(next([firstPackage], true)).toBeUndefined()
     jobs.update(base.jobID,base.epoch,{nextAttempt:now+60000})
     expect(next()).toBe("b0")
+    expect(next([], true)).toBeUndefined()
     jobs.update(base.jobID,base.epoch,{state:"done"})
-    expect(next()).toBe("a1")
+    expect(next([], true)).toBe("a1")
   } finally {
     await local.close()
+  }
+})
+
+test("one memory slot overlaps stages only when both have staging space", async () => {
+  await using home = await tmpdir()
+  for (const diskGiB of [20, 40]) {
+    const workers = new MigrationWorkers(home.path, async () => budget(1, diskGiB))
+    const first = { chatID: "chat", turnID: "first", packaging: true }
+    const followup = { chatID: "chat", turnID: "followup", packaging: false }
+    const pending = new Set([first, followup])
+    const entered: string[] = []
+    const both = Promise.withResolvers<void>()
+    await workers.drain(new AbortController().signal, (active, packaging) => {
+      return [...pending].find(task => task.packaging === packaging && !active.includes(task))
+    }, async task => {
+      entered.push("start " + task.turnID)
+      if (diskGiB === 40 && task === first) await both.promise
+      if (task === followup) both.resolve()
+      entered.push("end " + task.turnID)
+      pending.delete(task)
+    })
+    expect(entered).toEqual(diskGiB === 40
+      ? ["start first", "start followup", "end followup", "end first"]
+      : ["start first", "end first", "start followup", "end followup"])
   }
 })
