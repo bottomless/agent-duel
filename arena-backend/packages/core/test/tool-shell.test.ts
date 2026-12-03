@@ -917,6 +917,40 @@ describe("ShellTool ordinary shell syntax", () => {
 })
 
 describe("ShellTool", () => {
+  // Harmless even if the guard regresses, and large enough to exceed the process limit with any shell.
+  const longCommand = "echo ok" + " ".repeat(50_000)
+  if (isWindows) {
+    for (const background of [false, true]) {
+      it.live(`rejects a too-long Windows command before approval or spawn (background: ${background})`, () =>
+        withTempDir((tmp) => {
+          reset()
+          return withSession(tmp.path, (registry) =>
+            Effect.gen(function* () {
+              const result = yield* executeTool(registry, call({ command: longCommand, background }))
+              expect(result.status).toBe("error")
+              expect(result.error?.message).toMatch(/^Shell command is too long.*run it by path\.$/)
+              expect(result.error?.message).not.toContain(longCommand)
+              expect(assertions).toEqual([])
+              expect(yield* (yield* Shell.Service).list()).toEqual([])
+            }),
+          )
+        }),
+      )
+    }
+  } else {
+    it.live("does not apply the Windows command limit to a local POSIX shell", () =>
+      withTempDir((tmp) => {
+        reset()
+        return withSession(tmp.path, (registry) =>
+          Effect.gen(function* () {
+            const result = yield* executeTool(registry, call({ command: longCommand }))
+            expect(result).toMatchObject({ status: "completed", output: { exitCode: 0, output: "ok\n" } })
+          }),
+        )
+      }),
+    )
+  }
+
   it.live(
     "keeps a CodeMode shell result's exit code and output path when the execute output is truncated",
     () =>
