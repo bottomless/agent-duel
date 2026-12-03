@@ -24,7 +24,16 @@ type Command = {
   redirectWordCount?: number
   // Exclusive prefix end relative to resource for commandless or group redirects.
   redirectPrefixEnd?: number
+  // Agent Duel vendor patch: the command's file redirects, only when `scan` is asked for them (see `Redirect`).
+  redirects?: Redirect[]
 }
+
+/**
+ * Agent Duel vendor patch: a file redirect and its target as the shell reads it, quotes removed and expansions as
+ * written. Arena's battle shell check reads them when its bash grammar cannot parse a command. Heredoc delimiters,
+ * here-strings and descriptor copies (`2>&1`, `>&-`) name no file and are left out.
+ */
+export type Redirect = { operator: string; target: string }
 
 // Opaque describes a parsing limitation, not a permission decision.
 export type Result = { kind: "scanned"; commands: Command[] } | { kind: "opaque"; reason: OpaqueReason }
@@ -156,6 +165,8 @@ type BashContext = {
   sinkBracket?: boolean
   variableSink?: boolean
   evalSink?: boolean
+  // Agent Duel vendor patch: record each command's `redirects`.
+  redirects?: boolean
 }
 
 type BashHeredoc = {
@@ -212,6 +223,9 @@ type BashState = {
   dangling: boolean
   // Receives each word's literal text when the list is a command substitution, whose output it stands in for.
   outer: BashText | undefined
+  // Agent Duel vendor patch: the operator awaiting its target, and the current command's file redirects.
+  redirect: string | undefined
+  redirects: Redirect[]
 }
 
 // A word's cooked text, the literal text it decodes to apart from its expansions, and the literal text of its
@@ -225,9 +239,18 @@ type BashEvaluation = "arithmetic" | "binding" | "deferred"
 // Dash alike, so it is the default.
 export type Dialect = "bash" | "zsh" | "posix"
 
-export function scan(input: string, dialect: Dialect = "posix"): Result {
+export function scan(
+  input: string,
+  dialect: Dialect = "posix",
+  // Agent Duel vendor patch: `redirects` fills each command's `redirects`.
+  options: { readonly redirects?: boolean } = {},
+): Result {
   if (input.length > MAX_INPUT_LENGTH) return { kind: "opaque", reason: "invalid-structure" }
-  const context: BashContext = { remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH, dialect }
+  const context: BashContext = {
+    remaining: MAX_INPUT_LENGTH * MAX_SUBSTITUTION_DEPTH,
+    dialect,
+    ...(options.redirects ? { redirects: true } : {}),
+  }
   const result = scanBash(input, 0, 0, context)
   if (result.kind === "opaque") return result
   if (
@@ -298,8 +321,11 @@ function finishBashWord(state: BashState) {
     state.rawWords.push(state.input.slice(state.wordStart, state.wordEnd))
   }
   if (state.redirectTarget) {
-    if (!state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd)))
-      state.hasFileRedirect = true
+    const file = !state.dupRedirect || !/^(?:\d+-?|-)$/.test(state.input.slice(state.wordStart, state.wordEnd))
+    if (file) state.hasFileRedirect = true
+    // Agent Duel vendor patch: a here-string's word is text, not a file.
+    if (file && !state.hereString && state.context.redirects && state.redirect)
+      state.redirects.push({ operator: state.redirect, target: state.word })
     state.redirectPrefixEnd ??= state.wordEnd
   }
   state.redirectTarget = false
@@ -398,6 +424,8 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
       ...(state.redirectWordCount !== undefined && state.redirectWordCount < state.words.length
         ? { redirectWordCount: state.redirectWordCount - name }
         : {}),
+      // Agent Duel vendor patch.
+      ...(state.redirects.length ? { redirects: [...state.redirects] } : {}),
     }
     state.commands.push(command)
     const builtin = bashBuiltinIndex(state)
@@ -458,6 +486,8 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
         words: [prefixToken],
         rawWords: [prefixToken],
         redirectPrefixEnd: prefixEnd,
+        // Agent Duel vendor patch.
+        ...(state.redirects.length ? { redirects: [...state.redirects] } : {}),
       }
       state.commands.push(command)
       owner = command
@@ -484,6 +514,7 @@ function finishBashCommand(state: BashState, boundary = false, newline = false) 
   state.hasFileRedirect = false
   state.redirectWordCount = undefined
   state.redirectPrefixEnd = undefined
+  state.redirects = []
   state.ampersandRedirectWords = undefined
   state.compoundEnd = false
   state.dangling = false
@@ -531,6 +562,8 @@ function scanBash(
     compoundEnd: false,
     dangling: false,
     outer,
+    redirect: undefined,
+    redirects: [],
   }
   for (let index = start; index < input.length; index++) {
     if (--context.remaining < 0) return { kind: "opaque", reason: "invalid-structure" }
@@ -747,6 +780,7 @@ function scanBashOperatorOrSeparator(
     }
     if (" \t\n".includes(input[index + redirect.length] ?? "")) state.redirectPrefixEnd ??= index + redirect.length
     state.redirectTarget = true
+    state.redirect = redirect
     state.dupRedirect = redirect === "<&" || redirect === ">&"
     state.hereString = redirect === "<<<"
     return index + redirect.length - 1
