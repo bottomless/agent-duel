@@ -20,6 +20,7 @@ import { makeGitDelta, makePinnedRepoDelta, rememberGit } from "./incremental-gi
 import { CONTENT_INDEX_PAGE_SIZE, knownSupplementalObjects, supplementalEncoder, rememberInputs, uploadedContentHashes } from "./incremental-inputs"
 import { exportSidePatch } from "./patch"
 import { verifyRepoBundle } from "./repo-bundle"
+import type { KondoDetector } from "./regenerable"
 import { exportStoredSidePatch, storedPatchSource } from "./historical-backfill"
 import { DEFAULT_LOCAL_EXPIRY_MS, effectiveLimits, readSnapshotSettings, type CollectionPolicy, type EffectiveLimits } from "./policy"
 import { SnapshotTransferError, type CaptureIdentity, type SnapshotTransfer, type UploadedPart } from "./transfer"
@@ -52,6 +53,8 @@ export interface CollectorOptions {
    * packaged only after it, so the package never races the record's last write.
    */
   readonly recorded?: (turnID: string, side: "a" | "b") => Promise<void>
+  /** Answers the staged inputs' classifier in place of the shipped Kondo helper. */
+  readonly detector?: KondoDetector
   readonly now?: () => number
   readonly random?: () => number
 }
@@ -336,7 +339,7 @@ export class SnapshotCollector {
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
-      const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
+      const policyDigest = createHash("sha256").update(JSON.stringify([job.kind === "inputs" ? "projected-kondo-v1" : "projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
       const staged = stagedMetadata(job)
       if (staged.contentIndex) {
         if (policy.incrementalVersion !== 1 || staged.policyDigest !== policyDigest) return await this.markDone(job)
@@ -530,6 +533,8 @@ export class SnapshotCollector {
                 encoder,
                 destination,
                 engine,
+                // The base job is done, so its tree is pinned in this repository.
+                regenerable: { repository: repository(job), detector: this.options.detector },
               })
             : exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),

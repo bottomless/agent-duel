@@ -53,6 +53,7 @@ interface Event {
   paths: { file: Located; hint?: Action }[]
 }
 interface RootEntry {
+  state?: "copied" | "omitted"
   path: string
   type: "file" | "directory" | "symlink" | "special"
   identity?: Identity
@@ -113,7 +114,7 @@ function parseManifest(value: unknown): RootEntry[] {
   for (const item of value.entries) {
     if (
       !obj(item) ||
-      item.state !== "copied" ||
+      (item.state !== "copied" && item.state !== "omitted") ||
       typeof item.relativePath !== "string" ||
       !safeRelativePath(item.relativePath)
     )
@@ -128,7 +129,7 @@ function parseManifest(value: unknown): RootEntry[] {
         identity = undefined
       }
     }
-    roots.push({ path: item.relativePath, type, ...(obj(identity) ? { identity } : {}) })
+    roots.push({ path: item.relativePath, type, state: item.state, ...(obj(identity) ? { identity } : {}) })
   }
   return roots.sort((a, b) => a.path.length - b.path.length || a.path.localeCompare(b.path))
 }
@@ -541,7 +542,8 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
       await includeRoots(options.inputRootsFor(request.repository.root), "authorized", "input")
       await includeRoots(options.attachmentRoots ?? [], "upload", "upload")
       const manifest = await jsonArtifact(request, request.turnID + "|copy-manifest", "other")
-      const copied = parseManifest(manifest)
+      const recordedRoots = parseManifest(manifest)
+      const copied = recordedRoots.filter(entry=>entry.state==="copied")
       const sides: SideData[] = []
       for (const row of request.sides) {
         const recorded = text(row.run.worktree)
@@ -737,7 +739,8 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     frozenAt: collectedAt,
                     roots: heldRoots,
                     omitted,
-                    notStaged: [],
+                    notStaged: recordedRoots.filter(entry=>entry.state==="omitted").map(entry=>({path:entry.path,reason:"historical_not_staged"})),
+                    kinds: Object.fromEntries(recordedRoots.map(entry=>[entry.path,entry.type])),
                     recovery: { ...recovery, files: inventory },
                   }
                   await writeFile(path.join(partial, FROZEN_RECORD_NAME), JSON.stringify(marker), { mode: 0o600 })

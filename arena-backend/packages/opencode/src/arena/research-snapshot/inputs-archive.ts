@@ -6,7 +6,17 @@ import type { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import * as zlib from "node:zlib"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
+import type { SnapshotRepository } from "./git-objects"
 import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import {
+  classifyRegenerable,
+  listedReport,
+  REGENERABLE_OMISSION_REASON,
+  reportSummary,
+  settleEvidence,
+  type IgnoredPath,
+  type KondoDetector,
+} from "./regenerable"
 
 /**
  * The two artifacts that extend a turn's base tree and side patches to everything a contestant
@@ -21,6 +31,13 @@ import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from ".
  * `agent-duel-inputs-digest.json`, holds the content digest: SHA-256 over one line per entry,
  * `<d|f|l> <mode> <path>\0<SHA-256 of the file bytes or link target, empty for a directory>\n`,
  * in archive order. A reader recomputes it from the entries alone.
+ *
+ * A frozen directory root that Kondo names as a dependency or build directory of a project in the
+ * starting environment is left out (`regenerable.ts`). It is listed in `omitted` with the reason
+ * `regenerable_kondo`, and `regenerable` in the metadata holds the decision for every candidate:
+ * the project and the type Kondo picked for it, the detector's versions, what the omitted root held, and
+ * what the capture has to regenerate it from. The format version is unchanged: an archive only
+ * ever held the roots it names.
  *
  * External reads, format 1 (`reads`, one per side): the same container. The first entry is
  * `agent-duel-reads.json` with the side's recorded events in order; `blobs/<sha256>` entries follow,
@@ -101,6 +118,11 @@ export interface FrozenRecord {
   readonly omitted: readonly InputOmission[]
   /** Ignored roots the contestants were not staged with, as the copy manifest recorded them. */
   readonly notStaged: readonly InputOmission[]
+  /**
+   * The kind of every ignored path the freeze was given, kept or not. It stays in this local
+   * record: the classifier needs it to show Kondo a directory's entries as they were.
+   */
+  readonly kinds?: Readonly<Record<string, "file" | "directory" | "symlink" | "special">>
   /** Present when the roots were recovered after the battle; `frozenAt` is then when they were collected. */
   readonly recovery?: RecoveryRecord
 }
@@ -183,6 +205,8 @@ export interface StagedInputs {
     readonly notStaged: number
     readonly contentDigest: string
     readonly frozenAt: string
+    /** Present when the roots were put to the classifier, also when it failed and kept them all. */
+    readonly regenerable?: ReturnType<typeof reportSummary>
     /** True when the roots were recovered after the battle and are not its verified starting state. */
     readonly recovered?: boolean
   }
@@ -562,7 +586,9 @@ async function readFrozenRecord(source: string) {
  * Packages a turn's frozen ignored roots. Policy applies per path: a denied path, a Git directory,
  * an oversized or special file and an absolute link are left out and listed, and a root that does
  * not fit the file or byte budget is left out whole, so every root in the archive is complete apart
- * from the omissions it names. Throws `SnapshotSkip` when nothing was frozen.
+ * from the omissions it names. With `regenerable`, a directory root Kondo names as a dependency or
+ * build directory is left out whole and recorded; without it, or when the classifier fails, every
+ * root is packaged. Throws `SnapshotSkip` when nothing was frozen.
  */
 export async function exportInputsArchive(input: {
   /** The directory `inputsSource` names, holding `frozen.json` and the frozen roots. */
@@ -571,6 +597,8 @@ export async function exportInputsArchive(input: {
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  /** Where the base tree's objects are, for the evidence the classifier reads. */
+  readonly regenerable?: { readonly repository: SnapshotRepository; readonly detector?: KondoDetector | undefined } | undefined
   readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedInputs> {
   const started = performance.now()
@@ -583,6 +611,34 @@ export async function exportInputsArchive(input: {
   const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
   let files = 0
   let totalBytes = 0
+  // Decided before anything is packaged, from the frozen copy and the pinned base tree alone.
+  const usable = record.roots.filter((root) => safeRelativePath(root.path) && !denied(root.path))
+  const unstaged = [...record.omitted, ...(Array.isArray(record.notStaged) ? record.notStaged : [])]
+  // A record from before `kinds`, or a path it does not name, is of unknown kind: its directory is kept.
+  const kinds: Readonly<Record<string, unknown>> = typeof record.kinds === "object" && record.kinds !== null ? record.kinds : {}
+  const kindOf = (file: string): IgnoredPath["type"] => {
+    const kind = Object.hasOwn(kinds, file) ? kinds[file] : undefined
+    return kind === "file" || kind === "directory" || kind === "symlink" || kind === "special" ? kind : "unknown"
+  }
+  // A missing subtree could contain a nested repository or files only the user can restore.
+  const canClassify = (root: string) =>
+    !record.recovery || !record.omitted.some(entry => !entry.path || entry.path === root || entry.path.startsWith(root + "/"))
+  const classified = input.regenerable
+    ? await classifyRegenerable({
+        repository: input.regenerable.repository,
+        baseTree: input.baseTree,
+        frozen: base,
+        candidates: usable.filter(root => root.type === "directory" && canClassify(root.path)).map(root => root.path),
+        ignored: [
+          ...usable.map((root): IgnoredPath => ({ path: root.path, type: root.type })),
+          ...unstaged.flatMap((entry): IgnoredPath[] => (safeRelativePath(entry.path) ? [{ path: entry.path, type: kindOf(entry.path) }] : [])),
+        ],
+        denied,
+        scratch: `${input.destination}.kondo`,
+        detector: input.regenerable.detector,
+      })
+    : undefined
+  const regenerable = new Map(classified?.omitted.map((entry) => [entry.path, entry]))
   for (const root of [...record.roots].sort((left, right) => byBytes(left.path, right.path))) {
     if (!safeRelativePath(root.path)) {
       omitted.push({ path: "", reason: "unsafe_path" })
@@ -590,6 +646,11 @@ export async function exportInputsArchive(input: {
     }
     if (denied(root.path)) {
       omitted.push({ path: root.path, reason: "denied_path" })
+      continue
+    }
+    const dropped = regenerable.get(root.path)
+    if (dropped) {
+      omitted.push({ path: root.path, reason: REGENERABLE_OMISSION_REASON, bytes: dropped.inventory.bytes })
       continue
     }
     const scanned = await scanRoot({
@@ -613,6 +674,9 @@ export async function exportInputsArchive(input: {
   const directories = entries.filter((entry) => entry.kind === "directory").length
   const symlinks = entries.filter((entry) => entry.kind === "symlink").length
   const omittedByReason = countBy(omitted.map((omission) => omission.reason))
+  // An ignored project file or lockfile counts as captured only when this archive holds it.
+  const archivedFiles = new Set(accepted.flatMap(({ root, entries: own }) => (own.some((entry) => entry.path === root.path && entry.kind === "file") ? [root.path] : [])))
+  const report = classified && settleEvidence(classified, (file) => archivedFiles.has(file))
   let recovery = record.recovery
   if (recovery && Array.isArray(recovery.files)) {
     const retained = new Set(entries.filter((entry) => entry.kind === "file").map((entry) => entry.path))
@@ -637,6 +701,7 @@ export async function exportInputsArchive(input: {
     omittedByReason,
     notStaged: record.notStaged.slice(0, MAX_LISTED_OMISSIONS),
     notStagedTotal: record.notStaged.length,
+    ...(report ? { regenerable: listedReport(report) } : {}),
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
     // Said in the archive itself: these roots are what the machine held later, not the battle's start.
@@ -738,6 +803,7 @@ export async function exportInputsArchive(input: {
       notStaged: record.notStaged.length,
       contentDigest,
       frozenAt: record.frozenAt,
+      ...(report ? { regenerable: reportSummary(report) } : {}),
       ...(record.recovery ? { recovered: true } : {}),
     },
     exportMs: Math.round(performance.now() - started),
