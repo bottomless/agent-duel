@@ -118,6 +118,31 @@ function toolStartedAt(event: GlobalEvent) {
   return new Date(time.start)
 }
 
+type UserWaitEvent = { readonly requestID: string; readonly phase: "asked" | "ended" }
+
+// Request IDs become field names in the run's `userWaits`, so only Core's own ID shape is kept.
+const REQUEST_ID = /^[A-Za-z0-9_-]+$/
+
+/** A question or permission request being asked or settled. A question is a Core form. */
+function userWaitEvent(event: GlobalEvent): UserWaitEvent | undefined {
+  if (!record(event.payload) || !record(event.payload.properties)) return undefined
+  const properties = event.payload.properties
+  const wait = (requestID: unknown, phase: UserWaitEvent["phase"]) =>
+    typeof requestID === "string" && REQUEST_ID.test(requestID) ? { requestID, phase } : undefined
+  switch (eventType(event)) {
+    case "permission.asked":
+      return wait(properties.id, "asked")
+    case "form.created":
+      return wait(record(properties.form) ? properties.form.id : undefined, "asked")
+    case "permission.replied":
+      return wait(properties.requestID, "ended")
+    case "form.replied":
+    case "form.cancelled":
+      return wait(properties.id, "ended")
+  }
+  return undefined
+}
+
 export async function externalToolOutput(file: string, root = TRUNCATION_DIR, maxStoredBytes = MAX_ARTIFACT_BYTES) {
   if (!Number.isSafeInteger(maxStoredBytes) || maxStoredBytes < 0) return undefined
   const resolvedRoot = path.resolve(root)
@@ -183,7 +208,10 @@ export class Recorder {
   readonly pendingPartUpdates = new Map<string, PendingPartUpdate>()
   readonly listener: (event: GlobalEvent) => void
 
-  constructor(readonly store: Store) {
+  constructor(
+    readonly store: Store,
+    private readonly now: () => Date = () => new Date(),
+  ) {
     this.listener = (event) => {
       const ids = session(event)
       const binding =
@@ -192,6 +220,9 @@ export class Recorder {
         (event.directory ? this.byDirectory.get(event.directory) : undefined)
       if (!binding) return
       this.live.capture(binding, event.payload)
+      // Taken on delivery, since the queue can run behind.
+      const emittedAt = this.now()
+      const wait = userWaitEvent(event)
       const previous = this.queues.get(binding.turnID) ?? Promise.resolve()
       const next = previous
         .then(async () => {
@@ -199,6 +230,8 @@ export class Recorder {
             await this.recordActivity(binding, new Date())
             return
           }
+          if (wait?.phase === "asked") await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt)
+          if (wait?.phase === "ended") await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt)
           const firstToolAt = toolStartedAt(event)
           if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
             await this.store.writeRun(

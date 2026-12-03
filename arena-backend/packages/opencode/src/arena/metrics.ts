@@ -365,6 +365,8 @@ export function computeBattleMetrics(input: BattleMetricsInput): BattleMetricsDo
     const usage = run.usage
     const latencyMs = runGenerations.reduce((total, generation) => total + (generation.usage?.latencyMs ?? 0), 0)
     const tracked = (run.telemetryVersion ?? 0) >= 1
+    // An older run counted its waits for the user as time worked.
+    const durationMs = (run.telemetryVersion ?? 0) >= 2 ? run.durationMs : null
     // The contestant's first answer, not the title request that usually goes out first. A refused
     // attempt or a wait has no token from the model.
     const first = tracked
@@ -417,7 +419,7 @@ export function computeBattleMetrics(input: BattleMetricsInput): BattleMetricsDo
       ...(runGenerations.at(-1)?.finishReason ? { finishReason: runGenerations.at(-1)?.finishReason } : {}),
       runState: run.runState,
       runErrored: run.error !== undefined,
-      ...(run.durationMs === null || run.durationMs === undefined ? {} : { durationMs: run.durationMs }),
+      ...(typeof durationMs === "number" ? { durationMs } : {}),
       ...(completions[side] === undefined ? {} : { completedAtMs: completions[side] }),
       // Only meaningful when both sides ran to the end; a side that was stopped
       // did not lose a race it was not in.

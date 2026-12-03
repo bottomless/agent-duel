@@ -381,6 +381,11 @@ export const ArenaRunSchema = z
     durationMs: z.number().nullable(),
     // Time worked before the current request; see the engine's `RunDocument`.
     priorDurationMs: z.number().optional(),
+    // When the run waited for an answer or a permission, oldest first and never overlapping. The
+    // last has no end while the run still waits. See the engine's `waitSpans`.
+    userWaits: z
+      .array(z.object({ startedAt: z.string(), endedAt: z.string().optional() }))
+      .optional(),
     promptMessageID: z.string().optional(),
     diff: z
       .object({

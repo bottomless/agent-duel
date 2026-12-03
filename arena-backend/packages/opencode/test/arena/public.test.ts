@@ -532,6 +532,29 @@ describe("ArenaPublic", () => {
     expect(JSON.stringify(value)).not.toContain("private-assignment")
   })
 
+  test("sends when a side waited for the user, its last wait open only while the side runs", () => {
+    const input = snapshot(false)
+    const run = input.runs[0]!
+    run.runState = "pending"
+    run.startedAt = new Date("2026-08-05T12:00:00.000Z")
+    run.userWaits = {
+      per_1: { askedAt: new Date("2026-08-05T12:03:00.000Z"), endedAt: new Date("2026-08-05T12:05:00.000Z") },
+      frm_1: { askedAt: new Date("2026-08-05T12:04:00.000Z"), endedAt: new Date("2026-08-05T12:06:00.000Z") },
+      frm_2: { askedAt: new Date("2026-08-05T12:10:00.000Z") },
+    }
+    expect(project(input).runs[0]?.userWaits).toEqual([
+      { startedAt: "2026-08-05T12:03:00.000Z", endedAt: "2026-08-05T12:06:00.000Z" },
+      { startedAt: "2026-08-05T12:10:00.000Z" },
+    ])
+
+    run.runState = "stopped"
+    run.completedAt = new Date("2026-08-05T12:12:00.000Z")
+    expect(project(input).runs[0]?.userWaits?.at(-1)).toEqual({
+      startedAt: "2026-08-05T12:10:00.000Z",
+      endedAt: "2026-08-05T12:12:00.000Z",
+    })
+  })
+
   test("keeps a finalized empty result selectable", () => {
     const input = snapshot(false)
     input.runs[0]!.selectable = true

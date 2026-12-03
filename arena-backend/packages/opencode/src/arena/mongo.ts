@@ -48,8 +48,15 @@ import type {
   ForkLineageDocument,
 } from "./records"
 import type { PortCursor } from "./preview"
+import { workedMs } from "./user-wait"
 
 const PORT_CURSOR_ID = "contestant-ports"
+
+/** The `$min` fields that end every request in `waits` still open, at `at`. */
+function openWaitEnds(waits: RunDocument["userWaits"], at: Date): Record<string, Date> {
+  const open = Object.entries(waits ?? {}).filter(([, wait]) => !wait.endedAt)
+  return Object.fromEntries(open.map(([requestID]) => [`userWaits.${requestID}.endedAt`, at]))
+}
 
 export type ArtifactInput = Omit<
   ArtifactDocument,
@@ -200,6 +207,27 @@ export class Store {
     const result = await this.runs.updateOne(filter, update)
     if (result.modifiedCount) this.changed({ turnID: typeof filter.turnID === "string" ? filter.turnID : undefined })
     return result
+  }
+
+  /** The run began waiting for the user on a question or permission request. */
+  async recordUserWaitAsked(runID: string, requestID: string, at: Date) {
+    return this.writeRun({ _id: runID }, { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } })
+  }
+
+  /** The user settled a question or permission request, or Core withdrew it. The first end counts. */
+  async recordUserWaitEnded(runID: string, requestID: string, at: Date) {
+    return this.writeRun(
+      { _id: runID, [`userWaits.${requestID}.askedAt`]: { $exists: true } },
+      { $min: { [`userWaits.${requestID}.endedAt`]: at }, $set: { updatedAt: at } },
+    )
+  }
+
+  /** Ends every request the run still waits on: Core withdraws an interrupted permission silently. */
+  async endUserWaits(runID: string, at: Date) {
+    const run = await this.runs.findOne({ _id: runID }, { projection: { userWaits: 1 } })
+    const settled = openWaitEnds(run?.userWaits, at)
+    if (Object.keys(settled).length === 0) return
+    await this.writeRun({ _id: runID }, { $min: settled, $set: { updatedAt: at } })
   }
 
   readonly client: ArenaClient
@@ -939,10 +967,11 @@ export class Store {
       if (manifest?.artifactIDs.length) await this.artifacts.deleteMany({ _id: { $in: [...manifest.artifactIDs] } })
       await this.sessionArchives.deleteOne({ _id: run.transcriptArchiveID, runID })
     }
-    // The request that ended counts toward the run's time whether it completed or failed. The
-    // new request's `startedAt` replaces its own, so this is the last moment it can be measured.
-    const ended =
-      run.startedAt && run.completedAt ? Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) : 0
+    // The request that ended counts toward the run's time whether it completed or failed, less the
+    // time it waited for the user. The new request's `startedAt` replaces its own, so this is the
+    // last moment it can be measured. A request it still waited on ended with it.
+    const ended = run.startedAt && run.completedAt ? workedMs(run.userWaits, run.startedAt, run.completedAt) : 0
+    const settled = openWaitEnds(run.userWaits, run.completedAt ?? at)
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       {
@@ -954,6 +983,7 @@ export class Store {
           startedAt: at,
           updatedAt: at,
         },
+        ...(Object.keys(settled).length > 0 ? { $min: settled } : {}),
         $unset: {
           error: "",
           errorRetryable: "",

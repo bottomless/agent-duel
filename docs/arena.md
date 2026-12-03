@@ -125,7 +125,9 @@ empty archive.
 Read a `battleMetrics` side's `retries` and `ttftMs` only where they are present in a row of
 `schemaVersion` 9 or later: an older row's `retries: 0` and `ttftMs` (often the title request's)
 mean unknown, and engine recovery rebuilds old rows only on desktops that upgrade, for turns still
-stored locally (`BattleSideMetrics` in `arena/records.ts`).
+stored locally (`BattleSideMetrics` in `arena/records.ts`). The same holds for `durationMs` from
+`schemaVersion` 11: before, it counted the side's waits for an answer or a permission as worked, and
+a rebuilt row leaves it out for a run recorded before the engine timed those waits.
 
 Keep inline images in separate content-addressed artifacts and refer to them from archived
 transcripts as `arena-image:sha256:<hash>` (`arena/transcript-artifact.ts`). This avoids duplicating
@@ -553,7 +555,12 @@ Product decisions that are settled, so they do not get relitigated per feature:
   A background launch acknowledgement does not mean the child has finished. Keep its transcript inside that group so
   concurrent agents cannot replace each other's current tool.
   Use the activity row for thinking and the pane heading for elapsed time, without a second
-  thinking control or timer below the transcript.
+  thinking control or timer below the transcript. That time is time worked: the clock holds while
+  the side shows **Waiting for your answer** or **Waiting for permission**, and the applied turn's
+  **Worked for** and the battle summary leave those waits out too. Core keeps no time for a pending
+  question or permission, so the engine records when each is asked and settled (`userWaits` on the
+  run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
+  settle whatever is still open.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that

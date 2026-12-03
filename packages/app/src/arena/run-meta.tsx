@@ -7,10 +7,11 @@ import { DiffStat } from "@/components/diff-stat";
 import { LiveElapsed } from "@/components/message";
 import { formatDuration } from "@/utils/time";
 import {
-  arenaRunClockStart,
+  arenaRunClock,
   arenaRunElapsedMs,
   arenaRunFilesLabel,
   arenaRunStatusLabel,
+  type ArenaRunClock,
 } from "./run-stats";
 import { PressHighlight } from "@/components/ui/press-highlight";
 
@@ -59,15 +60,20 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
     const interval = setInterval(() => setNow(Date.now()), STALL_CHECK_INTERVAL_MS);
     return () => clearInterval(interval);
   }, [active, isPending]);
-  const liveStartedAt = useMemo(() => {
+  const clock = useMemo(() => {
     if (!isPending) return null;
-    const clockStart = arenaRunClockStart({
+    return arenaRunClock({
       startedAt: run.startedAt,
       priorDurationMs: run.priorDurationMs,
+      userWaits: run.userWaits,
     });
-    return clockStart === null ? null : new Date(clockStart);
-  }, [isPending, run.startedAt, run.priorDurationMs]);
-  const settledElapsedMs = liveStartedAt ? null : arenaRunElapsedMs(run, now);
+  }, [isPending, run.startedAt, run.priorDurationMs, run.userWaits]);
+  const liveStartMs = clock?.heldAt === null ? clock.startedAt : null;
+  const liveStartedAt = useMemo(
+    () => (liveStartMs === null ? null : new Date(liveStartMs)),
+    [liveStartMs],
+  );
+  const fixedMs = fixedElapsedMs(run, clock, now);
   const filesLabel = arenaRunFilesLabel(run.diff);
   return (
     <View style={styles.row} testID={`arena-run-meta-${side}`}>
@@ -83,11 +89,11 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
           />
         </>
       ) : null}
-      {settledElapsedMs !== null ? (
+      {fixedMs !== null ? (
         <>
           <Text style={styles.text}>·</Text>
           <Text style={styles.elapsed} testID={`arena-run-elapsed-${side}`}>
-            {formatDuration(settledElapsedMs)}
+            {formatDuration(fixedMs)}
           </Text>
         </>
       ) : null}
@@ -114,6 +120,16 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
     </View>
   );
 });
+
+/**
+ * The time to show as it stands: a held clock's while the run waits for the
+ * user, or a settled run's. Null while the clock ticks.
+ */
+function fixedElapsedMs(run: ArenaRun, clock: ArenaRunClock | null, now: number): number | null {
+  if (clock === null) return arenaRunElapsedMs(run, now);
+  if (clock.heldAt === null) return null;
+  return Math.max(0, clock.heldAt - clock.startedAt);
+}
 
 /** The change's size, and where the worktree is live, the way into it. */
 function RunDiffStat({

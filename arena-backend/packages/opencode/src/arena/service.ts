@@ -236,6 +236,7 @@ import {
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
+import { workedMs } from "./user-wait"
 import { Recorder } from "./events"
 import {
   createArenaOperationTracker,
@@ -5014,8 +5015,10 @@ export const layer: Layer.Layer<
           SessionRetry.retryable(assistant.error, "arena") !== undefined
         const durationMs =
           runState === "complete" && stored?.startedAt
-            ? (stored.priorDurationMs ?? 0) + Math.max(0, completedAt.getTime() - stored.startedAt.getTime())
+            ? (stored.priorDurationMs ?? 0) + workedMs(stored.userWaits, stored.startedAt, completedAt)
             : null
+        // A Stop leaves a pending permission without an event, and the run waits on nothing once it ends.
+        yield* promise(() => store.endUserWaits(run.runID, completedAt))
         yield* promise(() =>
           store.updateRun(run.runID, {
             runState,
@@ -5816,6 +5819,9 @@ export const layer: Layer.Layer<
         if (interruptingSteers.get(runID)?.messageID === expectedMessageID) interruptingSteers.delete(runID)
         return yield* Effect.failCause(cancelled.cause)
       }
+      // The cancel withdraws every question and permission request, and Core drops an interrupted
+      // permission without an event. The run goes on working, so its clock must not stay held.
+      yield* promise(() => store.endUserWaits(runID, new Date()))
       const turn = yield* promise(() => store.turn(run.turnID))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
       return yield* respond(store, turn.chatID)

@@ -1,11 +1,19 @@
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
+import { arenaRunWaitedMs } from "./run-stats";
 import { arenaThreadPromptIndex } from "./run-thread-selection";
 
 type UnknownRecord = Record<string, unknown>;
 
 export type ArenaRunSegmentInput = Pick<
   ArenaRun,
-  "messages" | "parts" | "sessionID" | "startedAt" | "promptMessageID" | "runState" | "completedAt"
+  | "messages"
+  | "parts"
+  | "sessionID"
+  | "startedAt"
+  | "promptMessageID"
+  | "runState"
+  | "completedAt"
+  | "userWaits"
 >;
 
 function asRecord(value: unknown): UnknownRecord | null {
@@ -43,7 +51,8 @@ const RETRY_GAP_MS = 2_000;
 /**
  * How long each request of a run took, oldest first: the turn's prompt, then each follow-up sent
  * once the contestant had finished. A steer sent while it works stays inside the request it
- * redirected, as the engine counts it. The running request is null.
+ * redirected, as the engine counts it, and the time it waited for the user stays out. The running
+ * request is null.
  *
  * The engine moves the run's `startedAt` to each new request, so only the messages still know
  * when the earlier ones began and ended. A manual retry adds no message and the failed answer is
@@ -69,7 +78,8 @@ function measureRequests(run: ArenaRunSegmentInput): MeasuredRequest[] {
     const completed = request.last ? timeField(request.last, "completed") : null;
     const parsedRunEnd = isLatest && run.completedAt ? Date.parse(run.completedAt) : NaN;
     const end = completed ?? (Number.isFinite(parsedRunEnd) ? parsedRunEnd : null);
-    const ms = request.start === null || end === null ? null : Math.max(0, end - request.start);
+    if (request.start === null || end === null) return { ms: null, retried, messageId };
+    const ms = Math.max(0, end - request.start - arenaRunWaitedMs(run, request.start, end));
     return { ms, retried, messageId };
   });
 }
