@@ -8240,6 +8240,11 @@ export const layer: Layer.Layer<
               { concurrency: 1 },
             )
             yield* disposeWarmSessions(warmSlots.map((slot) => slot.forkedSessionID))
+            // These records name the pairs just removed, inside a checkout cleanup deletes next. An archive
+            // that removed them again ran Git in the deleted folder and failed (#307).
+            for (const turn of claimed.turns.filter((candidate) => candidate.warmPreparation)) {
+              yield* writeWarmRecord(store, { kind: "turn", turn }, undefined)
+            }
             // Released worktrees nobody adopted yet, spares, and anything else each chat left.
             yield* Effect.forEach(claimed.claimedChats, (chat) => retireSlotPool(store, chat), { discard: true })
             yield* promise(() =>
@@ -12962,13 +12967,27 @@ export const layer: Layer.Layer<
 
       const warmSlots = unusedWarmSlots(warmRecordsOf(chat, turns), runs)
       const warmPaths = new Set(warmSlots.map((slot) => slot.directory))
+      // Eviction removed the pairs before cleanup deleted the checkout, and a chat evicted before it
+      // cleared their records still names them. Git cannot run in a checkout that is gone.
+      const checkoutGone =
+        chat.checkoutEvicted === true ||
+        !(yield* promise(() =>
+          lstat(chat.repository.root).then(
+            () => true,
+            () => false,
+          ),
+        ))
       yield* withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         Effect.forEach(
           warmPaths,
           (directory) =>
             forgetSlot(directory).pipe(
-              Effect.andThen(inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false }))),
+              Effect.andThen(
+                checkoutGone
+                  ? Effect.void
+                  : inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false })),
+              ),
               Effect.mapError(error),
             ),
           { concurrency: 1, discard: true },
