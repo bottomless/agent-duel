@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { mkdir, mkdtemp, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -146,7 +147,7 @@ function cacheRoot(cacheDirectory: string) {
 
 async function writeAtomic(file: string, body: string) {
   await mkdir(path.dirname(file), { recursive: true, mode: 0o700 })
-  const partial = `${file}.${process.pid}.${Date.now()}.partial`
+  const partial = `${file}.${randomUUID()}.partial`
   try {
     await writeFile(partial, body, { mode: 0o600, flag: "wx" })
     await rename(partial, file)

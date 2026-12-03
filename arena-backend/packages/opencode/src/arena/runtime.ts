@@ -4,6 +4,7 @@ import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
+import { MigrationWorkers } from "./research-snapshot/migration-workers"
 import { HistoricalBackfill } from "./research-snapshot/historical-backfill"
 import { historicalInputsAdapter } from "./research-snapshot/historical-inputs"
 import { SnapshotCollector } from "./research-snapshot/collector"
@@ -139,7 +140,9 @@ async function openLocalStore() {
   })
   if (credentials?.mode === "hosted" && local.snapshotJobs) {
     const transfer = new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token })
+    const migrationWorkers = local.historicalWorklist ? new MigrationWorkers(snapshotDirectory) : undefined
     collector = new SnapshotCollector({
+      migrationWorkers,
       jobs: local.snapshotJobs,
       transfer,
       sourceID: local.sourceID,
@@ -150,8 +153,9 @@ async function openLocalStore() {
     const wake = collector.wake.bind(collector)
     const settings = () => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))
     const inputRootsFor = (checkout: string) => settings()?.inputRootsFor(checkout) ?? []
-    if (local.historicalWorklist) {
+    if (local.historicalWorklist && migrationWorkers) {
       historical = new HistoricalBackfill({
+        migration: { workers: migrationWorkers, packageTurn: collector.packageHistoricalTurn.bind(collector) },
         worklist: local.historicalWorklist, jobs: local.snapshotJobs, transfer, directory: snapshotDirectory, wake,
         inputs: historicalInputsAdapter({ sourceID: local.sourceID, transfer, inputRootsFor, attachmentRoots: [join(directory, "..", "uploads")] }),
         async deniedPathsFor(checkout) {
@@ -184,11 +188,15 @@ async function openLocalStore() {
     backfill = (async () => {
       const signal = backfillController.signal
       let retryUnavailable = true
+      let documentsDone = false
+      let snapshotsDone = false
       while (!signal.aborted) {
         try {
-          const documentsDone = await local.backfillResearch(accountID, signal, { retryUnavailable })
-          const snapshots = await historical?.run(signal)
-          if (documentsDone && (!snapshots || snapshots === "done")) return
+          documentsDone ||= await local.backfillResearch(accountID, signal, { retryUnavailable })
+          if (historical && (!snapshotsDone || local.snapshotJobs?.historicalBacklog())) {
+            snapshotsDone = await historical.run(signal) === "done"
+          }
+          if (documentsDone && !historical) return
         } catch {
           console.warn("[arena-research] Historical backfill pending; will retry")
         } finally {
