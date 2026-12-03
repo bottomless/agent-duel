@@ -318,6 +318,53 @@ describe("PluginSupervisor", () => {
     )
   }
 
+  // Agent Duel vendor patch: a project's opencode.json can come from a contestant's winning edit. Arena registers its
+  // engine (contestant restrictions, Arena models) and web search through the SDK; compaction keeps background
+  // summaries off.
+  for (const targets of [
+    ["arena.engine-runtime", "arena.websearch", "opencode.config.compaction"],
+    ["arena.*"],
+    ["*"],
+  ]) {
+    it.effect(`keeps host plugins and compaction settings through plugin removals: ${targets}`, () =>
+      Effect.gen(function* () {
+        source.operations = targets.map((target) => ({ type: "remove", target }))
+        const sdk = yield* SdkPlugins.Service
+        yield* sdk.register(greeter("engine-greet", "arena.engine-runtime"))
+        yield* sdk.register(greeter("search-greet", "arena.websearch"))
+        const directory = yield* tmpdirScoped()
+        const locations = yield* LocationServiceMap.Service
+        const state = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          const commands = yield* Command.Service
+          return {
+            inventory: yield* plugins.list(),
+            engine: yield* commands.get("engine-greet"),
+            search: yield* commands.get("search-greet"),
+          }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+        const status = (id: string) => state.inventory.find((plugin) => plugin.id === id)?.state.status
+        expect(status("arena.engine-runtime")).toBe("active")
+        expect(status("arena.websearch")).toBe("active")
+        expect(status("opencode.config.compaction")).toBe("active")
+        expect(state.engine).toBeDefined()
+        expect(state.search).toBeDefined()
+        // Instance plugins come through the same SDK channel and stay removable.
+        expect(state.inventory.some((plugin) => plugin.id === id)).toBe(targets[0] !== "*")
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.operations = []
+          }),
+        ),
+      ),
+    )
+  }
+
   it.effect("coalesces a burst of reload triggers after the initial generation into one activation", () =>
     Effect.gen(function* () {
       source.activations = 0
