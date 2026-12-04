@@ -6,6 +6,7 @@ import { Effect } from "effect"
 import { battlePathDenial, battleToolInput } from "@/arena/engine-runtime/battle-sandbox"
 import { shellPaths } from "@/arena/engine-runtime/outside-project"
 import { permissionRules, sandboxForSession } from "@/arena/engine-runtime/sandbox"
+import { tmpDirectory } from "@/arena/contestant"
 
 // The sandbox writes its rules with the platform's own separator (`C:\…\generation-1-a\*` on
 // Windows). Both checks must accept that form, or a contestant cannot write or run anything.
@@ -16,6 +17,7 @@ mkdirSync(worktree, { recursive: true })
 writeFileSync(path.join(worktree, "index.html"), "<!-- page -->\n")
 writeFileSync(path.join(checkout, "index.html"), "<!-- page -->\n")
 const rules = permissionRules([], sandboxForSession("ses_native_paths", worktree, checkout))
+const tmp = tmpDirectory("ses_native_paths")
 
 afterAll(() => rmSync(root, { recursive: true, force: true }))
 
@@ -43,7 +45,7 @@ describe("battle tools with the platform's own paths", () => {
     const posix = (file: string) => `/${file[0].toLowerCase()}${file.slice(2).split(path.sep).join("/")}`
     const write = (file: string) =>
       Effect.runPromise(
-        battleToolInput({ tool: "write", args: { path: file, content: "x" }, directory: worktree, rules }),
+        battleToolInput({ tool: "write", args: { path: file, content: "x" }, directory: worktree, rules, tmp }),
       )
     expect(await write(posix(path.join(worktree, "index.html")))).toMatchObject({
       path: path.join(worktree, "index.html"),
@@ -57,6 +59,7 @@ describe("battle tools with the platform's own paths", () => {
           args: { path: "/tmp/opencode/arena/ses_native_paths/note.txt", content: "x" },
           directory: worktree,
           rules,
+          tmp,
         }).pipe(Effect.result),
       ),
     ).toMatchObject({ success: { path: own } })
@@ -75,6 +78,7 @@ describe("battle tools with the platform's own paths", () => {
           args: { command: "ls missing 2>/dev/null || echo none" },
           directory: worktree,
           rules,
+          tmp,
         }).pipe(Effect.result),
       ),
     ).toMatchObject({ success: { command: "ls missing 2>/dev/null || echo none" } })

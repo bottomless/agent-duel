@@ -1322,6 +1322,17 @@ an unknown program's words as writes: URLs, JSON bodies and `sed -n` of a log th
 the bench refused about a dozen safe commands that way. Interpreter code (`node -e`) is not scanned
 in a battle. The check reads inline shell code, and follows existing symlinks, including parents of
 new files.
+The walker's grammar is tree-sitter-bash, which cannot parse zsh syntax (`ls *(N)`, the shell a Mac
+runs commands in) or a heredoc followed by a redirect and a pipe (`python3 - <<'PY' 2>&1 | tail`). A
+battle reads such a command again with Core's scanner in the dialect of the shell that runs it; the
+scanner gives each command's redirect targets through a vendor patch (`Redirect` in
+`core/src/shell/scan.ts`). When neither reads a command whole, the battle still checks the parts
+tree-sitter-bash reads around its error, because the shell runs what comes before a broken part: zsh
+wrote `echo leak > <checkout>/LEAK.txt` and only then failed on `ls ./*(N` on the next line. Only the
+part neither reads runs unchecked, and Core's own check no longer refuses a contestant's command that
+Core's scanner cannot read. That part is broken shell, which the shell rejects with its own error, or
+syntax both scanners miss. Refusing these as a write to `/` named a path the command never wrote, and
+models rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
 These tool checks provide no operating-system sandbox. See [Gotchas](#gotchas) for unscanned paths
 and code. Programs' internal file operations also escape the scan, and searches from an ancestor
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
@@ -1331,6 +1342,11 @@ Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It 
 run gives up its worktree: released for the
 next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
 (`removeStoppedRun`).
+File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
+(`battleToolInput`). The refusals below and a winner's history both name temp files as
+`$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the
+worktree: a read missed what the shell wrote, and a write there joined the side's result and, through
+a vote, the user's project.
 
 Keep the shared-temp restriction out of the system prompt. A denied write names the path it refused
 and the side's `$TMPDIR`, and a shared temp write says to use the same name under `$TMPDIR`: told only
@@ -2305,4 +2321,5 @@ Keep using 2.0 while recovery is investigated; recreating a `session` table does
   The engine bundles `defaultPool` for BYOK, and a hosted runtime must never read it.
 - A child agent running during a crash does not continue after restart; the desktop engine does not run Core restart recovery.
 - A background child of a shell can survive Stop.
-- Shell paths in variables, computed paths, scripts on disk, and code piped to an interpreter get no check.
+- Shell paths in variables, computed paths, scripts on disk, code piped to an interpreter, and the part of a
+  battle command that neither tree-sitter-bash nor Core's scanner reads get no check.

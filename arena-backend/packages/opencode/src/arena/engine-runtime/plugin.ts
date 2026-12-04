@@ -546,21 +546,11 @@ function install(context: Context, options: InstalledOptions) {
         yield* ensureAssignment(context, options, String(event.sessionID))
         const contestant = options.assignments.assignments.get(String(event.sessionID))?.telemetry === true
         // Since OpenCode 2.4 Core asks to run a command its shell scanner cannot read instead of refusing it, and
-        // gives the reason in the request. Our path checks cannot see where such a command writes. A contestant is
-        // refused, as before 2.4; with Battle off it asks under Ask before tools.
+        // gives the reason in the request. With Battle off it asks under Ask before tools. A contestant runs it, as
+        // the battle shell check lets through what it cannot read (`shellPaths`): it is broken shell the shell
+        // rejects with a better reason than ours, or syntax the scanners miss.
         const unread = event.action === "shell" ? event.metadata?.reason : undefined
-        if (typeof unread === "string") {
-          if (contestant) {
-            event.effect = "deny"
-            event.message = `Arena contestants cannot run a command the shell scanner cannot analyze (${unread}). ${
-              unread === "dynamic-execution"
-                ? "Rewrite it without eval, aliases or other dynamic execution."
-                : unread === "compound-command"
-                  ? "Close every if, for, while or case block, or split it into simpler commands."
-                  : "Split it into simpler commands."
-            }`
-            return
-          }
+        if (typeof unread === "string" && !contestant) {
           if (event.effect === "allow" && arenaSession(options, String(event.sessionID))) event.effect = "ask"
         }
         if (contestant && ["edit", "read", "external_directory"].includes(event.action)) {
@@ -760,6 +750,8 @@ function install(context: Context, options: InstalledOptions) {
                   args: input,
                   directory,
                   rules: root.permissions ?? [],
+                  // The shell hook below gives the same directory to the side's shells as TMPDIR.
+                  tmp: tmpDirectory(owner),
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))
