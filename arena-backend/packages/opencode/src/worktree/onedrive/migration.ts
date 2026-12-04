@@ -1,4 +1,4 @@
-import { appendFile, mkdir, readdir, readFile, rm, rmdir } from "fs/promises"
+import { appendFile, lstat, mkdir, readdir, readFile, rmdir, unlink } from "fs/promises"
 import path from "path"
 import { renameRetrying } from "@/util/rename-retry"
 import { enableFallback } from "./fallback"
@@ -146,8 +146,10 @@ export type DrainOutcome = { readonly files: number; readonly folders: number; r
 /**
  * Delete a tree OneDrive syncs, a batch at a time: files first, then folders deepest first, each
  * with its ReadOnly bit cleared (OneDrive sets it on folders it tracks, and `rmdir` refuses those).
- * Links are removed, never followed. Stopping halfway loses nothing: what is left is deleted by
- * the next call on the same tree, after a restart too.
+ * Links are removed, never followed. Nothing is deleted recursively: a folder taken for a file is
+ * left in place, where it stops the drain, rather than deleted whole at full speed. Stopping
+ * halfway loses nothing: what is left is deleted by the next call on the same tree, after a
+ * restart too.
  */
 export async function drainTree(root: string, options: DrainOptions): Promise<DrainOutcome> {
   const pace = options.pace ?? SYNCED_DRAIN_PACE
@@ -164,8 +166,16 @@ export async function drainTree(root: string, options: DrainOptions): Promise<Dr
       if (options.signal?.aborted) return { files: removedFiles, folders: removedFolders, complete: false }
     }
     clearReadOnly(options.files, file)
-    await rm(file, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 }).catch(() => undefined)
-    removedFiles++
+    // `rmdir` for a link to a folder, which `unlink` refuses; it removes the link, not the target.
+    const removed = await unlink(file).then(
+      () => true,
+      () =>
+        rmdir(file).then(
+          () => true,
+          () => false,
+        ),
+    )
+    if (removed) removedFiles++
     inBatch++
   }
   for (const [index, folder] of folders.entries()) {
@@ -193,16 +203,22 @@ function clearReadOnly(files: Pick<Win32Files, "attributes" | "setAttributes">, 
   }
 }
 
-/** Every file and link under `root`, and every folder deepest first, `root` last. */
+/**
+ * Every file and link under `root`, and every folder deepest first, `root` last. Sorted by `lstat`,
+ * not by the entry types `readdir` reports: Bun reports a folder that carries a reparse point as a
+ * link, and a synced folder moved into a folder OneDrive has not taken up yet shows its cloud
+ * reparse point (a per-entry `moveToFallback`). Taken for links, those were deleted whole.
+ */
 async function walk(root: string) {
   const files: string[] = []
   const folders: string[] = []
   const visit = async (directory: string) => {
-    const entries = await readdir(directory, { withFileTypes: true }).catch(() => undefined)
-    if (!entries) return
-    for (const entry of entries) {
-      const target = path.join(directory, entry.name)
-      if (entry.isDirectory() && !entry.isSymbolicLink()) await visit(target)
+    const names = await readdir(directory).catch(() => undefined)
+    if (!names) return
+    for (const name of names) {
+      const target = path.join(directory, name)
+      const stats = await lstat(target).catch(() => undefined)
+      if (stats?.isDirectory() && !stats.isSymbolicLink()) await visit(target)
       else files.push(target)
     }
     folders.push(directory)

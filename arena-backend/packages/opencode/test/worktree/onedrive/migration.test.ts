@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync } from "fs"
+import { existsSync, symlinkSync } from "fs"
 import { mkdir, readFile, writeFile } from "fs/promises"
 import path from "path"
 import { fallbackStatePath, resetFallbackCache } from "@/worktree/onedrive/fallback"
@@ -127,7 +127,11 @@ describe("moveToFallback", () => {
   test("leaves no old copy when only the user's worktrees are there", async () => {
     await using tmp = await tempDirectory()
     const p = await project(tmp.path, [".agent-duel/worktrees/abcd1234/a.ts"])
-    expect(await moveToFallback(p.checkout, { ...oneDrive(), ...p })).toEqual({ kind: "moved", old: undefined, kept: 1 })
+    expect(await moveToFallback(p.checkout, { ...oneDrive(), ...p })).toEqual({
+      kind: "moved",
+      old: undefined,
+      kept: 1,
+    })
     expect(await oldCopies(p.checkout)).toEqual([])
     expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeDefined()
   })
@@ -181,6 +185,22 @@ describe("drainTree", () => {
     // One pause after the first three files, then one before each of the three folders.
     expect(poll.elapsed()).toBe(30_000 + 3 * 8_000)
     expect(cleared).toEqual([path.join(root, "d")])
+  })
+
+  test("removes a link to a folder without touching what it points at", async () => {
+    await using tmp = await tempDirectory()
+    const root = path.join(tmp.path, "old")
+    const target = path.join(tmp.path, "elsewhere")
+    await tree(root, ["a", "d/b"])
+    await tree(target, ["keep", "deep/keep"])
+    symlinkSync(target, path.join(root, "d", "link"), "junction")
+    const { files } = win32(new Set())
+    expect(await drainTree(root, { pace: PACE, files, poll: virtualPoll() })).toEqual({
+      files: 3,
+      folders: 2,
+      complete: true,
+    })
+    expect(existsSync(path.join(target, "deep", "keep"))).toBe(true)
   })
 
   test("stops when aborted and finishes on the next call", async () => {
