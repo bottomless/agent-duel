@@ -17,6 +17,10 @@ function quotedLength(arg: string) {
   return length + slashes // backslashes before the closing quote are doubled too
 }
 
+// Windows allows 32,767 UTF-16 units per command line. Git for Windows' bin\bash.exe starts
+// usr\bin\bash.exe again with a slightly longer line, so leave room for that second launch.
+export const WINDOWS_COMMAND_LINE_LIMIT = 32_767 - 1_024
+
 export function windowsCommandLineError(shell: string, args: readonly string[]): string | undefined {
   const advice = "Split the command or use the write tool to save a script and run it by path."
   // ShellSelect passes the command text to cmd.exe after /c. Its own limit is lower than CreateProcessW's.
@@ -25,8 +29,8 @@ export function windowsCommandLineError(shell: string, args: readonly string[]):
   }
   // CreateProcessW counts one space before each argument and a terminating NUL.
   const length = args.reduce((n, arg) => n + 1 + quotedLength(arg), quotedLength(shell) + 1)
-  if (length > 32_767) {
-    return `Shell command is too long for Windows (32,767 UTF-16 units including the shell and its arguments). ${advice}`
+  if (length > WINDOWS_COMMAND_LINE_LIMIT) {
+    return `Shell command is too long for Windows (limit ${WINDOWS_COMMAND_LINE_LIMIT.toLocaleString("en-US")} UTF-16 units, including the shell and its arguments). ${advice}`
   }
   return undefined
 }
