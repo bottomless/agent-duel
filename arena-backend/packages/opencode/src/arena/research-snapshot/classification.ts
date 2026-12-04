@@ -1,3 +1,4 @@
+import { frozenInspection, type Observation } from "./inspection"
 import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
@@ -5,26 +6,11 @@ import { z } from "zod"
 import { entryKind, objectFormatOf, ObjectReader, parseTree, type EntryKind, type SnapshotRepository } from "./git-objects"
 
 /**
- * Decides which frozen ignored roots a staged-inputs archive leaves out because a project can
- * build them again: dependency trees, virtual environments, build output and caches.
- *
- * This is a storage decision about the archive only. It reads the frozen copy and the pinned base
- * tree, never the checkout or a contestant worktree, and it runs in the collector's background
- * worker after the contestants started. Nothing is deleted from the frozen copy either: an omitted
- * root is not written into the archive.
- *
- * The decision is the model's, `openai/gpt-oss-20b`, asked through the signed-in control plane.
- * There is no local rule that names a dependency directory. What is local is only protective:
- * which roots are never offered (`protect`), and which answers are refused (`decide`). A root that
- * holds checkpoints by its own name is protected in both places (`checkpointPath`). A root is
- * left out only when the model says so, names a category from the fixed list, and cites at least
- * one project marker that was offered for that root and that the turn's captures hold. Anything
- * else keeps the root: no answer, a late answer, an unknown ID, a duplicate, a missing root.
- *
- * The request carries relative paths of candidate roots and of manifest and lockfile names beside
- * them, and nothing else: no absolute path, no file content, no size, no digest.
+ * Only frozen ignored directories are eligible for omission. Decisions use the pinned
+ * project evidence and the model's restore fragment. The collector protects user data
+ * and keeps a directory when the evidence or shell validation fails.
  */
-export const CLASSIFIER_MODEL = "openai/gpt-oss-20b"
+export const CLASSIFIER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 export const CLASSIFICATION_RECORD_NAME = "classification.json"
 export const CLASSIFIER_OMISSION_REASON = "regenerable_by_classifier"
 export const INVENTORY_VERSION = 1
@@ -33,64 +19,11 @@ export const INVENTORY_VERSION = 1
 export const OMITTABLE_CATEGORIES = ["dependencies", "virtual_environment", "build_output", "cache"] as const
 
 const DEFAULT_MAX_CANDIDATES = 48
-const DEFAULT_MAX_MARKERS = 96
-const MAX_MARKERS_PER_CANDIDATE = 8
+export const MAX_INSPECTION_ROUNDS = 5
 const MAX_PATH_BYTES = 240
 const MAX_TREE_READS = 512
 /** Requests one battle's inventory may cost from this desktop, whatever the control plane allows. */
 const MAX_LOCAL_ATTEMPTS = 2
-
-/**
- * File names that count as project evidence when they sit in a directory above a candidate. They
- * select what the model is shown; they decide nothing. A root with no such file above it is never
- * offered, because no answer about it could cite evidence.
- */
-const PROJECT_MARKERS: Readonly<Record<string, "manifest" | "lockfile">> = {
-  "package.json": "manifest",
-  "deno.json": "manifest",
-  "pyproject.toml": "manifest",
-  "requirements.txt": "manifest",
-  "setup.py": "manifest",
-  "setup.cfg": "manifest",
-  pipfile: "manifest",
-  "cargo.toml": "manifest",
-  "go.mod": "manifest",
-  gemfile: "manifest",
-  "composer.json": "manifest",
-  "pom.xml": "manifest",
-  "build.gradle": "manifest",
-  "build.gradle.kts": "manifest",
-  "settings.gradle": "manifest",
-  "settings.gradle.kts": "manifest",
-  "mix.exs": "manifest",
-  "pubspec.yaml": "manifest",
-  "package.swift": "manifest",
-  podfile: "manifest",
-  "cmakelists.txt": "manifest",
-  makefile: "manifest",
-  "package-lock.json": "lockfile",
-  "npm-shrinkwrap.json": "lockfile",
-  "yarn.lock": "lockfile",
-  "pnpm-lock.yaml": "lockfile",
-  "bun.lock": "lockfile",
-  "bun.lockb": "lockfile",
-  "deno.lock": "lockfile",
-  "poetry.lock": "lockfile",
-  "uv.lock": "lockfile",
-  "pdm.lock": "lockfile",
-  "pipfile.lock": "lockfile",
-  "cargo.lock": "lockfile",
-  "go.sum": "lockfile",
-  "gemfile.lock": "lockfile",
-  "composer.lock": "lockfile",
-  "gradle.lockfile": "lockfile",
-  "mix.lock": "lockfile",
-  "pubspec.lock": "lockfile",
-  "package.resolved": "lockfile",
-  "podfile.lock": "lockfile",
-  "packages.lock.json": "lockfile",
-  "flake.lock": "lockfile",
-}
 
 /**
  * A path that says it holds checkpoints: a training run's saved weights, or a notebook's recovery
@@ -103,26 +36,22 @@ export function checkpointPath(relative: string) {
   return relative.split("/").some((part) => /(^|[^a-z])(checkpoints?|ckpts?)([^a-z]|$)/.test(part.toLowerCase()))
 }
 
-function markerKind(name: string) {
-  const key = name.toLowerCase()
-  return Object.hasOwn(PROJECT_MARKERS, key) ? PROJECT_MARKERS[key] : undefined
-}
-
 export interface InventoryMarker {
   readonly id: string
   readonly path: string
-  readonly kind: "manifest" | "lockfile"
+  readonly kind: "manifest" | "lockfile" | "file"
 }
 
 export interface InventoryCandidate {
   readonly id: string
   readonly path: string
-  /** The markers in the directories above this root, nearest first. */
+  /** Retained files read during this inspection. */
   readonly markers: readonly string[]
 }
 
 /** What the control plane and the model are sent. */
 export interface Inventory {
+  readonly rounds?: readonly (readonly Observation[])[]
   readonly version: typeof INVENTORY_VERSION
   readonly candidates: readonly InventoryCandidate[]
   readonly markers: readonly InventoryMarker[]
@@ -151,9 +80,11 @@ export interface LocalInventory {
 /** Field order is fixed here and on the control plane, which computes the same digest. */
 export function inventoryDigest(inventory: Inventory) {
   const canonical = JSON.stringify({
-    version: inventory.version,
-    candidates: inventory.candidates.map((candidate) => ({ id: candidate.id, path: candidate.path, markers: [...candidate.markers] })),
-    markers: inventory.markers.map((marker) => ({ id: marker.id, path: marker.path, kind: marker.kind })),
+    version: inventory.version, recipeVersion: 3,
+    candidates: inventory.candidates.map(({id,path,markers}) => ({id,path,markers})),
+    markers: inventory.markers.map(({id,path,kind}) => ({id,path,kind})),
+    rounds: (inventory.rounds ?? []).map(round => round.map(({op,path,result}) => ({op,path,result}))),
+
   })
   return createHash("sha256").update(canonical).digest("hex")
 }
@@ -201,6 +132,13 @@ class BaseTreeDirectories {
     return children
   }
 
+  async text(relative: string) {
+    const entry = (await this.list(parentOf(relative)))?.find(child => child.name === path.posix.basename(relative))
+    if (entry?.kind !== "file") return undefined
+    const {size} = await this.reader.info(entry.oid)
+    return {size,oid:entry.oid,...(size <= 128*1024 ? {bytes:await this.reader.read(entry.oid,"blob")} : {})}
+  }
+
   close() {
     return this.reader.close()
   }
@@ -229,21 +167,9 @@ export async function buildInventory(input: {
   readonly maxMarkers?: number
 }): Promise<LocalInventory> {
   const maxCandidates = Math.min(input.maxCandidates ?? DEFAULT_MAX_CANDIDATES, DEFAULT_MAX_CANDIDATES)
-  const maxMarkers = Math.min(input.maxMarkers ?? DEFAULT_MAX_MARKERS, DEFAULT_MAX_MARKERS)
   const tree = new BaseTreeDirectories(input.repository, input.baseTree)
   const protectedRoots: { path: string; reason: string }[] = []
-  const markers = new Map<
-    string,
-    { readonly kind: "manifest" | "lockfile"; readonly source: "base_tree" | "staged_inputs" }
-  >()
-  const offered: { readonly path: string; readonly markers: readonly string[] }[] = []
-  // An ignored manifest or lockfile is evidence too, where this archive keeps it as a file root.
-  const stagedFiles = new Map<string, string[]>()
-  for (const root of input.roots) {
-    if (root.type !== "file") continue
-    const directory = parentOf(root.path)
-    stagedFiles.set(directory, [...(stagedFiles.get(directory) ?? []), path.posix.basename(root.path)])
-  }
+  const offered: InventoryCandidate[] = []
   try {
     const directories = input.roots
       .filter((root) => root.type === "directory")
@@ -277,66 +203,23 @@ export async function buildInventory(input: {
         protect("candidate_limit")
         continue
       }
-      const own: string[] = []
-      for (let directory = parentOf(root.path); ; directory = parentOf(directory)) {
-        const found: { readonly file: string; readonly source: "base_tree" | "staged_inputs" }[] = []
-        for (const child of (await tree.list(directory)) ?? []) {
-          if (child.kind === "file" && markerKind(child.name)) found.push({ file: child.name, source: "base_tree" })
-        }
-        for (const file of stagedFiles.get(directory) ?? []) {
-          if (markerKind(file)) found.push({ file, source: "staged_inputs" })
-        }
-        for (const marker of found.sort((left, right) =>
-          Buffer.compare(Buffer.from(left.file), Buffer.from(right.file)),
-        )) {
-          const markerPath = directory ? `${directory}/${marker.file}` : marker.file
-          if (own.length >= MAX_MARKERS_PER_CANDIDATE || !plainPath(markerPath) || input.denied(markerPath)) continue
-          if (!markers.has(markerPath)) {
-            if (markers.size >= maxMarkers) continue
-            markers.set(markerPath, { kind: markerKind(marker.file)!, source: marker.source })
-          }
-          own.push(markerPath)
-        }
-        if (directory === "") break
-      }
-      if (own.length === 0) {
-        protect("no_project_evidence")
-        continue
-      }
-      offered.push({ path: root.path, markers: own })
+      offered.push({ id: `c${offered.length + 1}`, path: root.path, markers: [] })
     }
   } finally {
     await tree.close()
   }
-  // A marker no offered root names is not sent.
-  const used = new Set(offered.flatMap((candidate) => candidate.markers))
-  const markerList = [...markers]
-    .filter(([markerPath]) => used.has(markerPath))
-    .sort(([left], [right]) => Buffer.compare(Buffer.from(left), Buffer.from(right)))
-  const markerID = new Map(markerList.map(([markerPath], index) => [markerPath, `m${index + 1}`]))
-  const inventory: Inventory = {
-    version: INVENTORY_VERSION,
-    candidates: offered.map((candidate, index) => ({
-      id: `c${index + 1}`,
-      path: candidate.path,
-      markers: candidate.markers.map((markerPath) => markerID.get(markerPath)!),
-    })),
-    markers: markerList.map(([markerPath, marker]) => ({
-      id: markerID.get(markerPath)!,
-      path: markerPath,
-      kind: marker.kind,
-    })),
-  }
+  const inventory: Inventory = { version: INVENTORY_VERSION, candidates: offered, markers: [] }
   return {
     inventory,
     digest: inventoryDigest(inventory),
-    markerSource: new Map(markerList.map(([markerPath, marker]) => [markerID.get(markerPath)!, marker.source])),
+    markerSource: new Map(),
     protected: protectedRoots,
   }
 }
 
 const responseSchema = z.object({
-  status: z.enum(["classified", "unavailable"]),
+  status: z.enum(["classified", "unavailable", "inspect"]),
+  queries: z.array(z.object({op:z.enum(["list","read"]),path:z.string().min(1).max(240)})).min(1).max(4).optional(),
   model: z.string().max(128).optional(),
   inventoryDigest: z.string().max(128).optional(),
   reason: z.string().max(64).optional(),
@@ -347,6 +230,7 @@ const responseSchema = z.object({
         id: z.string().max(16),
         decision: z.enum(["omit", "keep"]),
         category: z.string().max(32).optional(),
+        script: z.string().max(4096).optional(),
         evidence: z.array(z.string().max(16)).max(32).optional(),
       }),
     )
@@ -365,6 +249,7 @@ export class ClassificationDeferred extends Error {
 
 interface LocalRecord {
   readonly format: "agent-duel-classification"
+  readonly model: string
   readonly inventoryDigest: string
   readonly attempts: number
   readonly response?: ClassificationResponse | undefined
@@ -399,16 +284,17 @@ export async function requestClassification(input: {
   readonly local: LocalInventory
   readonly request: (inventory: Inventory) => Promise<unknown>
 }): Promise<{ readonly response?: ClassificationResponse | undefined; readonly failure?: string | undefined }> {
-  const file = path.join(input.source, CLASSIFICATION_RECORD_NAME)
+  const round = input.local.inventory.rounds?.length ?? 0
+  const file = path.join(input.source, round ? `classification-${round}.json` : CLASSIFICATION_RECORD_NAME)
   const stored = await readRecord(file)
-  const own = stored?.inventoryDigest === input.local.digest ? stored : undefined
+  const own = stored?.model === CLASSIFIER_MODEL && stored.inventoryDigest === input.local.digest ? stored : undefined
   if (own?.response) return { response: own.response }
   const attempts = own?.attempts ?? 0
   if (attempts >= MAX_LOCAL_ATTEMPTS) return { failure: "local_attempt_limit" }
   const store = (response?: ClassificationResponse) =>
     writeFile(
       file,
-      `${JSON.stringify({ format: "agent-duel-classification", inventoryDigest: input.local.digest, attempts: attempts + 1, ...(response ? { response } : {}) } satisfies LocalRecord)}\n`,
+      `${JSON.stringify({ format: "agent-duel-classification", model: CLASSIFIER_MODEL, inventoryDigest: input.local.digest, attempts: attempts + 1, ...(response ? { response } : {}) } satisfies LocalRecord)}\n`,
       { mode: 0o600 },
     ).catch(() => undefined)
   let answer: unknown
@@ -424,7 +310,7 @@ export async function requestClassification(input: {
     await store()
     return { failure: "invalid_response" }
   }
-  if (parsed.data.status !== "classified") {
+  if (parsed.data.status === "unavailable") {
     // The control plane may still answer a later request; it bounds its own calls.
     await store()
     return { failure: parsed.data.reason ?? "unavailable" }
@@ -433,12 +319,61 @@ export async function requestClassification(input: {
   return { response: parsed.data }
 }
 
+/** Replay the requested reads on every follow-up so only identical observations reuse a plan. */
+export async function inspectAndClassify(input: {
+  source: string
+  initial: LocalInventory
+  request: (inventory: Inventory) => Promise<unknown>
+  repository: SnapshotRepository
+  baseTree: string
+  denied: (relative: string) => string | undefined
+  staged: Parameters<typeof frozenInspection>[0]["staged"]
+  stagedBase: string
+  retained: ReadonlySet<string>
+}) {
+  const tree = new BaseTreeDirectories(input.repository, input.baseTree)
+  const inspect = frozenInspection({tree, denied:input.denied, staged:input.staged, stagedBase:input.stagedBase})
+  let local = input.initial
+  try {
+    for (let round = 0; round <= MAX_INSPECTION_ROUNDS; round++) {
+      const answer = await requestClassification({source:input.source,local,request:input.request})
+      const response = answer.response
+      if (response?.status !== "inspect") return {local, ...answer}
+      if (response.model !== CLASSIFIER_MODEL || response.inventoryDigest !== local.digest || !response.queries?.length || round === MAX_INSPECTION_ROUNDS) break
+      const observations: Observation[] = []
+      const markers = [...local.inventory.markers]
+      const sources = new Map(local.markerSource)
+      for (const query of response.queries) {
+        const read = await inspect(query)
+        observations.push({op:query.op,path:query.path,result:read.result})
+        if (!read.source || (read.source === "staged_inputs" && !input.retained.has(query.path)) || markers.some(m => m.path === query.path)) continue
+        const id = `m${markers.length + 1}`
+        const name = path.posix.basename(query.path)
+        const kind = /^(?:.+\.lockb?|.+-lock\.(?:json|ya?ml)|npm-shrinkwrap\.json|go\.sum|packages\.lock\.json|package\.resolved)$/i.test(name) ? "lockfile"
+          : /(?:^|\/)(?:package\.json|requirements\.txt|pyproject\.toml)$/.test(query.path) ? "manifest" : "file"
+        markers.push({id,path:query.path,kind})
+        sources.set(id,read.source)
+      }
+      const inventory: Inventory = {
+        ...local.inventory, markers,
+        candidates: local.inventory.candidates.map(c => ({...c, markers:markers.map(m=>m.id)})),
+        rounds: [...(local.inventory.rounds ?? []), observations],
+      }
+      local = {...local, inventory, digest:inventoryDigest(inventory), markerSource:sources}
+    }
+    return {local, failure:"inspection_limit"}
+  } finally {
+    await tree.close()
+  }
+}
+
 export interface ClassifiedOmission {
+  readonly script: string
   readonly path: string
   readonly category: (typeof OMITTABLE_CATEGORIES)[number]
   readonly evidence: readonly {
     readonly path: string
-    readonly kind: "manifest" | "lockfile"
+    readonly kind: "manifest" | "lockfile" | "file"
     /** Which of the turn's captures holds the file. */
     readonly source: "base_tree" | "staged_inputs"
   }[]
@@ -515,11 +450,16 @@ export function decide(input: {
       const source = input.local.markerSource.get(id) ?? "base_tree"
       return input.capturedMarker && !input.capturedMarker(marker, source) ? [] : [{ path: marker.path, kind: marker.kind, source }]
     })
-    if (evidence.length === 0) {
+    if (evidence.length !== cited.length) {
       keep("evidence_not_captured")
       continue
     }
-    omit.push({ path: candidate.path, category, evidence })
+    const script = answer.script?.trim()
+    if (!script?.split("\n").some(line => line.trim() && !line.trimStart().startsWith("#")) || !script || script.startsWith("```") || /[\x00-\x08\x0b-\x1f\x7f]/.test(script)) {
+      keep("no_restore_script")
+      continue
+    }
+    omit.push({path:candidate.path,category,evidence,script})
   }
   return { status: "classified", omit, kept }
 }
@@ -531,9 +471,10 @@ export function restorationOf(omission: ClassifiedOmission) {
     /** Never true here: naming a root as regenerable is not a regeneration that was run and compared. */
     verified: false,
     inputs: omission.evidence,
+    script: omission.script,
     exactReproduction: pinned ? "not_verified" : "unavailable",
     limitations: [
-      `identified by ${CLASSIFIER_MODEL} from relative path names and project marker names; no file content was read`,
+      `identified by ${CLASSIFIER_MODEL} by inspecting the frozen workspace`,
       "nothing was regenerated or compared with the omitted bytes, and no digest of them is kept",
       "the omitted bytes are in no capture of this battle",
       "toolchain versions, registries, network state, install scripts and local edits inside the root are not captured",

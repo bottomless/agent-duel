@@ -12,7 +12,7 @@ import {
   CLASSIFIER_MODEL,
   CLASSIFIER_OMISSION_REASON,
   decide,
-  requestClassification,
+  inspectAndClassify,
   restorationOf,
   type Decision,
   type Inventory,
@@ -657,7 +657,7 @@ export async function exportInputsArchive(input: {
       }
     }
   }
-  const classified = await classifyRoots(input, fitting, denied, partial)
+  const classified = await classifyRoots(input, fitting, denied, partial, limits.maxFiles)
   const left = new Map(classified.decision.omit.map((omission) => [omission.path, omission]))
   // A cited manifest or lockfile that is itself an ignored file is taken first, so the budget
   // cannot drop the evidence an omission stands on.
@@ -739,6 +739,7 @@ export async function exportInputsArchive(input: {
     notStaged: record.notStaged.slice(0, MAX_LISTED_OMISSIONS),
     notStagedTotal: record.notStaged.length,
     classification: {
+      recipeVersion: 2,
       ...summary,
       // Roots that were never offered to the classifier, and offered roots that stayed, with the reason.
       protected: (classified.local?.protected ?? []).slice(0, MAX_LISTED_OMISSIONS),
@@ -865,6 +866,7 @@ async function classifyRoots(
   }[],
   denied: (path: string) => string | undefined,
   partial: ReadonlySet<string>,
+  maxFiles: number,
 ): Promise<{ readonly status: Decision["status"] | "not_requested"; readonly decision: Decision; readonly local?: LocalInventory }> {
   const none = (status: Decision["status"] | "not_requested", reason?: string) => ({
     status,
@@ -894,7 +896,7 @@ async function classifyRoots(
     return none("unavailable", "inventory_failed")
   }
   const stagedFiles = new Set(
-    fitting.filter(({ root, scanned }) => root.type === "file" && scanned.entries.length === 1).map(({ root }) => root.path),
+    fitting.filter(({ root, scanned }) => root.type === "file" && scanned.entries.length === 1).slice(0, maxFiles).map(({ root }) => root.path),
   )
   const capturedMarker = (marker: { readonly path: string }, source: "base_tree" | "staged_inputs") =>
     !denied(marker.path) && (source === "base_tree" || stagedFiles.has(marker.path))
@@ -902,15 +904,33 @@ async function classifyRoots(
     const decision = decide({ local, capturedMarker })
     return { status: decision.status, decision, local }
   }
-  let answer: Awaited<ReturnType<typeof requestClassification>>
+  let answer: { response?: import("./classification").ClassificationResponse | undefined; failure?: string | undefined }
   try {
-    answer = await requestClassification({ source: input.source, local, request: classifier.request })
+    const inspected = await inspectAndClassify({
+      source:input.source, initial:local, request:classifier.request, repository:classifier.repository,
+      baseTree:input.baseTree, denied, staged:fitting.flatMap(item => item.scanned.entries),
+      stagedBase:path.join(input.source,FROZEN_TREE_DIRNAME), retained:stagedFiles,
+    })
+    local = inspected.local
+    answer = inspected
   } catch (error) {
     if (error instanceof ClassificationDeferred) throw error.original
     answer = { failure: "classifier_error" }
   }
   const decision = decide({ local, response: answer.response, failure: answer.failure, capturedMarker })
-  return { status: decision.status, decision, local }
+  // Parse the model's shell without executing it. An invalid fragment cannot justify an omission.
+  const omit: typeof decision.omit[number][] = []
+  const kept = [...decision.kept]
+  for (const entry of decision.omit) {
+    let valid = false
+    try {
+      const child = Bun.spawn(["sh","-n"],{stdin:Buffer.from(entry.script),stdout:"ignore",stderr:"ignore",env:{PATH:"/usr/bin:/bin"}})
+      valid = await child.exited === 0
+    } catch { /* A platform without a POSIX parser keeps the original bytes. */ }
+    if (valid) omit.push(entry)
+    else kept.push({path:entry.path,reason:"invalid_restore_script"})
+  }
+  return {status:decision.status, decision:{...decision,omit,kept},local}
 }
 
 const EVENTS: readonly RecordedInput["event"][] = ["bound", "read", "attachment", "offered", "unrecorded", "recovered", "outcome"]

@@ -340,7 +340,7 @@ export class SnapshotCollector {
       if (!limits) return this.cancel(job, "collection_disabled")
       // Re-stage previously packaged inputs when the classifier or its advertised inventory limits change.
       const projection = job.kind === "inputs"
-        ? ["projected-gpt-v2", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
+        ? ["inspected-script-v5", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
         : ["projected-v1"]
       const policyDigest = createHash("sha256").update(JSON.stringify([...projection, ...[...limits.deniedPaths].sort()])).digest("hex")
       const staged = stagedMetadata(job)

@@ -159,15 +159,16 @@ async function project(options: { readonly markers?: boolean } = {}) {
   const staged = path.join(dir.path, "worktree-a")
   const directory = path.join(dir.path, "snapshots")
   if (options.markers !== false) {
-    await write(path.join(root, "package.json"), '{"name":"fixture"}\n')
+    await write(path.join(root, "package.json"), '{"name":"fixture","scripts":{"build":"vite build --outDir dist"}}\n')
     await write(path.join(root, "package-lock.json"), '{"lockfileVersion":3}\n')
-    await write(path.join(root, "services/api/pyproject.toml"), '[project]\nname = "api"\n')
+    await write(path.join(root, "services/api/requirements.txt"), "example==1.0.0\n")
   }
   await write(path.join(root, "src/index.js"), "console.log(1)\n")
   await write(path.join(root, "services/api/app.py"), "print(1)\n")
   // A file committed under a name the project otherwise ignores.
   await write(path.join(root, "generated/schema.sql"), "create table t (id int);\n")
   await write(path.join(root, ".gitignore"), "node_modules\n.venv\ndist\nlocal-data\nmixed\ngenerated/*.js\nlocal.db\n")
+  await write(path.join(root, "services/api/.gitignore"), "# service dependencies\n.venv/\n")
   git(root, ["init", "-q", "-b", "main"])
   git(root, ["add", "-A"])
   git(root, ["commit", "-q", "-m", "first"])
@@ -202,7 +203,7 @@ async function freeze(fixture: Project, turnID = "turn-1", entries: readonly Fre
   return inputsSource(fixture.directory, turnID)
 }
 
-type Answer = { readonly decision: "omit" | "keep"; readonly category?: string; readonly evidence?: readonly string[] }
+type Answer = { readonly decision: "omit" | "keep"; readonly category?: string; readonly script?: string; readonly evidence?: readonly string[] }
 
 /** What a control plane answers once the model decided, with marker paths turned into the inventory's IDs. */
 function classified(byPath: Record<string, Answer>) {
@@ -217,16 +218,24 @@ function classified(byPath: Record<string, Answer>) {
         id: candidate.id,
         decision: answer.decision,
         category: answer.category ?? "unknown",
-        evidence: (answer.evidence ?? []).map((marker) => inventory.markers.find((known) => known.path === marker)?.id ?? marker),
+        script: answer.script,
+        evidence: (answer.evidence ?? []).map((marker) => inventory.markers.find((known) => known.path === marker)?.id ?? "m999"),
       }
     }),
   })
 }
 
+function inspectThen(answer: (inventory: Inventory) => unknown) {
+  return (inventory: Inventory) => inventory.rounds?.length ? answer(inventory) : {
+    status:"inspect", model:CLASSIFIER_MODEL, inventoryDigest:inventoryDigest(inventory),
+    queries:["package-lock.json","package.json","services/api/requirements.txt"].map(path=>({op:"read",path})),
+  }
+}
+
 const NAMED: Record<string, Answer> = {
-  node_modules: { decision: "omit", category: "dependencies", evidence: ["package-lock.json"] },
-  "services/api/.venv": { decision: "omit", category: "virtual_environment", evidence: ["services/api/pyproject.toml"] },
-  dist: { decision: "omit", category: "build_output", evidence: ["package.json"] },
+  node_modules: { decision: "omit", category: "dependencies", script:"npm ci", evidence: ["package-lock.json","package.json"] },
+  "services/api/.venv": { decision: "omit", category: "virtual_environment", script:"cd services/api && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt", evidence: ["services/api/requirements.txt"] },
+  dist: { decision: "omit", category: "build_output", script:"npm run build", evidence: ["package-lock.json","package.json"] },
   "local-data": { decision: "keep", category: "unknown" },
 }
 
@@ -271,27 +280,16 @@ describe("staged inputs classification", () => {
     const source = await freeze(fixture)
     const before = { project: await listing(fixture.root, [".git"]), staged: await listing(fixture.staged), frozen: await listing(source) }
     const baseline = await packaged(fixture, source, "baseline")
-    const plane = controlPlane(fixture, classified(NAMED))
+    const plane = controlPlane(fixture, inspectThen(classified(NAMED)))
     const result = await packaged(fixture, source, "classified", plane.classifier)
 
-    // The request: relative candidate paths and the project files above them, and nothing else.
-    expect(plane.requests).toHaveLength(1)
-    expect(Object.keys(plane.requests[0]!).sort()).toEqual(["action", "chatID", "inventory", "projectID", "sourceID", "turnID"])
-    expect(plane.requests[0]!.inventory).toEqual({
-      version: 1,
-      candidates: [
-        { id: "c1", path: "dist", markers: ["m1", "m2"] },
-        { id: "c2", path: "local-data", markers: ["m1", "m2"] },
-        { id: "c3", path: "node_modules", markers: ["m1", "m2"] },
-        // The nested project's own manifest comes first.
-        { id: "c4", path: "services/api/.venv", markers: ["m3", "m1", "m2"] },
-      ],
-      markers: [
-        { id: "m1", path: "package-lock.json", kind: "lockfile" },
-        { id: "m2", path: "package.json", kind: "manifest" },
-        { id: "m3", path: "services/api/pyproject.toml", kind: "manifest" },
-      ],
-    })
+    expect(plane.requests).toHaveLength(2)
+    const initial = plane.requests[0]!.inventory as Inventory
+    expect(initial.candidates.map(c=>c.path)).toEqual(["dist","local-data","node_modules","services/api/.venv"])
+    expect(initial.markers).toEqual([])
+    expect(initial.rounds).toBeUndefined()
+    const inspected = plane.requests[1]!.inventory as Inventory
+    expect(inspected.rounds![0]![1]!.result).toContain("vite build")
     const sent = JSON.stringify(plane.requests[0])
     for (const absent of [fixture.dir.path, "left-pad", "customers", "site.py", "bundle.js", "lockfileVersion", "local.db", "mixed", "generated"]) {
       expect(sent).not.toContain(absent)
@@ -311,7 +309,7 @@ describe("staged inputs classification", () => {
 
     // The record in the downloadable archive: what was left out, why, and what cannot be assumed.
     const classification = result.meta.classification
-    expect(classification).toMatchObject({ status: "classified", model: "openai/gpt-oss-20b", offered: 4, omittedRoots: 3 })
+    expect(classification).toMatchObject({ status: "classified", model: "deepseek/deepseek-v4.1-flash-1017", offered: 4, omittedRoots: 3 })
     expect(classification.protected).toEqual([
       { path: "generated", reason: "tracked_content" },
       { path: "mixed", reason: "nested_repository" },
@@ -329,14 +327,14 @@ describe("staged inputs classification", () => {
       restoration: {
         verified: false,
         exactReproduction: "not_verified",
-        inputs: [{ path: "package-lock.json", kind: "lockfile", source: "base_tree" }],
+        script: "npm ci", inputs: [{ path: "package-lock.json", kind: "lockfile", source: "base_tree" },{path:"package.json",kind:"manifest",source:"base_tree"}],
       },
     })
     // No lockfile was cited for the virtual environment, so the archive says exact reproduction is unavailable.
     expect(omitted["services/api/.venv"].restoration).toMatchObject({
       verified: false,
       exactReproduction: "unavailable",
-      inputs: [{ path: "services/api/pyproject.toml", kind: "manifest", source: "base_tree" }],
+      inputs: [{ path: "services/api/requirements.txt", kind: "manifest", source: "base_tree" }],
     })
     expect(omitted["services/api/.venv"].restoration.limitations.join(" ")).toContain("exact reproduction is unavailable")
     expect(omitted.node_modules.restoration.limitations.join(" ")).toContain("nothing was regenerated")
@@ -349,9 +347,34 @@ describe("staged inputs classification", () => {
     expect(result.staged.diagnostics.entries).toBe(baseline.staged.diagnostics.entries - 10)
 
     // A storage decision only: the checkout, the contestant's worktree and the frozen copy are as they were.
-    const after = { project: await listing(fixture.root, [".git"]), staged: await listing(fixture.staged), frozen: await listing(source, [CLASSIFICATION_RECORD_NAME]) }
+    const after = { project: await listing(fixture.root, [".git"]), staged: await listing(fixture.staged), frozen: await listing(source, [CLASSIFICATION_RECORD_NAME,"classification-1.json"]) }
     expect(after).toEqual(before)
     expect(after.frozen.some((line) => line.includes("ignored/node_modules/left-pad/index.js"))).toBe(true)
+  })
+
+  test("inspection reads the pinned tree and frozen staged files, filters denied paths, and refuses links and traversal", async () => {
+    const fixture = await project()
+    const frozen = await freeze(fixture)
+    await write(path.join(fixture.root,"src/index.js"),"changed after battle")
+    await write(path.join(fixture.staged,"local-data/customers.csv"),"changed after battle")
+    const batches = [
+      [{op:"list",path:"."},{op:"read",path:"src/index.js"},{op:"read",path:"local-data/customers.csv"},{op:"read",path:"package.json"}],
+      [{op:"read",path:"node_modules/entry"},{op:"read",path:"../outside"},{op:"list",path:".git"},{op:"read",path:"/etc/passwd"}],
+    ]
+    const plane=controlPlane(fixture,inventory=>{
+      const queries=batches[inventory.rounds?.length ?? 0]
+      return queries ? {status:"inspect",model:CLASSIFIER_MODEL,inventoryDigest:inventoryDigest(inventory),queries} : classified({})(inventory)
+    })
+    const result=await packaged(fixture,frozen,"inspected",plane.classifier,["package.json"])
+    const final=(plane.requests.at(-1)!.inventory as Inventory)
+    const [first,second]=final.rounds!
+    expect(first![0]!.result).not.toContain("package.json")
+    expect(first![1]!.result).toContain("console.log(1)")
+    expect(first![2]!.result).toContain("Ada")
+    expect(first![3]!.result).toBe("unavailable")
+    expect(second!.every(q=>q.result==="unavailable")).toBe(true)
+    expect(final.markers.map(m=>m.path)).toEqual(["src/index.js"])
+    expect(result.meta.classification.omittedRoots).toBe(0)
   })
 
   test("keeps every root, with the same archive contents, when the classifier fails or answers badly", async () => {
@@ -416,10 +439,10 @@ describe("staged inputs classification", () => {
   test("asks once per inventory, stops after two failed requests, and defers without counting", async () => {
     const fixture = await project()
     const source = await freeze(fixture)
-    const answered = controlPlane(fixture, classified(NAMED))
+    const answered = controlPlane(fixture, inspectThen(classified(NAMED)))
     const first = await packaged(fixture, source, "first", answered.classifier)
     const again = await packaged(fixture, source, "again", answered.classifier)
-    expect(answered.requests).toHaveLength(1)
+    expect(answered.requests).toHaveLength(2)
     expect(again.lines).toEqual(first.lines)
     expect(again.meta.classification.omittedRoots).toBe(3)
 
@@ -454,9 +477,9 @@ describe("staged inputs classification", () => {
     const retained = { path: "local-data/customers.csv", verification: "unverified" }
     const dependency = { path: "node_modules/left-pad/index.js", verification: "unverified" }
     await writeFile(recordPath, JSON.stringify({ ...record, recovery: { ...recovery, files: [dependency, retained] } }))
-    const plane = controlPlane(fixture, classified(NAMED))
+    const plane = controlPlane(fixture, inspectThen(classified(NAMED)))
     const result = await packaged(fixture, source, "historical-classified", plane.classifier)
-    expect(plane.requests).toHaveLength(1)
+    expect(plane.requests).toHaveLength(2)
     expect(result.meta).toMatchObject({ recovered: true, recovery, classification: { status: "classified" } })
     expect(result.staged.diagnostics).toMatchObject({ recovered: true, classification: { omittedRoots: 3 } })
     expect(result.meta.recovery.files).toEqual([retained])
@@ -478,7 +501,7 @@ describe("staged inputs classification", () => {
       ],
       recovery: { kind: "historical", collectedAt: "2026-12-02" },
     }))
-    const plane = controlPlane(fixture, classified(NAMED))
+    const plane = controlPlane(fixture, inspectThen(classified(NAMED)))
     const result = await packaged(fixture, source, "partial-history", plane.classifier)
     const offered = plane.requests.flatMap((request) => (request.inventory as Inventory).candidates.map((candidate) => candidate.path))
     expect(offered).toContain("dist")
@@ -492,7 +515,7 @@ describe("staged inputs classification", () => {
   test("keeps a dependency folder when the projected base excludes its only project markers", async () => {
     const fixture = await project()
     const frozen = await freeze(fixture, "turn-1", [entry("node_modules", "directory")])
-    const plane = controlPlane(fixture, classified(NAMED))
+    const plane = controlPlane(fixture, inspectThen(classified(NAMED)))
     const deniedPaths = ["package.json", "package-lock.json"]
     const base = await exportTreeArchive({
       tree: fixture.baseTree,
@@ -505,25 +528,24 @@ describe("staged inputs classification", () => {
     expect(captured.some((file) => file.endsWith("src/index.js"))).toBe(true)
     expect(captured.some((file) => deniedPaths.some((name) => file.endsWith(name)))).toBe(false)
     const result = await packaged(fixture, frozen, "excluded-markers", plane.classifier, deniedPaths)
-    expect(plane.requests).toEqual([])
-    expect(result.meta.classification.protected).toContainEqual({ path: "node_modules", reason: "no_project_evidence" })
+    expect(plane.requests).toHaveLength(2)
+    expect(result.meta.classification.omittedRoots).toBe(0)
     expect(result.entries.some((entry) => entry.path.endsWith("/node_modules/left-pad/index.js"))).toBe(true)
   })
 
-  test("offers nothing without a project file above the root, or when the base tree cannot be read", async () => {
+  test("keeps folders without inspected evidence and handles an unreadable base tree", async () => {
     const bare = await project({ markers: false })
     const source = await freeze(bare)
-    const plane = controlPlane(bare, classified(NAMED))
+    const plane = controlPlane(bare, inspectThen(classified(NAMED)))
     const baseline = await packaged(bare, source, "baseline")
     const result = await packaged(bare, source, "no-markers", plane.classifier)
-    expect(plane.requests).toEqual([])
-    expect(result.meta.classification).toMatchObject({ status: "not_needed", offered: 0, omittedRoots: 0 })
-    expect(result.meta.classification.protected).toContainEqual({ path: "node_modules", reason: "no_project_evidence" })
+    expect(plane.requests).toHaveLength(2)
+    expect(result.meta.classification).toMatchObject({ status: "classified", omittedRoots: 0 })
     expect(result.lines).toEqual(baseline.lines)
 
     const fixture = await project()
     const frozen = await freeze(fixture)
-    const unreadable = controlPlane(fixture, classified(NAMED))
+    const unreadable = controlPlane(fixture, inspectThen(classified(NAMED)))
     const missing = await exportInputsArchive({
       source: frozen,
       baseTree: "1".repeat(40),
@@ -566,14 +588,14 @@ describe("staged inputs classification", () => {
     const baseline = await packaged(fixture, source, "baseline")
     // The model answers for what it was offered, and also tries to leave the checkpoint roots out:
     // by invented IDs, by using their paths as IDs, and with valid categories and markers.
-    const plane = controlPlane(fixture, (inventory) => {
+    const plane = controlPlane(fixture, inspectThen((inventory) => {
       const answer = classified(NAMED)(inventory)
       const tries = ["c5", "c6", "c7", "checkpoints", "checkpoint-500", "tmp-cache"]
       return {
         ...answer,
         decisions: [...answer.decisions, ...tries.map((id) => ({ id, decision: "omit", category: "cache", evidence: ["m1", "m2"] }))],
       }
-    })
+    }))
     const result = await packaged(fixture, source, "checkpoints", plane.classifier)
 
     // They were never offered, so no ID exists that an answer could name them by.
@@ -601,10 +623,10 @@ describe("staged inputs classification", () => {
     const inventory: Inventory = {
       version: 1,
       candidates: [
-        { id: "c1", path: "node_modules", markers: ["m1"] },
+        { id: "c1", path: "node_modules", markers: ["m1","m2"] },
         { id: "c2", path: "tmp/checkpoints", markers: ["m1"] },
       ],
-      markers: [{ id: "m1", path: "package-lock.json", kind: "lockfile" }],
+      markers: [{ id: "m1", path: "package-lock.json", kind: "lockfile" },{id:"m2",path:"package.json",kind:"manifest"}],
     }
     const local: LocalInventory = { inventory, digest: inventoryDigest(inventory), markerSource: new Map([["m1", "base_tree" as const]]), protected: [] }
     const decision = decide({
@@ -614,7 +636,7 @@ describe("staged inputs classification", () => {
         model: CLASSIFIER_MODEL,
         inventoryDigest: local.digest,
         decisions: [
-          { id: "c1", decision: "omit", category: "dependencies", evidence: ["m1"] },
+          { id: "c1", decision: "omit", category: "dependencies", script:"npm ci", evidence: ["m1","m2"] },
           { id: "c2", decision: "omit", category: "cache", evidence: ["m1"] },
         ],
       },
@@ -654,7 +676,7 @@ describe("staged inputs classification", () => {
           classification: { model: CLASSIFIER_MODEL, maxCandidates: 48, maxMarkers: 96 },
         })
       }
-      if (body.action === "classify") return Response.json(classified(NAMED)(body.inventory as Inventory))
+      if (body.action === "classify") return Response.json(inspectThen(classified(NAMED))(body.inventory as Inventory))
       if (body.action === "begin") {
         const captureID = `capture-${body.kind}`
         declared.set(captureID, body.bytes as number)
@@ -720,7 +742,7 @@ describe("staged inputs classification", () => {
       expect(await lstat(old.path).catch(() => undefined)).toBeUndefined()
       expect(local.snapshotJobs!.get(inputsJobID("turn-1"))!.state).toBe("done")
       const asked = calls.filter((call) => call.action === "classify")
-      expect(asked).toHaveLength(1)
+      expect(asked).toHaveLength(2)
       expect(asked[0]).toMatchObject({ sourceID: local.sourceID, turnID: "turn-1", chatID: "chat-1", projectID: "project-1" })
       expect(JSON.stringify(asked[0])).not.toContain(fixture.dir.path)
 

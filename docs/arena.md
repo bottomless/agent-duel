@@ -134,27 +134,24 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 `reads`, because ignored content is where a project keeps its credentials.
 
 <a id="regenerable-roots"></a>
-The `inputs` archive leaves out ignored roots that `openai/gpt-oss-20b` names as regenerable:
+The `inputs` archive leaves out ignored roots that `deepseek/deepseek-v4.1-flash-1017` names as regenerable:
 dependencies, a virtual environment, build output, a cache (`research-snapshot/classification.ts`).
 This changes what is stored and nothing else. The checkout, the contestants' worktrees and the
 frozen copy are only read, and the request runs in the collector's worker after the contestants
 started, never in the freeze a side waits for.
 
-- Only the model decides. No local rule names a dependency directory; the list of manifest and
-  lockfile names in that module selects what the model is shown. Do not add a name-based fallback:
-  without an answer every root is kept.
-- The desktop holds no model key. It sends the inventory to the signed-in control plane, which
-  checks the battle is the account's, asks the model, and stores one answer per inventory.
-- The request holds relative paths of candidate roots and of the manifests and lockfiles above
-  them. It never holds an absolute path, a file's content, a size or a digest.
-- A root is never offered when the base tree holds its path, when it holds a Git directory, or
-  when no manifest or lockfile sits above it. A root whose path names checkpoints (`checkpoints`,
-  `checkpoint-500`, `ckpt`), or that holds `.ipynb_checkpoints`, is kept whatever the model
-  answers: saved weights and a notebook's recovery copies cannot be built again, and they often
-  sit under a name such as `cache` or `tmp`. `checkpointPath` protects; it never decides an omission. An answer is refused unless it names an offered
-  root once, a listed category, and a marker offered for that root that the turn's captures hold.
+- The initial model message lists eligible ignored directories. DeepSeek requests directory
+  listings and text from the frozen Git tree and staged copy. A project can supply its own build
+  script without a recognized package manager. The reader applies snapshot exclusions and never
+  follows symlinks. External reads live in a separate artifact.
+- The signed-in control plane owns the model key and checks battle ownership on each round.
+  Replaying cached tool requests against a follow-up lets the collector detect changes in the
+  files DeepSeek inspected. Only matching observations reuse the next answer.
+- Tracked content, nested repositories, incomplete historical directories and checkpoints are
+  protected. Each omission needs a category, inspected files retained for replay, and a shell
+  fragment. If inspection or shell validation fails, the desktop keeps the affected data.
 - The archive's `classification` lists each omitted root with its entry counts, the files it was
-  judged from, and `restoration`. `restoration.verified` is always false: nothing was regenerated
+  judged from, and its selected setup operation in `restoration.script`. `restoration.verified` is always false: nothing was regenerated
   or compared. `exactReproduction` is `unavailable` when no lockfile was cited.
 
 The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
