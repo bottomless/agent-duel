@@ -689,6 +689,81 @@ describe("projectArenaActivityRows", () => {
     expect(rows[1]).toMatchObject({ kind: "segment", segment: last });
   });
 
+  it("keeps a long answer open when the run signs off with a short line after more work", () => {
+    const update = segment("update", text("Reading the code"), [
+      toolPart("read", { filePath: "a.ts" }),
+    ]);
+    const shortWrapUp = segment("wrap", text("w".repeat(416)), [
+      toolPart("bash", { command: "ls" }),
+    ]);
+    const answer = segment("answer", text("a".repeat(4538)), [
+      toolPart("bash", { command: "npm test" }),
+    ]);
+    const closing = segment("closing", text("c".repeat(119)));
+
+    const rows = projectArenaActivityRows([update, answer, shortWrapUp, closing], "complete");
+
+    expect(rows.map((row) => row.kind)).toEqual(["earlier", "segment", "segment", "segment"]);
+    expect(rows[0]?.kind === "earlier" ? rows[0].segments : []).toEqual([update]);
+    expect(rows[1]).toMatchObject({ kind: "segment", segment: answer });
+  });
+
+  it("keeps the answer open in an exchange a later message followed", () => {
+    const answer = segment("answer", text("a".repeat(1200)), [
+      toolPart("bash", { command: "git status" }),
+    ]);
+    const closing = segment("closing", text("Done."));
+
+    const rows = projectArenaActivityRows([answer, closing], "pending", undefined, {
+      superseded: true,
+    });
+
+    expect(rows.map((row) => row.kind)).toEqual(["segment", "segment"]);
+  });
+
+  it("keeps a long plan folded when much more work follows it", () => {
+    const plan = segment(
+      "plan",
+      text("p".repeat(2000)),
+      Array.from({ length: 6 }, () => toolPart("bash", { command: "npm test" })),
+    );
+    const summary = segment("summary", text("s".repeat(300)));
+
+    const rows = projectArenaActivityRows([plan, summary], "complete");
+
+    expect(rows.map((row) => row.kind)).toEqual(["earlier", "segment"]);
+    expect(rows[1]).toMatchObject({ kind: "segment", segment: summary });
+  });
+
+  it("does not count the work before the first text as work after the answer", () => {
+    const reads = Array.from({ length: 8 }, (_, n) => toolPart("read", { filePath: `f${n}.ts` }));
+    const segments = projectArenaActivitySegments(["work", "answer", "closing"], {
+      work: reads,
+      answer: [{ type: "text", text: "a".repeat(8641) }, toolPart("bash", { command: "ls" })],
+      closing: [{ type: "text", text: "c".repeat(184) }],
+    });
+
+    const rows = projectArenaActivityRows(segments, "complete");
+
+    expect(rows.map((row) => row.kind)).toEqual(["segment", "segment"]);
+    expect(rows[0]).toMatchObject({ kind: "segment", segment: segments[0] });
+  });
+
+  it("still folds short updates and texts that are not much longer than the last one", () => {
+    const update = segment("update", text("u".repeat(252)), [
+      toolPart("read", { filePath: "a.ts" }),
+    ]);
+    const similar = segment("similar", text("s".repeat(1500)), [
+      toolPart("bash", { command: "ls" }),
+    ]);
+    const final = segment("final", text("f".repeat(679)));
+
+    const rows = projectArenaActivityRows([update, similar, final], "complete");
+
+    expect(rows.map((row) => row.kind)).toEqual(["earlier", "segment"]);
+    expect(rows[1]).toMatchObject({ kind: "segment", segment: final });
+  });
+
   it("leaves a run with no final text, or only a final text, unfolded", () => {
     const workOnly = segment("work", null, [toolPart("bash", { command: "npm test" })]);
     expect(projectArenaActivityRows([workOnly], "error").map((row) => row.kind)).toEqual([

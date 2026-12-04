@@ -31,6 +31,8 @@ export interface ArenaActivitySegment {
   key: string;
   content: ArenaActivityPart | null;
   trailing: ArenaActivityPart[];
+  /** How many of `trailing` came before `content`: the work the first text took from above it. */
+  leading?: number;
 }
 
 function asRecord(value: unknown): UnknownRecord | undefined {
@@ -90,6 +92,7 @@ export function projectArenaActivitySegments(
         if (segments.length === 0 && current.trailing.length > 0) {
           leadingOwner = current;
           leadingCount = current.trailing.length;
+          current.leading = leadingCount;
         }
       } else if (current) {
         current.trailing.push(entry);
@@ -137,7 +140,7 @@ function settleFinalText(
   const above = [...before, ...(folded ? after : [])];
   if (above.length === 0) return segments;
   const rest = segments.slice(0, -1);
-  const finalText = { ...final, trailing: [] };
+  const finalText = { key: final.key, content: final.content, trailing: [] };
   const previous = rest.at(-1);
   if (before.length === 0 && previous) {
     return [
@@ -158,6 +161,58 @@ export type ArenaActivityRow =
   | { kind: "segment"; key: string; segment: ArenaActivitySegment };
 
 /**
+ * A text this long, this many times the closing line, with at most this much work after it, is the
+ * answer rather than an update. A long text followed by more work than that is a plan.
+ */
+const ANSWER_MIN_CHARS = 300;
+const ANSWER_CLOSING_RATIO = 3;
+const ANSWER_MAX_WORK_AFTER = 5;
+
+function segmentTextLength(segment: ArenaActivitySegment): number {
+  const text = asRecord(segment.content?.part)?.text;
+  return typeof text === "string" ? text.trim().length : 0;
+}
+
+/** Work steps between a segment's text and the text at `to`, leaving out work done before it. */
+function workAfter(segments: readonly ArenaActivitySegment[], from: number, to: number): number {
+  let count = 0;
+  for (let index = from; index < to; index += 1) {
+    const segment = segments[index];
+    const trailing =
+      index === from ? segment.trailing.slice(segment.leading ?? 0) : segment.trailing;
+    count += trailing.filter((entry) => arenaPartIsWork(entry.part)).length;
+  }
+  return count;
+}
+
+/**
+ * Where a settled exchange stops folding: its last text, unless that text is a short closing line
+ * after a much longer one. Some models write the full answer, run one more check and sign off with a
+ * line such as "All checks pass."; folding everything before that line hides the answer being
+ * judged. Then the longest such text is the answer, and the pane stays open from there.
+ */
+function answerSegmentIndex(segments: readonly ArenaActivitySegment[]): number {
+  const texts = segments.flatMap((segment, index) =>
+    segment.content !== null && partIsTextUpdate(segment.content.part) ? [index] : [],
+  );
+  const last = texts.at(-1);
+  if (last === undefined) return -1;
+  const closing = segmentTextLength(segments[last]);
+  let answer = last;
+  let answerLength = 0;
+  for (const index of texts.slice(0, -1)) {
+    const length = segmentTextLength(segments[index]);
+    if (length < ANSWER_MIN_CHARS || length < ANSWER_CLOSING_RATIO * closing) continue;
+    if (workAfter(segments, index, last) > ANSWER_MAX_WORK_AFTER) continue;
+    if (length > answerLength) {
+      answer = index;
+      answerLength = length;
+    }
+  }
+  return answer;
+}
+
+/**
  * A group a later message followed is settled even while the run answers that message, so a
  * follow-up does not reopen the exchanges before it.
  */
@@ -168,11 +223,7 @@ export function projectArenaActivityRows(
   options: { superseded?: boolean } = {},
 ): ArenaActivityRow[] {
   const settled = options.superseded === true || runState !== "pending";
-  const foldBefore = settled
-    ? segments.findLastIndex(
-        (segment) => segment.content !== null && partIsTextUpdate(segment.content.part),
-      )
-    : -1;
+  const foldBefore = settled ? answerSegmentIndex(segments) : -1;
   const rows: ArenaActivityRow[] = [];
   let earlier: ArenaActivitySegment[] = [];
   const flushEarlier = () => {

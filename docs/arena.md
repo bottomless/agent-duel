@@ -371,7 +371,10 @@ presenting partial evidence as a complete result.
 While the contestants work, each pane reads its thread with inline activity groups, controlled by
 `toolCallDetailLevel`. Once a contestant finishes, fold the work before its final text into one
 collapsed row, such as **Read 1 file · Ran 1 command**, so the pane ends on the answer being judged.
-Opening it restores the updates and work; questions and subagents keep their own rows in place.
+Some models write the full answer, run one more check and sign off with a short line. When the
+final text is that kind of closing line after a much longer text with little work between them,
+the longer text is the answer and the fold stops above it (`answerSegmentIndex`).
+Opening the row restores the updates and work; questions and subagents keep their own rows in place.
 Follow-ups keep completed exchanges folded. Replies share the chat's Markdown renderer, including
 local images and file links. After a vote, the applied side reads those files from the chat's
 workspace; a removed side cannot read its old worktree. Images larger than 25 MiB show as
