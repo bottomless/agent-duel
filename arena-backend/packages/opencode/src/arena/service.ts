@@ -10946,130 +10946,158 @@ export const layer: Layer.Layer<
         Side,
         { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string }
       >()
-      yield* Effect.forEach(
-        runs,
-        (saved) =>
-          Effect.gen(function* () {
-            const runtime: SideRuntime = {
-              side: saved.side,
-              turnID: saved.turnID,
-              runID: saved._id,
-              sessionID: SessionID.make(saved.rootSessionID),
-              worktree: { name: `turn-${turn.turnIndex}-${saved.side}`, directory: saved.worktree },
-              assignment: saved.assignment,
+      const recoverRun = (saved: RunDocument) =>
+        Effect.gen(function* () {
+          const runtime: SideRuntime = {
+            side: saved.side,
+            turnID: saved.turnID,
+            runID: saved._id,
+            sessionID: SessionID.make(saved.rootSessionID),
+            worktree: { name: `turn-${turn.turnIndex}-${saved.side}`, directory: saved.worktree },
+            assignment: saved.assignment,
+          }
+          // A side that already finished or settled keeps its result, state, and timing.
+          // Overwriting it on stop-recovery or restart wiped out a completed side's outcome.
+          const settledState =
+            saved.runState === "complete" || saved.runState === "error" || saved.runState === "stopped"
+          if (saved.finalizedAt || (settledState && saved.archiveComplete === true && !!saved.finalCommit)) {
+            if (!saved.finalizedAt) {
+              const selectable =
+                saved.selectable === true ||
+                (saved.runState === "complete" && !!saved.finalCommit && !!saved.finalTree && !!saved.permanentRef)
+              yield* promise(() => store.updateRun(saved._id, { selectable, finalizedAt: new Date() }))
+              yield* promise(() =>
+                store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
+              )
             }
-            // A side that already finished or settled keeps its result, state, and timing.
-            // Overwriting it on stop-recovery or restart wiped out a completed side's outcome.
-            const settledState =
-              saved.runState === "complete" || saved.runState === "error" || saved.runState === "stopped"
-            if (saved.finalizedAt || (settledState && saved.archiveComplete === true && !!saved.finalCommit)) {
-              if (!saved.finalizedAt) {
-                const selectable =
-                  saved.selectable === true ||
-                  (saved.runState === "complete" && !!saved.finalCommit && !!saved.finalTree && !!saved.permanentRef)
-                yield* promise(() => store.updateRun(saved._id, { selectable, finalizedAt: new Date() }))
-                yield* promise(() =>
-                  store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
-                )
-              }
-              if (!stoppedTurn && saved.finalCommit && turn.comparisonState !== "complete") {
-                const input = yield* comparisonInput(store, turn, saved.side).pipe(Effect.option)
-                if (Option.isSome(input)) recovered.set(saved.side, input.value)
-              }
-              return
+            if (!stoppedTurn && saved.finalCommit && turn.comparisonState !== "complete") {
+              const input = yield* comparisonInput(store, turn, saved.side).pipe(Effect.option)
+              if (Option.isSome(input)) recovered.set(saved.side, input.value)
             }
+            return
+          }
 
-            yield* closeInterruptedResponses(saved)
-            const fallbackState: RunDocument["runState"] = stoppedTurn ? "stopped" : "interrupted"
-            const nextState: RunDocument["runState"] = settledState ? saved.runState : fallbackState
-            const interrupted = stoppedTurn ? undefined : "Arena process restarted while the contestant was executing"
-            const nextError = settledState ? saved.error : interrupted
-            const result = saved.finalCommit
-              ? yield* Effect.gen(function* () {
-                  if (!settledState) {
-                    yield* promise(() =>
-                      store.updateRun(saved._id, {
-                        runState: nextState,
-                        durationMs: null,
-                        ...(nextError ? { error: nextError } : {}),
-                        completedAt: saved.completedAt ?? new Date(),
-                      }),
-                    )
-                  }
-                  const archived = yield* trackOperation(
-                    store,
-                    turn._id,
-                    "archiving_transcripts",
-                    archive(store, turn, runtime, nextState, nextError),
+          yield* closeInterruptedResponses(saved)
+          const fallbackState: RunDocument["runState"] = stoppedTurn ? "stopped" : "interrupted"
+          const nextState: RunDocument["runState"] = settledState ? saved.runState : fallbackState
+          const interrupted = stoppedTurn ? undefined : "Arena process restarted while the contestant was executing"
+          const nextError = settledState ? saved.error : interrupted
+          const result = saved.finalCommit
+            ? yield* Effect.gen(function* () {
+                if (!settledState) {
+                  yield* promise(() =>
+                    store.updateRun(saved._id, {
+                      runState: nextState,
+                      durationMs: null,
+                      ...(nextError ? { error: nextError } : {}),
+                      completedAt: saved.completedAt ?? new Date(),
+                    }),
                   )
-                  return { result: { finalCommit: saved.finalCommit! }, ...archived }
-                })
-              : yield* finalizeSide(
+                }
+                const archived = yield* trackOperation(
                   store,
-                  turn,
-                  runtime,
-                  !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
-                  true,
-                  nextState,
+                  turn._id,
+                  "archiving_transcripts",
+                  archive(store, turn, runtime, nextState, nextError),
                 )
-            const refreshed = yield* promise(() => store.run(saved._id))
-            const selectable =
-              nextState === "complete" && !!refreshed?.finalCommit && !!refreshed.finalTree && !!refreshed.permanentRef
-            yield* promise(() => store.updateRun(saved._id, { selectable, finalizedAt: new Date() }))
-            yield* promise(() =>
-              store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
-            )
-            recovered.set(saved.side, result)
-          }).pipe(
-            Effect.catchCause((cause) =>
-              Effect.gen(function* () {
-                if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
-                yield* promise(() =>
-                  store.updateRun(saved._id, {
-                    ...(saved.runState === "pending"
-                      ? { runState: stoppedTurn ? "stopped" : "interrupted", durationMs: null }
-                      : {}),
-                    selectable: false,
-                    ...(!saved.finalCommit ? { applicability: "blocked" as const } : {}),
-                    error: saved.error ?? `${RESULT_NOT_SAVED_MESSAGE}\n${finalizationErrorDetail(cause)}`,
-                    completedAt: saved.completedAt ?? new Date(),
-                    finalizedAt: new Date(),
-                  }),
-                )
-                yield* promise(() =>
-                  store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable: false, at: new Date() }),
-                )
-                yield* Effect.logWarning("Arena could not archive an interrupted side", {
-                  turnID: turn._id,
-                  runID: saved._id,
-                  cause,
-                })
-              }),
-            ),
-          ),
-        { concurrency: 2, discard: true },
-      )
-      yield* promise(() => store.transitionTurn(turn._id, "awaiting_stop_resolution"))
-      const a = recovered.get("a")
-      const b = recovered.get("b")
-      if (!stoppedTurn && a && b && turn.comparisonState !== "complete") {
-        yield* startUtility(store, turn, a, b, canonical).pipe(
+                return { result: { finalCommit: saved.finalCommit! }, ...archived }
+              })
+            : yield* finalizeSide(
+                store,
+                turn,
+                runtime,
+                !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
+                true,
+                nextState,
+              )
+          const refreshed = yield* promise(() => store.run(saved._id))
+          const selectable =
+            nextState === "complete" && !!refreshed?.finalCommit && !!refreshed.finalTree && !!refreshed.permanentRef
+          yield* promise(() => store.updateRun(saved._id, { selectable, finalizedAt: new Date() }))
+          yield* promise(() =>
+            store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
+          )
+          recovered.set(saved.side, result)
+        }).pipe(
           Effect.catchCause((cause) =>
-            promise(() => store.updateTurn(turn._id, { comparisonState: "failed" })).pipe(
-              Effect.andThen(
-                Effect.logWarning("Arena interrupted comparison failed", {
-                  turnID: turn._id,
-                  cause,
+            Effect.gen(function* () {
+              if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
+              yield* promise(() =>
+                store.updateRun(saved._id, {
+                  ...(saved.runState === "pending"
+                    ? { runState: stoppedTurn ? "stopped" : "interrupted", durationMs: null }
+                    : {}),
+                  selectable: false,
+                  ...(!saved.finalCommit ? { applicability: "blocked" as const } : {}),
+                  error: saved.error ?? `${RESULT_NOT_SAVED_MESSAGE}\n${finalizationErrorDetail(cause)}`,
+                  completedAt: saved.completedAt ?? new Date(),
+                  finalizedAt: new Date(),
                 }),
+              )
+              yield* promise(() =>
+                store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable: false, at: new Date() }),
+              )
+              yield* Effect.logWarning("Arena could not archive an interrupted side", {
+                turnID: turn._id,
+                runID: saved._id,
+                cause,
+              })
+            }),
+          ),
+        )
+      const settle = Effect.gen(function* () {
+        yield* promise(() => store.transitionTurn(turn._id, "awaiting_stop_resolution"))
+        const a = recovered.get("a")
+        const b = recovered.get("b")
+        if (!stoppedTurn && a && b && turn.comparisonState !== "complete") {
+          yield* startUtility(store, turn, a, b, canonical).pipe(
+            Effect.catchCause((cause) =>
+              promise(() => store.updateTurn(turn._id, { comparisonState: "failed" })).pipe(
+                Effect.andThen(
+                  Effect.logWarning("Arena interrupted comparison failed", {
+                    turnID: turn._id,
+                    cause,
+                  }),
+                ),
               ),
             ),
+            unlimitGit,
+            Effect.forkIn(scope),
+          )
+        } else if (stoppedTurn || !a || !b) {
+          yield* promise(() => store.updateTurn(turn._id, { comparisonState: interruptedComparisonState(turn) }))
+        }
+      })
+      // A side that ended on its own before the Stop, and whose result is not saved yet, saves it
+      // without the Git limit (`SavesOwnResult`). Every Arena request waits for restart recovery, so
+      // that save runs after it, in the turn's own work: the battle stays in recovery, which reads
+      // as stopping with Discard open, until the save ends.
+      const ownResult = (saved: RunDocument) =>
+        stoppedTurn &&
+        !saved.finalizedAt &&
+        !saved.finalCommit &&
+        (saved.runState === "complete" || saved.runState === "error")
+      yield* Effect.forEach(
+        runs.filter((saved) => !ownResult(saved)),
+        recoverRun,
+        { concurrency: 2, discard: true },
+      )
+      const later = runs.filter(ownResult)
+      if (later.length === 0) return yield* settle
+      yield* forkTurnWork(
+        turn._id,
+        Effect.forEach(later, (saved) => savingOwnResult(turn._id, recoverRun(saved)), {
+          concurrency: 2,
+          discard: true,
+        }).pipe(
+          Effect.andThen(settle),
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logWarning("Arena could not finish recovering a stopped battle", { turnID: turn._id, cause }),
           ),
-          unlimitGit,
-          Effect.forkIn(scope),
-        )
-      } else if (stoppedTurn || !a || !b) {
-        yield* promise(() => store.updateTurn(turn._id, { comparisonState: interruptedComparisonState(turn) }))
-      }
+        ),
+      )
     }, limitGit)
 
     /**

@@ -1752,10 +1752,12 @@ actually verified. Use one utility request; increase evidence quality before add
   finished or failed, is the exception: its save waits for Git however long it takes
   (`SavesOwnResult`), and the watchdog waits for that save before it judges the stop. On a large or
   synced repository the save can take minutes, and the limit threw finished results away. Discard
-  stays open while it waits. Restart recovery keeps the limit even for such a side, because every
-  Arena request waits for recovery, and a hung step there would block them all before they reach
-  the stopped battle. A running battle waits for Git however long it takes; a limit there failed
-  sides whose `git add` was slow. Work that recovery starts and leaves
+  stays open while it waits. When the engine restarts during that save, recovery saves the side
+  again after everything else, in the turn's own work: every Arena request waits for recovery, and
+  a hung step there would block them all before they reach the stopped battle. The battle stays in
+  `interrupted_recovery`, which reads as stopping with Discard open, until the save ends. A running
+  battle waits for Git however long it takes; a limit there failed sides whose `git add` was slow.
+  Work that recovery starts and leaves
   running, such as a resumed battle or a spare pair, waits too (`unlimitGit`). Opening a folder
   reads its Git layout, so bound that under the same rule and leave the load running. Do not answer
   for Git on a timeout: a folder recorded as not a repository stays that way until the engine
