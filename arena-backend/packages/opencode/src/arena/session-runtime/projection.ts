@@ -297,8 +297,17 @@ const assistantEntry = (
   ),
 })
 
+const COMPACTION_SUMMARY_SUFFIX = "_summary"
+
 /** The ID of the summary entry a compaction projects to. It sorts right after its request's ID. */
-const compactionSummaryID = (id: SessionMessage.ID) => SessionV1.MessageID.make(`${id}_summary`)
+const compactionSummaryID = (id: SessionMessage.ID) => SessionV1.MessageID.make(`${id}${COMPACTION_SUMMARY_SUFFIX}`)
+
+/**
+ * The stored message a projected ID names. A compaction's summary entry has no row of its own: an edit
+ * addressed to it reaches the compaction message, which V1 edits leave as it is.
+ */
+export const storedMessageID = (id: string) =>
+  id.endsWith(COMPACTION_SUMMARY_SUFFIX) ? id.slice(0, -COMPACTION_SUMMARY_SUFFIX.length) : id
 
 /** A row a compaction projects to: its request or its summary. Neither is the side's own turn. */
 export const isCompactionEntry = (entry: ArenaTranscriptEntry) =>

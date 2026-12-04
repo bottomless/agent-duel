@@ -599,8 +599,10 @@ Product decisions that are settled, so they do not get relitigated per feature:
   failed. The summary is the contestant's own text with no reasoning, so it reveals no more than
   its answer. Keep the synthetic continuation prompt out of the conversation; it is not a message
   from the voter. Resume the contestant's visible work after the status.
-- A battle send reaches both contestants as a prompt, so the composer leaves OpenCode's `/compact`
-  and `/summarize` out of its menu there and refuses them typed (`arenaBattleCommandError`).
+- A battle send reaches both contestants as a prompt, so every composer that can start one (a
+  battle chat, New Chat, a new chat tab) leaves OpenCode's `/compact` and `/summarize` out of its
+  menu and refuses them typed (`arenaBattleCommandError`). New Chat refuses before it creates the
+  chat.
 - Questions stay in the conversation after submission, with each answer beneath its prompt.
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible

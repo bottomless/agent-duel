@@ -132,7 +132,11 @@ import {
   arenaDraftPreferenceKey,
   type ArenaThinkingLevel,
 } from "@/arena/constants";
-import { arenaComposerMaxImages } from "@/arena/composer-state";
+import {
+  ARENA_BATTLE_HIDDEN_COMMANDS,
+  arenaBattleCommandError,
+  arenaComposerMaxImages,
+} from "@/arena/composer-state";
 import {
   copyArenaPreferences,
   getArenaPreferences,
@@ -1537,6 +1541,11 @@ export function NewWorkspaceScreen({
           return;
         }
 
+        // Refused before the workspace exists, so the refusal leaves no empty chat behind.
+        const commandError = arenaPreferences.battleMode
+          ? arenaBattleCommandError(payload.text)
+          : null;
+        if (commandError) throw new Error(commandError);
         setPendingAction("chat");
         await runCreateChatAgent({
           payload,
@@ -1569,6 +1578,7 @@ export function NewWorkspaceScreen({
     },
     [
       arenaPreferenceKey,
+      arenaPreferences.battleMode,
       chatDraft.clear,
       client,
       composerState,
@@ -1712,6 +1722,7 @@ export function NewWorkspaceScreen({
           commandDraft={composerState?.commandDraft}
           agentControls={agentControlsWithDisabled}
           maxImages={arenaComposerMaxImages(arenaPreferences.battleMode)}
+          hiddenCommands={arenaPreferences.battleMode ? ARENA_BATTLE_HIDDEN_COMMANDS : undefined}
         />
         {pluginsBanner}
         {errorMessage ? <Text style={styles.errorText}>{errorMessage}</Text> : null}

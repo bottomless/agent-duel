@@ -58,7 +58,11 @@ import {
   arenaDraftPreferenceKey,
   type ArenaThinkingLevel,
 } from "@/arena/constants";
-import { arenaComposerMaxImages } from "@/arena/composer-state";
+import {
+  ARENA_BATTLE_HIDDEN_COMMANDS,
+  arenaBattleCommandError,
+  arenaComposerMaxImages,
+} from "@/arena/composer-state";
 import { canStartBattleOnChat } from "@/arena/conflict-guard";
 import {
   copyArenaPreferences,
@@ -540,6 +544,10 @@ export function WorkspaceDraftComposer({
       if (arenaPreferences.battleMode && !text.trim()) {
         return "Enter a prompt to start the battle.";
       }
+      if (arenaPreferences.battleMode) {
+        const commandError = arenaBattleCommandError(text);
+        if (commandError) return commandError;
+      }
       if (!text && !shouldAllowEmptyDraftText({ allowsEmptyAutoSubmit, attachments })) {
         return "Enter a prompt to start the agent.";
       }
@@ -777,6 +785,7 @@ export function WorkspaceDraftComposer({
           agentControls={composerAgentControls}
           isCompactLayout={isCompactComposerLayout}
           maxImages={arenaComposerMaxImages(arenaPreferences.battleMode)}
+          hiddenCommands={arenaPreferences.battleMode ? ARENA_BATTLE_HIDDEN_COMMANDS : undefined}
         />
         {pluginsBanner}
       </View>

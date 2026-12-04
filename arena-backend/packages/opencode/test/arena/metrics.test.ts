@@ -410,6 +410,24 @@ describe("ArenaMetrics summary", () => {
     expect(textMessageCount([])).toBe(0)
     expect(textMessageCount("not a transcript")).toBe(0)
   })
+
+  test("leaves a compaction's summary out of the replies and the final answer", () => {
+    const transcript = [
+      {
+        messages: [
+          { info: { id: "m1", role: "user" }, parts: [{ type: "text", text: "do the thing" }] },
+          { info: { id: "m2", role: "assistant" }, parts: [{ type: "text", text: "Added the endpoint." }] },
+          { info: { id: "m3", role: "user" }, parts: [{ type: "compaction", auto: true }] },
+          {
+            info: { id: "m3_summary", role: "assistant", summary: true },
+            parts: [{ type: "text", text: "## Objective\n- Add the endpoint" }],
+          },
+        ],
+      },
+    ]
+    expect(textMessageCount(transcript)).toBe(1)
+    expect(finalAssistantText(transcript)).toBe("Added the endpoint.")
+  })
 })
 
 const assignment = {

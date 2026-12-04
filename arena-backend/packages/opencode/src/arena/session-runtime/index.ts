@@ -34,7 +34,15 @@ import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { failedAnswer, isCompactionEntry, pendingMessage, project, projectSession, partID } from "./projection"
+import {
+  failedAnswer,
+  isCompactionEntry,
+  pendingMessage,
+  project,
+  projectSession,
+  partID,
+  storedMessageID,
+} from "./projection"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
@@ -576,7 +584,10 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           )
 
       const updateMessage = Effect.fn("ArenaSession.updateMessage")(function* (message: ArenaMessageInfo) {
-        const current = yield* getCanonical(currentSessionID(message.sessionID), currentMessageID(message.id))
+        const current = yield* getCanonical(
+          currentSessionID(message.sessionID),
+          currentMessageID(storedMessageID(message.id)),
+        )
         if (message.role === "assistant" && current.type === "assistant") {
           const updated: SessionMessage.Assistant = {
             ...current,
@@ -616,7 +627,10 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
       })
 
       const updatePart = Effect.fn("ArenaSession.updatePart")(function* (part: ArenaPart) {
-        const current = yield* getCanonical(currentSessionID(part.sessionID), currentMessageID(part.messageID))
+        const current = yield* getCanonical(
+          currentSessionID(part.sessionID),
+          currentMessageID(storedMessageID(part.messageID)),
+        )
         if (current.type === "assistant") {
           const index = Number(part.id.slice(part.id.lastIndexOf("_") + 1))
           const content = current.content.map((item, itemIndex) =>
