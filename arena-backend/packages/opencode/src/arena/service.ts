@@ -1626,6 +1626,10 @@ export const layer: Layer.Layer<
     const mover = yield* MoveSessionService
     const locations = yield* LocationServiceMap.Service
     const scope = yield* Scope.Scope
+    // Runs outside a caller's fiber in the service's own context, which carries the daemon's file
+    // logger (`OPENCODE_LOG_FILE`). A bare `Effect.runPromise` starts from Effect's defaults, whose
+    // console logger writes to an engine stdout nothing keeps.
+    const runInService = Effect.runPromiseWith(yield* Effect.context<never>())
     const operationTrackers = new WeakMap<Store, ReturnType<typeof createArenaOperationTracker>>()
     const operationTrackerFor = (store: Store) => {
       const existing = operationTrackers.get(store)
@@ -1849,7 +1853,7 @@ export const layer: Layer.Layer<
     const available = Effect.fn("Arena.available")(function* () {
       if (!enabled()) return yield* Effect.fail(new Error("Arena mode is disabled"))
       const store = yield* getStore
-      yield* promise(() => recoverOnce(() => Effect.runPromise(recoverInterrupted(store).pipe(limitGit))))
+      yield* promise(() => recoverOnce(() => runInService(recoverInterrupted(store).pipe(limitGit))))
       return store
     })
 

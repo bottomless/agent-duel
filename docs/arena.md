@@ -2201,7 +2201,10 @@ Use `$PASEO_HOME/engine.log` for the V2 engine's INFO diagnostics. The daemon se
 through `OPENCODE_LOG_FILE` in both source and packaged launches. Without that hook, the Arena
 host keeps its console logging. The file keeps the existing 50 MiB bound and trims to about
 25 MiB in place; crash reports attach its tail. Process command payloads are omitted from this file.
-Direct console warnings still go to the daemon log.
+Direct console warnings still go to the daemon log. The file logger lives in the route graph's
+context, so run detached work with `runInService` in `arena/service.ts`: a bare `Effect.runPromise`
+starts from Effect's defaults and logs to an engine stdout nothing keeps. Startup recovery did, and
+every line from it and the work it forks was lost.
 
 Diagnose deadlines with these logs and the proxy's `streamProgress` timestamps
 (`arena/proxy.ts`). Compare chunk receipt, response end, artifact saving, and closure: a stream
