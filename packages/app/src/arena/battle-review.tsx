@@ -31,6 +31,7 @@ import { comparisonRevision } from "./comparison-visibility";
 import { useArenaFileDiff } from "./file-diff-query";
 import { InlineFileDiff, openChangesFiles, toggleChangesFile } from "./inline-file-diff";
 import { useArenaReviewState, useArenaReviewStore, type ArenaReviewTab } from "./review-state";
+import { SummaryDetails } from "./summary-details";
 import { VerdictBody, VerdictFold } from "./verdict-body";
 import { ArenaSegmentedSwitch } from "./segmented-switch";
 import { parseSummaryColumns } from "./summary-columns";
@@ -318,6 +319,8 @@ function reviewHasNothingToShow(input: {
  * still at it.
  */
 export function BattleReview({
+  workspaceId,
+  chatReady,
   serverId,
   agentId,
   turnId,
@@ -334,6 +337,8 @@ export function BattleReview({
   onRetryDiff,
   retryingDiff,
 }: {
+  workspaceId: string;
+  chatReady: boolean;
   serverId: string;
   agentId: string;
   turnId: string;
@@ -362,7 +367,7 @@ export function BattleReview({
   const openStoreFile = useArenaReviewStore((state) => state.openFile);
   const setShownTab = useArenaReviewStore((state) => state.setShownTab);
   // The summary tab exists while one side works, so the voter knows the summary is coming.
-  const tabs = summaryAvailable || waitingFor !== null;
+  const tabs = chatReady || summaryAvailable || waitingFor !== null;
   // The summary is the first tab whenever there is one; a reader's pick stands.
   const tab: ArenaReviewTab = chosen.tab ?? (tabs ? "verdict" : "changes");
   // Until the reader picks, the file the card already opened stays open: the default moves to the
@@ -417,13 +422,15 @@ export function BattleReview({
   const shownTab: ArenaReviewTab = tab === "verdict" && tabs ? "verdict" : "changes";
   const showChanges = shownTab === "changes";
   const showLayoutControl = showChanges;
-  const hidden = reviewHasNothingToShow({
-    waitingFor,
-    summaryAvailable,
-    treesEqual: diff?.treesEqual === true,
-    rowCount: rows.length,
-    failed: Boolean(diffError),
-  });
+  const hidden =
+    !chatReady &&
+    reviewHasNothingToShow({
+      waitingFor,
+      summaryAvailable,
+      treesEqual: diff?.treesEqual === true,
+      rowCount: rows.length,
+      failed: Boolean(diffError),
+    });
   useEffect(() => {
     if (!hidden) setShownTab(turnId, shownTab);
   }, [hidden, setShownTab, shownTab, turnId]);
@@ -444,15 +451,25 @@ export function BattleReview({
     content = <WaitingSummary />;
   } else if (shownTab === "verdict") {
     content = (
-      <Verdict
+      <SummaryDetails
+        serverId={serverId}
+        workspaceId={workspaceId}
+        agentId={agentId}
         turnId={turnId}
-        pending={summaryPending}
-        output={comparison?.output ?? null}
-        comparison={comparison}
-        failed={summaryFailed}
-        retrying={retrying}
-        onRetry={onRetry}
-      />
+        diff={diff}
+        chatReady={chatReady}
+        empty={!summaryAvailable}
+      >
+        <Verdict
+          turnId={turnId}
+          pending={summaryPending}
+          output={comparison?.output ?? null}
+          comparison={comparison}
+          failed={summaryFailed}
+          retrying={retrying}
+          onRetry={onRetry}
+        />
+      </SummaryDetails>
     );
   } else {
     content = (

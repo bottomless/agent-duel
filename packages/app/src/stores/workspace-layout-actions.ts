@@ -242,6 +242,7 @@ const SIDE_PANEL_TAB_KINDS: ReadonlySet<WorkspaceTabTarget["kind"]> = new Set<
 >([
   "new_tab",
   "provider_subagent",
+  "arena_summary",
   "setup",
   "terminal",
   "arena_terminal",

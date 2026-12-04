@@ -8,6 +8,7 @@ export interface ConfirmDialogChoices {
 export interface ConfirmDialogInput {
   title: string;
   message: string;
+  actions?: readonly { id: string; label: string }[];
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;
@@ -81,6 +82,16 @@ export function confirmDialogWithChoice(
       pending: [...state.pending, { request, resolve: answer }],
     }));
   });
+}
+
+export async function choiceDialog(input: {
+  title: string;
+  message: string;
+  choices: readonly [{ id: string; label: string }, ...{ id: string; label: string }[]];
+}): Promise<string | null> {
+  const { choices, ...dialog } = input;
+  const answer = await confirmDialogWithChoice({ ...dialog, actions: choices });
+  return answer.choice ?? null;
 }
 
 export function answerConfirmDialog(id: number, confirmed: boolean, choice?: string): void {

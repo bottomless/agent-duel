@@ -1,3 +1,4 @@
+import type { ConversationDocument, MessageDocument, CallDocument } from "./summarizer/schema"
 import { MongoClient, MongoServerError, type Db } from "mongodb"
 import { inheritSingleAgentTurns, inheritTurns, MAX_FORK_DEPTH } from "./fork-lineage"
 import {
@@ -213,6 +214,9 @@ export class Store {
   readonly rawEvents: ArenaCollection<RawEventDocument>
   readonly sessionArchives: ArenaCollection<SessionArchiveDocument>
   readonly artifacts: ArenaCollection<ArtifactDocument>
+  readonly summaryConversations: ArenaCollection<ConversationDocument>
+  readonly summaryMessages: ArenaCollection<MessageDocument>
+  readonly summaryCalls: ArenaCollection<CallDocument>
   readonly comparisons: ArenaCollection<ComparisonDocument>
   readonly reviewEvents: ArenaCollection<ReviewEventDocument>
   readonly battleMetrics: ArenaCollection<BattleMetricsDocument>
@@ -233,6 +237,9 @@ export class Store {
     this.rawEvents = this.db.collection<RawEventDocument>("rawEvents")
     this.sessionArchives = this.db.collection<SessionArchiveDocument>("sessionArchives")
     this.artifacts = this.db.collection<ArtifactDocument>("artifacts")
+    this.summaryConversations = this.db.collection<ConversationDocument>("summaryConversations")
+    this.summaryMessages = this.db.collection<MessageDocument>("summaryMessages")
+    this.summaryCalls = this.db.collection("summaryCalls")
     this.comparisons = this.db.collection<ComparisonDocument>("comparisons")
     this.reviewEvents = this.db.collection<ReviewEventDocument>("reviewEvents")
     this.battleMetrics = this.db.collection<BattleMetricsDocument>("battleMetrics")
@@ -309,6 +316,10 @@ export class Store {
       ),
       this.sessionArchives.createIndex({ runID: 1 }, { unique: true }),
       this.artifacts.createIndex({ runID: 1, createdAt: 1 }, { sparse: true }),
+      this.summaryConversations.createIndex({ turnID: 1, createdAt: -1 }),
+      this.summaryConversations.createIndex({ sessionID: 1 }, { unique: true }),
+      this.summaryMessages.createIndex({ conversationID: 1 }),
+      this.summaryCalls.createIndex({ conversationID: 1 }),
       this.comparisons.createIndex({ turnID: 1 }, { unique: true }),
       // The rollup reads one turn's review in the order the voter produced it.
       this.reviewEvents.createIndex({ turnID: 1, offsetMs: 1 }),

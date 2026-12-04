@@ -344,6 +344,9 @@ export function createArenaRuntimeRouter(options: {
         "retry-after",
         "x-arena-heartbeat-ms",
         "x-arena-keep-alive",
+        "x-arena-utility-model",
+        "x-arena-utility-provider",
+        "x-arena-utility-reasoning-effort",
       ]) {
         const value = upstream.headers.get(name);
         if (value) res.setHeader(name, value);

@@ -272,6 +272,37 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("x-arena-compaction")).toBe("auto");
   });
 
+  it("preserves the utility routing metadata for saved summary conversations", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      token: "session",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    upstream.mockResolvedValue(
+      new Response("data: [DONE]\n\n", {
+        headers: {
+          "content-type": "text/event-stream",
+          "x-arena-utility-model": "utility/model",
+          "x-arena-utility-provider": "utility-provider",
+        },
+      }),
+    );
+    const response = await fetch(`${baseUrl}/api/arena-runtime/api/arena/comparison`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${runtime.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scopeID: "turn",
+        conversation: true,
+        messages: [{ role: "user", content: "Explain" }],
+        temperature: 0,
+      }),
+    });
+    expect(response.headers.get("x-arena-utility-model")).toBe("utility/model");
+    expect(response.headers.get("x-arena-utility-provider")).toBe("utility-provider");
+    expect(await response.text()).toBe("data: [DONE]\n\n");
+  });
+
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {
     installArenaCredentials({
       mode: "hosted",

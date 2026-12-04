@@ -78,6 +78,7 @@ pass. Unowned history is never assigned to the account that happens to sign in. 
 artifacts cannot be recovered. Backfill must not overwrite a concurrent local edit with an older copy.
 
 Research includes chats, turns, runs, generation metadata, structured events, comparisons,
+summarizer conversations, tool results and utility-call metadata,
 single-agent ratings, session archives, and transcript, patch and image artifacts. Raw events and
 per-call full request, response and tool-output artifacts stay local. Requests stay below 3 MiB
 and records below 2 MiB; larger documents use content-addressed chunks and a checksum manifest.
@@ -143,6 +144,40 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
   8 MiB, and show `activityOmitted` in its pane so the voter knows what is missing.
 - Refuse a response still over half the socket limit with `chat_too_large` or
   `arena_diff_too_large` (`server/arena/payload-limit.ts`), preserving the connection.
+
+## Chat with the summarizing agent
+
+The summary action in battle history opens the conversation for that archived battle. Keep each
+conversation tied to its battle when new turns start; opening it again focuses the existing panel.
+As soon as the next battle starts, the old summarizer's timeline warns that it is stale. Once the
+current battle's summarizer is available, the notice links to its conversation. Sending in a stale
+chat asks which battle to discuss: continuing sends to the old summarizer, while choosing the
+current summarizer sends the prompt there and opens its panel. If it is not ready, show an Okay-only
+alert and keep the prompt unsent. Dismissing either dialog preserves the draft.
+The sidebar uses the main agent chat's message input and timeline, including expandable tool activity.
+The summarizer uses an OpenCode 2 session with native read and search tools. Interactive replies use
+high reasoning on both utility routes; compact comparison reports and titles keep their fast defaults.
+The original comparison is abbreviated, so follow-ups must inspect preserved files and tool output
+before treating omitted excerpts as missing evidence. Binary weights need supporting configuration,
+evaluation records, and logged execution; reading a successful run is distinct from reproducing it.
+It can inspect and explain;
+it cannot edit files, run shell commands, or become the winning chat history. Its context starts with
+its role, the original summary request, and the generated report or a notice explaining its absence.
+Later replies keep that conversation. A failed or stopped contestant may have no saved final tree;
+label its snapshot as the starting tree in the context so it cannot be mistaken for completed work.
+
+Preserve the compared trees and full visible current-turn timelines when the first question arrives.
+Contestant worktree slots are reused, so follow-ups must read these frozen snapshots after a vote or
+another battle. Keep reasoning and contestant identities out of that evidence. A regenerated report
+starts a separate conversation; retain earlier conversations for analysis.
+
+Save the initial context, messages, tool results, usage, actual utility routing, and links to the chat,
+battle, runs, comparison revision, and commits. Native OpenCode persists the session; Arena's research
+records make it joinable with battle outcomes. Each utility call records its reasoning setting and
+effective system prompt so instruction updates do not overwrite a conversation's initial context.
+Research upload remains subject to the existing consent
+and BYOK rules. Deploy the shared comparison service's conversation support before shipping this UI in
+hosted builds.
 
 ## Live synchronization
 
@@ -306,11 +341,10 @@ under B, "unchanged" on the side that left it alone (`SplitChangesRow` in `chang
 An opened file puts A's code in a box under A and B's in a box under B, across the same gutter, with
 only each side's expand above it (`onColumns` in `base-relative-view.tsx`). The review's switch and
 the diff layout toggle are the same control (`segmented-switch.tsx`).
-Below the width at which the answers stack, a row keeps both counts on one line. When neither side
-changed a file, the engine writes no summary (identical results skip it, `comparison.ts`), so the
-review would be a lone Changes pill over "No changes" twice: it shows nothing at all
-(`reviewHasNothingToShow` in `battle-review.tsx`). It waits the same way while one side works and the
-other changed nothing. A summary that does exist beside no changes still shows, with each column's
+Below the width at which the answers stack, a row keeps both counts on one line. When the first
+side finishes without file changes, the review waits for the other side. Once both results are
+saved, the summary tab offers a link to the summarizing agent even when the file trees match.
+A summary that does exist beside no changes still shows, with each column's
 "No changes" under its own answer; one sentence starting under A read as A's. The judge is asked for that shape, but nothing enforces it, so a report that
 does not split cleanly shows whole, as compact Markdown with flat headings and paragraphs capped at
 `proseMeasure`. The diff layout toggle uses the `xs` tier. [Design](design.md) owns the tokens and
@@ -321,8 +355,7 @@ violations, then a table of differences. Show it whole unless it exceeds a scree
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
 Markdown one; the columns once skipped the fold and a long report pushed the vote out of view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that
-the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
-only Changes.
+the text answers agree, though equal trees skip the report. A failed side also skips the report. The summarizer can still discuss its saved timeline.
 
 On the first turn the judge also returns a `Title:` line, which the engine removes from the report.
 A new chat shows its prompt's first line until that title arrives; any other workspace name stays

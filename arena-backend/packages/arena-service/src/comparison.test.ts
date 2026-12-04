@@ -161,4 +161,66 @@ describe("Arena comparison control plane", () => {
     expect(response.status).toBe(400)
     expect(contacted).toBe(false)
   })
+  test("continues a summary with native tools and replayed tool results", async () => {
+    let upstreamBody: unknown
+    const messages = [
+      { role: "system", content: "Explain Agent Duel" },
+      { role: "user", content: "Summarize this battle" },
+      { role: "assistant", content: "A changed the parser" },
+      { role: "user", content: "Does B handle empty input?" },
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: [
+          { id: "call_1", type: "function", function: { name: "read", arguments: '{"path":"b/parser.ts"}' } },
+        ],
+      },
+      { role: "tool", tool_call_id: "call_1", content: "return input || []" },
+    ]
+    const tools = [
+      { type: "function", function: { name: "read", description: "Read a file", parameters: { type: "object" } } },
+    ]
+    const response = await service({
+      fetch: async (_url, init) => {
+        upstreamBody = JSON.parse(String(init?.body))
+        return new Response("data: [DONE]\n\n", { headers: { "content-type": "text/event-stream" } })
+      },
+    }).comparison(request({ scopeID: "turn-1", conversation: true, messages, tools, stream: true, temperature: 0 }))
+    expect(response.status).toBe(200)
+    expect(upstreamBody).toMatchObject({
+      messages,
+      tools,
+      stream: true,
+      model: utilityModels[0].id,
+      reasoning: { effort: "high" },
+    })
+    expect(response.headers.get("x-arena-utility-model")).toBe(utilityModels[0].id)
+    expect(response.headers.get("x-arena-utility-reasoning-effort")).toBe("high")
+  })
+
+  test("keeps reasoning high when summarizer chat falls back to DeepSeek", async () => {
+    const upstream: Record<string, unknown>[] = []
+    const response = await service({
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
+        upstream.push(body)
+        if (body.model === utilityModels[0].id) return Response.json({ error: "rate limited" }, { status: 429 })
+        return Response.json({ choices: [{ message: { content: "Inspected the saved evidence" } }] })
+      },
+    }).comparison(
+      request({
+        scopeID: "turn-1",
+        conversation: true,
+        messages: [{ role: "user", content: "Which result was tested?" }],
+        temperature: 0,
+      }),
+    )
+    expect(response.status).toBe(200)
+    expect(upstream.map((body) => ({ model: body.model, reasoning: body.reasoning }))).toEqual([
+      { model: utilityModels[0].id, reasoning: { effort: "high" } },
+      { model: utilityModels[1].id, reasoning: { effort: "high" } },
+    ])
+    expect(response.headers.get("x-arena-utility-provider")).toBe("baseten")
+    expect(response.headers.get("x-arena-utility-reasoning-effort")).toBe("high")
+  })
 })

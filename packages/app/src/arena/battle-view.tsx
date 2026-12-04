@@ -1049,6 +1049,7 @@ export function ArenaBattleView({
           <ArenaStickyTopProvider value={paneHeadersHeight}>
             <View style={styles.reviewSection}>
               <ArenaLiveReview
+                workspaceId={workspaceId}
                 serverId={serverId}
                 agentId={agentId}
                 snapshot={snapshot}

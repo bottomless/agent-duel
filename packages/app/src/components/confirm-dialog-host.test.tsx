@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  choiceDialog,
   confirmDialog,
   confirmDialogWithChoice,
   useConfirmDialogStore,
@@ -137,6 +138,54 @@ async function waitForExit(): Promise<void> {
 }
 
 describe("ConfirmDialogHost", () => {
+  it("distinguishes an explicit choice from Escape and backdrop dismissal", async () => {
+    const askChoice = () => {
+      let answer: Promise<string | null> = Promise.resolve(null);
+      act(() => {
+        answer = choiceDialog({
+          title: "This chat is about a stale battle",
+          message: "Choose which battle to discuss.",
+          choices: [
+            { id: "current", label: "Start chat with current summarizer" },
+            { id: "stale", label: "Chat with stale battle summarizer" },
+          ],
+        });
+      });
+      return answer;
+    };
+    const first = askChoice();
+    expect(byTestId("confirm-dialog-choice-current")?.textContent).toBe(
+      "Start chat with current summarizer",
+    );
+    expect(byTestId("confirm-dialog-cancel")).toBeNull();
+    click("confirm-dialog-choice-stale");
+    await expect(first).resolves.toBe("stale");
+
+    const second = askChoice();
+    pressKey("Escape");
+    await expect(second).resolves.toBeNull();
+    const third = askChoice();
+    click("confirm-dialog-backdrop");
+    await expect(third).resolves.toBeNull();
+  });
+
+  it("shows only Okay for a single-action alert", async () => {
+    let answer: Promise<string | null> = Promise.resolve(null);
+    act(() => {
+      answer = choiceDialog({
+        title: "Summarizer isn't ready",
+        message: "Wait for both agents to finish or stop.",
+        choices: [{ id: "okay", label: "Okay" }],
+      });
+    });
+    const dialog = document.querySelector('[role="alertdialog"]');
+    expect(Array.from(dialog!.querySelectorAll("button"), (button) => button.textContent)).toEqual([
+      "Okay",
+    ]);
+    click("confirm-dialog-choice-okay");
+    await expect(answer).resolves.toBe("okay");
+  });
+
   it("renders the question in the app and resolves true on confirm", async () => {
     const answer = ask({
       title: "Discard winning changes?",

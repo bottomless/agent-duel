@@ -10,6 +10,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useFetchQuery } from "@/data/query";
 import { arenaSizeErrorOr, isArenaSizeError } from "./chat-too-large";
 import { arenaChangesRows } from "./changes-rows";
+import { canChatWithSummarizer } from "./summary-panel";
 import { BattleReview } from "./battle-review";
 import {
   arenaDiffQueryKey,
@@ -62,6 +63,8 @@ interface ShownBattleDiff {
 
 /** The review once a result is in, fed from the same diff query the summary uses. */
 function BattleJudging({
+  workspaceId,
+  chatReady,
   serverId,
   agentId,
   turnId,
@@ -74,10 +77,12 @@ function BattleJudging({
   retrying,
   onRetry,
 }: {
+  workspaceId: string;
   serverId: string;
   agentId: string;
   turnId: string;
   comparison: ArenaSnapshot["comparison"];
+  chatReady: boolean;
   comparisonState: NonNullable<ArenaSnapshot["turn"]>["comparisonState"];
   /** The turn has a resolution, which closes its summary's scope. */
   decided: boolean;
@@ -112,6 +117,8 @@ function BattleJudging({
   const rows = useMemo(() => arenaChangesRows(diff), [diff]);
   return (
     <BattleReview
+      workspaceId={workspaceId}
+      chatReady={chatReady}
       serverId={serverId}
       agentId={agentId}
       turnId={turnId}
@@ -136,11 +143,13 @@ function BattleJudging({
  * Show battle. Nothing until a result is in.
  */
 export function ArenaLiveReview({
+  workspaceId,
   serverId,
   agentId,
   snapshot,
   actions,
 }: {
+  workspaceId: string;
   serverId: string;
   agentId: string;
   snapshot: ArenaSnapshot;
@@ -153,6 +162,8 @@ export function ArenaLiveReview({
   if (!turn || phase.kind === "none") return null;
   return (
     <BattleJudging
+      workspaceId={workspaceId}
+      chatReady={canChatWithSummarizer(snapshot)}
       serverId={serverId}
       agentId={agentId}
       turnId={turn.id}

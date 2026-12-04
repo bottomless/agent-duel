@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Info, XCircle, type LucideIcon } from "lucide-react-native";
 import { type ReactNode, useMemo } from "react";
-import { Text, View } from "react-native";
+import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
   ALERT_ICON_SIZE,
@@ -19,6 +19,7 @@ export interface AlertProps {
   size?: AlertSize;
   children?: ReactNode;
   testID?: string;
+  style?: StyleProp<ViewStyle>;
 }
 
 const VARIANT_ICON: Record<Exclude<AlertVariant, "default">, LucideIcon> = {
@@ -35,6 +36,7 @@ export function Alert({
   size = "md",
   children,
   testID,
+  style,
 }: AlertProps) {
   const { theme } = useUnistyles();
   const accentColor = resolveAccentColor(variant, theme);
@@ -44,7 +46,7 @@ export function Alert({
       : hexColorWithAlpha(accentColor, 0.5);
 
   const sized = resolveSizeStyles(size);
-  const containerStyle = [styles.container, sized.container, { borderColor }];
+  const containerStyle = [styles.container, sized.container, { borderColor }, style];
   const titleStyle = [styles.title, sized.text, accentColor ? { color: accentColor } : null];
   const iconSize = ALERT_ICON_SIZE[size];
 

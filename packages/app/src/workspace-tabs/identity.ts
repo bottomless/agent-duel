@@ -46,6 +46,11 @@ export function normalizeWorkspaceTabTarget(
 
 function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): WorkspaceTabTarget | null {
   switch (value.kind) {
+    case "arena_summary": {
+      const agentId = trimNonEmpty(value.agentId);
+      const turnId = trimNonEmpty(value.turnId);
+      return agentId && turnId ? { kind: "arena_summary", agentId, turnId } : null;
+    }
     case "agent": {
       const agentId = trimNonEmpty(value.agentId);
       return agentId ? { kind: "agent", agentId } : null;
@@ -162,13 +167,13 @@ function secondaryWorkspaceTabTargetsEqual(
   if (left.kind === "commit_diff" && right.kind === "commit_diff") {
     return left.sha === right.sha;
   }
-  return arenaTerminalTabTargetsEqual(left, right);
+  return arenaTabTargetsEqual(left, right);
 }
 
-function arenaTerminalTabTargetsEqual(
-  left: WorkspaceTabTarget,
-  right: WorkspaceTabTarget,
-): boolean {
+function arenaTabTargetsEqual(left: WorkspaceTabTarget, right: WorkspaceTabTarget): boolean {
+  if (left.kind === "arena_summary" && right.kind === "arena_summary") {
+    return left.agentId === right.agentId && left.turnId === right.turnId;
+  }
   return (
     left.kind === "arena_terminal" &&
     right.kind === "arena_terminal" &&
@@ -210,6 +215,9 @@ function recordsShallowEqual(
 }
 
 export function buildDeterministicWorkspaceTabId(target: WorkspaceTabTarget): string {
+  if (target.kind === "arena_summary") {
+    return `arena_summary_${target.agentId.length}_${target.agentId}_${target.turnId}`;
+  }
   if (target.kind === "new_tab") {
     throw new Error("New tabs do not have deterministic target identities");
   }

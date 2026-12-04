@@ -41,6 +41,14 @@ type PanelManifestByKind = {
 };
 
 const manifests = {
+  arena_summary: {
+    kind: "arena_summary",
+    supportedHosts: ["main", "explorer"],
+    showCloseButton: true,
+    singleton: false,
+    compactSheet: null,
+    resourceKey: (target) => `${target.agentId}:${target.turnId}`,
+  },
   new_tab: {
     kind: "new_tab",
     supportedHosts: ["main", "explorer"],

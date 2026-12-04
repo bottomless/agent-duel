@@ -51,6 +51,7 @@ import type {
   ArenaSingleAgentVote,
   ArenaReviewEvent,
   ArenaReviewIngestResult,
+  ArenaSummaryConversation,
   ArenaSnapshot,
   ArenaDiscardReason,
   ArenaVote,
@@ -3062,6 +3063,40 @@ export class DaemonClient {
         timeout: 120_000,
       });
     return payload.snapshot;
+  }
+
+  async arenaSummaryGet(agentId: string, turnId: string): Promise<ArenaSummaryConversation | null> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.summary.get.response">(
+      {
+        message: { type: "arena.summary.get.request", agentId, turnId },
+      },
+    );
+    return payload.conversation;
+  }
+
+  async arenaSummarySend(
+    agentId: string,
+    turnId: string,
+    prompt: string,
+    submissionId: string,
+  ): Promise<ArenaSummaryConversation> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.summary.send.response">({
+        message: { type: "arena.summary.send.request", agentId, turnId, prompt, submissionId },
+        timeout: 180_000,
+      });
+    return payload.conversation;
+  }
+
+  async arenaSummaryStop(
+    agentId: string,
+    turnId: string,
+  ): Promise<ArenaSummaryConversation | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.summary.stop.response">({
+        message: { type: "arena.summary.stop.request", agentId, turnId },
+      });
+    return payload.conversation;
   }
 
   async arenaRetryComparison(agentId: string, turnId: string): Promise<ArenaSnapshot> {

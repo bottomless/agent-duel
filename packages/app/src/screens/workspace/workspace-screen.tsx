@@ -102,6 +102,7 @@ import { ArenaEnvironmentButton } from "@/arena/readiness-strip";
 import { useArenaSessionQuery } from "@/arena/use-arena-session";
 import { isArenaBattleOnScreen } from "@/arena/summary-anchor";
 import { BATTLE_RAIL } from "@/arena/battle-layout";
+import { summarizerPanelTarget } from "@/arena/summary-panel";
 import { useAppSettings } from "@/hooks/use-settings";
 import { applySidePanelPlacement } from "@/workspace/side-panel-placement";
 import { normalizeWorkspaceTabTarget, workspaceTabTargetsEqual } from "@/workspace-tabs/identity";
@@ -1342,7 +1343,7 @@ function WorkspaceScreenContent({
   const {
     isSidePanelOpen,
     sidePaneId,
-    sidePanelLaunchers,
+    sidePanelLaunchers: baseSidePanelLaunchers,
     sidePanelToggleLabel,
     sidePanelToggleAccessibilityState,
     handleOpenSidePanelTab,
@@ -1389,6 +1390,13 @@ function WorkspaceScreenContent({
     return null;
   }, [uiTabs]);
   const { data: arenaSnapshot } = useArenaSessionQuery(normalizedServerId, chatAgentId ?? "");
+  const sidePanelLaunchers = useMemo(
+    () => ({
+      ...baseSidePanelLaunchers,
+      summaryChat: summarizerPanelTarget(chatAgentId, arenaSnapshot),
+    }),
+    [baseSidePanelLaunchers, chatAgentId, arenaSnapshot],
+  );
   const arenaSeatSides = useMemo(
     () => (chatAgentId ? resolveArenaSeatMenuSides(arenaSnapshot) : EMPTY_ARENA_SIDES),
     [arenaSnapshot, chatAgentId],

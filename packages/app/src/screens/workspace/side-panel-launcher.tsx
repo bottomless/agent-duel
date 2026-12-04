@@ -6,6 +6,7 @@ import {
   GitCompareArrows,
   GitPullRequest,
   Globe,
+  MessageSquare,
   SquareTerminal,
 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -21,6 +22,7 @@ const ThemedFolderTree = withUnistyles(FolderTree);
 const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedSquareTerminal = withUnistyles(SquareTerminal);
 const ThemedGlobe = withUnistyles(Globe);
+const ThemedMessageSquare = withUnistyles(MessageSquare);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 interface SidePanelLauncherProps {
@@ -85,6 +87,15 @@ export function SidePanelLauncher({
         testID: "workspace-side-panel-launcher-pull-request",
       });
     }
+    const summaryChat = launchers.summaryChat;
+    if (summaryChat)
+      next.push({
+        key: "summary-chat",
+        icon: <ThemedMessageSquare size={16} uniProps={mutedColorMapping} />,
+        label: "Chat with summarizing agent",
+        onPress: () => onOpenTab(summaryChat),
+        testID: "workspace-side-panel-launcher-summary-chat",
+      });
     return next;
   }, [launchers, onOpenTab, t]);
   const hasSurfaceEntries = entries.length > 0;

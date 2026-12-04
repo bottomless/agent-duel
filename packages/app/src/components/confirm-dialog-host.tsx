@@ -192,28 +192,62 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
           </View>
         </ScrollView>
         {/* Keyed per request so each new question remounts its buttons and takes focus again. */}
-        <View key={id} style={styles.footer}>
-          <Button
-            ref={destructive ? focusOnAttach : undefined}
-            variant="secondary"
-            size="md"
-            onPress={cancel}
-            testID="confirm-dialog-cancel"
-          >
-            {request.cancelLabel ?? t("common.actions.cancel")}
-          </Button>
-          <Button
-            ref={destructive ? undefined : focusOnAttach}
-            variant={destructive ? "destructive" : "default"}
-            size="md"
-            onPress={confirm}
-            testID="confirm-dialog-confirm"
-          >
-            {request.confirmLabel ?? "Confirm"}
-          </Button>
-        </View>
+        {request.actions ? (
+          <View key={id} style={styles.actions}>
+            {request.actions.map((action, index) => (
+              <DialogChoice key={action.id} requestId={id} choice={action} primary={index === 0} />
+            ))}
+          </View>
+        ) : (
+          <View key={id} style={styles.footer}>
+            <Button
+              ref={destructive ? focusOnAttach : undefined}
+              variant="secondary"
+              size="md"
+              onPress={cancel}
+              testID="confirm-dialog-cancel"
+            >
+              {request.cancelLabel ?? t("common.actions.cancel")}
+            </Button>
+            <Button
+              ref={destructive ? undefined : focusOnAttach}
+              variant={destructive ? "destructive" : "default"}
+              size="md"
+              onPress={confirm}
+              testID="confirm-dialog-confirm"
+            >
+              {request.confirmLabel ?? "Confirm"}
+            </Button>
+          </View>
+        )}
       </View>
     </View>
+  );
+}
+
+function DialogChoice({
+  requestId,
+  choice,
+  primary,
+}: {
+  requestId: number;
+  choice: { id: string; label: string };
+  primary: boolean;
+}) {
+  const choose = useCallback(
+    () => answerConfirmDialog(requestId, true, choice.id),
+    [requestId, choice.id],
+  );
+  return (
+    <Button
+      ref={primary ? focusOnAttach : undefined}
+      variant={primary ? "default" : "secondary"}
+      size="sm"
+      onPress={choose}
+      testID={`confirm-dialog-choice-${choice.id}`}
+    >
+      {choice.label}
+    </Button>
   );
 }
 
@@ -276,6 +310,13 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     justifyContent: "flex-end",
     alignItems: "center",
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    borderTopWidth: 1,
+    borderTopColor: theme.colors.borderAccent,
+  },
+  actions: {
     gap: theme.spacing[2],
     paddingHorizontal: theme.spacing[4],
     paddingVertical: theme.spacing[3],

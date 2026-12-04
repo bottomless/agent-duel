@@ -1,3 +1,4 @@
+import { Conversation as SummaryConversation } from "@/arena/summarizer/schema"
 import { Schema } from "effect"
 import { PermissionV1 } from "@opencode/schema/permission-v1"
 import { ArenaActivity } from "@/arena/activity"
@@ -309,6 +310,31 @@ const group = HttpApiGroup.make("arena")
         description: "Return any active or historical turn, including both retained run timelines after resolution.",
       }),
     ),
+  )
+  .add(
+    HttpApiEndpoint.get("summaryConversation", "/arena/turns/:turnID/summary-conversation", {
+      params: { turnID: Schema.String },
+      query: WorkspaceRoutingQuery,
+      success: Schema.NullOr(SummaryConversation),
+      error: ArenaApiError,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("sendSummaryMessage", "/arena/turns/:turnID/summary-conversation", {
+      params: { turnID: Schema.String },
+      query: WorkspaceRoutingQuery,
+      payload: Schema.Struct({ prompt: Schema.String, submissionID: Schema.String }),
+      success: SummaryConversation,
+      error: ArenaApiError,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("stopSummaryConversation", "/arena/turns/:turnID/summary-conversation/stop", {
+      params: { turnID: Schema.String },
+      query: WorkspaceRoutingQuery,
+      success: Schema.NullOr(SummaryConversation),
+      error: ArenaApiError,
+    }),
   )
   .add(
     HttpApiEndpoint.get("runPart", "/arena/runs/:runID/parts/:partID", {

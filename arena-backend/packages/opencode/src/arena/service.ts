@@ -14,6 +14,9 @@ import { ARENA_SENT_AT } from "./session-runtime/projection"
 import { copyKeepingReferences } from "./compaction-reference"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
+import { createSummarizer } from "./summarizer/service"
+import { timeline as summaryTimeline } from "./summarizer/timeline"
+import type { Conversation as SummaryConversation } from "./summarizer/schema"
 import { ArenaActivity } from "./activity"
 import { withChildWaitLimit } from "./child-wait"
 import { createPromptDeclines } from "./prompt-declines"
@@ -1427,6 +1430,13 @@ export interface Interface {
     partID: string,
     location?: { readonly sessionID?: string; readonly messageID?: string },
   ) => Effect.Effect<{ readonly part: unknown }, Error>
+  readonly summaryConversation: (turnID: string) => Effect.Effect<SummaryConversation | null, Error>
+  readonly sendSummaryMessage: (
+    turnID: string,
+    prompt: string,
+    submissionID: string,
+  ) => Effect.Effect<SummaryConversation, Error>
+  readonly stopSummaryConversation: (turnID: string) => Effect.Effect<SummaryConversation | null, Error>
   readonly diff: (turnID: string) => Effect.Effect<ArenaSchema.ComparisonDiff, Error>
   readonly fileDiff: (turnID: string, file: string) => Effect.Effect<ArenaSchema.ComparisonFileDiff, Error>
   readonly inspect: (chatID: string, turnID: string, side: Side) => Effect.Effect<ArenaSchema.Snapshot, Error>
@@ -1887,6 +1897,24 @@ export const layer: Layer.Layer<
         }
         return yield* instances.provide({ directory }, effect)
       })
+    const summarizer = createSummarizer({
+      store: available(),
+      sessions,
+      prompts,
+      scope,
+      inDirectory,
+      timeline: (store, run) =>
+        Effect.gen(function* () {
+          const raw = run.archiveComplete
+            ? archivedMessages(yield* promise(() => archivedSessions(store, run)))
+            : (yield* Effect.forEach(
+                [run.rootSessionID, ...run.descendantSessionIDs],
+                (id) => sessions.messages({ sessionID: SessionID.make(id) }),
+                { concurrency: 4 },
+              )).flat()
+          return summaryTimeline(ArenaTranscript.fromPromptMessages(raw, run.rootSessionID, promptBoundary(run)))
+        }),
+    })
     /**
      * What a contestant session may not change or reach outside its worktree: it reads the main
      * checkout but does not write to it, and does not reach the checkout's `.agent-duel`, which holds
@@ -13220,6 +13248,9 @@ export const layer: Layer.Layer<
         vote(turnID, selected, participantID, acceptFailed).pipe(Effect.mapError(error)),
       recordReview,
       retryResolution,
+      summaryConversation: summarizer.get,
+      sendSummaryMessage: summarizer.send,
+      stopSummaryConversation: summarizer.stop,
       retryComparison,
       stop: (turnID) => stop(turnID).pipe(Effect.mapError(error)),
       resolveStop: (turnID, resolution, discardReason) =>

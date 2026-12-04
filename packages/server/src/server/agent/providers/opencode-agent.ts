@@ -45,6 +45,7 @@ import {
   ArenaComparisonDiffSchema,
   ArenaComparisonFileDiffSchema,
   ArenaReviewIngestResultSchema,
+  ArenaSummaryConversationSchema,
   ArenaSnapshotSchema,
   type ArenaComparisonDiff,
   type ArenaSnapshot,
@@ -4450,6 +4451,23 @@ class OpenCodeAgentSession implements AgentSession {
           method: "POST",
           body: { resolution, ...(discardReason ? { discardReason } : {}) },
         }),
+      summaryConversation: (turnId) =>
+        this.arenaFetch(
+          `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation`,
+          ArenaSummaryConversationSchema.nullable(),
+        ),
+      sendSummaryMessage: (turnId, prompt, submissionId) =>
+        this.arenaFetch(
+          `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation`,
+          ArenaSummaryConversationSchema,
+          { method: "POST", body: { prompt, submissionID: submissionId } },
+        ),
+      stopSummaryConversation: (turnId) =>
+        this.arenaFetch(
+          `/arena/turns/${encodeURIComponent(turnId)}/summary-conversation/stop`,
+          ArenaSummaryConversationSchema.nullable(),
+          { method: "POST" },
+        ),
       retryComparison: (turnId) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, {
           method: "POST",

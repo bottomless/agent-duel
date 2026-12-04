@@ -912,6 +912,71 @@ export const ArenaTurnResolveStopResponseSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.response"),
   payload: ArenaSnapshotResponsePayloadSchema,
 });
+export const ArenaSummaryConversationSchema = z.object({
+  id: z.string(),
+  turnID: z.string(),
+  state: z.enum(["idle", "running", "failed"]),
+  error: z.string().nullable(),
+  messages: z.array(
+    z.object({
+      id: z.string(),
+      role: z.enum(["user", "assistant"]),
+      createdAt: z.number(),
+      parts: z.array(
+        z.discriminatedUnion("type", [
+          z.object({ type: z.literal("text"), text: z.string() }),
+          z.object({
+            type: z.literal("tool"),
+            id: z.string(),
+            name: z.string(),
+            status: z.enum(["streaming", "running", "completed", "error"]),
+            input: z.unknown(),
+            output: z.string(),
+            error: z.string().nullable(),
+            createdAt: z.number(),
+          }),
+        ]),
+      ),
+    }),
+  ),
+});
+export type ArenaSummaryConversation = z.infer<typeof ArenaSummaryConversationSchema>;
+export const ArenaSummaryGetRequestSchema = z.object({
+  type: z.literal("arena.summary.get.request"),
+  ...ArenaAgentRequestFields,
+  turnId: z.string(),
+});
+export const ArenaSummaryGetResponseSchema = z.object({
+  type: z.literal("arena.summary.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    conversation: ArenaSummaryConversationSchema.nullable(),
+  }),
+});
+export const ArenaSummarySendRequestSchema = z.object({
+  type: z.literal("arena.summary.send.request"),
+  ...ArenaAgentRequestFields,
+  turnId: z.string(),
+  prompt: z.string().trim().min(1).max(32000),
+  submissionId: z.string().min(1).max(128),
+});
+export const ArenaSummarySendResponseSchema = z.object({
+  type: z.literal("arena.summary.send.response"),
+  payload: z.object({ requestId: z.string(), conversation: ArenaSummaryConversationSchema }),
+});
+export const ArenaSummaryStopRequestSchema = z.object({
+  type: z.literal("arena.summary.stop.request"),
+  ...ArenaAgentRequestFields,
+  turnId: z.string(),
+});
+export const ArenaSummaryStopResponseSchema = z.object({
+  type: z.literal("arena.summary.stop.response"),
+  payload: z.object({
+    requestId: z.string(),
+    conversation: ArenaSummaryConversationSchema.nullable(),
+  }),
+});
+
 export const ArenaTurnRetryComparisonRequestSchema = z.object({
   type: z.literal("arena.turn.retry_comparison.request"),
   ...ArenaAgentRequestFields,

@@ -3,7 +3,7 @@
 A workspace is a main pane and a side panel (`packages/app/src/components/split-container.tsx`).
 The main pane is the workspace's one chat, a draft until its first message is sent. The side panel
 holds what the chat works beside: Files, Changes, the pull request, file editors, diffs, terminals,
-browsers, subagent transcripts, workspace setup. It is the same shape as the Codex desktop app's
+browsers, subagent transcripts, summarizer conversations, workspace setup. It is the same shape as the Codex desktop app's
 right panel, for the same reason: the chat keeps its width while the things it produces stack next
 to it. There are no other splits.
 
@@ -137,9 +137,10 @@ review; it is a separate tab on purpose so Changes can stay a file list beside i
 A provider's subagent transcript (`provider_subagent`) and the workspace's Setup tab (`setup`) are
 side panel tabs as well: they are things the chat works beside, not chats of their own.
 
-A battle has no side panel tab. Its diff is read in the battle card and the archived summary,
-which have the chat's width (see [arena.md](arena.md), "What this is for"); a panel beside the
-card would only narrow it to show the same thing.
+Battle results and diffs stay in the main chat. **Chat with summarizing agent** (`arena_summary`) opens a
+conversation beside them, keyed by agent and battle so history stays attached to the right results.
+The Summary action, the panel launcher, and its "+" menu open the same target. See
+[arena.md](arena.md), "What this is for", for when the conversation is available.
 
 ## Shortcuts
 
