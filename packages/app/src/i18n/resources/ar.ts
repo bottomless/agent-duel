@@ -318,7 +318,7 @@ export const ar: TranslationResources = {
     currentAgent: "الوكيل الحالي {{side}}",
     agentWorktree: "شجرة عمل الوكيل {{side}}",
     agentWorktreeTitle: "شجرة عمل الوكيل {{side}}",
-    worktreeCopied: "نُسخ مسار شجرة عمل الوكيل {{side}}",
+    worktreePathLabel: "مسار شجرة عمل الوكيل {{side}}",
     workingIn: "يعمل في",
     chooseEarly: "اختيار {{side}} مبكراً",
     choose: "اختيار {{side}}",

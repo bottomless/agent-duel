@@ -321,7 +321,7 @@ export const ko: TranslationResources = {
     currentAgent: "현재 에이전트 {{side}}",
     agentWorktree: "에이전트 {{side}} 워크트리",
     agentWorktreeTitle: "에이전트 {{side}}의 워크트리",
-    worktreeCopied: "에이전트 {{side}} 워크트리 경로 복사됨",
+    worktreePathLabel: "에이전트 {{side}} 워크트리 경로",
     workingIn: "작업 위치",
     chooseEarly: "{{side}} 조기 선택",
     choose: "{{side}} 선택",

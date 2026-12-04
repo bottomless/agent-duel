@@ -317,7 +317,7 @@ export const en = {
     currentAgent: "Current agent {{side}}",
     agentWorktree: "Agent {{side}} worktree",
     agentWorktreeTitle: "Agent {{side}}'s worktree",
-    worktreeCopied: "Agent {{side}} worktree path copied",
+    worktreePathLabel: "Agent {{side}} worktree path",
     workingIn: "Working in",
     chooseEarly: "Choose {{side}} early",
     choose: "Choose {{side}}",

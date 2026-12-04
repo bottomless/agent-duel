@@ -328,7 +328,7 @@ export const es: TranslationResources = {
     currentAgent: "Agente actual {{side}}",
     agentWorktree: "Árbol de trabajo del agente {{side}}",
     agentWorktreeTitle: "Árbol de trabajo del agente {{side}}",
-    worktreeCopied: "Ruta del árbol de trabajo del agente {{side}} copiada",
+    worktreePathLabel: "Ruta del árbol de trabajo del agente {{side}}",
     workingIn: "Trabajando en",
     chooseEarly: "Elegir {{side}} antes de tiempo",
     choose: "Elegir {{side}}",

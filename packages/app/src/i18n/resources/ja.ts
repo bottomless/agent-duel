@@ -322,7 +322,7 @@ export const ja: TranslationResources = {
     currentAgent: "現在のエージェント{{side}}",
     agentWorktree: "エージェント{{side}}のワークツリー",
     agentWorktreeTitle: "エージェント{{side}}のワークツリー",
-    worktreeCopied: "エージェント{{side}}のワークツリーパスをコピーしました",
+    worktreePathLabel: "エージェント{{side}}のワークツリーパス",
     workingIn: "作業フォルダ",
     chooseEarly: "{{side}}を早期に選択",
     choose: "{{side}}を選択",

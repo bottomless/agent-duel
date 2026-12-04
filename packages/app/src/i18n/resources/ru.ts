@@ -321,7 +321,7 @@ export const ru: TranslationResources = {
     currentAgent: "Текущий агент {{side}}",
     agentWorktree: "Рабочее дерево агента {{side}}",
     agentWorktreeTitle: "Рабочее дерево агента {{side}}",
-    worktreeCopied: "Путь рабочего дерева агента {{side}} скопирован",
+    worktreePathLabel: "Путь рабочего дерева агента {{side}}",
     workingIn: "Работает в",
     chooseEarly: "Выбрать {{side}} досрочно",
     choose: "Выбрать {{side}}",
