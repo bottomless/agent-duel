@@ -6083,7 +6083,7 @@ export const layer: Layer.Layer<
               comparisonState: "failed",
               comparisonID: undefined,
             }),
-          ).pipe(Effect.andThen(Effect.logWarning("Arena comparison failed", { cause }))),
+          ).pipe(Effect.andThen(Effect.logWarning("Arena comparison failed", { turnID: turn._id, cause }))),
         ),
         Effect.forkIn(scope),
       )
