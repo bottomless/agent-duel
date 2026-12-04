@@ -5889,23 +5889,26 @@ function byPath(left: string, right: string) {
 // The comparison reads that share `comparisonSlot` time their Git work inside it, not the wait for
 // it: at a battle's end the Changes list, its first file and the difference summary queue for the
 // slot together, and a summary that counted its wait could run out of time before its own Git
-// started. The wait plus the work has its own, longer bound, under the app's 120 s request timeout.
-// In `Effect.fn` order them deadline, slot, wait: later ones wrap earlier ones.
+// started. The wait plus the work has its own, longer bound. The Changes list and a file's diff
+// answer an HTTP request, which the engine's server drops after 60 s without a reply (`idleTimeout`
+// in src/server/server.ts), so they fail first with a clear error; the summary runs in the background
+// and gets longer. In `Effect.fn` order them deadline, slot, wait: later ones wrap earlier ones.
 const comparisonDeadline = Effect.timeoutOrElse({
   duration: "15 seconds",
   orElse: () => Effect.fail(new OperationError("compare", "Battle comparison exceeded the 15 second time limit")),
 })
 
-const comparisonWaitDeadline = Effect.timeoutOrElse({
-  duration: "90 seconds",
-  orElse: () =>
-    Effect.fail(
-      new OperationError(
-        "compare",
-        "Battle comparison exceeded 90 seconds, including the wait for earlier comparisons",
+const comparisonWaitDeadline = (duration: `${number} seconds`) =>
+  Effect.timeoutOrElse({
+    duration,
+    orElse: () =>
+      Effect.fail(
+        new OperationError(
+          "compare",
+          `Battle comparison exceeded ${duration}, including the wait for earlier comparisons`,
+        ),
       ),
-    ),
-})
+  })
 
 /** The files the Changes list names, with git's status for each pair and no contents. */
 export const comparisonFiles = Effect.fn("ArenaGit.comparisonFiles")(
@@ -5917,16 +5920,21 @@ export const comparisonFiles = Effect.fn("ArenaGit.comparisonFiles")(
   },
   comparisonDeadline,
   comparisonSlot.withPermits(1),
-  comparisonWaitDeadline,
+  comparisonWaitDeadline("55 seconds"),
 )
 
-/** The file list plus the three patches the difference summary reads. */
+/**
+ * The file list plus the three patches the difference summary reads. A binary file shows as
+ * "Binary files … differ": the summary never reads its contents, and with `--binary` git printed all
+ * of them (hundreds of MB for a large media file) even though the output cap kept only the first
+ * part, which took the summary past its time limit.
+ */
 export const compare = Effect.fn("ArenaGit.compare")(
   function* (input: ComparisonInput & { readonly maxOutputBytes?: number }) {
     const git = yield* Git.Service
     const root = yield* readRoot(git, input.canonical, "find_canonical_root")
     const patch = (operation: string, from: string, to: string) =>
-      run(git, root, operation, ["diff", "--no-ext-diff", "--no-renames", "--binary", from, to, "--", "."], {
+      run(git, root, operation, ["diff", "--no-ext-diff", "--no-renames", from, to, "--", "."], {
         maxOutputBytes: input.maxOutputBytes ?? 10 * 1024 * 1024,
       })
     const [list, baseToA, baseToB, aToB] = yield* Effect.all([
@@ -5958,7 +5966,7 @@ export const compare = Effect.fn("ArenaGit.compare")(
   },
   comparisonDeadline,
   comparisonSlot.withPermits(1),
-  comparisonWaitDeadline,
+  comparisonWaitDeadline("90 seconds"),
 )
 
 /**
@@ -6053,7 +6061,7 @@ export const readComparisonFile = Effect.fn("ArenaGit.readComparisonFile")(
   },
   comparisonDeadline,
   comparisonSlot.withPermits(1),
-  comparisonWaitDeadline,
+  comparisonWaitDeadline("55 seconds"),
 )
 
 export * as ArenaGit from "./git"

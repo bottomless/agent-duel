@@ -1,5 +1,6 @@
 // The Changes list, a file's diff and the difference summary's Git step share one slot. The 15 s
-// limit times each one's own Git work, not its wait for the slot; the wait plus the work has a 90 s bound.
+// limit times each one's own Git work, not its wait for the slot. The wait plus the work is bounded
+// at 55 s for the Changes list and a file (an HTTP request) and 90 s for the summary.
 import { expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -103,36 +104,64 @@ test("Git work past 15 s still fails, is interrupted, and frees the slot", async
   expect(Exit.isSuccess(outcome.next)).toBe(true)
 })
 
-test("a request that waits and works past 90 s in all gives up", async () => {
-  const outcome = await run(
+// `ahead` take the slot one after another, then `last` queues behind them.
+const behind = <A, E>(
+  ahead: ReadonlyArray<Effect.Effect<unknown, unknown, Git.Service>>,
+  aheadSpeed: string,
+  last: Effect.Effect<A, E, Git.Service>,
+  lastSpeed: string,
+) =>
+  run(
     Effect.gen(function* () {
-      // Six Changes lists ahead of it, 14 s of Git each (10 processes, no cached merge): 84 s. Each
-      // of them finishes inside 90 s; the summary behind them needs 13 s more and does not.
-      const ahead = []
-      for (let i = 0; i < 6; i++) {
-        ahead.push(
-          yield* comparisonFiles(inputFor(`ahead-${i}`)).pipe(
-            Effect.provide(slowGit("1400 millis")),
-            Effect.exit,
-            Effect.forkScoped,
-          ),
-        )
+      const fibers = []
+      for (const effect of ahead) {
+        fibers.push(yield* effect.pipe(Effect.provide(slowGit(aheadSpeed)), Effect.exit, Effect.forkScoped))
         yield* TestClock.adjust("1 millis")
       }
-      const last = yield* compare(inputFor("last")).pipe(
-        Effect.provide(slowGit("1 second")),
-        Effect.exit,
-        Effect.forkScoped,
-      )
+      const waiter = yield* last.pipe(Effect.provide(slowGit(lastSpeed)), Effect.exit, Effect.forkScoped)
       for (let i = 0; i < 120; i++) yield* TestClock.adjust("1 second")
-      const results = []
-      for (const fiber of ahead) results.push(yield* Fiber.join(fiber))
-      return { ahead: results, last: yield* Fiber.join(last) }
+      const exits = []
+      for (const fiber of fibers) exits.push(yield* Fiber.join(fiber))
+      return { ahead: exits, last: yield* Fiber.join(waiter) }
     }),
   )
+
+test("a summary that waits and works past 90 s in all gives up", async () => {
+  // Six summaries ahead of it, 13.65 s of Git each (13 processes, no cached merge): 81.9 s. Each of
+  // them finishes inside 90 s; the last one needs 13.65 s more and does not.
+  const ahead = Array.from({ length: 6 }, (_, i) => compare(inputFor(`summary-ahead-${i}`)))
+  const outcome = await behind(ahead, "1050 millis", compare(inputFor("summary-last")), "1050 millis")
   expect(outcome.ahead.every(Exit.isSuccess)).toBe(true)
   expect(Exit.isFailure(outcome.last)).toBe(true)
   if (Exit.isFailure(outcome.last)) {
     expect(String(Cause.squash(outcome.last.cause))).toContain("exceeded 90 seconds")
   }
+})
+
+test("a Changes list that waits and works past 55 s in all gives up before the server drops it", async () => {
+  // Three Changes lists ahead of it, 14 s of Git each (10 processes, no cached merge): 42 s. The last
+  // one needs 14 s more: 56 s, past its 55 s and under the engine server's 60 s idle timeout.
+  const ahead = Array.from({ length: 3 }, (_, i) => comparisonFiles(inputFor(`list-ahead-${i}`)))
+  const outcome = await behind(ahead, "1400 millis", comparisonFiles(inputFor("list-last")), "1400 millis")
+  expect(outcome.ahead.every(Exit.isSuccess)).toBe(true)
+  expect(Exit.isFailure(outcome.last)).toBe(true)
+  if (Exit.isFailure(outcome.last)) {
+    expect(String(Cause.squash(outcome.last.cause))).toContain("exceeded 55 seconds")
+  }
+})
+
+test("the summary's patches do not ask git for binary file contents", async () => {
+  const calls: string[][] = []
+  const recording = Layer.mock(Git.Service, {
+    run: (args: readonly string[]) =>
+      Effect.sync(() => {
+        calls.push([...args])
+        return answer(args)
+      }),
+  })
+  const result = await run(compare(inputFor("binary")).pipe(Effect.provide(recording), Effect.exit))
+  expect(Exit.isSuccess(result)).toBe(true)
+  const patches = calls.filter((args) => args[0] === "diff" && !args.includes("--numstat"))
+  expect(patches).toHaveLength(3)
+  expect(patches.some((args) => args.includes("--binary"))).toBe(false)
 })
