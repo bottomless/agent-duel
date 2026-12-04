@@ -23,6 +23,7 @@ import { Shell } from "../../shell.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
 import { ShellResult } from "../../shell/result.js"
+import { windowsCommandLineError } from "../../shell/windows-command-line.js"
 import { toolFailure } from "../runtime.js"
 
 export const name = "shell"
@@ -345,6 +346,11 @@ export const Plugin = {
       context: Tool.Context,
       requested: { readonly cwd: string; readonly target: FileAccess.Target },
     ) {
+      // Agent Duel vendor patch: check the post-hook argv before permission prompts or an uninterruptible spawn.
+      if (requested.target.environment.local && process.platform === "win32") {
+        const error = windowsCommandLineError(invocation.shell, ShellSelect.args(invocation.shell, invocation.command))
+        if (error) return yield* new ToolFailure({ message: error })
+      }
       const workingDirectory = yield* currentWorkingDirectory
       // Resolved before the hooks ran; only a hook that moved the working directory needs it resolved again. It always
       // resolves from a base, so a moved path is a plain path on the machine the command was asked for.
