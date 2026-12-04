@@ -1,5 +1,5 @@
 import { $ } from "bun"
-import { expect, test } from "bun:test"
+import { expect, setDefaultTimeout, test } from "bun:test"
 import fs from "fs/promises"
 import os from "os"
 import path from "path"
@@ -7,6 +7,10 @@ import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { changedBetweenBases, compare, comparisonFiles, finalize, readComparisonFile } from "../../src/arena/git"
 import { Git } from "../../src/git"
+
+// Each test runs dozens of Git commands: about a second here, past the default 5 s on Windows, where
+// starting a process is slow. The other Git tests in this folder allow the same 90 s.
+setDefaultTimeout(90_000)
 
 const layer = LayerNode.compile(LayerNode.group([Git.node]))
 
