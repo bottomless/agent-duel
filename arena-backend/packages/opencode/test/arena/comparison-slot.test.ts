@@ -1,0 +1,138 @@
+// The Changes list, a file's diff and the difference summary's Git step share one slot. The 15 s
+// limit times each one's own Git work, not its wait for the slot; the wait plus the work has a 90 s bound.
+import { expect, test } from "bun:test"
+import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import * as TestClock from "effect/testing/TestClock"
+import { compare, comparisonFiles } from "@/arena/git"
+import { Git } from "@/git"
+
+// Distinct commits per test, so git.ts's merge cache does not carry over between tests.
+const inputFor = (name: string) => ({
+  canonical: "/comparison",
+  baseCommit: `${name}-base`,
+  aCommit: `${name}-a`,
+  bCommit: `${name}-b`,
+})
+
+const answer = (args: readonly string[]) => {
+  const tree = args.find((arg) => arg.endsWith("^{tree}"))
+  const text = args.includes("merge-tree")
+    ? "tree-merged"
+    : args.includes("--show-toplevel")
+      ? "/comparison"
+      : tree
+        ? `tree-${tree.slice(0, -"^{tree}".length)}`
+        : "x"
+  return { exitCode: 0, stdout: Buffer.from(text), stderr: Buffer.alloc(0), text: () => text, truncated: false }
+}
+
+// Every git process takes `perSpawn` of test-clock time, as on a slow machine.
+const slowGit = (perSpawn: string) =>
+  Layer.mock(Git.Service, {
+    run: (args: readonly string[]) => Effect.sleep(perSpawn).pipe(Effect.as(answer(args))),
+  })
+
+const run = <A, E>(effect: Effect.Effect<A, E, never>) =>
+  Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(TestClock.layer())) as Effect.Effect<A, E, never>)
+
+const queued = <A, B, E1, E2>(
+  first: Effect.Effect<A, E1, Git.Service>,
+  firstSpeed: string,
+  second: Effect.Effect<B, E2, Git.Service>,
+  secondSpeed: string,
+) =>
+  run(
+    Effect.gen(function* () {
+      const holder = yield* first.pipe(Effect.provide(slowGit(firstSpeed)), Effect.exit, Effect.forkScoped)
+      yield* TestClock.adjust("1 millis")
+      const waiter = yield* second.pipe(Effect.provide(slowGit(secondSpeed)), Effect.exit, Effect.forkScoped)
+      for (let i = 0; i < 40; i++) yield* TestClock.adjust("1 second")
+      return { first: yield* Fiber.join(holder), second: yield* Fiber.join(waiter) }
+    }),
+  )
+
+test("the difference summary waiting behind the Changes list still gets 15 s for its own Git", async () => {
+  const input = inputFor("summary-waits")
+  // The Changes list holds the slot for 10 s (10 git processes); the summary's own Git takes 7 s
+  // (10 processes, the merge already cached). Counting the wait, that is 17 s.
+  const outcome = await queued(comparisonFiles(input), "1 second", compare(input), "700 millis")
+  expect(Exit.isSuccess(outcome.first)).toBe(true)
+  expect(Exit.isSuccess(outcome.second)).toBe(true)
+})
+
+test("the Changes list waiting behind the difference summary still gets 15 s for its own Git", async () => {
+  const input = inputFor("list-waits")
+  // The summary holds the slot for 13 s (13 git processes); the Changes list's own Git takes 4.9 s
+  // (7 processes, the merge already cached). Counting the wait, that is 17.9 s.
+  const outcome = await queued(compare(input), "1 second", comparisonFiles(input), "700 millis")
+  expect(Exit.isSuccess(outcome.first)).toBe(true)
+  expect(Exit.isSuccess(outcome.second)).toBe(true)
+})
+
+test("Git work past 15 s still fails, is interrupted, and frees the slot", async () => {
+  const input = inputFor("stuck")
+  const outcome = await run(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      let interrupted = false
+      const stuck = Layer.mock(Git.Service, {
+        run: () =>
+          Deferred.succeed(started, undefined).pipe(
+            Effect.andThen(Effect.never),
+            Effect.onInterrupt(() =>
+              Effect.sync(() => {
+                interrupted = true
+              }),
+            ),
+          ),
+      })
+      const fiber = yield* compare(input).pipe(Effect.provide(stuck), Effect.exit, Effect.forkScoped)
+      yield* Deferred.await(started)
+      yield* TestClock.adjust("15 seconds")
+      const result = yield* Fiber.join(fiber)
+      const next = yield* compare(input).pipe(Effect.provide(slowGit("1 millis")), Effect.exit, Effect.forkScoped)
+      yield* TestClock.adjust("1 second")
+      return { result, interrupted, next: yield* Fiber.join(next) }
+    }),
+  )
+  expect(Exit.isFailure(outcome.result)).toBe(true)
+  if (Exit.isFailure(outcome.result)) {
+    expect(String(Cause.squash(outcome.result.cause))).toContain("15 second time limit")
+  }
+  expect(outcome.interrupted).toBe(true)
+  expect(Exit.isSuccess(outcome.next)).toBe(true)
+})
+
+test("a request that waits and works past 90 s in all gives up", async () => {
+  const outcome = await run(
+    Effect.gen(function* () {
+      // Six Changes lists ahead of it, 14 s of Git each (10 processes, no cached merge): 84 s. Each
+      // of them finishes inside 90 s; the summary behind them needs 13 s more and does not.
+      const ahead = []
+      for (let i = 0; i < 6; i++) {
+        ahead.push(
+          yield* comparisonFiles(inputFor(`ahead-${i}`)).pipe(
+            Effect.provide(slowGit("1400 millis")),
+            Effect.exit,
+            Effect.forkScoped,
+          ),
+        )
+        yield* TestClock.adjust("1 millis")
+      }
+      const last = yield* compare(inputFor("last")).pipe(
+        Effect.provide(slowGit("1 second")),
+        Effect.exit,
+        Effect.forkScoped,
+      )
+      for (let i = 0; i < 120; i++) yield* TestClock.adjust("1 second")
+      const results = []
+      for (const fiber of ahead) results.push(yield* Fiber.join(fiber))
+      return { ahead: results, last: yield* Fiber.join(last) }
+    }),
+  )
+  expect(outcome.ahead.every(Exit.isSuccess)).toBe(true)
+  expect(Exit.isFailure(outcome.last)).toBe(true)
+  if (Exit.isFailure(outcome.last)) {
+    expect(String(Cause.squash(outcome.last.cause))).toContain("exceeded 90 seconds")
+  }
+})

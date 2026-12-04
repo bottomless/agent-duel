@@ -5886,9 +5886,25 @@ function byPath(left: string, right: string) {
   return left < right ? -1 : 1
 }
 
+// The comparison reads that share `comparisonSlot` time their Git work inside it, not the wait for
+// it: at a battle's end the Changes list, its first file and the difference summary queue for the
+// slot together, and a summary that counted its wait could run out of time before its own Git
+// started. The wait plus the work has its own, longer bound, under the app's 120 s request timeout.
+// In `Effect.fn` order them deadline, slot, wait: later ones wrap earlier ones.
 const comparisonDeadline = Effect.timeoutOrElse({
   duration: "15 seconds",
   orElse: () => Effect.fail(new OperationError("compare", "Battle comparison exceeded the 15 second time limit")),
+})
+
+const comparisonWaitDeadline = Effect.timeoutOrElse({
+  duration: "90 seconds",
+  orElse: () =>
+    Effect.fail(
+      new OperationError(
+        "compare",
+        "Battle comparison exceeded 90 seconds, including the wait for earlier comparisons",
+      ),
+    ),
 })
 
 /** The files the Changes list names, with git's status for each pair and no contents. */
@@ -5899,8 +5915,9 @@ export const comparisonFiles = Effect.fn("ArenaGit.comparisonFiles")(
     const { trees, files } = yield* listComparisonFiles(git, root, input)
     return { baseTree: trees.base, aTree: trees.a, bTree: trees.b, files } satisfies ComparisonFiles
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline,
 )
 
 /** The file list plus the three patches the difference summary reads. */
@@ -5939,8 +5956,9 @@ export const compare = Effect.fn("ArenaGit.compare")(
       })),
     } satisfies ComparisonEvidence
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline,
 )
 
 /**
@@ -6033,8 +6051,9 @@ export const readComparisonFile = Effect.fn("ArenaGit.readComparisonFile")(
       divergence: { file, status },
     } satisfies ComparisonFileDiff
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline,
 )
 
 export * as ArenaGit from "./git"
