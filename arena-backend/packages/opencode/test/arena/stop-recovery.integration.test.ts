@@ -6,7 +6,10 @@ import { existsSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
+import { Plugin } from "@opencode/core/plugin"
+import { Skill } from "@opencode/core/skill"
 import { Model } from "@opencode/schema/model"
 import { Provider } from "@opencode/schema/provider"
 import { connectLocalStore } from "@/arena/local-store"
@@ -14,6 +17,7 @@ import type { Store } from "@/arena/mongo"
 import type { RunDocument } from "@/arena/records"
 import { registry, setStoreForTest } from "@/arena/runtime"
 import { ArenaService } from "@/arena/service"
+import { defaultServiceAdapter, serviceOwnerID } from "@/arena/services"
 import {
   MoveSessionService,
   Permission,
@@ -431,7 +435,15 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
           sweepTrash: () => Effect.void,
           drainTrash: () => Effect.void,
         }),
-        Layer.mock(LocationServiceMap.Service, {} as never),
+        // Setup capture reads each side's instructions and skills through this map; there are none.
+        Layer.mock(LocationServiceMap.Service, {
+          get: () =>
+            Layer.mergeAll(
+              Layer.mock(Plugin.Service, { awaitActivation: Effect.void }),
+              Layer.mock(InstructionDiscovery.Service, { list: () => Effect.succeed([]) }),
+              Layer.mock(Skill.Service, { list: () => Effect.succeed([]) }),
+            ) as never,
+        }),
         Layer.mock(MoveSessionService, {
           moveSession: ({ sessionID, directory }) =>
             Effect.sync(() => {
@@ -1578,6 +1590,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             const retryRuns = yield* Effect.promise(() => store.runsForTurn(retryTurnID))
             expect(retryRuns).toHaveLength(2)
             for (const run of retryRuns) expect(existsSync(run.worktree)).toBe(true)
+            yield* Effect.promise(() => waitForRun(store, retryTurnID, (run) => !!run.loadedSetup, "setup capture"))
 
             // Once removal recovers, background retry cleans up the stranded worktree without
             // interrupting the active retry battle.
@@ -1592,7 +1605,10 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             )
             expect(cleaned.retention).toBe("none")
             expect(existsSync(strandedTarget.worktree)).toBe(false)
-            expect((yield* Effect.promise(() => store.turn(firstTurnID)))?.cleanup?.state).toBe("complete")
+            // The turn's cleanup state is written after the run's removal mark.
+            yield* Effect.promise(() =>
+              waitForTurn(store, firstTurnID, "discarded", (turn) => turn.cleanup?.state === "complete"),
+            )
 
             yield* arena.stop(retryTurnID)
             yield* Effect.promise(() => waitForTurn(store, retryTurnID, "awaiting_stop_resolution"))
@@ -1602,6 +1618,92 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
         ).pipe(Effect.provide(fixture.layer)),
       )
     } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
+  test("fails a send while a prior turn's service will not stop, and recovers once it stops", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS = "100"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+    const adapter = { ...defaultServiceAdapter }
+    // A fake process group that no signal ends, so its listener could still answer a new battle.
+    const stubbornGroup = 2_000_000_000
+    let stubborn: string | undefined
+
+    try {
+      Object.assign(defaultServiceAdapter, {
+        listProcesses: async () => [
+          ...((await adapter.listProcesses?.()) ?? []),
+          ...(stubborn
+            ? [
+                {
+                  pid: stubbornGroup,
+                  processGroupID: stubbornGroup,
+                  cwd: stubborn,
+                  command: "node",
+                  args: ["server.js"],
+                  ownerID: serviceOwnerID(stubborn),
+                  processStartIdentity: "stubborn",
+                },
+              ]
+            : []),
+        ],
+        processGroupAlive: (group: number) =>
+          group === stubbornGroup ? !!stubborn : (adapter.processGroupAlive?.(group) ?? false),
+        stopProcessGroup: (group: number, signal: "SIGTERM" | "SIGKILL") =>
+          group === stubbornGroup ? undefined : adapter.stopProcessGroup?.(group, signal),
+      } satisfies Partial<typeof defaultServiceAdapter>)
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const first = yield* arena.startTurn(resolved.chat.id, "First attempt whose cleanup fails.")
+            const firstTurnID = first.turn!.id
+            yield* Effect.promise(() =>
+              waitForRun(store, firstTurnID, (run) => run.runState === "complete" && !!run.finalizedAt, "first side"),
+            )
+            yield* arena.stop(firstTurnID)
+            yield* Effect.promise(() => waitForTurn(store, firstTurnID, "awaiting_stop_resolution"))
+            const strandedTarget = (yield* Effect.promise(() => store.runsForTurn(firstTurnID)))[0]!
+            fixture.failWorktreeRemovesFor(strandedTarget.worktree)
+            yield* arena.resolveStop(firstTurnID, "discard")
+            expect((yield* Effect.promise(() => store.run(strandedTarget._id)))?.retention).toBe("cleanup_failed")
+
+            stubborn = strandedTarget.worktree
+            const blocked = yield* arena.startTurn(resolved.chat.id, "Send while the old service runs.")
+            const blockedTurn = yield* Effect.promise(() => waitForTurn(store, blocked.turn!.id, "discarded"))
+            expect(blockedTurn.failureReason).toContain("could not stop 1 previously losing service")
+
+            stubborn = undefined
+            fixture.allowWorktreeRemovesFor(strandedTarget.worktree)
+            const retry = yield* arena.startTurn(resolved.chat.id, "Send once the old service stopped.")
+            yield* Effect.promise(() => waitForTurn(store, retry.turn!.id, "running"))
+            yield* Effect.promise(() =>
+              waitForRun(
+                store,
+                firstTurnID,
+                (run) => run._id === strandedTarget._id && !!run.worktreeRemovedAt,
+                "cleanup",
+              ),
+            )
+            yield* arena.stop(retry.turn!.id)
+            yield* Effect.promise(() => waitForTurn(store, retry.turn!.id, "awaiting_stop_resolution"))
+            yield* arena.resolveStop(retry.turn!.id, "discard")
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      Object.assign(defaultServiceAdapter, adapter)
       router.restore()
       await store.close()
       await cleanup()

@@ -916,9 +916,13 @@ later (`REPLAY_MS`).
 
 Release the retained winner in the background at send, but wait if any of its ports still accepts
 connections: an old preview URL in history must not reach the previous environment. Put this
-transition in the UI report, never a contestant prompt. A failed release or worktree cleanup marks
-`cleanup_failed` and retries in the background on the next send and on a backoff timer without
-blocking or aborting the new battle.
+transition in the UI report, never a contestant prompt. A failed release marks `cleanup_failed`
+and retries on the next send.
+
+A losing or discarded run whose cleanup failed also stays `cleanup_failed`. The next send stops its
+services first and fails if one will not stop: it could still answer on a project port. Removing its
+worktree runs in the background, again on a backoff timer, and never fails the new battle, which uses
+its own worktrees.
 
 Location services and initial snapshots start with the first prompt. The V2 adapter's
 `SessionPrompt.prepare` is a no-op (`arena/session-runtime/index.ts`); do not assume warm

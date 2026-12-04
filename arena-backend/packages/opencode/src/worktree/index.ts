@@ -17,6 +17,7 @@ import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } fro
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
 import { Effect, Fiber, Layer, Path, Schema, Scope, Context, Semaphore } from "effect"
+import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { ChildProcess } from "effect/process"
 import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
@@ -1942,14 +1943,7 @@ export const layer: Layer.Layer<
 
     yield* sweepDataTrash
 
-    const reloadLocks = new Map<string, Semaphore.Semaphore>()
-    const reloadLockFor = (directory: string) => {
-      const existing = reloadLocks.get(directory)
-      if (existing) return existing
-      const created = Semaphore.makeUnsafe(1)
-      reloadLocks.set(directory, created)
-      return created
-    }
+    const reloadLocks = KeyedMutex.makeUnsafe<string>()
 
     const hasGitRepo = Effect.fnUntraced(function* (directory: string) {
       const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
@@ -1968,7 +1962,7 @@ export const layer: Layer.Layer<
       const ctx = yield* store.load({ directory })
       if (ctx.project.vcs === "git") return
       const key = yield* canonical(directory)
-      yield* reloadLockFor(key).withPermits(1)(
+      yield* reloadLocks.withLock(key)(
         Effect.gen(function* () {
           const latest = yield* store.load({ directory })
           if (latest.project.vcs === "git") return
