@@ -8,6 +8,8 @@ import { ArenaRefusalError, SettledArenaRequestError } from "../../../../arena/r
 import { managedV2ProcessEvents } from "./runtime.js";
 import { OpenCodeV2AgentClient } from "./agent.js";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+import { AgentManager } from "../../../agent-manager.js";
+import { buildProviderRegistry } from "../../../provider-registry.js";
 
 const servers: Server[] = [];
 afterEach(async () => {
@@ -221,6 +223,99 @@ test("refreshing an Arena project uses native location reload and accepts no con
   await expect(client.refreshProjectDirectory("/tmp/arena-project")).resolves.toBeUndefined();
   expect(received).toEqual(["POST /api/location/reload"]);
   expect(releases).toBe(1);
+});
+
+async function startPrewarmEngine(answer: { status: number; body: string }) {
+  const received: Array<{
+    request: string;
+    token?: string | string[];
+    directory?: string | string[];
+    body: unknown;
+  }> = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      received.push({
+        request: `${request.method} ${request.url}`,
+        token: request.headers["x-paseo-control-token"],
+        directory: request.headers["x-opencode-directory"],
+        body: JSON.parse(Buffer.concat(chunks).toString("utf8")),
+      });
+      response.writeHead(answer.status);
+      response.end(answer.body);
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const port = (server.address() as AddressInfo).port;
+  const engine = { received, releases: 0 };
+  const acquisition = {
+    environment: {},
+    server: { port, url: `http://127.0.0.1:${port}`, controlToken: "prewarm-test" },
+    events: { ready: async () => undefined, subscribe: () => () => undefined },
+    release: async () => {
+      engine.releases++;
+    },
+  };
+  const acquire = async () => acquisition;
+  const createClient = () =>
+    new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      arenaMode: true,
+      serverManager: {
+        acquireCurrent: acquire,
+        acquireNew: acquire,
+        acquireDedicated: acquire,
+        acquireExisting: () => acquisition,
+        shutdown: async () => undefined,
+      },
+    });
+  return { engine, createClient };
+}
+
+test("adding a project asks the Arena engine to build its spare worktrees", async () => {
+  const { engine, createClient } = await startPrewarmEngine({ status: 204, body: "" });
+  // The registry wraps every provider's client alike; a registered provider hands it an
+  // Arena-mode client whose engine this test runs.
+  const logger = createTestLogger();
+  const registry = buildProviderRegistry(logger, {
+    pluginProviders: {
+      "arena-opencode": {
+        id: "arena-opencode",
+        label: "Arena OpenCode",
+        description: "OpenCode on the Arena engine",
+        defaultModeId: null,
+        modes: [],
+        supportsExactMcpPreapproval: false,
+        createClient,
+      },
+    },
+  });
+  const manager = new AgentManager({
+    logger,
+    clients: { "arena-opencode": registry["arena-opencode"].createClient(logger) },
+  });
+
+  // What `project.add` runs once the project is registered (session.ts).
+  await manager.prewarmProject("/tmp/arena project");
+
+  expect(engine.received).toEqual([
+    {
+      request: "POST /arena/projects/prewarm",
+      token: "prewarm-test",
+      directory: encodeURIComponent("/tmp/arena project"),
+      body: { root: "/tmp/arena project" },
+    },
+  ]);
+  expect(engine.releases).toBe(1);
+});
+
+test("a refused Arena prewarm reports the engine's status and reason", async () => {
+  const { createClient } = await startPrewarmEngine({ status: 400, body: "not a repository" });
+  await expect(createClient().prewarmProject("/tmp/arena-project")).rejects.toThrow(
+    "Arena project prewarm failed with status 400: not a repository",
+  );
 });
 
 test("an Arena source keeps its engine between polls and follows a replacement", async () => {
