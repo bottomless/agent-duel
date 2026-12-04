@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect, Exit } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { buildLocationServiceMap } from "@opencode-ai/core/location-services"
+import { buildLocationServiceMap } from "@opencode/core/location-services"
 import { InstanceStore } from "@/project/instance-store"
 import { Worktree } from "@/worktree"
 
