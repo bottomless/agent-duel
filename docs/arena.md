@@ -691,11 +691,13 @@ of CPU on every item it marks excluded: a first battle's two sides in a small pr
 items) kept a core busy for 7.5 min. Preparing a battle took the same time synced, excluded or
 outside OneDrive. Outside, OneDrive does nothing at all.
 
-- **Where.** Before a turn or a project prewarm first touches a checkout's state, the engine looks
-  for the OneDrive account that syncs the checkout and writes a `checkout` record next to the
-  fallback state. The registry can keep a `Business1` key for an account that was never set up, so
-  only an account with a settings folder counts. `localStatePath` is the one place that answers
-  where the state lives, and the daemon reads the same record
+- **Where.** Before a turn or a project prewarm first touches a checkout's state, the engine asks
+  Windows whether the checkout's real path is under a Cloud Files sync root
+  (`CfGetSyncRootInfoByPath`) and, when it is, writes a `checkout` record next to the fallback
+  state. That covers every OneDrive account and SharePoint library, and any other sync client built
+  on the same API. OneDrive's registry keys were the first source, and they needed guesses: a
+  `Business1` key stays behind for an account that was never set up. `localStatePath` is the one
+  place that answers where the state lives, and the daemon reads the same record
   (`packages/server/src/utils/local-state-fallback.ts`), so a New worktree lands beside the pool. The
   path keeps its `.agent-duel` segment because the sandbox, the transcript rewrite and the app find a
   pool by that segment. Change the layout on both sides together. A prewarm waits for the record

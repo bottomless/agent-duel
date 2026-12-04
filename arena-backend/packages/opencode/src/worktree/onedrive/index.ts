@@ -1,11 +1,10 @@
-import { mkdir, readFile, stat, writeFile } from "fs/promises"
+import { mkdir, readFile, realpath, stat, writeFile } from "fs/promises"
 import path from "path"
 import { randomUUID } from "crypto"
 import { renameRetrying } from "@/util/rename-retry"
-import { accountFor, foldPath, readAccounts } from "./accounts"
 import { checkoutIdentity, enableFallback, fallbackRoot, fallbackStatePath } from "./fallback"
 import { LOCAL_STATE_DIRNAME } from "./migration"
-import { windowsNative, type RegistryReader } from "./native"
+import { windowsNative, type SyncRootState } from "./native"
 
 /**
  * Keeping a Windows checkout's Agent Duel state out of OneDrive.
@@ -20,21 +19,27 @@ import { windowsNative, type RegistryReader } from "./native"
  * checkout in OneDrive keeps its state under `%LOCALAPPDATA%` (`fallback.ts`), which OneDrive never
  * sees.
  *
+ * A checkout counts as synced when Windows puts it under a Cloud Files sync root
+ * (`CfGetSyncRootInfoByPath`). Every OneDrive account and SharePoint library registers one, and so
+ * does any other sync client built on that API, whose syncing would meet the same churn. Reading
+ * OneDrive's own registry keys needed guesses: a `Business1` key outlives a setup never finished.
+ *
  * This module decides and records. Moving a checkout's existing state needs its chats released
  * first, which only the Arena service can do, so the service drives `migration.ts` itself.
  */
 export type EnsureOutcome =
-  /** Not in OneDrive, or not on Windows: nothing to do. */
+  /** Not under a sync root, or not on Windows: nothing to do. */
   | { readonly kind: "outside" }
   | { readonly kind: "fallback" }
   /** A `.agent-duel` is already in the checkout. The service moves it once the checkout is idle. */
-  | { readonly kind: "needs-migration"; readonly account: string }
+  | { readonly kind: "needs-migration"; readonly provider: string }
 
 export type ProjectState = "fallback" | "syncing"
 
 export type ProjectRecord = {
   readonly checkout: string
-  readonly account: string
+  /** The sync root's provider, as Windows names it: `OneDrive - Personal`. */
+  readonly provider: string
   readonly state: ProjectState
 }
 
@@ -44,8 +49,8 @@ type Persisted = {
 }
 
 export type OneDriveDependencies = {
-  readonly env: Readonly<Record<string, string | undefined>>
-  readonly registry: () => Promise<RegistryReader | undefined>
+  /** Undefined off Windows or without the Cloud Files API. */
+  readonly syncRoot: (path: string) => Promise<SyncRootState | undefined>
   /** The JSON file this module keeps its records in; none off Windows, where it never acts. */
   readonly stateFile: string | undefined
   readonly fallbackRoot: string | undefined
@@ -98,33 +103,38 @@ export class OneDriveLocalState {
   async #ensure(checkout: string): Promise<EnsureOutcome> {
     if (fallbackStatePath(checkout, this.#deps.fallbackRoot)) return { kind: "fallback" }
     if (!this.#deps.fallbackRoot) return { kind: "outside" }
-    const registry = await this.#deps.registry()
-    if (!registry) return { kind: "outside" }
-    const account = accountFor(readAccounts({ registry, env: this.#deps.env }), checkoutIdentity(checkout))
-    if (!account) return { kind: "outside" }
+    // The real path: a junction or a subst drive can lead into a sync root.
+    const root = await this.#deps.syncRoot(await realpath(checkout).catch(() => checkout))
+    if (!root || root.kind === "not-synced") return { kind: "outside" }
+    // Thrown, so not remembered: the next battle asks again.
+    if (root.kind === "unknown") throw new Error(`CfGetSyncRootInfoByPath failed: 0x${root.hresult.toString(16)}`)
     if (await exists(path.join(checkout, LOCAL_STATE_DIRNAME))) {
-      await this.#recordProject(checkout, account.key, "syncing")
-      return { kind: "needs-migration", account: account.key }
+      await this.#recordProject(checkout, root.provider, "syncing")
+      return { kind: "needs-migration", provider: root.provider }
     }
     await enableFallback(checkout, this.#deps.fallbackRoot)
-    await this.#recordProject(checkout, account.key, "fallback")
+    await this.#recordProject(checkout, root.provider, "fallback")
     return { kind: "fallback" }
   }
 
-  /** Every checkout this module has looked at in OneDrive. */
+  /** Every synced checkout this module has looked at. */
   async projects() {
     return Object.values((await this.#read()).projects)
   }
 
-  async recordProject(checkout: string, account: string, state: ProjectState) {
-    await this.#recordProject(checkout, account, state)
+  async recordProject(checkout: string, provider: string, state: ProjectState) {
+    await this.#recordProject(checkout, provider, state)
   }
 
-  async #recordProject(checkout: string, account: string, state: ProjectState) {
-    const key = foldPath(checkout)
+  async #recordProject(checkout: string, provider: string, state: ProjectState) {
+    // Windows paths are case-insensitive and take either separator.
+    const key = path.win32
+      .resolve(checkout)
+      .replace(/[\\/]+$/, "")
+      .toLowerCase()
     await this.#update((current) => ({
       ...current,
-      projects: { ...current.projects, [key]: { checkout, account, state } },
+      projects: { ...current.projects, [key]: { checkout, provider, state } },
     }))
   }
 
@@ -167,12 +177,11 @@ async function exists(target: string) {
   )
 }
 
-/** The module wired to this PC: the registry through `bun:ffi`, and `%LOCALAPPDATA%\agent-duel`. */
+/** The module wired to this PC: Cloud Files through `bun:ffi`, and `%LOCALAPPDATA%\agent-duel`. */
 export function systemOneDriveLocalState(log?: OneDriveDependencies["log"]) {
   const root = fallbackRoot()
   return new OneDriveLocalState({
-    env: process.env,
-    registry: async () => (await windowsNative())?.registry,
+    syncRoot: async (target) => (await windowsNative())?.syncRoot(target),
     stateFile: root && process.platform === "win32" ? path.join(path.dirname(root), "onedrive.json") : undefined,
     fallbackRoot: root,
     log,

@@ -8977,10 +8977,10 @@ export const layer: Layer.Layer<
         }),
       )
       if (moved.kind === "postponed") return { done: false, reason: moved.reason }
-      const account = (yield* Effect.promise(() => oneDrive.projects())).find(
+      const provider = (yield* Effect.promise(() => oneDrive.projects())).find(
         (project) => directoryIdentity(project.checkout) === directoryIdentity(root),
-      )?.account
-      if (account) yield* Effect.promise(() => oneDrive.recordProject(root, account, "fallback"))
+      )?.provider
+      if (provider) yield* Effect.promise(() => oneDrive.recordProject(root, provider, "fallback"))
       oneDrive.forget(root)
       return { done: true, reason: moved.kept > 0 ? "kept user worktrees" : "moved" }
     })
