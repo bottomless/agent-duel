@@ -95,7 +95,7 @@ export function useArenaWorktreeActions({
 
   const copyPath = useCallback(() => {
     void copyToClipboard(worktree)
-      .then(() => toast.copied(t("arena.worktreeCopied", { side: sideLabel })))
+      .then(() => toast.copied(t("arena.worktreePathLabel", { side: sideLabel })))
       .catch((error) => toast.error(toErrorMessage(error)));
   }, [sideLabel, toast, worktree, t]);
 

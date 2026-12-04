@@ -57,6 +57,8 @@ export type FinalizeInput = {
   readonly agentCommitRef?: string
   /** Deprecated compatibility flag; real commits are never rewritten to a wrapper parent. */
   readonly forceBaseParent?: boolean
+  /** The branch the side's checkout started on; absent when it started detached. */
+  readonly battleBranch?: string
 }
 
 export type FinalizedResult = {
@@ -79,8 +81,15 @@ export type FinalizedResult = {
   readonly finalIndexRef: string
   /** True only when the contestant has no residual index/worktree/untracked state. */
   readonly fullyCommitted: boolean
+  /** Whether the contestant's real HEAD descends from the frozen head. */
   readonly baseIsAncestor: boolean
+  /**
+   * The commit the side's changes are measured from: the base, or, for a side that moved to another
+   * branch whose history leaves the base's, the commit where the two histories meet.
+   */
+  readonly changesFrom: string
   readonly permanentRef: string
+  /** Line counts from `changesFrom` to `finalCommit`. */
   readonly diff: readonly DiffStat[]
 }
 
@@ -3467,15 +3476,25 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     canonical: input.canonical,
     isolated,
   })
-  // Applicability is about the frozen canonical history, never the synthetic dirty-tree
-  // evidence commit used to render a comparison.
-  const baseIsAncestor = yield* isAncestor(git, root, frozenHead, rawHead)
+  // Ancestry is about the frozen canonical history, never the synthetic dirty-tree evidence commit
+  // used to render a comparison.
+  const baseIsAncestor = rawHeadDescendsFromBase
+  // A side that moved to another branch whose history leaves the base's, such as an open PR's tip,
+  // wins as that branch and leaves the battle's branch as it was. Measured from the base, it would be
+  // credited with undoing everything the base gained since that branch forked. A side still on the
+  // battle's branch is measured from the base: winning moves that branch, rewinds included.
+  const leftBaseLine = !baseIsAncestor && branch !== input.battleBranch
+  // Unrelated or unreadable history falls back to the base rather than losing the result.
+  const forkPoint = leftBaseLine
+    ? yield* mergeBase(git, root, frozenHead, rawHead).pipe(Effect.catch(() => Effect.succeed(undefined)))
+    : undefined
+  const changesFrom = forkPoint || input.baseSHA
   const stats = yield* read(git, root, "read_diff_stats", [
     "diff",
     "--no-ext-diff",
     "--no-renames",
     "--numstat",
-    input.baseSHA,
+    changesFrom,
     finalCommit,
     "--",
     ".",
@@ -3506,6 +3525,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     finalIndexRef,
     fullyCommitted,
     baseIsAncestor,
+    changesFrom,
     permanentRef: input.permanentRef,
     diff: parseStats(stats),
   } satisfies FinalizedResult
@@ -5733,6 +5753,9 @@ type ComparisonInput = {
   readonly baseCommit: string
   readonly aCommit: string
   readonly bCommit: string
+  /** Where each side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
+  readonly aFrom?: string
+  readonly bFrom?: string
 }
 
 type MergeCandidates = { readonly tree: string; readonly conflicts: ReadonlySet<string> }
@@ -5820,17 +5843,19 @@ const numstat = (from: string, to: string, pathspec: string) => [
   pathspec,
 ]
 
-/** Each side's numstat against the base and against each other, over `pathspec`. */
+/** Each side's numstat against where its changes start and against each other, over `pathspec`. */
 const readComparisonStats = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   input: ComparisonInput,
   pathspec: string,
 ) {
+  const aFrom = input.aFrom ?? input.baseCommit
+  const bFrom = input.bFrom ?? input.baseCommit
   const [aToB, baseToA, baseToB] = yield* Effect.all([
     readDiffMetadata(git, root, "read_comparison_stats", numstat(input.aCommit, input.bCommit, pathspec)),
-    readDiffMetadata(git, root, "read_base_to_a_stats", numstat(input.baseCommit, input.aCommit, pathspec)),
-    readDiffMetadata(git, root, "read_base_to_b_stats", numstat(input.baseCommit, input.bCommit, pathspec)),
+    readDiffMetadata(git, root, "read_base_to_a_stats", numstat(aFrom, input.aCommit, pathspec)),
+    readDiffMetadata(git, root, "read_base_to_b_stats", numstat(bFrom, input.bCommit, pathspec)),
   ])
   const statsA = parseStats(baseToA)
   const statsB = parseStats(baseToB)
@@ -5886,10 +5911,29 @@ function byPath(left: string, right: string) {
   return left < right ? -1 : 1
 }
 
+// The comparison reads that share `comparisonSlot` time their Git work inside it, not the wait for
+// it: at a battle's end the Changes list, its first file and the difference summary queue for the
+// slot together, and a summary that counted its wait could run out of time before its own Git
+// started. The wait plus the work has its own, longer bound. The Changes list and a file's diff
+// answer an HTTP request, which the engine's server drops after 60 s without a reply (`idleTimeout`
+// in src/server/server.ts), so they fail first with a clear error; the summary runs in the background
+// and gets longer. In `Effect.fn` order them deadline, slot, wait: later ones wrap earlier ones.
 const comparisonDeadline = Effect.timeoutOrElse({
   duration: "15 seconds",
   orElse: () => Effect.fail(new OperationError("compare", "Battle comparison exceeded the 15 second time limit")),
 })
+
+const comparisonWaitDeadline = (duration: `${number} seconds`) =>
+  Effect.timeoutOrElse({
+    duration,
+    orElse: () =>
+      Effect.fail(
+        new OperationError(
+          "compare",
+          `Battle comparison exceeded ${duration}, including the wait for earlier comparisons`,
+        ),
+      ),
+  })
 
 /** The files the Changes list names, with git's status for each pair and no contents. */
 export const comparisonFiles = Effect.fn("ArenaGit.comparisonFiles")(
@@ -5899,23 +5943,29 @@ export const comparisonFiles = Effect.fn("ArenaGit.comparisonFiles")(
     const { trees, files } = yield* listComparisonFiles(git, root, input)
     return { baseTree: trees.base, aTree: trees.a, bTree: trees.b, files } satisfies ComparisonFiles
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline("55 seconds"),
 )
 
-/** The file list plus the three patches the difference summary reads. */
+/**
+ * The file list plus the three patches the difference summary reads. A binary file shows as
+ * "Binary files … differ": the summary never reads its contents, and with `--binary` git printed all
+ * of them (hundreds of MB for a large media file) even though the output cap kept only the first
+ * part, which took the summary past its time limit.
+ */
 export const compare = Effect.fn("ArenaGit.compare")(
   function* (input: ComparisonInput & { readonly maxOutputBytes?: number }) {
     const git = yield* Git.Service
     const root = yield* readRoot(git, input.canonical, "find_canonical_root")
     const patch = (operation: string, from: string, to: string) =>
-      run(git, root, operation, ["diff", "--no-ext-diff", "--no-renames", "--binary", from, to, "--", "."], {
+      run(git, root, operation, ["diff", "--no-ext-diff", "--no-renames", from, to, "--", "."], {
         maxOutputBytes: input.maxOutputBytes ?? 10 * 1024 * 1024,
       })
     const [list, baseToA, baseToB, aToB] = yield* Effect.all([
       listComparisonFiles(git, root, input),
-      patch("read_base_to_a_patch", input.baseCommit, input.aCommit),
-      patch("read_base_to_b_patch", input.baseCommit, input.bCommit),
+      patch("read_base_to_a_patch", input.aFrom ?? input.baseCommit, input.aCommit),
+      patch("read_base_to_b_patch", input.bFrom ?? input.baseCommit, input.bCommit),
       patch("read_comparison_patch", input.aCommit, input.bCommit),
     ])
     const { trees, stats, entries, files } = list
@@ -5939,8 +5989,9 @@ export const compare = Effect.fn("ArenaGit.compare")(
       })),
     } satisfies ComparisonEvidence
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline("90 seconds"),
 )
 
 /**
@@ -6005,6 +6056,8 @@ export const readComparisonFile = Effect.fn("ArenaGit.readComparisonFile")(
         divergence: { file, status, ...(mergedFits ? { merged: mergedBlob } : {}) },
       } satisfies ComparisonFileDiff
     }
+    // The view has one original, the base, so contents and hunks stay base-relative even for a side
+    // measured from an older commit; only the list's counts and statuses use that commit.
     const hunks = (operation: string, to: string) =>
       run(
         git,
@@ -6033,8 +6086,9 @@ export const readComparisonFile = Effect.fn("ArenaGit.readComparisonFile")(
       divergence: { file, status },
     } satisfies ComparisonFileDiff
   },
-  comparisonSlot.withPermits(1),
   comparisonDeadline,
+  comparisonSlot.withPermits(1),
+  comparisonWaitDeadline("55 seconds"),
 )
 
 export * as ArenaGit from "./git"

@@ -25,9 +25,16 @@ import {
   runPaymentMessage,
 } from "@agent-duel/arena-service/request-error"
 import { arenaCredentials } from "./credentials"
+import { waitSpans } from "./user-wait"
 
 export type PublicIdentity = {
   readonly name: string
+}
+
+type PublicUserWait = {
+  readonly startedAt: Date
+  /** Absent while the run still waits. */
+  readonly endedAt?: Date
 }
 
 type PublicCopyOmission = {
@@ -90,6 +97,8 @@ export type PublicRun = {
   readonly completedAt?: Date
   readonly durationMs: number | null
   readonly priorDurationMs?: number
+  /** When the run waited for the user, oldest first; see `waitSpans`. */
+  readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   readonly finalCommit?: string
@@ -107,6 +116,15 @@ export type PublicRun = {
   readonly status?: unknown
   readonly permissions?: readonly unknown[]
   readonly questions?: readonly unknown[]
+}
+
+/** A settled run waits on nothing: a request Core withdrew without an event ends with the run. */
+function userWaits(run: RunDocument): PublicUserWait[] {
+  const spans = waitSpans(run.userWaits, run.runState === "pending" ? undefined : run.completedAt)
+  return spans.map((span) => ({
+    startedAt: new Date(span.start),
+    ...(span.end === null ? {} : { endedAt: new Date(span.end) }),
+  }))
 }
 
 function identity(assignment: HiddenAssignment): PublicIdentity {
@@ -494,6 +512,7 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.completedAt ? { completedAt: run.completedAt } : {}),
         durationMs: run.durationMs ?? null,
         ...(run.priorDurationMs ? { priorDurationMs: run.priorDurationMs } : {}),
+        ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),

@@ -43,7 +43,12 @@ import { InlineFileDiff, openChangesFiles, toggleChangesFile } from "./inline-fi
 import { VerdictBody } from "./verdict-body";
 import { ArenaChangesList } from "./changes-list";
 import { arenaChangesCountLabel, arenaChangesRows } from "./changes-rows";
-import { arenaDiffQueryKey, hasBattleDiff } from "./comparison-visibility";
+import {
+  arenaDiffQueryKey,
+  hasBattleDiff,
+  shownBattleComparability,
+  type ShownBattleComparability,
+} from "./comparison-visibility";
 import { arenaModelDisplayName } from "./side-label";
 import { ArenaModelVendorIcon } from "./model-vendor-icon";
 import { ArenaBattleResult, ArenaUnkeptResult, ResultTag, arenaColumnResult } from "./turn-head";
@@ -184,10 +189,6 @@ export function IdenticalBattleResult({ hasChanges = false }: { hasChanges?: boo
       {` · ${t("arena.neitherChanged")}`}
     </Text>
   );
-}
-
-function runsAreFinal(runA: ArenaRun | undefined, runB: ArenaRun | undefined): boolean {
-  return Boolean(runA && runB && runA.runState !== "pending" && runB.runState !== "pending");
 }
 
 /** One side's model, as revealed by the vote: its vendor's mark and its name. */
@@ -493,9 +494,11 @@ const noop = () => {};
  * or a change to show. Until then, the archive's own loading and failure lines.
  */
 function ShownBattleComparison(props: Parameters<typeof ArchivedBattleComparison>[0]) {
-  const { comparison, diff, bothComplete } = props;
+  const { comparison, diff, comparability } = props;
   const reviewable =
-    bothComplete && !diff?.treesEqual && (comparison?.output || hasBattleDiff(diff));
+    comparability === "comparable" &&
+    !diff?.treesEqual &&
+    (comparison?.output || hasBattleDiff(diff));
   if (!reviewable) return <ArchivedBattleComparison {...props} />;
   return (
     <BattleReview
@@ -522,8 +525,7 @@ function ArchivedBattleComparison({
   serverId,
   agentId,
   turnId,
-  selectedEarly,
-  bothComplete,
+  comparability,
   comparison,
   decided,
   retrying,
@@ -535,8 +537,7 @@ function ArchivedBattleComparison({
   serverId: string;
   agentId: string;
   turnId: string;
-  selectedEarly: boolean;
-  bothComplete: boolean;
+  comparability: ShownBattleComparability;
   comparison: ArenaSnapshot["comparison"];
   /** The turn has a resolution, which closes its summary's scope. */
   decided: boolean;
@@ -547,10 +548,14 @@ function ArchivedBattleComparison({
   diffError: Error | null;
 }) {
   const { t } = useTranslation();
-  if (!bothComplete) {
+  // The loading or error line above stands in until the battle arrives.
+  if (comparability === "loading") return null;
+  if (comparability !== "comparable") {
     return (
       <Text style={styles.muted}>
-        {selectedEarly ? t("arena.earlyUnavailable") : t("arena.failedUnavailable")}
+        {comparability === "decided_early"
+          ? t("arena.earlyUnavailable")
+          : t("arena.failedUnavailable")}
       </Text>
     );
   }
@@ -702,7 +707,7 @@ function ShownBattleReview({
   const snapshot = turnQuery.data;
   const runA = snapshot?.runs.find((run) => run.side === "a");
   const runB = snapshot?.runs.find((run) => run.side === "b");
-  const bothFinal = runsAreFinal(runA, runB);
+  const comparability = shownBattleComparability(snapshot, item.selectedEarly === true);
   const diffQuery = useFetchQuery({
     queryKey: arenaDiffQueryKey(serverId, agentId, item.id, runA, runB),
     dataShape: "value",
@@ -715,7 +720,7 @@ function ShownBattleReview({
         throw arenaSizeErrorOr(error);
       }
     },
-    enabled: Boolean(client) && bothFinal,
+    enabled: Boolean(client) && comparability === "comparable",
     retry: false,
   });
   const retryComparisonRequest = retryComparison.mutateAsync;
@@ -727,8 +732,7 @@ function ShownBattleReview({
       serverId={serverId}
       agentId={agentId}
       turnId={item.id}
-      selectedEarly={item.selectedEarly === true}
-      bothComplete={bothFinal}
+      comparability={comparability}
       comparison={snapshot?.comparison}
       decided={(snapshot?.turn ?? item).resolution !== undefined}
       retrying={retryComparison.isPending}

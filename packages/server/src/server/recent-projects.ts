@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import * as zlib from "node:zlib";
 import type { RecentProject, RecentProjectSource } from "@getpaseo/protocol/messages";
 import { runGitCommand } from "../utils/run-git-command.js";
+import { LOCAL_STATE_DIRNAME } from "../utils/worktree.js";
 
 // Projects the user has worked on in Claude Code, Codex or VS Code on this computer, so the first
 // screen can offer them as one-click starts. Everything is read from those tools' own local history
@@ -121,6 +122,9 @@ async function projectRoot(
   const root = path.basename(commonDir) === ".git" ? path.dirname(commonDir) : toplevel;
   const resolvedRoot = await realpath(root).catch(() => null);
   if (!resolvedRoot || isWithin(resolvedRoot, ignored)) return null;
+  // A battle side keeps its own git folder, so it reads as a repository of its own. A chat's "New
+  // worktree" folder is a worktree of the project and already resolves to the project above.
+  if (resolvedRoot.split(path.sep).includes(LOCAL_STATE_DIRNAME)) return null;
   // A dotfiles repository at the home folder is not a project.
   if (resolvedRoot === (await resolvedOrSelf(environment.home))) return null;
   return resolvedRoot;

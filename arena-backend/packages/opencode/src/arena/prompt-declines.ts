@@ -18,6 +18,8 @@ export function createPromptDeclines() {
           ),
         ),
       ),
+    /** Whether the run's prompt was declined, leaving the mark for settlement to take. */
+    has: (runID: string) => gates.withLock(runID)(Effect.sync(() => declined.has(runID))),
     take: (runID: string) => gates.withLock(runID)(Effect.sync(() => declined.delete(runID))),
   }
 }

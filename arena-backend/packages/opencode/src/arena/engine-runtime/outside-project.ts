@@ -6,6 +6,7 @@ import { Language, Parser, type Node } from "web-tree-sitter"
 import { lazy } from "@/util/lazy"
 import { DIRECTORY as SHELL_OUTPUT } from "@opencode/core/shell"
 import { ShellScan } from "@opencode/core/shell/scan"
+import { ShellSelect } from "@opencode/core/shell/select"
 import { DIRECTORY as TOOL_OUTPUT } from "@opencode/core/tool-output"
 import type { Permission } from "@opencode/schema/permission"
 import { Global } from "@opencode/util/global"
@@ -531,9 +532,15 @@ function battleOperands(words: readonly string[]): Operand[] {
   return operands(words, "read")
 }
 
-// A word the shell computes at run time (a substitution inside it). In the battle split it counts as
-// `/` only where the command writes it, so a computed argument to a reader stays a read.
+// A word the shell computes at run time (a substitution inside it). The battle split passes it over like a
+// variable's value; a `cd` to it leaves the directory unknown.
 const UNREADABLE = "\u0000"
+
+/** The dialect Core's scanner reads a contestant's command in: that of the shell its shell tool runs it with. */
+function shellDialect(): ShellScan.Dialect {
+  const name = ShellSelect.name(ShellSelect.resolve({ priority: "compat" }))
+  return name === "bash" || name === "zsh" ? name : "posix"
+}
 
 const parser = lazy(async () => {
   const { default: runtime } = await import("web-tree-sitter/tree-sitter.wasm" as string, { with: { type: "wasm" } })
@@ -617,17 +624,27 @@ function after(flow: DirectoryFlow) {
   return [...new Set([...flow.failure, ...flow.success])]
 }
 
-/** Walk shell scopes and redirects, without running code or resolving computed path values. */
-export async function shellPaths(command: string, cwd: string, access: "all" | "read" | "write" = "all") {
-  const tree = (await parser()).parse(command + "\n")
-  if (!tree) return ["/"]
+/**
+ * Walk shell scopes and redirects, without running code or resolving computed path values.
+ *
+ * Battle off (`all`) asks about whatever it cannot read, as `/`. A battle (`read`, `write`) checks what it can
+ * read and lets the rest run: a command tree-sitter-bash cannot parse is read again by Core's scanner in the
+ * dialect of the shell that runs it (`dialect`, else the one Core's shell tool picks), and when neither reads it
+ * whole, the parts tree-sitter-bash reads around its error are still checked. The rest is broken shell the shell
+ * itself rejects or syntax both scanners miss. Refusing those told the model that it wrote to a `/` it never
+ * named (production 2026-11).
+ */
+export async function shellPaths(
+  command: string,
+  cwd: string,
+  access: "all" | "read" | "write" = "all",
+  dialect?: ShellScan.Dialect,
+) {
+  const battle = access !== "all"
   const paths = new Set<string>(access === "write" ? [] : [cwd + "/"])
   const add = (word: string, base: string, directory = false, operation: "read" | "write" = "write") => {
     if (access !== "all" && access !== operation) return
-    if (word === UNREADABLE) {
-      paths.add("/")
-      return
-    }
+    if (word === UNREADABLE) return
     const expanded = windowsShellPath(expandHome(word))
     // Variables and computed path values are intentionally outside this policy.
     if (expanded.includes("$") || expanded.includes("`")) return
@@ -638,7 +655,9 @@ export async function shellPaths(command: string, cwd: string, access: "all" | "
     const resolved = resolveExistingPrefix(path.isAbsolute(expanded) ? expanded : `${base}/${expanded}`)
     paths.add((directory || expanded.endsWith("/")) && resolved !== "/" ? resolved + "/" : resolved)
   }
-  const unreadable = () => paths.add("/")
+  const unreadable = () => {
+    if (!battle) paths.add("/")
+  }
   const read = (node: Node) => {
     const words = literalWords(node.text)
     if (words) return words
@@ -665,6 +684,72 @@ export async function shellPaths(command: string, cwd: string, access: "all" | "
         }
       }
     }
+  }
+  // The directories a literal `cd` moves each base to; undefined for a computed target, which leaves them unknown.
+  const changeDirectory = (words: readonly string[], initial: readonly string[]) => {
+    const target = words.slice(1).find((word) => !word.startsWith("-")) ?? Global.Path.home
+    if (target === UNREADABLE || /[$`]/.test(target)) return undefined
+    const bases = initial.map((base) => path.resolve(base, expandHome(target)))
+    for (const base of bases) add(base, base, true, "read")
+    return [...new Set(bases)]
+  }
+  // What a contestant's command reads and writes through its words; its program name is a basename.
+  const battleCommand = (words: readonly string[], initial: readonly string[]) => {
+    const executable = executableWords(words)
+    const program = path.basename(executable[0] ?? "")
+    if (program === "git")
+      for (const base of initial)
+        for (const directory of gitDirectories(executable, base))
+          add(directory, base, true, gitRead(executable) ? "read" : "write")
+    for (const [word, operation] of battleOperands(executable))
+      for (const base of initial) add(word, base, false, operation)
+    // find passes its nested command as arguments, so it has no command node of its own.
+    if (program === "find") {
+      const exec = executable.findIndex((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word))
+      const nested = executable.slice(exec + 1)
+      const flag = nested.findIndex((word) => /^-[A-Za-z]*c/.test(word))
+      if (exec >= 0 && SHELLS.has(path.basename(nested[0] ?? "")) && flag >= 0 && nested[flag + 1])
+        for (const base of initial) scanCode(nested[flag + 1], base)
+    }
+  }
+  // Scans the code a shell runs from its words (`sh -c '…'`, `eval …`, `sudo bash -c …`); false when it is no shell.
+  const shellCode = (words: readonly string[], initial: readonly string[]) => {
+    const name = words[0]
+    let shellIndex = -1
+    if (SHELLS.has(name)) shellIndex = 0
+    else if (["sudo", "env", "command", "builtin", "exec"].includes(name))
+      shellIndex = words.findIndex((word) => SHELLS.has(path.basename(word)))
+    if (shellIndex < 0) return false
+    const flag = words.findIndex((word, index) => index > shellIndex && /^-[A-Za-z]*c/.test(word))
+    let code: string | undefined
+    if (name === "eval") code = words.slice(1).join(" ")
+    else if (flag >= 0) code = words[flag + 1]
+    if (code) for (const base of initial) scanCode(code, base)
+    return true
+  }
+  /**
+   * A battle command tree-sitter-bash cannot parse, read with Core's scanner instead; false when Core's scanner
+   * cannot read all of it either. Its commands come as a flat list, so a `cd` counts for every later command,
+   * whichever branch of `&&` or `||` it was on.
+   */
+  const fallback = (text: string, initial: readonly string[]) => {
+    const scanned = ShellScan.scan(text, dialect ?? shellDialect(), { redirects: true })
+    if (scanned.kind !== "scanned") return false
+    let bases = [...initial]
+    for (const command of scanned.commands) {
+      for (const { operator, target } of command.redirects ?? [])
+        for (const base of bases) {
+          add(target, base, false, operator === "<" || operator === "<&" ? "read" : "write")
+          if (operator === "<>") add(target, base, false, "read")
+        }
+      const words = [path.basename(command.words[0] ?? ""), ...command.words.slice(1)]
+      if (CWD.has(words[0])) bases = [...new Set([...bases, ...(changeDirectory(words, bases) ?? [])])]
+      else {
+        battleCommand(words, bases)
+        shellCode(words, bases)
+      }
+    }
+    return true
   }
   const sequence = (
     nodes: readonly Node[],
@@ -766,13 +851,8 @@ export async function shellPaths(command: string, cwd: string, access: "all" | "
       const words = [name, ...args.flatMap(read)]
       let flow = unchanged
       if (CWD.has(name)) {
-        const targets = words.slice(1).filter((word) => !word.startsWith("-"))
-        const target = targets[0] ?? Global.Path.home
-        if (target !== UNREADABLE && !/[$`]/.test(target)) {
-          const bases = initial.map((base) => path.resolve(base, expandHome(target)))
-          for (const base of bases) add(base, base, true, "read")
-          flow = { success: [...new Set(bases)], failure: [] }
-        }
+        const bases = changeDirectory(words, initial)
+        if (bases) flow = { success: bases, failure: [] }
       } else {
         if (access === "all") {
           const executable = executableWords(words)
@@ -781,35 +861,8 @@ export async function shellPaths(command: string, cwd: string, access: "all" | "
           if (path.basename(executable[0] ?? "") === "git" && !gitRead(executable))
             for (const base of initial)
               for (const directory of gitDirectories(executable, base)) add(directory, base, true)
-        } else {
-          const executable = executableWords(words)
-          const program = path.basename(executable[0] ?? "")
-          if (program === "git")
-            for (const base of initial)
-              for (const directory of gitDirectories(executable, base))
-                add(directory, base, true, gitRead(executable) ? "read" : "write")
-          for (const [word, operation] of battleOperands(executable))
-            for (const base of initial) add(word, base, false, operation)
-          // find passes its nested command as arguments, so it has no command node of its own.
-          if (program === "find") {
-            const exec = executable.findIndex((word) => ["-exec", "-execdir", "-ok", "-okdir"].includes(word))
-            const nested = executable.slice(exec + 1)
-            const flag = nested.findIndex((word) => /^-[A-Za-z]*c/.test(word))
-            if (exec >= 0 && SHELLS.has(path.basename(nested[0] ?? "")) && flag >= 0 && nested[flag + 1])
-              for (const base of initial) scanCode(nested[flag + 1], base)
-          }
-        }
-        const wrapped = ["sudo", "env", "command", "builtin", "exec"].includes(name)
-        let shellIndex = -1
-        if (SHELLS.has(name)) shellIndex = 0
-        else if (wrapped) shellIndex = words.findIndex((word) => SHELLS.has(path.basename(word)))
-        if (shellIndex >= 0) {
-          const flag = words.findIndex((word, index) => index > shellIndex && /^-[A-Za-z]*c/.test(word))
-          let code: string | undefined
-          if (name === "eval") code = words.slice(1).join(" ")
-          else if (flag >= 0) code = words[flag + 1]
-          if (code) for (const base of initial) scanCode(code, base)
-        } else if (INTERPRETERS.has(name) && access === "all") {
+        } else battleCommand(words, initial)
+        if (!shellCode(words, initial) && INTERPRETERS.has(name) && access === "all") {
           for (const word of codePaths(args.map((arg) => arg.text).join(" "), false))
             for (const base of initial) add(word, base)
         }
@@ -841,24 +894,38 @@ export async function shellPaths(command: string, cwd: string, access: "all" | "
       ? unchanged
       : flow
   }
+  // Code that a battle shell cannot parse goes to Core's scanner. What that cannot read whole either is checked
+  // where tree-sitter-bash still reads it, as Battle off does, because the shell runs what comes before a broken
+  // part: zsh wrote `echo x > <checkout>/x` and only then failed on `ls ./*(N` on the next line.
   const scanCode = (text: string, base: string) => {
     const nested = parserInstance.parse(text + "\n")
     if (!nested) {
-      unreadable()
+      if (battle) fallback(text, [base])
+      else unreadable()
       return
     }
     try {
-      if (nested.rootNode.hasError) unreadable()
+      if (nested.rootNode.hasError) {
+        if (battle && fallback(text, [base])) return
+        unreadable()
+      }
       walk(nested.rootNode, [base])
     } finally {
       nested.delete()
     }
   }
   const parserInstance = await parser()
+  const tree = parserInstance.parse(command + "\n")
+  if (!tree) {
+    if (!battle) return ["/"]
+    fallback(command, [cwd])
+    return [...paths]
+  }
   try {
     if (tree.rootNode.hasError) {
+      if (battle && fallback(command, [cwd])) return [...paths]
       unreadable()
-      for (const word of codePaths(command, true)) add(word, cwd)
+      if (!battle) for (const word of codePaths(command, true)) add(word, cwd)
     }
     walk(tree.rootNode, [cwd])
     return [...paths]

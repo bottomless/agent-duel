@@ -37,6 +37,7 @@ import {
   setArenaAutoAccept,
 } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
+import { MODEL_HEADER_TIMEOUT_MS, MODEL_IDLE_TIMEOUT_MS } from "@/arena/model-idle"
 import { failedAnswer } from "@/arena/session-runtime/projection"
 import { SessionRetry } from "@/session/retry"
 import { contestant } from "@/arena/model-profile"
@@ -532,6 +533,13 @@ describe("Arena v2 engine runtime", () => {
     expect(request.headers.get("x-arena-generation-classification")).toBe("generation")
     expect(request.headers.get("x-arena-request-id")).toMatch(/^[0-9a-f-]{36}$/)
     expect(request.headers.get("authorization")).toBe("Bearer arena-local-proxy")
+  })
+
+  // Gemini writes a large tool call in one piece and sends only keep-alives meanwhile; Google ends a
+  // dead one after about 310 s of silence, so the silence limit stays above that. Headers keep 150 s.
+  it("waits 330 seconds of silence and 150 seconds for headers in production", () => {
+    expect(MODEL_IDLE_TIMEOUT_MS).toBe(330_000)
+    expect(MODEL_HEADER_TIMEOUT_MS).toBe(150_000)
   })
 
   it("bounds header and heartbeat-only stalls per turn but keeps a slow reasoning stream alive", async () => {

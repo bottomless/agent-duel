@@ -125,7 +125,9 @@ empty archive.
 Read a `battleMetrics` side's `retries` and `ttftMs` only where they are present in a row of
 `schemaVersion` 9 or later: an older row's `retries: 0` and `ttftMs` (often the title request's)
 mean unknown, and engine recovery rebuilds old rows only on desktops that upgrade, for turns still
-stored locally (`BattleSideMetrics` in `arena/records.ts`).
+stored locally (`BattleSideMetrics` in `arena/records.ts`). The same holds for `durationMs` from
+`schemaVersion` 11: before, it counted the side's waits for an answer or a permission as worked, and
+a rebuilt row leaves it out for a run recorded before the engine timed those waits.
 
 Keep inline images in separate content-addressed artifacts and refer to them from archived
 transcripts as `arena-image:sha256:<hash>` (`arena/transcript-artifact.ts`). This avoids duplicating
@@ -371,7 +373,10 @@ presenting partial evidence as a complete result.
 While the contestants work, each pane reads its thread with inline activity groups, controlled by
 `toolCallDetailLevel`. Once a contestant finishes, fold the work before its final text into one
 collapsed row, such as **Read 1 file · Ran 1 command**, so the pane ends on the answer being judged.
-Opening it restores the updates and work; questions and subagents keep their own rows in place.
+Some models write the full answer, run one more check and sign off with a short line. When the
+final text is that kind of closing line after a much longer text with little work between them,
+the longer text is the answer and the fold stops above it (`answerSegmentIndex`).
+Opening the row restores the updates and work; questions and subagents keep their own rows in place.
 Follow-ups keep completed exchanges folded. Replies share the chat's Markdown renderer, including
 local images and file links. After a vote, the applied side reads those files from the chat's
 workspace; a removed side cannot read its old worktree. Images larger than 25 MiB show as
@@ -431,8 +436,10 @@ Comments added while a send is pending stay as drafts for the next message. Stee
 the current tool call or response to finish, so until the next model request includes a message,
 show it as queued at the end of that contestant's thread, never as sent: a one-line bubble, a line
 naming its images and files, and under the queue one muted line with what it waits for
-(`Sends when the current command finishes`) and **Send now**. A file's contents never show in the
-queue. Each queued message has its own delete, always visible because a hover-only one went
+(`Sends when the current command finishes`) and **Send now**. An open question is the running tool,
+and it finishes only when answered, so its line reads `Sends after you answer the question`. A
+dismissed question ends the prompt the way an answer does, and the side then answers the waiting
+message rather than filing it unanswered. A file's contents never show in the queue. Each queued message has its own delete, always visible because a hover-only one went
 unnoticed; it removes that message without interrupting the current work. **Send now** interrupts
 the running work and resumes the stored messages; unlike Stop, it must not submit them again or
 finish the contestant's battle run. Paseo's ordinary queue waits for an entire run, so the battle
@@ -564,7 +571,12 @@ Product decisions that are settled, so they do not get relitigated per feature:
   A background launch acknowledgement does not mean the child has finished. Keep its transcript inside that group so
   concurrent agents cannot replace each other's current tool.
   Use the activity row for thinking and the pane heading for elapsed time, without a second
-  thinking control or timer below the transcript.
+  thinking control or timer below the transcript. That time is time worked: the clock holds while
+  the side shows **Waiting for your answer** or **Waiting for permission**, and the applied turn's
+  **Worked for** and the battle summary leave those waits out too. Core keeps no time for a pending
+  question or permission, so the engine records when each is asked and settled (`userWaits` on the
+  run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
+  settle whatever is still open.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
@@ -1311,6 +1323,17 @@ an unknown program's words as writes: URLs, JSON bodies and `sed -n` of a log th
 the bench refused about a dozen safe commands that way. Interpreter code (`node -e`) is not scanned
 in a battle. The check reads inline shell code, and follows existing symlinks, including parents of
 new files.
+The walker's grammar is tree-sitter-bash, which cannot parse zsh syntax (`ls *(N)`, the shell a Mac
+runs commands in) or a heredoc followed by a redirect and a pipe (`python3 - <<'PY' 2>&1 | tail`). A
+battle reads such a command again with Core's scanner in the dialect of the shell that runs it; the
+scanner gives each command's redirect targets through a vendor patch (`Redirect` in
+`core/src/shell/scan.ts`). When neither reads a command whole, the battle still checks the parts
+tree-sitter-bash reads around its error, because the shell runs what comes before a broken part: zsh
+wrote `echo leak > <checkout>/LEAK.txt` and only then failed on `ls ./*(N` on the next line. Only the
+part neither reads runs unchecked, and Core's own check no longer refuses a contestant's command that
+Core's scanner cannot read. That part is broken shell, which the shell rejects with its own error, or
+syntax both scanners miss. Refusing these as a write to `/` named a path the command never wrote, and
+models rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
 These tool checks provide no operating-system sandbox. See [Gotchas](#gotchas) for unscanned paths
 and code. Programs' internal file operations also escape the scan, and searches from an ancestor
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
@@ -1320,6 +1343,11 @@ Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It 
 run gives up its worktree: released for the
 next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
 (`removeStoppedRun`).
+File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
+(`battleToolInput`). The refusals below and a winner's history both name temp files as
+`$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the
+worktree: a read missed what the shell wrote, and a write there joined the side's result and, through
+a vote, the user's project.
 
 Keep the shared-temp restriction out of the system prompt. A denied write names the path it refused
 and the side's `$TMPDIR`, and a shared temp write says to use the same name under `$TMPDIR`: told only
@@ -1416,8 +1444,10 @@ omitted or zero, and an explicit positive timeout is honored up to the ten-minut
 foreground command that outlives its timeout to the background, where the side waits for it like any
 other.
 
-Terminal state and the actual Git state are recorded under the generation's private battle refs, numstat is stored, and
-applicability is set to `applicable` only when the frozen base is an ancestor of the result. A
+Terminal state and the actual Git state are recorded under the generation's private battle refs, and
+numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
+vote's [review](#the-review): `baseIsAncestor` only records whether the contestant's `HEAD`
+descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A
 companion private ref transports the final index tree. Recording must preserve empty and multiple
 commits, commit-plus-residual state, and the index and dirty working tree; Arena does not add a
 wrapper commit to the developer-visible history. A dev server or build watcher the contestant left
@@ -1436,6 +1466,16 @@ apply. When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background
 (`startUtility` in `arena/service.ts`). A failed side skips comparison generation; see [review behavior](#what-this-is-for). A failed
 comparison never blocks a vote.
+
+A side's changes are measured from the base, except for a side that moved to another branch whose
+history leaves the base's, such as an open PR's tip (`changesFrom` in `finalize`). That side wins as
+its own branch and leaves the battle's branch alone, so it is measured from where the two histories
+meet. Measured from the base, it was credited with undoing everything the base gained after the
+branch forked. Files changed, the difference summary, the pane totals and the metrics use that
+commit, and the summary is told which files the base changed since, so their A/B differences are
+not read as edits. An opened file still shows the base as its one original. A side still on the
+battle's branch or detached head is measured from the base, because winning moves that branch,
+rewinds included.
 
 ## Blinding
 
@@ -1635,7 +1675,11 @@ actually verified. Use one utility request; increase evidence quality before add
   Keep “Canceling agents” in the stopping bar until the prompts settle. Core acknowledges an
   interrupt before its runner has unwound: `cancelMs` measures the calls, `cancelWaitMs` the wait
   after them. Neither is part of the time spent saving the result. After ten seconds, offer Discard
-  and keep it available if the watchdog moves the stop to recovery. Bound Git only where the
+  and keep it available if the watchdog moves the stop to recovery. A side whose prompt has not
+  settled ten seconds after the cancel is cut off: Stop runs the watchdog's recovery at once
+  (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
+  cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
+  watchdog's two minutes while the app offered only Discard. Bound Git only where the
   developer is leaving a battle: a stopped side’s save, restart recovery, the watchdog’s recovery,
   and Discard (`limitGit`). Stopping a battle also starts that limit for a side that already
   finished its prompt and is still saving (`TurnWork.stopped`), so a hung save ends on the Git
@@ -2046,9 +2090,12 @@ again once both have settled, as after a reply. Each run gets two retries
 by the other side or a new prompt. Use `canRetryRun` in `arena/domain.ts` for both the service
 refusal and the app's button.
 
-An Arena model request that gets no response headers, or no SSE event, for 150 seconds fails with
-`Response headers timed out` or `SSE read timed out`. Pre-header and mid-stream timeouts keep
-separate budgets (`engine-runtime/idle.ts`).
+An Arena model request that gets no response headers for 150 seconds fails with `Response headers
+timed out`, and one that gets no SSE event for 330 seconds fails with `SSE read timed out`. Keep the
+silence limit above 310 seconds: Gemini writes a large tool call in one piece and sends only
+keep-alives meanwhile, a slow call and a dead one look the same on the wire, and Google ends a dead
+one itself after about 310 seconds with a 502 the engine retries (`arena/model-idle.ts`). Pre-header
+and mid-stream timeouts keep separate budgets (`engine-runtime/idle.ts`).
 
 A mid-stream `SSE read timed out` uses the continuation policy above, shows **Continuing after
 model timeout** until the recovery stream ends, and recovers three timeouts in a row
@@ -2115,7 +2162,7 @@ same assignment, within the manual retry limit above. Each side can recover inde
 when both summaries failed; the other side's work and the vote rules stay unchanged.
 
 A connection can also die without closing. On some mobile networks the hosted function finishes the
-response while the desktop never receives another byte or a close, and only the 150-second deadline
+response while the desktop never receives another byte or a close, and only the 330-second silence deadline
 ends the wait. The control plane writes a heartbeat comment into any contestant stream that is quiet
 for 10 seconds and says so with `x-arena-heartbeat-ms`; the engine's proxy treats three missed
 heartbeats as a dead connection (`arena/proxy.ts`). It ends that request and fetches the same
@@ -2146,7 +2193,7 @@ row that also keeps its usage, since the response ended. A row keeps the `provid
 OpenRouter's `upstreamGenerationID` when the stream showed them; an early end also keeps `quietMs`,
 the silence since the last upstream data event, so a stall is measurable after the runtime logs
 expire. A Stop or a vote also ends open streams as `cancelled`, so count stalls by a `quietMs` near
-the 150-second idle deadline. The proxy's `stream ended early` log follows the same split: an error
+the 330-second idle deadline. The proxy's `stream ended early` log follows the same split: an error
 for those and for `failed`, info for any other cancel. A `complete` row without `finishReason` is a stream that closed before
 its finish, often a provider cutting it. The legacy `arena model response idle` log is emitted by `session/llm.ts`; the V2 fetch
 adapter does not emit it.
@@ -2275,4 +2322,5 @@ Keep using 2.0 while recovery is investigated; recreating a `session` table does
   The engine bundles `defaultPool` for BYOK, and a hosted runtime must never read it.
 - A child agent running during a crash does not continue after restart; the desktop engine does not run Core restart recovery.
 - A background child of a shell can survive Stop.
-- Shell paths in variables, computed paths, scripts on disk, and code piped to an interpreter get no check.
+- Shell paths in variables, computed paths, scripts on disk, code piped to an interpreter, and the part of a
+  battle command that neither tree-sitter-bash nor Core's scanner reads get no check.

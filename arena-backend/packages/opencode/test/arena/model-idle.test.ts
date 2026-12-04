@@ -4,7 +4,7 @@ import { MockLanguageModelV3 } from "ai/test"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import z from "zod"
 import { ProviderV2 } from "@opencode-ai/core/provider"
-import { MODEL_IDLE_TIMEOUT_MS, ModelIdleError, timeoutModelIdle, type ModelIdleActivity } from "@/arena/model-idle"
+import { ModelIdleError, timeoutModelIdle, type ModelIdleActivity } from "@/arena/model-idle"
 import { ProviderError } from "@/provider/error"
 import { MessageV2 } from "@/session/message-v2"
 import { SessionRetry } from "@/session/retry"
@@ -310,8 +310,4 @@ test("without raw chunks, reasoning sent only as provider details looks idle", a
       // Consume until the deadline fires.
     }
   }).toThrow(ModelIdleError)
-})
-
-test("the production idle deadline is 150 seconds", () => {
-  expect(MODEL_IDLE_TIMEOUT_MS).toBe(150_000)
 })

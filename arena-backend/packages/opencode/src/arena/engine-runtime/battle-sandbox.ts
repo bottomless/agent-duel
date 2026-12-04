@@ -86,15 +86,24 @@ interface BattleToolInput {
   readonly args: unknown
   readonly directory: string
   readonly rules: Permission.Ruleset
+  /** The side's temp directory, which its shell exports as `TMPDIR`, `TMP` and `TEMP`. */
+  readonly tmp: string
 }
 
-export function battleToolInput({ tool, args, directory, rules }: BattleToolInput) {
+// A path that starts with the side's temp directory as its shell spells it.
+const TEMP_VARIABLE = /^\$(?:\{(?:TMPDIR|TMP|TEMP)\}|(?:TMPDIR|TMP|TEMP)(?![\w]))(?=$|[/\\])/
+
+export function battleToolInput({ tool, args, directory, rules, tmp }: BattleToolInput) {
   return Effect.gen(function* () {
     if (typeof args !== "object" || args === null) return args
     const params = args as Record<string, unknown>
     const absolute = (file: string) => {
       if (file === "~") return Global.Path.home
       if (file.startsWith("~/")) return `${Global.Path.home}/${file.slice(2)}`
+      // The shell expands `$TMPDIR`, and Arena's refusals and a winner's history name temp files that way. Read
+      // literally, a file tool took it for a `$TMPDIR` folder in the worktree and a write there joined the result.
+      const temp = TEMP_VARIABLE.exec(file)?.[0]
+      if (temp) return path.join(tmp, file.slice(temp.length))
       const native = windowsShellPath(file)
       if (native !== file) return native
       return path.isAbsolute(file) ? file : `${directory}/${file}`
