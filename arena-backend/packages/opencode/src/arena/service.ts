@@ -5113,6 +5113,19 @@ export const layer: Layer.Layer<
                 expected: result.rawHead,
               }),
             ).pipe(Effect.mapError(error))
+            // The start a side that left the base's line is measured from, when the engine made it to
+            // carry the developer's uncommitted work (`FinalizedResult.changesFromRef`).
+            if (result.changesFromRef) {
+              yield* withGit(
+                importWinnerRef({
+                  canonical: chat.repository.root,
+                  sourceRepository: run.worktree.directory,
+                  sourceRef: result.changesFromRef,
+                  destinationRef: result.changesFromRef,
+                  expected: result.changesFrom,
+                }),
+              ).pipe(Effect.mapError(error))
+            }
             // Every ref the contestant moved, its own branch included. Their objects are imported now,
             // under the run's permanent ref, so the vote can review and apply them without the host.
             const host = run.worktree.host
