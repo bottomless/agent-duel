@@ -5,6 +5,7 @@ import { WebSearch } from "@opencode/core/websearch"
 import { WebSearchExa } from "@opencode/core/plugin/websearch/exa"
 import { WebSearchFirecrawl } from "@opencode/core/plugin/websearch/firecrawl"
 import { WebSearchParallel } from "@opencode/core/plugin/websearch/parallel"
+import { WebSearchKeenable } from "@opencode/core/plugin/websearch/keenable"
 import { WebSearchTavily } from "@opencode/core/plugin/websearch/tavily"
 import { WebSearchTinyFish } from "@opencode/core/plugin/websearch/tinyfish"
 import { host, integrationHost, webSearchHost } from "./host"
@@ -38,7 +39,7 @@ const it = webSearchIntegrationTest
 
 describe("built-in web search providers", () => {
   // Exa stands in for Parallel and Firecrawl, which share its WebSearchMcp request path.
-  ;[WebSearchExa.Plugin, WebSearchTavily.Plugin, WebSearchTinyFish.Plugin].forEach((plugin) => {
+  ;[WebSearchExa.Plugin, WebSearchKeenable.Plugin, WebSearchTavily.Plugin, WebSearchTinyFish.Plugin].forEach((plugin) => {
     it.effect(`releases rate-limited HTTP requests for ${plugin.id} before caching their errors`, () =>
       Effect.gen(function* () {
         resetWebSearchFixture("Rate limited", 429)
@@ -279,6 +280,74 @@ describe("built-in web search providers", () => {
         headers: { authorization: "Bearer tavily-secret", "x-client-name": "opencode2" },
       })
       expect(requests[1]?.headers["x-tavily-access-mode"]).toBeUndefined()
+    }),
+  )
+
+
+  it.effect("registers Keenable with keyless and keyed Search API access", () =>
+    Effect.gen(function* () {
+      resetWebSearchFixture(
+        JSON.stringify({
+          query: "effect typescript",
+          results: [
+            {
+              url: "https://effect.website",
+              title: "Effect",
+              description: "",
+              snippet: "Effect documentation",
+              published_at: "2026-07-25T00:00:00Z",
+            },
+            { url: "https://effect.website/docs", title: "", description: "", snippet: "" },
+          ],
+        }),
+      )
+      const integrations = yield* Integration.Service
+      const websearch = yield* WebSearch.Service
+      yield* WebSearchKeenable.Plugin.effect(
+        host({ integration: integrationHost(integrations), websearch: webSearchHost(websearch) }),
+      )
+
+      expect(yield* integrations.get(Integration.ID.make("keenable"))).toMatchObject({
+        id: "keenable",
+        name: "Keenable",
+        methods: [{ type: "key" }, { type: "env", names: ["KEENABLE_API_KEY"] }],
+      })
+      const query = {
+        query: "effect typescript",
+        providerID: WebSearch.ID.make("keenable"),
+      }
+      expect(yield* websearch.query(query)).toEqual(
+        new WebSearch.Response({
+          providerID: WebSearch.ID.make("keenable"),
+          results: [
+            {
+              url: "https://effect.website",
+              title: "Effect",
+              content: "Effect documentation",
+              time: { published: Date.parse("2026-07-25T00:00:00Z") },
+            },
+            { url: "https://effect.website/docs", time: {} },
+          ],
+        }),
+      )
+      expect(requests[0]).toMatchObject({
+        url: WebSearchKeenable.publicEndpoint,
+        headers: { "x-keenable-title": "Agent Duel" },
+        body: { query: "effect typescript", max_results: 8, disable_cards: true },
+      })
+      expect(requests[0]?.headers["x-api-key"]).toBeUndefined()
+
+      yield* integrations.connection.key({
+        integrationID: Integration.ID.make("keenable"),
+        key: "keenable-secret",
+      })
+      yield* websearch.query(query)
+      expect(requests[1]).toMatchObject({
+        url: WebSearchKeenable.endpoint,
+        headers: { "x-api-key": "keenable-secret" },
+        body: { query: "effect typescript", max_results: 8, disable_cards: true },
+      })
+      expect(requests[1]?.headers["x-keenable-title"]).toBeUndefined()
     }),
   )
 
