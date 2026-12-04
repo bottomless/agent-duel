@@ -27,7 +27,10 @@ beforeAll(async () => {
   // The developer's global gitignore, made explicit so the machine's own file does not decide.
   const home = await mkdtemp(join(tmpdir(), "arena-ds-store-global-"))
   await writeFile(join(home, "gitignore_global"), ".DS_Store\n")
-  await writeFile(join(home, "gitconfig"), `[core]\n\texcludesFile = ${join(home, "gitignore_global")}\n`)
+  // Git reads a backslash in a config value as an escape, so a Windows path is written with forward
+  // slashes, which Windows Git accepts; otherwise every Git call fails with "bad config line".
+  const excludes = join(home, "gitignore_global").replaceAll("\\", "/")
+  await writeFile(join(home, "gitconfig"), `[core]\n\texcludesFile = ${excludes}\n`)
   previousGlobal = process.env.GIT_CONFIG_GLOBAL
   process.env.GIT_CONFIG_GLOBAL = join(home, "gitconfig")
 })

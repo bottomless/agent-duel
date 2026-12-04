@@ -1,9 +1,10 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, realpath, rename, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Snapshot } from "@/arena/schema"
+import { renameRetrying } from "@/util/rename-retry"
 
 // #307: a chat whose "New worktree" folder the daemon's automatic cleanup removed could not be
 // archived. Eviction removed the warm pair but left the turn's record naming it, and archive then
@@ -194,9 +195,10 @@ test("archives a chat whose New worktree folder automatic cleanup removed (#307)
 
   const trash = path.join(path.dirname(worktree), ".trash", "workspace-repro")
   await mkdir(path.dirname(trash), { recursive: true })
-  await rename(worktree, trash)
+  // Windows refuses the rename while Defender or the indexer still holds a file the battle just wrote.
+  await renameRetrying(worktree, trash)
   await $`git worktree prune`.cwd(source).quiet()
-  await rm(trash, { recursive: true, force: true })
+  await rm(trash, { recursive: true, force: true, maxRetries: 50, retryDelay: 100 })
 
   // The daemon archives the chat with the agent's cwd, the folder that is now gone.
   const archived = await call(`/arena/sessions/${data.id}/archive`, worktree, {})
