@@ -289,6 +289,9 @@ const PublicRun = Schema.Struct({
   completedAt: Schema.optional(Schema.String),
   durationMs: Schema.NullOr(Schema.Number),
   priorDurationMs: Schema.optional(Schema.Number),
+  userWaits: Schema.optional(
+    Schema.Array(Schema.Struct({ startedAt: Schema.String, endedAt: Schema.optional(Schema.String) })),
+  ),
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),

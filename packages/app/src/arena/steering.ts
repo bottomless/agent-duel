@@ -52,6 +52,8 @@ export function arenaQueuedSteering(run: ArenaRun): QueuedArenaSteer[] {
  * goes out with the next model request, after the running tool call or reply.
  */
 export function arenaQueuedSteerDelivery(run: ArenaRun): string {
+  // An open question is a running tool that finishes only when the user answers it.
+  if (run.questions?.length) return i18n.t("arena.queuedQuestion");
   const tool = arenaRunningTool(run);
   if (tool === "command") return i18n.t("arena.queuedCommand");
   if (tool === "tool") return i18n.t("arena.queuedTool");
@@ -60,6 +62,7 @@ export function arenaQueuedSteerDelivery(run: ArenaRun): string {
 
 /** Send now cuts the running work short but, unlike Stop, keeps the contestant going. */
 export function arenaSendNowHint(run: ArenaRun): string {
+  if (run.questions?.length) return i18n.t("arena.interruptQuestion");
   const tool = arenaRunningTool(run);
   if (tool === "command") return i18n.t("arena.interruptCommand");
   if (tool === "tool") return i18n.t("arena.interruptTool");

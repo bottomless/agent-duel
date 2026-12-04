@@ -238,6 +238,7 @@ import {
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
+import { workedMs } from "./user-wait"
 import { Recorder } from "./events"
 import {
   createArenaOperationTracker,
@@ -263,6 +264,7 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   fingerprintCopiedContent,
+  ignoredRootsMismatch,
   listIgnoredRoots,
   matchesIgnoredContentSnapshot,
   planIgnoredResync,
@@ -990,6 +992,18 @@ const DEFAULT_STOP_WATCHDOG_MS = 2 * 60_000
 const stopWatchdogMs = () => {
   const raw = Number(process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_WATCHDOG_MS
+}
+
+/**
+ * How long Stop waits for a side's prompt to end after canceling it, before running the watchdog's
+ * recovery at once. A command the cancel cannot end, such as an ssh that outlived its kill on
+ * Windows, otherwise held the stop until the watchdog while the app offered only Discard, and a
+ * voter who took it lost the side that had finished. Tests shorten it via env.
+ */
+const DEFAULT_STOP_SIDE_GRACE_MS = 10_000
+const stopSideGraceMs = () => {
+  const raw = Number(process.env.OPENCODE_ARENA_STOP_SIDE_GRACE_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_SIDE_GRACE_MS
 }
 
 /** The worktree a host directory in a chat's worktree directory belongs to, by name. */
@@ -2596,6 +2610,8 @@ export const layer: Layer.Layer<
       // has a result to review as soon as one side finishes. Keep the diff inspectable by
       // representing a side without a result as the frozen base revision; the public run still
       // reports that the side has no result.
+      const aCommit = (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA
+      const bCommit = (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA
       return {
         turn,
         a,
@@ -2603,8 +2619,10 @@ export const layer: Layer.Layer<
         input: {
           canonical: chat.repository.root,
           baseCommit: turn.frozenBaseSHA,
-          aCommit: (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA,
-          bCommit: (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA,
+          aCommit,
+          bCommit,
+          ...(a?.changesFrom && aCommit === a.finalCommit ? { aFrom: a.changesFrom } : {}),
+          ...(b?.changesFrom && bCommit === b.finalCommit ? { bFrom: b.changesFrom } : {}),
         },
       }
     })
@@ -2660,19 +2678,20 @@ export const layer: Layer.Layer<
         binary?: boolean
       }> = []
       if (run.finalCommit) {
+        const from = run.changesFrom ?? turn.frozenBaseSHA
         const [statusResult, patchResult, statsResult] = yield* Effect.all([
           git.run(["show", "--no-patch", "--format=%h %s", run.finalCommit], {
             cwd: chat.repository.root,
             maxOutputBytes: 64 * 1024,
           }),
-          git.run(
-            ["diff", "--patch", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: 5 * 1024 * 1024 },
-          ),
-          git.run(
-            ["diff", "--numstat", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: maxSummaryBytes },
-          ),
+          git.run(["diff", "--patch", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: 5 * 1024 * 1024,
+          }),
+          git.run(["diff", "--numstat", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: maxSummaryBytes,
+          }),
         ])
         status = statusResult.text().trim()
         patch = patchResult.text()
@@ -3915,10 +3934,10 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const listed = new Set(yield* promise(() => listIgnoredRoots(input.directory)))
-        const wanted = new Set(copiedRoots(input.manifest))
-        const extra = [...listed].filter((root) => !wanted.has(root)).sort()
-        const missing = [...wanted].filter((root) => !listed.has(root)).sort()
+        const { extra, missing } = ignoredRootsMismatch(
+          yield* promise(() => listIgnoredRoots(input.directory)),
+          input.manifest,
+        )
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -3978,8 +3997,8 @@ export const layer: Layer.Layer<
       const state = slotStates.get(slotKey(directory))
       if (!state) return `${basename(directory)} has no record of its ignored content in this process`
       const listed = yield* Effect.promise(() => listIgnoredRoots(directory).catch(() => undefined))
-      const wanted = new Set(copiedRoots(manifest))
-      if (!listed || listed.length !== wanted.size || listed.some((root) => !wanted.has(root))) {
+      const mismatch = listed && ignoredRootsMismatch(listed, manifest)
+      if (!mismatch || mismatch.extra.length > 0 || mismatch.missing.length > 0) {
         return `${basename(directory)} holds ignored content the checkout does not`
       }
       const files = manifest.entries.filter((entry) => entry.state === "copied" && entry.type !== "directory")
@@ -5000,8 +5019,10 @@ export const layer: Layer.Layer<
           SessionRetry.retryable(assistant.error, "arena") !== undefined
         const durationMs =
           runState === "complete" && stored?.startedAt
-            ? (stored.priorDurationMs ?? 0) + Math.max(0, completedAt.getTime() - stored.startedAt.getTime())
+            ? (stored.priorDurationMs ?? 0) + workedMs(stored.userWaits, stored.startedAt, completedAt)
             : null
+        // A Stop leaves a pending permission without an event, and the run waits on nothing once it ends.
+        yield* promise(() => store.endUserWaits(run.runID, completedAt))
         yield* promise(() =>
           store.updateRun(run.runID, {
             runState,
@@ -5045,6 +5066,7 @@ export const layer: Layer.Layer<
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
+                  ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
                 }),
               ).pipe(gitDeadline("saving worktree changes")),
             ),
@@ -5146,6 +5168,7 @@ export const layer: Layer.Layer<
             finalIndexTree: result.finalIndexTree,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
+            changesFrom: result.changesFrom,
             // Where the winner's history went is the review's question at the vote, not a reason to
             // refuse it here.
             applicability: "applicable",
@@ -5489,7 +5512,12 @@ export const layer: Layer.Layer<
           // arrive just as the answer ends. Close the turn only when no steer waits and no runner
           // works; otherwise answer the steer here, in the fiber that owns finalization, as 1.x's
           // loop answered a user message written before it ended.
-          const late = yield* closeTurn(store, run, Exit.isSuccess(result) && !blocked, triedSteers)
+          // A dismissed question ends the prompt with an interrupt, but the side settled on the user's
+          // answer like a finished one: a steer that waited on the question is answered, not filed
+          // unanswered (#296). Settlement still takes the decline if nothing was waiting.
+          const declined =
+            Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause) && (yield* promptDeclines.has(run.runID))
+          const late = yield* closeTurn(store, run, (Exit.isSuccess(result) || declined) && !blocked, triedSteers)
           if (!late) break
           result = yield* Effect.exit(inDirectory(run.worktree.directory, prompts.loop({ sessionID: run.sessionID })))
           continue
@@ -5824,6 +5852,9 @@ export const layer: Layer.Layer<
         if (interruptingSteers.get(runID)?.messageID === expectedMessageID) interruptingSteers.delete(runID)
         return yield* Effect.failCause(cancelled.cause)
       }
+      // The cancel withdraws every question and permission request, and Core drops an interrupted
+      // permission without an event. The run goes on working, so its clock must not stay held.
+      yield* promise(() => store.endUserWaits(runID, new Date()))
       const turn = yield* promise(() => store.turn(run.turnID))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
       return yield* respond(store, turn.chatID)
@@ -5949,12 +5980,24 @@ export const layer: Layer.Layer<
         return
       }
       yield* promise(() => store.updateTurn(turn._id, { comparisonState: "running" }))
+      // Where each side's changes start: the base, or an older commit for a side that moved to a
+      // branch whose history leaves the base's (`FinalizedResult.changesFrom`).
+      const startOf = (side: Side, commit: string) => {
+        const run = runs.find((item) => item._id === turn.runIDs[side])
+        return run?.changesFrom && run.finalCommit === commit && run.changesFrom !== turn.frozenBaseSHA
+          ? run.changesFrom
+          : undefined
+      }
+      const aFrom = startOf("a", a.result.finalCommit)
+      const bFrom = startOf("b", b.result.finalCommit)
       const evidence = yield* withGit(
         compare({
           canonical,
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
+          ...(aFrom ? { aFrom } : {}),
+          ...(bFrom ? { bFrom } : {}),
         }),
       ).pipe(Effect.mapError(error))
       const patchArtifacts = [
@@ -5992,6 +6035,15 @@ export const layer: Layer.Layer<
               Effect.catch(() => Effect.succeed<string[]>([])),
             )
           : []
+      // What the base gained since a side's older start. That side's result lacks it because of
+      // where it started, not because it edited those files. Best effort, like the earlier files.
+      const gainedSince = (from: string | undefined) =>
+        from
+          ? withGit(changedBetweenBases({ canonical, from, to: turn.frozenBaseSHA })).pipe(
+              Effect.catch(() => Effect.succeed<string[]>([])),
+            )
+          : Effect.succeed<string[]>([])
+      const [behindA, behindB] = yield* Effect.all([gainedSince(aFrom), gainedSince(bFrom)])
       const comparison = yield* promise(() =>
         generateComparison({
           store,
@@ -6000,6 +6052,8 @@ export const layer: Layer.Layer<
           userPrompt: turn.userPrompt,
           userAttachments: ArenaAttachments.describeForJudge(turn.userAttachments),
           earlierFiles,
+          ...(aFrom ? { olderStartA: behindA } : {}),
+          ...(bFrom ? { olderStartB: behindB } : {}),
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
@@ -8260,6 +8314,11 @@ export const layer: Layer.Layer<
               { concurrency: 1 },
             )
             yield* disposeWarmSessions(warmSlots.map((slot) => slot.forkedSessionID))
+            // These records name the pairs just removed, inside a checkout cleanup deletes next. An archive
+            // that removed them again ran Git in the deleted folder and failed (#307).
+            for (const turn of claimed.turns.filter((candidate) => candidate.warmPreparation)) {
+              yield* writeWarmRecord(store, { kind: "turn", turn }, undefined)
+            }
             // Released worktrees nobody adopted yet, spares, and anything else each chat left.
             yield* Effect.forEach(claimed.claimedChats, (chat) => retireSlotPool(store, chat), { discard: true })
             yield* promise(() =>
@@ -12396,9 +12455,12 @@ export const layer: Layer.Layer<
       }
     })
 
-    const startStopWatchdog = Effect.fnUntraced(function* (store: Store, turnID: string) {
+    const startStopWatchdog = Effect.fnUntraced(function* (
+      store: Store,
+      turnID: string,
+      delay: number = stopWatchdogMs(),
+    ) {
       yield* cancelStopWatchdog(turnID)
-      const delay = stopWatchdogMs()
       let watchdog: Fiber.Fiber<void, never> | undefined
       watchdog = yield* Effect.sleep(Duration.millis(delay)).pipe(
         Effect.andThen(
@@ -12469,14 +12531,19 @@ export const layer: Layer.Layer<
           yield* Effect.yieldNow
           // A Retry can enter SessionPrompt just after the first cancellation pass.
           yield* cancel
-          yield* Effect.forEach(
+          const graceMs = stopSideGraceMs()
+          const settled = yield* Effect.forEach(
             Object.values(turn.runIDs),
             (runID) => {
               const prompt = activePrompts.get(runID)
               return prompt ? timeCancel(store, id, runID, "cancelWaitMs", Deferred.await(prompt)) : Effect.void
             },
             { concurrency: 2, discard: true },
-          )
+          ).pipe(Effect.timeoutOption(Duration.millis(graceMs)))
+          if (Option.isSome(settled)) return
+          // The watchdog runs outside the turn's work, which its recovery interrupts, this fiber included.
+          yield* Effect.logWarning("Arena stop cut off a side that did not stop", { turnID: id, graceMs })
+          yield* startStopWatchdog(store, id, 0)
         }).pipe(limitGit)
         yield* trackOperation(store, id, "stopping_agents", stopAgents).pipe(
           Effect.catchCause((cause) =>
@@ -12974,13 +13041,27 @@ export const layer: Layer.Layer<
 
       const warmSlots = unusedWarmSlots(warmRecordsOf(chat, turns), runs)
       const warmPaths = new Set(warmSlots.map((slot) => slot.directory))
+      // Eviction removed the pairs before cleanup deleted the checkout, and a chat evicted before it
+      // cleared their records still names them. Git cannot run in a checkout that is gone.
+      const checkoutGone =
+        chat.checkoutEvicted === true ||
+        !(yield* promise(() =>
+          lstat(chat.repository.root).then(
+            () => true,
+            () => false,
+          ),
+        ))
       yield* withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         Effect.forEach(
           warmPaths,
           (directory) =>
             forgetSlot(directory).pipe(
-              Effect.andThen(inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false }))),
+              Effect.andThen(
+                checkoutGone
+                  ? Effect.void
+                  : inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false })),
+              ),
               Effect.mapError(error),
             ),
           { concurrency: 1, discard: true },

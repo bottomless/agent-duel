@@ -571,8 +571,8 @@ export type RunDocument = {
   archivedAt?: Date
   /**
    * Time worked across every request of the run: the first, each follow-up to it once it had
-   * finished, and each retry, failed attempts included. The wait before a follow-up is not
-   * counted. Null until the run completes.
+   * finished, and each retry, failed attempts included. Neither the wait before a follow-up nor
+   * the time the run waited for the user (`userWaits`) is counted. Null until the run completes.
    */
   durationMs: number | null
   /**
@@ -580,6 +580,13 @@ export type RunDocument = {
    * to its own request, so the time before it is kept here.
    */
   priorDurationMs?: number
+  /**
+   * Every question and permission request of the run, by request ID: when it was asked and when it
+   * was settled. Core keeps no time for a pending request, so the engine records both from its
+   * events (`Recorder`), and settles a request Core withdraws without one at Send now and at the
+   * end of the run. See `waitSpans`.
+   */
+  userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
   error?: string
   /** The error is a failed model request the engine itself would retry, so the voter may retry it. */
@@ -591,6 +598,8 @@ export type RunDocument = {
    * What this run's telemetry records; absent on runs from before it was versioned. 1: one request ID
    * spans a request's retries, and each generation records its request kind. Older runs gave every
    * attempt its own ID and recorded no kind, so their retry count and first-token time are unknown.
+   * 2: the run records its waits for the user (`userWaits`), which `durationMs` leaves out. Older
+   * runs counted them as worked.
    */
   telemetryVersion?: number
   resolvedProviders?: string[]
@@ -616,6 +625,8 @@ export type RunDocument = {
   finalIndexTree?: string
   fullyCommitted?: boolean
   baseIsAncestor?: boolean
+  /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
+  changesFrom?: string
   applicability?: "unknown" | "applicable" | "non_descendant" | "blocked"
   permanentRef?: string
   refVerifiedAt?: Date
@@ -634,6 +645,13 @@ export type RunDocument = {
   projectRegistrationRemovedAt?: Date
   readonly createdAt: Date
   updatedAt: Date
+}
+
+/** One question or permission request: the run waited for the user from `askedAt` to `endedAt`. */
+export type UserWait = {
+  readonly askedAt: Date
+  /** Absent while the request is open. */
+  readonly endedAt?: Date
 }
 
 export type GenerationRetry = {
@@ -931,10 +949,10 @@ export type ReviewEventInput = {
 export const reviewFlushLimit = 500
 
 /** Bump when a derived field changes meaning, then recompute the whole table. */
-export const battleMetricsSchemaVersion = 10
+export const battleMetricsSchemaVersion = 11
 
 /** The current `RunDocument.telemetryVersion`; see there. */
-export const runTelemetryVersion = 1
+export const runTelemetryVersion = 2
 
 export type ReviewEffort = {
   /**
@@ -1023,7 +1041,11 @@ export type BattleSideMetrics = {
   readonly finishReason?: string
   readonly runState: RunDocument["runState"]
   readonly runErrored: boolean
-  /** Time worked across the run's requests, follow-ups and retries included; see `RunDocument`. */
+  /**
+   * Time worked across the run's requests, follow-ups and retries included, without the time it
+   * waited for the user; see `RunDocument`. Absent on runs before `RunDocument.telemetryVersion` 2,
+   * whose duration counted those waits as worked. A row of schemaVersion 10 or older counts them.
+   */
   readonly durationMs?: number
   /** Offset from the turn's start, so the sequence the voter saw can be rebuilt. */
   readonly completedAtMs?: number

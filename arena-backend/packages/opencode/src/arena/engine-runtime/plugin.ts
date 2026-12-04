@@ -42,7 +42,7 @@ import {
 import { replayToolCalls } from "./replay-tool-calls"
 import { withHeldToolCalls } from "./tool-stream"
 import { boundRequestSize, type MediaCarriage } from "./request-size"
-import { MODEL_IDLE_TIMEOUT_MS } from "../model-idle"
+import { MODEL_HEADER_TIMEOUT_MS, MODEL_IDLE_TIMEOUT_MS } from "../model-idle"
 import { ArenaResponseRecovery } from "../response-recovery"
 import {
   headerTimeout,
@@ -79,7 +79,10 @@ export interface ArenaEngineRuntimeOptions {
   readonly gate?: ToolExecutionGate | ((sessionID: string) => Effect.Effect<void>)
   /** Enables automatic permission approval for Arena runs. Questions are always left interactive. */
   readonly autoAccept?: boolean | ((sessionID: string) => boolean)
-  /** Maximum time between streamed model events; heartbeat comments do not count. Defaults to 150 seconds. */
+  /**
+   * Maximum time between streamed model events, and to response headers; heartbeat comments do not
+   * count. Defaults to 330 seconds between events and 150 seconds to headers. Tests shorten both.
+   */
   readonly modelIdleTimeoutMs?: number
   /** Optional retry delay override for deterministic host-side recovery tests. */
   readonly retryDelayMs?: number
@@ -272,7 +275,6 @@ function install(context: Context, options: InstalledOptions) {
           // closure; mutating options alone would leave the native network fetch active.
           // Wrap it in Core's provider fetch: it owns the header timeout and the SSE chunk deadline,
           // which moves only on parsed events, so heartbeat comments cannot hide a stalled model.
-          // As in 1.x, one bound covers both the wait for headers and each silence after them.
           // The header deadline is ours (see `idleBudgetFetch`), so Core's is turned off.
           const idle = options.modelIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS
           event.options.fetch = idleBudgetFetch(
@@ -281,7 +283,7 @@ function install(context: Context, options: InstalledOptions) {
               options.contestantFetch,
             ),
             {
-              headerTimeoutMs: idle,
+              headerTimeoutMs: options.modelIdleTimeoutMs ?? MODEL_HEADER_TIMEOUT_MS,
               // Only the contestant's own model requests count, as in 1.x; not titles or compaction.
               mainSession: (headers) => {
                 const sessionID = headers.get("x-arena-session-id")

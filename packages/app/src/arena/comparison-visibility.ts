@@ -124,3 +124,21 @@ export function battleReviewPhase(
     return { kind: "partial", finished: "b", waitingFor: "a" };
   return { kind: "none" };
 }
+
+export type ShownBattleComparability = "loading" | "comparable" | "decided_early" | "unfinished";
+
+/**
+ * Whether a shown battle can compare its sides, and why not when it can't. Until the battle's
+ * snapshot arrives its runs are unknown, not unfinished: the archive's loading or error line covers
+ * that wait, and reading the missing runs as unfinished told the voter both agents had failed.
+ */
+export function shownBattleComparability(
+  snapshot: Pick<ArenaSnapshot, "runs"> | undefined,
+  selectedEarly: boolean,
+): ShownBattleComparability {
+  if (!snapshot) return "loading";
+  const runA = snapshot.runs.find((run) => run.side === "a");
+  const runB = snapshot.runs.find((run) => run.side === "b");
+  if (settled(runA) && settled(runB)) return "comparable";
+  return selectedEarly ? "decided_early" : "unfinished";
+}

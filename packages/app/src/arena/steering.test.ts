@@ -134,6 +134,40 @@ describe("queued Arena steering", () => {
     expect(arenaSendNowHint(run)).toBe("Interrupts the current reply");
   });
 
+  // The open question is the running tool, and it finishes only once answered (#296).
+  it("says a follow-up waits for the answer to an open question, and Send now withdraws it", () => {
+    const run = running();
+    run.parts = {
+      ...run.parts,
+      working: [
+        {
+          type: "tool",
+          tool: "question",
+          callID: "call_q",
+          state: { status: "running", input: {} },
+        },
+      ],
+    };
+    run.questions = [
+      {
+        id: "que_1",
+        sessionID: run.sessionID,
+        tool: { messageID: "working", callID: "call_q" },
+        questions: [
+          {
+            header: "Stack",
+            question: "Which stack should I use?",
+            multiple: false,
+            custom: true,
+            options: [{ label: "React" }, { label: "Vue" }],
+          },
+        ],
+      },
+    ];
+    expect(arenaQueuedSteerDelivery(run)).toBe("Sends after you answer the question");
+    expect(arenaSendNowHint(run)).toBe("Withdraws the open question");
+  });
+
   it("prefers final output over running tool output", () => {
     expect(arenaToolOutput({ output: "done", metadata: { output: "working" } })).toBe("done");
     expect(arenaToolOutput({ status: "running", metadata: { output: "working" } })).toBe("working");

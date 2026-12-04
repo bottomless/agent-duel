@@ -97,6 +97,7 @@ import { PlanCard } from "./plan-card";
 import { ToolCallDetailsContent } from "./tool-call-details";
 import { useToolCallSheet } from "./tool-call-sheet";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { FittedText } from "@/components/fitted-text";
 export type { InlinePathTarget } from "@/assistant-file-links";
 export type { AssistantForkTarget };
 
@@ -1710,6 +1711,11 @@ export const TodoListCard = memo(function TodoListCard({
 interface ExpandableBadgeProps {
   label: string;
   secondaryLabel?: string;
+  /**
+   * Shorter forms of the secondary label, longest first, such as a path with folders folded into
+   * "…". On desktop the row shows the longest that fits instead of clipping the label's end.
+   */
+  secondaryLabelForms?: readonly string[];
   icon?: ComponentType<{ size?: number; color?: string }>;
   isExpanded: boolean;
   style?: StyleProp<ViewStyle>;
@@ -1741,11 +1747,14 @@ interface ExpandableBadgeProps {
    * For rows that sit in prose and should read at its weight, such as a battle chat's.
    */
   labelSizedIcon?: boolean;
+  /** An action that always shows at the row's end, such as copying what the row names. */
+  trailing?: ReactNode;
   testID?: string;
 }
 
 interface ExpandableBadgeSecondaryLabelProps {
   secondaryLabel?: string;
+  secondaryLabelForms?: readonly string[];
   secondaryLabelStyle: StyleProp<TextStyle>;
   shouldMeasureWebShimmer: boolean;
   onSecondaryLayout: (event: LayoutChangeEvent) => void;
@@ -1753,12 +1762,16 @@ interface ExpandableBadgeSecondaryLabelProps {
 
 function ExpandableBadgeSecondaryLabel({
   secondaryLabel,
+  secondaryLabelForms,
   secondaryLabelStyle,
   shouldMeasureWebShimmer,
   onSecondaryLayout,
 }: ExpandableBadgeSecondaryLabelProps) {
   if (!secondaryLabel) {
     return null;
+  }
+  if (isWeb && secondaryLabelForms && secondaryLabelForms.length > 1) {
+    return <FittedText forms={secondaryLabelForms} style={secondaryLabelStyle} />;
   }
   return (
     <Text
@@ -1803,6 +1816,7 @@ interface ExpandableBadgeLabelRowProps {
   label: string;
   labelStyle: StyleProp<TextStyle>;
   secondaryLabel?: string;
+  secondaryLabelForms?: readonly string[];
   secondaryLabelStyle: StyleProp<TextStyle>;
   shouldMeasureWebShimmer: boolean;
   shouldMeasureNativeShimmer: boolean;
@@ -1824,6 +1838,7 @@ function ExpandableBadgeLabelRow({
   label,
   labelStyle,
   secondaryLabel,
+  secondaryLabelForms,
   secondaryLabelStyle,
   shouldMeasureWebShimmer,
   shouldMeasureNativeShimmer,
@@ -1854,6 +1869,7 @@ function ExpandableBadgeLabelRow({
       </Text>
       <ExpandableBadgeSecondaryLabel
         secondaryLabel={secondaryLabel}
+        secondaryLabelForms={secondaryLabelForms}
         secondaryLabelStyle={secondaryLabelStyle}
         shouldMeasureWebShimmer={shouldMeasureWebShimmer}
         onSecondaryLayout={onSecondaryLayout}
@@ -2093,6 +2109,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   label,
   style,
   secondaryLabel,
+  secondaryLabelForms,
   icon,
   isExpanded,
   onToggle,
@@ -2111,6 +2128,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
   alwaysShowChevron,
   flushRow,
   labelSizedIcon,
+  trailing,
   testID,
 }: ExpandableBadgeProps) {
   const { t } = useTranslation();
@@ -2422,6 +2440,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             label={label}
             labelStyle={labelStyle}
             secondaryLabel={secondaryLabel}
+            secondaryLabelForms={secondaryLabelForms}
             secondaryLabelStyle={secondaryLabelStyle}
             shouldMeasureWebShimmer={shouldMeasureWebShimmer}
             shouldMeasureNativeShimmer={shouldMeasureNativeShimmer}
@@ -2456,6 +2475,7 @@ export const ExpandableBadge = memo(function ExpandableBadge({
             />
           </Pressable>
         ) : null}
+        {trailing}
       </View>
       {detailContent ? (
         <Pressable
