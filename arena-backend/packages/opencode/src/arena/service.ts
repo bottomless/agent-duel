@@ -514,13 +514,22 @@ const limitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideServ
 const unlimitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, GitLimited, false)
 
 /**
+ * Whether this fiber saves a side that ended on its own, finished or failed, before any Stop cut
+ * it off. A Stop does not bound that save: on a large or synced repository it can take minutes,
+ * and the limit would throw away a finished result. Discard stays open while it runs.
+ */
+const SavesOwnResult = Context.Reference<boolean>("@opencode/Arena/SavesOwnResult", {
+  defaultValue: () => false,
+})
+
+/**
  * The work one battle fiber does for its turn. The stop watchdog and a Discard from a stuck stop
  * interrupt that fiber and wait only briefly for it, since it can be wedged where an interrupt does
  * not reach. Recovery then owns the turn's runs, so a fiber still unwinding is marked abandoned:
  * every later store call and Git step it attempts ends as an interrupt instead of writing over
- * what recovery wrote. `stopped` completes as soon as Stop claims the turn, so a side that already
- * finished its prompt and is still saving picks up the Git limit mid-step instead of waiting for
- * the watchdog.
+ * what recovery wrote. `stopped` completes as soon as Stop claims the turn, so Git the fiber is
+ * already running then picks up the limit mid-step, except a side's save of its own result
+ * (`SavesOwnResult`).
  */
 type TurnWork = { abandoned: boolean; readonly stopped: Deferred.Deferred<void> }
 const TurnWork = Context.Reference<TurnWork | undefined>("@opencode/Arena/TurnWork", {
@@ -1765,6 +1774,22 @@ export const layer: Layer.Layer<
       stopWatchdogs.delete(turnID)
       yield* Fiber.interrupt(fiber)
     })
+    // Saves of a side's own result in flight, counted by turn (`SavesOwnResult`). A stop waiting
+    // on one is not stuck, so the watchdog waits for it too.
+    const ownResultSaves = new Map<string, number>()
+    const savingOwnResult = <A, E, R>(turnID: string, effect: Effect.Effect<A, E, R>) =>
+      Effect.suspend(() => {
+        ownResultSaves.set(turnID, (ownResultSaves.get(turnID) ?? 0) + 1)
+        return effect.pipe(unlimitGit, Effect.provideService(SavesOwnResult, true))
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            const held = (ownResultSaves.get(turnID) ?? 1) - 1
+            if (held > 0) ownResultSaves.set(turnID, held)
+            else ownResultSaves.delete(turnID)
+          }),
+        ),
+      )
     const trustedWarmPairs = new WeakMap<Store, Set<string>>()
     // Pairs trusted again from their seal after a restart. Their forks were localized against a
     // port bank an earlier process reserved, so a send forks again rather than reuse them.
@@ -1866,8 +1891,9 @@ export const layer: Layer.Layer<
       return Number.isFinite(configured) && configured > 0 ? configured : 45_000
     }
     // Bound the whole step, including retries and time spent waiting for repository locks, where
-    // the fiber is `GitLimited` or its turn is stopped while the step runs. Interrupting the
-    // Effect releases the Git subprocess before recovery or cleanup proceeds.
+    // the fiber is `GitLimited` or its turn is stopped while the step runs, unless the step saves
+    // a side's own result. Interrupting the Effect releases the Git subprocess before recovery or
+    // cleanup proceeds.
     const gitDeadline =
       (step: string) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -1882,7 +1908,7 @@ export const layer: Layer.Layer<
               }),
             )
           }
-          if (!work) return yield* effect
+          if (!work || (yield* Effect.service(SavesOwnResult))) return yield* effect
           const deadline = Deferred.await(work.stopped).pipe(
             Effect.andThen(Effect.sleep(Duration.millis(gitTimeoutMs()))),
             Effect.andThen(Effect.fail(new GitDeadlineError(`Git timed out while ${step}`))),
@@ -5687,12 +5713,14 @@ export const layer: Layer.Layer<
           ),
         )
       }
-      // Only a Stop bounds this side's Git. An early selection or a sibling's failed setup settles
-      // the side inside a battle that goes on, and that waits like any other.
+      // Only a Stop that cut this side off bounds its Git. A side that ended on its own keeps its
+      // result however long Git takes, Stop or not. An early selection or a sibling's failed setup
+      // settles the side inside a battle that goes on, and that waits like any other.
+      const finalized = finalizeSide(store, turn, run, promptExit, stopped, undefined, declined)
       const outcome = yield* Effect.exit(
-        finalizeSide(store, turn, run, promptExit, stopped, undefined, declined).pipe(
-          current?.state === "stopping" ? limitGit : unlimitGit,
-        ),
+        stopped
+          ? finalized.pipe(current?.state === "stopping" ? limitGit : unlimitGit)
+          : savingOwnResult(turn._id, finalized),
       )
       // The run's state now routes a reply, so the closing mark has done its job.
       closingRuns.delete(run.runID)
@@ -12484,7 +12512,15 @@ export const layer: Layer.Layer<
     ) {
       yield* cancelStopWatchdog(turnID)
       let watchdog: Fiber.Fiber<void, never> | undefined
-      watchdog = yield* Effect.sleep(Duration.millis(delay)).pipe(
+      // A side that ended on its own and is still saving holds the stop on purpose. Interrupting
+      // it would throw that result away, so the watchdog's time starts over once the save is done.
+      const due = Effect.gen(function* () {
+        do {
+          while (ownResultSaves.has(turnID)) yield* Effect.sleep("1 second")
+          yield* Effect.sleep(Duration.millis(delay))
+        } while (ownResultSaves.has(turnID))
+      })
+      watchdog = yield* due.pipe(
         Effect.andThen(
           stopRecoveryLocks.withLock(turnID)(
             Effect.gen(function* () {
@@ -12542,7 +12578,7 @@ export const layer: Layer.Layer<
           ),
         )
         if (!claimed?.claimed) return
-        // Bound any side that already finished its prompt and is still saving in Git.
+        // Bound the Git the battle is already running, other than a side saving its own result.
         yield* signalTurnStopped(id)
         // The request acknowledges the claim, not shell shutdown. Cancellation can itself hang.
         yield* startStopWatchdog(store, id)
