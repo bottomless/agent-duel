@@ -1194,6 +1194,7 @@ export const en = {
     arenaTerminal: {
       noBattle: "No battle in progress",
       noBattleHint: "This shell is paused until the next battle turn",
+      openWorkspaceTerminal: "Open workspace terminal",
     },
     sheet: {
       openAsTab: "Open as tab",

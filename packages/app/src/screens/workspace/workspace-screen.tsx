@@ -2886,10 +2886,14 @@ function WorkspaceScreenContent({
             focusPaneBeforeOpen: input.focusPaneBeforeOpen,
           });
         },
+        onCreateTerminal: () => {
+          handleCreateTerminal(input.paneId ? { paneId: input.paneId } : undefined);
+        },
       });
     },
     [
       handleCloseTabById,
+      handleCreateTerminal,
       focusWorkspacePane,
       panelRevisions,
       handleOpenWorkspaceFileFromPane,

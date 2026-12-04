@@ -1227,6 +1227,7 @@ export const fr: TranslationResources = {
     arenaTerminal: {
       noBattle: "Aucune battle en cours",
       noBattleHint: "Ce shell est en pause jusqu'au prochain tour de battle",
+      openWorkspaceTerminal: "Ouvrir un terminal de l'espace de travail",
     },
     sheet: {
       openAsTab: "Ouvrir dans un onglet",

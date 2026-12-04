@@ -37,6 +37,7 @@ export interface BuildWorkspacePaneContentModelInput {
   onRetargetCurrentTab: (target: WorkspaceTabDescriptor["target"]) => void;
   onSetCurrentTabState: (state: WorkspaceTabDescriptor["state"]) => void;
   onOpenWorkspaceFile: (request: WorkspaceFileOpenRequest) => void;
+  onCreateTerminal?: () => void;
 }
 
 export function buildWorkspacePaneContentModel({
@@ -52,6 +53,7 @@ export function buildWorkspacePaneContentModel({
   onRetargetCurrentTab,
   onSetCurrentTabState,
   onOpenWorkspaceFile,
+  onCreateTerminal,
 }: BuildWorkspacePaneContentModelInput): WorkspacePaneContentModel {
   const registration = getPanelRegistration(tab.kind);
   invariant(registration, `No panel registration for kind: ${tab.kind}`);
@@ -73,6 +75,7 @@ export function buildWorkspacePaneContentModel({
       retargetCurrentTab: onRetargetCurrentTab,
       setCurrentTabState: onSetCurrentTabState,
       openFileInWorkspace: onOpenWorkspaceFile,
+      createTerminal: onCreateTerminal,
     },
   };
 }
@@ -98,6 +101,7 @@ export function WorkspacePaneContent({
   const retargetCurrentTab = useStableEvent(paneContextValue.retargetCurrentTab);
   const setCurrentTabState = useStableEvent(paneContextValue.setCurrentTabState);
   const openFileInWorkspace = useStableEvent(paneContextValue.openFileInWorkspace);
+  const createTerminal = useStableEvent(paneContextValue.createTerminal ?? (() => undefined));
   const stablePaneContextValue = useMemo(
     () => ({
       serverId: paneContextValue.serverId,
@@ -114,9 +118,11 @@ export function WorkspacePaneContent({
       retargetCurrentTab,
       setCurrentTabState,
       openFileInWorkspace,
+      createTerminal: paneContextValue.createTerminal ? createTerminal : undefined,
     }),
     [
       closeCurrentTab,
+      createTerminal,
       openFileInWorkspace,
       openTab,
       openPreferredTarget,
@@ -129,6 +135,7 @@ export function WorkspacePaneContent({
       paneContextValue.workspaceId,
       paneContextValue.host,
       paneContextValue.openTargetToSide,
+      paneContextValue.createTerminal,
       retargetCurrentTab,
       setCurrentTabState,
     ],

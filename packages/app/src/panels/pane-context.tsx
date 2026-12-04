@@ -21,6 +21,8 @@ export interface PaneContextValue {
   retargetCurrentTab: (target: WorkspaceTabTarget) => void;
   setCurrentTabState: (state: JsonValue) => void;
   openFileInWorkspace: (request: WorkspaceFileOpenRequest) => void;
+  /** Opens a new terminal in the workspace, in this pane: New terminal → This workspace. */
+  createTerminal?: () => void;
 }
 
 export interface PaneFocusContextValue {
