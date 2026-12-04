@@ -8,7 +8,9 @@ import { writePrivateFileAtomicSync, writePrivateFileAtomic } from "../server/pr
 
 const TerminalWorkerTerminalEntrySchema = z.object({
   id: z.string().min(1),
-  pid: z.number().int().positive(),
+  // 0 when node-pty on Windows had not reported the pid yet: it names no process and is never
+  // signaled. Rejecting it would hide the whole worker from every cleanup.
+  pid: z.number().int().nonnegative(),
   // Null when the program's birth time could not be read: it is never signaled.
   startedAt: z.string().min(1).nullable(),
 });

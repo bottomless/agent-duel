@@ -454,6 +454,8 @@ async function collectCandidates(
   const candidates = new Map<number, Candidate>();
   if (inspector.reportsBirthTimes === false) return { candidates: [], tableError: null };
   for (const entry of record.terminals) {
+    // A pid the worker never learned names no process; signaling 0 would hit our own group.
+    if (entry.pid === 0) continue;
     candidates.set(entry.pid, {
       pid: entry.pid,
       startedAt: entry.startedAt,
