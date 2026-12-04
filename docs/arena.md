@@ -655,8 +655,9 @@ settings on Desktop, Documents and Downloads) fails the check with how to allow 
 Git error, such as a repository Git refuses to open (another user's, an unknown extension) or a
 folder inside one, fails it with Git's own message.
 OpenCode caches each directory's project as Git or not for the life of its server, so the daemon
-disposes that directory's OpenCode instance after the commit; without that, a folder a single-agent
-chat already opened refuses battles with `WorktreeNotGitError`.
+reloads that directory's OpenCode instance after the commit, and `Worktree` reloads a cached non-Git
+location once when Git appears later (for example from a terminal or single-agent chat); without
+that, a folder opened before Git existed refuses battles with `WorktreeNotGitError`.
 The checkout is the one the workspace was created in. The new-workspace screen's Isolation control
 decides which: Local runs in the source checkout, switched to the picked branch, and New worktree
 cuts a worktree at the picked ref with a detached HEAD, seeded with the checkout's ignored content
@@ -929,6 +930,11 @@ Release the retained winner in the background at send, but wait if any of its po
 connections: an old preview URL in history must not reach the previous environment. Put this
 transition in the UI report, never a contestant prompt. A failed release marks `cleanup_failed`
 and retries on the next send.
+
+A losing or discarded run whose cleanup failed also stays `cleanup_failed`. The next send stops its
+services first and fails if one will not stop: it could still answer on a project port. Removing its
+worktree runs in the background, again on a backoff timer, and never fails the new battle, which uses
+its own worktrees.
 
 Location services and initial snapshots start with the first prompt. The V2 adapter's
 `SessionPrompt.prepare` is a no-op (`arena/session-runtime/index.ts`); do not assume warm

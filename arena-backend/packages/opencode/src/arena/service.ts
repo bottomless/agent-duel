@@ -1756,7 +1756,7 @@ export const layer: Layer.Layer<
     const stopWatchdogs = new Map<string, Fiber.Fiber<void, never>>()
     const stopRecoveryLocks = KeyedMutex.makeUnsafe<string>()
     // Per-chat retry loops for worktrees left behind by a failed removal, and a per-run lock so a
-    // background retry and a foreground send never remove the same worktree at once.
+    // send's service stop and a background retry never work on the same run at once.
     const failedCleanupRetries = new Map<string, Fiber.Fiber<void, never>>()
     const runCleanupLocks = KeyedMutex.makeUnsafe<string>()
     const cancelStopWatchdog = Effect.fnUntraced(function* (turnID: string) {
@@ -5555,10 +5555,7 @@ export const layer: Layer.Layer<
         const messages = yield* Effect.forEach([stored.rootSessionID, ...stored.descendantSessionIDs], (sessionID) =>
           inDirectory(run.worktree.directory, sessions.canonicalMessages(SessionID.make(sessionID))),
         )
-        const next = withTurnInstructions(
-          stored.loadedSetup,
-          turnInstructions(run.worktree.directory, messages.flat()),
-        )
+        const next = withTurnInstructions(stored.loadedSetup, turnInstructions(run.worktree.directory, messages.flat()))
         if (next !== stored.loadedSetup) yield* promise(() => store.updateRun(run.runID, { loadedSetup: next }))
       }).pipe(
         Effect.catchCause((cause) =>
@@ -6331,14 +6328,17 @@ export const layer: Layer.Layer<
         indexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
         workingTree: turn.baseSnapshot?.tree ?? turn.frozenBaseSHA,
       }
-      const discardBattleSeed = Effect.sync(() => {
-        turnCopyManifests.delete(turn._id)
-      })
-      // A losing environment whose process could not be stopped keeps its
-      // persistent side branch checked out. Retry that cleanup before touching
-      // the retained winner so a failed retry cannot consume the winner's
-      // one-shot transition and cannot strand every later battle on the branch.
-      yield* retryFailedRunCleanups(store, chat, turn._id).pipe(Effect.onError(() => discardBattleSeed))
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          turnCopyManifests.delete(turn._id)
+        }),
+      )
+      // An earlier turn's environment that still runs could answer this battle on a project port,
+      // so stop it first and fail the send if it will not stop. Do this before touching the
+      // retained winner, so a failed stop cannot consume the winner's one-shot transition. A
+      // worktree that only failed to delete goes to the background: this turn uses its own.
+      yield* stopFailedRunServices(store, chat, turn._id)
+      yield* kickFailedCleanupRetry(store, chat, turn._id)
       // The previous winner is released while this turn runs. Nothing it records reaches a prompt, so
       // the send waits only when the winner still serves one of its ports: a contestant must not
       // reach the previous preview through a URL in the history. Otherwise the release runs in the
@@ -9028,77 +9028,100 @@ export const layer: Layer.Layer<
         )
     })
 
-    const retryFailedRunCleanups = Effect.fn("Arena.retryFailedRunCleanups")(function* (
-      store: Store,
-      chat: ChatDocument,
-      currentTurnID: string,
-      options?: { readonly background?: boolean },
-    ) {
+    /** Earlier turns' runs whose cleanup failed and whose worktree is still on disk. */
+    const failedPriorRuns = Effect.fnUntraced(function* (store: Store, chat: ChatDocument, currentTurnID: string) {
       const turns = yield* promise(() => store.turnsForChat(chat._id))
       const priorRuns = yield* Effect.forEach(
         turns.filter((candidate) => candidate._id !== currentTurnID),
         (candidate) => promise(() => store.runsForTurn(candidate._id)),
         { concurrency: 4 },
       )
-      const failed = priorRuns
+      return priorRuns
         .flat()
         .filter(
           (run) =>
             run.retention === "cleanup_failed" && run._id !== chat.retainedWinner?.runID && !run.worktreeRemovedAt,
         )
+    })
+
+    /** Rereads a failed run under its lock; undefined once another caller finished it. */
+    const latestFailedRun = Effect.fnUntraced(function* (store: Store, runID: string) {
+      const latest = yield* promise(() => store.run(runID))
+      if (!latest || latest.retention !== "cleanup_failed" || latest.worktreeRemovedAt) return undefined
+      return latest
+    })
+
+    const stopFailedRun = Effect.fnUntraced(function* (store: Store, run: RunDocument) {
+      const stopped = yield* stopRunServices(store, run)
+      const failures = stopped.filter((record) => record.status === "failed" || !record.verified)
+      if (failures.length === 0) return
+      const error = `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`
+      yield* promise(() => store.updateTurn(run.turnID, { cleanup: { state: "failed", error } }))
+      return yield* Effect.fail(new Error(error))
+    })
+
+    /** Stops what earlier failed runs still serve; fails while any service will not stop. */
+    const stopFailedRunServices = Effect.fn("Arena.stopFailedRunServices")(function* (
+      store: Store,
+      chat: ChatDocument,
+      currentTurnID: string,
+    ) {
+      const failed = yield* failedPriorRuns(store, chat, currentTurnID)
+      yield* Effect.forEach(
+        failed,
+        (run) =>
+          runCleanupLocks.withLock(run._id)(
+            Effect.gen(function* () {
+              const latest = yield* latestFailedRun(store, run._id)
+              if (latest) yield* stopFailedRun(store, latest)
+            }),
+          ),
+        { concurrency: 1, discard: true },
+      )
+    })
+
+    const retryFailedRunCleanups = Effect.fn("Arena.retryFailedRunCleanups")(function* (
+      store: Store,
+      chat: ChatDocument,
+      currentTurnID: string,
+    ) {
+      const failed = yield* failedPriorRuns(store, chat, currentTurnID)
       let remaining = 0
       yield* Effect.forEach(
         failed,
-        (run) => {
-          const attempt = runCleanupLocks.withLock(run._id)(
-            Effect.gen(function* () {
-              const latest = yield* promise(() => store.run(run._id))
-              if (!latest || latest.retention !== "cleanup_failed" || latest.worktreeRemovedAt) return
-              const stopped = yield* stopRunServices(store, latest)
-              const failures = stopped.filter((record) => record.status === "failed" || !record.verified)
-              if (failures.length > 0) {
-                yield* promise(() =>
-                  store.updateTurn(latest.turnID, {
-                    cleanup: {
-                      state: "failed",
-                      error: `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`,
-                    },
-                  }),
+        (run) =>
+          runCleanupLocks
+            .withLock(run._id)(
+              Effect.gen(function* () {
+                const latest = yield* latestFailedRun(store, run._id)
+                if (!latest) return
+                yield* stopFailedRun(store, latest)
+                yield* removeStoppedRun(store, chat, latest, { background: true })
+                const turnRuns = yield* promise(() => store.runsForTurn(latest.turnID))
+                const stillFailed = turnRuns.some(
+                  (candidate) => candidate.retention === "cleanup_failed" && !candidate.worktreeRemovedAt,
                 )
-                return yield* Effect.fail(
-                  new Error(
-                    `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`,
+                if (!stillFailed) {
+                  yield* promise(() => store.updateTurn(latest.turnID, { cleanup: { state: "complete" } }))
+                }
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                  remaining += 1
+                }).pipe(
+                  Effect.andThen(
+                    Effect.logWarning("Arena could not retry failed worktree cleanup", {
+                      chatID: chat._id,
+                      turnID: run.turnID,
+                      runID: run._id,
+                      cause,
+                    }),
                   ),
-                )
-              }
-              yield* removeStoppedRun(store, chat, latest, options)
-              const turnRuns = yield* promise(() => store.runsForTurn(latest.turnID))
-              const stillFailed = turnRuns.some(
-                (candidate) => candidate.retention === "cleanup_failed" && !candidate.worktreeRemovedAt,
-              )
-              if (!stillFailed) {
-                yield* promise(() => store.updateTurn(latest.turnID, { cleanup: { state: "complete" } }))
-              }
-            }),
-          )
-          if (!options?.background) return attempt
-          return attempt.pipe(
-            Effect.catchCause((cause) =>
-              Effect.sync(() => {
-                remaining += 1
-              }).pipe(
-                Effect.andThen(
-                  Effect.logWarning("Arena could not retry failed worktree cleanup", {
-                    chatID: chat._id,
-                    turnID: run.turnID,
-                    runID: run._id,
-                    cause,
-                  }),
                 ),
               ),
             ),
-          )
-        },
         { concurrency: 1, discard: true },
       )
       return remaining
@@ -9120,9 +9143,7 @@ export const layer: Layer.Layer<
           const current = yield* promise(() => store.chat(chatID))
           if (!current || current.status === "archived" || current.checkoutEvicted) return
           if (!(yield* hasFailedCleanup(store, current))) return
-          const remaining = yield* retryFailedRunCleanups(store, current, current.activeTurnID ?? "", {
-            background: true,
-          }).pipe(limitGit)
+          const remaining = yield* retryFailedRunCleanups(store, current, current.activeTurnID ?? "").pipe(limitGit)
           if (remaining === 0 && !(yield* hasFailedCleanup(store, current))) return
           if (remaining > 0) delay = Math.min(max, delay * 2)
         }
@@ -9142,6 +9163,19 @@ export const layer: Layer.Layer<
       )
       failedCleanupRetries.set(chatID, fiber)
     })
+
+    const kickFailedCleanupRetry = (store: Store, chat: ChatDocument, currentTurnID: string) =>
+      retryFailedRunCleanups(store, chat, currentTurnID).pipe(
+        Effect.flatMap((remaining) => (remaining > 0 ? scheduleFailedCleanupRetry(store, chat._id) : Effect.void)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not retry failed worktree cleanups", {
+            chatID: chat._id,
+            cause,
+          }).pipe(Effect.andThen(scheduleFailedCleanupRetry(store, chat._id))),
+        ),
+        limitGit,
+        Effect.forkIn(scope),
+      )
 
     const reuseWarmPairForTurn = Effect.fn("Arena.reuseWarmPairForTurn")(function* (
       store: Store,
@@ -10789,19 +10823,7 @@ export const layer: Layer.Layer<
               // Worktrees a failed cleanup left behind (a Git timeout, a service that would not
               // stop) go here too, so they do not wait for the developer's next send. If Git is
               // still hung at startup, keep retrying in the background until it recovers.
-              yield* retryFailedRunCleanups(store, currentChat, "", { background: true }).pipe(
-                Effect.flatMap((remaining) =>
-                  remaining > 0 ? scheduleFailedCleanupRetry(store, currentChat._id) : Effect.void,
-                ),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Arena could not retry failed worktree cleanups", {
-                    chatID: currentChat._id,
-                    cause,
-                  }).pipe(Effect.andThen(scheduleFailedCleanupRetry(store, currentChat._id))),
-                ),
-                limitGit,
-                Effect.forkIn(scope),
-              )
+              yield* kickFailedCleanupRetry(store, currentChat, "")
               const stranded = turns.at(-1)
               if (
                 stranded?.state !== "cleanup_pending" ||
