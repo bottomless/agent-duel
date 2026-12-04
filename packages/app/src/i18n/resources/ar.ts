@@ -2672,6 +2672,9 @@ export const ar: TranslationResources = {
       title: "استخدم إضافاتك من Claude Code وCodex",
       description_one: "عثر Agent Duel على {{count}} إضافة يمكنه تحميلها في دردشاتك.",
       description_other: "عثر Agent Duel على {{count}} إضافات يمكنه تحميلها في دردشاتك.",
+      descriptionSkills_one: "عثر Agent Duel على {{count}} مهارة يمكنه تحميلها في دردشاتك.",
+      descriptionSkills_other: "عثر Agent Duel على {{count}} مهارات يمكنه تحميلها في دردشاتك.",
+      descriptionBoth: "عثر Agent Duel على إضافات ومهارات يمكنه تحميلها في دردشاتك.",
       review: "مراجعة الإضافات",
     },
     added: "أُضيفت من Claude Code وCodex: {{names}}",
@@ -2696,11 +2699,11 @@ export const ar: TranslationResources = {
     },
     instructions: {
       project: "تعليمات هذا المشروع",
-      global: "تعليماتك ومهاراتك الخاصة",
+      global: "تعليماتك الخاصة",
       sectionTitle: "التعليمات والمهارات",
       projectSectionTitle: "التعليمات",
       more: "{{count}} أخرى",
-      info: "ملف CLAUDE.md أو AGENTS.md الخاص بك والمهارات في ‎~/.claude/skills و‎~/.agents/skills. معطّلة افتراضيًا، لتقارن المعارك بين النماذج دون إعدادك الشخصي.",
+      info: "يبقى ملف CLAUDE.md أو AGENTS.md الخاص بك معطّلًا حتى تفعّله، لتقارن المعارك بين النماذج دون إعدادك الشخصي. وتُحمَّل كل مهارة في ‎~/.claude/skills و‎~/.agents/skills مثل الإضافات بعد مراجعة إضافاتك.",
     },
     plugin: {
       repositoryClaude: "إعداد Claude Code في هذا المشروع",
@@ -2715,6 +2718,7 @@ export const ar: TranslationResources = {
       runs: "يشغّل {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "المستخدم",
       importFailed: "تعذّر الاستيراد: {{reason}}",
     },
     banner: {

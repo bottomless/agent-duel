@@ -239,24 +239,26 @@ export const CompatibilityPlugin = define({
     const skills: Skill.Info[] = []
     const loadedRoots: { current: unknown } = { current: undefined }
     const compatibility = () =>
-      config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
+      config.compatibility ? config.compatibility() : Effect.succeed<Config.Compatibility>({ claude: [], agents: [] })
 
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
         yield* sources.clear
         const roots = yield* compatibility()
         loadedRoots.current = roots
-        const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
-        for (const directory of directories) {
-          const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
+        for (const root of [...roots.claude, ...roots.agents]) {
+          // Agent Duel's switches: the user's own skills load only by name.
+          const chosen = roots.personal?.roots.includes(root) ? new Set<string>(roots.personal.skills) : undefined
+          const resolved = yield* fs.realPath(path.join(root, "skills")).pipe(Effect.orElseSucceed(() => undefined))
           if (!resolved) continue
           yield* sources.watch(resolved, "directory")
           for (const filepath of yield* SkillScan.scan(resolved)) {
             const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
             if (!content) continue
             const parsed = SkillFile.parse(resolved, filepath, content)
-            if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
+            if (parsed._tag !== "Parsed" || (chosen && !chosen.has(parsed.skill.id))) continue
+            loaded.set(parsed.skill.id, parsed.skill)
           }
         }
         skills.splice(0, skills.length, ...loaded.values())

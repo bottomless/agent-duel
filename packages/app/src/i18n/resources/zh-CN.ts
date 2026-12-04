@@ -2634,6 +2634,9 @@ export const zhCN: TranslationResources = {
       title: "使用你的 Claude Code 和 Codex 插件",
       description_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
       description_other: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
+      descriptionSkills_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的技能。",
+      descriptionSkills_other: "Agent Duel 找到了 {{count}} 个可在聊天中加载的技能。",
+      descriptionBoth: "Agent Duel 找到了可在聊天中加载的插件和技能。",
       review: "查看插件",
     },
     added: "已从 Claude Code 和 Codex 添加：{{names}}",
@@ -2657,11 +2660,11 @@ export const zhCN: TranslationResources = {
     },
     instructions: {
       project: "此项目的指令",
-      global: "你自己的指令和技能",
+      global: "你自己的指令",
       sectionTitle: "指令和技能",
       projectSectionTitle: "指令",
       more: "另外 {{count}} 个",
-      info: "你自己的 CLAUDE.md 或 AGENTS.md，以及 ~/.claude/skills 和 ~/.agents/skills 中的技能。默认关闭，这样对战会在没有你个人设置的情况下比较模型。",
+      info: "你自己的 CLAUDE.md 或 AGENTS.md 在你开启前保持关闭，这样对战会在没有你个人设置的情况下比较模型。~/.claude/skills 和 ~/.agents/skills 中的每个技能会在你审查插件后像插件一样加载。",
     },
     plugin: {
       repositoryClaude: "此项目的 Claude Code 配置",
@@ -2676,6 +2679,7 @@ export const zhCN: TranslationResources = {
       runs: "运行 {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "用户",
       importFailed: "无法导入：{{reason}}",
     },
     banner: {

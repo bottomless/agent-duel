@@ -2765,6 +2765,12 @@ export const fr: TranslationResources = {
         "Agent Duel a trouvé {{count}} plugin qu’il peut charger dans vos discussions.",
       description_other:
         "Agent Duel a trouvé {{count}} plugins qu’il peut charger dans vos discussions.",
+      descriptionSkills_one:
+        "Agent Duel a trouvé {{count}} skill qu’il peut charger dans vos discussions.",
+      descriptionSkills_other:
+        "Agent Duel a trouvé {{count}} skills qu’il peut charger dans vos discussions.",
+      descriptionBoth:
+        "Agent Duel a trouvé des plugins et des skills qu’il peut charger dans vos discussions.",
       review: "Examiner les plugins",
     },
     added: "Ajoutés depuis Claude Code et Codex : {{names}}",
@@ -2790,11 +2796,11 @@ export const fr: TranslationResources = {
     },
     instructions: {
       project: "Les instructions de ce projet",
-      global: "Vos propres instructions et skills",
+      global: "Vos propres instructions",
       sectionTitle: "Instructions et skills",
       projectSectionTitle: "Instructions",
       more: "{{count}} de plus",
-      info: "Votre propre CLAUDE.md ou AGENTS.md et les skills de ~/.claude/skills et ~/.agents/skills. Désactivé par défaut, pour que les batailles comparent les modèles sans votre configuration personnelle.",
+      info: "Votre propre CLAUDE.md ou AGENTS.md reste désactivé tant que vous ne l’activez pas, pour que les batailles comparent les modèles sans votre configuration personnelle. Chaque skill de ~/.claude/skills et ~/.agents/skills se charge comme un plugin une fois vos plugins examinés.",
     },
     plugin: {
       repositoryClaude: "Configuration Claude Code de ce projet",
@@ -2809,6 +2815,7 @@ export const fr: TranslationResources = {
       runs: "Exécute {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "Utilisateur",
       importFailed: "Impossible d’importer : {{reason}}",
     },
     banner: {

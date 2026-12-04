@@ -248,13 +248,13 @@ describe("ConfigInstructionPlugin.Plugin", () => {
             configuredIn(configs.personal, [personalRules]),
             configuredIn(configs.explicit, [explicitRules]),
           ])
-          yield* config.setSetup({ project: false, global: false })
+          yield* config.setSetup({ project: false, global: false, skills: [] })
           const events = yield* PubSub.unbounded<ReturnType<typeof configUpdated>>()
           const discovery = yield* start(host({ event: { subscribe: () => Stream.fromPubSub(events) } }))
           const off = (yield* readInitial(yield* discovery.load())).text
           expect(off).toBe(`Instructions from: ${explicitRules}\nteam rules`)
 
-          yield* config.setSetup({ project: true, global: true })
+          yield* config.setSetup({ project: true, global: true, skills: [] })
           yield* triggerAndWait(PubSub.publish(events, configUpdated()).pipe(Effect.asVoid))
           const on = (yield* readInitial(yield* discovery.load())).text
           for (const rules of ["checkout rules", "slot rules", "personal rules", "team rules"]) {
@@ -298,14 +298,14 @@ describe("ConfigInstructionPlugin.Plugin", () => {
             await fs.writeFile(ancestor, "ancestor")
           })
           const config = yield* Config.Test
-          yield* config.setSetup({ project: true, global: false })
+          yield* config.setSetup({ project: true, global: false, skills: [] })
           const events = yield* PubSub.unbounded<ReturnType<typeof configUpdated>>()
           const discovery = yield* start(host({ event: { subscribe: () => Stream.fromPubSub(events) } }))
           expect((yield* readInitial(yield* discovery.load())).text).toBe(
             `Instructions from: ${projectClaude}\nproject`,
           )
 
-          yield* config.setSetup({ project: false, global: true })
+          yield* config.setSetup({ project: false, global: true, skills: [] })
           yield* triggerAndWait(PubSub.publish(events, configUpdated()).pipe(Effect.asVoid))
           expect((yield* readInitial(yield* discovery.load())).text).toBe(
             `Instructions from: ${claudeGlobal}\npersonal`,

@@ -2723,6 +2723,11 @@ export const ru: TranslationResources = {
       description_one: "Agent Duel нашёл {{count}} плагин, который можно загрузить в ваши чаты.",
       description_other:
         "Agent Duel нашёл плагины, которые можно загрузить в ваши чаты: {{count}}.",
+      descriptionSkills_one:
+        "Agent Duel нашёл {{count}} навык, который можно загрузить в ваши чаты.",
+      descriptionSkills_other:
+        "Agent Duel нашёл навыки, которые можно загрузить в ваши чаты: {{count}}.",
+      descriptionBoth: "Agent Duel нашёл плагины и навыки, которые можно загрузить в ваши чаты.",
       review: "Просмотреть плагины",
     },
     added: "Добавлено из Claude Code и Codex: {{names}}",
@@ -2748,11 +2753,11 @@ export const ru: TranslationResources = {
     },
     instructions: {
       project: "Инструкции этого проекта",
-      global: "Ваши собственные инструкции и навыки",
+      global: "Ваши собственные инструкции",
       sectionTitle: "Инструкции и навыки",
       projectSectionTitle: "Инструкции",
       more: "ещё {{count}}",
-      info: "Ваш собственный CLAUDE.md или AGENTS.md и навыки из ~/.claude/skills и ~/.agents/skills. По умолчанию выключено, чтобы битвы сравнивали модели без ваших личных настроек.",
+      info: "Ваш собственный CLAUDE.md или AGENTS.md остаётся выключенным, пока вы его не включите, чтобы битвы сравнивали модели без ваших личных настроек. Каждый навык из ~/.claude/skills и ~/.agents/skills загружается как плагин после того, как вы просмотрите свои плагины.",
     },
     plugin: {
       repositoryClaude: "Настройка Claude Code этого проекта",
@@ -2767,6 +2772,7 @@ export const ru: TranslationResources = {
       runs: "Запускает {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "Пользователь",
       importFailed: "Не удалось импортировать: {{reason}}",
     },
     banner: {

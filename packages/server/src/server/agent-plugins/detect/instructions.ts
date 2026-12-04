@@ -2,12 +2,12 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 
 import type { RunGitCommand } from "../../../utils/run-git-command.js";
-import { listSkillNames } from "./files.js";
 
 /**
- * Instruction files and skills the engine reads in place, so they are switched rather than
- * imported. Agent Duel writes the switch into the imported config dirs (`agent-duel.json`), and
- * `config/imported-setup.ts` in the engine's core reads it.
+ * Instruction files the engine reads in place, so they are switched rather than imported. Agent
+ * Duel writes the switch into the imported config dirs (`agent-duel.json`), and
+ * `config/imported-setup.ts` in the engine's core reads it. The user's own skills are switched one
+ * by one (`personal-skills.ts`).
  */
 export const INSTRUCTIONS_IDS = {
   project: "instructions:project",
@@ -18,7 +18,6 @@ export interface DetectedInstructions {
   id: (typeof INSTRUCTIONS_IDS)[keyof typeof INSTRUCTIONS_IDS];
   /** What the engine would load, `~/`-relative or project-relative, in its order. */
   files: string[];
-  skills: number;
 }
 
 async function isFile(target: string): Promise<boolean> {
@@ -85,13 +84,10 @@ export async function detectProjectInstructions(
     ...(await subfolderInstructions(projectRoot, runGit)),
   ];
   if (files.length === 0) return null;
-  return { id: INSTRUCTIONS_IDS.project, files, skills: 0 };
+  return { id: INSTRUCTIONS_IDS.project, files };
 }
 
-/**
- * The global AGENTS.md in OpenCode's config dir, or ~/.claude/CLAUDE.md when it has none, and the
- * skills in ~/.claude/skills and ~/.agents/skills.
- */
+/** The global AGENTS.md in OpenCode's config dir, or ~/.claude/CLAUDE.md when it has none. */
 export async function detectGlobalInstructions(input: {
   home: string;
   configHome: string;
@@ -101,16 +97,7 @@ export async function detectGlobalInstructions(input: {
     path.join(configHome, "opencode", "AGENTS.md"),
     path.join(home, ".claude", "CLAUDE.md"),
   ]);
-  const skills = new Set([
-    ...(await listSkillNames(path.join(home, ".claude", "skills"))),
-    ...(await listSkillNames(path.join(home, ".agents", "skills"))),
-  ]);
-  if (!file && skills.size === 0) return null;
-  const shown = (target: string) =>
-    target.startsWith(`${home}${path.sep}`) ? `~/${path.relative(home, target)}` : target;
-  return {
-    id: INSTRUCTIONS_IDS.global,
-    files: file ? [shown(file)] : [],
-    skills: skills.size,
-  };
+  if (!file) return null;
+  const shown = file.startsWith(`${home}${path.sep}`) ? `~/${path.relative(home, file)}` : file;
+  return { id: INSTRUCTIONS_IDS.global, files: [shown] };
 }

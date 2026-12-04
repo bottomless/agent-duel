@@ -20,6 +20,7 @@ import {
   INSTRUCTIONS_IDS,
   type DetectedInstructions,
 } from "./detect/instructions.js";
+import { detectPersonalSkills, skillId, type PersonalSkill } from "./detect/personal-skills.js";
 import { detectRepositorySetup, listNativeSkills } from "./detect/repository.js";
 import { buildImport, IMPORT_FORMAT, type BuildErrors, type ImportSetup } from "./import/build.js";
 import {
@@ -65,6 +66,7 @@ interface Detected {
   claude: ClaudePlugin[];
   global: DetectedPlugin[];
   instructions: DetectedInstructions | null;
+  skills: PersonalSkill[];
 }
 
 function toWire(plugin: DetectedPlugin, state: AgentPluginState, errors: BuildErrors): AgentPlugin {
@@ -94,10 +96,26 @@ function instructionsToWire(entry: DetectedInstructions, state: AgentPluginState
     kind: "instructions",
     description: null,
     version: null,
-    contents: { skills: entry.skills, commands: 0, agents: 0, mcpServers: [] },
+    contents: { skills: 0, commands: 0, agents: 0, mcpServers: [] },
     state,
     importError: null,
     files: entry.files,
+  };
+}
+
+/** One of the user's own skills, read in place; `files` names the folder it sits in. */
+function skillToWire(skill: PersonalSkill, state: AgentPluginState): AgentPlugin {
+  return {
+    id: skillId(skill.name),
+    name: skill.name,
+    source: skill.root === ".claude" ? "claude-code" : "codex",
+    kind: "skill",
+    description: null,
+    version: null,
+    contents: { skills: 1, commands: 0, agents: 0, mcpServers: [] },
+    state,
+    importError: null,
+    files: [`~/${skill.root}/skills`],
   };
 }
 
@@ -118,7 +136,10 @@ function switchedTo(
   return null;
 }
 
-/** Instruction switches travel with the plugin decisions but never reach the plugin lists. */
+/**
+ * Instruction switches travel with the plugin decisions but never reach the plugin lists. The
+ * user's own skills do: they wait for the global review and are switched off as plugins are.
+ */
 function withoutInstructions(ids: readonly string[]): string[] {
   const instructions = new Set<string>(Object.values(INSTRUCTIONS_IDS));
   return ids.filter((id) => !instructions.has(id));
@@ -166,6 +187,7 @@ export function createAgentPlugins(options: {
       claude,
       global: [...user, ...(await detectCodexPlugins(options.home))],
       instructions: await detectGlobalInstructions({ home: options.home, configHome }),
+      skills: await detectPersonalSkills(options.home),
     };
   }
 
@@ -201,30 +223,39 @@ export function createAgentPlugins(options: {
   ): Promise<AgentPluginsGlobalStatus> {
     const { reviewed } = state.global;
     const off = new Set(state.global.off);
-    const stateOf = (plugin: DetectedPlugin): AgentPluginState => {
+    // A plugin's id or one of the user's own skills' ids.
+    const stateOf = (id: string): AgentPluginState => {
       if (!reviewed) return "pending";
-      return off.has(plugin.id) ? "off" : "on";
+      return off.has(id) ? "off" : "on";
     };
-    const active = detected.global.filter((plugin) => stateOf(plugin) === "on");
+    const active = detected.global.filter((plugin) => stateOf(plugin.id) === "on");
+    const skills = detected.skills.filter((skill) => stateOf(skillId(skill.name)) === "on");
     const errors = await ensureImported({
       state,
       key: "global",
       plugins: active,
       target: layout.global,
-      setup: { instructions: state.global.instructions },
+      setup: {
+        instructions: state.global.instructions,
+        skills: skills.map((skill) => skill.name),
+      },
     });
     const announced = new Set(state.global.announced);
-    // The user's own files are off until switched on, also before the first review.
+    // The user's own instruction files are off until switched on, also before the first review.
     const instructions = detected.instructions
       ? [instructionsToWire(detected.instructions, state.global.instructions ? "on" : "off")]
       : [];
     return {
       reviewed,
       plugins: [
-        ...detected.global.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
+        ...detected.global.map((plugin) => toWire(plugin, stateOf(plugin.id), errors)),
         ...instructions,
+        ...detected.skills.map((skill) => skillToWire(skill, stateOf(skillId(skill.name)))),
       ],
-      added: active.filter((plugin) => !announced.has(plugin.id)).map((plugin) => plugin.id),
+      added: [
+        ...active.map((plugin) => plugin.id),
+        ...skills.map((skill) => skillId(skill.name)),
+      ].filter((id) => !announced.has(id)),
     };
   }
 
@@ -297,7 +328,10 @@ export function createAgentPlugins(options: {
           // selection is, since that is how the review is dismissed.
           const decidesPlugins =
             instructions === null || pluginsEnabled.length > 0 || pluginsDisabled.length > 0;
-          const seen = detected.global.map((plugin) => plugin.id);
+          const seen = [
+            ...detected.global.map((plugin) => plugin.id),
+            ...detected.skills.map((skill) => skillId(skill.name)),
+          ];
           state.global = {
             reviewed: state.global.reviewed || decidesPlugins,
             off: updateIds(state.global.off, { add: pluginsDisabled, remove: pluginsEnabled }),

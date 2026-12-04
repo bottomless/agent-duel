@@ -6,7 +6,7 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
-import { isPlugin, pluginLabel } from "./describe";
+import { isPlugin, pluginLabel, waitsForReview } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { PluginRow } from "./review-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
@@ -58,8 +58,8 @@ export function AgentPluginsSection({ serverId }: { serverId: string }) {
 
   return (
     <>
-      {/* The user's own instruction files are switched, not imported, so they get their own
-          heading rather than sitting in the plugin list. Scan again rescans both. */}
+      {/* The user's own instruction files and skills are read in place, not imported, so they get
+          their own heading rather than sitting in the plugin list. Scan again rescans both. */}
       {hasInstructions ? (
         <SettingsSection
           title={t("agentPlugins.instructions.sectionTitle")}
@@ -72,8 +72,9 @@ export function AgentPluginsSection({ serverId }: { serverId: string }) {
               <SettingsPluginRow
                 key={entry.id}
                 plugin={entry}
-                // Off, never pending, so it switches before the plugins are reviewed.
-                disabled={isSaving}
+                // Instruction files are never pending, so they switch before the review. The user's
+                // own skills are pending until then, like plugins, and the sheet decides them.
+                disabled={isSaving || entry.state === "pending"}
                 onToggle={toggle}
               />
             ))}
@@ -98,7 +99,7 @@ export function AgentPluginsSection({ serverId }: { serverId: string }) {
             </Button>
           </Alert>
         ) : null}
-        {status && !status.global.reviewed && plugins.length > 0 ? (
+        {status && !status.global.reviewed && status.global.plugins.some(waitsForReview) ? (
           <Alert variant="info" title={t("agentPlugins.settings.notReviewed")}>
             <Button variant="outline" onPress={openReview} testID="agent-plugins-settings-review">
               {t("agentPlugins.settings.review")}

@@ -2716,6 +2716,10 @@ export const ja: TranslationResources = {
       title: "Claude Code と Codex のプラグインを使う",
       description_one: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
       description_other: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
+      descriptionSkills_one: "Agent Duel がチャットで読み込めるスキルを {{count}} 件見つけました。",
+      descriptionSkills_other:
+        "Agent Duel がチャットで読み込めるスキルを {{count}} 件見つけました。",
+      descriptionBoth: "Agent Duel がチャットで読み込めるプラグインとスキルを見つけました。",
       review: "プラグインを確認",
     },
     added: "Claude Code と Codex から追加: {{names}}",
@@ -2741,11 +2745,11 @@ export const ja: TranslationResources = {
     },
     instructions: {
       project: "このプロジェクトの指示",
-      global: "自分の指示とスキル",
+      global: "自分の指示",
       sectionTitle: "指示とスキル",
       projectSectionTitle: "指示",
       more: "他 {{count}} 件",
-      info: "自分の CLAUDE.md または AGENTS.md と、~/.claude/skills と ~/.agents/skills のスキル。既定ではオフで、バトルは個人の設定なしでモデルを比較します。",
+      info: "自分の CLAUDE.md または AGENTS.md はオンにするまでオフのままで、バトルは個人の設定なしでモデルを比較します。~/.claude/skills と ~/.agents/skills の各スキルは、プラグインを確認するとプラグインと同じように読み込まれます。",
     },
     plugin: {
       repositoryClaude: "このプロジェクトの Claude Code 設定",
@@ -2760,6 +2764,7 @@ export const ja: TranslationResources = {
       runs: "{{command}} を実行",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "ユーザー",
       importFailed: "インポートできませんでした: {{reason}}",
     },
     banner: {

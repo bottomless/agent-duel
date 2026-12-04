@@ -11,10 +11,11 @@ const StateSchema = z.object({
   global: z
     .object({
       reviewed: z.boolean().catch(false),
+      /** Global plugins and the user's own skills (`skill:<name>`) switched off. */
       off: IdsSchema,
-      /** Every global plugin the user has seen in the list, so later ones count as added. */
+      /** Every global plugin and skill the user has seen in the list, so later ones count as added. */
       announced: IdsSchema,
-      /** The user's own instruction files and skills, which load only once switched on. */
+      /** The user's own instruction files, which load only once switched on. */
       instructions: z.boolean().catch(false),
     })
     .catch(() => ({ reviewed: false, off: [], announced: [], instructions: false })),

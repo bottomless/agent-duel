@@ -1,14 +1,28 @@
 import type { TFunction } from "i18next";
 import type { AgentPlugin } from "@getpaseo/protocol/messages";
 
-/** Instruction files are switched in the same lists but are not plugins the user installed. */
+/** Instruction files and the user's own skills are switched in the same lists but are not plugins. */
 export function isPlugin(plugin: AgentPlugin): boolean {
+  return plugin.kind !== "instructions" && plugin.kind !== "skill";
+}
+
+/** The user's own skills wait for the global review as plugins do; instruction files never wait. */
+export function waitsForReview(plugin: AgentPlugin): boolean {
   return plugin.kind !== "instructions";
+}
+
+/** What the review callout found: plugins by count, the user's own skills, or both. */
+export function foundSummary(found: readonly AgentPlugin[], t: TFunction): string {
+  const skills = found.filter((plugin) => plugin.kind === "skill").length;
+  const plugins = found.length - skills;
+  if (skills === 0) return t("agentPlugins.callout.description", { count: plugins });
+  if (plugins === 0) return t("agentPlugins.callout.descriptionSkills", { count: skills });
+  return t("agentPlugins.callout.descriptionBoth");
 }
 
 /** A repository's own setup has no plugin name, so it is named after where it came from. */
 export function pluginLabel(plugin: AgentPlugin, t: TFunction): string {
-  if (plugin.kind === "plugin") return plugin.name;
+  if (plugin.kind === "plugin" || plugin.kind === "skill") return plugin.name;
   if (plugin.kind === "instructions") {
     return plugin.id === "instructions:global"
       ? t("agentPlugins.instructions.global")
@@ -51,13 +65,18 @@ function instructionsSummary(plugin: AgentPlugin, t: TFunction): string {
   return parts.filter((part): part is string => part !== null).join(" · ");
 }
 
-/** "Claude Code · 9 skills · 5 commands · MCP: slack" */
+function sourceLabel(plugin: AgentPlugin, t: TFunction): string {
+  // The user's own skill sits in ~/.claude or ~/.agents, but it is theirs, not Claude Code's or Codex's.
+  if (plugin.kind === "skill") return t("agentPlugins.plugin.fromUser");
+  return plugin.source === "claude-code"
+    ? t("agentPlugins.plugin.fromClaude")
+    : t("agentPlugins.plugin.fromCodex");
+}
+
+/** "Claude Code · 9 skills · 5 commands · MCP: slack", or "User · 1 skill" for the user's own. */
 export function pluginSummary(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "instructions") return instructionsSummary(plugin, t);
-  const source =
-    plugin.source === "claude-code"
-      ? t("agentPlugins.plugin.fromClaude")
-      : t("agentPlugins.plugin.fromCodex");
+  const source = sourceLabel(plugin, t);
   const contents = contentsSummary(plugin, t);
   return contents ? `${source} · ${contents}` : source;
 }

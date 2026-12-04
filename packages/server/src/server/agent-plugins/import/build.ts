@@ -12,7 +12,7 @@ import { IMPORT_FEATURES, type DetectedPlugin, type PluginImporter } from "../pl
 import { RulesyncError, runRulesync } from "./rulesync.js";
 
 /** Bump when a build's output changes, so imports made by an older daemon are redone. */
-export const IMPORT_FORMAT = 4;
+export const IMPORT_FORMAT = 5;
 
 /** Why a plugin is missing from the build, by plugin id. */
 export type BuildErrors = Record<string, string>;
@@ -213,11 +213,13 @@ async function askBeforeMcpCalls(configFile: string, servers: readonly string[])
 }
 
 /**
- * Whether the engine loads this scope's instruction files and skills in place: a project's
- * AGENTS.md or CLAUDE.md, or the user's own (`config/imported-setup.ts` in the engine's core).
+ * What the engine loads in place for this scope (`config/imported-setup.ts` in the engine's core):
+ * a project's AGENTS.md or CLAUDE.md, or the user's own instruction files and, by name, skills.
  */
 export interface ImportSetup {
   instructions: boolean;
+  /** The global scope's switched-on skills in ~/.claude/skills and ~/.agents/skills. */
+  skills?: readonly string[];
 }
 
 const SETUP_FILE = "agent-duel.json";
