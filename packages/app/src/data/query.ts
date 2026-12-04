@@ -15,12 +15,7 @@ type QueryFnOption<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = No
 
 type ReplicaQueryInput<TQueryFnData, TError, TData, TQueryKey extends QueryKey> = Omit<
   UseQueryOptions<TQueryFnData, TError, TData, TQueryKey>,
-  | "gcTime"
-  | "initialData"
-  | "refetchOnMount"
-  | "refetchOnReconnect"
-  | "refetchOnWindowFocus"
-  | "staleTime"
+  "initialData" | "refetchOnMount" | "refetchOnReconnect" | "refetchOnWindowFocus" | "staleTime"
 > & {
   pushEvent: string;
 };
@@ -77,7 +72,8 @@ export function replicaQueryOptions<
   const { pushEvent, meta, ...options } = input;
   return {
     ...options,
-    gcTime: Infinity,
+    // Pushed data has no fetch to restore it, so it stays unless the caller can ask for it again.
+    gcTime: options.gcTime ?? Infinity,
     meta: {
       ...meta,
       serverDataPolicy: {
