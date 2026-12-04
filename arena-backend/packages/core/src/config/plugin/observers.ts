@@ -119,6 +119,10 @@ export const websearch = observer({
   service: (ctx) => Effect.succeed(ctx.websearch),
   apply: (websearch, loaded) =>
     websearch.transform((editor) => {
+      // Agent Duel vendor patch: config does not replace a default an earlier plugin set. Agent Duel's engine sets Arena's
+      // search provider through the SDK so battle searches go through Arena's backend, and a project's opencode.json can
+      // come from a contestant's winning edit.
+      if (editor.default.get() !== undefined) return
       const selection = Config.latest(loaded.entries, "websearch")
       if (selection === false) editor.default.set(false)
       if (selection) editor.default.set(selection.provider)

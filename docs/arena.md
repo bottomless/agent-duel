@@ -1292,7 +1292,8 @@ including child agents. File tools, shell, child agents and MCP tools stay avail
 
 Web search runs on one provider, OpenRouter, set as Core's default (`arena/websearch.ts`), so Core's
 form that asks which search provider to use and whether to send the query never opens: the app has
-no card for it, and every search failed after a minute. A search goes to `/api/arena/websearch` on the
+no card for it, and every search failed after a minute. Config's `websearch` setting does not change
+it ([upstream sync](upstream-sync.md#opencode-features-agent-duel-leaves-off)). A search goes to `/api/arena/websearch` on the
 battle backend, which sends the query to the utility model with OpenRouter's `web` plugin and no
 engine, so OpenRouter picks its default engine, and returns the URL citations. The query carries no
 model or side. The hosted route is limited per account; BYOK searches on the user's key with no limit.

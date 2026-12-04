@@ -38,6 +38,24 @@ describe("ConfigObservers.websearch", () => {
       )
     }).pipe(Effect.provide(Config.testLayer([configured(false)]))),
   )
+
+  // Agent Duel vendor patch: Agent Duel's engine picks Arena's search provider through the SDK, before config.
+  for (const selection of [new ConfigWebSearch.Info({ provider: WebSearch.ID.make("test") }), false] as const) {
+    it.live(`keeps a default an earlier plugin set over ${JSON.stringify(selection)}`, () =>
+      Effect.gen(function* () {
+        const websearch = yield* WebSearch.Service
+        const plugins = yield* Plugin.Service
+        yield* websearch.transform((editor) => {
+          editor.add({ id: WebSearch.ID.make("host"), name: "Host", execute: () => Effect.succeed([]) })
+          editor.add({ id: WebSearch.ID.make("test"), name: "Test", execute: () => Effect.succeed([]) })
+          editor.default.set(WebSearch.ID.make("host"))
+        })
+        yield* ConfigObservers.websearch.effect(yield* PluginHost.make(plugins, "test"))
+
+        expect((yield* websearch.default())?.id).toBe(WebSearch.ID.make("host"))
+      }).pipe(Effect.provide(Config.testLayer([configured(selection)]))),
+    )
+  }
 })
 
 function configured(websearch: ConfigWebSearch.Selection): Document {
