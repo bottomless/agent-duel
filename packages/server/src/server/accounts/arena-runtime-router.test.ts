@@ -114,6 +114,7 @@ describe("Arena runtime proxy", () => {
     });
     const research = await post("/api/research");
     expect(research.status).toBe(401);
+    expect((await post("/api/research/snapshots")).status).toBe(401);
     expect(upstream).toHaveBeenCalledOnce();
     // A research upload retries on its own schedule; it is not a refused user request.
     expect(arenaSessionRefusals()).toBe(refusalsBefore + 2);
