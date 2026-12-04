@@ -69,7 +69,9 @@ import { TRASH_DIRNAME } from "@/util/discard-tree"
 import { checkoutStatePath, LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { systemOneDriveLocalState } from "@/worktree/onedrive"
+import { fallbackRoot } from "@/worktree/onedrive/fallback"
 import { moveToFallback, rebuildableEntries } from "@/worktree/onedrive/migration"
+import { sweepOrphans } from "@/worktree/onedrive/orphans"
 import { windowsNative } from "@/worktree/onedrive/native"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
@@ -8296,7 +8298,7 @@ export const layer: Layer.Layer<
       chatID: string,
       /** A send to this chat waits on the release, so the app showing it does not hold it. */
       sending = false,
-      /** Leave its trash to a caller that holds its deletes (`holdingDeletes`) and drains it slowly. */
+      /** Leave its trash to a caller that holds its deletes (`holdingDeletes`) and takes it along. */
       keepTrash = false,
     ) {
       const outcome = yield* turnStartLock(chatID).withPermits(1)(
@@ -9001,8 +9003,8 @@ export const layer: Layer.Layer<
     })
 
     /**
-     * After a restart: settle every checkout a chat battles in, and resume moves an earlier process
-     * did not finish.
+     * After a restart: settle every checkout a chat battles in, resume moves an earlier process did
+     * not finish, and delete fallback state whose checkout is gone (`orphans.ts`).
      */
     const resumeOneDrive = Effect.fnUntraced(function* (store: Store) {
       if (!(yield* Effect.promise(() => windowsNative()))) return
@@ -9025,6 +9027,22 @@ export const layer: Layer.Layer<
         )
           continue
         yield* ensureLocalState(root)
+      }
+      const root = fallbackRoot()
+      if (!root) return
+      const swept = yield* Effect.promise(() =>
+        sweepOrphans(root, {
+          busy: async (checkout) =>
+            chats.some(
+              (chat) =>
+                directoryIdentity(chat.repository.root) === directoryIdentity(checkout) &&
+                (chat.activeTurnID !== undefined || chat.status === "battle_active"),
+            ),
+        }),
+      )
+      for (const { checkout, outcome } of swept) {
+        if (outcome !== "present")
+          yield* Effect.logInfo("Arena fallback state of a missing checkout", { checkout, outcome })
       }
     })
 

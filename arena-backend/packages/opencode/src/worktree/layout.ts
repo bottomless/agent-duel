@@ -32,7 +32,8 @@ export function isLocalStateEntry(relative: string) {
  *
  * The one exception is a Windows checkout in OneDrive whose `.agent-duel` OneDrive would not
  * exclude: its state lives under `%LOCALAPPDATA%` instead (`onedrive/fallback.ts`), still in a
- * directory called `.agent-duel`. Never derive the state directory from the checkout by hand.
+ * directory called `.agent-duel`, and is deleted a week after the checkout goes
+ * (`onedrive/orphans.ts`). Never derive the state directory from the checkout by hand.
  */
 export function localStatePath(checkout: string) {
   return fallbackStatePath(checkout) ?? `${checkout}/${LOCAL_STATE_DIRNAME}`

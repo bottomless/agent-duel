@@ -300,7 +300,7 @@ export interface Interface {
    * Run `effect` with deletes under `directory` held: a tree discarded there is renamed into its
    * trash and left, and no trash there is swept. For a `.agent-duel` OneDrive syncs while it moves
    * out: deleted at full speed, its worktrees bring up OneDrive's mass-delete prompt, so the move
-   * takes the trash along and deletes it slowly (`worktree/onedrive/migration.ts`).
+   * takes the trash along into the old copy the user deletes (`worktree/onedrive/migration.ts`).
    */
   readonly holdingDeletes: (directory: string) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly create: (input?: CreateInput) => Effect.Effect<Info, Error>

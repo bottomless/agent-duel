@@ -112,6 +112,12 @@ function realOrResolved(checkout: string) {
   }
 }
 
+/** Forget the remembered fallback for a checkout whose state was deleted (`orphans.ts`). */
+export function forgetFallback(checkout: string) {
+  const identity = checkoutIdentity(checkout)
+  for (const key of enabled.keys()) if (key.endsWith(`\0${identity}`)) enabled.delete(key)
+}
+
 /** Forget cached answers; for tests that move the fallback root between cases. */
 export function resetFallbackCache() {
   resolved.clear()

@@ -719,11 +719,19 @@ snapshot`, both first battles in testing), so a send moves the folder before its
   delete at any speed above the prompt's thresholds (100 files, 2 folders), and a move out of
   OneDrive past about 1,500 files, which also downloads the online-only files it carries. Below the
   thresholds, 50 files every 30 s and a folder every 8 s, 1,200 files took 40 min, and a copy with
-  `node_modules` would take most of a day. The daemon finds old copies by name in the open projects
-  (`oneDriveOldCopies` in `workspace-cleanup-service.ts`), and the app shows a dismissible sidebar
-  line for each, with Show folder, until the folder is gone
-  (`packages/app/src/arena/onedrive-callout.tsx`). Until then an old copy sits in the checkout, so an `info/exclude` line keeps it out of git and
-  `isLocalStateEntry` keeps it out of the ignored-content copy, or it would land in a battle's base.
+  `node_modules` would take most of a day. The daemon finds old copies by name in the projects the
+  app has (`oldLocalStateCopiesIn` in `packages/server/src/utils/local-state-fallback.ts`), and the
+  app shows a dismissible sidebar line for each, with Show folder, until the folder is gone
+  (`packages/app/src/arena/onedrive-callout.tsx`). Until then an old copy sits in the checkout, so
+  an `info/exclude` line keeps it out of git and `isLocalStateEntry` keeps it out of the
+  ignored-content copy, or it would land in a battle's base.
+- **Orphans.** State inside a checkout goes when the checkout does; fallback state stays after the
+  project is deleted or moved, with its worktrees' `node_modules` copies. At each start the engine
+  marks a fallback whose checkout is missing and deletes it at the first start a week or more later
+  (`worktree/onedrive/orphans.ts`). The week spares a folder renamed and back, or a project restored from the Recycle Bin, a rebuild
+  of every chat's worktrees. A missing drive starts no clock, and a chat still working in the
+  checkout holds the delete. Only Arena's rebuildable entries go: New worktree worktrees and
+  anything else stay, with the folder around them. Archiving a chat already deletes its worktrees.
 
 A synced folder is ReadOnly, and git's `rmdir` does not clear the bit, so on Windows both the engine
 and the daemon delete a worktree with Node's `rm` and then run `git worktree prune` instead of
