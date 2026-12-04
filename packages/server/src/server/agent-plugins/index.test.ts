@@ -82,14 +82,19 @@ async function installClaudePlugin(
 
 async function installCodexPlugin(
   sandbox: Sandbox,
-  input: { name: string; manifest: Record<string, unknown>; files: Record<string, string> },
+  input: {
+    name: string;
+    marketplace?: string;
+    manifest: Record<string, unknown>;
+    files: Record<string, string>;
+  },
 ): Promise<void> {
   const root = path.join(
     sandbox.home,
     ".codex",
     "plugins",
     "cache",
-    "openai-curated-remote",
+    input.marketplace ?? "openai-curated-remote",
     input.name,
     "0.1.0",
   );
@@ -274,6 +279,49 @@ describe("agent plugins", () => {
       mcp: { servers: { runway: { type: "remote", url: "https://mcp.runwayml.com/mcp" } } },
       permissions: [{ action: "runway_*", resource: "*", effect: "ask" }],
     });
+  });
+
+  it("leaves out the Codex plugins the ChatGPT app installs on its own", async () => {
+    await installCodexPlugin(sandbox, {
+      name: "visualize",
+      marketplace: "openai-bundled",
+      manifest: {},
+      files: { "skills/visualize/SKILL.md": skill("visualize") },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "computer-use",
+      marketplace: "openai-bundled-alpha",
+      manifest: {},
+      files: {
+        ".mcp.json": JSON.stringify({ mcpServers: { cua_repl: { command: "node_repl" } } }),
+      },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "documents",
+      marketplace: "openai-primary-runtime",
+      manifest: {},
+      files: { "skills/documents/SKILL.md": skill("documents") },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "linear",
+      marketplace: "openai-curated",
+      manifest: {},
+      files: { "skills/linear/SKILL.md": skill("linear") },
+    });
+    // The app switches its plugins on in Codex's config, so the entries prove nothing.
+    await write(
+      path.join(sandbox.home, ".codex", "config.toml"),
+      [
+        '[plugins."visualize@openai-bundled"]',
+        "enabled = true",
+        '[plugins."linear@openai-curated"]',
+        "enabled = true",
+      ].join("\n"),
+    );
+
+    const status = await sandbox.plugins.getStatus(null);
+
+    expect(status.global.plugins.map((entry) => entry.id)).toEqual(["codex:linear@openai-curated"]);
   });
 
   it("skips Codex plugins that Codex has turned off", async () => {

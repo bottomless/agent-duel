@@ -30,7 +30,11 @@ Ask before tools asks only for work outside the project. Auto Accept runs them, 
 user's own config ranks above the import. Skills in `.claude/skills` and `.agents/skills` are left out because the engine reads them
 itself. A Codex plugin whose `.app.json` requires a ChatGPT app is left out of every list: its
 skills drive the app's tools, which run only through OpenAI's backend, so the user has nothing to
-decide.
+decide. So is every plugin in the `openai-bundled`, `openai-bundled-alpha` and
+`openai-primary-runtime` caches. The ChatGPT desktop app installs those (Browser, Computer Use,
+Visualize, Documents, Spreadsheets and the like) and switches them on in `~/.codex/config.toml`
+without asking, so neither the config entry nor the marketplace's install policy shows whether the
+user chose a plugin; the marketplace name does.
 
 ## Instruction files
 
