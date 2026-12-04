@@ -708,17 +708,22 @@ snapshot`, both first battles in testing), so a send moves the folder before its
   2 min. Once no battle is running in the checkout, the engine releases its chats and spares without
   deleting anything: their worktrees are only renamed into trashes in the folder, and the move takes
   them along. A release deletes at full speed, over a thousand items in seconds, which brings up the
-  prompt. The engine then waits until every folder in the tree has read in sync for 5 s: renamed while OneDrive still works
-  through recent deletes, folders come back empty under the old name. It then writes the record and
-  renames the folder to `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree
+  prompt. The engine then waits until every folder in the tree has read in sync for 5 s: renamed
+  while OneDrive still works through recent deletes, folders come back empty under the old name. It
+  then writes the record and renames the folder to `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree
   worktrees, those stay where they are and only Arena's rebuildable pool is moved aside, one entry at
   a time. A move cut short leaves the rest syncing, so a fallback checkout whose `.agent-duel` still
   holds Arena entries is moved again the first time the engine settles it after a start.
-- **Old copies.** An old copy is deleted 50 files every 30 s and one folder every 8 s, under the
-  mass-delete prompt's thresholds (100 files, 2 folders). Old copies are found by name at startup, so
-  a restart resumes. Until then an old copy sits in the checkout, so an `info/exclude` line keeps it
-  out of git and `isLocalStateEntry` keeps it out of the ignored-content copy, or it would land in a
-  battle's base.
+- **Old copies.** Agent Duel never deletes an old copy; the user does. Every delete it tried
+  brought up the mass-delete prompt, which pauses OneDrive's syncing until it is answered: a local
+  delete at any speed above the prompt's thresholds (100 files, 2 folders), and a move out of
+  OneDrive past about 1,500 files, which also downloads the online-only files it carries. Below the
+  thresholds, 50 files every 30 s and a folder every 8 s, 1,200 files took 40 min, and a copy with
+  `node_modules` would take most of a day. The daemon finds old copies by name in the open projects
+  (`oneDriveOldCopies` in `workspace-cleanup-service.ts`), and the app shows a dismissible sidebar
+  line for each, with Show folder, until the folder is gone
+  (`packages/app/src/arena/onedrive-callout.tsx`). Until then an old copy sits in the checkout, so an `info/exclude` line keeps it out of git and
+  `isLocalStateEntry` keeps it out of the ignored-content copy, or it would land in a battle's base.
 
 A synced folder is ReadOnly, and git's `rmdir` does not clear the bit, so on Windows both the engine
 and the daemon delete a worktree with Node's `rm` and then run `git worktree prune` instead of

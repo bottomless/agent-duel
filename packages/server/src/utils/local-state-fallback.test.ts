@@ -8,6 +8,7 @@ import {
   fallbackOwner,
   fallbackRoot,
   fallbackStatePath,
+  oldLocalStateCopiesIn,
 } from "./local-state-fallback.js";
 import { isPaseoOwnedWorktreeCwd, localWorktreesRoot } from "./worktree.js";
 
@@ -79,5 +80,19 @@ describe("local state fallback", () => {
     await expect(
       isPaseoOwnedWorktreeCwd(path.join(worktree, "src"), { knownGitCommonDir: null }),
     ).resolves.toEqual({ allowed: true, repoRoot: checkout, worktreeRoot, worktreePath: worktree });
+  });
+});
+
+describe("oldLocalStateCopiesIn", () => {
+  it("lists each checkout's old .agent-duel copies and nothing else", async () => {
+    const other = path.join(directory, "Other");
+    await mkdir(path.join(checkout, ".agent-duel"));
+    await mkdir(path.join(checkout, ".agent-duel-old-1764000000000", "worktrees"), {
+      recursive: true,
+    });
+    await mkdir(other);
+    expect(await oldLocalStateCopiesIn([checkout, other, path.join(directory, "gone")])).toEqual([
+      { projectRoot: checkout, path: path.join(checkout, ".agent-duel-old-1764000000000") },
+    ]);
   });
 });

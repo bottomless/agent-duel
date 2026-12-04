@@ -2625,6 +2625,14 @@ export const zhCN: TranslationResources = {
   sidebarCallout: {
     dismiss: "关闭",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}：Agent Duel 的工作文件已移到这台电脑",
+      description:
+        "OneDrive 同步会破坏 Agent Duel 工作文件中的 git，因此这些文件现在存放在这台电脑上，不在 OneDrive 中。旧文件夹 {{folder}} 已不再使用，你可以删除它；OneDrive 会请你确认删除。",
+      show: "显示文件夹",
+    },
+  },
   agentPlugins: {
     description: "你在 Claude Code 和 Codex 中安装的插件提供的 skill、命令和 MCP 服务器。",
     callout: {

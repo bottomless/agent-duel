@@ -9,9 +9,6 @@
  * library does not load.
  */
 
-/** `FILE_ATTRIBUTE_READONLY`: OneDrive sets it on every folder it tracks. */
-export const FILE_ATTRIBUTE_READONLY = 0x1
-
 const INVALID_FILE_ATTRIBUTES = 0xffffffff
 const FILE_READ_ATTRIBUTES = 0x80
 const FILE_SHARE_ALL = 0x7

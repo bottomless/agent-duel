@@ -1,16 +1,17 @@
-import { appendFile, lstat, mkdir, readdir, readFile, rmdir, unlink } from "fs/promises"
+import { appendFile, mkdir, readdir, readFile } from "fs/promises"
 import path from "path"
 import { renameRetrying } from "@/util/rename-retry"
 import { enableFallback } from "./fallback"
-import { FILE_ATTRIBUTE_READONLY, type PlaceholderState } from "./native"
-import { realPoll, waitForTreeSettled, type Poll } from "./settle"
+import { type PlaceholderState } from "./native"
+import { waitForTreeSettled, type Poll } from "./settle"
 import { LOCAL_STATE_DIRNAME, OLD_LOCAL_STATE_PREFIX } from "../layout"
 
 /**
  * Moving a checkout's `.agent-duel` that OneDrive already syncs to the fallback, with no prompt.
  *
  * The synced folder is renamed aside once OneDrive has caught up with it, and the renamed copy is
- * deleted a little at a time: deleted all at once, it brings up OneDrive's mass-delete prompt.
+ * left for the user to delete. Agent Duel deleting it brings up OneDrive's mass-delete prompt, at
+ * any speed short of one that takes the better part of a day for a copy with `node_modules`.
  */
 export { LOCAL_STATE_DIRNAME }
 export const OLD_COPY_PREFIX = OLD_LOCAL_STATE_PREFIX
@@ -54,7 +55,7 @@ export async function rebuildableEntries(state: string) {
 }
 
 export type MoveOutcome =
-  /** The checkout reads its state from the fallback now; `old`, if any, is the synced copy to drain. */
+  /** The checkout reads its state from the fallback now; `old`, if any, is the synced copy left behind. */
   | { readonly kind: "moved"; readonly old: string | undefined; readonly kept: number }
   /** Nothing changed on disk. */
   | { readonly kind: "postponed"; readonly reason: string }
@@ -70,8 +71,7 @@ export type MoveOptions = {
 }
 
 /**
- * Point the checkout at the fallback and rename what Arena kept in its `.agent-duel` aside, to be
- * drained. With nothing else there the whole folder goes; worktrees the user made with New worktree
+ * Point the checkout at the fallback and rename what Arena kept in its `.agent-duel` aside. With nothing else there the whole folder goes; worktrees the user made with New worktree
  * stay where they are, and only Arena's entries move, one at a time. The caller has already
  * released everything Arena kept there and holds the repository's lock.
  */
@@ -112,117 +112,4 @@ export async function excludeOldCopies(commonGitDir: string) {
   if (current.split(/\r?\n/).some((line) => line.trim() === OLD_COPY_EXCLUDE)) return
   await mkdir(path.dirname(file), { recursive: true })
   await appendFile(file, `${current && !current.endsWith("\n") ? "\n" : ""}${OLD_COPY_EXCLUDE}\n`)
-}
-
-/** Old copies a migration left in the checkout, still to be deleted. */
-export async function oldCopies(checkout: string) {
-  const entries = await readdir(checkout).catch(() => [] as string[])
-  return entries.filter((name) => name.startsWith(OLD_COPY_PREFIX)).map((name) => path.join(checkout, name))
-}
-
-/**
- * How fast a synced tree may be deleted without OneDrive asking the user to confirm. Its
- * personal-account thresholds are `MassDeleteMinFileCount=100` and `MassDeleteMinFolderCount=2`,
- * over a window it does not publish. 50 files every 30 s and one folder every 8 s brought no
- * prompt in testing.
- */
-export type DrainPace = {
-  readonly filesPerBatch: number
-  readonly batchIntervalMs: number
-  readonly folderIntervalMs: number
-}
-
-export const SYNCED_DRAIN_PACE: DrainPace = { filesPerBatch: 50, batchIntervalMs: 30_000, folderIntervalMs: 8_000 }
-
-export type DrainOptions = {
-  readonly pace?: DrainPace
-  readonly files: Pick<Win32Files, "attributes" | "setAttributes">
-  readonly poll?: Poll
-  readonly signal?: AbortSignal
-}
-
-export type DrainOutcome = { readonly files: number; readonly folders: number; readonly complete: boolean }
-
-/**
- * Delete a tree OneDrive syncs, a batch at a time: files first, then folders deepest first, each
- * with its ReadOnly bit cleared (OneDrive sets it on folders it tracks, and `rmdir` refuses those).
- * Links are removed, never followed. Nothing is deleted recursively: a folder taken for a file is
- * left in place, where it stops the drain, rather than deleted whole at full speed. Stopping
- * halfway loses nothing: what is left is deleted by the next call on the same tree, after a
- * restart too.
- */
-export async function drainTree(root: string, options: DrainOptions): Promise<DrainOutcome> {
-  const pace = options.pace ?? SYNCED_DRAIN_PACE
-  const poll = options.poll ?? realPoll
-  const { files: leaves, folders } = await walk(root)
-  let removedFiles = 0
-  let removedFolders = 0
-  let inBatch = 0
-  for (const file of leaves) {
-    if (options.signal?.aborted) return { files: removedFiles, folders: removedFolders, complete: false }
-    if (inBatch >= pace.filesPerBatch) {
-      await poll.sleep(pace.batchIntervalMs)
-      inBatch = 0
-      if (options.signal?.aborted) return { files: removedFiles, folders: removedFolders, complete: false }
-    }
-    clearReadOnly(options.files, file)
-    // `rmdir` for a link to a folder, which `unlink` refuses; it removes the link, not the target.
-    const removed = await unlink(file).then(
-      () => true,
-      () =>
-        rmdir(file).then(
-          () => true,
-          () => false,
-        ),
-    )
-    if (removed) removedFiles++
-    inBatch++
-  }
-  for (const [index, folder] of folders.entries()) {
-    if (options.signal?.aborted) return { files: removedFiles, folders: removedFolders, complete: false }
-    if (index > 0 || removedFiles > 0) await poll.sleep(pace.folderIntervalMs)
-    if (options.signal?.aborted) return { files: removedFiles, folders: removedFolders, complete: false }
-    clearReadOnly(options.files, folder)
-    const removed = await rmdir(folder).then(
-      () => true,
-      () => false,
-    )
-    if (removed) removedFolders++
-  }
-  const complete = !(await readdir(root).then(
-    () => true,
-    () => false,
-  ))
-  return { files: removedFiles, folders: removedFolders, complete }
-}
-
-function clearReadOnly(files: Pick<Win32Files, "attributes" | "setAttributes">, target: string) {
-  const attributes = files.attributes(target)
-  if (attributes !== undefined && attributes & FILE_ATTRIBUTE_READONLY) {
-    files.setAttributes(target, attributes & ~FILE_ATTRIBUTE_READONLY)
-  }
-}
-
-/**
- * Every file and link under `root`, and every folder deepest first, `root` last. Sorted by `lstat`,
- * not by the entry types `readdir` reports: Bun reports a folder that carries a reparse point as a
- * link, and a synced folder moved into a folder OneDrive has not taken up yet shows its cloud
- * reparse point (a per-entry `moveToFallback`). Taken for links, those were deleted whole.
- */
-async function walk(root: string) {
-  const files: string[] = []
-  const folders: string[] = []
-  const visit = async (directory: string) => {
-    const names = await readdir(directory).catch(() => undefined)
-    if (!names) return
-    for (const name of names) {
-      const target = path.join(directory, name)
-      const stats = await lstat(target).catch(() => undefined)
-      if (stats?.isDirectory() && !stats.isSymbolicLink()) await visit(target)
-      else files.push(target)
-    }
-    folders.push(directory)
-  }
-  await visit(root)
-  return { files, folders }
 }

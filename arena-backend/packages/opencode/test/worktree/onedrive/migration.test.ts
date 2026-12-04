@@ -1,23 +1,23 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, symlinkSync } from "fs"
-import { mkdir, readFile, writeFile } from "fs/promises"
+import { existsSync } from "fs"
+import { mkdir, readdir, readFile, writeFile } from "fs/promises"
 import path from "path"
 import { fallbackStatePath, resetFallbackCache } from "@/worktree/onedrive/fallback"
 import {
-  drainTree,
   excludeOldCopies,
   keptEntries,
   moveToFallback,
   OLD_COPY_EXCLUDE,
   OLD_COPY_PREFIX,
-  oldCopies,
   rebuildableEntries,
   type Win32Files,
 } from "@/worktree/onedrive/migration"
-import { FILE_ATTRIBUTE_READONLY } from "@/worktree/onedrive/native"
 import { tempDirectory, virtualPoll } from "./fakes"
 
 const DIRECTORY = 0x10
+
+const oldCopies = async (checkout: string) =>
+  (await readdir(checkout)).filter((name) => name.startsWith(OLD_COPY_PREFIX))
 
 async function tree(root: string, files: readonly string[]) {
   for (const file of files) {
@@ -152,71 +152,5 @@ describe("moveToFallback", () => {
     expect(existsSync(path.join(p.checkout, ".agent-duel", "a.txt"))).toBe(true)
     expect(await oldCopies(p.checkout)).toEqual([])
     expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeUndefined()
-  })
-})
-
-describe("drainTree", () => {
-  const PACE = { filesPerBatch: 3, batchIntervalMs: 30_000, folderIntervalMs: 8_000 }
-  const FILES = ["a", "b", "c", "d/e", "d/f", "d/g/h"]
-
-  function win32(readOnly: Set<string>) {
-    const cleared: string[] = []
-    return {
-      cleared,
-      files: {
-        attributes: (target: string) => (readOnly.has(target) ? DIRECTORY | FILE_ATTRIBUTE_READONLY : DIRECTORY),
-        setAttributes: (target: string, attributes: number) => {
-          cleared.push(target)
-          if (!(attributes & FILE_ATTRIBUTE_READONLY)) readOnly.delete(target)
-          return true
-        },
-      },
-    }
-  }
-
-  test("deletes files a batch at a time, then folders one at a time", async () => {
-    await using tmp = await tempDirectory()
-    const root = path.join(tmp.path, "old")
-    await tree(root, FILES)
-    const poll = virtualPoll()
-    const { files, cleared } = win32(new Set([path.join(root, "d")]))
-    expect(await drainTree(root, { pace: PACE, files, poll })).toEqual({ files: 6, folders: 3, complete: true })
-    expect(existsSync(root)).toBe(false)
-    // One pause after the first three files, then one before each of the three folders.
-    expect(poll.elapsed()).toBe(30_000 + 3 * 8_000)
-    expect(cleared).toEqual([path.join(root, "d")])
-  })
-
-  test("removes a link to a folder without touching what it points at", async () => {
-    await using tmp = await tempDirectory()
-    const root = path.join(tmp.path, "old")
-    const target = path.join(tmp.path, "elsewhere")
-    await tree(root, ["a", "d/b"])
-    await tree(target, ["keep", "deep/keep"])
-    symlinkSync(target, path.join(root, "d", "link"), "junction")
-    const { files } = win32(new Set())
-    expect(await drainTree(root, { pace: PACE, files, poll: virtualPoll() })).toEqual({
-      files: 3,
-      folders: 2,
-      complete: true,
-    })
-    expect(existsSync(path.join(target, "deep", "keep"))).toBe(true)
-  })
-
-  test("stops when aborted and finishes on the next call", async () => {
-    await using tmp = await tempDirectory()
-    const root = path.join(tmp.path, "old")
-    await tree(root, FILES)
-    const controller = new AbortController()
-    const poll = { ...virtualPoll(), sleep: async () => controller.abort() }
-    const { files } = win32(new Set())
-    const first = await drainTree(root, { pace: PACE, files, poll, signal: controller.signal })
-    expect(first).toEqual({ files: 3, folders: 0, complete: false })
-    expect(existsSync(root)).toBe(true)
-    expect(await drainTree(root, { pace: PACE, files, poll: virtualPoll() })).toEqual({
-      files: 3,
-      folders: 3,
-      complete: true,
-    })
   })
 })

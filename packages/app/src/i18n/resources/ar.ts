@@ -2663,6 +2663,14 @@ export const ar: TranslationResources = {
   sidebarCallout: {
     dismiss: "رفض",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: نُقلت ملفات عمل Agent Duel إلى هذا الكمبيوتر",
+      description:
+        "كان OneDrive يُفسد git في ملفات عمل Agent Duel، لذا أصبحت الآن على هذا الكمبيوتر خارج OneDrive. المجلد القديم {{folder}} لم يعد مستخدمًا. يمكنك حذفه، وسيطلب منك OneDrive تأكيد الحذف.",
+      show: "إظهار المجلد",
+    },
+  },
   agentPlugins: {
     description: "المهارات والأوامر وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex.",
     callout: {

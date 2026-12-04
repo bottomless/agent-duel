@@ -12,9 +12,10 @@ import { fallbackStatePath } from "./onedrive/fallback"
 export const LOCAL_STATE_DIRNAME = ".agent-duel"
 
 /**
- * A `.agent-duel` OneDrive synced, renamed away while it is deleted a little at a time
- * (`onedrive/migration.ts`). It sits in the checkout for minutes to hours, so git and the
- * ignored-content copy have to skip it like the state itself.
+ * A `.agent-duel` OneDrive synced, renamed away when its state moved to the fallback
+ * (`onedrive/migration.ts`). It sits in the checkout until the user deletes it, so git and the
+ * ignored-content copy have to skip it like the state itself. The daemon finds it by the same
+ * prefix (`packages/server/src/utils/local-state-fallback.ts`).
  */
 export const OLD_LOCAL_STATE_PREFIX = ".agent-duel-old-"
 

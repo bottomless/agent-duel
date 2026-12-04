@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -12,6 +12,11 @@ import path from "node:path";
 export const FALLBACK_ROOT_ENV = "AGENT_DUEL_FALLBACK_STATE_ROOT";
 const CHECKOUT_RECORD = "checkout";
 const LOCAL_STATE_DIRNAME = ".agent-duel";
+/**
+ * The name the backend gives a OneDrive checkout's synced `.agent-duel` when it moves the state to
+ * the fallback (`worktree/onedrive/migration.ts` there), followed by the time of the move.
+ */
+const OLD_LOCAL_STATE_PREFIX = ".agent-duel-old-";
 
 export function fallbackRoot(
   env: NodeJS.ProcessEnv = process.env,
@@ -48,6 +53,27 @@ export async function fallbackStatePath(
   const directory = await fallbackProjectDirectory(checkout, root);
   const record = await stat(path.join(directory, CHECKOUT_RECORD)).catch(() => undefined);
   return record ? path.join(directory, LOCAL_STATE_DIRNAME) : undefined;
+}
+
+/**
+ * The old `.agent-duel` copies the checkouts kept when their state moved to the fallback. Nothing
+ * reads them; the user deletes them, since a delete by Agent Duel brings up OneDrive's mass-delete
+ * prompt.
+ */
+export async function oldLocalStateCopiesIn(
+  checkouts: readonly string[],
+): Promise<Array<{ projectRoot: string; path: string }>> {
+  const copies: Array<{ projectRoot: string; path: string }> = [];
+  for (const projectRoot of checkouts) {
+    // Names only: a synced folder's cloud reparse point can make its entry read as a link.
+    const names = await readdir(projectRoot).catch(() => [] as string[]);
+    for (const name of names) {
+      if (name.startsWith(OLD_LOCAL_STATE_PREFIX)) {
+        copies.push({ projectRoot, path: path.join(projectRoot, name) });
+      }
+    }
+  }
+  return copies;
 }
 
 /**

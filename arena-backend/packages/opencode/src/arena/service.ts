@@ -69,7 +69,7 @@ import { TRASH_DIRNAME } from "@/util/discard-tree"
 import { checkoutStatePath, LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { systemOneDriveLocalState } from "@/worktree/onedrive"
-import { drainTree, moveToFallback, oldCopies, rebuildableEntries } from "@/worktree/onedrive/migration"
+import { moveToFallback, rebuildableEntries } from "@/worktree/onedrive/migration"
 import { windowsNative } from "@/worktree/onedrive/native"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
@@ -8846,14 +8846,12 @@ export const layer: Layer.Layer<
 
     /**
      * OneDrive on Windows (`worktree/onedrive`): settle where a checkout's state lives before a
-     * battle puts anything there, move a `.agent-duel` OneDrive already syncs once the checkout is
-     * idle, and delete what a move left behind slowly enough that OneDrive never asks the user.
+     * battle puts anything there, and move a `.agent-duel` OneDrive already syncs once the checkout
+     * is idle. What a move leaves behind is the user's to delete: the daemon tells them where.
      */
     const oneDrive = systemOneDriveLocalState((message, fields) => console.info(`[arena] ${message}`, fields ?? {}))
     const localStateMoves = new Map<string, Fiber.Fiber<void>>()
     const localStateMoveLocks = new Map<string, Semaphore.Semaphore>()
-    const oldCopyDrains: string[] = []
-    let oldCopyDrainer: Fiber.Fiber<void> | undefined
     const fallbackLeftoversChecked = new Set<string>()
 
     /**
@@ -8887,26 +8885,6 @@ export const layer: Layer.Layer<
       fallbackLeftoversChecked.add(key)
       const leftovers = yield* Effect.promise(() => rebuildableEntries(join(root, LOCAL_STATE_DIRNAME)))
       if (leftovers.length > 0) yield* scheduleLocalStateMove(root)
-    })
-
-    /** Delete old copies one at a time, at the pace OneDrive tolerates; see `drainTree`. */
-    const queueOldCopy = Effect.fnUntraced(function* (directory: string) {
-      if (!oldCopyDrains.includes(directory)) oldCopyDrains.push(directory)
-      if (oldCopyDrainer) return
-      oldCopyDrainer = yield* Effect.gen(function* () {
-        const files = yield* Effect.promise(() => windowsNative())
-        if (!files) return
-        while (oldCopyDrains.length > 0) {
-          const next = oldCopyDrains[0]!
-          const outcome = yield* Effect.promise(() => drainTree(next, { files }))
-          yield* Effect.logInfo("Arena deleted part of an old .agent-duel copy", { directory: next, ...outcome })
-          oldCopyDrains.shift()
-        }
-      }).pipe(
-        Effect.catchCause((cause) => Effect.logWarning("Arena could not delete an old .agent-duel copy", { cause })),
-        Effect.ensuring(Effect.sync(() => (oldCopyDrainer = undefined))),
-        Effect.forkIn(scope),
-      )
     })
 
     /**
@@ -8947,8 +8925,8 @@ export const layer: Layer.Layer<
 
     /**
      * Move a checkout's `.agent-duel` out of OneDrive's sync, to the fallback (`moveToFallback`).
-     * What it held is drained slowly from its old place. One move per checkout at a time: a send's
-     * move and a scheduled retry would release and rename the same folder.
+     * What it held stays in an old copy beside it for the user to delete. One move per checkout at a
+     * time: a send's move and a scheduled retry would release and rename the same folder.
      */
     const moveLocalState = (root: string, options: { sending?: string; settleTimeoutMs?: number } = {}) => {
       const key = directoryIdentity(root)
@@ -8979,7 +8957,7 @@ export const layer: Layer.Layer<
         return { done: true, reason: "nothing to move" }
       }
       // Nothing in the synced folder is deleted on the way: what the release gives up is renamed
-      // into a trash there, and the move takes it along to be drained at OneDrive's pace.
+      // into a trash there, and the move takes it along into the old copy.
       const moved = yield* worktrees.holdingDeletes(join(root, LOCAL_STATE_DIRNAME))(
         Effect.gen(function* () {
           const released = yield* releaseCheckoutState(store, root, options.sending)
@@ -9002,7 +8980,6 @@ export const layer: Layer.Layer<
       )?.account
       if (account) yield* Effect.promise(() => oneDrive.recordProject(root, account, "fallback"))
       oneDrive.forget(root)
-      if (moved.old) yield* queueOldCopy(moved.old)
       return { done: true, reason: moved.kept > 0 ? "kept user worktrees" : "moved" }
     })
 
@@ -9019,15 +8996,13 @@ export const layer: Layer.Layer<
           if (outcome.done) break
           yield* Effect.sleep(Duration.millis(LOCAL_STATE_MOVE_RETRY_MS))
         }
-        // Every old copy, not only this move's: one an attempt left behind when it failed halfway.
-        for (const old of yield* Effect.promise(() => oldCopies(root))) yield* queueOldCopy(old)
       }).pipe(Effect.ensuring(Effect.sync(() => localStateMoves.delete(key))), Effect.forkIn(scope))
       localStateMoves.set(key, fiber)
     })
 
     /**
-     * After a restart: settle every checkout a chat battles in, and resume moves and deletions an
-     * earlier process did not finish.
+     * After a restart: settle every checkout a chat battles in, and resume moves an earlier process
+     * did not finish.
      */
     const resumeOneDrive = Effect.fnUntraced(function* (store: Store) {
       if (!(yield* Effect.promise(() => windowsNative()))) return
@@ -9038,9 +9013,6 @@ export const layer: Layer.Layer<
       for (const chat of chats) roots.set(directoryIdentity(chat.repository.root), chat.repository.root)
       for (const project of yield* Effect.promise(() => oneDrive.projects())) {
         roots.set(directoryIdentity(project.checkout), project.checkout)
-      }
-      for (const root of roots.values()) {
-        for (const old of yield* Effect.promise(() => oldCopies(root))) yield* queueOldCopy(old)
       }
       for (const root of roots.values()) {
         if (
