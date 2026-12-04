@@ -17,15 +17,33 @@ function quotedLength(arg: string) {
   return length + slashes // backslashes before the closing quote are doubled too
 }
 
+// cross-spawn 7 (`util/src/cross-spawn-spawner.ts`) runs a file that is not an .exe or .com, such as a .cmd
+// wrapper, as `cmd.exe /d /s /c "<file> <args>"`, escaping each part the way its lib/util/escape.js does.
+const CMD_META = /([()\][%!^"`<>&|;, *?])/g
+const cmdEscapedCommand = (file: string) => file.replace(CMD_META, "^$1")
+const cmdEscapedArgument = (arg: string) =>
+  `"${arg.replace(/(?=(\\+?)?)\1"/g, '$1$1\\"').replace(/(?=(\\+?)?)\1$/, "$1$1")}"`.replace(CMD_META, "^$1")
+
+function launchedThroughCmd(shell: string) {
+  const extension = /\.[^.\\/]+$/.exec(shell)?.[0].toLowerCase()
+  return extension !== undefined && extension !== ".exe" && extension !== ".com"
+}
+
+// cmd.exe reads at most 8,191 UTF-16 units of command text.
+const CMD_LIMIT = 8_191
+
 // Windows allows 32,767 UTF-16 units per command line. Git for Windows' bin\bash.exe starts
 // usr\bin\bash.exe again with a slightly longer line, so leave room for that second launch.
 export const WINDOWS_COMMAND_LINE_LIMIT = 32_767 - 1_024
 
 export function windowsCommandLineError(shell: string, args: readonly string[]): string | undefined {
   const advice = "Split the command or use the write tool to save a script and run it by path."
-  // ShellSelect passes the command text to cmd.exe after /c. Its own limit is lower than CreateProcessW's.
-  if (args[0] === "/c" && args[1] && args[1].length > 8_191) {
-    return `Shell command is too long for cmd.exe (8,191 UTF-16 units). ${advice}`
+  const cmdError = `Shell command is too long for cmd.exe (8,191 UTF-16 units). ${advice}`
+  // ShellSelect passes the command text to cmd.exe after /c, quoted and escaped for the launch.
+  if (args[0] === "/c" && args[1] && quotedLength(args[1]) > CMD_LIMIT) return cmdError
+  if (launchedThroughCmd(shell)) {
+    const text = [cmdEscapedCommand(shell), ...args.map(cmdEscapedArgument)].join(" ")
+    if (text.length + 2 > CMD_LIMIT) return cmdError
   }
   // CreateProcessW counts one space before each argument and a terminating NUL.
   const length = args.reduce((n, arg) => n + 1 + quotedLength(arg), quotedLength(shell) + 1)

@@ -39,3 +39,20 @@ test("leaves room below the 32,767-unit system limit for Git Bash's second launc
   const command = "x".repeat(32_767 - `"${shell}" -c `.length - 1)
   expect(windowsCommandLineError(shell, ["-c", command])).toContain("too long for Windows")
 })
+
+test("counts the quotes cmd.exe receives once its command text is escaped for the launch", () => {
+  // 6,005 units as typed; each quote gains a backslash and the whole text is quoted.
+  const command = "echo " + '"a" '.repeat(1_500)
+  expect(command.length).toBeLessThan(8_191)
+  expect(windowsCommandLineError("cmd.exe", ["/c", command])).toContain("8,191")
+})
+
+test("applies cmd.exe's limit to a .cmd shell, which runs through cmd.exe with escaped arguments", () => {
+  const shell = "C:\\tools\\bash.cmd"
+  expect(windowsCommandLineError(shell, ["-c", "echo " + "x".repeat(9_000)])).toContain("8,191")
+  // `^"C:\tools\bash.cmd^" ^"-c^" ^"x…^"` plus the outer quotes, all escaped the way cross-spawn does.
+  const fits = "x".repeat(8_191 - '"C:\\tools\\bash.cmd ^"-c^" ^"^""'.length)
+  expect(windowsCommandLineError(shell, ["-c", fits])).toBeUndefined()
+  expect(windowsCommandLineError(shell, ["-c", fits + "x"])).toContain("8,191")
+  expect(windowsCommandLineError("C:\\Program Files\\Git\\bin\\bash.exe", ["-c", fits + "x"])).toBeUndefined()
+})
