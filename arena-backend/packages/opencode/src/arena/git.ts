@@ -85,9 +85,12 @@ export type FinalizedResult = {
   readonly baseIsAncestor: boolean
   /**
    * The commit the side's changes are measured from: the base, or, for a side that moved to another
-   * branch whose history leaves the base's, the commit where the two histories meet.
+   * branch whose history leaves the base's, the commit where the two histories meet, carrying the
+   * developer's uncommitted work when the base had some.
    */
   readonly changesFrom: string
+  /** Private ref that keeps a `changesFrom` the engine made, and lets an isolated host's copy be imported. */
+  readonly changesFromRef?: string
   readonly permanentRef: string
   /** Line counts from `changesFrom` to `finalCommit`. */
   readonly diff: readonly DiffStat[]
@@ -3409,6 +3412,51 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
   } satisfies SnapshotBase
 })
 
+/**
+ * Where a side that left the base's line starts: the fork point with the developer's uncommitted
+ * work on it. The side began with that work in its checkout, and `git checkout` carries it to the
+ * other branch, so measured from the bare fork point the side is credited with the developer's
+ * edits. A clean base has nothing to add. Work that does not merge onto the fork point, or a merge
+ * that fails, leaves the bare fork point: the files that clash are then listed as the side's.
+ */
+const startWithUncommittedWork = Effect.fn("ArenaGit.startWithUncommittedWork")(function* (
+  git: Git.Interface,
+  root: string,
+  input: {
+    readonly forkPoint: string
+    readonly frozenHead: string
+    readonly baseSHA: string
+    readonly permanentRef: string
+  },
+) {
+  const bare = { commit: input.forkPoint } as { readonly commit: string; readonly ref?: string }
+  if (input.baseSHA === input.frozenHead) return bare
+  return yield* Effect.gen(function* () {
+    const merged = yield* mergeTrees(git, root, input.frozenHead, input.forkPoint, input.baseSHA)
+    if (merged.conflicts.length > 0) return bare
+    const commit = yield* read(
+      git,
+      root,
+      "create_start_snapshot",
+      ["commit-tree", merged.tree, "-p", input.forkPoint, "-m", "Arena start snapshot"],
+      {
+        env: {
+          GIT_AUTHOR_NAME: "OpenCode Arena",
+          GIT_AUTHOR_EMAIL: "arena@localhost",
+          GIT_AUTHOR_DATE: wrapperDate,
+          GIT_COMMITTER_NAME: "OpenCode Arena",
+          GIT_COMMITTER_EMAIL: "arena@localhost",
+          GIT_COMMITTER_DATE: wrapperDate,
+        },
+      },
+    )
+    // Named by its commit, like the `-head-` refs: a later reply can start from another one.
+    const ref = `${input.permanentRef}-from-${commit}`
+    yield* preserveRef(git, root, ref, commit)
+    return { commit, ref }
+  }).pipe(Effect.catch(() => Effect.succeed(bare)))
+})
+
 export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: FinalizeInput) {
   const git = yield* Git.Service
   const root = yield* readRoot(git, input.worktree, "find_worktree_root")
@@ -3488,7 +3536,15 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const forkPoint = leftBaseLine
     ? yield* mergeBase(git, root, frozenHead, rawHead).pipe(Effect.catch(() => Effect.succeed(undefined)))
     : undefined
-  const changesFrom = forkPoint || input.baseSHA
+  const start = forkPoint
+    ? yield* startWithUncommittedWork(git, root, {
+        forkPoint,
+        frozenHead,
+        baseSHA: input.baseSHA,
+        permanentRef: input.permanentRef,
+      })
+    : undefined
+  const changesFrom = start?.commit ?? input.baseSHA
   const stats = yield* read(git, root, "read_diff_stats", [
     "diff",
     "--no-ext-diff",
@@ -3526,6 +3582,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     fullyCommitted,
     baseIsAncestor,
     changesFrom,
+    ...(start?.ref ? { changesFromRef: start.ref } : {}),
     permanentRef: input.permanentRef,
     diff: parseStats(stats),
   } satisfies FinalizedResult

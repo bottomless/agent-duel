@@ -1477,7 +1477,10 @@ A side's changes are measured from the base, except for a side that moved to ano
 history leaves the base's, such as an open PR's tip (`changesFrom` in `finalize`). That side wins as
 its own branch and leaves the battle's branch alone, so it is measured from where the two histories
 meet. Measured from the base, it was credited with undoing everything the base gained after the
-branch forked. Files changed, the difference summary, the pane totals and the metrics use that
+branch forked. When the developer's checkout had uncommitted work, that start is the meeting commit
+with the work merged onto it, kept under the run's `-from-` ref: `git checkout` carried the work to
+the other branch, and measured from the bare commit the side was credited with it. Work that does not
+merge onto that commit leaves the bare one. Files changed, the difference summary, the pane totals and the metrics use that
 commit, and the summary is told which files the base changed since, so their A/B differences are
 not read as edits. An opened file still shows the base as its one original. A side still on the
 battle's branch or detached head is measured from the base, because winning moves that branch,

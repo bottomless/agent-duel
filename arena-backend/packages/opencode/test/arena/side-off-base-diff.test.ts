@@ -5,7 +5,14 @@ import os from "os"
 import path from "path"
 import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { changedBetweenBases, compare, comparisonFiles, finalize, readComparisonFile } from "../../src/arena/git"
+import {
+  changedBetweenBases,
+  compare,
+  comparisonFiles,
+  finalize,
+  readComparisonFile,
+  snapshotBase,
+} from "../../src/arena/git"
 import { Git } from "../../src/git"
 
 // Each test runs dozens of Git commands: about a second here, past the default 5 s on Windows, where
@@ -159,3 +166,99 @@ test("measures a side that stays on the battle's branch or head from the base, r
     }
     expect(changed(out.listed.files)).toEqual(everything)
   }))
+
+test("measures a side that left the base's line from the fork point plus the developer's uncommitted work", async () => {
+  const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "arena-off-base-dirty-")))
+  const root = path.join(tmp, "canonical")
+  try {
+    await fs.mkdir(root)
+    await $`git init -q -b main`.cwd(root).quiet()
+    await $`git config user.name test && git config user.email test@localhost && git config commit.gpgsign false`
+      .cwd(root)
+      .quiet()
+    await write(root, "README.md", "# project\n")
+    await $`git add -A && git commit -q -m one`.cwd(root).quiet()
+    const forkPoint = await revParse(root, "HEAD")
+    await write(root, "second.txt", "second\n")
+    await $`git add -A && git commit -q -m two`.cwd(root).quiet()
+    const frozenHead = await revParse(root, "HEAD")
+    // The developer's uncommitted work: an edit, a staged new file and an untracked one.
+    const dirty = {
+      "README.md": "# project with changed words\n",
+      "alpha.txt": "alpha\n",
+      "branchcheck.txt": "check\n",
+    }
+    for (const [file, text] of Object.entries(dirty)) await write(root, file, text)
+    await $`git add alpha.txt`.cwd(root).quiet()
+
+    const out = await Effect.runPromise(
+      Effect.gen(function* () {
+        const snapshot = yield* snapshotBase({ canonical: root, permanentRef: "refs/battles/dirty/base" })
+        const sides = { a: path.join(tmp, "a"), b: path.join(tmp, "b") }
+        for (const [side, dir] of Object.entries(sides)) {
+          // The side's checkout starts at the frozen head with the developer's work in it.
+          yield* Effect.promise(async () => {
+            await $`git worktree add -q --detach ${dir} ${frozenHead}`.cwd(root).quiet()
+            for (const [file, text] of Object.entries(dirty)) await write(dir, file, text)
+            // Both sides branch off the older commit, as the QA prompt asked; the work comes along.
+            await $`git checkout -q -b side-old-${side} HEAD~1`.cwd(dir).quiet()
+            await write(dir, "side.txt", "x\n")
+            await $`git add side.txt && git commit -q -m side`.cwd(dir).quiet()
+          })
+        }
+        const finalized = (side: "a" | "b") =>
+          finalize({
+            worktree: sides[side],
+            baseSHA: snapshot.baseCommit,
+            frozenHead: snapshot.canonicalHead,
+            canonical: root,
+            permanentRef: `refs/battles/dirty/${side}`,
+            battleBranch: "main",
+          })
+        const a = yield* finalized("a")
+        const b = yield* finalized("b")
+        const input = {
+          canonical: root,
+          baseCommit: snapshot.baseCommit,
+          aCommit: a.finalCommit,
+          bCommit: b.finalCommit,
+          aFrom: a.changesFrom,
+          bFrom: b.changesFrom,
+        }
+        return {
+          snapshot,
+          a,
+          b,
+          evidence: yield* compare(input),
+          listed: yield* comparisonFiles(input),
+          gained: yield* changedBetweenBases({ canonical: root, from: a.changesFrom, to: snapshot.baseCommit }),
+        }
+      }).pipe(Effect.provide(layer), Effect.scoped),
+    )
+
+    expect(out.snapshot.clean).toBe(false)
+    for (const side of [out.a, out.b]) {
+      expect(side.baseIsAncestor).toBe(false)
+      // The start is the fork point carrying the developer's work, kept under a private ref.
+      expect(side.changesFrom).not.toBe(forkPoint)
+      expect(await revParse(root, `${side.changesFrom}^`)).toBe(forkPoint)
+      expect(side.changesFromRef).toBe(`${side.permanentRef}-from-${side.changesFrom}`)
+      expect(await revParse(root, side.changesFromRef!)).toBe(side.changesFrom)
+      expect(side.diff.map((stat) => stat.file)).toEqual(["side.txt"])
+    }
+    // Files changed and the difference summary credit the sides with side.txt only.
+    expect(out.listed.files.map((file) => file.file)).toEqual(["side.txt"])
+    expect(out.evidence.fileFacts.filter((fact) => fact.changedA || fact.changedB).map((fact) => fact.file)).toEqual([
+      "side.txt",
+    ])
+    // What the base gained since that start is its own commit, not the developer's work.
+    expect(out.gained).toEqual(["second.txt"])
+  } finally {
+    const worktrees = await $`git worktree list --porcelain`.cwd(root).quiet().nothrow().text()
+    for (const line of worktrees.split("\n")) {
+      const dir = line.startsWith("worktree ") ? line.slice("worktree ".length) : undefined
+      if (dir && dir !== root) await $`git worktree remove --force ${dir}`.cwd(root).quiet().nothrow()
+    }
+    await fs.rm(tmp, { recursive: true, force: true })
+  }
+})
