@@ -13,6 +13,18 @@ import {
   readTomlObject,
 } from "./files.js";
 
+/**
+ * Marketplaces the ChatGPT desktop app fills on its own: it installs their plugins and switches
+ * them on in `config.toml` without asking, and their marketplace entries still say `AVAILABLE`
+ * rather than `INSTALLED_BY_DEFAULT`. Only the marketplace name sets them apart from a plugin the
+ * user chose.
+ */
+const APP_INSTALLED_MARKETPLACES = new Set([
+  "openai-bundled",
+  "openai-bundled-alpha",
+  "openai-primary-runtime",
+]);
+
 function compareVersions(a: string, b: string): number {
   const [left, right] = [semver.valid(a), semver.valid(b)];
   if (left && right) return semver.compare(left, right);
@@ -128,12 +140,16 @@ async function describePlugin(input: {
   };
 }
 
-/** Every plugin in Codex's plugin cache that Codex has not turned off, at its newest cached version. */
+/**
+ * Every plugin in Codex's plugin cache that Codex has not turned off, at its newest cached version,
+ * except the ones the ChatGPT app installed by itself.
+ */
 export async function detectCodexPlugins(home: string): Promise<DetectedPlugin[]> {
   const cache = path.join(home, ".codex", "plugins", "cache");
   const config = await readCodexConfig(home);
   const found: DetectedPlugin[] = [];
   for (const marketplace of await listSubdirectories(cache)) {
+    if (APP_INSTALLED_MARKETPLACES.has(marketplace)) continue;
     for (const directory of await listSubdirectories(path.join(cache, marketplace))) {
       if (isDisabled(config, directory, marketplace)) continue;
       const versions = await listSubdirectories(path.join(cache, marketplace, directory));

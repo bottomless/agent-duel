@@ -48,14 +48,21 @@ export function parseInline(text: string): Option.Option<Document> {
 
 export type IntegrationResult = ConfigIntegration.IntegrationResult
 
+/** Compatibility roots consumed by internal compatibility plugins. */
+export interface Compatibility {
+  readonly claude: readonly AbsolutePath[]
+  readonly agents: readonly AbsolutePath[]
+  /**
+   * Agent Duel's choice of the user's own skills: under these roots only the named skills load.
+   * Absent without imported config, where every skill loads.
+   */
+  readonly personal?: { readonly roots: readonly AbsolutePath[]; readonly skills: readonly string[] }
+}
+
 export interface Interface {
   /** Returns location config documents and discovery sources from lowest to highest priority. */
   readonly entries: () => Effect.Effect<Entry[]>
-  /** Compatibility roots consumed by internal compatibility plugins. */
-  readonly compatibility?: () => Effect.Effect<{
-    readonly claude: readonly AbsolutePath[]
-    readonly agents: readonly AbsolutePath[]
-  }>
+  readonly compatibility?: () => Effect.Effect<Compatibility>
   /**
    * Which of the user's own instruction files and skills Agent Duel loads at this location, or
    * undefined when nothing was imported and upstream discovery applies.
@@ -111,7 +118,7 @@ export class Test extends Context.Service<Test, TestInterface>()("@opencode/Conf
 /** In-memory config for tests: static entries with replaceable state and a test-driven change feed. */
 export const testLayer = (
   initial: Entry[] = [],
-  compatibility: { readonly claude: readonly AbsolutePath[]; readonly agents: readonly AbsolutePath[] } = {
+  compatibility: Compatibility = {
     claude: [],
     agents: [],
   },
@@ -586,15 +593,18 @@ export const layer = (options?: Options) =>
         entries: Effect.fnUntraced(function* () {
           return configs
         }),
-        compatibility: () => {
-          // Skills in ~/.claude and ~/.agents are the user's own, which Agent Duel loads only when asked.
-          const personal = setup?.global === false ? [sources.claudeGlobal, sources.agentsGlobal] : []
-          const keep = (roots: readonly AbsolutePath[]) => roots.filter((root) => !personal.includes(root))
-          return Effect.all({
-            claude: Effect.filter(keep(sources.claude), fs.isDir),
-            agents: Effect.filter(keep(sources.agents), fs.isDir),
-          })
-        },
+        compatibility: () =>
+          Effect.gen(function* () {
+            const roots = {
+              claude: yield* Effect.filter(sources.claude, fs.isDir),
+              agents: yield* Effect.filter(sources.agents, fs.isDir),
+            }
+            if (!setup) return roots satisfies Compatibility
+            // Skills in ~/.claude and ~/.agents are the user's own, which Agent Duel loads one by one
+            // as the user switches them on.
+            const personal = [sources.claudeGlobal, sources.agentsGlobal].filter((root) => root !== undefined)
+            return { ...roots, personal: { roots: personal, skills: setup.skills } } satisfies Compatibility
+          }),
         setup: () => Effect.succeed(setup),
         changes: () => Stream.fromPubSub(updates),
         update,

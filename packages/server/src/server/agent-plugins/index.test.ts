@@ -82,14 +82,19 @@ async function installClaudePlugin(
 
 async function installCodexPlugin(
   sandbox: Sandbox,
-  input: { name: string; manifest: Record<string, unknown>; files: Record<string, string> },
+  input: {
+    name: string;
+    marketplace?: string;
+    manifest: Record<string, unknown>;
+    files: Record<string, string>;
+  },
 ): Promise<void> {
   const root = path.join(
     sandbox.home,
     ".codex",
     "plugins",
     "cache",
-    "openai-curated-remote",
+    input.marketplace ?? "openai-curated-remote",
     input.name,
     "0.1.0",
   );
@@ -276,6 +281,49 @@ describe("agent plugins", () => {
     });
   });
 
+  it("leaves out the Codex plugins the ChatGPT app installs on its own", async () => {
+    await installCodexPlugin(sandbox, {
+      name: "visualize",
+      marketplace: "openai-bundled",
+      manifest: {},
+      files: { "skills/visualize/SKILL.md": skill("visualize") },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "computer-use",
+      marketplace: "openai-bundled-alpha",
+      manifest: {},
+      files: {
+        ".mcp.json": JSON.stringify({ mcpServers: { cua_repl: { command: "node_repl" } } }),
+      },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "documents",
+      marketplace: "openai-primary-runtime",
+      manifest: {},
+      files: { "skills/documents/SKILL.md": skill("documents") },
+    });
+    await installCodexPlugin(sandbox, {
+      name: "linear",
+      marketplace: "openai-curated",
+      manifest: {},
+      files: { "skills/linear/SKILL.md": skill("linear") },
+    });
+    // The app switches its plugins on in Codex's config, so the entries prove nothing.
+    await write(
+      path.join(sandbox.home, ".codex", "config.toml"),
+      [
+        '[plugins."visualize@openai-bundled"]',
+        "enabled = true",
+        '[plugins."linear@openai-curated"]',
+        "enabled = true",
+      ].join("\n"),
+    );
+
+    const status = await sandbox.plugins.getStatus(null);
+
+    expect(status.global.plugins.map((entry) => entry.id)).toEqual(["codex:linear@openai-curated"]);
+  });
+
   it("skips Codex plugins that Codex has turned off", async () => {
     await installCodexPlugin(sandbox, {
       name: "visualize",
@@ -436,10 +484,8 @@ describe("agent plugins", () => {
     expect(projectOf(status).projectRoot).toBe(sandbox.project);
   });
 
-  it("keeps the user's own instructions and skills off until switched on, without a review", async () => {
+  it("keeps the user's own instructions off until switched on, without a review", async () => {
     await write(path.join(sandbox.home, ".claude", "CLAUDE.md"), "Personal rules\n");
-    await write(path.join(sandbox.home, ".claude", "skills", "mine", "SKILL.md"), skill("mine"));
-    await write(path.join(sandbox.home, ".agents", "skills", "other", "SKILL.md"), skill("other"));
 
     const before = await sandbox.plugins.getStatus(null);
 
@@ -447,10 +493,10 @@ describe("agent plugins", () => {
       kind: "instructions",
       state: "off",
       files: ["~/.claude/CLAUDE.md"],
-      contents: { skills: 2 },
     });
     expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
       instructions: false,
+      skills: [],
     });
 
     const after = await sandbox.plugins.saveSelection({
@@ -463,6 +509,84 @@ describe("agent plugins", () => {
     expect(after.global.reviewed).toBe(false);
     expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
       instructions: true,
+      skills: [],
+    });
+  });
+
+  it("lists each of the user's own skills as pending until the review, then loads the ones kept", async () => {
+    const claudeSkills = path.join(sandbox.home, ".claude", "skills");
+    await write(path.join(claudeSkills, "mine", "SKILL.md"), skill("mine"));
+    await write(path.join(claudeSkills, "group", "nested", "SKILL.md"), skill("nested"));
+    await write(path.join(sandbox.home, ".agents", "skills", "other", "SKILL.md"), skill("other"));
+    // Claude Code syncs the account's skills from claude.ai; Anthropic's own are left out.
+    const bucket = path.join(claudeSkills, "synced", "bucket");
+    await write(path.join(bucket, "pdf", "SKILL.md"), skill("pdf"));
+    await write(path.join(bucket, "coffee", "SKILL.md"), skill("coffee"));
+    await write(
+      path.join(bucket, "manifest.json"),
+      JSON.stringify({
+        skills: [
+          { name: "pdf", source: "anthropic" },
+          { name: "coffee", source: "plugin" },
+        ],
+      }),
+    );
+
+    const before = await sandbox.plugins.getStatus(null);
+
+    expect(before.global.plugins.map((entry) => [entry.id, entry.state, entry.files])).toEqual([
+      ["skill:coffee", "pending", ["~/.claude/skills"]],
+      ["skill:mine", "pending", ["~/.claude/skills"]],
+      ["skill:nested", "pending", ["~/.claude/skills"]],
+      ["skill:other", "pending", ["~/.agents/skills"]],
+    ]);
+    expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
+      instructions: false,
+      skills: [],
+    });
+
+    const reviewed = await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: ["skill:mine", "skill:nested", "skill:other"],
+      disabled: ["skill:coffee"],
+    });
+
+    expect(reviewed.global.reviewed).toBe(true);
+    expect(plugin(reviewed.global, "skill:mine").state).toBe("on");
+    expect(plugin(reviewed.global, "skill:coffee").state).toBe("off");
+    expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
+      instructions: false,
+      skills: ["mine", "nested", "other"],
+    });
+
+    await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: [],
+      disabled: ["skill:mine"],
+    });
+
+    expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
+      instructions: false,
+      skills: ["nested", "other"],
+    });
+  });
+
+  it("loads a skill of the user's own added after the review and reports it as added", async () => {
+    await write(path.join(sandbox.home, ".claude", "skills", "mine", "SKILL.md"), skill("mine"));
+    await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: ["skill:mine"],
+      disabled: [],
+    });
+    await write(path.join(sandbox.home, ".agents", "skills", "later", "SKILL.md"), skill("later"));
+
+    const status = await sandbox.plugins.getStatus(null);
+
+    expect(plugin(status.global, "skill:later").state).toBe("on");
+    expect(status.global.added).toEqual(["skill:later"]);
+    expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
+      instructions: false,
+      skills: ["later", "mine"],
     });
   });
 

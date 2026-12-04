@@ -4,7 +4,7 @@ import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useToast } from "@/contexts/toast-context";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { isPlugin } from "./describe";
+import { foundSummary, waitsForReview } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
 
@@ -29,9 +29,10 @@ function LocalPluginsCallout({ serverId }: { serverId: string }) {
   const closeReview = useCallback(() => setReviewing(false), []);
 
   // The user's own instruction files wait in the sheet, switched off; they alone are no reason to ask.
-  const foundIds = status?.global.plugins.filter(isPlugin).map((plugin) => plugin.id) ?? [];
-  const found = foundIds.length;
-  const needsReview = status !== null && !status.global.reviewed && found > 0;
+  const found = status?.global.plugins.filter(waitsForReview) ?? [];
+  const foundIds = found.map((plugin) => plugin.id);
+  const description = foundSummary(found, t);
+  const needsReview = status !== null && !status.global.reviewed && found.length > 0;
   // Counts failed attempts to turn them off, so the callout the X removed shows again.
   const [dismissFailures, setDismissFailures] = useState(0);
   // The X works like Not now below the composer: the plugins found so far stay off until switched
@@ -46,7 +47,7 @@ function LocalPluginsCallout({ serverId }: { serverId: string }) {
     return callouts.show({
       id: "agent-plugins-review",
       title: t("agentPlugins.callout.title"),
-      description: t("agentPlugins.callout.description", { count: found }),
+      description,
       dismissible: true,
       onDismiss: turnOff,
       priority: 100,
@@ -55,7 +56,7 @@ function LocalPluginsCallout({ serverId }: { serverId: string }) {
       ],
       testID: "agent-plugins-callout",
     });
-  }, [callouts, dismissFailures, found, needsReview, openReview, t, turnOff]);
+  }, [callouts, description, dismissFailures, needsReview, openReview, t, turnOff]);
 
   // Status refreshes can land again before the acknowledgement does; toast each set once.
   const announced = useRef("");

@@ -280,12 +280,12 @@ describe("SessionInstructions", () => {
       const registry = yield* Tool.Service
       const sessionID = (yield* session.create({ location: Location.Ref.make({ directory: dir }) })).id
 
-      yield* config.setSetup({ project: false, global: false })
+      yield* config.setSetup({ project: false, global: false, skills: [] })
       const read = yield* executeTool(registry, readCall(sessionID, "call-off", "sub/file.txt"))
       expect(read.status).toBe("completed")
       expect(yield* synthetics(sessionID)).toEqual([])
 
-      yield* config.setSetup({ project: true, global: false })
+      yield* config.setSetup({ project: true, global: false, skills: [] })
       yield* executeTool(registry, readCall(sessionID, "call-on", "sub/file.txt"))
       const injected = yield* synthetics(sessionID)
       expect(injected).toHaveLength(1)

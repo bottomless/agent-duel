@@ -152,7 +152,7 @@ describe("Config", () => {
     ),
   )
 
-  it.live("reads Agent Duel's switches from the imported dirs and drops the user's own skill roots", () =>
+  it.live("reads Agent Duel's switches from the imported dirs and names the user's own skills that load", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
@@ -162,10 +162,10 @@ describe("Config", () => {
           const project = path.join(root, "repo")
           const imported = path.join(root, "agent-plugins")
           const importedProject = ConfigDiscovery.importedProjectDirectory(imported, project)
-          const choose = (directory: string, instructions: boolean) =>
+          const choose = (directory: string, choice: object) =>
             Effect.promise(async () => {
               await fs.mkdir(directory, { recursive: true })
-              await fs.writeFile(path.join(directory, "agent-duel.json"), JSON.stringify({ instructions }))
+              await fs.writeFile(path.join(directory, "agent-duel.json"), JSON.stringify(choice))
             })
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(home, ".claude"), { recursive: true })
@@ -178,28 +178,36 @@ describe("Config", () => {
             return {
               setup: yield* config.setup!(),
               roots: [...roots.claude, ...roots.agents].filter((item) => inFixture(root, item)),
+              personal: roots.personal,
             }
           }).pipe(
             Effect.provide(
               testLayer(project, globalDirectory, project, undefined, undefined, undefined, undefined, { imported }),
             ),
           )
+          const roots = [
+            AbsolutePath.make(path.join(home, ".claude")),
+            AbsolutePath.make(path.join(project, ".claude")),
+            AbsolutePath.make(path.join(home, ".agents")),
+          ]
+          const personal = [
+            AbsolutePath.make(path.join(home, ".claude")),
+            AbsolutePath.make(path.join(home, ".agents")),
+          ]
 
           // Without a decision the project's files load and the user's own wait to be switched on.
           expect(yield* read).toEqual({
-            setup: { project: true, global: false },
-            roots: [AbsolutePath.make(path.join(project, ".claude"))],
+            setup: { project: true, global: false, skills: [] },
+            roots,
+            personal: { roots: personal, skills: [] },
           })
 
-          yield* choose(path.join(imported, "global"), true)
-          yield* choose(importedProject, false)
+          yield* choose(path.join(imported, "global"), { instructions: true, skills: ["deploy"] })
+          yield* choose(importedProject, { instructions: false })
           expect(yield* read).toEqual({
-            setup: { project: false, global: true },
-            roots: [
-              AbsolutePath.make(path.join(home, ".claude")),
-              AbsolutePath.make(path.join(project, ".claude")),
-              AbsolutePath.make(path.join(home, ".agents")),
-            ],
+            setup: { project: false, global: true, skills: ["deploy"] },
+            roots,
+            personal: { roots: personal, skills: ["deploy"] },
           })
         }),
       ),

@@ -2713,6 +2713,9 @@ export const en = {
       title: "Use your Claude Code and Codex plugins",
       description_one: "Agent Duel found {{count}} plugin it can load in your chats.",
       description_other: "Agent Duel found {{count}} plugins it can load in your chats.",
+      descriptionSkills_one: "Agent Duel found {{count}} skill it can load in your chats.",
+      descriptionSkills_other: "Agent Duel found {{count}} skills it can load in your chats.",
+      descriptionBoth: "Agent Duel found plugins and skills it can load in your chats.",
       review: "Review plugins",
     },
     added: "Added from Claude Code and Codex: {{names}}",
@@ -2737,11 +2740,11 @@ export const en = {
     },
     instructions: {
       project: "This project's instructions",
-      global: "Your own instructions and skills",
+      global: "Your own instructions",
       sectionTitle: "Instructions and skills",
       projectSectionTitle: "Instructions",
       more: "{{count}} more",
-      info: "Your own CLAUDE.md or AGENTS.md and the skills in ~/.claude/skills and ~/.agents/skills. Off by default, so battles compare the models without your personal setup.",
+      info: "Your own CLAUDE.md or AGENTS.md stays off until you switch it on, so battles compare the models without your personal setup. Each skill in ~/.claude/skills and ~/.agents/skills loads like a plugin once you review your plugins.",
     },
     plugin: {
       repositoryClaude: "This project's Claude Code setup",
@@ -2756,6 +2759,7 @@ export const en = {
       runs: "Runs {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "User",
       importFailed: "Couldn't import: {{reason}}",
     },
     banner: {

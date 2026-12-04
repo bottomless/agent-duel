@@ -2695,6 +2695,10 @@ export const ko: TranslationResources = {
       title: "Claude Code와 Codex 플러그인 사용하기",
       description_one: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
       description_other: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
+      descriptionSkills_one: "Agent Duel이 채팅에서 불러올 수 있는 스킬 {{count}}개를 찾았습니다.",
+      descriptionSkills_other:
+        "Agent Duel이 채팅에서 불러올 수 있는 스킬 {{count}}개를 찾았습니다.",
+      descriptionBoth: "Agent Duel이 채팅에서 불러올 수 있는 플러그인과 스킬을 찾았습니다.",
       review: "플러그인 검토",
     },
     added: "Claude Code와 Codex에서 추가됨: {{names}}",
@@ -2719,11 +2723,11 @@ export const ko: TranslationResources = {
     },
     instructions: {
       project: "이 프로젝트의 지침",
-      global: "내 지침과 스킬",
+      global: "내 지침",
       sectionTitle: "지침과 스킬",
       projectSectionTitle: "지침",
       more: "외 {{count}}개",
-      info: "내 CLAUDE.md 또는 AGENTS.md와 ~/.claude/skills, ~/.agents/skills의 스킬입니다. 기본값은 꺼짐이므로 배틀은 개인 설정 없이 모델을 비교합니다.",
+      info: "내 CLAUDE.md 또는 AGENTS.md는 켤 때까지 꺼져 있으므로 배틀은 개인 설정 없이 모델을 비교합니다. ~/.claude/skills, ~/.agents/skills의 각 스킬은 플러그인을 검토하면 플러그인처럼 불러옵니다.",
     },
     plugin: {
       repositoryClaude: "이 프로젝트의 Claude Code 설정",
@@ -2738,6 +2742,7 @@ export const ko: TranslationResources = {
       runs: "{{command}} 실행",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "사용자",
       importFailed: "가져오지 못함: {{reason}}",
     },
     banner: {
