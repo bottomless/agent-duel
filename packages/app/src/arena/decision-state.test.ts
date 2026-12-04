@@ -24,7 +24,6 @@ function run(input: Partial<ArenaRun> = {}): ArenaRun {
     durationMs: null,
     selectable: false,
     applicable: false,
-    canRetry: false,
     ...input,
   };
 }
@@ -47,6 +46,7 @@ function snapshot(input: {
     canTie: false,
     canDiscardBattle: false,
     canResumeBattle: false,
+    canRetry: false,
     canRetryResolution: false,
     revealed: false,
     createdAt: "2026-09-03T10:00:00.000Z",
@@ -155,6 +155,22 @@ describe("arenaDecisionPhase", () => {
     expect(phase).toMatchObject({ kind: "running", waitingFor: "b" });
   });
 
+  it("offers Retry for a side that failed while the other still works", () => {
+    const phase = arenaDecisionPhase(
+      snapshot({
+        state: "running",
+        turn: { canRetry: true },
+        runs: [run({ id: "run-a", side: "a", runState: "error" }), run({ id: "run-b", side: "b" })],
+      }),
+    );
+    expect(phase).toMatchObject({
+      kind: "running",
+      canPickA: false,
+      canPickB: false,
+      canRetry: true,
+    });
+  });
+
   it("finishes up before the vote opens", () => {
     expect(arenaDecisionPhase(snapshot({ state: "finalizing" }))).toEqual({
       kind: "transitional",
@@ -204,14 +220,14 @@ describe("arenaDecisionPhase", () => {
     ).toMatchObject({ kind: "awaiting_vote", canTie: true, canDiscard: false, failedSide: null });
   });
 
-  it("offers Discard without Tie when both sides failed", () => {
+  it("offers Retry and Discard without Tie when both sides failed", () => {
     expect(
       arenaDecisionPhase(
         snapshot({
           state: "awaiting_vote",
-          turn: { canDiscardBattle: true },
+          turn: { canDiscardBattle: true, canRetry: true },
           runs: [
-            run({ id: "run-a", side: "a", runState: "error", canRetry: true }),
+            run({ id: "run-a", side: "a", runState: "error" }),
             run({ id: "run-b", side: "b", runState: "error" }),
           ],
         }),
@@ -254,12 +270,12 @@ describe("arenaDecisionPhase", () => {
     });
   });
 
-  it("offers Resume when the engine's restart cut off the battle", () => {
+  it("offers Retry when the engine's restart cut off the battle", () => {
     expect(
       arenaDecisionPhase(
         snapshot({
           state: "awaiting_vote",
-          turn: { canDiscardBattle: true, canResumeBattle: true },
+          turn: { canDiscardBattle: true, canResumeBattle: true, canRetry: true },
           runs: [
             run({ id: "run-a", side: "a", runState: "complete", selectable: true }),
             run({ id: "run-b", side: "b", runState: "interrupted" }),
@@ -271,6 +287,7 @@ describe("arenaDecisionPhase", () => {
       canChooseA: false,
       canChooseB: false,
       canDiscard: true,
+      canRetry: true,
       canResume: true,
     });
   });
@@ -315,7 +332,23 @@ describe("arenaDecisionPhase", () => {
       canKeepB: false,
       failedA: false,
       failedB: false,
+      canRetry: false,
     });
+  });
+
+  it("offers Retry when a result could not be saved and nobody stopped the battle", () => {
+    expect(
+      arenaDecisionPhase(
+        snapshot({
+          state: "awaiting_stop_resolution",
+          turn: { canRetry: true },
+          runs: [
+            run({ id: "run-a", side: "a", runState: "complete", applicable: true }),
+            run({ id: "run-b", side: "b", runState: "error" }),
+          ],
+        }),
+      ),
+    ).toMatchObject({ kind: "awaiting_stop_resolution", failedB: true, canRetry: true });
   });
 
   it.each([

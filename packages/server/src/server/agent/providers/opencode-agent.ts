@@ -4412,10 +4412,8 @@ class OpenCodeAgentSession implements AgentSession {
           method: "POST",
           body: { messageIDs: messageIds },
         }),
-      retryRun: (runId) =>
-        this.arenaRequest(`/arena/runs/${encodeURIComponent(runId)}/retry`, { method: "POST" }),
-      resumeBattle: (turnId) =>
-        this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/resume`, { method: "POST" }),
+      retryBattle: (turnId) =>
+        this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/retry`, { method: "POST" }),
       interruptSteer: (runId, messageId) =>
         this.arenaRequest(
           `/arena/runs/${encodeURIComponent(runId)}/steer/${encodeURIComponent(messageId)}/interrupt`,

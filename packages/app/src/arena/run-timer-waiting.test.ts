@@ -24,7 +24,6 @@ function run(input: Partial<ArenaRun> = {}): ArenaRun {
     durationMs: null,
     selectable: false,
     applicable: false,
-    canRetry: false,
     startedAt: STARTED_AT,
     lastEventAt: ASKED_AT,
     ...input,

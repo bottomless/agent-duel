@@ -344,13 +344,13 @@ describe("Arena v2 battle integration", () => {
     if (!nextTurnID) throw new Error("Arena did not publish the replay turn ID")
     expect(blockedCalls).toHaveLength(2)
     expect(new Set(blockedCalls).size).toBe(2)
-    expect(afterNext.turn).toMatchObject({ canTie: false })
+    // A content filter would block the same request again, so the battle offers no Retry.
+    expect(afterNext.turn).toMatchObject({ canTie: false, canRetry: false })
     for (const run of afterNext.runs ?? []) {
       expect(run).toMatchObject({
         runState: "error",
         error: "A content filter blocked this response.",
         selectable: false,
-        canRetry: false,
         canAcceptFailed: true,
       })
     }

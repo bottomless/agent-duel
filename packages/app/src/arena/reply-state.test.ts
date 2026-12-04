@@ -37,6 +37,7 @@ function snapshot(
       canTie: state === "awaiting_vote",
       canDiscardBattle: false,
       canResumeBattle: false,
+      canRetry: false,
       canRetryResolution: false,
       revealed: state === "awaiting_vote",
       createdAt: "2026-08-14T00:00:00.000Z",
@@ -55,7 +56,6 @@ function snapshot(
       durationMs: 1,
       selectable: runStates[side] === "complete",
       applicable: runStates[side] === "complete",
-      canRetry: false,
     })),
     events: [],
   };

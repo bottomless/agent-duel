@@ -15,7 +15,7 @@ import { copyKeepingReferences } from "./compaction-reference"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
 import { ArenaActivity } from "./activity"
-import { withChildWaitLimit } from "./child-wait"
+import { ChildWaitLimitError, withChildWaitLimit } from "./child-wait"
 import { createPromptDeclines } from "./prompt-declines"
 import { Stream } from "effect"
 import { createArenaStream, type Frame as ArenaStreamFrame } from "./stream"
@@ -96,7 +96,7 @@ import {
   canDiscardBattle,
   canReopenInterruptedBattle,
   canResumeBattle,
-  canRetryRun,
+  battleRetries,
   canTie,
   canVote,
   completedBeforeHalt,
@@ -118,7 +118,10 @@ import {
   turnID as makeTurnID,
   voteDiscardedReason,
   voteResolution,
+  runFailure,
   type BattleState,
+  type RetryAction,
+  type RunFailure,
   type Resolution,
   type Side,
   type DiscardReason,
@@ -1274,12 +1277,19 @@ function listedIndexEntries(listing: string) {
   })
 }
 
+/** How a Retry continues one side (`battleRetries`), with what the side needs to be told. */
+type SideRetry =
+  | { readonly action: "resume"; readonly battleID: string }
+  | { readonly action: "continue"; readonly backgroundWaitAt?: number }
+  | { readonly action: "save" }
+
 type SideRuntime = {
   readonly side: Side
   readonly turnID: string
   readonly runID: string
   readonly sessionID: SessionID
-  readonly interruptedBattleID?: string
+  /** Absent for a prompt or a reply. */
+  readonly retry?: SideRetry
   readonly worktree: Worktree.Info
   readonly assignment: HiddenAssignment
 }
@@ -1500,10 +1510,8 @@ export interface Interface {
     runID: string,
     expectedMessageIDs: readonly string[],
   ) => Effect.Effect<ReturnType<typeof project>, Error>
-  /** Run a failed contestant again from its last finished step; see `canRetryRun`. */
-  readonly retryRun: (runID: string) => Effect.Effect<ReturnType<typeof project>, Error>
-  /** Resume every contestant the engine's restart cut off, together; see `canResumeBattle`. */
-  readonly resumeBattle: (turnID: string) => Effect.Effect<ReturnType<typeof project>, Error>
+  /** Continue every side of the battle that can go on, together; see `battleRetries`. */
+  readonly retryBattle: (turnID: string) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly vote: (
     turnID: string,
     vote: Vote,
@@ -1555,6 +1563,32 @@ export function normalTurnReservations() {
 function promptBlocked(result: Exit.Exit<SessionV1.WithParts | void, unknown>) {
   const answer = Exit.isSuccess(result) ? result.value?.info : undefined
   return answer?.role === "assistant" && answer.error?.name === "ContentFilterError"
+}
+
+type AssistantError = NonNullable<SessionV1.Assistant["error"]>
+
+/**
+ * What ended a failed run, for its Retry (`RunFailure`). Only an error in the model's own answer can
+ * be the model's; a prompt that ended without one failed in the engine. Spent credits, a stalled or
+ * unanswered request and an unavailable model pass without any change to the request.
+ */
+function settledFailure(
+  promptExit: Exit.Exit<SessionV1.WithParts | void, unknown>,
+  error: AssistantError | undefined,
+): RunFailure {
+  if (Exit.isFailure(promptExit) && Cause.squash(promptExit.cause) instanceof ChildWaitLimitError) {
+    return "background_wait"
+  }
+  if (!error) return "external"
+  if (error.name === "ContentFilterError") return "content_filter"
+  if (SessionRetry.retryable(error, "arena") !== undefined) return "external"
+  if (error.name === "APIError" && error.data.statusCode === 402) return "external"
+  if (error.name === "MessageOutputLengthError") return "model"
+  const external = [ArenaResponseRecovery.IDLE_EXHAUSTED, ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED]
+  if (external.includes(error.data.message) || error.data.message.startsWith("Model unavailable:")) {
+    return "external"
+  }
+  return "model"
 }
 
 /** Whether a contestant prompt ended in a failure of its own: an error or defect, or an errored answer. */
@@ -5010,13 +5044,8 @@ export const layer: Layer.Layer<
             : stopped && runStateOverride === "error"
               ? stored?.error
               : undefined
-        // The projection also marks empty compaction summaries for manual Retry. Anything else
-        // about the run being unsettled would fail again.
-        const errorRetryable =
-          runState === "error" &&
-          unsettled.length === 1 &&
-          assistant?.error !== undefined &&
-          SessionRetry.retryable(assistant.error, "arena") !== undefined
+        // Recorded before Git runs, so a save that fails after it keeps what the model did.
+        const failure = runState === "error" ? settledFailure(promptExit, assistant?.error) : undefined
         const durationMs =
           runState === "complete" && stored?.startedAt
             ? (stored.priorDurationMs ?? 0) + workedMs(stored.userWaits, stored.startedAt, completedAt)
@@ -5029,7 +5058,7 @@ export const layer: Layer.Layer<
             durationMs,
             ...(assistant ? { terminalAssistantMessageID: assistant.id } : {}),
             ...(runError ? { error: runError } : {}),
-            ...(errorRetryable ? { errorRetryable } : {}),
+            ...(failure ? { failure } : {}),
             completedAt,
           }),
         )
@@ -5414,6 +5443,21 @@ export const layer: Layer.Layer<
       }
     })
 
+    /**
+     * A side that goes on without a new message. The loop answers the last user message again, from
+     * the last step that finished; a side whose model finished is only joined, so its answer is
+     * saved again without asking the model anything.
+     */
+    function continueSide(run: SideRuntime, stoppedShellIDs: readonly string[] | undefined) {
+      if (run.retry?.action === "save") return prompts.join({ sessionID: run.sessionID })
+      return prompts.loop({
+        sessionID: run.sessionID,
+        stoppedShellIDs,
+        ...(run.retry?.action === "resume" ? { interruptedBattleID: run.retry.battleID } : {}),
+        ...(run.retry?.action === "continue" ? { backgroundWaitAt: run.retry.backgroundWaitAt } : {}),
+      })
+    }
+
     const runPrompt = Effect.fn("Arena.runPrompt")(function* (
       store: Store,
       run: SideRuntime,
@@ -5483,9 +5527,7 @@ export const layer: Layer.Layer<
                 system,
                 parts: prompt.parts,
               })
-            : // A retry adds no message: the loop answers the last user message again, from the
-              // last step that finished.
-              prompts.loop({ sessionID: run.sessionID, stoppedShellIDs, interruptedBattleID: run.interruptedBattleID }),
+            : continueSide(run, stoppedShellIDs),
         ),
       )
       const triedSteers = new Set<string>()
@@ -7604,30 +7646,30 @@ export const layer: Layer.Layer<
 
     /**
      * Run contestants that had settled once more, after their sides were claimed back out of the
-     * finalized set: a reply resumes them with its message, and a retry continues a failed run
-     * without one. The turn then finalizes again once every side has settled. A failure after the
-     * claim parks the battle for Stop's resolution rather than leaving it waiting on a side forever.
+     * finalized set: a reply resumes them with its message, and a Retry continues each without one
+     * (`retries`). `resets` clears each run for it and returns the cleared run. The turn then
+     * finalizes again once every side has settled. A failure after the claim parks the battle for
+     * Stop's resolution rather than leaving it waiting on a side forever.
      */
     const resumeSettledRuns = Effect.fn("Arena.resumeSettledRuns")(function* (
       store: Store,
       turn: TurnDocument,
       canonical: string,
-      runs: readonly RunDocument[],
+      resets: readonly Effect.Effect<RunDocument, Error>[],
       input: {
         readonly comparisonID: string | undefined
-        readonly interruptedBattleID?: string
+        readonly retries?: ReadonlyMap<Side, SideRetry>
         readonly prompt: ArenaAttachments.ContestantPrompt | undefined
         readonly agent: string
-        readonly reset: (run: RunDocument) => Effect.Effect<RunDocument, Error>
         readonly failure: { readonly message: string } & Record<string, unknown>
       },
     ) {
       const { message: failureMessage, ...failureContext } = input.failure
       const resumedRuns = yield* Effect.gen(function* () {
-        if (turn.state === "awaiting_vote") {
+        if (turn.state !== "running") {
           yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
         }
-        return yield* Effect.forEach(runs, (run) => input.reset(run).pipe(Effect.tap(bindRun)))
+        return yield* Effect.forEach(resets, (reset) => reset.pipe(Effect.tap(bindRun)))
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -7652,7 +7694,7 @@ export const layer: Layer.Layer<
                 turnID: run.turnID,
                 runID: run._id,
                 sessionID: SessionID.make(run.rootSessionID),
-                interruptedBattleID: input.interruptedBattleID,
+                retry: input.retries?.get(run.side),
                 worktree: { name: `turn-${turn.turnIndex}-${run.side}`, directory: run.worktree },
                 assignment: run.assignment,
               },
@@ -7771,13 +7813,18 @@ export const layer: Layer.Layer<
           // redirects a working one.
           yield* promise(() => store.countSteer(turn._id))
           if (claimed) {
-            yield* resumeSettledRuns(store, turn, chat.repository.root, finished, {
-              comparisonID: claimed.comparisonID,
-              prompt,
-              agent,
-              reset: (run) => promise(() => store.resetRunForReply(run._id)),
-              failure: { message: "Arena completed-result reply failed", target },
-            })
+            yield* resumeSettledRuns(
+              store,
+              turn,
+              chat.repository.root,
+              finished.map((run) => promise(() => store.resetRunForReply(run._id))),
+              {
+                comparisonID: claimed.comparisonID,
+                prompt,
+                agent,
+                failure: { message: "Arena completed-result reply failed", target },
+              },
+            )
           }
           // One send time for both sides; the inbox stamps delivery, which differs per side.
           const sentAt = Date.now()
@@ -7814,96 +7861,96 @@ export const layer: Layer.Layer<
     })
 
     /**
-     * Run a contestant whose model request failed again, on the same assignment and session, from
-     * its last finished step. The other side keeps working meanwhile, and the vote waits for both.
-     * The failed step's message is removed first, like an automatic retry's partial parts, so the
-     * pane does not show a half answer above the new one.
+     * Retry every side of the battle that can go on (`battleRetries`), together. A failed side runs
+     * again from its last finished step, a side the engine's restart cut off resumes with a note to
+     * check its state first, and a side whose model finished but whose result was not saved is only
+     * saved again. A side that finished keeps its result, and the vote waits for every retried side.
      */
-    const retryRun = Effect.fn("Arena.retryRun")(function* (runID: string) {
+    const retryBattle = Effect.fn("Arena.retryBattle")(function* (turnID: string) {
       const store = yield* available()
-      const stored = yield* runForReply(store, runID)
-      const turn = yield* settledReplyTurn(store, stored.turnID, [stored.side])
-      if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${stored.turnID}`))
-      const run = yield* runForReply(store, runID)
-      if (!canRetryRun(turn, run)) {
-        return yield* Effect.fail(new Error("This contestant run cannot be retried"))
-      }
+      const turn = yield* settledReplyTurn(store, turnID, [])
+      if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
+      const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turn._id)))
+      if (retries.length === 0) return yield* Effect.fail(new Error("This battle cannot be retried"))
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
+      const sides = retries.map((retry) => retry.run.side)
+      const parked = turn.state === "awaiting_stop_resolution" ? "awaiting_stop_resolution" : "awaiting_vote"
       const claimed = yield* promise(() =>
-        turn.state === "awaiting_vote"
-          ? store.claimReplyContinuation(turn._id, [run.side])
-          : store.claimRunningReplyContinuation(turn._id, [run.side]),
+        turn.state === "running"
+          ? store.claimRunningReplyContinuation(turn._id, sides)
+          : store.claimReplyContinuation(turn._id, sides, parked),
       )
       if (!claimed.claimed) {
         return yield* Effect.fail(new Error("The battle changed before the retry started. Try again."))
       }
-      yield* resumeSettledRuns(store, turn, chat.repository.root, [run], {
-        comparisonID: claimed.comparisonID,
-        prompt: undefined,
-        agent: source.agent ?? "build",
-        reset: (failed) =>
-          Effect.gen(function* () {
-            // 2.0 continues a cut step instead of failing it, so a failed run can hold one half
-            // answer and one continuation note per attempt, not only its last answer.
-            const root = SessionID.make(failed.rootSessionID)
-            const abandoned = failed.promptMessageID
-              ? abandonedAttempts(yield* sessions.canonicalMessages(root), failed.promptMessageID)
-              : new Set<string>()
-            const removed = new Set([
-              ...abandoned,
-              ...(failed.terminalAssistantMessageID ? [failed.terminalAssistantMessageID] : []),
-            ])
-            yield* inDirectory(
-              failed.worktree,
-              Effect.forEach(
-                removed,
-                (messageID) => sessions.removeMessage({ sessionID: root, messageID: MessageID.make(messageID) }),
-                { discard: true },
-              ),
-            )
-            yield* promise(() => store.resetRunForReply(failed._id))
-            return yield* promise(() => store.updateRun(failed._id, { manualRetries: (failed.manualRetries ?? 0) + 1 }))
-          }),
-        failure: { message: "Arena contestant retry failed", runID },
-      })
+      yield* resumeSettledRuns(
+        store,
+        turn,
+        chat.repository.root,
+        retries.map((retry) => resetForRetry(store, retry.run, retry.action)),
+        {
+          comparisonID: claimed.comparisonID,
+          retries: new Map(retries.map((retry) => [retry.run.side, sideRetry(turn._id, retry.run, retry.action)])),
+          prompt: undefined,
+          agent: source.agent ?? "build",
+          failure: { message: "Arena battle retry failed", turnID },
+        },
+      )
       return yield* respond(store, turn.chatID)
     })
 
+    /** Read from the run before its reset clears the failure. */
+    function sideRetry(battleID: string, run: RunDocument, action: RetryAction): SideRetry {
+      if (action === "resume") return { action, battleID }
+      if (action === "save") return { action }
+      if (runFailure(run) !== "background_wait") return { action }
+      return { action, backgroundWaitAt: (run.completedAt ?? run.updatedAt).getTime() }
+    }
+
     /**
-     * Resume every side the engine's restart cut off, together; see `canResumeBattle`. Each continues
-     * its session from the response the restart cut off, with a hidden reminder to check its state.
+     * Clear a side for its Retry. A resumed side closes the responses the restart cut off. A failed
+     * side drops its failed step's messages first, like an automatic retry's partial parts, so the
+     * pane does not show a half answer above the new one: 2.0 continues a cut step instead of
+     * failing it, so one run can hold a half answer and a continuation note per attempt. A side
+     * that is only saved keeps every message, its answer included.
      */
-    const resumeBattle = Effect.fn("Arena.resumeBattle")(function* (turnID: string) {
-      const store = yield* available()
-      const turn = yield* promise(() => store.turn(turnID))
-      if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
-      const runs = yield* promise(() => store.runsForTurn(turn._id))
-      if (!canResumeBattle(turn, runs)) return yield* Effect.fail(new Error("This battle cannot be resumed"))
-      const interrupted = runs.filter((run) => run.runState === "interrupted")
-      const chat = yield* promise(() => store.chat(turn.chatID))
-      if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
-      const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
-      const claimed = yield* promise(() =>
-        store.claimReplyContinuation(
-          turn._id,
-          interrupted.map((run) => run.side),
-        ),
-      )
-      if (!claimed.claimed) {
-        return yield* Effect.fail(new Error("The battle changed before it resumed. Try again."))
+    const resetForRetry = Effect.fn("Arena.resetForRetry")(function* (
+      store: Store,
+      run: RunDocument,
+      action: RetryAction,
+    ) {
+      if (action === "resume") {
+        yield* closeInterruptedResponses(run)
+        return yield* promise(() => store.resetRunForReply(run._id))
       }
-      yield* resumeSettledRuns(store, turn, chat.repository.root, interrupted, {
-        comparisonID: claimed.comparisonID,
-        interruptedBattleID: turn._id,
-        prompt: undefined,
-        agent: source.agent ?? "build",
-        reset: (run) =>
-          closeInterruptedResponses(run).pipe(Effect.andThen(promise(() => store.resetRunForReply(run._id)))),
-        failure: { message: "Arena battle resume failed", turnID },
-      })
-      return yield* respond(store, turn.chatID)
+      if (action === "continue") {
+        const root = SessionID.make(run.rootSessionID)
+        const abandoned = run.promptMessageID
+          ? abandonedAttempts(yield* sessions.canonicalMessages(root), run.promptMessageID)
+          : new Set<string>()
+        const removed = new Set([
+          ...abandoned,
+          ...(run.terminalAssistantMessageID ? [run.terminalAssistantMessageID] : []),
+        ])
+        yield* inDirectory(
+          run.worktree,
+          Effect.forEach(
+            removed,
+            (messageID) => sessions.removeMessage({ sessionID: root, messageID: MessageID.make(messageID) }),
+            { discard: true },
+          ),
+        )
+      }
+      const modelRetry = action === "continue" && runFailure(run) === "model"
+      yield* promise(() => store.resetRunForReply(run._id))
+      return yield* promise(() =>
+        store.updateRun(run._id, {
+          manualRetries: (run.manualRetries ?? 0) + 1,
+          ...(modelRetry ? { modelRetries: (run.modelRetries ?? 0) + 1 } : {}),
+        }),
+      )
     })
 
     const disposeRunSessions = Effect.fn("Arena.disposeRunSessions")(function* (run: RunDocument) {
@@ -10259,7 +10306,7 @@ export const layer: Layer.Layer<
     /**
      * Take a battle the engine's restart cut off back to the vote, as if both sides had settled: a
      * side that had finished keeps its result, and one that was working is committed as
-     * interrupted, and the voter resumes the battle (`resumeBattle`). See `canReopenInterruptedBattle`.
+     * interrupted, and the voter retries the battle (`retryBattle`). See `canReopenInterruptedBattle`.
      */
     const reopenInterruptedTurn = Effect.fn("Arena.reopenInterruptedTurn")(function* (
       store: Store,
@@ -12222,7 +12269,7 @@ export const layer: Layer.Layer<
       if (turn.state !== "awaiting_vote") return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       if (canResumeBattle(turn, runs)) {
-        return yield* Effect.fail(new Error("Resume or discard this battle before choosing"))
+        return yield* Effect.fail(new Error("Retry or discard this battle before choosing"))
       }
       // A failed side is taken only on purpose, so a vote from a window that has not heard of the
       // failure yet is refused rather than applying unfinished work.
@@ -13295,8 +13342,7 @@ export const layer: Layer.Layer<
       interruptSteer: (runID, expectedMessageID) =>
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
-      retryRun,
-      resumeBattle,
+      retryBattle,
       vote: (turnID, selected, participantID, acceptFailed) =>
         vote(turnID, selected, participantID, acceptFailed).pipe(Effect.mapError(error)),
       recordReview,

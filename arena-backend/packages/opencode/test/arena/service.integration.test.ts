@@ -3667,32 +3667,32 @@ describe("Arena service vertical slice", () => {
       if (!found) throw new Error("No contestant failed")
       // The memory store hands out its live documents, so keep the failure as it was.
       const failed = structuredClone(found)
-      expect(failed.errorRetryable).toBe(true)
+      expect(failed.failure).toBe("external")
       const failedModel = router.modelForAssignment(failed.assignment.assignmentID)
       if (!failedModel) throw new Error("Failed run did not retain an opaque assignment")
       expect(router.calls.get(failedModel)).toBe(1)
 
       const before = await json<PublicSnapshot>(await request(`/arena/turns/${turnID}`, { headers }))
       expect(before.turn?.state).toBe("running")
-      expect(before.runs.find((run) => run.side === failed.side)?.canRetry).toBe(true)
+      expect(before.turn?.canRetry).toBe(true)
       const messageIDs = (snapshot: PublicSnapshot) => {
         const run = snapshot.runs.find((item) => item.side === failed.side)
         return ((run?.messages ?? []) as Array<{ readonly id?: string }>).map((message) => message.id)
       }
       expect(messageIDs(before)).toContain(failed.terminalAssistantMessageID)
-      expect(before.runs.find((run) => run.side !== failed.side)?.canRetry).toBe(false)
       const working = before.runs.find((run) => run.side !== failed.side)
       if (!working) throw new Error("The other contestant is missing")
-      const refused = await request(`/arena/runs/${encodeURIComponent(working.id)}/retry`, { method: "POST", headers })
-      expect(refused.ok).toBe(false)
 
       const retried = await json<PublicSnapshot>(
-        await request(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+        await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
       )
       expect(retried.turn?.state).toBe("running")
+      expect(retried.turn?.canRetry).toBe(false)
       const retriedRun = retried.runs.find((run) => run.side === failed.side)
       expect(retriedRun?.runState).toBe("pending")
-      expect(retriedRun?.canRetry).toBe(false)
+      // The side still working is left alone: only the failed one went back to work.
+      const refused = await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers })
+      expect(refused.ok).toBe(false)
 
       await waitForTurn(memory.store, turnID, "awaiting_vote")
       const finalRuns = await memory.store.runsForTurn(turnID)
@@ -3701,6 +3701,8 @@ describe("Arena service vertical slice", () => {
       expect(finalRetried?.assignment.assignmentID).toBe(failed.assignment.assignmentID)
       expect(finalRetried?.rootSessionID).toBe(failed.rootSessionID)
       expect(finalRetried?.manualRetries).toBe(1)
+      // An outage is not the model's failure, so it spends none of the model's retries.
+      expect(finalRetried?.modelRetries).toBeUndefined()
       expect(finalRetried?.error).toBeUndefined()
       expect(router.calls.get(failedModel)).toBe(2)
       // The failed step's message is gone, so the thread shows only the answer that finished.
@@ -3789,7 +3791,7 @@ describe("Arena service vertical slice", () => {
 
       await rm(broken)
       const retried = await json<PublicSnapshot>(
-        await request(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+        await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
       )
       expect(retried.turn?.state).toBe("running")
 
@@ -3861,10 +3863,10 @@ describe("Arena service vertical slice", () => {
         throw new Error("No contestant settled as expected")
       }
       const failed = await settledWith((run) => run.runState === "error" && !!run.finalizedAt)
-      expect(failed.errorRetryable).toBe(true)
+      expect(failed.failure).toBe("external")
 
       await json<PublicSnapshot>(
-        await request(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+        await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
       )
       await settledWith(
         (run) => run._id === failed._id && run.manualRetries === 1 && run.runState === "error" && !!run.finalizedAt,
@@ -3935,10 +3937,11 @@ describe("Arena service vertical slice", () => {
 
       await waitForTurn(memory.store, turnID, "awaiting_vote")
       const failed = await json<PublicSnapshot>(await request(`/arena/turns/${turnID}`, { headers }))
-      expect(failed.runs.map((run) => [run.runState, run.selectable, run.canRetry])).toEqual([
-        ["error", false, true],
-        ["error", false, true],
+      expect(failed.runs.map((run) => [run.runState, run.selectable])).toEqual([
+        ["error", false],
+        ["error", false],
       ])
+      expect(failed.turn?.canRetry).toBe(true)
       expect(failed.turn?.canTie).toBe(false)
       expect(failed.turn?.canDiscardBattle).toBe(true)
       // Two failures leave nothing to compare: no report is paid for, and the first turn is only named.
@@ -4050,7 +4053,7 @@ describe("Arena service vertical slice", () => {
         // The other window's request carries on resetting and restarting the run while the discard
         // continues, so the discard's stop can land before the retried prompt starts.
         retried = Promise.resolve(
-          request(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+          request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
         )
         claimed = (await waitForTurn(memory.store, turnID, "running", 10_000)).state
       }
@@ -4272,7 +4275,7 @@ describe("Arena service vertical slice", () => {
       let claimed: TurnDocument["state"] | undefined
       retryDuringDiscard = async () => {
         await json<PublicSnapshot>(
-          await request(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+          await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
         )
         claimed = (await memory.store.turn(turnID))?.state
       }

@@ -221,10 +221,10 @@ export function useArenaBattleActions(
     [mutateTurn, showError, turnId, t],
   );
 
-  const resume = useCallback(async () => {
+  const retry = useCallback(async () => {
     if (!turnId) return;
     try {
-      await mutateTurn({ kind: "resume_battle", turnId });
+      await mutateTurn({ kind: "retry_battle", turnId });
     } catch (error) {
       showError(error);
     }
@@ -309,7 +309,7 @@ export function useArenaBattleActions(
       tie,
       stop,
       resolveStop,
-      resume,
+      retry,
       retryResolution,
       answerReview,
       discardWinner,
@@ -332,7 +332,7 @@ export function useArenaBattleActions(
       discardWinner,
       restoreWorkspace,
       resolveStop,
-      resume,
+      retry,
       retryComparison,
       retryResolution,
       stop,

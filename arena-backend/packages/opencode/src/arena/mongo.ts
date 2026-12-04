@@ -879,15 +879,24 @@ export class Store {
     return updated.finalizationTimings
   }
 
-  async claimReplyContinuation(turnID: string, sides: readonly Side[], at = new Date()) {
-    requireTransition("awaiting_vote", "running")
+  /**
+   * Reopen a settled battle for the sides that go on. A Retry also reopens a battle parked after
+   * its result could not be saved (`from: "awaiting_stop_resolution"`).
+   */
+  async claimReplyContinuation(
+    turnID: string,
+    sides: readonly Side[],
+    from: "awaiting_vote" | "awaiting_stop_resolution" = "awaiting_vote",
+    at = new Date(),
+  ) {
+    requireTransition(from, "running")
     const current = await this.turns.findOne({ _id: turnID })
     if (!current) throw new Error(`Arena turn not found: ${turnID}`)
-    if (current.state !== "awaiting_vote" || current.resolution) {
+    if (current.state !== from || current.resolution) {
       return { turn: current, claimed: false as const, comparisonID: current.comparisonID }
     }
     const updated = await this.turns.findOneAndUpdate(
-      { _id: turnID, state: "awaiting_vote", resolution: { $exists: false } },
+      { _id: turnID, state: from, resolution: { $exists: false } },
       {
         $set: {
           state: "running",
@@ -986,6 +995,7 @@ export class Store {
         ...(Object.keys(settled).length > 0 ? { $min: settled } : {}),
         $unset: {
           error: "",
+          failure: "",
           errorRetryable: "",
           completedAt: "",
           terminalAssistantMessageID: "",

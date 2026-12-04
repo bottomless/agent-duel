@@ -29,6 +29,8 @@ export type ArenaDecisionPhase =
       canStop: boolean;
       canPickA: boolean;
       canPickB: boolean;
+      /** A side failed while the other still works; Retry continues it in its own place. */
+      canRetry: boolean;
     }
   | {
       kind: "awaiting_vote";
@@ -46,7 +48,10 @@ export type ArenaDecisionPhase =
       /** A failed side whose work can be taken anyway, in place of its Choose. */
       canAcceptA: boolean;
       canAcceptB: boolean;
-      /** A failed side can still be retried, which the failure line above the pill offers. */
+      /**
+       * Every side that failed or that the restart cut off can go on, together, which Retry on the
+       * failure line above the pill offers (the engine's `battleRetries`).
+       */
       canRetry: boolean;
       /**
        * The one side that failed while the other can be chosen. Choosing the other still applies
@@ -54,7 +59,7 @@ export type ArenaDecisionPhase =
        */
       failedSide: ArenaSide | null;
       /**
-       * The engine's restart cut off a side. Resume continues every such side together, and until
+       * The engine's restart cut off a side. Retry continues every such side together, and until
        * then Discard is the only other choice.
        */
       canResume: boolean;
@@ -66,6 +71,8 @@ export type ArenaDecisionPhase =
       /** Sides that failed before the stop. Keeping either side then does not count as a vote. */
       failedA: boolean;
       failedB: boolean;
+      /** Nobody stopped it: a result could not be saved, and Retry saves it again. */
+      canRetry: boolean;
     }
   | { kind: "retry_resolution"; detail: string }
   | {
@@ -128,7 +135,7 @@ function waitingFor(runA: ArenaRun | undefined, runB: ArenaRun | undefined): Are
   return null;
 }
 
-// A battle the engine's restart cut off is resumed or discarded, never voted on.
+// A battle the engine's restart cut off is retried or discarded, never voted on.
 function awaitingVotePhase(
   turn: NonNullable<ArenaSnapshot["turn"]>,
   runA: ArenaRun | undefined,
@@ -147,7 +154,7 @@ function awaitingVotePhase(
     bothFailed,
     canAcceptA: runA?.canAcceptFailed === true,
     canAcceptB: runB?.canAcceptFailed === true,
-    canRetry: runA?.canRetry === true || runB?.canRetry === true,
+    canRetry: turn.canRetry,
     canResume: turn.canResumeBattle,
     failedSide: failed,
   };
@@ -197,6 +204,7 @@ export function arenaDecisionPhase(snapshot: ArenaSnapshot): ArenaDecisionPhase 
         canStop: canStopArenaBattle(turn.state),
         canPickA: !settingUp && canChooseArenaRun(turn.state, runA),
         canPickB: !settingUp && canChooseArenaRun(turn.state, runB),
+        canRetry: turn.canRetry,
       };
     }
     case "finalizing":
@@ -212,6 +220,7 @@ export function arenaDecisionPhase(snapshot: ArenaSnapshot): ArenaDecisionPhase 
         canKeepB: canKeepStoppedArenaRun(turn.state, runB),
         failedA: runA?.runState === "error",
         failedB: runB?.runState === "error",
+        canRetry: turn.canRetry,
       };
     case "creation_failed":
       return transitional(i18n.t("arena.failedStart"), false);
