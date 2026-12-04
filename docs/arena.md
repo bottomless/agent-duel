@@ -91,8 +91,8 @@ raw response (`arena-service/src/generation-capture.ts`, `captureGenerations`). 
 images are stored once per account by content, because each call resends the whole history.
 Single-agent turns are kept the same way: their scope ID is the `singleAgentRatings` record's ID,
 so a capture joins to the rating it belongs to the way a battle's joins to its turn. Keep-alive
-pings and the service's own comparison and metadata calls are not kept. A retried Carbon call (see
-[Request](#blinding)) keeps its refused attempt as a separate record under a new generation id,
+pings and the service's own comparison and metadata calls are not kept. When the proxy retries a
+refusal (see [Request](#blinding)), it keeps the refused attempt under a separate generation ID,
 linked by `retriedByGenerationID`. BYOK leaves capture off: its store is on the voter's machine,
 and those fields name the model.
 
@@ -1133,9 +1133,9 @@ reply takes the same attachments as a chat message, and both contestants get ide
   same directories before sending a prompt or steer, including in a resumed chat. Uploads need no
   approval card. Contestant grants come after the sandbox's rules (see **Setup**), so an upload
   stays readable wherever `$PASEO_HOME` sits. Both sides get the same path.
-- Contestants take PDFs. OpenRouter passes one natively to a model that reads PDFs and parses it
-  with mistral-ocr for one that does not, so the two sides can read different renderings of the
-  same file.
+- Contestants take PDFs. OpenRouter prefers native file input and can parse the same PDF with OCR
+  instead, so the two sides can read different renderings of the same file. See **Request** under
+  [Blinding](#blinding) for the fallback when native file routing fails.
 - The engine resizes each image once, at admission, to 1568 px and 600 KB, and names it
   `attachment-<n>.<ext>`. Every model call re-sends the conversation through the control plane,
   whose hosted function takes about 4.5 MB per request, so a message carries at most four images.
@@ -1509,11 +1509,27 @@ field. Each layer has its own file:
   A rate limit on the signer follows the usual retry path; it must not send that signature to the
   other provider. If no replayed signature has a recognized signer, keep the assignment's routing
   policy. This also applies to envelopes issued before signer tracking.
+  Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
+  may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
+  since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
+  `404 No endpoints found that support file input`, the proxy sends it again without the restored
+  encrypted payloads and signatures and without the Gemini signer pin, on the assignment's own
+  routing policy. If that is refused too, it asks the file parser to read the PDF with `mistral-ocr`
+  (`arena-service/src/file-input-routing.ts`). Claude goes straight to OCR and keeps its reasoning:
+  a tool call must get its redacted thinking back unchanged. Once a step gets an answer, the proxy
+  remembers it (`arenaFileInputSteps`), so that side's later file requests start there instead of
+  paying for the refused attempts again; a remembered OCR step is never replaced by the earlier one.
+  The parser's `file` annotations never reach the engine, since only a side whose PDF was parsed
+  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. A file request whose history holds signatures from two Gemini providers drops them up
+  front instead of failing with the 400. The assigned model and attachments stay unchanged, and
+  clients still cannot enable plugins themselves. Do not use this fallback for an already enabled
+  OCR parser, a content refusal, or an error in model output.
   Gemini Carbon on Google AI Studio sometimes refuses a request that
   ends on plain-text tool results with a bare 400 `INVALID_ARGUMENT`, and accepts the same text in
   an object. On that exact refusal the proxy wraps each plain-text result in the pending tool batch
   as `{"output": …}` and sends the request once more, before anything reaches the desktop
-  (`arena-service/src/gemini-tool-results.ts`). Every other model and error passes through unchanged.
+  (`arena-service/src/gemini-tool-results.ts`). It can follow a file-input retry; each fix runs at
+  most once. Other tool-result errors do not get this retry.
   Resolution disables further routing without deleting the assignment.
 - **Keep-alive** (`arena/keep-alive.ts`) — preserve Anthropic's five-minute prompt cache during long
   tool, permission and child-agent waits by pinging waiting sessions every four minutes, for at most

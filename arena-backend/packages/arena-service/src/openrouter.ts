@@ -37,6 +37,16 @@ import {
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiToolResultRetry } from "./gemini-tool-results"
 import {
+  fileInputRetry,
+  hasFileInput,
+  type FileInputStep,
+  keepsReasoningForFiles,
+  readFileInputStep,
+  recordFileInputStep,
+  withoutEncryptedReasoning,
+  withPdfOcr,
+} from "./file-input-routing"
+import {
   isMediaType,
   MEDIA_FILE_BYTES,
   MEDIA_PATH,
@@ -191,6 +201,16 @@ function metricsCollector(generationID: string, startedAt: number) {
   }
 }
 
+// OpenRouter's file parser adds a `file` annotation (hash, name, parsed text) to the answer. Only
+// a side whose PDF was parsed gets one, so it would tell the two sides apart.
+function withoutFileAnnotations(value: unknown) {
+  if (!record(value) || !Array.isArray(value.annotations)) return value
+  const kept = value.annotations.filter((annotation: unknown) => !(record(annotation) && annotation.type === "file"))
+  if (kept.length === value.annotations.length) return value
+  const { annotations: _annotations, ...rest } = value
+  return kept.length > 0 ? { ...rest, annotations: kept } : rest
+}
+
 function sanitizePayload(value: unknown, generationID: string, stream = false): unknown {
   if (!record(value)) return value
   const blocked = stream && filteredStreamChunk(value, generationID)
@@ -222,10 +242,19 @@ function sanitizePayload(value: unknown, generationID: string, stream = false): 
   // shows which models return them, so either would tell the voter which model answered.
   if (Array.isArray(sanitized.choices)) {
     sanitized.choices = sanitized.choices.map((choice) => {
-      if (!record(choice) || !("logprobs" in choice)) return choice
+      if (!record(choice)) return choice
       const { logprobs: _logprobs, ...rest } = choice
+      if ("message" in rest) rest.message = withoutFileAnnotations(rest.message)
+      if ("delta" in rest) rest.delta = withoutFileAnnotations(rest.delta)
       return rest
     })
+  }
+  if (Array.isArray(sanitized.output)) {
+    sanitized.output = sanitized.output.map((item) =>
+      record(item) && Array.isArray(item.content)
+        ? { ...item, content: item.content.map(withoutFileAnnotations) }
+        : item,
+    )
   }
   if (record(sanitized.data)) sanitized.data = sanitizePayload(sanitized.data, generationID)
   if (record(sanitized.response)) sanitized.response = sanitizePayload(sanitized.response, generationID)
@@ -937,13 +966,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     const reasoning = createReasoningRedactor(apiKey, calibrationKey, routeAssignment.model.slug)
     const signers = new Set<string | null>()
     const replay = reasoning.restore(input, signers)
-    const provider = geminiSignatureRouting(routeAssignment.model.routing, signers)
-    if (!provider) {
-      return Response.json(
-        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
-        { status: 400 },
-      )
-    }
+    const signedProvider = geminiSignatureRouting(routeAssignment.model.routing, signers)
     // Images and PDFs the engine uploaded come back here, before the budget counts them (`media.ts`).
     const media = await resolveMedia(
       mediaStore,
@@ -968,10 +991,33 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     if (!media) return Response.json(mediaUnavailableError(), { status: 503 })
     if (media.tooLarge) return Response.json(mediaTooLargeError(), { status: 413 })
     if (media.missing.length > 0) return Response.json(mediaMissingError(media.missing), { status: 409 })
-    const restored = media.body as Record<string, unknown>
+    const endpoint = suffix === "/api/v1/responses" ? "responses" : "chat"
+    // A side whose file input OpenRouter already refused starts at the step that got through
+    // (`file-input-routing.ts`). Without encrypted reasoning there are no Gemini signatures left
+    // to pin, so the request takes the assignment's own policy. That also lets a file request
+    // through whose history holds signatures from two Gemini providers. Outbound only.
+    const mediaBody = media.body as Record<string, unknown>
+    const fileInput = hasFileInput(mediaBody)
+    // A failed read only costs the refused attempt the record would have skipped.
+    const rememberedStep = fileInput
+      ? await readFileInputStep(db, calibrationKey, context.now()).catch(() => undefined)
+      : undefined
+    const keepReasoning = keepsReasoningForFiles(routeAssignment.model.slug)
+    const unsigned =
+      fileInput && !keepReasoning && (rememberedStep || !signedProvider)
+        ? withoutEncryptedReasoning(mediaBody)
+        : undefined
+    const provider = unsigned ? routeAssignment.model.routing : signedProvider
+    if (!provider) {
+      return Response.json(
+        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        { status: 400 },
+      )
+    }
+    const outgoing = unsigned ?? mediaBody
+    const restored = rememberedStep === "ocr" ? (withPdfOcr(outgoing, endpoint) ?? outgoing) : outgoing
     const generationID = requestedGenerationID || `gen_${randomUUID().replaceAll("-", "")}`
     const startedAt = Date.now()
-    const endpoint = suffix === "/api/v1/responses" ? "responses" : "chat"
     const routed = {
       ...withoutSampling(restored),
       ...assignedRouting(
@@ -1051,9 +1097,26 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       generationID,
       model: routeAssignment.model.slug,
     }
-    const retry =
-      endpoint === "chat" && !request.signal.aborted ? await geminiToolResultRetry(budget.request, response) : undefined
-    if (retry && !inspectionFailed(response.status, retry.refusal) && !request.signal.aborted) {
+    const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
+    // After each refusal, try every fix that has not run yet: a file-input refusal can take two
+    // (without encrypted reasoning, then OCR), and the request they produce can still need Gemini's
+    // tool-result rewrite. Each fix runs at most once, so this ends after three retries.
+    let toolResultsRewritten = false
+    const nextRetry = async (): Promise<
+      { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
+    > => {
+      if (request.signal.aborted) return undefined
+      const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
+      if (file || endpoint !== "chat" || toolResultsRewritten) return file
+      const toolResults = await geminiToolResultRetry(budget.request, response)
+      if (toolResults) toolResultsRewritten = true
+      return toolResults
+    }
+    let fileStep: FileInputStep | undefined
+    let retry = await nextRetry()
+    for (let retries = 0; retries < 3 && retry; retries++) {
+      if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
+      fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
       await capture?.finish("failed", response.status)
@@ -1094,6 +1157,13 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
         signal: request.signal,
       })
       upstreamStatus = response.status
+      retry = await nextRetry()
+    }
+    // Only a step that got an answer is worth starting from next time.
+    if (fileStep && response.ok) {
+      await recordFileInputStep(db, calibrationKey, fileStep, context.now()).catch(() => {
+        console.error("[arena-service] Arena file input step could not be recorded")
+      })
     }
     const recordMeasuredInput = async (metrics: StoredGenerationMetrics | undefined) => {
       const promptTokens = metrics?.usage?.promptTokens
