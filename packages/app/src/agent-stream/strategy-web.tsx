@@ -34,7 +34,7 @@ import { estimateStreamItemHeight } from "./web-virtualization";
 import { createReadingAnchor } from "./reading-anchor";
 import { createContentMutationCallback } from "./content-mutation";
 import { HoldStreamPositionProvider } from "./hold-position";
-import { RevealInStreamProvider, revealScrollDelta } from "./reveal-position";
+import { RevealInStreamProvider, revealHoldDelta, revealScrollDelta } from "./reveal-position";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
@@ -117,6 +117,8 @@ interface HoldRequest {
   element: HTMLElement;
   /** Reaching the end resumes following: true for a toggled row, false for a revealed one. */
   rejoinsEnd: boolean;
+  /** A revealed element's clearance (`RevealInStream`); it keeps its end in view as it grows. */
+  revealClearance?: number;
 }
 
 interface HeldPosition extends HoldRequest {
@@ -332,6 +334,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     olderHistoryProgressKey,
     scrollEnabled,
     contentMaxWidth,
+    bottomOverlayHeight = 0,
     isMobileBreakpoint,
   } = props;
   const historyVirtualized = useRevisedHistoryRows(
@@ -538,7 +541,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const finishInitialFill = useStableEvent(() => historyStartPagination.reveal());
   const rearmHistoryStartFromUserIntent = useStableEvent(() => historyStartPagination.rearm());
   const heldPositionRef = useRef<HeldPosition | null>(null);
-  const holdElement = useStableEvent(({ element, rejoinsEnd }: HoldRequest) => {
+  const holdElement = useStableEvent(({ element, rejoinsEnd, revealClearance }: HoldRequest) => {
     const scrollContainer = scrollContainerRef.current;
     if (!scrollContainer) {
       return;
@@ -552,6 +555,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       viewportOffset:
         element.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
       rejoinsEnd,
+      revealClearance,
     };
   });
   const holdPosition = useStableEvent((element: HTMLElement) =>
@@ -559,15 +563,19 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   );
   // The element a reveal brought into view, until the reader scrolls or jumps to the end.
   const revealedRef = useRef<HTMLElement | null>(null);
+  // Where a revealed element shows: under what sticks to the top, above what floats at the bottom.
+  const revealViewport = useStableEvent((scrollContainer: HTMLElement, clearance: number) => {
+    const viewport = scrollContainer.getBoundingClientRect();
+    return { top: viewport.top + clearance, bottom: viewport.bottom - bottomOverlayHeight };
+  });
   const revealElement = useStableEvent((element: HTMLElement, clearance: number = 0) => {
     const scrollContainer = scrollContainerRef.current;
     if (!isActiveRef.current || !scrollContainer || !isScrollContainerMeasurable(scrollContainer)) {
       return;
     }
     revealedRef.current = element;
-    const viewport = scrollContainer.getBoundingClientRect();
     const delta = revealScrollDelta({
-      viewport: { top: viewport.top + clearance, bottom: viewport.bottom },
+      viewport: revealViewport(scrollContainer, clearance),
       element: element.getBoundingClientRect(),
     });
     if (delta !== 0) {
@@ -578,7 +586,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     // Held even when it did not move: content below it comes and goes, and the transcript's end
     // is not where the reader is looking. Rows this far from where the reader was are measured
     // only now, and would move the element again.
-    holdElement({ element, rejoinsEnd: false });
+    holdElement({ element, rejoinsEnd: false, revealClearance: clearance });
   });
   const revealAgain = useStableEvent((element: HTMLElement, clearance?: number) => {
     if (revealedRef.current) revealElement(element, clearance);
@@ -604,11 +612,21 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       heldPositionRef.current = null;
       return;
     }
-    const viewportOffset =
-      held.element.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top;
-    const delta = viewportOffset - held.viewportOffset;
+    const containerTop = scrollContainer.getBoundingClientRect().top;
+    const bounds = held.element.getBoundingClientRect();
+    const keepTop = bounds.top - containerTop - held.viewportOffset;
+    const delta =
+      held.revealClearance === undefined
+        ? keepTop
+        : revealHoldDelta({
+            viewport: revealViewport(scrollContainer, held.revealClearance),
+            element: bounds,
+            heldTop: containerTop + held.viewportOffset,
+          });
     scrollContainer.scrollTop += delta;
     lastKnownScrollTopRef.current = scrollContainer.scrollTop;
+    // A revealed element that grew moved up to keep its end in view, and is held there now.
+    held.viewportOffset -= delta - keepTop;
     // A row that closed again can leave the reader at the end, where the transcript follows. A
     // revealed element stays: content below it that shrinks away leaves the reader at the end too.
     if (held.rejoinsEnd && Math.abs(delta) > 0.5 && isScrollContainerAtBottom(scrollContainer)) {

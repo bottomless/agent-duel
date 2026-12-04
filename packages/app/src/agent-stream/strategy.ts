@@ -108,6 +108,9 @@ export interface StreamRenderInput {
   forwardListContentContainerStyle: StyleProp<ViewStyle>;
   // The chat column's max width. The web viewport estimates unmeasured row heights with it.
   contentMaxWidth: number;
+  // The height of what floats over the viewport's bottom (the battle's decision row), which a
+  // reveal keeps the revealed element's end above.
+  bottomOverlayHeight?: number;
 }
 
 export interface ResolveStreamRenderStrategyInput {

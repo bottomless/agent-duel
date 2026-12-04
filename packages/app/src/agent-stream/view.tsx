@@ -1587,6 +1587,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                       baseListContentContainerStyle: stylesheet.listContentContainer,
                       forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
                       contentMaxWidth,
+                      bottomOverlayHeight,
                     })}
                   </ArenaRowLayoutProvider>
                 </UserMessageExpansionContext.Provider>

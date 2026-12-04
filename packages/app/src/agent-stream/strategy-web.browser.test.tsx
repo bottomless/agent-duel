@@ -65,7 +65,7 @@ afterEach(() => {
   host.remove();
 });
 
-function mountTimeline(historyMounted: StreamItem[]) {
+function mountTimeline(historyMounted: StreamItem[], bottomOverlayHeight = 0) {
   const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
   const viewportRef = React.createRef<StreamViewportHandle>();
   const input: StreamRenderInput = {
@@ -92,6 +92,7 @@ function mountTimeline(historyMounted: StreamItem[]) {
     baseListContentContainerStyle: null,
     forwardListContentContainerStyle: null,
     contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    bottomOverlayHeight,
   };
   let segments = input.segments;
   let renderers = input.renderers;
@@ -136,6 +137,8 @@ function mountTimeline(historyMounted: StreamItem[]) {
     revealPanesAgain: () => reveal(panes(), "revealAgain", paneHeadersHeight()),
     rowTop: (id: string) => topOf(rowElement(id)),
     panesTop: () => topOf(panes()),
+    panesBottom: () =>
+      panes().getBoundingClientRect().bottom - scrollContainer.getBoundingClientRect().top,
     paneHeadersTop: () => topOf(element('[data-testid="battle-pane-headers"]')),
     rowBottom: (id: string) =>
       rowElement(id).getBoundingClientRect().bottom - scrollContainer.getBoundingClientRect().top,
@@ -423,5 +426,74 @@ describe("web reveal in the live area", () => {
     await timeline.settle();
 
     expect(timeline.scrollTop()).toBe(0);
+  });
+});
+
+// The decision row floats over the chat's bottom; the chat's end keeps clear of it.
+const DECISION_ROW_HEIGHT = 50;
+
+// The chat's end, which keeps clear of the decision row.
+const tailStyle = { height: DECISION_ROW_HEIGHT + 10 };
+const panesStyleByHeight = new Map<number, { height: number }>();
+
+function growingBattle(panesHeight: number) {
+  let style = panesStyleByHeight.get(panesHeight);
+  if (!style) {
+    style = { height: panesHeight };
+    panesStyleByHeight.set(panesHeight, style);
+  }
+  return (
+    <div>
+      <RevealCapture />
+      <div data-testid="battle-pane-headers" style={paneHeadersStyle} />
+      <div data-testid="battle-panes" style={style} />
+      <div style={tailStyle} />
+    </div>
+  );
+}
+
+describe("web reveal under the decision row", () => {
+  it("keeps the end of panes that grow after a reply above the decision row", async () => {
+    host.style.height = "300px";
+    const timeline = mountTimeline(
+      [1, 2, 3, 4, 5, 6, 7, 8].map((index) => row(index)),
+      DECISION_ROW_HEIGHT,
+    );
+    timeline.renderLive(growingBattle(150));
+    await timeline.settle();
+    timeline.jumpToLatest();
+    await timeline.settle();
+    // The panes show whole, above the decision row, so the reply leaves them where they are.
+    const panesTop = timeline.panesTop();
+    timeline.revealPanes();
+    await timeline.settle();
+    expect(timeline.panesTop()).toBe(panesTop);
+    expect(timeline.panesBottom()).toBeLessThan(300 - DECISION_ROW_HEIGHT);
+
+    // A queued reply's note grows the panes at their end, where the decision row would cover it.
+    timeline.renderLive(growingBattle(180));
+    await timeline.settle();
+
+    expect(timeline.panesBottom()).toBe(300 - DECISION_ROW_HEIGHT);
+    expect(timeline.panesTop()).toBeLessThan(panesTop);
+  });
+
+  it("moves grown panes no closer to the top than a reveal leaves them", async () => {
+    host.style.height = "300px";
+    const timeline = mountTimeline(
+      [1, 2, 3, 4, 5, 6, 7, 8].map((index) => row(index)),
+      DECISION_ROW_HEIGHT,
+    );
+    timeline.renderLive(growingBattle(150));
+    await timeline.settle();
+    timeline.jumpToLatest();
+    await timeline.settle();
+    timeline.revealPanes();
+    await timeline.settle();
+
+    timeline.renderLive(growingBattle(400));
+    await timeline.settle();
+
+    expect(timeline.panesTop()).toBe(REVEAL_TOP_INSET + PANE_HEADERS_HEIGHT);
   });
 });

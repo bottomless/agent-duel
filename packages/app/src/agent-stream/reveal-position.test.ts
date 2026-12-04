@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { revealScrollDelta } from "./reveal-position";
+import { revealHoldDelta, revealScrollDelta } from "./reveal-position";
 
 const viewport = { top: 100, bottom: 700 };
 
@@ -23,5 +23,29 @@ describe("revealScrollDelta", () => {
 
   it("leaves an element that covers the viewport where it is", () => {
     expect(revealScrollDelta({ viewport, element: { top: 40, bottom: 900 } })).toBe(0);
+  });
+});
+
+describe("revealHoldDelta", () => {
+  it("keeps the element's top where it was while its end shows", () => {
+    expect(revealHoldDelta({ viewport, element: { top: 330, bottom: 680 }, heldTop: 300 })).toBe(
+      30,
+    );
+  });
+
+  it("moves a grown element up until its end shows", () => {
+    expect(revealHoldDelta({ viewport, element: { top: 300, bottom: 760 }, heldTop: 300 })).toBe(
+      60,
+    );
+  });
+
+  it("stops a grown element under the viewport's top, as a reveal leaves it", () => {
+    expect(revealHoldDelta({ viewport, element: { top: 300, bottom: 1200 }, heldTop: 300 })).toBe(
+      188,
+    );
+  });
+
+  it("keeps the top of an element that already starts under the viewport's top", () => {
+    expect(revealHoldDelta({ viewport, element: { top: 112, bottom: 900 }, heldTop: 112 })).toBe(0);
   });
 });

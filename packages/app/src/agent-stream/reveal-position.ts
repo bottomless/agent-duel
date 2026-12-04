@@ -49,3 +49,22 @@ export function revealScrollDelta({ viewport, element }: RevealGeometry): number
   if (cutOffAbove === cutOffBelow) return 0;
   return element.top - viewport.top - REVEAL_TOP_INSET_PX;
 }
+
+/**
+ * How far to scroll to keep a revealed element where the reveal left it, `heldTop` being where its
+ * top was. Its top stays there until the element grows past the viewport's bottom; then it moves
+ * up as far as its end needs, but never closer to the viewport's top than a reveal puts it. A
+ * battle's panes grow at their end, where a queued reply's Send now sits, and the viewport's
+ * bottom is above the floating decision row, which would cover it.
+ */
+export function revealHoldDelta({
+  viewport,
+  element,
+  heldTop,
+}: RevealGeometry & { heldTop: number }): number {
+  const keepTop = element.top - heldTop;
+  const overflow = element.bottom - keepTop - viewport.bottom;
+  const room = heldTop - viewport.top - REVEAL_TOP_INSET_PX;
+  if (overflow <= 0 || room <= 0) return keepTop;
+  return keepTop + Math.min(overflow, room);
+}
