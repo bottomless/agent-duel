@@ -1206,6 +1206,7 @@ export const ja: TranslationResources = {
     arenaTerminal: {
       noBattle: "進行中のバトルはありません",
       noBattleHint: "このシェルは次のバトルターンまで停止しています",
+      openWorkspaceTerminal: "ワークスペースのターミナルを開く",
     },
     sheet: {
       openAsTab: "タブで開く",

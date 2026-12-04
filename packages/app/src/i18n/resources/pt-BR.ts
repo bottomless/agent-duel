@@ -1212,6 +1212,7 @@ export const ptBR: TranslationResources = {
     arenaTerminal: {
       noBattle: "Nenhuma batalha em andamento",
       noBattleHint: "Este shell está pausado até o próximo turno de batalha",
+      openWorkspaceTerminal: "Abrir terminal do workspace",
     },
     sheet: {
       openAsTab: "Abrir como aba",

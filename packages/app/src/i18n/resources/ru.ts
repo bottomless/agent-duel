@@ -1205,6 +1205,7 @@ export const ru: TranslationResources = {
     arenaTerminal: {
       noBattle: "Битва не идёт",
       noBattleHint: "Эта оболочка приостановлена до следующего хода битвы",
+      openWorkspaceTerminal: "Открыть терминал рабочего пространства",
     },
     sheet: {
       openAsTab: "Открыть во вкладке",

@@ -1163,6 +1163,7 @@ export const zhCN: TranslationResources = {
     arenaTerminal: {
       noBattle: "当前没有进行中的对战",
       noBattleHint: "此终端会暂停，直到下一轮对战开始",
+      openWorkspaceTerminal: "打开工作区 Terminal",
     },
     sheet: {
       openAsTab: "作为标签页打开",

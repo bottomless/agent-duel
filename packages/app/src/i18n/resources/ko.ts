@@ -1193,6 +1193,7 @@ export const ko: TranslationResources = {
     arenaTerminal: {
       noBattle: "진행 중인 배틀이 없습니다",
       noBattleHint: "이 셸은 다음 배틀 턴까지 일시 중지됩니다",
+      openWorkspaceTerminal: "워크스페이스 터미널 열기",
     },
     sheet: {
       openAsTab: "탭으로 열기",

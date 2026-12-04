@@ -1183,6 +1183,7 @@ export const ar: TranslationResources = {
     arenaTerminal: {
       noBattle: "لا توجد مبارزة جارية",
       noBattleHint: "هذه الجلسة متوقفة حتى الدور التالي من المبارزة",
+      openWorkspaceTerminal: "فتح محطة مساحة العمل",
     },
     sheet: {
       openAsTab: "فتح كعلامة تبويب",

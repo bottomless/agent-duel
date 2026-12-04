@@ -54,6 +54,9 @@ While there is no live battle the pane says so and takes no input: the seat has 
 and a prompt that looks alive but runs in a directory the reader did not choose is worse than one
 that says it is paused. Both seats pause together, retained winner included — by then that
 worktree is the workspace's environment, not a contestant's (`resolveArenaSeatTerminalSides`).
+The pause note offers "Open workspace terminal", the same as New terminal → This workspace. A
+reader who wants a shell between battles wants the workspace's, and a pause with no way forward
+read to a tester as the app refusing one.
 
 ## Shape
 

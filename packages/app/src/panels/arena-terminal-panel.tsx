@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
-import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { useTranslation } from "react-i18next";
-import { Pause, Terminal } from "lucide-react-native";
-import type { ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
+import { StyleSheet } from "react-native-unistyles";
+import { Terminal } from "lucide-react-native";
 import invariant from "tiny-invariant";
 import { useQueryClient } from "@tanstack/react-query";
 import { TerminalPane } from "@/components/terminal-pane";
+import { ArenaTerminalStrandedNotice } from "@/panels/arena-terminal-stranded-notice";
 import { usePaneContext, usePaneFocus } from "@/panels/pane-context";
 import { SidePanelDirectoryMissing } from "@/panels/side-panel-directory-missing";
 import { definePanel, type PanelDescriptor } from "@/panels/panel-registry";
@@ -30,7 +29,6 @@ import {
   type ListTerminalsPayload,
   upsertCreatedTerminalPayload,
 } from "@/screens/workspace/terminals/state";
-import type { Theme } from "@/styles/theme";
 import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceDirectory } from "@/stores/session-store-hooks";
 
@@ -40,11 +38,6 @@ const CENTERED_PADDED_STYLE = {
   justifyContent: "center",
   padding: 16,
 } as const;
-
-const ThemedPause = withUnistyles(Pause);
-// The pause is a state worth noticing, so it takes the warning signal rather than the muted
-// grey every other piece of chrome uses — a paused shell that looks like chrome gets typed into.
-const noticeIconMapping = (theme: Theme) => ({ color: theme.colors.statusWarning });
 
 const styles = StyleSheet.create((theme) => ({
   placeholderText: {
@@ -60,30 +53,6 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     minHeight: 0,
-  },
-  // The signal is the pause glyph alone. An amber rule under an amber headline on a lifted fill
-  // says the same thing three times, and a shell between turns is quiet news.
-  notice: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
-    backgroundColor: theme.colors.surface1,
-    borderTopWidth: 1,
-    borderTopColor: theme.colors.border,
-    borderBottomWidth: 1,
-    borderBottomColor: theme.colors.border,
-  },
-  noticeText: {
-    fontSize: theme.fontSize.sm,
-    fontWeight: theme.fontWeight.medium,
-    color: theme.colors.foreground,
-  },
-  noticeHint: {
-    fontSize: theme.fontSize.sm,
-    color: theme.colors.foregroundMuted,
-    flexShrink: 1,
   },
 }));
 
@@ -123,7 +92,7 @@ function useArenaTerminalPanelDescriptor(target: {
 }
 
 function ArenaTerminalPanel() {
-  const { serverId, workspaceId, target, openFileInWorkspace } = usePaneContext();
+  const { serverId, workspaceId, target, openFileInWorkspace, createTerminal } = usePaneContext();
   const { isWorkspaceFocused, isPaneFocused } = usePaneFocus();
   invariant(target.kind === "arena_terminal", "ArenaTerminalPanel requires arena_terminal target");
   const { agentId, side, instanceId } = target;
@@ -332,25 +301,18 @@ function ArenaTerminalPanel() {
           onOpenFileExplorer={handleOpenFileExplorer}
           onOpenWorkspaceFile={openFileInWorkspace}
           readOnly={isStranded}
-          {...(isStranded ? { belowCursor: <ArenaTerminalStrandedNotice side={side} /> } : {})}
+          {...(isStranded
+            ? {
+                belowCursor: (
+                  <ArenaTerminalStrandedNotice
+                    side={side}
+                    onOpenWorkspaceTerminal={createTerminal}
+                  />
+                ),
+              }
+            : {})}
         />
       </View>
-    </View>
-  );
-}
-
-/**
- * The turn that follows a battle need not be a battle, and then this seat has no worktree to
- * stand in. The output stays — it is the reason the tab is open — but the pane says why nothing
- * can be typed, rather than leaving a live-looking prompt that goes nowhere.
- */
-function ArenaTerminalStrandedNotice({ side }: { side: ArenaSide }) {
-  const { t } = useTranslation();
-  return (
-    <View style={styles.notice} testID={`arena-terminal-stranded-${side}`}>
-      <ThemedPause size={12} uniProps={noticeIconMapping} />
-      <Text style={styles.noticeText}>{t("workspace.arenaTerminal.noBattle")}</Text>
-      <Text style={styles.noticeHint}>{t("workspace.arenaTerminal.noBattleHint")}</Text>
     </View>
   );
 }

@@ -318,8 +318,9 @@ function BelowCursorSlot({ top, onLayout, children }: BelowCursorSlotProps) {
   if (!children) {
     return null;
   }
+  // The slot lets clicks through to the terminal; the note itself can hold a button.
   return (
-    <View pointerEvents="none" style={[styles.belowCursorSlot, { top }]} onLayout={onLayout}>
+    <View pointerEvents="box-none" style={[styles.belowCursorSlot, { top }]} onLayout={onLayout}>
       {children}
     </View>
   );
