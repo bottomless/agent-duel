@@ -374,19 +374,7 @@ export const layer = Layer.effect(
       const request = {
         ...base,
         model: route === base.model.route ? base.model : LanguageModel.update(base.model, { route }),
-        http: {
-          ...base.http,
-          headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers,
-          // Agent Duel vendor patch: the model.request hook can set the stream's chunk timeout.
-          ...(modelHook.chunkTimeout === undefined
-            ? {}
-            : {
-                timeout: {
-                  ...(typeof base.http?.timeout === "object" ? base.http.timeout : { total: base.http?.timeout }),
-                  chunk: modelHook.chunkTimeout,
-                },
-              }),
-        },
+        http: { ...base.http, headers: Object.keys(modelHook.headers).length === 0 ? undefined : modelHook.headers },
       }
       const hasHttpHooks =
         (yield* hooks.has("session", "http.request", model.ref.providerID)) ||

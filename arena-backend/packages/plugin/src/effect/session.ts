@@ -91,8 +91,6 @@ export interface SessionModelRequest {
   readonly kind: SessionRequestKind
   baseURL?: string
   headers: Record<string, string>
-  /** Per-request response idle timeout. Providers use this to bound model silence. */
-  chunkTimeout?: number | false
 }
 
 /** Runs after the native request is prepared and before the provider transport starts. */
