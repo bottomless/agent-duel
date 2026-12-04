@@ -629,9 +629,10 @@ function after(flow: DirectoryFlow) {
  *
  * Battle off (`all`) asks about whatever it cannot read, as `/`. A battle (`read`, `write`) checks what it can
  * read and lets the rest run: a command tree-sitter-bash cannot parse is read again by Core's scanner in the
- * dialect of the shell that runs it (`dialect`, else the one Core's shell tool picks), and what neither reads
- * is broken shell the shell itself rejects or syntax both scanners miss. Refusing those told the model that it
- * wrote to a `/` it never named (production 2026-11).
+ * dialect of the shell that runs it (`dialect`, else the one Core's shell tool picks), and when neither reads it
+ * whole, the parts tree-sitter-bash reads around its error are still checked. The rest is broken shell the shell
+ * itself rejects or syntax both scanners miss. Refusing those told the model that it wrote to a `/` it never
+ * named (production 2026-11).
  */
 export async function shellPaths(
   command: string,
@@ -727,13 +728,13 @@ export async function shellPaths(
     return true
   }
   /**
-   * A battle command tree-sitter-bash cannot parse, read with Core's scanner instead. Its commands come as a flat
-   * list, so a `cd` counts for every later command, whichever branch of `&&` or `||` it was on. What Core's
-   * scanner cannot read either goes unchecked.
+   * A battle command tree-sitter-bash cannot parse, read with Core's scanner instead; false when Core's scanner
+   * cannot read all of it either. Its commands come as a flat list, so a `cd` counts for every later command,
+   * whichever branch of `&&` or `||` it was on.
    */
   const fallback = (text: string, initial: readonly string[]) => {
     const scanned = ShellScan.scan(text, dialect ?? shellDialect(), { redirects: true })
-    if (scanned.kind !== "scanned") return
+    if (scanned.kind !== "scanned") return false
     let bases = [...initial]
     for (const command of scanned.commands) {
       for (const { operator, target } of command.redirects ?? [])
@@ -748,6 +749,7 @@ export async function shellPaths(
         shellCode(words, bases)
       }
     }
+    return true
   }
   const sequence = (
     nodes: readonly Node[],
@@ -892,17 +894,21 @@ export async function shellPaths(
       ? unchanged
       : flow
   }
-  // Code that a battle shell cannot parse goes to Core's scanner; Battle off asks about it and reads what it can.
+  // Code that a battle shell cannot parse goes to Core's scanner. What that cannot read whole either is checked
+  // where tree-sitter-bash still reads it, as Battle off does, because the shell runs what comes before a broken
+  // part: zsh wrote `echo x > <checkout>/x` and only then failed on `ls ./*(N` on the next line.
   const scanCode = (text: string, base: string) => {
     const nested = parserInstance.parse(text + "\n")
-    if (!nested || (battle && nested.rootNode.hasError)) {
-      nested?.delete()
+    if (!nested) {
       if (battle) fallback(text, [base])
       else unreadable()
       return
     }
     try {
-      if (nested.rootNode.hasError) unreadable()
+      if (nested.rootNode.hasError) {
+        if (battle && fallback(text, [base])) return
+        unreadable()
+      }
       walk(nested.rootNode, [base])
     } finally {
       nested.delete()
@@ -910,16 +916,16 @@ export async function shellPaths(
   }
   const parserInstance = await parser()
   const tree = parserInstance.parse(command + "\n")
-  if (!tree || (battle && tree.rootNode.hasError)) {
-    tree?.delete()
+  if (!tree) {
     if (!battle) return ["/"]
     fallback(command, [cwd])
     return [...paths]
   }
   try {
     if (tree.rootNode.hasError) {
+      if (battle && fallback(command, [cwd])) return [...paths]
       unreadable()
-      for (const word of codePaths(command, true)) add(word, cwd)
+      if (!battle) for (const word of codePaths(command, true)) add(word, cwd)
     }
     walk(tree.rootNode, [cwd])
     return [...paths]

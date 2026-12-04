@@ -792,7 +792,16 @@ describe("battle shell commands the bash grammar cannot read (production 2026-11
   it("still refuses what such a command writes outside the contestant's folders", async () => {
     using f = fixture()
     const h = harness(f)
+    const leak = `echo leak > ${f.checkout}/LEAK.txt`
     const refused = [
+      // The shell runs what comes before a part neither scanner reads: zsh wrote LEAK.txt and only then failed on
+      // `*(N` with "bad pattern", and Git Bash does the same before a broken quote.
+      [`${leak}\nls ./*(N`, "write only"],
+      [`${leak}; ls ./*(N`, "write only"],
+      [`${leak}\necho "broken`, "write only"],
+      [`run_tally() { npx tsx src/cli.ts "$@" }\nrun_tally import a.csv\n${leak}`, "write only"],
+      [`cp a.txt ${f.checkout}/a.txt\ncat > notes.md <<'EOF'\n## Answer\n</EOF`, "write only"],
+      [`bash -c '${leak}\nls ./*(N'`, "write only"],
       [`python3 - <<'PY' > ${f.checkout}/x.txt 2>&1 | tail -5\nprint(1)\nPY`, "write only"],
       [`python3 - <<'PY' 2>&1 | tee ${f.checkout}/log.txt\nprint(1)\nPY`, "write only"],
       [`cd ${f.checkout} && python3 - <<'PY' 2>&1 | tail -1 > out.txt\nprint(1)\nPY`, "write only"],
@@ -821,6 +830,11 @@ describe("battle shell commands the bash grammar cannot read (production 2026-11
   it("reads zsh syntax in zsh, the shell a Mac runs it in", async () => {
     expect(await shellPaths("ls -d ./*(N) > /outside/x", "/side", "write", "zsh")).toEqual(["/outside/x"])
     expect(await shellPaths("ls -d ./*(N)", "/side", "write", "zsh")).toEqual([])
+  })
+  it("reads a write before a broken quote in bash too, the shell Git Bash runs it in", async () => {
+    expect(await shellPaths('echo leak > /outside/LEAK.txt\necho "broken', "/side", "write", "bash")).toEqual([
+      "/outside/LEAK.txt",
+    ])
   })
 })
 

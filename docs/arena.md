@@ -1301,10 +1301,13 @@ The walker's grammar is tree-sitter-bash, which cannot parse zsh syntax (`ls *(N
 runs commands in) or a heredoc followed by a redirect and a pipe (`python3 - <<'PY' 2>&1 | tail`). A
 battle reads such a command again with Core's scanner in the dialect of the shell that runs it; the
 scanner gives each command's redirect targets through a vendor patch (`Redirect` in
-`core/src/shell/scan.ts`). What neither reads runs unchecked, and so does a command Core's scanner
-alone cannot read. It is broken shell, which the shell rejects with its own error, or syntax both
-scanners miss. Refusing these as a write to `/` named a path the command never wrote, and models
-rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
+`core/src/shell/scan.ts`). When neither reads a command whole, the battle still checks the parts
+tree-sitter-bash reads around its error, because the shell runs what comes before a broken part: zsh
+wrote `echo leak > <checkout>/LEAK.txt` and only then failed on `ls ./*(N` on the next line. Only the
+part neither reads runs unchecked, and Core's own check no longer refuses a contestant's command that
+Core's scanner cannot read. That part is broken shell, which the shell rejects with its own error, or
+syntax both scanners miss. Refusing these as a write to `/` named a path the command never wrote, and
+models rewrote harmless commands over and over (113 refusals in November 2026). Battle off still asks.
 These tool checks provide no operating-system sandbox. See [Gotchas](#gotchas) for unscanned paths
 and code. Programs' internal file operations also escape the scan, and searches from an ancestor
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
@@ -2274,5 +2277,5 @@ Keep using 2.0 while recovery is investigated; recreating a `session` table does
   The engine bundles `defaultPool` for BYOK, and a hosted runtime must never read it.
 - A child agent running during a crash does not continue after restart; the desktop engine does not run Core restart recovery.
 - A background child of a shell can survive Stop.
-- Shell paths in variables, computed paths, scripts on disk, code piped to an interpreter, and a battle
-  command neither tree-sitter-bash nor Core's scanner reads get no check.
+- Shell paths in variables, computed paths, scripts on disk, code piped to an interpreter, and the part of a
+  battle command that neither tree-sitter-bash nor Core's scanner reads get no check.
