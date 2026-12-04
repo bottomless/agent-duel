@@ -4,6 +4,7 @@ import {
   arenaTurnLabel,
   planArenaTerminalTransition,
   resolveArenaSeatMenuSides,
+  resolveArenaSeatPlaceholder,
   resolveArenaSeatTerminalSides,
   resolveArenaTerminalTarget,
   type ArenaTerminalTarget,
@@ -148,6 +149,39 @@ describe("resolveArenaSeatMenuSides", () => {
   it("offers neither to a chat that has never held one", () => {
     expect(resolveArenaSeatMenuSides(undefined)).toEqual([]);
     expect(resolveArenaSeatMenuSides(snapshot({ turn: false, runs: [] }))).toEqual([]);
+  });
+});
+
+describe("resolveArenaSeatPlaceholder", () => {
+  it("waits while the battle is live and its worktree is still being made", () => {
+    expect(
+      resolveArenaSeatPlaceholder(
+        snapshot({ state: "creating", runs: [{ side: "a", worktree: "", worktreeActive: false }] }),
+      ),
+    ).toBe("waiting");
+  });
+
+  it("waits while the chat is still loading", () => {
+    expect(resolveArenaSeatPlaceholder(undefined)).toBe("waiting");
+  });
+
+  it("pauses a tab restored after a relaunch once its battle is decided", () => {
+    // The relaunch killed the shell, and the worktree the tab remembers was retired with the
+    // vote. Nothing is on its way until the next send.
+    expect(
+      resolveArenaSeatPlaceholder(
+        snapshot({
+          state: "complete",
+          runs: [
+            { side: "a", worktree: "/p/generation-3-a", worktreeActive: false },
+            { side: "b", worktree: "/p/generation-3-b", worktreeActive: false },
+          ],
+        }),
+      ),
+    ).toBe("paused");
+    expect(resolveArenaSeatPlaceholder(snapshot({ turn: false, history: 4, runs: [] }))).toBe(
+      "paused",
+    );
   });
 });
 

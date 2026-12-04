@@ -15,6 +15,7 @@ import { createArenaWorktreeTerminal } from "@/arena/open-worktree-terminal";
 import {
   arenaTurnLabel,
   planArenaTerminalTransition,
+  resolveArenaSeatPlaceholder,
   resolveArenaSeatTerminalSides,
   resolveArenaTerminalTarget,
   type ArenaTerminalTarget,
@@ -74,6 +75,12 @@ const styles = StyleSheet.create((theme) => ({
     borderTopColor: theme.colors.border,
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
+  },
+  pausedHeadline: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    marginBottom: theme.spacing[1],
   },
   noticeText: {
     fontSize: theme.fontSize.sm,
@@ -311,6 +318,9 @@ function ArenaTerminalPanel() {
   }
 
   if (!state.terminalId) {
+    if (!state.error && resolveArenaSeatPlaceholder(snapshot) === "paused") {
+      return <ArenaTerminalPausedPlaceholder side={side} />;
+    }
     return (
       <View style={CENTERED_PADDED_STYLE}>
         <Text style={styles.placeholderText}>
@@ -351,6 +361,20 @@ function ArenaTerminalStrandedNotice({ side }: { side: ArenaSide }) {
       <ThemedPause size={12} uniProps={noticeIconMapping} />
       <Text style={styles.noticeText}>{t("workspace.arenaTerminal.noBattle")}</Text>
       <Text style={styles.noticeHint}>{t("workspace.arenaTerminal.noBattleHint")}</Text>
+    </View>
+  );
+}
+
+/** The same news as the stranded notice, for a seat with no shell output left to keep. */
+function ArenaTerminalPausedPlaceholder({ side }: { side: ArenaSide }) {
+  const { t } = useTranslation();
+  return (
+    <View style={CENTERED_PADDED_STYLE} testID={`arena-terminal-paused-${side}`}>
+      <View style={styles.pausedHeadline}>
+        <ThemedPause size={12} uniProps={noticeIconMapping} />
+        <Text style={styles.noticeText}>{t("workspace.arenaTerminal.noBattle")}</Text>
+      </View>
+      <Text style={styles.placeholderText}>{t("workspace.arenaTerminal.noBattleHint")}</Text>
     </View>
   );
 }
