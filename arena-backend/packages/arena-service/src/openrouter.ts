@@ -36,7 +36,15 @@ import {
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiToolResultRetry } from "./gemini-tool-results"
-import { fileInputRouting, pdfOcrRetry } from "./file-input-routing"
+import {
+  fileInputRetry,
+  hasFileInput,
+  type FileInputStep,
+  readFileInputStep,
+  recordFileInputStep,
+  withoutEncryptedReasoning,
+  withPdfOcr,
+} from "./file-input-routing"
 import {
   isMediaType,
   MEDIA_FILE_BYTES,
@@ -938,13 +946,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     const reasoning = createReasoningRedactor(apiKey, calibrationKey, routeAssignment.model.slug)
     const signers = new Set<string | null>()
     const replay = reasoning.restore(input, signers)
-    const provider = geminiSignatureRouting(routeAssignment.model.routing, signers)
-    if (!provider) {
-      return Response.json(
-        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
-        { status: 400 },
-      )
-    }
+    const signedProvider = geminiSignatureRouting(routeAssignment.model.routing, signers)
     // Images and PDFs the engine uploaded come back here, before the budget counts them (`media.ts`).
     const media = await resolveMedia(
       mediaStore,
@@ -969,12 +971,29 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     if (!media) return Response.json(mediaUnavailableError(), { status: 503 })
     if (media.tooLarge) return Response.json(mediaTooLargeError(), { status: 413 })
     if (media.missing.length > 0) return Response.json(mediaMissingError(media.missing), { status: 409 })
-    // A file part drops restored encrypted reasoning payloads that would pin routing to an
-    // endpoint without file support (`file-input-routing.ts`). Outbound only; history keeps them.
-    const restored = fileInputRouting(media.body as Record<string, unknown>)
+    const endpoint = suffix === "/api/v1/responses" ? "responses" : "chat"
+    // A side whose file input OpenRouter already refused starts at the step that got through
+    // (`file-input-routing.ts`). Without encrypted reasoning there are no Gemini signatures left
+    // to pin, so the request takes the assignment's own policy. That also lets a file request
+    // through whose history holds signatures from two Gemini providers. Outbound only.
+    const mediaBody = media.body as Record<string, unknown>
+    const fileInput = hasFileInput(mediaBody)
+    // A failed read only costs the refused attempt the record would have skipped.
+    const rememberedStep = fileInput
+      ? await readFileInputStep(db, calibrationKey, context.now()).catch(() => undefined)
+      : undefined
+    const unsigned = fileInput && (rememberedStep || !signedProvider) ? withoutEncryptedReasoning(mediaBody) : undefined
+    const provider = unsigned ? routeAssignment.model.routing : signedProvider
+    if (!provider) {
+      return Response.json(
+        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        { status: 400 },
+      )
+    }
+    const outgoing = unsigned ?? mediaBody
+    const restored = rememberedStep === "ocr" ? (withPdfOcr(outgoing, endpoint) ?? outgoing) : outgoing
     const generationID = requestedGenerationID || `gen_${randomUUID().replaceAll("-", "")}`
     const startedAt = Date.now()
-    const endpoint = suffix === "/api/v1/responses" ? "responses" : "chat"
     const routed = {
       ...withoutSampling(restored),
       ...assignedRouting(
@@ -1054,12 +1073,20 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       generationID,
       model: routeAssignment.model.slug,
     }
-    let retry: { request: Record<string, unknown>; refusal: string } | undefined
+    const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
+    let retry: { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
     if (!request.signal.aborted) {
-      if (response.status === 404) retry = await pdfOcrRetry(budget.request, endpoint, response)
+      if (response.status === 404) retry = await fileInputRetry(budget.request, endpoint, response, unpinned)
       else if (endpoint === "chat") retry = await geminiToolResultRetry(budget.request, response)
     }
-    if (retry && !inspectionFailed(response.status, retry.refusal) && !request.signal.aborted) {
+    // A file-input refusal can take two retries: first without encrypted reasoning, then with OCR.
+    for (let retries = 0; retries < 2 && retry; retries++) {
+      if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
+      if (retry.step) {
+        await recordFileInputStep(db, calibrationKey, retry.step, context.now()).catch(() => {
+          console.error("[arena-service] Arena file input step could not be recorded")
+        })
+      }
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
       await capture?.finish("failed", response.status)
@@ -1100,6 +1127,10 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
         signal: request.signal,
       })
       upstreamStatus = response.status
+      retry =
+        retry.step === "without-reasoning" && !request.signal.aborted
+          ? await fileInputRetry(budget.request, endpoint, response, unpinned)
+          : undefined
     }
     const recordMeasuredInput = async (metrics: StoredGenerationMetrics | undefined) => {
       const promptTokens = metrics?.usage?.promptTokens

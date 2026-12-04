@@ -58,7 +58,7 @@ function openrouter(options: Partial<ArenaServiceOptions> = {}) {
 }
 
 /**
- * Answers the two collections the proxy touches. `assignmentSets` decides
+ * Answers the collections the proxy touches. `assignmentSets` decides
  * which sets a find returns; `recordMetrics` sees each metrics document the
  * proxy writes.
  */
@@ -66,10 +66,21 @@ function fakeDb(input: {
   readonly assignmentSets: (filter: Record<string, unknown>) => readonly unknown[]
   readonly recordMetrics?: (document: Record<string, unknown>) => void
   readonly calibration?: Map<string, Record<string, unknown>>
+  readonly fileInputSteps?: Map<string, Record<string, unknown>>
 }) {
   const calibration = input.calibration ?? new Map<string, Record<string, unknown>>()
+  const fileInputSteps = input.fileInputSteps ?? new Map<string, Record<string, unknown>>()
   return {
     collection: (name: string) => {
+      if (name === "arenaFileInputSteps") {
+        return {
+          findOne: async (filter: { _id: string }) => fileInputSteps.get(filter._id) ?? null,
+          replaceOne: async (filter: { _id: string }, document: Record<string, unknown>) => {
+            fileInputSteps.set(filter._id, document)
+            return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }
+          },
+        }
+      }
       if (name === "arenaRequestCalibration") {
         return {
           findOne: async (filter: { _id: string }) => calibration.get(filter._id) ?? null,
@@ -1046,7 +1057,7 @@ describe("OpenRouter proxy", () => {
     },
   )
 
-  test("drops encrypted reasoning pins for a file-input continuation and keeps them without files", async () => {
+  test("keeps reasoning pins until file input is refused, then drops them and remembers it", async () => {
     const db = fakeDb({
       assignmentSets: () => [
         { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
@@ -1056,11 +1067,16 @@ describe("OpenRouter proxy", () => {
       { type: "reasoning.encrypted", data: "upstream-pin", format: "unknown", id: "rs_upstream" },
       { type: "reasoning.text", text: "Private thought", index: 0 },
     ]
-    let body: Record<string, unknown> | undefined
+    const sent: Record<string, unknown>[] = []
     const proxy = openrouter({
       db: async () => db,
       fetch: async (_input, init) => {
-        body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        const pinned = JSON.stringify(body.messages ?? []).includes("upstream-pin")
+        if (pinned && JSON.stringify(body.messages).includes('"type":"file"')) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
         return Response.json({
           choices: [{ message: { role: "assistant", content: "ok", reasoning_details: details } }],
         })
@@ -1093,37 +1109,48 @@ describe("OpenRouter proxy", () => {
         { type: "file", file: { filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" } },
       ],
     }
-    await (await invoke([assistant, file])).text()
-    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file])
-    // The same history without a file part keeps the pin, and an image is not file input.
+    sent.length = 0
+    // The first file request goes out with its pin. Only the refusal drops it.
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: details }, file],
+      [{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file],
+    ])
+    expect(sent[1]).not.toHaveProperty("plugins")
+    // The side's next file request skips the refused attempt.
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file],
+    ])
+    // A request without a file part keeps the pin, and an image is not file input.
     const plain = { role: "user", content: "continue" }
+    const image = { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }
+    sent.length = 0
     await (await invoke([assistant, plain])).text()
-    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: details }, plain])
-    const image = {
-      role: "user",
-      content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }],
-    }
     await (await invoke([assistant, image])).text()
-    expect(body?.messages).toEqual([{ role: "assistant", content: "ok", reasoning_details: details }, image])
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: details }, plain],
+      [{ role: "assistant", content: "ok", reasoning_details: details }, image],
+    ])
   })
 
-  test("drops Responses reasoning items with encrypted content for a file-input continuation", async () => {
+  test("asks for OCR after a refusal without reasoning, and starts there on the side's next call", async () => {
     const db = fakeDb({
       assignmentSets: () => [
         { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
       ],
     })
-    const item = {
-      type: "reasoning",
-      id: "rs_private",
-      summary: [{ type: "summary_text", text: "private deliberation" }],
-      encrypted_content: "upstream-pin",
-    }
-    let body: Record<string, unknown> | undefined
+    const item = { type: "reasoning", id: "rs_private", summary: [], encrypted_content: "upstream-pin" }
+    const sent: Record<string, unknown>[] = []
     const proxy = openrouter({
       db: async () => db,
       fetch: async (_input, init) => {
-        body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        if (JSON.stringify(body.input ?? []).includes("input_file") && !body.plugins) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
         return Response.json({ id: "private-response", output: [item] })
       },
     })
@@ -1147,11 +1174,77 @@ describe("OpenRouter proxy", () => {
         { type: "input_file", filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" },
       ],
     }
-    await (await invoke([...first.output, file])).text()
-    expect(body?.input).toEqual([file])
-    const plain = { role: "user", content: "continue" }
-    await (await invoke([...first.output, plain])).text()
-    expect(body?.input).toEqual([item, plain])
+    const ocr = [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }]
+    sent.length = 0
+    expect((await invoke([...first.output, file])).status).toBe(200)
+    expect(sent).toHaveLength(3)
+    expect(sent[0]!.input).toEqual([item, file])
+    expect(sent[1]!.input).toEqual([file])
+    expect(sent[1]).not.toHaveProperty("plugins")
+    expect(sent[2]).toEqual({ ...sent[1], plugins: ocr })
+    sent.length = 0
+    expect((await invoke([...first.output, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.input).toEqual([file])
+    expect(sent[0]!.plugins).toEqual(ocr)
+  })
+
+  test("sends a file request whose history holds signatures from two Gemini providers", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let provider = "Google"
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        sent.push(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>)
+        return Response.json({
+          provider,
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "ok",
+                reasoning_details: [
+                  { type: "reasoning.encrypted", data: `sig-${provider}`, format: "google-gemini-v1" },
+                ],
+              },
+            },
+          ],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const answer = async (messages: unknown[]) => {
+      const body = (await (await invoke(messages)).json()) as { choices: { message: Record<string, unknown> }[] }
+      return body.choices[0]!.message
+    }
+    const vertex = await answer([{ role: "user", content: "hi" }])
+    provider = "Google AI Studio"
+    const studio = await answer([{ role: "user", content: "hi" }])
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    // Without a file part, two signers still cannot be routed.
+    expect((await invoke([vertex, studio, { role: "user", content: "go on" }])).status).toBe(400)
+    sent.length = 0
+    expect((await invoke([vertex, studio, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.provider).toEqual(gemini.routing)
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
   })
 
   test.each([1, 4096])(

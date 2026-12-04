@@ -37,7 +37,7 @@ function collection(db: ArenaDb): ArenaCollection<CalibrationDocument> {
   return db.collection<CalibrationDocument>("arenaRequestCalibration")
 }
 
-function documentID(key: CalibrationKey) {
+export function documentID(key: CalibrationKey) {
   return createHash("sha256")
     .update(
       `${key.userId.length}:${key.userId}|${key.scopeID.length}:${key.scopeID}|${key.assignmentID.length}:${key.assignmentID}`,

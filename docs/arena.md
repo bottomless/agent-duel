@@ -1469,12 +1469,16 @@ field. Each layer has its own file:
   other provider. If no replayed signature has a recognized signer, keep the assignment's routing
   policy. This also applies to envelopes issued before signer tracking.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
-  may not accept file input. A request with `file` or `input_file` parts drops the restored
-  encrypted payloads on the way out (`arena-service/src/file-input-routing.ts`); stored history
-  keeps its envelopes, so a later call without file parts pins again. Image parts keep their pins.
-  If OpenRouter still returns `404 No endpoints found that support file input` for a PDF, the proxy
-  asks the file parser to use `mistral-ocr` once on the same request. Chat Completions and Responses
-  both support this setting. The assigned model, routing policy and attachments stay unchanged;
+  may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
+  since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
+  `404 No endpoints found that support file input`, the proxy sends it again without the restored
+  encrypted payloads and without the Gemini signer pin, on the assignment's own routing policy. If
+  that is refused too, it asks the file parser to read the PDF with `mistral-ocr`
+  (`arena-service/src/file-input-routing.ts`). The proxy remembers the step a side needed
+  (`arenaFileInputSteps`), so that side's later file requests start there instead of paying for the
+  refused attempts again. Stored history keeps its envelopes, and requests without file parts keep
+  their pins. A file request whose history holds signatures from two Gemini providers drops them up
+  front instead of failing with the 400. The assigned model and attachments stay unchanged, and
   clients still cannot enable plugins themselves. Do not use this fallback for an already enabled
   OCR parser, a content refusal, or an error in model output.
   Gemini Carbon on Google AI Studio sometimes refuses a request that

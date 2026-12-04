@@ -1,5 +1,7 @@
+import type { ArenaCollection, ArenaDb } from "./collection"
 import { inspectionFailedError } from "./request-error"
 import type { RequestEndpoint } from "./request-budget"
+import { CALIBRATION_TTL_MS, documentID, type CalibrationKey } from "./request-calibration"
 
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -56,19 +58,24 @@ function keepsItem(item: unknown) {
   return !(record(item) && item.type === "reasoning" && typeof item.encrypted_content === "string")
 }
 
+/** Whether a request carries a file part (a PDF or other document) anywhere in its history. */
+export function hasFileInput(body: Record<string, unknown>) {
+  return itemsHaveFile(body.messages) || itemsHaveFile(body.input)
+}
+
 /**
- * OpenRouter pins a request carrying encrypted reasoning payloads to the endpoint that produced
- * them, and that endpoint may not accept file input: the pin then fails routing with a 404 while
- * file-capable endpoints sit unused. A request with file parts therefore drops the restored
- * encrypted payloads on the way out. Stored history keeps its sealed envelopes, so a later call
- * without file parts pins again. Plaintext reasoning stays; it does not pin.
+ * The request without its restored encrypted reasoning payloads, or undefined when it has none.
+ * Plaintext reasoning stays; it does not pin routing. The input body is never rewritten.
  */
-export function fileInputRouting(body: Record<string, unknown>) {
-  if (!itemsHaveFile(body.messages) && !itemsHaveFile(body.input)) return body
-  const routed = { ...body }
-  if (Array.isArray(body.messages)) routed.messages = body.messages.map(withoutEncryptedDetails)
-  if (Array.isArray(body.input)) routed.input = body.input.filter(keepsItem)
-  return routed
+export function withoutEncryptedReasoning(body: Record<string, unknown>) {
+  const stripped = { ...body }
+  if (Array.isArray(body.messages)) stripped.messages = body.messages.map(withoutEncryptedDetails)
+  if (Array.isArray(body.input)) stripped.input = body.input.filter(keepsItem)
+  const messagesChanged =
+    Array.isArray(body.messages) &&
+    (stripped.messages as unknown[]).some((message, index) => message !== (body.messages as unknown[])[index])
+  const inputChanged = Array.isArray(body.input) && (stripped.input as unknown[]).length !== body.input.length
+  return messagesChanged || inputChanged ? stripped : undefined
 }
 
 function isPdf(file: unknown) {
@@ -83,7 +90,13 @@ function isPdf(file: unknown) {
 const OCR_ENGINE = "mistral-ocr"
 const CONTENT_REFUSALS = new Set<unknown>(["content_filter", "content_policy_violation", "refusal"])
 
-function withPdfOcr(request: Record<string, unknown>) {
+/** The request with OpenRouter's file parser set to OCR, or undefined when that cannot apply. */
+export function withPdfOcr(request: Record<string, unknown>, endpoint: RequestEndpoint) {
+  const hasPdf =
+    endpoint === "chat"
+      ? itemsHaveFile(request.messages, (part) => part.type === "file" && isPdf(part.file))
+      : itemsHaveFile(request.input, (part) => part.type === "input_file" && isPdf(part))
+  if (!hasPdf) return undefined
   const { plugins = [] } = request
   if (!Array.isArray(plugins)) return undefined
   const parsers = plugins.filter(
@@ -100,17 +113,9 @@ function withPdfOcr(request: Record<string, unknown>) {
   }
 }
 
-/** Retry only the router's pre-generation file-input 404, never a refusal inside model output. */
-export async function pdfOcrRetry(request: Record<string, unknown>, endpoint: RequestEndpoint, response: Response) {
+/** The body of OpenRouter's pre-generation file-input 404, or undefined for any other response. */
+async function fileInputRefusal(response: Response) {
   if (response.status !== 404 || response.headers.get("content-type")?.includes("text/event-stream")) return undefined
-  const hasPdf =
-    endpoint === "chat"
-      ? itemsHaveFile(request.messages, (part) => part.type === "file" && isPdf(part.file))
-      : itemsHaveFile(request.input, (part) => part.type === "input_file" && isPdf(part))
-  if (!hasPdf) return undefined
-  const ocr = withPdfOcr(request)
-  if (!ocr) return undefined
-
   const refusal = await response
     .clone()
     .text()
@@ -133,5 +138,62 @@ export async function pdfOcrRetry(request: Record<string, unknown>, endpoint: Re
   const errorTypes = [payload.error.type, payload.error.error_type, payload.error_type]
   if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || inspectionFailedError(payload)) return undefined
   if ("choices" in payload || "output" in payload || "response" in payload) return undefined
-  return { request: ocr, refusal }
+  return refusal
+}
+
+/**
+ * What a side's request needs once OpenRouter refused its file input:
+ * - `without-reasoning`: encrypted reasoning pins a request to the endpoint that produced it, and that
+ *   endpoint may take no files. Without the payloads (and the Gemini signer pin they set), any
+ *   endpoint the policy allows can take the request.
+ * - `ocr`: no allowed endpoint takes the file, so OpenRouter's file parser reads the PDF with OCR.
+ */
+export type FileInputStep = "without-reasoning" | "ocr"
+
+/**
+ * The next step for a request OpenRouter refused with the file-input 404, or undefined. `unpinned`
+ * replaces the request's provider routing with the assignment's own policy.
+ */
+export async function fileInputRetry(
+  request: Record<string, unknown>,
+  endpoint: RequestEndpoint,
+  response: Response,
+  unpinned: (request: Record<string, unknown>) => Record<string, unknown>,
+): Promise<{ request: Record<string, unknown>; refusal: string; step: FileInputStep } | undefined> {
+  if (!hasFileInput(request)) return undefined
+  const refusal = await fileInputRefusal(response)
+  if (refusal === undefined) return undefined
+  const stripped = withoutEncryptedReasoning(request)
+  if (stripped) return { request: unpinned(stripped), refusal, step: "without-reasoning" }
+  const ocr = withPdfOcr(request, endpoint)
+  return ocr ? { request: ocr, refusal, step: "ocr" } : undefined
+}
+
+// One small record per side that hit a file-input refusal, so its later calls skip the refused
+// attempt (and, for OCR, the second refused attempt). It expires with the side's calibration; a
+// TTL index on `expiresAt`, if the control plane adds one, only cleans up old records.
+type FileInputStepDocument = CalibrationKey & {
+  readonly _id: string
+  readonly step: FileInputStep
+  readonly updatedAt: Date
+  readonly expiresAt: Date
+}
+
+function stepCollection(db: ArenaDb): ArenaCollection<FileInputStepDocument> {
+  return db.collection<FileInputStepDocument>("arenaFileInputSteps")
+}
+
+export async function readFileInputStep(db: ArenaDb, key: CalibrationKey, now = new Date()) {
+  const document = await stepCollection(db).findOne({ _id: documentID(key) })
+  if (!document || document.expiresAt.getTime() <= now.getTime()) return undefined
+  return document.step === "without-reasoning" || document.step === "ocr" ? document.step : undefined
+}
+
+export async function recordFileInputStep(db: ArenaDb, key: CalibrationKey, step: FileInputStep, at = new Date()) {
+  const id = documentID(key)
+  await stepCollection(db).replaceOne(
+    { _id: id },
+    { _id: id, ...key, step, updatedAt: at, expiresAt: new Date(at.getTime() + CALIBRATION_TTL_MS) },
+    { upsert: true },
+  )
 }
