@@ -222,6 +222,8 @@ export const ja: TranslationResources = {
     noRecentActivity: "最近のアクティビティなし",
     finished: "完了",
     compactionFailed: "コンテキスト圧縮に失敗",
+    compactCommandInBattle:
+      "/{{command}} はバトルでは使えません。バトルはコンテキストを自動で圧縮します。",
     compacted: "コンテキスト圧縮済み",
     compactionInterrupted: "コンテキスト圧縮が中断",
     compacting: "コンテキスト圧縮中…",
@@ -1022,6 +1024,7 @@ export const ja: TranslationResources = {
       manual: "コンテキストが手動で圧縮されました",
       withTokens: "コンテキストを圧縮しました（{{tokens}}Kトークン）",
       completed: "コンテキストを圧縮しました",
+      failed: "コンテキスト圧縮に失敗",
     },
   },
   workspace: {

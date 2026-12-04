@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { deriveArenaComposerQueueState, resolveArenaComposerSubmit } from "./composer-state";
+import {
+  arenaBattleCommandError,
+  deriveArenaComposerQueueState,
+  resolveArenaComposerSubmit,
+} from "./composer-state";
 
 const BASE = {
   battleIsActive: true,
@@ -72,5 +76,22 @@ describe("resolveArenaComposerSubmit", () => {
         submitBattle,
       }),
     ).toBe(submitBattle);
+  });
+});
+
+describe("arenaBattleCommandError", () => {
+  it("refuses OpenCode's compaction commands, which a battle would send as a prompt", () => {
+    expect(arenaBattleCommandError("/compact")).toBe(
+      "/compact doesn't run in a battle. Battles compact their context automatically.",
+    );
+    expect(arenaBattleCommandError("  /summarize keep the plan")).toBe(
+      "/summarize doesn't run in a battle. Battles compact their context automatically.",
+    );
+  });
+
+  it("lets every other prompt through", () => {
+    expect(arenaBattleCommandError("compact the parser")).toBeNull();
+    expect(arenaBattleCommandError("/compacted")).toBeNull();
+    expect(arenaBattleCommandError("/review the diff")).toBeNull();
   });
 });

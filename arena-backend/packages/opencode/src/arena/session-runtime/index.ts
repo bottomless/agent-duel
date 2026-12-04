@@ -34,7 +34,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
-import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
+import { failedAnswer, isCompactionEntry, pendingMessage, project, projectSession, partID } from "./projection"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
@@ -842,7 +842,8 @@ const promptLayer: Layer.Layer<
     ) {
       yield* sessions.wait(sessionID)
       const transcript = yield* arena.messages({ sessionID })
-      if (failure === undefined) return transcript.findLast((entry) => entry.info.role === "assistant")
+      if (failure === undefined)
+        return transcript.findLast((entry) => entry.info.role === "assistant" && !isCompactionEntry(entry))
       const failed = failedAnswer(
         transcript,
         toSessionError(failure),

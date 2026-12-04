@@ -218,11 +218,11 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
 
     const publishMessage = (event: NativeEvent, context: SessionContext, message: SessionMessage.Info | undefined) => {
       if (!message) return
-      const entries = project([message], context.id as Session.ID)
-      const entry = entries[0]
-      if (!entry) return
-      emit(event, "message.updated", { info: entry.info }, context)
-      for (const part of entry.parts) emit(event, "message.part.updated", { part }, context)
+      // A compaction projects to two rows, its request and its summary.
+      for (const entry of project([message], context.id as Session.ID)) {
+        emit(event, "message.updated", { info: entry.info }, context)
+        for (const part of entry.parts) emit(event, "message.part.updated", { part }, context)
+      }
     }
 
     const publishPart = (event: NativeEvent, context: SessionContext, part: Record<string, unknown>) => {
@@ -321,6 +321,18 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
           const message = yield* messageFor(id, messageID, true)
           publishMessage(event, context, message)
           return
+        }
+        // Compaction events name no message: the session's latest compaction is the one they report.
+        // Without this a pane keeps the running row it first saw, and reads it as interrupted.
+        if (
+          event.type === "session.compaction.started" ||
+          event.type === "session.compaction.ended" ||
+          event.type === "session.compaction.failed"
+        ) {
+          const [message] = yield* sessions
+            .messages({ sessionID: id as Session.ID, type: "compaction", order: "desc", limit: 1 })
+            .pipe(Effect.catch(() => Effect.succeed([])))
+          publishMessage(event, context, message)
         }
         if (
           event.type === "session.text.started" ||

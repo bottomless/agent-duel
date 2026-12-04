@@ -216,6 +216,7 @@ export const zhCN: TranslationResources = {
     noRecentActivity: "近期无活动",
     finished: "已结束",
     compactionFailed: "上下文压缩失败",
+    compactCommandInBattle: "/{{command}} 在对战中不可用。对战会自动压缩上下文。",
     compacted: "上下文已压缩",
     compactionInterrupted: "上下文压缩已中断",
     compacting: "正在压缩上下文…",
@@ -981,6 +982,7 @@ export const zhCN: TranslationResources = {
       manual: "上下文已手动压缩",
       withTokens: "上下文已压缩（{{tokens}}K tokens）",
       completed: "上下文已压缩",
+      failed: "上下文压缩失败",
     },
   },
   workspace: {

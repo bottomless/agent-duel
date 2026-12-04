@@ -381,9 +381,11 @@ export type ToolCallTimelineItem =
 export interface CompactionTimelineItem {
   [key: string]: unknown;
   type: "compaction";
-  status: "loading" | "completed";
+  status: "loading" | "completed" | "failed";
   trigger?: "auto" | "manual";
   preTokens?: number;
+  /** The summary the agent continued from, when the provider reports it. */
+  summary?: string;
 }
 
 export interface PluginTimelineItem {

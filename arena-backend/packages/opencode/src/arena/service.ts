@@ -1344,7 +1344,9 @@ export function lastTurnStart(
  * recover from a cut-off response. A reply that failed or was aborted ended its turn.
  */
 function steered(transcript: readonly SessionV1.WithParts[], index: number) {
-  const reply = transcript.slice(0, index).findLast((message) => message.info.role === "assistant")?.info
+  const reply = transcript
+    .slice(0, index)
+    .findLast((message) => message.info.role === "assistant" && message.info.summary !== true)?.info
   if (reply?.role !== "assistant" || reply.error) return false
   const sent = transcript[index].info.time.created
   if (reply.time.completed === undefined || reply.time.completed > sent) return true

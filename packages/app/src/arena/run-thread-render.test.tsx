@@ -288,6 +288,12 @@ function endedCompactionRun(input: { state: ArenaRun["runState"]; error?: unknow
   };
 }
 
+const FAILED_COMPACTION_RUN = endedCompactionRun({ state: "error", error: { name: "APIError" } });
+const FAILED_COMPACTION_WITH_TEXT_RUN: ArenaRun = {
+  ...FAILED_COMPACTION_RUN,
+  parts: { ...FAILED_COMPACTION_RUN.parts, summary: [{ type: "text", text: "Partial" }] },
+};
+
 function compactingSubagentRun(): ArenaRun {
   const run = subagentRun();
   return {
@@ -365,10 +371,12 @@ describe("ArenaRunThread", () => {
     expect(view.getAllByTestId("arena-compaction")).toHaveLength(1);
   });
 
-  it("shows compaction progress, hides internal messages, and resumes the contestant thread", () => {
+  it("shows compaction progress, opens the finished summary, and resumes the contestant thread", () => {
     const view = render(<ArenaRunThread run={COMPACTING_RUN} />);
     expect(view.getByTestId("arena-compaction").textContent).toBe("Compacting context…");
     expect(view.getByTestId("arena-compaction").getAttribute("data-loading")).toBe("true");
+    fireEvent.click(within(view.getByTestId("arena-compaction")).getByRole("button"));
+    expect(view.queryByTestId("arena-compaction-summary")).toBeNull();
     expect(view.queryByText("Internal summary of the task")).toBeNull();
 
     view.rerender(<ArenaRunThread run={RESUMED_RUN} />);
@@ -377,6 +385,20 @@ describe("ArenaRunThread", () => {
     expect(view.queryByText(CONTINUATION)).toBeNull();
     expect(view.queryByText("Internal summary of the task")).toBeNull();
     expect(view.getByText("I fixed the map labels.").textContent).toBe("I fixed the map labels.");
+
+    fireEvent.click(within(view.getByTestId("arena-compaction")).getByRole("button"));
+    expect(view.getByTestId("arena-compaction-summary").textContent).toBe(
+      "Internal summary of the task",
+    );
+    expect(view.queryByText(CONTINUATION)).toBeNull();
+  });
+
+  it("opens no summary for a compaction that failed", () => {
+    const view = render(<ArenaRunThread run={FAILED_COMPACTION_WITH_TEXT_RUN} />);
+    expect(view.getByTestId("arena-compaction").textContent).toBe("Context compaction failed");
+    fireEvent.click(within(view.getByTestId("arena-compaction")).getByRole("button"));
+    expect(view.queryByTestId("arena-compaction-summary")).toBeNull();
+    expect(view.queryByText("Partial")).toBeNull();
   });
 
   it("keeps thinking content hidden while retaining the activity status", () => {

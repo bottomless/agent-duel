@@ -971,6 +971,8 @@ interface ComposerProps {
   placeholder?: string;
   /** Most images one message can hold; no limit when omitted. */
   maxImages?: number;
+  /** Provider commands the slash menu leaves out, for sends where they would not run. */
+  hiddenCommands?: readonly string[];
   /**
    * The host that also lays out the dock and chrome shares this session so its
    * fullscreen state and the composer's agree. Defaults to the tab's session for
@@ -1214,6 +1216,7 @@ function ComposerContentImpl({
   submitLabel,
   placeholder,
   maxImages,
+  hiddenCommands,
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
   const { t } = useTranslation();
@@ -2469,6 +2472,7 @@ function ComposerContentImpl({
       canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
       onClientSlashCommand: runClientSlashCommand,
       pluginClientSlashCommands,
+      hiddenCommands,
     }),
     [
       replaceUserInput,
@@ -2479,6 +2483,7 @@ function ComposerContentImpl({
       attachments,
       runClientSlashCommand,
       pluginClientSlashCommands,
+      hiddenCommands,
     ],
   );
 

@@ -447,8 +447,9 @@ function todoTimeline(
 }
 
 function compactionTimeline(
-  status: "loading" | "completed",
+  status: "loading" | "completed" | "failed",
   trigger?: "auto" | "manual",
+  summary?: string,
 ): AgentStreamEventPayload {
   return {
     type: "timeline",
@@ -457,6 +458,7 @@ function compactionTimeline(
       type: "compaction",
       status,
       ...(trigger ? { trigger } : {}),
+      ...(summary ? { summary } : {}),
     },
   };
 }
@@ -1548,6 +1550,39 @@ describe("stream reducer canonical tool calls", () => {
     assert.strictEqual(
       state.some((item) => item.kind === "compaction" && item.status === "loading"),
       false,
+    );
+  });
+
+  it("ends a loading compaction with its summary, or as failed", () => {
+    const state = hydrateStreamState([
+      {
+        event: compactionTimeline("loading", "auto"),
+        timestamp: new Date("2025-01-01T10:50:00Z"),
+      },
+      {
+        event: compactionTimeline("completed", undefined, "## Objective"),
+        timestamp: new Date("2025-01-01T10:50:01Z"),
+      },
+      {
+        event: compactionTimeline("loading", "auto"),
+        timestamp: new Date("2025-01-01T10:51:00Z"),
+      },
+      {
+        event: compactionTimeline("failed"),
+        timestamp: new Date("2025-01-01T10:51:01Z"),
+      },
+    ]);
+
+    const compactions = state.filter(
+      (item): item is Extract<StreamItem, { kind: "compaction" }> => item.kind === "compaction",
+    );
+
+    assert.deepStrictEqual(
+      compactions.map((item) => [item.status, item.summary]),
+      [
+        ["completed", "## Objective"],
+        ["failed", undefined],
+      ],
     );
   });
 

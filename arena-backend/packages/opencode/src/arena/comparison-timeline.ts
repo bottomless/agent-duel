@@ -7,6 +7,8 @@ export function comparisonTimeline(
   const timeline = messages.flatMap((value) => {
     if (!record(value) || !record(value.info) || !Array.isArray(value.parts)) return []
     if (typeof value.info.id !== "string" || value.info.id <= promptMessageID) return []
+    // A compaction summary restates the side's work for itself; the voter sees it only on request.
+    if (value.info.summary === true) return []
     const role = value.info.role
     if (role !== "user" && role !== "assistant") return []
     const content = value.parts.flatMap((part): ComparisonTimelineEvent[] => {
@@ -53,6 +55,7 @@ export function showedOutput(messages: readonly unknown[], promptMessageID: stri
     if (value.info.role !== "assistant" || typeof value.info.id !== "string" || value.info.id <= promptMessageID) {
       return false
     }
+    if (value.info.summary === true) return false
     return value.parts.some((part) => {
       if (!record(part)) return false
       if (part.type === "tool") return true
