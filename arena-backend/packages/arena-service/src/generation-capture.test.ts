@@ -225,6 +225,47 @@ describe("generation capture", () => {
     }
   })
 
+  test("does not retry an OCR routing refusal again and captures both requests", async () => {
+    const store = memoryDb()
+    const sent: string[] = []
+    const refusal = JSON.stringify({
+      error: { code: 404, message: "No endpoints found that support file input", metadata: { model: model.slug } },
+    })
+    const messages = [
+      {
+        role: "user",
+        content: [
+          { type: "file", file: { filename: "report.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" } },
+        ],
+      },
+    ]
+    const send = proxy(store.db, async (_url, init) => {
+      sent.push(await new Response(init?.body).text())
+      return new Response(refusal, { status: 404 })
+    })
+    const response = await send(contestantRequest(messages))
+    expect(response.status).toBe(404)
+    expect(await response.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+    expect(sent).toHaveLength(2)
+    const first = JSON.parse(sent[0]!)
+    expect(first.messages).toEqual(messages)
+    expect(JSON.parse(sent[1]!)).toEqual({ ...first, plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] })
+    const final = await loadGenerationCapture(store.db, "user-1", generationID)
+    expect(final?.verified).toBe(true)
+    expect(JSON.stringify(final?.body)).toBe(sent[1]!)
+    expect(final?.capture.response).toMatchObject({ state: "failed", status: 404, body: refusal })
+    const captures = store.rows("arenaGenerationCaptures")
+    expect(captures).toHaveLength(2)
+    const refused = captures.find((row) => row.generationID !== generationID)
+    expect(refused?.retriedByGenerationID).toBe(generationID)
+    const initial = await loadGenerationCapture(store.db, "user-1", String(refused?.generationID))
+    expect(initial?.verified).toBe(true)
+    expect(JSON.stringify(initial?.body)).toBe(sent[0]!)
+    expect(initial?.capture.response).toMatchObject({ state: "failed", status: 404, body: refusal })
+  })
+
   test.each([400, 429, 500])("stops after one retry and captures its %i refusal", async (status) => {
     const store = memoryDb({ model: gemini })
     let calls = 0

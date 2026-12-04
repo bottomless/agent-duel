@@ -857,7 +857,7 @@ test("complete computed JSON evidence makes one call without a missing-evidence 
     },
   })
   expect(calls).toBe(1)
-  expect(result.promptVersion).toBe("arena-comparison-v15")
+  expect(result.promptVersion).toBe("arena-comparison-v16")
   expect(result.truncated).toBe(false)
   expect(result.omittedArtifacts).toEqual([])
   expect(result.utilityInputManifest.every((item) => !item.truncated)).toBe(true)
@@ -872,6 +872,8 @@ async function summarize(input: {
   transcriptA: string
   transcriptB: string
   earlierFiles?: string[]
+  olderStartA?: string[]
+  olderStartB?: string[]
   files?: Parameters<typeof generate>[0]["files"]
 }) {
   setArenaCredentials({
@@ -1042,4 +1044,23 @@ test("says the attribution rule once more after the timelines", async () => {
   expect(reminder).toContain("## Reminder")
   expect(reminder).toContain("never credit an agent with a change its base patch does not show.")
   expect(prompt.endsWith("does not show.")).toBe(true)
+})
+
+test("tells the report which side started from an older commit and what the base gained since", async () => {
+  const input = {
+    userPrompt: "Build on the open PR",
+    baseToA: gitPatch("after-a"),
+    transcriptA: "Merged the PR and did the task.",
+    transcriptB: "Branched from the PR and did the task.",
+  }
+  const { prompt } = await summarize({ ...input, olderStartB: ["other/lib.ts", "other/added-on-main.ts"] })
+  const start = prompt.indexOf("## Agent B started from an older commit")
+  expect(start).toBeGreaterThan(prompt.indexOf("## File evidence"))
+  expect(start).toBeLessThan(prompt.indexOf("## Visible current-turn timeline A"))
+  const section = prompt.slice(start, prompt.indexOf("## Visible current-turn timeline A"))
+  expect(section).toContain("never credit Agent B with removing or rewriting those changes")
+  expect(section).toContain('"other/lib.ts", "other/added-on-main.ts"')
+  expect(prompt).not.toContain("## Agent A started from an older commit")
+  // A side measured from the base gets no section.
+  expect((await summarize(input)).prompt).not.toContain("started from an older commit")
 })

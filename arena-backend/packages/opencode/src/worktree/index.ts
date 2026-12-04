@@ -17,6 +17,7 @@ import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } fro
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
 import { Effect, Fiber, Layer, Path, Schema, Scope, Context, Semaphore } from "effect"
+import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { ChildProcess } from "effect/process"
 import { FSUtil } from "@opencode/util/fs-util"
 import { AppProcess } from "@opencode/util/process"
@@ -1942,9 +1943,39 @@ export const layer: Layer.Layer<
 
     yield* sweepDataTrash
 
+    const reloadLocks = KeyedMutex.makeUnsafe<string>()
+
+    const hasGitRepo = Effect.fnUntraced(function* (directory: string) {
+      const native = yield* fs.up({ targets: [".git", ".hg"], start: directory, mode: "first" }).pipe(
+        Effect.map((matches) => matches[0]),
+        Effect.orElseSucceed(() => undefined),
+      )
+      if (!native || pathSvc.basename(native) !== ".git") return false
+      const probe = yield* git(["rev-parse", "--show-toplevel"], { cwd: directory })
+      return probe.code === 0 && probe.text.trim().length > 0
+    })
+
+    // A folder opened before `git init` stays cached in LocationServiceMap with `vcs: undefined`
+    // for the lifetime of the server. When Git appears later without an explicit reload, refresh
+    // that directory's Location once before running any worktree operation.
+    const refreshStaleNonGit = Effect.fnUntraced(function* (directory: string) {
+      const ctx = yield* store.load({ directory })
+      if (ctx.project.vcs === "git") return
+      const key = yield* canonical(directory)
+      yield* reloadLocks.withLock(key)(
+        Effect.gen(function* () {
+          const latest = yield* store.load({ directory })
+          if (latest.project.vcs === "git") return
+          if (!(yield* hasGitRepo(directory))) return
+          yield* store.reload({ directory })
+        }),
+      )
+    })
+
     const inCurrentDirectory = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
         const current = yield* CurrentDirectory
+        yield* refreshStaleNonGit(current.directory)
         return yield* store.provide({ directory: current.directory }, effect)
       })
     return Service.of({

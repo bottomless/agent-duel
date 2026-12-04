@@ -58,7 +58,7 @@ function openrouter(options: Partial<ArenaServiceOptions> = {}) {
 }
 
 /**
- * Answers the two collections the proxy touches. `assignmentSets` decides
+ * Answers the collections the proxy touches. `assignmentSets` decides
  * which sets a find returns; `recordMetrics` sees each metrics document the
  * proxy writes.
  */
@@ -66,10 +66,21 @@ function fakeDb(input: {
   readonly assignmentSets: (filter: Record<string, unknown>) => readonly unknown[]
   readonly recordMetrics?: (document: Record<string, unknown>) => void
   readonly calibration?: Map<string, Record<string, unknown>>
+  readonly fileInputSteps?: Map<string, Record<string, unknown>>
 }) {
   const calibration = input.calibration ?? new Map<string, Record<string, unknown>>()
+  const fileInputSteps = input.fileInputSteps ?? new Map<string, Record<string, unknown>>()
   return {
     collection: (name: string) => {
+      if (name === "arenaFileInputSteps") {
+        return {
+          findOne: async (filter: { _id: string }) => fileInputSteps.get(filter._id) ?? null,
+          replaceOne: async (filter: { _id: string }, document: Record<string, unknown>) => {
+            fileInputSteps.set(filter._id, document)
+            return { acknowledged: true, matchedCount: 0, modifiedCount: 0 }
+          },
+        }
+      }
       if (name === "arenaRequestCalibration") {
         return {
           findOne: async (filter: { _id: string }) => calibration.get(filter._id) ?? null,
@@ -99,7 +110,136 @@ function fakeDb(input: {
   } as unknown as ArenaDb
 }
 
+const pdfData = "data:application/pdf;base64,JVBERi0xLjQ="
+const fileRoutingRefusal = { code: 404, message: "No endpoints found that support file input." }
+
+function fileRoutingProxy(fetch: ArenaServiceOptions["fetch"]) {
+  const db = fakeDb({
+    assignmentSets: () => [
+      { userId: "user-1", scopeID: "pdf", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+    ],
+  })
+  const proxy = openrouter({ db: async () => db, fetch })
+  return (route: string, body: Record<string, unknown>) =>
+    proxy(
+      new Request(`https://control.test/api/openrouter/api/v1/${route}`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Arena-Assignment-ID": "opaque-id",
+          "X-Arena-Scope-ID": "pdf",
+        },
+        body: JSON.stringify({ model: "contestant", ...body }),
+      }),
+    )
+}
+
+const chatPdf = {
+  messages: [{ role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }],
+}
+
 describe("OpenRouter proxy", () => {
+  test.each([
+    { route: "chat/completions", body: chatPdf, output: { choices: [{ message: { content: "PDF read" } }] } },
+    {
+      route: "responses",
+      body: { input: [{ role: "user", content: [{ type: "input_file", filename: "paper.pdf", file_data: pdfData }] }] },
+      output: {
+        output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "PDF read" }] }],
+      },
+    },
+  ])("retries a $route PDF routing refusal with OCR on the same assignment", async ({ route, body, output }) => {
+    const sent: Record<string, unknown>[] = []
+    const send = fileRoutingProxy(async (url, init) => {
+      expect(new Request(url).url).toBe(`https://openrouter.ai/api/v1/${route}`)
+      sent.push(JSON.parse(await new Response(init?.body).text()))
+      return sent.length === 1
+        ? Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        : Response.json({ ...output, model: pool[0]!.slug, provider: "Private endpoint" })
+    })
+    const response = await send(route, body)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toEqual(output)
+    expect(sent).toHaveLength(2)
+    expect(sent[0]).toMatchObject({ ...body, model: pool[0]!.slug, provider: pool[0]!.routing })
+    expect(sent[0]).not.toHaveProperty("plugins")
+    expect(sent[1]).toEqual({ ...sent[0], plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] })
+  })
+
+  test.each([
+    {
+      name: "image-only input",
+      body: {
+        messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "https://x.test/scan.png" } }] }],
+      },
+      status: 404,
+      error: fileRoutingRefusal,
+    },
+    {
+      name: "non-PDF file input",
+      body: {
+        messages: [
+          {
+            role: "user",
+            content: [{ type: "file", file: { filename: "paper.pdf", file_data: "data:text/plain;base64,ABC=" } }],
+          },
+        ],
+      },
+      status: 404,
+      error: fileRoutingRefusal,
+    },
+    {
+      name: "another 404",
+      body: chatPdf,
+      status: 404,
+      error: { code: 404, message: "No endpoints found for private model." },
+    },
+    {
+      name: "quoted routing refusal",
+      body: chatPdf,
+      status: 404,
+      error: { code: 404, message: `Provider returned error: ${fileRoutingRefusal.message}` },
+    },
+    { name: "non-routing status", body: chatPdf, status: 429, error: fileRoutingRefusal },
+    {
+      name: "content refusal",
+      body: chatPdf,
+      status: 404,
+      error: { ...fileRoutingRefusal, type: "content_policy_violation" },
+    },
+  ])("does not start OCR on $name", async ({ body, status, error }) => {
+    let calls = 0
+    const send = fileRoutingProxy(async () => {
+      calls++
+      return Response.json({ error }, { status })
+    })
+    const response = await send("chat/completions", body)
+    expect(calls).toBe(1)
+    expect(response.status).toBe(status)
+    expect(await response.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+  })
+
+  test("does not retry a file routing message received in a stream after output", async () => {
+    let calls = 0
+    const send = fileRoutingProxy(async () => {
+      calls++
+      return new Response(
+        `data: {"choices":[{"delta":{"content":"First answer"}}]}\n\ndata: ${JSON.stringify({ error: fileRoutingRefusal })}\n\n`,
+        { headers: { "Content-Type": "text/event-stream" } },
+      )
+    })
+    const response = await send("chat/completions", { ...chatPdf, stream: true })
+    expect(response.status).toBe(200)
+    const text = await response.text()
+    expect(text).toBe(
+      'data: {"choices":[{"delta":{"content":"First answer"}}]}\n\n' +
+        'data: {"error":{"message":"Arena contestant request failed","type":"arena_upstream_error"}}\n\n',
+    )
+    expect(calls).toBe(1)
+  })
+
   test.each([
     {
       route: "chat/completions",
@@ -916,6 +1056,417 @@ describe("OpenRouter proxy", () => {
       expect(body?.input).toEqual([item])
     },
   )
+
+  test("keeps reasoning pins until file input is refused, then drops them and remembers it", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    const details = [
+      { type: "reasoning.encrypted", data: "upstream-pin", format: "unknown", id: "rs_upstream" },
+      { type: "reasoning.text", text: "Private thought", index: 0 },
+    ]
+    const sent: Record<string, unknown>[] = []
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        const pinned = JSON.stringify(body.messages ?? []).includes("upstream-pin")
+        if (pinned && JSON.stringify(body.messages).includes('"type":"file"')) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
+        return Response.json({
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: details } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as {
+      choices: { message: { reasoning_details: unknown[] } }[]
+    }
+    const assistant = {
+      role: "assistant",
+      content: "ok",
+      reasoning_details: first.choices[0]!.message.reasoning_details,
+    }
+    const file = {
+      role: "user",
+      content: [
+        { type: "text", text: "Attached media from tool result:" },
+        { type: "file", file: { filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" } },
+      ],
+    }
+    sent.length = 0
+    // The first file request goes out with its pin. Only the refusal drops it.
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: details }, file],
+      [{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file],
+    ])
+    expect(sent[1]).not.toHaveProperty("plugins")
+    // The side's next file request skips the refused attempt.
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: [details[1]] }, file],
+    ])
+    // A request without a file part keeps the pin, and an image is not file input.
+    const plain = { role: "user", content: "continue" }
+    const image = { role: "user", content: [{ type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] }
+    sent.length = 0
+    await (await invoke([assistant, plain])).text()
+    await (await invoke([assistant, image])).text()
+    expect(sent.map((body) => body.messages)).toEqual([
+      [{ role: "assistant", content: "ok", reasoning_details: details }, plain],
+      [{ role: "assistant", content: "ok", reasoning_details: details }, image],
+    ])
+  })
+
+  test("asks for OCR after a refusal without reasoning, and starts there on the side's next call", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    const item = { type: "reasoning", id: "rs_private", summary: [], encrypted_content: "upstream-pin" }
+    const sent: Record<string, unknown>[] = []
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        if (JSON.stringify(body.input ?? []).includes("input_file") && !body.plugins) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
+        return Response.json({ id: "private-response", output: [item] })
+      },
+    })
+    const invoke = (input: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/responses", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", input }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as { output: unknown[] }
+    const file = {
+      role: "user",
+      content: [
+        { type: "input_text", text: "Attached media from tool result:" },
+        { type: "input_file", filename: "paper.pdf", file_data: "data:application/pdf;base64,JVBERi0xLjQ=" },
+      ],
+    }
+    const ocr = [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }]
+    sent.length = 0
+    expect((await invoke([...first.output, file])).status).toBe(200)
+    expect(sent).toHaveLength(3)
+    expect(sent[0]!.input).toEqual([item, file])
+    expect(sent[1]!.input).toEqual([file])
+    expect(sent[1]).not.toHaveProperty("plugins")
+    expect(sent[2]).toEqual({ ...sent[1], plugins: ocr })
+    sent.length = 0
+    expect((await invoke([...first.output, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.input).toEqual([file])
+    expect(sent[0]!.plugins).toEqual(ocr)
+  })
+
+  test("sends a file request whose history holds signatures from two Gemini providers", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let provider = "Google"
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        sent.push(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>)
+        return Response.json({
+          provider,
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "ok",
+                reasoning_details: [
+                  { type: "reasoning.encrypted", data: `sig-${provider}`, format: "google-gemini-v1" },
+                ],
+              },
+            },
+          ],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const answer = async (messages: unknown[]) => {
+      const body = (await (await invoke(messages)).json()) as { choices: { message: Record<string, unknown> }[] }
+      return body.choices[0]!.message
+    }
+    const vertex = await answer([{ role: "user", content: "hi" }])
+    provider = "Google AI Studio"
+    const studio = await answer([{ role: "user", content: "hi" }])
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    // Without a file part, two signers still cannot be routed.
+    expect((await invoke([vertex, studio, { role: "user", content: "go on" }])).status).toBe(400)
+    sent.length = 0
+    expect((await invoke([vertex, studio, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.provider).toEqual(gemini.routing)
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
+  })
+
+  test("drops Gemini text signatures too, so a file request with two signers goes out unpinned", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let provider = "Google"
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        sent.push(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>)
+        const detail =
+          provider === "Google"
+            ? { type: "reasoning.text", text: "thought", signature: "sig-vertex", format: "google-gemini-v1" }
+            : { type: "reasoning.encrypted", data: "sig-studio", format: "google-gemini-v1" }
+        return Response.json({
+          provider,
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: [detail] } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const answer = async (messages: unknown[]) => {
+      const body = (await (await invoke(messages)).json()) as { choices: { message: Record<string, unknown> }[] }
+      return body.choices[0]!.message
+    }
+    const vertex = await answer([{ role: "user", content: "hi" }])
+    provider = "Google AI Studio"
+    const studio = await answer([{ role: "user", content: "hi" }])
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    sent.length = 0
+    expect((await invoke([vertex, studio, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.provider).toEqual(gemini.routing)
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
+    expect(JSON.stringify(sent[0]!.messages)).toContain("thought")
+  })
+
+  test("sends a refused Claude file request to OCR with its reasoning, and starts there next time", async () => {
+    const claude = { ...pool[0]!, slug: "anthropic/claude-opus-5-5", canonicalSlug: "anthropic/claude-opus-5-5" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: claude }] },
+      ],
+    })
+    const details = [{ type: "reasoning.encrypted", data: "redacted-thinking", format: "anthropic-claude-v1" }]
+    const sent: Record<string, unknown>[] = []
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        if (JSON.stringify(body.messages ?? []).includes('"type":"file"') && !body.plugins) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
+        return Response.json({
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: details } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as { choices: { message: Record<string, unknown> }[] }
+    const assistant = {
+      role: "assistant",
+      content: "ok",
+      reasoning_details: first.choices[0]!.message.reasoning_details,
+    }
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    const ocr = [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }]
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.messages).toEqual(sent[0]!.messages)
+    expect(JSON.stringify(sent[1]!.messages)).toContain("redacted-thinking")
+    expect(sent[1]!.plugins).toEqual(ocr)
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0]!.messages)).toContain("redacted-thinking")
+    expect(sent[0]!.plugins).toEqual(ocr)
+  })
+
+  test("remembers no step when the retry that would prove it fails", async () => {
+    let ocrStatus = 503
+    const sent: Record<string, unknown>[] = []
+    const send = fileRoutingProxy(async (_url, init) => {
+      const body = JSON.parse(await new Response(init?.body).text()) as Record<string, unknown>
+      sent.push(body)
+      if (!body.plugins) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+      return ocrStatus === 200
+        ? Response.json({ choices: [{ message: { content: "PDF read" } }] })
+        : Response.json({ error: { code: ocrStatus, message: "busy" } }, { status: ocrStatus })
+    })
+    expect((await send("chat/completions", chatPdf)).status).toBe(503)
+    sent.length = 0
+    ocrStatus = 200
+    expect((await send("chat/completions", chatPdf)).status).toBe(200)
+    // Nothing was remembered, so the side starts with its normal request again.
+    expect(sent.map((body) => body.plugins)).toEqual([
+      undefined,
+      [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }],
+    ])
+    sent.length = 0
+    expect((await send("chat/completions", chatPdf)).status).toBe(200)
+    expect(sent).toHaveLength(1)
+  })
+
+  test("runs Gemini's tool-result rewrite after a file retry when the retry needs it", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    const plainToolResult = { role: "tool", tool_call_id: "call-1", content: "file listing" }
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        const text = JSON.stringify(body.messages ?? [])
+        if (text.includes("sig-")) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        if (text.includes('"content":"file listing"')) {
+          return Response.json(
+            {
+              error: {
+                code: 400,
+                message: "Provider returned error",
+                metadata: {
+                  provider_name: "Google AI Studio",
+                  raw: JSON.stringify({
+                    error: { code: 400, status: "INVALID_ARGUMENT", message: "Request contains an invalid argument." },
+                  }),
+                },
+              },
+            },
+            { status: 400 },
+          )
+        }
+        return Response.json({
+          provider: "Google",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "ok",
+                reasoning_details: [{ type: "reasoning.encrypted", data: "sig-vertex", format: "google-gemini-v1" }],
+              },
+            },
+          ],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([{ role: "user", content: "hi" }])).json()) as {
+      choices: { message: Record<string, unknown> }[]
+    }
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    sent.length = 0
+    const response = await invoke([file, first.choices[0]!.message, plainToolResult])
+    expect(response.status).toBe(200)
+    expect(sent).toHaveLength(3)
+    expect(JSON.stringify(sent[2]!.messages)).toContain(JSON.stringify(JSON.stringify({ output: "file listing" })))
+  })
+
+  test("removes file-parser annotations from JSON and streamed answers, and keeps other annotations", async () => {
+    const fileNote = { type: "file", file: { hash: "parsed-hash", name: "paper.pdf", content: [{ type: "text" }] } }
+    const citation = { type: "url_citation", url_citation: { url: "https://example.test" } }
+    let stream = false
+    const send = fileRoutingProxy(async () =>
+      stream
+        ? new Response(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "PDF", annotations: [fileNote] } }] })}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : Response.json({ choices: [{ message: { content: "PDF read", annotations: [fileNote, citation] } }] }),
+    )
+    const json = (await (await send("chat/completions", chatPdf)).json()) as { choices: { message: unknown }[] }
+    expect(json.choices[0]!.message).toEqual({ content: "PDF read", annotations: [citation] })
+    stream = true
+    const text = await (await send("chat/completions", { ...chatPdf, stream: true })).text()
+    expect(text).toContain('"content":"PDF"')
+    expect(text).not.toContain("parsed-hash")
+  })
 
   test.each([1, 4096])(
     "reads SSE lines split across %i-byte chunks",
@@ -2250,6 +2801,7 @@ describe("OpenRouter proxy", () => {
       { models: ["other/model"] },
       { route: "fallback" },
       { plugins: [{ id: "web" }] },
+      { ...chatPdf, plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] },
       { tools: [{ type: "web_search" }] },
     ]) {
       expect((await invoke(extra)).status).toBe(400)

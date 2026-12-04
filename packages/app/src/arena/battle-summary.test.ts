@@ -30,6 +30,7 @@ import {
   canRequestBattleDiff,
   canReviewBattle,
   hasBattleDiff,
+  shownBattleComparability,
 } from "./comparison-visibility";
 import { comparisonDiff, threeWayFile } from "./review-fixtures.test-helpers";
 import {
@@ -715,6 +716,35 @@ describe("battleReviewPhase", () => {
         run("complete", "b1"),
       ).kind,
     ).toBe("none");
+  });
+});
+
+describe("shownBattleComparability", () => {
+  type Snapshot = NonNullable<Parameters<typeof shownBattleComparability>[0]>;
+  const snapshot = (a: ArenaRun["runState"], b: ArenaRun["runState"]) =>
+    ({
+      runs: [
+        { side: "a", runState: a },
+        { side: "b", runState: b },
+      ],
+    }) as Snapshot;
+
+  // Show battle read the missing runs as unfinished and said both agents failed (#313).
+  it("waits for the battle instead of calling it unfinished while it loads", () => {
+    expect(shownBattleComparability(undefined, false)).toBe("loading");
+    expect(shownBattleComparability(undefined, true)).toBe("loading");
+  });
+
+  it("compares once both sides settled, however each ended", () => {
+    expect(shownBattleComparability(snapshot("complete", "complete"), false)).toBe("comparable");
+    expect(shownBattleComparability(snapshot("complete", "stopped"), true)).toBe("comparable");
+    expect(shownBattleComparability(snapshot("complete", "error"), false)).toBe("comparable");
+  });
+
+  it("names why a loaded battle has nothing to compare", () => {
+    expect(shownBattleComparability(snapshot("complete", "pending"), true)).toBe("decided_early");
+    expect(shownBattleComparability(snapshot("complete", "pending"), false)).toBe("unfinished");
+    expect(shownBattleComparability({ runs: [] }, false)).toBe("unfinished");
   });
 });
 

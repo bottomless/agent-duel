@@ -34,6 +34,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { MessageOuterSpacingProvider, UserMessage } from "@/components/message";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ArenaRunThread } from "./run-thread";
+import { ArenaWorkingInRow } from "./working-in-row";
 import { ArenaRunTaskFooter } from "./task-progress-card";
 import { openArenaWorktreeChanges } from "./explorer-selection";
 import { ARENA_RUN_META_HEIGHT, ArenaRunMeta } from "./run-meta";
@@ -67,6 +68,7 @@ import { useRevealInStream } from "@/agent-stream/reveal-position";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { arenaPromptAttachmentPills } from "./prompt-attachment-pills";
 import { arenaPromptImages } from "./prompt-images";
+import { ArenaStickyTopProvider } from "./sticky-top";
 import type { StartingArenaBattle } from "./use-arena-session";
 
 type ArenaPaneView = ArenaSide | "both";
@@ -322,6 +324,7 @@ function BattlePane({
   onPaneViewChange,
   inlineHeader,
   jumpRef,
+  showWorkingIn,
 }: {
   serverId: string;
   workspaceId: string;
@@ -330,6 +333,8 @@ function BattlePane({
   turnId: string;
   side: ArenaSide;
   run: ArenaRun | undefined;
+  /** The thread opens with the side's folder until the vote, which removes or moves it. */
+  showWorkingIn: boolean;
   /** Stacked panes head themselves; side by side, the sticky row above both heads them. */
   inlineHeader: boolean;
   jumpRef: MutableRefObject<JumpToMessage | null>;
@@ -516,6 +521,20 @@ function BattlePane({
       dispatched ? <ArenaRunRetry run={dispatched} serverId={serverId} agentId={agentId} /> : null,
     [dispatched, serverId, agentId],
   );
+  const worktree = dispatched?.worktree;
+  const workingIn = useMemo(
+    () =>
+      showWorkingIn && worktree ? (
+        <ArenaWorkingInRow
+          serverId={serverId}
+          workspaceId={workspaceId}
+          agentId={agentId}
+          side={side}
+          worktree={worktree}
+        />
+      ) : null,
+    [showWorkingIn, worktree, serverId, workspaceId, agentId, side],
+  );
   // The sticky header row above both panes reaches this pane's thread through the ref.
   useEffect(() => {
     jumpRef.current = jumpToMessage;
@@ -564,6 +583,7 @@ function BattlePane({
                 <ArenaPauseFollowProvider value={pauseFollow}>
                   <ArenaRunThread
                     run={dispatched}
+                    leading={workingIn}
                     stoppedByEarlyPick={stoppedByEarlyPick}
                     queuedSteers={queuedSteers}
                     retry={retry}
@@ -657,6 +677,7 @@ function BattlePanes({
   onPermissionResponse,
   paneView,
   onPaneViewChange,
+  onHeadersHeight,
 }: {
   serverId: string;
   workspaceId: string;
@@ -664,7 +685,7 @@ function BattlePanes({
   turnId: string;
   runA: ArenaRun | undefined;
   runB: ArenaRun | undefined;
-  turn: Pick<ArenaHistoryItem, "selectedEarly" | "appliedSide"> | undefined;
+  turn: Pick<ArenaHistoryItem, "selectedEarly" | "appliedSide" | "resolution"> | undefined;
   maxHeight: number;
   respondingA: RespondingIds;
   respondingB: RespondingIds;
@@ -680,9 +701,18 @@ function BattlePanes({
   ) => void;
   paneView: ArenaPaneView;
   onPaneViewChange: (value: ArenaPaneView) => void;
+  /** The stuck headings' height, which the review's own sticky rows stop under; 0 when stacked. */
+  onHeadersHeight: (height: number) => void;
 }) {
   const { width, onLayout } = useContainerWidth();
   const stacked = width > 0 && width < STACKED_PANES_BREAKPOINT;
+  const onHeadersLayout = useCallback(
+    (event: LayoutChangeEvent) => onHeadersHeight(Math.ceil(event.nativeEvent.layout.height)),
+    [onHeadersHeight],
+  );
+  useEffect(() => {
+    if (stacked) onHeadersHeight(0);
+  }, [onHeadersHeight, stacked]);
   const panesRef = useRef<View>(null);
   const headersRef = useRef<View>(null);
   const revealInStream = useRevealInStream();
@@ -766,6 +796,7 @@ function BattlePanes({
           ref={headersRef}
           collapsable={false}
           style={[styles.paneHeaders, stickyHeaderStyle]}
+          onLayout={onHeadersLayout}
           testID="arena-pane-headers"
         >
           <View style={[styles.paneHeaderCell, paneView === "b" && styles.paneHidden]}>
@@ -802,6 +833,7 @@ function BattlePanes({
           showDivider={false}
           paneView={paneView}
           onPaneViewChange={onPaneViewChange}
+          showWorkingIn={!turn?.resolution}
         />
         <BattlePane
           serverId={serverId}
@@ -823,6 +855,7 @@ function BattlePanes({
           onPaneViewChange={onPaneViewChange}
           inlineHeader={stacked}
           jumpRef={jumpRefB}
+          showWorkingIn={!turn?.resolution}
         />
       </View>
     </>
@@ -920,6 +953,7 @@ export function ArenaBattleView({
     [promptAttachments, promptImages.length],
   );
   const [paneView, setPaneView] = useArenaPaneView(turn?.index);
+  const [paneHeadersHeight, setPaneHeadersHeight] = useState(0);
   const bothFinal = runsAreFinal(runA, runB);
   // Observes the review stores and the window; emits nothing into React state,
   // so the card renders exactly as it did without it. It starts with the first
@@ -1015,6 +1049,7 @@ export function ArenaBattleView({
             onPermissionResponse={actions.replyPermission}
             paneView={paneView}
             onPaneViewChange={setPaneView}
+            onHeadersHeight={setPaneHeadersHeight}
           />
           {snapshot.chat.blockedReason ? (
             <View style={styles.rootSection}>
@@ -1031,21 +1066,24 @@ export function ArenaBattleView({
               <ArenaTransitionRow transition={turn.transition} />
             </View>
           ) : null}
-          <View style={styles.reviewSection}>
-            <ArenaLiveReview
-              serverId={serverId}
-              agentId={agentId}
-              snapshot={snapshot}
-              actions={actions}
-            />
-          </View>
-          <View accessible accessibilityLiveRegion="polite">
-            {turn.resolution ? (
-              <View style={styles.reviewSection}>
-                <ArenaBattleOutcome item={turn} />
-              </View>
-            ) : null}
-          </View>
+          {/* The review's file rows stick under the pane headings, which stay stuck through it. */}
+          <ArenaStickyTopProvider value={paneHeadersHeight}>
+            <View style={styles.reviewSection}>
+              <ArenaLiveReview
+                serverId={serverId}
+                agentId={agentId}
+                snapshot={snapshot}
+                actions={actions}
+              />
+            </View>
+            <View accessible accessibilityLiveRegion="polite">
+              {turn.resolution ? (
+                <View style={styles.reviewSection}>
+                  <ArenaBattleOutcome item={turn} />
+                </View>
+              ) : null}
+            </View>
+          </ArenaStickyTopProvider>
         </BattleCard>
       ) : null}
       {resolving ? (

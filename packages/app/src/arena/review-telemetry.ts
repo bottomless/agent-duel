@@ -19,6 +19,11 @@ import { useArenaReviewStore, type ArenaReviewState } from "./review-state";
  */
 
 const FLUSH_INTERVAL_MS = 15_000;
+// What the reader does to scroll, and how long after it a scroll is still theirs: a keyed or
+// flung scroll eases on for a moment after the input that started it. One second is a guess.
+const READER_INPUTS = ["wheel", "touchmove", "keydown", "pointermove"] as const;
+const READER_SCROLL_MS = 1000;
+const SCROLL_KEYS = new Set([" ", "PageDown", "PageUp", "ArrowDown", "ArrowUp", "Home", "End"]);
 // A failed flush is retried, so the buffer has to have a ceiling. Past this the
 // oldest events go: a truncated review is worth more than an unbounded buffer.
 const BUFFER_LIMIT = ARENA_REVIEW_FLUSH_LIMIT * 2;
@@ -217,24 +222,50 @@ export function useArenaReviewTelemetry({
       current.push({ type: "early_pick.hovered", side: earlySide });
     };
 
-    // How far down a diff the reader actually got. Reported as new ground only, in
-    // 5% steps, so a long read is bounded at twenty events per file rather than one
-    // per frame. Scroll does not bubble, hence the capture listener. Several diffs
-    // can be open at once, so the scroll belongs to the file its viewer names, and
-    // only a diff inside this battle's review counts: an archived battle's diff in
-    // the side panel is the same viewer.
+    // How far down a diff the reader actually got. The diffs have no scroll of their own, so a
+    // scroll of the chat measures each of this battle's open diffs against the chat's height: 0
+    // with a diff's top at the top of the view, 1 with its end at the bottom. A diff that fits in
+    // the view takes no scrolling and reports nothing, as one that fitted in its own box did.
+    // Reported as new ground only, in 5% steps, so a long read is bounded at twenty events per
+    // file rather than one per frame. Scroll does not bubble, hence the capture listener. Only
+    // this battle's review counts: an archived battle's diff in the chat is the same viewer.
+    // The chat also scrolls on its own (opening at its end, following output, holding a row in
+    // place), so only a scroll soon after the reader's wheel, touch, key or drag counts.
     const deepest = new Map<string, number>();
+    let readerScrollUntil = 0;
+    const onReaderInput = (event: Event) => {
+      if (event.type === "pointermove" && (event as PointerEvent).buttons === 0) return;
+      if (event.type === "keydown" && !SCROLL_KEYS.has((event as KeyboardEvent).key)) return;
+      readerScrollUntil = Date.now() + READER_SCROLL_MS;
+    };
+    let review: Element | null = null;
+    const reviewIn = (scroller: HTMLElement) => {
+      if (!review?.isConnected) {
+        review =
+          Array.from(document.querySelectorAll("[data-review-turn]")).find(
+            (element) => element.getAttribute("data-review-turn") === turnId,
+          ) ?? null;
+      }
+      return review && scroller.contains(review) ? review : null;
+    };
     const onScroll = (event: Event) => {
-      const el = event.target as HTMLElement | null;
-      if (el?.getAttribute?.("data-testid") !== "arena-inline-diff") return;
-      if (el.closest("[data-review-turn]")?.getAttribute("data-review-turn") !== turnId) return;
-      const file = el.getAttribute("data-diff-file");
-      if (!file) return;
-      const travel = el.scrollHeight - el.clientHeight;
-      const depth = travel <= 0 ? 1 : Math.min(1, Math.max(0, el.scrollTop / travel));
-      if (depth <= (deepest.get(file) ?? 0) + 0.05) return;
-      deepest.set(file, depth);
-      current.push({ type: "diff.scrolled", file, depth });
+      if (Date.now() > readerScrollUntil) return;
+      const scroller = event.target;
+      if (!(scroller instanceof HTMLElement)) return;
+      const shown = reviewIn(scroller);
+      if (!shown) return;
+      const view = scroller.getBoundingClientRect();
+      for (const viewer of shown.querySelectorAll('[data-testid="arena-inline-diff"]')) {
+        const file = viewer.getAttribute("data-diff-file");
+        if (!file) continue;
+        const box = viewer.getBoundingClientRect();
+        const travel = box.height - view.height;
+        if (travel <= 0) continue;
+        const depth = Math.min(1, Math.max(0, (view.top - box.top) / travel));
+        if (depth <= (deepest.get(file) ?? 0) + 0.05) continue;
+        deepest.set(file, depth);
+        current.push({ type: "diff.scrolled", file, depth });
+      }
     };
 
     const onFocus = () => current.push({ type: "window.focus" });
@@ -245,6 +276,8 @@ export function useArenaReviewTelemetry({
     window.addEventListener("blur", onBlur);
     document.addEventListener("pointerover", onPointerOver, { passive: true });
     document.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    for (const type of READER_INPUTS)
+      document.addEventListener(type, onReaderInput, { capture: true, passive: true });
     const onVisibility = () => {
       if (document.visibilityState === "hidden") current.flush();
     };
@@ -257,6 +290,8 @@ export function useArenaReviewTelemetry({
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("pointerover", onPointerOver);
       document.removeEventListener("scroll", onScroll, { capture: true });
+      for (const type of READER_INPUTS)
+        document.removeEventListener(type, onReaderInput, { capture: true });
       document.removeEventListener("visibilitychange", onVisibility);
       unsubscribeReview();
       unsubscribeLayout();

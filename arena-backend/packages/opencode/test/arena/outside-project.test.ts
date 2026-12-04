@@ -802,7 +802,8 @@ describe("a command Core's shell scanner cannot read", () => {
         ShellPermissions.requests({} as never, {
           command,
           program: "bash",
-          target: { absolute: project } as never,
+          // Since 2.4.4 the scan reads the target environment for `~` and path rules.
+          target: { absolute: project, environment: { local: true, path } } as never,
           policy: Effect.succeed(PermissionPolicy.fromRules([])),
         }),
       )
@@ -819,13 +820,11 @@ describe("a command Core's shell scanner cannot read", () => {
     }
   }
 
-  it("refuses a contestant, as before OpenCode 2.4", async () => {
+  it("runs it for a contestant, as the battle shell check does with a command it cannot read", async () => {
     const evaluate = await install("battle")
-    const result = await evaluate("alias p=true; p")
-    expect(result.effect).toBe("deny")
-    expect(result.message).toContain("cannot analyze (dynamic-execution)")
-    expect((await evaluate("if true; then echo a")).message).toContain("Close every if")
-    expect((await evaluate("ls -la")).effect).toBe("allow")
+    expect(await evaluate("alias p=true; p")).toEqual({ effect: "allow", message: undefined })
+    expect(await evaluate("if true; then echo a")).toEqual({ effect: "allow", message: undefined })
+    expect(await evaluate("ls -la")).toEqual({ effect: "allow", message: undefined })
   })
 
   it("asks with Battle off under Ask before tools, and runs under auto-accept", async () => {

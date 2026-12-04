@@ -1,6 +1,7 @@
 import {
   AssistantMessage,
   Message,
+  TextPart,
   ToolMessage,
   UserMessage,
   type ContentPart,
@@ -357,7 +358,7 @@ function replaced(message: Message, notes: ReadonlyMap<string, string>, index: n
   }
   const note = (partIndex: number) => {
     const text = notes.get(`${index}:${partIndex}`)
-    return text === undefined ? undefined : Message.text(text)
+    return text === undefined ? undefined : TextPart.make(text)
   }
   // Each role has its own message class with its own part types.
   switch (message.role) {

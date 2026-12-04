@@ -349,7 +349,9 @@ untouched. Forging either makes a background resume look like the user read a wo
 agent worked in it just now, which rewrites the sidebar timestamp permanently — persisted
 `updatedAt` is what workspace `statusEnteredAt` is re-derived from on the next daemon start.
 Reloading a timeline from provider history, as opening an Arena chat does for its winner, moves
-the last-activity time only when the timeline changed.
+the last-activity time only when the timeline changed. Setting the model or thinking option an
+agent already has, as opening a chat with Battle off does for its size, leaves it too, and so does
+the provider's event reporting that unchanged choice.
 
 The `failed` bucket follows unread `error` attention, not lifecycle status. An agent stays `error`
 until its next turn starts, so reading the chat dismisses the red dot the same way it dismisses the

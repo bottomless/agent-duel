@@ -8,13 +8,13 @@ import { prepareEvidence, type ComparisonFileFact } from "./comparison-evidence"
 // first choice here and the model that answered in `resolvedModel`.
 export const model = utilityModels[0].id
 export const provider = utilityModels[0].provider
-export const promptVersion = "arena-comparison-v15"
+export const promptVersion = "arena-comparison-v16"
 
 // The caps add up to one budget. Qwen on Cerebras lists a 65,536-token window; it accepted a
 // 51,909-token prompt, and OpenRouter refused one of about 62,000 for its length. Summaries run
 // 3.3 to 3.9 characters a token. The prompt, the file evidence (64,000, `comparison-evidence.ts`),
-// two timelines, the instructions and the earlier-files list come to about 160,000 characters at
-// most, so at most about 48,000 tokens. The longest report with its reasoning has used under
+// two timelines, the instructions and the file lists come to about 165,000 characters at most, so
+// at most about 50,000 tokens. The longest report with its reasoning has used under
 // 3,000. A denser input that still overflows is refused and falls back to DeepSeek on Baseten,
 // whose window is 1,048,576 tokens.
 const MAX_PROMPT_CHARS = 12_000
@@ -35,8 +35,9 @@ const MAX_RETRY_AFTER_MS = 30_000
 // How often a wait between attempts checks whether the turn was decided meanwhile.
 const DECIDED_POLL_MS = 1_000
 const MAX_TITLE_CHARS = 80
-// The list of files a chat changed before the turn is a hint for reading recaps, not evidence to
-// weigh, so a long chat's list stops here and says how many more there are.
+// The lists of files a chat changed before the turn, and of files the base changed after a side's
+// older start, are hints for reading the evidence, not evidence to weigh, so a long list stops here
+// and says how many more there are.
 const MAX_EARLIER_FILES = 40
 const MAX_EARLIER_FILES_CHARS = 2_000
 const encoder = new TextEncoder()
@@ -66,6 +67,12 @@ type Input = {
   readonly userAttachments?: string
   /** Files that differ between the chat's first base and this turn's, from `ArenaGit.changedBetweenBases`. */
   readonly earlierFiles?: readonly string[]
+  /**
+   * Present for a side whose changes are measured from an older commit than the base
+   * (`FinalizedResult.changesFrom`): the files the base changed since that commit.
+   */
+  readonly olderStartA?: readonly string[]
+  readonly olderStartB?: readonly string[]
   readonly baseCommit: string
   readonly aCommit: string
   readonly bCommit: string
@@ -112,23 +119,53 @@ function boundedTimeline(value: string) {
  */
 function earlierSection(input: Pick<Input, "earlierFiles" | "files">) {
   const changedNow = new Set(input.files.map((fact) => fact.file))
-  const earlier = (input.earlierFiles ?? []).filter((file) => !changedNow.has(file))
+  const listed = fileList((input.earlierFiles ?? []).filter((file) => !changedNow.has(file)))
+  if (!listed) return []
+  return [
+    "## Files changed earlier in this chat",
+    "Computed from git. These files were changed before this turn and are part of the base. Neither agent changed them in this turn:",
+    listed,
+    "",
+  ]
+}
+
+/**
+ * A side that moved to a branch whose history leaves the base's, such as an open PR's tip, is
+ * measured from where the two histories meet. Its result lacks what the base gained since, and the
+ * A/B differences show that; naming those files keeps the report from crediting the side with
+ * removing work it never had.
+ */
+function olderStartSection(input: Pick<Input, "olderStartA" | "olderStartB">) {
+  return (
+    [
+      ["A", input.olderStartA],
+      ["B", input.olderStartB],
+    ] as const
+  ).flatMap(([side, files]) => {
+    if (!files) return []
+    const listed = fileList(files)
+    return [
+      `## Agent ${side} started from an older commit`,
+      `Computed from git. Agent ${side}'s result is built on an older commit than the base, and its base patch shows its changes from that commit. Its result lacks what the base changed after that commit because of where it started, not because it edited those files: never credit Agent ${side} with removing or rewriting those changes. You may say its result is built on an older commit.`,
+      ...(listed ? ["Files the base changed after that commit:", listed] : []),
+      "",
+    ]
+  })
+}
+
+/** Quoted file names up to the list caps, with how many more there are. */
+function fileList(files: readonly string[]) {
   const listed: string[] = []
   let chars = 0
-  for (const file of earlier.slice(0, MAX_EARLIER_FILES)) {
+  for (const file of files.slice(0, MAX_EARLIER_FILES)) {
     const name = JSON.stringify(file)
     if (chars + name.length > MAX_EARLIER_FILES_CHARS) break
     listed.push(name)
     chars += name.length + 2
   }
-  if (!listed.length) return []
-  const more = earlier.length - listed.length
-  return [
-    "## Files changed earlier in this chat",
-    "Computed from git. These files were changed before this turn and are part of the base. Neither agent changed them in this turn:",
-    `${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}`,
-    "",
-  ]
+  if (!listed.length) return ""
+  const more = files.length - listed.length
+  return `${listed.join(", ")}${more > 0 ? `, and ${more} more` : ""}`
 }
 
 function number(value: unknown) {
@@ -352,6 +389,7 @@ export async function generate(input: Input) {
     evidence.text,
     "",
     ...earlierSection(input),
+    ...olderStartSection(input),
     "## Visible current-turn timeline A",
     transcriptA.value,
     "",

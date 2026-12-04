@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 import { existsSync } from "node:fs"
 import { AISDK } from "@opencode/core/aisdk"
-import { ai, LLMClient, Media, Message } from "@opencode/ai/effect"
+import { ai, AI, Media, MediaPart, Message, TextPart } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { FetchHttpClient } from "effect/http"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
@@ -37,6 +37,7 @@ import {
   setArenaAutoAccept,
 } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
+import { MODEL_HEADER_TIMEOUT_MS, MODEL_IDLE_TIMEOUT_MS } from "@/arena/model-idle"
 import { failedAnswer } from "@/arena/session-runtime/projection"
 import { SessionRetry } from "@/session/retry"
 import { contestant } from "@/arena/model-profile"
@@ -66,9 +67,9 @@ describe("Arena v2 engine runtime", () => {
       system: [{ type: "text", text: "You are a contestant." }],
       messages: [
         Message.user([
-          Message.text("Look at screenshot.png and describe it."),
-          Message.media(Media.base64(base64, "image/png"), { filename: "pasted.png" }),
-          Message.media(Media.bytes(new Uint8Array(png), "image/png"), { filename: "bytes.png" }),
+          TextPart.make("Look at screenshot.png and describe it."),
+          MediaPart.make(Media.base64(base64, "image/png"), { filename: "pasted.png" }),
+          MediaPart.make(Media.bytes(new Uint8Array(png), "image/png"), { filename: "bytes.png" }),
         ]),
         Message.assistant([{ type: "tool-call", id: "call_1", name: "read", input: { filePath: "screenshot.png" } }]),
         Message.tool({
@@ -271,7 +272,7 @@ describe("Arena v2 engine runtime", () => {
     let subagentExecute: ((input: unknown, call: { sessionID: string }) => Effect.Effect<unknown>) | undefined
     const noOp = () => Effect.succeed(registrations)
     const aisdkLayer = AISDK.locationLayer
-    const clientLayer = LLMClient.layer.pipe(
+    const clientLayer = AI.layer.pipe(
       Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
     )
     const run = Effect.gen(function* () {
@@ -504,7 +505,7 @@ describe("Arena v2 engine runtime", () => {
         model,
         system: contextEvent.system,
         messages: [...contextEvent.messages, Message.user("hello")],
-        headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }),
+        http: { headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }) },
       })
       yield* request.pipe(Stream.runDrain, Effect.provide(clientLayer))
     }).pipe(Effect.provide(aisdkLayer), Effect.scoped)
@@ -532,6 +533,13 @@ describe("Arena v2 engine runtime", () => {
     expect(request.headers.get("x-arena-generation-classification")).toBe("generation")
     expect(request.headers.get("x-arena-request-id")).toMatch(/^[0-9a-f-]{36}$/)
     expect(request.headers.get("authorization")).toBe("Bearer arena-local-proxy")
+  })
+
+  // Gemini writes a large tool call in one piece and sends only keep-alives meanwhile; Google ends a
+  // dead one after about 310 s of silence, so the silence limit stays above that. Headers keep 150 s.
+  it("waits 330 seconds of silence and 150 seconds for headers in production", () => {
+    expect(MODEL_IDLE_TIMEOUT_MS).toBe(330_000)
+    expect(MODEL_HEADER_TIMEOUT_MS).toBe(150_000)
   })
 
   it("bounds header and heartbeat-only stalls per turn but keeps a slow reasoning stream alive", async () => {
@@ -591,7 +599,7 @@ describe("Arena v2 engine runtime", () => {
     const callbacks = new Map<string, Array<(event: any) => Effect.Effect<void>>>()
     const registrations = { dispose: Effect.void }
     const noOp = () => Effect.succeed(registrations)
-    const clientLayer = LLMClient.layer.pipe(
+    const clientLayer = AI.layer.pipe(
       Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
     )
     const runHooks = (name: string, event: unknown) =>
@@ -627,7 +635,7 @@ describe("Arena v2 engine runtime", () => {
             .stream({
               model,
               prompt: "hello",
-              headers: requestHeaders({ sessionID, kind }),
+              http: { headers: requestHeaders({ sessionID, kind }) },
             })
             .pipe(Stream.runCollect, Effect.provide(clientLayer), Effect.result)
         })

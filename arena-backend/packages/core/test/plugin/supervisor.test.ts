@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { Deferred, Duration, Effect, Layer, LayerMap, Stream } from "effect"
+import { Deferred, Duration, Effect, Layer, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import type { LanguageModelV3 } from "@ai-sdk/provider"
 import { define } from "@opencode/plugin/effect/plugin"
@@ -26,6 +26,7 @@ import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance, drain } from "../lib/clock"
 import { testEffect } from "../lib/effect"
+import { makeLocationServiceMap } from "../fixture/location-service-map"
 
 const id = Plugin.ID.make("account-prompts")
 
@@ -58,7 +59,7 @@ const packages = { available: false, delay: Duration.zero, checks: 0, stays: [] 
 const instances = Layer.effect(
   LocationServiceMap.Service,
   Effect.gen(function* () {
-    const map = yield* LayerMap.make(
+    const map = yield* makeLocationServiceMap(
       (ref: Location.Ref) =>
         Instance.layer(ref, { discovery: false, plugins: [greeter("instance-greet")], replacements: bindings }),
       { idleTimeToLive: Duration.infinity },
@@ -307,6 +308,53 @@ describe("PluginSupervisor", () => {
         // Removals still apply to everything else, including instance and builtin plugins.
         expect(status("opencode.config.agent")).toBeUndefined()
         expect(inventory.some((plugin) => plugin.id === id)).toBe(targets[0] !== "*")
+      }).pipe(
+        Effect.ensuring(
+          Effect.sync(() => {
+            source.operations = []
+          }),
+        ),
+      ),
+    )
+  }
+
+  // Agent Duel vendor patch: a project's opencode.json can come from a contestant's winning edit. Arena registers its
+  // engine (contestant restrictions, Arena models) and web search through the SDK; compaction keeps background
+  // summaries off.
+  for (const targets of [
+    ["arena.engine-runtime", "arena.websearch", "opencode.config.compaction"],
+    ["arena.*"],
+    ["*"],
+  ]) {
+    it.effect(`keeps host plugins and compaction settings through plugin removals: ${targets}`, () =>
+      Effect.gen(function* () {
+        source.operations = targets.map((target) => ({ type: "remove", target }))
+        const sdk = yield* SdkPlugins.Service
+        yield* sdk.register(greeter("engine-greet", "arena.engine-runtime"))
+        yield* sdk.register(greeter("search-greet", "arena.websearch"))
+        const directory = yield* tmpdirScoped()
+        const locations = yield* LocationServiceMap.Service
+        const state = yield* Effect.gen(function* () {
+          const plugins = yield* Plugin.Service
+          yield* plugins.awaitActivation
+          const commands = yield* Command.Service
+          return {
+            inventory: yield* plugins.list(),
+            engine: yield* commands.get("engine-greet"),
+            search: yield* commands.get("search-greet"),
+          }
+        }).pipe(
+          Effect.scoped,
+          Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+        )
+        const status = (id: string) => state.inventory.find((plugin) => plugin.id === id)?.state.status
+        expect(status("arena.engine-runtime")).toBe("active")
+        expect(status("arena.websearch")).toBe("active")
+        expect(status("opencode.config.compaction")).toBe("active")
+        expect(state.engine).toBeDefined()
+        expect(state.search).toBeDefined()
+        // Instance plugins come through the same SDK channel and stay removable.
+        expect(state.inventory.some((plugin) => plugin.id === id)).toBe(targets[0] !== "*")
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {

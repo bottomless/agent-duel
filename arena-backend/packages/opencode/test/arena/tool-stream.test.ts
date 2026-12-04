@@ -1,7 +1,7 @@
 import { describe, expect, test, spyOn } from "bun:test"
 import { castDraft, produce } from "immer"
-import { ai, LLMEvent, Message } from "@opencode/ai/effect"
-import { LLMClient, RequestExecutor } from "@opencode/ai/route"
+import { ai, AI, Message, StreamEvent } from "@opencode/ai/effect"
+import { RequestExecutor } from "@opencode/ai/route"
 import { AISDK } from "@opencode/core/aisdk"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -9,7 +9,7 @@ import type { Bus } from "@opencode/core/bus"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionMessage } from "@opencode/core/session/message"
 import { update, type Adapter } from "@opencode/core/session/message-updater"
-import { createLLMEventPublisher } from "@opencode/core/session/runner/publish-llm-event"
+import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
 import { SessionSchema } from "@opencode/core/session/schema"
 import { Agent } from "@opencode/core/agent"
@@ -22,7 +22,7 @@ import { AssignmentRegistry, proxy } from "../../src/arena/proxy"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { withHeldToolCalls } from "../../src/arena/engine-runtime/tool-stream"
 
-const client = LLMClient.layer.pipe(
+const client = AI.layer.pipe(
   Layer.provide(
     Layer.succeed(
       RequestExecutor.Service,
@@ -88,17 +88,17 @@ const events = (
         event.language = withHeldToolCalls(event.sdk.languageModel("contestant"))
       })
       const resolved = yield* aisdk.model(model)
-      const stream = LLMClient.stream(ai.request({ model: resolved, messages: [...messages, Message.user("Go")] }))
-      const result: LLMEvent[] = []
+      const stream = AI.stream(ai.request({ model: resolved, messages: [...messages, Message.user("Go")] }))
+      const result: StreamEvent[] = []
       yield* stream.pipe(
         Stream.runForEach((event) => Effect.sync(() => void result.push(event))),
-        Effect.catch((error) => Effect.sync(() => void result.push({ type: "failed", error } as unknown as LLMEvent))),
+        Effect.catch((error) => Effect.sync(() => void result.push({ type: "failed", error } as unknown as StreamEvent))),
       )
       return result
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(AISDK.locationLayer, client))),
   )
 
-const toolEvents = (all: readonly LLMEvent[]) =>
+const toolEvents = (all: readonly StreamEvent[]) =>
   all.flatMap((event): string[] => {
     switch (event.type) {
       case "tool-input-start":
@@ -119,7 +119,7 @@ const toolEvents = (all: readonly LLMEvent[]) =>
   })
 
 /** Real publisher and history projection, with only the message store kept in memory. */
-const failedHistory = (all: readonly LLMEvent[], providerID: string, type: string) =>
+const failedHistory = (all: readonly StreamEvent[], providerID: string, type: string) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const messages: SessionMessage.Info[] = []
@@ -185,7 +185,7 @@ const failedHistory = (all: readonly LLMEvent[], providerID: string, type: strin
           }),
       }
       const ref = { id: model.id, providerID: Provider.ID.make(providerID) }
-      const publisher = createLLMEventPublisher(bus, {
+      const publisher = createStreamEventPublisher(bus, {
         sessionID: SessionSchema.ID.make("ses_held"),
         assistantMessageID: SessionMessage.ID.create(),
         agent: Agent.defaultID,
@@ -320,7 +320,7 @@ describe("withHeldToolCalls", () => {
       expect(seen.filter((part) => part.type === "tool-call")).toEqual([])
       if (kind !== "HTTP 400") {
         expect(seen.filter((part) => part.type === "text-delta").map((part) => part.text)).toEqual(["Partial answer"])
-        expect(seen.at(-1)).toMatchObject({ type: "finish", reason: { normalized: "content-filter" } })
+        expect(seen.at(-1)).toMatchObject({ type: "finish", reason: "content-filter" })
       } else {
         const failure = seen.at(-1)
         expect(failure).toMatchObject({ type: "failed" })
@@ -367,7 +367,7 @@ describe("withHeldToolCalls", () => {
       })
     })
     expect(calls).toBe(1)
-    expect(seen.at(-1)).toMatchObject({ type: "finish", reason: { normalized: "content-filter" } })
+    expect(seen.at(-1)).toMatchObject({ type: "finish", reason: "content-filter" })
   })
 
   test("runs nothing when the stream breaks before the model finishes", async () => {
@@ -414,8 +414,8 @@ describe("withHeldToolCalls", () => {
     expect(unchanged.messages).toMatchObject([{ content: [{ state: { status: "error", input: {} } }] }])
     const incomplete = await failedHistory(
       [
-        LLMEvent.toolInputStart({ id: "call_0", name: "read" }),
-        LLMEvent.toolInputDelta({ id: "call_0", name: "read", text: '{"path":' }),
+        StreamEvent.toolInputStart({ id: "call_0", name: "read" }),
+        StreamEvent.toolInputDelta({ id: "call_0", name: "read", text: '{"path":' }),
       ],
       "arena",
       "aborted",

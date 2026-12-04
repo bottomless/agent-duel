@@ -42,7 +42,7 @@ import {
 import { replayToolCalls } from "./replay-tool-calls"
 import { withHeldToolCalls } from "./tool-stream"
 import { boundRequestSize, type MediaCarriage } from "./request-size"
-import { MODEL_IDLE_TIMEOUT_MS } from "../model-idle"
+import { MODEL_HEADER_TIMEOUT_MS, MODEL_IDLE_TIMEOUT_MS } from "../model-idle"
 import { ArenaResponseRecovery } from "../response-recovery"
 import {
   headerTimeout,
@@ -79,7 +79,10 @@ export interface ArenaEngineRuntimeOptions {
   readonly gate?: ToolExecutionGate | ((sessionID: string) => Effect.Effect<void>)
   /** Enables automatic permission approval for Arena runs. Questions are always left interactive. */
   readonly autoAccept?: boolean | ((sessionID: string) => boolean)
-  /** Maximum time between streamed model events; heartbeat comments do not count. Defaults to 150 seconds. */
+  /**
+   * Maximum time between streamed model events, and to response headers; heartbeat comments do not
+   * count. Defaults to 330 seconds between events and 150 seconds to headers. Tests shorten both.
+   */
   readonly modelIdleTimeoutMs?: number
   /** Optional retry delay override for deterministic host-side recovery tests. */
   readonly retryDelayMs?: number
@@ -272,7 +275,6 @@ function install(context: Context, options: InstalledOptions) {
           // closure; mutating options alone would leave the native network fetch active.
           // Wrap it in Core's provider fetch: it owns the header timeout and the SSE chunk deadline,
           // which moves only on parsed events, so heartbeat comments cannot hide a stalled model.
-          // As in 1.x, one bound covers both the wait for headers and each silence after them.
           // The header deadline is ours (see `idleBudgetFetch`), so Core's is turned off.
           const idle = options.modelIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS
           event.options.fetch = idleBudgetFetch(
@@ -281,7 +283,7 @@ function install(context: Context, options: InstalledOptions) {
               options.contestantFetch,
             ),
             {
-              headerTimeoutMs: idle,
+              headerTimeoutMs: options.modelIdleTimeoutMs ?? MODEL_HEADER_TIMEOUT_MS,
               // Only the contestant's own model requests count, as in 1.x; not titles or compaction.
               mainSession: (headers) => {
                 const sessionID = headers.get("x-arena-session-id")
@@ -544,21 +546,11 @@ function install(context: Context, options: InstalledOptions) {
         yield* ensureAssignment(context, options, String(event.sessionID))
         const contestant = options.assignments.assignments.get(String(event.sessionID))?.telemetry === true
         // Since OpenCode 2.4 Core asks to run a command its shell scanner cannot read instead of refusing it, and
-        // gives the reason in the request. Our path checks cannot see where such a command writes. A contestant is
-        // refused, as before 2.4; with Battle off it asks under Ask before tools.
+        // gives the reason in the request. With Battle off it asks under Ask before tools. A contestant runs it, as
+        // the battle shell check lets through what it cannot read (`shellPaths`): it is broken shell the shell
+        // rejects with a better reason than ours, or syntax the scanners miss.
         const unread = event.action === "shell" ? event.metadata?.reason : undefined
-        if (typeof unread === "string") {
-          if (contestant) {
-            event.effect = "deny"
-            event.message = `Arena contestants cannot run a command the shell scanner cannot analyze (${unread}). ${
-              unread === "dynamic-execution"
-                ? "Rewrite it without eval, aliases or other dynamic execution."
-                : unread === "compound-command"
-                  ? "Close every if, for, while or case block, or split it into simpler commands."
-                  : "Split it into simpler commands."
-            }`
-            return
-          }
+        if (typeof unread === "string" && !contestant) {
           if (event.effect === "allow" && arenaSession(options, String(event.sessionID))) event.effect = "ask"
         }
         if (contestant && ["edit", "read", "external_directory"].includes(event.action)) {
@@ -758,6 +750,8 @@ function install(context: Context, options: InstalledOptions) {
                   args: input,
                   directory,
                   rules: root.permissions ?? [],
+                  // The shell hook below gives the same directory to the side's shells as TMPDIR.
+                  tmp: tmpDirectory(owner),
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))

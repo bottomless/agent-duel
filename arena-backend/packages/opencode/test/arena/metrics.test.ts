@@ -833,6 +833,24 @@ describe("ArenaMetrics outcome", () => {
     expect(battle.sides.b).not.toHaveProperty("retries")
   })
 
+  test("reports a run's duration only once it leaves out the time it waited for the user", () => {
+    const battle = computeBattleMetrics({
+      chat: { _id: "chat" } as ChatDocument,
+      turn: turnFor("a"),
+      runs: [
+        { ...runFor("a"), telemetryVersion: 2 },
+        { ...runFor("b"), telemetryVersion: 1 },
+      ],
+      generations: [],
+      reviewEvents: [],
+      transcripts: {},
+      computedAt: new Date(0),
+    })
+    expect(battle.sides.a?.durationMs).toBe(1000)
+    // An older run counted its waits for an answer or a permission as worked.
+    expect(battle.sides.b).not.toHaveProperty("durationMs")
+  })
+
   test("does not count a wait on the user's network as a provider error", () => {
     const offline = { ...generationFor("gen-0", 0, 5, 503), wait: "network" as const }
     const battle = computeBattleMetrics({

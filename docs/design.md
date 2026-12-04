@@ -267,6 +267,8 @@ and Agent B in the diff's column headings and tint that side's vote button
 (`decision-bar.tsx`); they do not colour changed code. Shared edits, ones both agents made the
 same way, look like any other edit and carry no visible label: a label column costs code width on
 every row. Keep unchanged code neutral. Every tint uses `tint(token, percent)` so it follows the theme.
+A changed word takes `foreground` on its tint instead of its syntax colour: a muted colour such as
+a comment's has almost no contrast against the tint.
 
 Keep the **Expand** action visible beside each agent heading, as the pane header's icon action; a
 heading label or a hover-only icon must not be its only affordance. Full-width inspection shows

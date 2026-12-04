@@ -71,6 +71,8 @@ import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
 import { expireCopiedReasoning } from "./reasoning"
 import { canonicalizeTranscriptPaths } from "./canonical-path"
+import { captureLoadedSetup, turnInstructions, withTurnInstructions } from "./loaded-setup"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 import {
   arenaTurnEnvironments,
   localizeArenaPreviewUrls,
@@ -236,6 +238,7 @@ import {
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
+import { workedMs } from "./user-wait"
 import { Recorder } from "./events"
 import {
   createArenaOperationTracker,
@@ -261,6 +264,7 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   fingerprintCopiedContent,
+  ignoredRootsMismatch,
   listIgnoredRoots,
   matchesIgnoredContentSnapshot,
   planIgnoredResync,
@@ -990,6 +994,18 @@ const stopWatchdogMs = () => {
   return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_WATCHDOG_MS
 }
 
+/**
+ * How long Stop waits for a side's prompt to end after canceling it, before running the watchdog's
+ * recovery at once. A command the cancel cannot end, such as an ssh that outlived its kill on
+ * Windows, otherwise held the stop until the watchdog while the app offered only Discard, and a
+ * voter who took it lost the side that had finished. Tests shorten it via env.
+ */
+const DEFAULT_STOP_SIDE_GRACE_MS = 10_000
+const stopSideGraceMs = () => {
+  const raw = Number(process.env.OPENCODE_ARENA_STOP_SIDE_GRACE_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_STOP_SIDE_GRACE_MS
+}
+
 /** The worktree a host directory in a chat's worktree directory belongs to, by name. */
 function hostedWorktree(name: string) {
   for (const suffix of [".git.partial", ".git"]) {
@@ -1593,6 +1609,7 @@ export const layer: Layer.Layer<
   | Question
   | Worktree.Service
   | MoveSessionService
+  | LocationServiceMap.Service
 > = Layer.effect(
   Service,
   Effect.gen(function* () {
@@ -1607,6 +1624,7 @@ export const layer: Layer.Layer<
     const questions = yield* Question
     const worktrees = yield* Worktree.Service
     const mover = yield* MoveSessionService
+    const locations = yield* LocationServiceMap.Service
     const scope = yield* Scope.Scope
     const operationTrackers = new WeakMap<Store, ReturnType<typeof createArenaOperationTracker>>()
     const operationTrackerFor = (store: Store) => {
@@ -1738,7 +1756,7 @@ export const layer: Layer.Layer<
     const stopWatchdogs = new Map<string, Fiber.Fiber<void, never>>()
     const stopRecoveryLocks = KeyedMutex.makeUnsafe<string>()
     // Per-chat retry loops for worktrees left behind by a failed removal, and a per-run lock so a
-    // background retry and a foreground send never remove the same worktree at once.
+    // send's service stop and a background retry never work on the same run at once.
     const failedCleanupRetries = new Map<string, Fiber.Fiber<void, never>>()
     const runCleanupLocks = KeyedMutex.makeUnsafe<string>()
     const cancelStopWatchdog = Effect.fnUntraced(function* (turnID: string) {
@@ -2592,6 +2610,8 @@ export const layer: Layer.Layer<
       // has a result to review as soon as one side finishes. Keep the diff inspectable by
       // representing a side without a result as the frozen base revision; the public run still
       // reports that the side has no result.
+      const aCommit = (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA
+      const bCommit = (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA
       return {
         turn,
         a,
@@ -2599,8 +2619,10 @@ export const layer: Layer.Layer<
         input: {
           canonical: chat.repository.root,
           baseCommit: turn.frozenBaseSHA,
-          aCommit: (stopped ? a?.finalCommit : result(a)) ?? turn.frozenBaseSHA,
-          bCommit: (stopped ? b?.finalCommit : result(b)) ?? turn.frozenBaseSHA,
+          aCommit,
+          bCommit,
+          ...(a?.changesFrom && aCommit === a.finalCommit ? { aFrom: a.changesFrom } : {}),
+          ...(b?.changesFrom && bCommit === b.finalCommit ? { bFrom: b.changesFrom } : {}),
         },
       }
     })
@@ -2656,19 +2678,20 @@ export const layer: Layer.Layer<
         binary?: boolean
       }> = []
       if (run.finalCommit) {
+        const from = run.changesFrom ?? turn.frozenBaseSHA
         const [statusResult, patchResult, statsResult] = yield* Effect.all([
           git.run(["show", "--no-patch", "--format=%h %s", run.finalCommit], {
             cwd: chat.repository.root,
             maxOutputBytes: 64 * 1024,
           }),
-          git.run(
-            ["diff", "--patch", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: 5 * 1024 * 1024 },
-          ),
-          git.run(
-            ["diff", "--numstat", "--no-ext-diff", "--no-renames", turn.frozenBaseSHA, run.finalCommit, "--", "."],
-            { cwd: chat.repository.root, maxOutputBytes: maxSummaryBytes },
-          ),
+          git.run(["diff", "--patch", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: 5 * 1024 * 1024,
+          }),
+          git.run(["diff", "--numstat", "--no-ext-diff", "--no-renames", from, run.finalCommit, "--", "."], {
+            cwd: chat.repository.root,
+            maxOutputBytes: maxSummaryBytes,
+          }),
         ])
         status = statusResult.text().trim()
         patch = patchResult.text()
@@ -3911,10 +3934,10 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const listed = new Set(yield* promise(() => listIgnoredRoots(input.directory)))
-        const wanted = new Set(copiedRoots(input.manifest))
-        const extra = [...listed].filter((root) => !wanted.has(root)).sort()
-        const missing = [...wanted].filter((root) => !listed.has(root)).sort()
+        const { extra, missing } = ignoredRootsMismatch(
+          yield* promise(() => listIgnoredRoots(input.directory)),
+          input.manifest,
+        )
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -3974,8 +3997,8 @@ export const layer: Layer.Layer<
       const state = slotStates.get(slotKey(directory))
       if (!state) return `${basename(directory)} has no record of its ignored content in this process`
       const listed = yield* Effect.promise(() => listIgnoredRoots(directory).catch(() => undefined))
-      const wanted = new Set(copiedRoots(manifest))
-      if (!listed || listed.length !== wanted.size || listed.some((root) => !wanted.has(root))) {
+      const mismatch = listed && ignoredRootsMismatch(listed, manifest)
+      if (!mismatch || mismatch.extra.length > 0 || mismatch.missing.length > 0) {
         return `${basename(directory)} holds ignored content the checkout does not`
       }
       const files = manifest.entries.filter((entry) => entry.state === "copied" && entry.type !== "directory")
@@ -4996,8 +5019,10 @@ export const layer: Layer.Layer<
           SessionRetry.retryable(assistant.error, "arena") !== undefined
         const durationMs =
           runState === "complete" && stored?.startedAt
-            ? (stored.priorDurationMs ?? 0) + Math.max(0, completedAt.getTime() - stored.startedAt.getTime())
+            ? (stored.priorDurationMs ?? 0) + workedMs(stored.userWaits, stored.startedAt, completedAt)
             : null
+        // A Stop leaves a pending permission without an event, and the run waits on nothing once it ends.
+        yield* promise(() => store.endUserWaits(run.runID, completedAt))
         yield* promise(() =>
           store.updateRun(run.runID, {
             runState,
@@ -5041,6 +5066,7 @@ export const layer: Layer.Layer<
                   permanentRef,
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
+                  ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
                 }),
               ).pipe(gitDeadline("saving worktree changes")),
             ),
@@ -5142,6 +5168,7 @@ export const layer: Layer.Layer<
             finalIndexTree: result.finalIndexTree,
             fullyCommitted: result.fullyCommitted,
             baseIsAncestor: result.baseIsAncestor,
+            changesFrom: result.changesFrom,
             // Where the winner's history went is the review's question at the vote, not a reason to
             // refuse it here.
             applicability: "applicable",
@@ -5416,6 +5443,16 @@ export const layer: Layer.Layer<
           ...(preservePromptBoundary ? {} : { promptMessageID }),
         }),
       )
+      // Beside the prompt, not before it: the record must never delay or fail a side.
+      const promptSetup = prompt
+        ? yield* captureLoadedSetup(locations, run.worktree.directory).pipe(
+            Effect.flatMap((loadedSetup) => promise(() => store.updateRun(run.runID, { loadedSetup }))),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not record the side's loaded setup", { runID: run.runID, cause }),
+            ),
+            Effect.forkIn(scope),
+          )
+        : undefined
       const beforeDispatch = yield* promise(() => store.turn(run.turnID))
       if (beforeDispatch?.state === "stopping" || beforeDispatch?.state === "early_selected") return Exit.void
       if (prompt) yield* allowReading(run.worktree.directory, run.sessionID, prompt.readable)
@@ -5475,7 +5512,12 @@ export const layer: Layer.Layer<
           // arrive just as the answer ends. Close the turn only when no steer waits and no runner
           // works; otherwise answer the steer here, in the fiber that owns finalization, as 1.x's
           // loop answered a user message written before it ended.
-          const late = yield* closeTurn(store, run, Exit.isSuccess(result) && !blocked, triedSteers)
+          // A dismissed question ends the prompt with an interrupt, but the side settled on the user's
+          // answer like a finished one: a steer that waited on the question is answered, not filed
+          // unanswered (#296). Settlement still takes the decline if nothing was waiting.
+          const declined =
+            Exit.isFailure(result) && Cause.hasInterruptsOnly(result.cause) && (yield* promptDeclines.has(run.runID))
+          const late = yield* closeTurn(store, run, (Exit.isSuccess(result) || declined) && !blocked, triedSteers)
           if (!late) break
           result = yield* Effect.exit(inDirectory(run.worktree.directory, prompts.loop({ sessionID: run.sessionID })))
           continue
@@ -5504,6 +5546,22 @@ export const layer: Layer.Layer<
         )
       }
       yield* promise(() => store.updateRun(run.runID, { completedAt: new Date() }))
+      // A read can add a folder's AGENTS.md mid-turn, after the prompt-time record was taken.
+      yield* Effect.gen(function* () {
+        // A turn can end before the prompt's record is written, which would then replace this one.
+        if (promptSetup) yield* Fiber.await(promptSetup)
+        const stored = yield* promise(() => store.run(run.runID))
+        if (!stored?.loadedSetup) return
+        const messages = yield* Effect.forEach([stored.rootSessionID, ...stored.descendantSessionIDs], (sessionID) =>
+          inDirectory(run.worktree.directory, sessions.canonicalMessages(SessionID.make(sessionID))),
+        )
+        const next = withTurnInstructions(stored.loadedSetup, turnInstructions(run.worktree.directory, messages.flat()))
+        if (next !== stored.loadedSetup) yield* promise(() => store.updateRun(run.runID, { loadedSetup: next }))
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not record the side's turn instructions", { runID: run.runID, cause }),
+        ),
+      )
       yield* settleChildren(run).pipe(
         Effect.catch((cause) =>
           Effect.logWarning("Arena could not stop a contestant's child agents", { runID: run.runID, cause }),
@@ -5791,6 +5849,9 @@ export const layer: Layer.Layer<
         if (interruptingSteers.get(runID)?.messageID === expectedMessageID) interruptingSteers.delete(runID)
         return yield* Effect.failCause(cancelled.cause)
       }
+      // The cancel withdraws every question and permission request, and Core drops an interrupted
+      // permission without an event. The run goes on working, so its clock must not stay held.
+      yield* promise(() => store.endUserWaits(runID, new Date()))
       const turn = yield* promise(() => store.turn(run.turnID))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
       return yield* respond(store, turn.chatID)
@@ -5916,12 +5977,24 @@ export const layer: Layer.Layer<
         return
       }
       yield* promise(() => store.updateTurn(turn._id, { comparisonState: "running" }))
+      // Where each side's changes start: the base, or an older commit for a side that moved to a
+      // branch whose history leaves the base's (`FinalizedResult.changesFrom`).
+      const startOf = (side: Side, commit: string) => {
+        const run = runs.find((item) => item._id === turn.runIDs[side])
+        return run?.changesFrom && run.finalCommit === commit && run.changesFrom !== turn.frozenBaseSHA
+          ? run.changesFrom
+          : undefined
+      }
+      const aFrom = startOf("a", a.result.finalCommit)
+      const bFrom = startOf("b", b.result.finalCommit)
       const evidence = yield* withGit(
         compare({
           canonical,
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
+          ...(aFrom ? { aFrom } : {}),
+          ...(bFrom ? { bFrom } : {}),
         }),
       ).pipe(Effect.mapError(error))
       const patchArtifacts = [
@@ -5959,6 +6032,15 @@ export const layer: Layer.Layer<
               Effect.catch(() => Effect.succeed<string[]>([])),
             )
           : []
+      // What the base gained since a side's older start. That side's result lacks it because of
+      // where it started, not because it edited those files. Best effort, like the earlier files.
+      const gainedSince = (from: string | undefined) =>
+        from
+          ? withGit(changedBetweenBases({ canonical, from, to: turn.frozenBaseSHA })).pipe(
+              Effect.catch(() => Effect.succeed<string[]>([])),
+            )
+          : Effect.succeed<string[]>([])
+      const [behindA, behindB] = yield* Effect.all([gainedSince(aFrom), gainedSince(bFrom)])
       const comparison = yield* promise(() =>
         generateComparison({
           store,
@@ -5967,6 +6049,8 @@ export const layer: Layer.Layer<
           userPrompt: turn.userPrompt,
           userAttachments: ArenaAttachments.describeForJudge(turn.userAttachments),
           earlierFiles,
+          ...(aFrom ? { olderStartA: behindA } : {}),
+          ...(bFrom ? { olderStartB: behindB } : {}),
           baseCommit: turn.frozenBaseSHA,
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
@@ -6050,7 +6134,7 @@ export const layer: Layer.Layer<
               comparisonState: "failed",
               comparisonID: undefined,
             }),
-          ).pipe(Effect.andThen(Effect.logWarning("Arena comparison failed", { cause }))),
+          ).pipe(Effect.andThen(Effect.logWarning("Arena comparison failed", { turnID: turn._id, cause }))),
         ),
         Effect.forkIn(scope),
       )
@@ -6244,14 +6328,17 @@ export const layer: Layer.Layer<
         indexTree: turn.baseSnapshot?.indexTree ?? turn.frozenBaseSHA,
         workingTree: turn.baseSnapshot?.tree ?? turn.frozenBaseSHA,
       }
-      const discardBattleSeed = Effect.sync(() => {
-        turnCopyManifests.delete(turn._id)
-      })
-      // A losing environment whose process could not be stopped keeps its
-      // persistent side branch checked out. Retry that cleanup before touching
-      // the retained winner so a failed retry cannot consume the winner's
-      // one-shot transition and cannot strand every later battle on the branch.
-      yield* retryFailedRunCleanups(store, chat, turn._id).pipe(Effect.onError(() => discardBattleSeed))
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          turnCopyManifests.delete(turn._id)
+        }),
+      )
+      // An earlier turn's environment that still runs could answer this battle on a project port,
+      // so stop it first and fail the send if it will not stop. Do this before touching the
+      // retained winner, so a failed stop cannot consume the winner's one-shot transition. A
+      // worktree that only failed to delete goes to the background: this turn uses its own.
+      yield* stopFailedRunServices(store, chat, turn._id)
+      yield* kickFailedCleanupRetry(store, chat, turn._id)
       // The previous winner is released while this turn runs. Nothing it records reaches a prompt, so
       // the send waits only when the winner still serves one of its ports: a contestant must not
       // reach the previous preview through a URL in the history. Otherwise the release runs in the
@@ -8227,6 +8314,11 @@ export const layer: Layer.Layer<
               { concurrency: 1 },
             )
             yield* disposeWarmSessions(warmSlots.map((slot) => slot.forkedSessionID))
+            // These records name the pairs just removed, inside a checkout cleanup deletes next. An archive
+            // that removed them again ran Git in the deleted folder and failed (#307).
+            for (const turn of claimed.turns.filter((candidate) => candidate.warmPreparation)) {
+              yield* writeWarmRecord(store, { kind: "turn", turn }, undefined)
+            }
             // Released worktrees nobody adopted yet, spares, and anything else each chat left.
             yield* Effect.forEach(claimed.claimedChats, (chat) => retireSlotPool(store, chat), { discard: true })
             yield* promise(() =>
@@ -8936,77 +9028,100 @@ export const layer: Layer.Layer<
         )
     })
 
-    const retryFailedRunCleanups = Effect.fn("Arena.retryFailedRunCleanups")(function* (
-      store: Store,
-      chat: ChatDocument,
-      currentTurnID: string,
-      options?: { readonly background?: boolean },
-    ) {
+    /** Earlier turns' runs whose cleanup failed and whose worktree is still on disk. */
+    const failedPriorRuns = Effect.fnUntraced(function* (store: Store, chat: ChatDocument, currentTurnID: string) {
       const turns = yield* promise(() => store.turnsForChat(chat._id))
       const priorRuns = yield* Effect.forEach(
         turns.filter((candidate) => candidate._id !== currentTurnID),
         (candidate) => promise(() => store.runsForTurn(candidate._id)),
         { concurrency: 4 },
       )
-      const failed = priorRuns
+      return priorRuns
         .flat()
         .filter(
           (run) =>
             run.retention === "cleanup_failed" && run._id !== chat.retainedWinner?.runID && !run.worktreeRemovedAt,
         )
+    })
+
+    /** Rereads a failed run under its lock; undefined once another caller finished it. */
+    const latestFailedRun = Effect.fnUntraced(function* (store: Store, runID: string) {
+      const latest = yield* promise(() => store.run(runID))
+      if (!latest || latest.retention !== "cleanup_failed" || latest.worktreeRemovedAt) return undefined
+      return latest
+    })
+
+    const stopFailedRun = Effect.fnUntraced(function* (store: Store, run: RunDocument) {
+      const stopped = yield* stopRunServices(store, run)
+      const failures = stopped.filter((record) => record.status === "failed" || !record.verified)
+      if (failures.length === 0) return
+      const error = `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`
+      yield* promise(() => store.updateTurn(run.turnID, { cleanup: { state: "failed", error } }))
+      return yield* Effect.fail(new Error(error))
+    })
+
+    /** Stops what earlier failed runs still serve; fails while any service will not stop. */
+    const stopFailedRunServices = Effect.fn("Arena.stopFailedRunServices")(function* (
+      store: Store,
+      chat: ChatDocument,
+      currentTurnID: string,
+    ) {
+      const failed = yield* failedPriorRuns(store, chat, currentTurnID)
+      yield* Effect.forEach(
+        failed,
+        (run) =>
+          runCleanupLocks.withLock(run._id)(
+            Effect.gen(function* () {
+              const latest = yield* latestFailedRun(store, run._id)
+              if (latest) yield* stopFailedRun(store, latest)
+            }),
+          ),
+        { concurrency: 1, discard: true },
+      )
+    })
+
+    const retryFailedRunCleanups = Effect.fn("Arena.retryFailedRunCleanups")(function* (
+      store: Store,
+      chat: ChatDocument,
+      currentTurnID: string,
+    ) {
+      const failed = yield* failedPriorRuns(store, chat, currentTurnID)
       let remaining = 0
       yield* Effect.forEach(
         failed,
-        (run) => {
-          const attempt = runCleanupLocks.withLock(run._id)(
-            Effect.gen(function* () {
-              const latest = yield* promise(() => store.run(run._id))
-              if (!latest || latest.retention !== "cleanup_failed" || latest.worktreeRemovedAt) return
-              const stopped = yield* stopRunServices(store, latest)
-              const failures = stopped.filter((record) => record.status === "failed" || !record.verified)
-              if (failures.length > 0) {
-                yield* promise(() =>
-                  store.updateTurn(latest.turnID, {
-                    cleanup: {
-                      state: "failed",
-                      error: `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`,
-                    },
-                  }),
+        (run) =>
+          runCleanupLocks
+            .withLock(run._id)(
+              Effect.gen(function* () {
+                const latest = yield* latestFailedRun(store, run._id)
+                if (!latest) return
+                yield* stopFailedRun(store, latest)
+                yield* removeStoppedRun(store, chat, latest, { background: true })
+                const turnRuns = yield* promise(() => store.runsForTurn(latest.turnID))
+                const stillFailed = turnRuns.some(
+                  (candidate) => candidate.retention === "cleanup_failed" && !candidate.worktreeRemovedAt,
                 )
-                return yield* Effect.fail(
-                  new Error(
-                    `Arena could not stop ${failures.length} previously losing service${failures.length === 1 ? "" : "s"}`,
+                if (!stillFailed) {
+                  yield* promise(() => store.updateTurn(latest.turnID, { cleanup: { state: "complete" } }))
+                }
+              }),
+            )
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.sync(() => {
+                  remaining += 1
+                }).pipe(
+                  Effect.andThen(
+                    Effect.logWarning("Arena could not retry failed worktree cleanup", {
+                      chatID: chat._id,
+                      turnID: run.turnID,
+                      runID: run._id,
+                      cause,
+                    }),
                   ),
-                )
-              }
-              yield* removeStoppedRun(store, chat, latest, options)
-              const turnRuns = yield* promise(() => store.runsForTurn(latest.turnID))
-              const stillFailed = turnRuns.some(
-                (candidate) => candidate.retention === "cleanup_failed" && !candidate.worktreeRemovedAt,
-              )
-              if (!stillFailed) {
-                yield* promise(() => store.updateTurn(latest.turnID, { cleanup: { state: "complete" } }))
-              }
-            }),
-          )
-          if (!options?.background) return attempt
-          return attempt.pipe(
-            Effect.catchCause((cause) =>
-              Effect.sync(() => {
-                remaining += 1
-              }).pipe(
-                Effect.andThen(
-                  Effect.logWarning("Arena could not retry failed worktree cleanup", {
-                    chatID: chat._id,
-                    turnID: run.turnID,
-                    runID: run._id,
-                    cause,
-                  }),
                 ),
               ),
             ),
-          )
-        },
         { concurrency: 1, discard: true },
       )
       return remaining
@@ -9028,9 +9143,7 @@ export const layer: Layer.Layer<
           const current = yield* promise(() => store.chat(chatID))
           if (!current || current.status === "archived" || current.checkoutEvicted) return
           if (!(yield* hasFailedCleanup(store, current))) return
-          const remaining = yield* retryFailedRunCleanups(store, current, current.activeTurnID ?? "", {
-            background: true,
-          }).pipe(limitGit)
+          const remaining = yield* retryFailedRunCleanups(store, current, current.activeTurnID ?? "").pipe(limitGit)
           if (remaining === 0 && !(yield* hasFailedCleanup(store, current))) return
           if (remaining > 0) delay = Math.min(max, delay * 2)
         }
@@ -9050,6 +9163,19 @@ export const layer: Layer.Layer<
       )
       failedCleanupRetries.set(chatID, fiber)
     })
+
+    const kickFailedCleanupRetry = (store: Store, chat: ChatDocument, currentTurnID: string) =>
+      retryFailedRunCleanups(store, chat, currentTurnID).pipe(
+        Effect.flatMap((remaining) => (remaining > 0 ? scheduleFailedCleanupRetry(store, chat._id) : Effect.void)),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not retry failed worktree cleanups", {
+            chatID: chat._id,
+            cause,
+          }).pipe(Effect.andThen(scheduleFailedCleanupRetry(store, chat._id))),
+        ),
+        limitGit,
+        Effect.forkIn(scope),
+      )
 
     const reuseWarmPairForTurn = Effect.fn("Arena.reuseWarmPairForTurn")(function* (
       store: Store,
@@ -10697,19 +10823,7 @@ export const layer: Layer.Layer<
               // Worktrees a failed cleanup left behind (a Git timeout, a service that would not
               // stop) go here too, so they do not wait for the developer's next send. If Git is
               // still hung at startup, keep retrying in the background until it recovers.
-              yield* retryFailedRunCleanups(store, currentChat, "", { background: true }).pipe(
-                Effect.flatMap((remaining) =>
-                  remaining > 0 ? scheduleFailedCleanupRetry(store, currentChat._id) : Effect.void,
-                ),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Arena could not retry failed worktree cleanups", {
-                    chatID: currentChat._id,
-                    cause,
-                  }).pipe(Effect.andThen(scheduleFailedCleanupRetry(store, currentChat._id))),
-                ),
-                limitGit,
-                Effect.forkIn(scope),
-              )
+              yield* kickFailedCleanupRetry(store, currentChat, "")
               const stranded = turns.at(-1)
               if (
                 stranded?.state !== "cleanup_pending" ||
@@ -12363,9 +12477,12 @@ export const layer: Layer.Layer<
       }
     })
 
-    const startStopWatchdog = Effect.fnUntraced(function* (store: Store, turnID: string) {
+    const startStopWatchdog = Effect.fnUntraced(function* (
+      store: Store,
+      turnID: string,
+      delay: number = stopWatchdogMs(),
+    ) {
       yield* cancelStopWatchdog(turnID)
-      const delay = stopWatchdogMs()
       let watchdog: Fiber.Fiber<void, never> | undefined
       watchdog = yield* Effect.sleep(Duration.millis(delay)).pipe(
         Effect.andThen(
@@ -12436,14 +12553,19 @@ export const layer: Layer.Layer<
           yield* Effect.yieldNow
           // A Retry can enter SessionPrompt just after the first cancellation pass.
           yield* cancel
-          yield* Effect.forEach(
+          const graceMs = stopSideGraceMs()
+          const settled = yield* Effect.forEach(
             Object.values(turn.runIDs),
             (runID) => {
               const prompt = activePrompts.get(runID)
               return prompt ? timeCancel(store, id, runID, "cancelWaitMs", Deferred.await(prompt)) : Effect.void
             },
             { concurrency: 2, discard: true },
-          )
+          ).pipe(Effect.timeoutOption(Duration.millis(graceMs)))
+          if (Option.isSome(settled)) return
+          // The watchdog runs outside the turn's work, which its recovery interrupts, this fiber included.
+          yield* Effect.logWarning("Arena stop cut off a side that did not stop", { turnID: id, graceMs })
+          yield* startStopWatchdog(store, id, 0)
         }).pipe(limitGit)
         yield* trackOperation(store, id, "stopping_agents", stopAgents).pipe(
           Effect.catchCause((cause) =>
@@ -12941,13 +13063,27 @@ export const layer: Layer.Layer<
 
       const warmSlots = unusedWarmSlots(warmRecordsOf(chat, turns), runs)
       const warmPaths = new Set(warmSlots.map((slot) => slot.directory))
+      // Eviction removed the pairs before cleanup deleted the checkout, and a chat evicted before it
+      // cleared their records still names them. Git cannot run in a checkout that is gone.
+      const checkoutGone =
+        chat.checkoutEvicted === true ||
+        !(yield* promise(() =>
+          lstat(chat.repository.root).then(
+            () => true,
+            () => false,
+          ),
+        ))
       yield* withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         Effect.forEach(
           warmPaths,
           (directory) =>
             forgetSlot(directory).pipe(
-              Effect.andThen(inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false }))),
+              Effect.andThen(
+                checkoutGone
+                  ? Effect.void
+                  : inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false })),
+              ),
               Effect.mapError(error),
             ),
           { concurrency: 1, discard: true },

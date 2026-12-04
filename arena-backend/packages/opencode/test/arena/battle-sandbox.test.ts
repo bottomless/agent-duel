@@ -39,11 +39,11 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { AssignmentRegistry } from "@/arena/proxy"
 import { contestantPermissions, tmpDirectory, tmpParent } from "@/arena/contestant"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime/plugin"
-import { shellPaths } from "@/arena/engine-runtime/outside-project"
+import { resolveExistingPrefix, shellPaths } from "@/arena/engine-runtime/outside-project"
 import { Global } from "@opencode/util/global"
 import { permissionRules, sandboxForSession } from "@/arena/engine-runtime/sandbox"
 import { canonicalizeTranscriptPaths } from "@/arena/canonical-path"
-import { battlePathDenial } from "@/arena/engine-runtime/battle-sandbox"
+import { battlePathDenial, battleToolInput } from "@/arena/engine-runtime/battle-sandbox"
 
 const rootID = Session.ID.make("ses_r04_side")
 const childID = Session.ID.make("ses_r04_child")
@@ -759,6 +759,141 @@ describe("battle shell writes are the forms that write (bench 2026-11-06)", () =
     const etc = realpathSync("/etc")
     expect(await shellPaths(`node -e "require('fs').writeFileSync('/etc/x','x')"`, "/side")).toContain(`${etc}/x`)
     expect(await shellPaths("sed -n '1p' /etc/hosts", "/side")).toContain(`${etc}/hosts`)
+  })
+})
+
+describe("battle shell commands the bash grammar cannot read (production 2026-11)", () => {
+  // Refused in production as "/ is outside them", although none of them writes outside the contestant's
+  // folders. tree-sitter-bash cannot parse any of them.
+  const runs = [
+    // Valid shell: Core's scanner reads it.
+    "python3 - <<'PY' 2>&1 | tail -5\nprint('ok')\nPY",
+    `bsk evaluate "(() => { const b = document.querySelector('[data-direction=\\"48\\"]'); if (b) b.click(); return !!b; })()" --observation "$obs"`,
+    "ls -d ./*(N)",
+    // Neither scanner reads these: a heredoc the model never closed, zsh's `f() { cmd }`, and broken quoting
+    // the shell itself rejects. They run, and the shell's own answer goes back to the model.
+    "cat > notes.md <<'EOF'\n## Answer\n</EOF\ntail -5 notes.md",
+    'run_tally() { npx tsx src/cli.ts "$@" }\nrun_tally import a.csv',
+    'echo "unterminated',
+    'grep -rn "\\"session\\"\\|\'/session\'\\|`/session" src',
+  ]
+  it.each(runs)("runs %s", async (command) => {
+    using f = fixture()
+    const h = harness(f)
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* h.execute("shell", { command })
+        expect(h.executions).toHaveLength(1)
+        expect(h.cards).toEqual([])
+      }),
+    )
+  })
+  it("still refuses what such a command writes outside the contestant's folders", async () => {
+    using f = fixture()
+    const h = harness(f)
+    const leak = `echo leak > ${f.checkout}/LEAK.txt`
+    const refused = [
+      // The shell runs what comes before a part neither scanner reads: zsh wrote LEAK.txt and only then failed on
+      // `*(N` with "bad pattern", and Git Bash does the same before a broken quote.
+      [`${leak}\nls ./*(N`, "write only"],
+      [`${leak}; ls ./*(N`, "write only"],
+      [`${leak}\necho "broken`, "write only"],
+      [`run_tally() { npx tsx src/cli.ts "$@" }\nrun_tally import a.csv\n${leak}`, "write only"],
+      [`cp a.txt ${f.checkout}/a.txt\ncat > notes.md <<'EOF'\n## Answer\n</EOF`, "write only"],
+      [`bash -c '${leak}\nls ./*(N'`, "write only"],
+      [`python3 - <<'PY' > ${f.checkout}/x.txt 2>&1 | tail -5\nprint(1)\nPY`, "write only"],
+      [`python3 - <<'PY' 2>&1 | tee ${f.checkout}/log.txt\nprint(1)\nPY`, "write only"],
+      [`cd ${f.checkout} && python3 - <<'PY' 2>&1 | tail -1 > out.txt\nprint(1)\nPY`, "write only"],
+      [`ls -d ./*(N) > ${f.checkout}/list.txt`, "write only"],
+      ["python3 - <<'PY' > /tmp/battle-heredoc.txt 2>&1 | tail -5\nprint(1)\nPY", "both sides use"],
+      [
+        `python3 - <<'PY' 2>&1 | tail -5\nprint(1)\nPY\ncat ${f.other}/secret.txt`,
+        "cannot access other Arena worktrees",
+      ],
+    ]
+    await run(
+      h,
+      Effect.gen(function* () {
+        for (const [command, reason] of refused)
+          expect({
+            command,
+            result: yield* h.execute("shell", { command }).pipe(Effect.result),
+          }).toMatchObject({
+            command,
+            result: { _tag: "Failure", failure: { message: expect.stringContaining(reason) } },
+          })
+        expect(h.executions).toEqual([])
+      }),
+    )
+  })
+  it("reads zsh syntax in zsh, the shell a Mac runs it in", async () => {
+    expect(await shellPaths("ls -d ./*(N) > /outside/x", "/side", "write", "zsh")).toEqual(["/outside/x"])
+    expect(await shellPaths("ls -d ./*(N)", "/side", "write", "zsh")).toEqual([])
+  })
+  it("reads a write before a broken quote in bash too, the shell Git Bash runs it in", async () => {
+    expect(await shellPaths('echo leak > /outside/LEAK.txt\necho "broken', "/side", "write", "bash")).toEqual([
+      "/outside/LEAK.txt",
+    ])
+  })
+})
+
+describe("$TMPDIR in a battle file tool's path (production 2026-11)", () => {
+  // Arena's refusals send a side to `$TMPDIR`, and a winner's history names its temp files that way, so models
+  // pass `$TMPDIR/x` to file tools as well. Read literally, it named a `$TMPDIR` folder in the worktree: a read
+  // missed the file the shell had written, and a write went into the side's result.
+  it.each(["$TMPDIR/note.txt", "${TMPDIR}/note.txt", "$TMP/note.txt", "$TEMP/note.txt"])(
+    "writes %s in the side's temp directory, the shell's $TMPDIR",
+    async (file) => {
+      using f = fixture()
+      const h = harness(f)
+      const tmp = tmpDirectory(rootID)
+      mkdirSync(tmp, { recursive: true })
+      try {
+        await run(
+          h,
+          Effect.gen(function* () {
+            yield* h.execute("write", { path: file, content: "hello" })
+          }),
+        )
+        expect(readFileSync(path.join(tmp, "note.txt"), "utf8")).toBe("hello")
+        expect(existsSync(path.join(f.side, file.split("/")[0]))).toBe(false)
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    },
+  )
+  it("points reads, searches, patches and a shell's working directory there too", async () => {
+    using f = fixture()
+    const tmp = tmpDirectory(rootID)
+    const input = (tool: string, args: Record<string, unknown>) =>
+      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp }))
+    expect(await input("read", { path: "$TMPDIR/shot.png" })).toEqual({ path: path.join(tmp, "shot.png") })
+    expect(await input("edit", { path: "$TMPDIR/a.js", oldString: "a", newString: "b" })).toEqual({
+      path: path.join(tmp, "a.js"),
+      oldString: "a",
+      newString: "b",
+    })
+    expect(await input("glob", { path: "$TMPDIR", pattern: "*.png" })).toEqual({ path: tmp, pattern: "*.png" })
+    expect(await input("grep", { path: "${TMPDIR}/logs", pattern: "error" })).toEqual({
+      path: path.join(tmp, "logs"),
+      pattern: "error",
+    })
+    expect(
+      await input("patch", { patchText: "*** Begin Patch\n*** Add File: $TMPDIR/p.txt\n+x\n*** End Patch" }),
+    ).toEqual({ patchText: `*** Begin Patch\n*** Add File: ${path.join(tmp, "p.txt")}\n+x\n*** End Patch` })
+    expect(await input("shell", { command: "ls", workdir: "$TMPDIR" })).toEqual({
+      command: "ls",
+      workdir: resolveExistingPrefix(tmp),
+    })
+  })
+  it("leaves $TMPDIR inside a path, and other variables, as written", async () => {
+    using f = fixture()
+    const input = (tool: string, args: Record<string, unknown>) =>
+      Effect.runPromise(battleToolInput({ tool, args, directory: f.side, rules: f.rules, tmp: tmpDirectory(rootID) }))
+    expect(await input("read", { path: "docs/$TMPDIR-notes.md" })).toEqual({ path: `${f.side}/docs/$TMPDIR-notes.md` })
+    expect(await input("read", { path: "$TMPDIRS/x" })).toEqual({ path: `${f.side}/$TMPDIRS/x` })
+    expect(await input("read", { path: "$PWD/x" })).toEqual({ path: `${f.side}/$PWD/x` })
   })
 })
 

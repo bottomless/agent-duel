@@ -24,6 +24,7 @@ vi.mock("./file-diff-query", async () =>
 );
 
 import { InlineFileDiff, openChangesFiles, toggleChangesFile } from "./inline-file-diff";
+import { copiedCode } from "./base-relative-view";
 import { arenaChangesRows } from "./changes-rows";
 import type { ArenaComparisonDiff, ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaDiffLayout } from "./diff-layout";
@@ -71,6 +72,12 @@ function mainDiff(
     />
   );
 }
+
+describe("copiedCode", () => {
+  it("empties the blank lines' placeholders and keeps a line that is one space", () => {
+    expect(copiedCode("a\n\u00a0\nb\n \nc")).toBe("a\n\nb\n \nc");
+  });
+});
 
 describe("InlineFileDiff", () => {
   it("shows the original line alongside both independently changed results", () => {
@@ -167,20 +174,25 @@ describe("InlineFileDiff", () => {
     expect(byTestId("arena-inline-diff-note")?.textContent).toContain("The original was not sent");
   });
 
-  it("expands one agent into the full viewer and restores comparison scroll and keyboard focus", () => {
+  it("expands one agent into the full viewer and restores the diff's place and keyboard focus", () => {
+    // The diff scrolls with the chat it sits in, so Back puts the diff back where it was on screen.
+    container.style.overflowY = "auto";
     const diff = shortConflict();
     act(() => root.render(mainDiff(diff, "split")));
     const viewer = byTestId("arena-inline-diff")!;
-    viewer.scrollTop = 120;
+    // jsdom lays nothing out: the diff sits 1000px down the chat.
+    viewer.getBoundingClientRect = () => ({ top: 1000 - container.scrollTop }) as DOMRect;
+    container.scrollTop = 120;
     const expand = container.querySelector<HTMLElement>('[aria-label="Expand Agent A"]')!;
     act(() => expand.click());
     expect(viewer.getAttribute("data-detail-side")).toBe("a");
     expect(container.querySelector('[data-comparison-side="b"]')).toBeNull();
     expect(container.textContent).toContain("y = 2");
     expect(container.textContent).not.toContain("y = 200");
+    container.scrollTop = 400;
     act(() => container.querySelector<HTMLElement>('[aria-label="Back to comparison"]')!.click());
     expect(viewer.getAttribute("data-detail-side")).toBe("both");
-    expect(viewer.scrollTop).toBe(120);
+    expect(container.scrollTop).toBe(120);
     expect(document.activeElement?.getAttribute("aria-label")).toBe("Expand Agent A");
     act(() => container.querySelector<HTMLElement>('[aria-label="Expand Agent B"]')!.click());
     act(() => viewer.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
