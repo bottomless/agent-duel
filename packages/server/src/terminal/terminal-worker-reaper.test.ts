@@ -701,6 +701,30 @@ describe("terminal worker reaper without process identity", () => {
     expect(existsSync(recordPath)).toBe(false);
   });
 
+  it("reads a terminal saved with pid 0 and retires its record without looking it up", async () => {
+    // node-pty on Windows reports pid 0 until ConPTY starts the shell. Pid 0 names no process:
+    // on macOS it is the kernel, and signaling 0 would hit the reaper's own process group.
+    const home = makeHome();
+    const recordPath = writeRecord(home, {
+      pid: await goneProcessPid(),
+      terminals: [{ id: "t1", pid: 0, startedAt: null }],
+    });
+    const inspected: number[] = [];
+    const watching: TerminalWorkerProcessInspector = {
+      ...noIdentity,
+      inspect: (pid) => {
+        inspected.push(pid);
+        return pid === 0 ? Promise.resolve({ status: "not-found" }) : noIdentity.inspect(pid);
+      },
+    };
+
+    const result = await reapTerminalWorkers({ paseoHome: home, inspector: watching });
+
+    expect(inspected).not.toContain(0);
+    expect(result).toEqual({ records: 1, retired: 1, signaled: [] });
+    expect(existsSync(recordPath)).toBe(false);
+  });
+
   it("does not kill a newer legacy worker when a stale cleanup secret is rejected", async () => {
     const home = makeHome();
     const socketPath =

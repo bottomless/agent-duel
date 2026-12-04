@@ -1208,6 +1208,9 @@ export async function createTerminal(
     } finally {
       rehoming = false;
     }
+    // On Windows node-pty reports pid 0 until ConPTY starts the shell, and the terminal worker
+    // saves this terminal's pid as soon as the rehome returns. Wait, so it saves the shell's pid.
+    await waitForPtyProcessStart();
   }
 
   function getSize(): { rows: number; cols: number } {
@@ -1473,7 +1476,10 @@ export async function createTerminal(
     createdAt: new Date().toISOString(),
     // A getter: `rehome` replaces the process.
     get pid() {
-      return ptyProcess.pid;
+      // node-pty on Windows copies the pid from its ConPTY agent only once the output pipe
+      // connects, a moment after the agent has it and waitForPtyProcessStart returns.
+      const agentPid = (ptyProcess as unknown as WindowsPtyProcessReadiness)._agent?.innerPid ?? 0;
+      return ptyProcess.pid || agentPid;
     },
     name,
     get cwd() {

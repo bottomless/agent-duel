@@ -554,6 +554,46 @@ describe("desktop stops and terminals", () => {
     expect(harness.logged).toEqual([]);
   });
 
+  it("treats a forced Windows stop as stopped when only a terminal record cannot be read", async () => {
+    // The real stop's cleanup cannot read this worker record and throws after the supervisor is
+    // gone, as beta.27 did on every record that saved a terminal with pid 0.
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-unreadable-record-"));
+    try {
+      mkdirSync(path.join(home, "terminal-worker"), { recursive: true });
+      writeFileSync(path.join(home, "terminal-worker", "999999.json"), '{"recordId":');
+      const logged: string[] = [];
+
+      const result = await stopCapturedDaemon({
+        home,
+        instance: {
+          pid: 4242,
+          startedAt: "2026-12-01T00:00:00.000Z",
+          hostname: "host",
+          uid: 0,
+          listen: "127.0.0.1:6767",
+        },
+        platform: "win32",
+        runCliJson: async () => ({}),
+        log: (message) => logged.push(message),
+        exitConfirmMs: 300,
+        reason: "app_update",
+        keepTerminals: false,
+      });
+
+      // Forced and not over the RPC, so stopDesktopDaemon releases the crash marker and the
+      // update goes on.
+      expect(result).toEqual({
+        action: "stopped",
+        pid: 4242,
+        forced: true,
+        usedLifecycleRpc: false,
+      });
+      expect(logged).toEqual(["the forced stop reported an error, but the daemon exited"]);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
   it("does not second-guess a failed stop off Windows", async () => {
     const harness = windowsStopHarness(0);
     const stopInstance = (async () => {
