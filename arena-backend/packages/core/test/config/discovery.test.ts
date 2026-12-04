@@ -103,6 +103,34 @@ describe("ConfigDiscovery.discover", () => {
     ),
   )
 
+  it.live("reads Codex folders only with imports, and leaves ~/.codex out of a project walk under home", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const home = path.join(root, "global", "home")
+          const project = path.join(home, "repo")
+          const imported = path.join(root, "agent-plugins")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(home, ".codex"), { recursive: true })
+            await fs.mkdir(path.join(project, ".codex"), { recursive: true })
+          })
+
+          const upstream = yield* discoverWith(root, project)
+          expect(upstream.codexGlobal).toBeUndefined()
+          expect(upstream.codex).toBeUndefined()
+
+          const sources = yield* discoverWith(root, project, project, undefined, imported)
+          expect(sources.codexGlobal).toBe(AbsolutePath.make(path.join(home, ".codex")))
+          // Like `.claude` and `.agents`, the list keeps absent ancestors' candidates for watching.
+          expect(sources.codex).toContain(AbsolutePath.make(path.join(project, ".codex")))
+          expect(sources.codex).not.toContain(AbsolutePath.make(path.join(home, ".codex")))
+          expect(sources.direct.filter((item) => path.basename(item) === ".codex")).toEqual([])
+        }),
+      ),
+    ),
+  )
+
   it.live("skips resolve and stat calls for absent ancestor candidates while keeping watch paths", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>

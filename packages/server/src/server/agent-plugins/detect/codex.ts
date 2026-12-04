@@ -13,6 +13,14 @@ import {
   readTomlObject,
 } from "./files.js";
 
+/**
+ * Marketplaces the Codex app ships with itself (`openai-bundled`, inside the ChatGPT app) and with
+ * its runtime (`openai-primary-runtime`). Codex installs and turns their plugins on without asking,
+ * and they drive Codex's own features: its document runtime, inline visualizations, computer use,
+ * and an MCP server that manages Codex threads. None of that is the user's setup.
+ */
+const CODEX_APP_MARKETPLACES = new Set(["openai-bundled", "openai-primary-runtime"]);
+
 function compareVersions(a: string, b: string): number {
   const [left, right] = [semver.valid(a), semver.valid(b)];
   if (left && right) return semver.compare(left, right);
@@ -128,12 +136,16 @@ async function describePlugin(input: {
   };
 }
 
-/** Every plugin in Codex's plugin cache that Codex has not turned off, at its newest cached version. */
+/**
+ * Every plugin in Codex's plugin cache that Codex has not turned off, at its newest cached version,
+ * except the Codex app's own.
+ */
 export async function detectCodexPlugins(home: string): Promise<DetectedPlugin[]> {
   const cache = path.join(home, ".codex", "plugins", "cache");
   const config = await readCodexConfig(home);
   const found: DetectedPlugin[] = [];
   for (const marketplace of await listSubdirectories(cache)) {
+    if (CODEX_APP_MARKETPLACES.has(marketplace)) continue;
     for (const directory of await listSubdirectories(path.join(cache, marketplace))) {
       if (isDisabled(config, directory, marketplace)) continue;
       const versions = await listSubdirectories(path.join(cache, marketplace, directory));

@@ -32,7 +32,6 @@ export function ProjectPluginsSettings({
   const projectRoot = project?.projectRoot ?? null;
   const instructions = project?.plugins.filter((plugin) => !isPlugin(plugin)) ?? [];
   const plugins = project?.plugins.filter(isPlugin) ?? [];
-  const hasNative = (project?.nativeSkills.length ?? 0) > 0;
 
   const toggle = useCallback(
     (plugin: AgentPlugin) => {
@@ -96,7 +95,7 @@ export function ProjectPluginsSettings({
       ) : null}
       <InstructionsSection entries={instructions} disabled={isSaving} onToggle={toggle} />
       {project ? (
-        <SettingsSection title={t("agentPlugins.settings.sectionTitle")} flush={!hasNative}>
+        <SettingsSection title={t("agentPlugins.settings.sectionTitle")} flush>
           <SettingsCard testID="project-plugins-list">
             {plugins.length === 0 ? (
               <SettingsRow label={t("agentPlugins.project.empty")} />
@@ -113,16 +112,6 @@ export function ProjectPluginsSettings({
           </SettingsCard>
         </SettingsSection>
       ) : null}
-      {project && hasNative ? (
-        <SettingsSection title={t("agentPlugins.sheet.alreadyAvailable")} flush>
-          <SettingsCard>
-            <SettingsRow
-              label={project.nativeSkills.join(", ")}
-              hint={t("agentPlugins.sheet.alreadyAvailableHint")}
-            />
-          </SettingsCard>
-        </SettingsSection>
-      ) : null}
       {toggleError ? (
         <Text accessibilityRole="alert" style={settingsStyles.rowError}>
           {toggleError}
@@ -132,7 +121,7 @@ export function ProjectPluginsSettings({
   );
 }
 
-/** The project's instruction file, switched rather than imported, under its own heading. */
+/** The project's instruction files and skills, switched rather than imported, under their own heading. */
 function InstructionsSection({
   entries,
   disabled,

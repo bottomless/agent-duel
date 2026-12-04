@@ -9,8 +9,8 @@ import type { ConfigDiscovery } from "./discovery.js"
  * Agent Duel's choice of which of the user's own files reach a session, written by the daemon into
  * the imported config dirs (`packages/server/src/server/agent-plugins/`):
  * `{ "instructions": boolean }` in the global dir covers the global AGENTS.md, ~/.claude/CLAUDE.md
- * and the skills in ~/.claude and ~/.agents; in a project's dir it covers that project's AGENTS.md
- * and CLAUDE.md files.
+ * and the skills in ~/.claude, ~/.agents and ~/.codex; in a project's dir it covers that project's
+ * AGENTS.md and CLAUDE.md files and the skills in its .claude, .agents and .codex folders.
  */
 export const FILE = "agent-duel.json"
 

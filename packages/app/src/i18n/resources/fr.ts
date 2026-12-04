@@ -2778,20 +2778,17 @@ export const fr: TranslationResources = {
       saving: "Enregistrement…",
       notNow: "Pas maintenant",
       saveFailed: "Impossible d’importer les plugins. Réessayez.",
-      alreadyAvailable: "Déjà disponibles",
-      alreadyAvailableHint:
-        "Les skills de .claude/skills et .agents/skills de ce projet se chargent automatiquement.",
       globalIncluded_one: "Ainsi que {{count}} plugin global",
       globalIncluded_other: "Ainsi que {{count}} plugins globaux",
       manageGlobal: "Liste globale",
     },
     instructions: {
-      project: "Les instructions de ce projet",
+      project: "Les instructions et skills de ce projet",
       global: "Vos propres instructions et skills",
       sectionTitle: "Instructions et skills",
-      projectSectionTitle: "Instructions",
+      projectSectionTitle: "Instructions et skills",
       more: "{{count}} de plus",
-      info: "Votre propre CLAUDE.md ou AGENTS.md et les skills de ~/.claude/skills et ~/.agents/skills. Désactivé par défaut, pour que les batailles comparent les modèles sans votre configuration personnelle.",
+      info: "Votre propre CLAUDE.md ou AGENTS.md et les skills de ~/.claude/skills, ~/.agents/skills et ~/.codex/skills. Désactivé par défaut, pour que les batailles comparent les modèles sans votre configuration personnelle.",
     },
     plugin: {
       repositoryClaude: "Configuration Claude Code de ce projet",

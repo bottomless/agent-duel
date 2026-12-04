@@ -1911,8 +1911,6 @@ export const AgentPluginsProjectStatusSchema = z
   .object({
     projectRoot: z.string(),
     plugins: z.array(AgentPluginSchema),
-    /** Skills in the project's `.claude/skills` and `.agents/skills`, which the engine reads itself. */
-    nativeSkills: z.array(z.string()),
   })
   .strict();
 export type AgentPluginsProjectStatus = z.infer<typeof AgentPluginsProjectStatusSchema>;

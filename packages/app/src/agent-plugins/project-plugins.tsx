@@ -73,7 +73,6 @@ function ProjectPluginsSheet({
       hint={t("agentPlugins.sheet.projectHint")}
       // The instruction files load unless switched off in the project's settings; nothing asks.
       plugins={project.plugins.filter(isPlugin)}
-      nativeSkills={project.nativeSkills}
       footnote={footnote}
       isSaving={isSaving}
       onSave={handleSave}

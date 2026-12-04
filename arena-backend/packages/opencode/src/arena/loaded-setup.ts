@@ -25,7 +25,7 @@ interface Roots {
   readonly worktree: string
   readonly imported: string | undefined
   readonly home: string
-  /** The folders the global switch covers: ~/.claude, ~/.agents and OpenCode's global config. */
+  /** The folders the global switch covers: ~/.claude, ~/.agents, ~/.codex/skills and OpenCode's global config. */
   readonly personal: readonly string[]
 }
 
@@ -59,6 +59,7 @@ function rootsOf(worktree: string): Roots {
     personal: [
       path.join(home, ".claude"),
       path.join(home, ".agents"),
+      path.join(home, ".codex", "skills"),
       resolved(path.join(process.env.XDG_CONFIG_HOME || path.join(homedir(), ".config"), "opencode")),
     ],
   }

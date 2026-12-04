@@ -599,4 +599,24 @@ describe("ConfigSkillPlugin.Plugin", () => {
       ),
     ),
   )
+
+  it.live("loads the user's own Codex skills and skips Codex's system skills", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const skills = path.join(tmp.path, ".codex", "skills")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(skills, "grill-me"), { recursive: true })
+            await fs.mkdir(path.join(skills, ".system", "skill-creator"), { recursive: true })
+            await write(skills, "grill-me", "Grill a plan")
+            await write(path.join(skills, ".system"), "skill-creator", "Create skills")
+          })
+          // A variable rather than a literal: the helper types only upstream's roots.
+          const roots = { claude: [], agents: [], codex: [AbsolutePath.make(path.join(tmp.path, ".codex"))] }
+          const skill = yield* startEntries([], tmp.path, tmp.path, emptyDiscovery, roots)
+          expect((yield* skill.list()).map((item) => item.id)).toEqual([Skill.ID.make("grill-me")])
+        }),
+      ),
+    ),
+  )
 })

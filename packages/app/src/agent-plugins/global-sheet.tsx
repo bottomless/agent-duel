@@ -3,8 +3,6 @@ import { useTranslation } from "react-i18next";
 import { AgentPluginsReviewSheet, type AgentPluginsDecision } from "./review-sheet";
 import type { AgentPluginsController } from "./use-agent-plugins";
 
-const NO_NATIVE_SKILLS: readonly string[] = [];
-
 /** The review sheet for the plugins that load in every project. */
 export function GlobalPluginsSheet({
   controller,
@@ -28,7 +26,6 @@ export function GlobalPluginsSheet({
       title={t("agentPlugins.sheet.globalTitle")}
       hint={t("agentPlugins.sheet.globalHint")}
       plugins={status.global.plugins}
-      nativeSkills={NO_NATIVE_SKILLS}
       footnote={null}
       isSaving={isSaving}
       onSave={handleSave}

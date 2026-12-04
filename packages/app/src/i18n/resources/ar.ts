@@ -2684,20 +2684,17 @@ export const ar: TranslationResources = {
       saving: "جارٍ الحفظ…",
       notNow: "ليس الآن",
       saveFailed: "تعذّر استيراد الإضافات. حاول مرة أخرى.",
-      alreadyAvailable: "متاحة بالفعل",
-      alreadyAvailableHint:
-        "تُحمَّل المهارات الموجودة في .claude/skills و.agents/skills في هذا المشروع تلقائياً.",
       globalIncluded_one: "بالإضافة إلى {{count}} إضافة عامة",
       globalIncluded_other: "بالإضافة إلى {{count}} إضافات عامة",
       manageGlobal: "القائمة العامة",
     },
     instructions: {
-      project: "تعليمات هذا المشروع",
+      project: "تعليمات هذا المشروع ومهاراته",
       global: "تعليماتك ومهاراتك الخاصة",
       sectionTitle: "التعليمات والمهارات",
-      projectSectionTitle: "التعليمات",
+      projectSectionTitle: "التعليمات والمهارات",
       more: "{{count}} أخرى",
-      info: "ملف CLAUDE.md أو AGENTS.md الخاص بك والمهارات في ‎~/.claude/skills و‎~/.agents/skills. معطّلة افتراضيًا، لتقارن المعارك بين النماذج دون إعدادك الشخصي.",
+      info: "ملف CLAUDE.md أو AGENTS.md الخاص بك والمهارات في ‎~/.claude/skills و‎~/.agents/skills و‎~/.codex/skills. معطّلة افتراضيًا، لتقارن المعارك بين النماذج دون إعدادك الشخصي.",
     },
     plugin: {
       repositoryClaude: "إعداد Claude Code في هذا المشروع",

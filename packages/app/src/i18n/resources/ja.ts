@@ -2729,20 +2729,17 @@ export const ja: TranslationResources = {
       saving: "保存中…",
       notNow: "後で",
       saveFailed: "プラグインをインポートできませんでした。もう一度お試しください。",
-      alreadyAvailable: "利用可能",
-      alreadyAvailableHint:
-        "このプロジェクトの .claude/skills と .agents/skills にあるスキルは自動で読み込まれます。",
       globalIncluded_one: "ほかにグローバルプラグイン {{count}} 件",
       globalIncluded_other: "ほかにグローバルプラグイン {{count}} 件",
       manageGlobal: "グローバルの一覧",
     },
     instructions: {
-      project: "このプロジェクトの指示",
+      project: "このプロジェクトの指示とスキル",
       global: "自分の指示とスキル",
       sectionTitle: "指示とスキル",
-      projectSectionTitle: "指示",
+      projectSectionTitle: "指示とスキル",
       more: "他 {{count}} 件",
-      info: "自分の CLAUDE.md または AGENTS.md と、~/.claude/skills と ~/.agents/skills のスキル。既定ではオフで、バトルは個人の設定なしでモデルを比較します。",
+      info: "自分の CLAUDE.md または AGENTS.md と、~/.claude/skills、~/.agents/skills、~/.codex/skills のスキル。既定ではオフで、バトルは個人の設定なしでモデルを比較します。",
     },
     plugin: {
       repositoryClaude: "このプロジェクトの Claude Code 設定",

@@ -2707,20 +2707,17 @@ export const ko: TranslationResources = {
       saving: "저장 중…",
       notNow: "나중에",
       saveFailed: "플러그인을 가져오지 못했습니다. 다시 시도하세요.",
-      alreadyAvailable: "이미 사용 가능",
-      alreadyAvailableHint:
-        "이 프로젝트의 .claude/skills 및 .agents/skills에 있는 스킬은 자동으로 불러옵니다.",
       globalIncluded_one: "전역 플러그인 {{count}}개 추가 포함",
       globalIncluded_other: "전역 플러그인 {{count}}개 추가 포함",
       manageGlobal: "전역 목록",
     },
     instructions: {
-      project: "이 프로젝트의 지침",
+      project: "이 프로젝트의 지침과 스킬",
       global: "내 지침과 스킬",
       sectionTitle: "지침과 스킬",
-      projectSectionTitle: "지침",
+      projectSectionTitle: "지침과 스킬",
       more: "외 {{count}}개",
-      info: "내 CLAUDE.md 또는 AGENTS.md와 ~/.claude/skills, ~/.agents/skills의 스킬입니다. 기본값은 꺼짐이므로 배틀은 개인 설정 없이 모델을 비교합니다.",
+      info: "내 CLAUDE.md 또는 AGENTS.md와 ~/.claude/skills, ~/.agents/skills, ~/.codex/skills의 스킬입니다. 기본값은 꺼짐이므로 배틀은 개인 설정 없이 모델을 비교합니다.",
     },
     plugin: {
       repositoryClaude: "이 프로젝트의 Claude Code 설정",

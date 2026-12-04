@@ -59,11 +59,15 @@ async function resolveScope(entry: {
   return projectRoot ? { kind: entry.scope, projectRoot } : null;
 }
 
+/**
+ * Null for a plugin with nothing the engine can load: hooks, LSP servers and output styles run only
+ * in Claude Code, so such a plugin would be a switch that changes nothing.
+ */
 async function describePlugin(input: {
   key: string;
   installPath: string;
   version: string | null;
-}): Promise<DetectedPlugin> {
+}): Promise<DetectedPlugin | null> {
   const { key, installPath } = input;
   const manifest = await readJsonObject(path.join(installPath, ".claude-plugin", "plugin.json"));
   const mcpFile = await readJsonObject(path.join(installPath, ".mcp.json"));
@@ -78,6 +82,7 @@ async function describePlugin(input: {
     subagents: agents,
     mcp: mcpServers.length,
   });
+  if (features.length === 0) return null;
   const version =
     (manifest && typeof manifest.version === "string" ? manifest.version : null) ?? input.version;
   return {
@@ -99,7 +104,11 @@ function pluginName(key: string): string {
   return at > 0 ? key.slice(0, at) : key;
 }
 
-/** Every plugin Claude Code has installed and enabled, in any scope. */
+/**
+ * Every plugin Claude Code has installed and enabled, in any scope. Claude Code's own plugins never
+ * appear here: its built-in ones live in its binary and the ones synced from claude.ai in
+ * `~/.claude/plugins/synced`, and neither is in `installed_plugins.json`.
+ */
 export async function detectClaudePlugins(home: string): Promise<ClaudePlugin[]> {
   const installed = await readJsonObject(
     path.join(home, ".claude", "plugins", "installed_plugins.json"),
@@ -117,7 +126,7 @@ export async function detectClaudePlugins(home: string): Promise<ClaudePlugin[]>
         installPath: entry.installPath,
         version: entry.version ?? null,
       });
-      found.push({ scope, plugin });
+      if (plugin) found.push({ scope, plugin });
     }
   }
   return found;

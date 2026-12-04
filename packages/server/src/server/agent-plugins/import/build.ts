@@ -9,10 +9,11 @@ import {
   readJsonObject,
 } from "../detect/files.js";
 import { IMPORT_FEATURES, type DetectedPlugin, type PluginImporter } from "../plugin.js";
+import { repairFrontmatter } from "./frontmatter.js";
 import { RulesyncError, runRulesync } from "./rulesync.js";
 
 /** Bump when a build's output changes, so imports made by an older daemon are redone. */
-export const IMPORT_FORMAT = 4;
+export const IMPORT_FORMAT = 5;
 
 /** Why a plugin is missing from the build, by plugin id. */
 export type BuildErrors = Record<string, string>;
@@ -26,6 +27,18 @@ const REPOSITORY_FILES: Record<"claudecode" | "codexcli", readonly string[]> = {
   claudecode: [".claude/commands", ".claude/agents", ".mcp.json"],
   codexcli: [".codex/config.toml", ".codex/agents"],
 };
+
+/** Folders of Markdown agents and commands, whose frontmatter rulesync parses strictly. */
+const FRONTMATTER_DIRS: Record<PluginImporterTarget, readonly string[]> = {
+  "claudecode-plugin": ["agents", "commands"],
+  claudecode: [".claude/agents", ".claude/commands"],
+  codexcli: [],
+};
+
+type PluginImporterTarget = Extract<PluginImporter, { kind: "rulesync" }>["target"];
+
+/** Never needed to convert a plugin; a skill's own `node_modules` is, so it is copied. */
+const UNCOPIED = new Set([".git"]);
 
 async function exists(target: string): Promise<boolean> {
   return fs.access(target).then(
@@ -80,6 +93,50 @@ interface Staged {
   failures: string[];
 }
 
+/** The agent and command files under `root` whose frontmatter needs the repair, repaired. */
+async function frontmatterRepairs(
+  root: string,
+  dirs: readonly string[],
+): Promise<Map<string, string>> {
+  const repairs = new Map<string, string>();
+  for (const dir of dirs) {
+    const base = path.join(root, dir);
+    if (!(await exists(base))) continue;
+    for (const entry of await fs.readdir(base, { recursive: true })) {
+      if (!entry.endsWith(".md")) continue;
+      const file = path.join(base, entry);
+      if (!(await fs.lstat(file)).isFile()) continue;
+      const repaired = repairFrontmatter(await fs.readFile(file, "utf8"));
+      if (repaired !== null) repairs.set(path.relative(root, file), repaired);
+    }
+  }
+  return repairs;
+}
+
+/**
+ * Where rulesync reads the files from. A plugin is read in its install folder, unless a file needs
+ * the frontmatter repair: then from a copy, so the user's install stays as it is.
+ */
+async function prepareSource(
+  importer: Extract<PluginImporter, { kind: "rulesync" }>,
+  stage: string,
+): Promise<string> {
+  const isPlugin = importer.target === "claudecode-plugin";
+  const source = isPlugin ? importer.root : stage;
+  const repairs = await frontmatterRepairs(source, FRONTMATTER_DIRS[importer.target]);
+  if (repairs.size === 0) return source;
+  const root = isPlugin ? path.join(stage, "plugin") : stage;
+  if (isPlugin) {
+    await fs.cp(source, root, {
+      recursive: true,
+      verbatimSymlinks: true,
+      filter: (file) => !UNCOPIED.has(path.basename(file)),
+    });
+  }
+  for (const [file, content] of repairs) await fs.writeFile(path.join(root, file), content);
+  return root;
+}
+
 /**
  * Imports one feature at a time: rulesync refuses a whole run over one file it cannot parse, such
  * as an agent whose frontmatter Claude Code reads leniently, and that should cost only that feature.
@@ -96,7 +153,7 @@ async function stageRulesync(
       if (await exists(source)) await copy(source, path.join(stage, file));
     }
   }
-  const outputRoot = isPlugin ? importer.root : stage;
+  const outputRoot = await prepareSource(importer, stage);
   const failures: string[] = [];
   for (const feature of importer.features) {
     try {

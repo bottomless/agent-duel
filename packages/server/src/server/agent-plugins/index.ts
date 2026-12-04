@@ -20,7 +20,7 @@ import {
   INSTRUCTIONS_IDS,
   type DetectedInstructions,
 } from "./detect/instructions.js";
-import { detectRepositorySetup, listNativeSkills } from "./detect/repository.js";
+import { detectRepositorySetup } from "./detect/repository.js";
 import { buildImport, IMPORT_FORMAT, type BuildErrors, type ImportSetup } from "./import/build.js";
 import {
   projectImportDirectory,
@@ -257,7 +257,6 @@ export function createAgentPlugins(options: {
         ...plugins.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
         ...(instructions ? [instructionsToWire(instructions, instructionsState)] : []),
       ],
-      nativeSkills: await listNativeSkills(root),
     };
   }
 

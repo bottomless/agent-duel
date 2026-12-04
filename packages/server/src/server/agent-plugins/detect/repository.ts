@@ -5,7 +5,6 @@ import {
   describeMcpServers,
   isRecord,
   listFiles,
-  listSkillNames,
   mcpServersOf,
   modificationSignature,
   readJsonObject,
@@ -78,13 +77,4 @@ async function detectCodexSetup(projectRoot: string): Promise<DetectedPlugin | n
 export async function detectRepositorySetup(projectRoot: string): Promise<DetectedPlugin[]> {
   const found = [await detectClaudeSetup(projectRoot), await detectCodexSetup(projectRoot)];
   return found.filter((plugin): plugin is DetectedPlugin => plugin !== null);
-}
-
-/** Skills the engine already loads from the project, which need no import. */
-export async function listNativeSkills(projectRoot: string): Promise<string[]> {
-  const names = [
-    ...(await listSkillNames(path.join(projectRoot, ".claude", "skills"))),
-    ...(await listSkillNames(path.join(projectRoot, ".agents", "skills"))),
-  ];
-  return [...new Set(names)].toSorted();
 }

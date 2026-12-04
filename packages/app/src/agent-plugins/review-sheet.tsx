@@ -4,7 +4,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { AgentPlugin } from "@getpaseo/protocol/messages";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
-import { SettingsCard, SettingsRow, SettingsSection } from "@/components/settings";
+import { SettingsCard, SettingsRow } from "@/components/settings";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { settingsStyles } from "@/styles/settings";
@@ -20,8 +20,6 @@ interface AgentPluginsReviewSheetProps {
   title: string;
   hint: string;
   plugins: readonly AgentPlugin[];
-  /** Skills the engine reads from the project itself, listed so the user knows they are covered. */
-  nativeSkills: readonly string[];
   /** Below the list: the project sheet's pointer to the global plugins. */
   footnote: ReactNode;
   isSaving: boolean;
@@ -41,7 +39,6 @@ export function AgentPluginsReviewSheet({
   title,
   hint,
   plugins,
-  nativeSkills,
   footnote,
   isSaving,
   onSave,
@@ -129,16 +126,6 @@ export function AgentPluginsReviewSheet({
           />
         ))}
       </SettingsCard>
-      {nativeSkills.length > 0 ? (
-        <SettingsSection title={t("agentPlugins.sheet.alreadyAvailable")} flush>
-          <SettingsCard>
-            <SettingsRow
-              label={nativeSkills.join(", ")}
-              hint={t("agentPlugins.sheet.alreadyAvailableHint")}
-            />
-          </SettingsCard>
-        </SettingsSection>
-      ) : null}
       {footnote}
       {saveError ? (
         <Text accessibilityRole="alert" style={settingsStyles.rowError}>

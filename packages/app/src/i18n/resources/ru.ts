@@ -2736,20 +2736,17 @@ export const ru: TranslationResources = {
       saving: "Сохранение…",
       notNow: "Не сейчас",
       saveFailed: "Не удалось импортировать плагины. Попробуйте ещё раз.",
-      alreadyAvailable: "Уже доступны",
-      alreadyAvailableHint:
-        "Навыки из .claude/skills и .agents/skills этого проекта загружаются сами.",
       globalIncluded_one: "И ещё {{count}} глобальный плагин",
       globalIncluded_other: "И ещё глобальные плагины: {{count}}",
       manageGlobal: "Глобальный список",
     },
     instructions: {
-      project: "Инструкции этого проекта",
+      project: "Инструкции и навыки этого проекта",
       global: "Ваши собственные инструкции и навыки",
       sectionTitle: "Инструкции и навыки",
-      projectSectionTitle: "Инструкции",
+      projectSectionTitle: "Инструкции и навыки",
       more: "ещё {{count}}",
-      info: "Ваш собственный CLAUDE.md или AGENTS.md и навыки из ~/.claude/skills и ~/.agents/skills. По умолчанию выключено, чтобы битвы сравнивали модели без ваших личных настроек.",
+      info: "Ваш собственный CLAUDE.md или AGENTS.md и навыки из ~/.claude/skills, ~/.agents/skills и ~/.codex/skills. По умолчанию выключено, чтобы битвы сравнивали модели без ваших личных настроек.",
     },
     plugin: {
       repositoryClaude: "Настройка Claude Code этого проекта",

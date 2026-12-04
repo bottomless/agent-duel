@@ -40,6 +40,8 @@ export interface Interface {
   readonly compatibility?: () => Effect.Effect<{
     readonly claude: readonly AbsolutePath[]
     readonly agents: readonly AbsolutePath[]
+    /** Agent Duel vendor patch: ~/.codex, present only with Agent Duel's imports. */
+    readonly codex?: readonly AbsolutePath[]
   }>
   /**
    * Which of the user's own instruction files and skills Agent Duel loads at this location, or
@@ -481,6 +483,7 @@ export const layer = (options?: Options) =>
           const compatibilityChanged =
             !isDeepStrictEqual(sources.claude, next.sources.claude) ||
             !isDeepStrictEqual(sources.agents, next.sources.agents) ||
+            !isDeepStrictEqual(sources.codex, next.sources.codex) ||
             !isDeepStrictEqual(setup, nextSetup)
           if (isDeepStrictEqual(configs, next.configs) && !compatibilityChanged) return
           sources = next.sources
@@ -567,12 +570,19 @@ export const layer = (options?: Options) =>
           return configs
         }),
         compatibility: () => {
-          // Skills in ~/.claude and ~/.agents are the user's own, which Agent Duel loads only when asked.
-          const personal = setup?.global === false ? [sources.claudeGlobal, sources.agentsGlobal] : []
-          const keep = (roots: readonly AbsolutePath[]) => roots.filter((root) => !personal.includes(root))
+          // Agent Duel vendor patch: its two switches decide which skill folders load. Those in the
+          // user's home are their own (off until switched on); the rest belong to the project (on
+          // until switched off), as its instruction files do. Without imports `setup` is undefined
+          // and every folder loads, as upstream. Codex's system skills sit in ~/.codex/skills/.system,
+          // which the skill scan skips like every dot folder.
+          const home = [sources.claudeGlobal, sources.agentsGlobal, sources.codexGlobal]
+          const keep = (roots: readonly AbsolutePath[]) =>
+            roots.filter((root) => (home.includes(root) ? setup?.global !== false : setup?.project !== false))
+          const codex = sources.codex && [...(sources.codexGlobal ? [sources.codexGlobal] : []), ...sources.codex]
           return Effect.all({
             claude: Effect.filter(keep(sources.claude), fs.isDir),
             agents: Effect.filter(keep(sources.agents), fs.isDir),
+            ...(codex ? { codex: Effect.filter(keep(codex), fs.isDir) } : {}),
           })
         },
         setup: () => Effect.succeed(setup),

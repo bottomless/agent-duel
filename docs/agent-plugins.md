@@ -27,26 +27,43 @@ may open a side's folder before its worktree is made, and a worktree's folder is
 removed. The builder adds an `ask` permission rule for each imported
 server (`<server>_*`), so Ask before tools asks before every call, as Claude Code does. Without it,
 Ask before tools asks only for work outside the project. Auto Accept runs them, and a rule in the
-user's own config ranks above the import. Skills in `.claude/skills` and `.agents/skills` are left out because the engine reads them
-itself. A Codex plugin whose `.app.json` requires a ChatGPT app is left out of every list: its
-skills drive the app's tools, which run only through OpenAI's backend, so the user has nothing to
-decide.
+user's own config ranks above the import. Skills in `.claude/skills`, `.agents/skills` and `.codex/skills` are left out because the
+engine reads them itself, under the switches in [Instruction files](#instruction-files). These plugins are left out of every list, so the user has nothing to decide:
+
+- A plugin with nothing the engine loads, such as Claude Code's LSP, hook-only and output-style
+  plugins. Its switch would change nothing.
+- Codex plugins in `openai-bundled` and `openai-primary-runtime`, the marketplaces the Codex app ships
+  with itself and its runtime. Codex installs and turns them on without asking, and they drive
+  Codex's own features (its document runtime, inline visualizations, computer use, an MCP server
+  that manages Codex threads).
+- A Codex plugin whose `.app.json` requires a ChatGPT app. Its skills drive the app's tools, which
+  run only through OpenAI's backend.
+
+Claude Code's own plugins never reach the lists: its built-in ones (`@builtin`) live in its binary
+and the ones synced from claude.ai (`@synced`) in `~/.claude/plugins/synced`, and neither is in
+`installed_plugins.json`.
 
 ## Instruction files
 
 Two more entries switch files the engine reads in place rather than imports, so a battle carries
 the user's own setup only when they chose it:
 
-| Entry                                                    | Files                                                                                                                    | Default |
-| -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------- |
-| This project's instructions (`instructions:project`)     | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder                                 | On      |
-| Your own instructions and skills (`instructions:global`) | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it; skills in `~/.claude/skills` and `~/.agents/skills` | Off     |
+| Entry                                                           | Files                                                                                                                                                                    | Default |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
+| This project's instructions and skills (`instructions:project`) | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder; skills in the project's `.claude/skills`, `.agents/skills` and `.codex/skills` | On      |
+| Your own instructions and skills (`instructions:global`)        | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it; skills in `~/.claude/skills`, `~/.agents/skills` and `~/.codex/skills`                              | Off     |
 
 Neither entry is ever pending. The project entry loads until the user turns it off on the
 project's settings page; the line below the composer asks only about plugins, since a project's
 instructions are almost always wanted. The global entry sits switched off in the global review and
-in Settings until the user turns it on, and switching it is not the global review. Skills in a
-project's `.claude/skills` and `.agents/skills` have no switch.
+in Settings until the user turns it on, and switching it is not the global review.
+
+Each entry covers the `.claude`, `.agents` and `.codex` skill folders on its side: the project's
+for the project entry, the home directory's for the global one. Codex reads `.codex/skills` in
+both places. Upstream OpenCode never reads `.codex`; the engine adds those folders only with Agent
+Duel's imports (`codexGlobal` and `codex` in `core/src/config/discovery.ts`, which keeps `~/.codex`
+out of a project walk that reaches home). Codex's system skills sit in `~/.codex/skills/.system`,
+which the skill scan skips like every dot folder.
 
 A subfolder's file loads mid-turn, when the agent reads a file in or below that folder
 (`tool/plugin/read.ts` in core), so the switch has to stop that path too. The file arrives as a
@@ -99,9 +116,12 @@ folder itself, because the engine's watch is on the folder.
 - Project-mode `import` of `claudecode` and `codexcli` writes its MCP file into
   `<output-root>/.rulesync/`, so with the repository as output root it writes into the repository.
   The builder copies the needed files into a staging folder and imports from there.
-- One unparsable file fails the whole run. Claude Code reads agent frontmatter leniently, and
-  official plugins ship descriptions strict YAML rejects. Import one feature per run, so a bad
-  agent costs that plugin's agents and nothing else.
+- One unparsable file fails the whole run. Claude Code quotes a frontmatter value that is not valid
+  YAML on its own (`description: Use this agent when: …`), and official plugins ship such files
+  (pr-review-toolkit, code-modernization). rulesync repairs only skills, so the builder quotes those
+  values in agents and commands first (`import/frontmatter.ts`), in a copy of the plugin. It still
+  imports one feature per run, so a file the repair cannot fix costs that plugin's agents and
+  nothing else.
 - Under `NODE_ENV=test` rulesync prints nothing, including the reason it failed. The runner clears
   it for the child.
 - `${CLAUDE_PLUGIN_ROOT}/x` becomes `./x` on import, which is right for repackaging a plugin and

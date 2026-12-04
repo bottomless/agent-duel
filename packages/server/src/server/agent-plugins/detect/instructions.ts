@@ -71,7 +71,18 @@ async function subfolderInstructions(
   return [...byFolder.values()].toSorted();
 }
 
-/** The project's AGENTS.md, or its CLAUDE.md when it has none, then the ones in its subfolders. */
+/** Skill names in `root`'s `.claude/skills`, `.agents/skills` and `.codex/skills`, once each. */
+async function skillsUnder(root: string): Promise<Set<string>> {
+  const names = await Promise.all(
+    [".claude", ".agents", ".codex"].map((dir) => listSkillNames(path.join(root, dir, "skills"))),
+  );
+  return new Set(names.flat());
+}
+
+/**
+ * The project's AGENTS.md, or its CLAUDE.md when it has none, then the ones in its subfolders, and
+ * the skills in its `.claude`, `.agents` and `.codex` folders: one switch covers them all.
+ */
 export async function detectProjectInstructions(
   projectRoot: string,
   runGit: RunGitCommand,
@@ -84,13 +95,15 @@ export async function detectProjectInstructions(
     ...(file ? [path.basename(file)] : []),
     ...(await subfolderInstructions(projectRoot, runGit)),
   ];
-  if (files.length === 0) return null;
-  return { id: INSTRUCTIONS_IDS.project, files, skills: 0 };
+  const skills = await skillsUnder(projectRoot);
+  if (files.length === 0 && skills.size === 0) return null;
+  return { id: INSTRUCTIONS_IDS.project, files, skills: skills.size };
 }
 
 /**
  * The global AGENTS.md in OpenCode's config dir, or ~/.claude/CLAUDE.md when it has none, and the
- * skills in ~/.claude/skills and ~/.agents/skills.
+ * skills in ~/.claude/skills, ~/.agents/skills and ~/.codex/skills. Codex keeps its own system
+ * skills in ~/.codex/skills/.system, which, like every dot folder, is not counted or loaded.
  */
 export async function detectGlobalInstructions(input: {
   home: string;
@@ -101,10 +114,7 @@ export async function detectGlobalInstructions(input: {
     path.join(configHome, "opencode", "AGENTS.md"),
     path.join(home, ".claude", "CLAUDE.md"),
   ]);
-  const skills = new Set([
-    ...(await listSkillNames(path.join(home, ".claude", "skills"))),
-    ...(await listSkillNames(path.join(home, ".agents", "skills"))),
-  ]);
+  const skills = await skillsUnder(home);
   if (!file && skills.size === 0) return null;
   const shown = (target: string) =>
     target.startsWith(`${home}${path.sep}`) ? `~/${path.relative(home, target)}` : target;

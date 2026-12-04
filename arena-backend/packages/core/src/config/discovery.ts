@@ -27,6 +27,12 @@ export interface Sources {
   /** ~/.claude and ~/.agents when global sources load; they also lead `claude` and `agents`. */
   readonly claudeGlobal?: AbsolutePath
   readonly agentsGlobal?: AbsolutePath
+  /**
+   * Agent Duel vendor patch: ~/.codex and each project `.codex` dir, whose `skills` Codex reads.
+   * Upstream never reads them; Agent Duel loads them under its switches, so only with `imported`.
+   */
+  readonly codexGlobal?: AbsolutePath
+  readonly codex?: readonly AbsolutePath[]
   /** Config dirs Agent Duel imports from the user's Claude Code and Codex plugins (`options.imported`). */
   readonly imported?: {
     readonly global?: Root
@@ -109,6 +115,9 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const globalDirectory = AbsolutePath.make(global.config)
   const globalAgentsDirectory = AbsolutePath.make(path.join(global.home, ".agents"))
   const globalClaudeDirectory = AbsolutePath.make(path.join(global.home, ".claude"))
+  const globalCodexDirectory = AbsolutePath.make(path.join(global.home, ".codex"))
+  // Agent Duel vendor patch: `.codex` dirs are read only with its imports.
+  const codexDirectories = options?.imported ? [".codex"] : []
   const configDirectories = [...(system ? [system] : []), globalDirectory]
   const globalRoots = yield* Effect.forEach(
     [...configDirectories, globalClaudeDirectory, globalAgentsDirectory],
@@ -120,7 +129,7 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
       ? []
       : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
-  const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
+  const candidates = [".claude", ".agents", ".opencode", ...codexDirectories, ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
     (directory) =>
@@ -178,6 +187,12 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
       : !globalRoots.some((root) => entry.resolved === root || entry.resolved.startsWith(root + path.sep)),
   )
   const visible = visibleEntries.map((entry) => entry.item)
+  // Agent Duel vendor patch: ~/.codex is the user's own, so a project walk that reaches home leaves
+  // it to `codexGlobal`.
+  const homeCodex = codexDirectories.length > 0 ? yield* fs.resolve(globalCodexDirectory) : undefined
+  const projectCodex = visibleEntries
+    .filter((entry) => codexDirectories.includes(path.basename(entry.item)) && entry.resolved !== homeCodex)
+    .map((entry) => entry.item)
 
   // A custom system directory replaces platform discovery, so it also skips host MDM preferences.
   const preferences =
@@ -193,7 +208,9 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     preferences,
     global: globalEnabled ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
-    direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
+    direct: visible
+      .filter((item) => ![".agents", ".claude", ".opencode", ...codexDirectories].includes(path.basename(item)))
+      .toReversed(),
     project: yield* Effect.forEach(
       visibleEntries.filter((entry) => path.basename(entry.item) === ".opencode").toReversed(),
       (entry) =>
@@ -205,6 +222,8 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     imported,
     claudeGlobal: globalEnabled && options?.claude !== false ? globalClaudeDirectory : undefined,
     agentsGlobal: globalEnabled ? globalAgentsDirectory : undefined,
+    codexGlobal: globalEnabled && importedRoot ? globalCodexDirectory : undefined,
+    codex: importedRoot ? projectCodex.toReversed() : undefined,
     claude:
       options?.claude === false
         ? []

@@ -2725,20 +2725,17 @@ export const en = {
       saving: "Saving…",
       notNow: "Not now",
       saveFailed: "Couldn't import the plugins. Try again.",
-      alreadyAvailable: "Already available",
-      alreadyAvailableHint:
-        "Skills in this project's .claude/skills and .agents/skills load on their own.",
       globalIncluded_one: "Plus {{count}} global plugin",
       globalIncluded_other: "Plus {{count}} global plugins",
       manageGlobal: "Global list",
     },
     instructions: {
-      project: "This project's instructions",
+      project: "This project's instructions and skills",
       global: "Your own instructions and skills",
       sectionTitle: "Instructions and skills",
-      projectSectionTitle: "Instructions",
+      projectSectionTitle: "Instructions and skills",
       more: "{{count}} more",
-      info: "Your own CLAUDE.md or AGENTS.md and the skills in ~/.claude/skills and ~/.agents/skills. Off by default, so battles compare the models without your personal setup.",
+      info: "Your own CLAUDE.md or AGENTS.md and the skills in ~/.claude/skills, ~/.agents/skills and ~/.codex/skills. Off by default, so battles compare the models without your personal setup.",
     },
     plugin: {
       repositoryClaude: "This project's Claude Code setup",

@@ -30,6 +30,8 @@ export const inputs = Effect.fnUntraced(function* (sources: ConfigDiscovery.Sour
       ...sources.direct,
       ...sources.claude,
       ...sources.agents,
+      // Agent Duel vendor patch: a project `.codex` dir that appears changes the skill roots.
+      ...(sources.codex ?? []),
       ...(sources.explicit ? [sources.explicit] : []),
       // Agent Duel's switches are read beside config, not loaded as config, so name them here.
       ...importedRoots(sources).map((root) => path.join(root.path, ConfigImportedSetup.FILE)),

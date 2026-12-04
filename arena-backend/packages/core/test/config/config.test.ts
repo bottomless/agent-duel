@@ -150,7 +150,7 @@ describe("Config", () => {
     ),
   )
 
-  it.live("reads Agent Duel's switches from the imported dirs and drops the user's own skill roots", () =>
+  it.live("reads Agent Duel's switches from the imported dirs and applies them to the skill roots", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) =>
         Effect.gen(function* () {
@@ -168,14 +168,18 @@ describe("Config", () => {
           yield* Effect.promise(async () => {
             await fs.mkdir(path.join(home, ".claude"), { recursive: true })
             await fs.mkdir(path.join(home, ".agents"), { recursive: true })
+            await fs.mkdir(path.join(home, ".codex"), { recursive: true })
             await fs.mkdir(path.join(project, ".claude"), { recursive: true })
+            await fs.mkdir(path.join(project, ".codex"), { recursive: true })
           })
           const read = Effect.gen(function* () {
             const config = yield* Config.Service
             const roots = yield* config.compatibility!()
             return {
               setup: yield* config.setup!(),
-              roots: [...roots.claude, ...roots.agents].filter((item) => inFixture(root, item)),
+              roots: [...roots.claude, ...roots.agents, ...(roots.codex ?? [])].filter((item) =>
+                inFixture(root, item),
+              ),
             }
           }).pipe(
             Effect.provide(
@@ -186,17 +190,18 @@ describe("Config", () => {
           // Without a decision the project's files load and the user's own wait to be switched on.
           expect(yield* read).toEqual({
             setup: { project: true, global: false },
-            roots: [AbsolutePath.make(path.join(project, ".claude"))],
+            roots: [AbsolutePath.make(path.join(project, ".claude")), AbsolutePath.make(path.join(project, ".codex"))],
           })
 
           yield* choose(path.join(imported, "global"), true)
           yield* choose(importedProject, false)
           expect(yield* read).toEqual({
             setup: { project: false, global: true },
+            // The project's skill folders follow its switch; Codex's are read only with imports.
             roots: [
               AbsolutePath.make(path.join(home, ".claude")),
-              AbsolutePath.make(path.join(project, ".claude")),
               AbsolutePath.make(path.join(home, ".agents")),
+              AbsolutePath.make(path.join(home, ".codex")),
             ],
           })
         }),

@@ -23,7 +23,7 @@ export const Plugin = define({
     const skills: Skill.Info[] = []
     const loadedRoots: { current: unknown } = { current: undefined }
     const compatibility = () =>
-      config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [] })
+      config.compatibility ? config.compatibility() : Effect.succeed({ claude: [], agents: [], codex: [] })
 
     const watch = Effect.fn("ConfigCompatibilityPlugin.watch")(function* (target: string, type: "file" | "directory") {
       const updates = yield* watcher.subscribe(
@@ -42,7 +42,10 @@ export const Plugin = define({
         yield* FiberMap.clear(watches)
         const roots = yield* compatibility()
         loadedRoots.current = roots
-        const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
+        // Agent Duel vendor patch: Codex's folder first, so a Claude or shared skill of the same name wins.
+        const directories = [...(roots.codex ?? []), ...roots.claude, ...roots.agents].map((root) =>
+          path.join(root, "skills"),
+        )
         const loaded = new Map<Skill.ID, Skill.Info>()
         for (const directory of directories) {
           const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
@@ -90,11 +93,16 @@ export const Plugin = define({
 const sourceDirectories = [".claude", ".agents"] as const
 
 function isCompatibilitySource(
-  roots: { readonly claude: readonly string[]; readonly agents: readonly string[] },
+  roots: {
+    readonly claude: readonly string[]
+    readonly agents: readonly string[]
+    readonly codex?: readonly string[]
+  },
   file: string,
 ) {
   return (
     sourceDirectories.some((name) => path.basename(file) === name) ||
-    [...roots.claude, ...roots.agents].some((root) => FSUtil.contains(root, file))
+    // Agent Duel vendor patch: Codex folders, present only with its imports.
+    [...roots.claude, ...roots.agents, ...(roots.codex ?? [])].some((root) => FSUtil.contains(root, file))
   )
 }

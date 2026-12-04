@@ -82,14 +82,19 @@ async function installClaudePlugin(
 
 async function installCodexPlugin(
   sandbox: Sandbox,
-  input: { name: string; manifest: Record<string, unknown>; files: Record<string, string> },
+  input: {
+    name: string;
+    marketplace?: string;
+    manifest: Record<string, unknown>;
+    files: Record<string, string>;
+  },
 ): Promise<void> {
   const root = path.join(
     sandbox.home,
     ".codex",
     "plugins",
     "cache",
-    "openai-curated-remote",
+    input.marketplace ?? "openai-curated-remote",
     input.name,
     "0.1.0",
   );
@@ -210,6 +215,27 @@ describe("agent plugins", () => {
     });
   });
 
+  it("leaves out Claude Code plugins that carry only what runs in Claude Code", async () => {
+    await installClaudePlugin(sandbox, {
+      key: "security-guidance@claude-plugins-official",
+      files: { "hooks/hooks.json": JSON.stringify({ hooks: {} }) },
+    });
+    await installClaudePlugin(sandbox, {
+      key: "typescript-lsp@claude-plugins-official",
+      files: {
+        ".lsp.json": JSON.stringify({ typescript: { command: "typescript-language-server" } }),
+      },
+    });
+    await installClaudePlugin(sandbox, {
+      key: "slack@directory",
+      files: { "skills/slack-search/SKILL.md": skill("slack-search") },
+    });
+
+    const status = await sandbox.plugins.getStatus(null);
+
+    expect(status.global.plugins.map((entry) => entry.id)).toEqual(["claude-code:slack@directory"]);
+  });
+
   it("imports a global plugin installed after the review on its own and reports it as added", async () => {
     await sandbox.plugins.saveSelection({ scope: { kind: "global" }, enabled: [], disabled: [] });
     await installClaudePlugin(sandbox, {
@@ -276,6 +302,37 @@ describe("agent plugins", () => {
     });
   });
 
+  it("leaves out the plugins the Codex app installs itself", async () => {
+    await installCodexPlugin(sandbox, {
+      marketplace: "openai-bundled",
+      name: "visualize",
+      manifest: { skills: "./skills/" },
+      files: { "skills/visualize/SKILL.md": skill("visualize") },
+    });
+    await installCodexPlugin(sandbox, {
+      marketplace: "openai-primary-runtime",
+      name: "documents",
+      manifest: { skills: "./skills/" },
+      files: { "skills/documents/SKILL.md": skill("documents") },
+    });
+    await installCodexPlugin(sandbox, {
+      marketplace: "openai-curated",
+      name: "github",
+      manifest: { skills: "./skills/" },
+      files: { "skills/yeet/SKILL.md": skill("yeet") },
+    });
+
+    const status = await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: [],
+      disabled: [],
+    });
+
+    expect(status.global.plugins.map((entry) => entry.id)).toEqual(["codex:github@openai-curated"]);
+    const skills = await fs.readdir(path.join(globalImport(sandbox), "skills"));
+    expect(skills).toEqual(["yeet"]);
+  });
+
   it("skips Codex plugins that Codex has turned off", async () => {
     await installCodexPlugin(sandbox, {
       name: "visualize",
@@ -321,9 +378,7 @@ describe("agent plugins", () => {
       key: "review@directory",
       files: {
         "commands/review.md": "---\ndescription: Review\n---\nReview the change.\n",
-        // Claude Code accepts this unquoted description; strict YAML does not.
-        "agents/hunter.md":
-          "---\nname: hunter\ndescription: Use this agent when: Context: it fails\n---\nHunt.\n",
+        "agents/hunter.md": '---\nname: hunter\ndescription: "Hunts failures\n---\nHunt.\n',
       },
     });
 
@@ -335,6 +390,33 @@ describe("agent plugins", () => {
 
     expect(plugin(status.global, "claude-code:review@directory").importError).toMatch(/hunter\.md/);
     expect(await exists(path.join(globalImport(sandbox), "commands", "review.md"))).toBe(true);
+  });
+
+  it("imports agents and commands whose frontmatter Claude Code reads but strict YAML does not", async () => {
+    // Claude Code quotes an unquoted value with a colon in it; rulesync parses agents strictly.
+    const hunter =
+      "---\nname: hunter\ndescription: Use this agent when: Context: it fails\n---\nHunt.\n";
+    const installPath = await installClaudePlugin(sandbox, {
+      key: "review@directory",
+      files: {
+        "commands/review.md": "---\ndescription: Review: the change\n---\nReview the change.\n",
+        "agents/hunter.md": hunter,
+      },
+    });
+
+    const status = await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: [],
+      disabled: [],
+    });
+
+    expect(plugin(status.global, "claude-code:review@directory").importError).toBeNull();
+    const target = globalImport(sandbox);
+    expect(await fs.readFile(path.join(target, "agents", "hunter.md"), "utf8")).toContain(
+      "Use this agent when: Context: it fails",
+    );
+    expect(await exists(path.join(target, "commands", "review.md"))).toBe(true);
+    expect(await fs.readFile(path.join(installPath, "agents", "hunter.md"), "utf8")).toBe(hunter);
   });
 
   it("keeps a project's plugins pending until the user decides in that project", async () => {
@@ -351,12 +433,21 @@ describe("agent plugins", () => {
       path.join(sandbox.project, ".claude", "skills", "native", "SKILL.md"),
       skill("native"),
     );
+    await write(
+      path.join(sandbox.project, ".codex", "skills", "codexy", "SKILL.md"),
+      skill("codexy"),
+    );
 
     const status = await sandbox.plugins.getStatus(sandbox.project);
 
     const project = projectOf(status);
     expect(project.projectRoot).toBe(sandbox.project);
-    expect(project.nativeSkills).toEqual(["native"]);
+    // The project's own skills follow its switch with its instruction files, never pending.
+    expect(plugin(project, "instructions:project")).toMatchObject({
+      state: "on",
+      files: [],
+      contents: { skills: 2 },
+    });
     expect(status.global.plugins).toEqual([]);
     expect(plugin(project, "claude-code:deploy@team").state).toBe("pending");
     expect(plugin(project, "repository:claude-code")).toMatchObject({
@@ -463,6 +554,25 @@ describe("agent plugins", () => {
     expect(after.global.reviewed).toBe(false);
     expect(await readJson(path.join(globalImport(sandbox), "agent-duel.json"))).toEqual({
       instructions: true,
+    });
+  });
+
+  it("counts the user's own Codex skills under the same switch, without Codex's system skills", async () => {
+    await write(
+      path.join(sandbox.home, ".codex", "skills", "grill-me", "SKILL.md"),
+      skill("grill-me"),
+    );
+    await write(
+      path.join(sandbox.home, ".codex", "skills", ".system", "skill-creator", "SKILL.md"),
+      skill("skill-creator"),
+    );
+
+    const status = await sandbox.plugins.getStatus(null);
+
+    expect(plugin(status.global, "instructions:global")).toMatchObject({
+      state: "off",
+      files: [],
+      contents: { skills: 1 },
     });
   });
 
