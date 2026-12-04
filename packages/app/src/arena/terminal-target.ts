@@ -88,6 +88,22 @@ export function resolveArenaSeatTerminalSides(
 }
 
 /**
+ * What a seat's tab says while it has no shell to show.
+ *
+ * `waiting` only while a battle is live, or before the chat has loaded: the worktree is on its
+ * way. Between turns nothing is coming until the next send, so the tab says it is paused. A tab
+ * restored after a relaunch lands here too: quitting the app kills the daemon's shells, and a
+ * tab that still said it was waiting for a worktree would wait forever.
+ */
+export type ArenaSeatPlaceholder = "waiting" | "paused";
+
+export function resolveArenaSeatPlaceholder(
+  snapshot: ArenaSnapshot | undefined,
+): ArenaSeatPlaceholder {
+  return snapshot === undefined || isArenaBattleLive(snapshot) ? "waiting" : "paused";
+}
+
+/**
  * Whether this chat has ever started a battle.
  *
  * A turn document only exists for a battle, so one in flight or one in the history is enough. A
