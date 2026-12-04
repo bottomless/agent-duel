@@ -3494,8 +3494,13 @@ export const layer: Layer.Layer<
      * enough to delete that a send to the chat would feel it. That send builds its pair beside the
      * trash. The empty pool goes only while no send holds the lock, so a pair being built keeps it.
      */
-    const drainReleasedPool = Effect.fn("Arena.drainReleasedPool")(function* (store: Store, chat: ChatDocument) {
+    const drainReleasedPool = Effect.fn("Arena.drainReleasedPool")(function* (
+      store: Store,
+      chat: ChatDocument,
+      keepTrash = false,
+    ) {
       const pool = slotPool(chat)
+      if (keepTrash) return yield* discardSnapshotRepositories(store, chat._id)
       yield* sweepSlotTrash(chat, { wait: true })
       yield* discardSnapshotRepositories(store, chat._id)
       // A removal during the release may still be deleting a tree in the background.
@@ -8291,6 +8296,8 @@ export const layer: Layer.Layer<
       chatID: string,
       /** A send to this chat waits on the release, so the app showing it does not hold it. */
       sending = false,
+      /** Leave its trash to a caller that holds its deletes (`holdingDeletes`) and drains it slowly. */
+      keepTrash = false,
     ) {
       const outcome = yield* turnStartLock(chatID).withPermits(1)(
         Effect.gen(function* () {
@@ -8410,7 +8417,7 @@ export const layer: Layer.Layer<
       )
       if (outcome.kind !== "released") return outcome
       // The worktrees are already given up; what is not deleted now, startup deletes.
-      yield* drainReleasedPool(store, outcome.chat).pipe(
+      yield* drainReleasedPool(store, outcome.chat, keepTrash).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not delete a released chat's worktrees", { chatID, cause }),
         ),
@@ -8907,6 +8914,7 @@ export const layer: Layer.Layer<
      * worktrees and the repository's spare pair. Nothing is given up unless every chat can let go,
      * so a busy chat leaves the others warm. The app shows the `sending` chat because the user is
      * sending to it; its battle builds what it needs again, so that alone does not hold it.
+     * Runs with the checkout's deletes held, so what it gives up waits in trashes for the move.
      */
     const releaseCheckoutState = Effect.fnUntraced(function* (store: Store, root: string, sending?: string) {
       const identity = directoryIdentity(root)
@@ -8924,7 +8932,7 @@ export const layer: Layer.Layer<
       }
       for (const chat of chats) {
         if (chat.status === "failed") continue
-        const outcome = yield* releaseChatEnvironments(store, chat._id, chat._id === sending)
+        const outcome = yield* releaseChatEnvironments(store, chat._id, chat._id === sending, true)
         if (outcome.kind === "kept") return { released: false, reason: outcome.reason }
       }
       const spares = projectSpareState(store)
@@ -8970,15 +8978,23 @@ export const layer: Layer.Layer<
         oneDrive.forget(root)
         return { done: true, reason: "nothing to move" }
       }
-      const released = yield* releaseCheckoutState(store, root, options.sending)
-      if (!released.released) return { done: false, reason: released.reason }
-      const commonGitDir = yield* canonicalCommonDir({
-        _id: `project:${directoryIdentity(root)}`,
-        repository: { root },
-      })
-      const moved = yield* withRepositoryMutation(
-        commonGitDir,
-        Effect.promise(() => moveToFallback(root, { files, commonGitDir, settleTimeoutMs: options.settleTimeoutMs })),
+      // Nothing in the synced folder is deleted on the way: what the release gives up is renamed
+      // into a trash there, and the move takes it along to be drained at OneDrive's pace.
+      const moved = yield* worktrees.holdingDeletes(join(root, LOCAL_STATE_DIRNAME))(
+        Effect.gen(function* () {
+          const released = yield* releaseCheckoutState(store, root, options.sending)
+          if (!released.released) return { kind: "postponed", reason: released.reason } as const
+          const commonGitDir = yield* canonicalCommonDir({
+            _id: `project:${directoryIdentity(root)}`,
+            repository: { root },
+          })
+          return yield* withRepositoryMutation(
+            commonGitDir,
+            Effect.promise(() =>
+              moveToFallback(root, { files, commonGitDir, settleTimeoutMs: options.settleTimeoutMs }),
+            ),
+          )
+        }),
       )
       if (moved.kind === "postponed") return { done: false, reason: moved.reason }
       const account = (yield* Effect.promise(() => oneDrive.projects())).find(

@@ -705,8 +705,10 @@ outside OneDrive. Outside, OneDrive does nothing at all.
   Git fails to set up a battle's worktrees in a synced pool (`Contestant worktree does not match
 snapshot`, both first battles in testing), so a send moves the folder before its battle and waits,
   giving OneDrive 15 s to settle; past that the battle runs synced and the move is retried every
-  2 min. Once no battle is running in the checkout, the engine releases its chats and spares, and
-  waits until every folder in the tree has read in sync for 5 s: renamed while OneDrive still works
+  2 min. Once no battle is running in the checkout, the engine releases its chats and spares without
+  deleting anything: their worktrees are only renamed into trashes in the folder, and the move takes
+  them along. A release deletes at full speed, over a thousand items in seconds, which brings up the
+  prompt. The engine then waits until every folder in the tree has read in sync for 5 s: renamed while OneDrive still works
   through recent deletes, folders come back empty under the old name. It then writes the record and
   renames the folder to `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree
   worktrees, those stay where they are and only Arena's rebuildable pool is moved aside, one entry at
