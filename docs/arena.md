@@ -1472,12 +1472,14 @@ field. Each layer has its own file:
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
   `404 No endpoints found that support file input`, the proxy sends it again without the restored
-  encrypted payloads and without the Gemini signer pin, on the assignment's own routing policy. If
-  that is refused too, it asks the file parser to read the PDF with `mistral-ocr`
-  (`arena-service/src/file-input-routing.ts`). The proxy remembers the step a side needed
-  (`arenaFileInputSteps`), so that side's later file requests start there instead of paying for the
-  refused attempts again. Stored history keeps its envelopes, and requests without file parts keep
-  their pins. A file request whose history holds signatures from two Gemini providers drops them up
+  encrypted payloads and signatures and without the Gemini signer pin, on the assignment's own
+  routing policy. If that is refused too, it asks the file parser to read the PDF with `mistral-ocr`
+  (`arena-service/src/file-input-routing.ts`). Claude goes straight to OCR and keeps its reasoning:
+  a tool call must get its redacted thinking back unchanged. Once a step gets an answer, the proxy
+  remembers it (`arenaFileInputSteps`), so that side's later file requests start there instead of
+  paying for the refused attempts again; a remembered OCR step is never replaced by the earlier one.
+  The parser's `file` annotations never reach the engine, since only a side whose PDF was parsed
+  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. A file request whose history holds signatures from two Gemini providers drops them up
   front instead of failing with the 400. The assigned model and attachments stay unchanged, and
   clients still cannot enable plugins themselves. Do not use this fallback for an already enabled
   OCR parser, a content refusal, or an error in model output.
@@ -1485,7 +1487,8 @@ field. Each layer has its own file:
   ends on plain-text tool results with a bare 400 `INVALID_ARGUMENT`, and accepts the same text in
   an object. On that exact refusal the proxy wraps each plain-text result in the pending tool batch
   as `{"output": …}` and sends the request once more, before anything reaches the desktop
-  (`arena-service/src/gemini-tool-results.ts`). Other tool-result errors do not get this retry.
+  (`arena-service/src/gemini-tool-results.ts`). It can follow a file-input retry; each fix runs at
+  most once. Other tool-result errors do not get this retry.
   Resolution disables further routing without deleting the assignment.
 - **Keep-alive** (`arena/keep-alive.ts`) — preserve Anthropic's five-minute prompt cache during long
   tool, permission and child-agent waits by pinging waiting sessions every four minutes, for at most

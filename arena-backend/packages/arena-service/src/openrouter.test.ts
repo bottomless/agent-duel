@@ -1247,6 +1247,227 @@ describe("OpenRouter proxy", () => {
     expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
   })
 
+  test("drops Gemini text signatures too, so a file request with two signers goes out unpinned", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let provider = "Google"
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        sent.push(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>)
+        const detail =
+          provider === "Google"
+            ? { type: "reasoning.text", text: "thought", signature: "sig-vertex", format: "google-gemini-v1" }
+            : { type: "reasoning.encrypted", data: "sig-studio", format: "google-gemini-v1" }
+        return Response.json({
+          provider,
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: [detail] } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const answer = async (messages: unknown[]) => {
+      const body = (await (await invoke(messages)).json()) as { choices: { message: Record<string, unknown> }[] }
+      return body.choices[0]!.message
+    }
+    const vertex = await answer([{ role: "user", content: "hi" }])
+    provider = "Google AI Studio"
+    const studio = await answer([{ role: "user", content: "hi" }])
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    sent.length = 0
+    expect((await invoke([vertex, studio, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.provider).toEqual(gemini.routing)
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
+    expect(JSON.stringify(sent[0]!.messages)).toContain("thought")
+  })
+
+  test("sends a refused Claude file request to OCR with its reasoning, and starts there next time", async () => {
+    const claude = { ...pool[0]!, slug: "anthropic/claude-opus-5-5", canonicalSlug: "anthropic/claude-opus-5-5" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: claude }] },
+      ],
+    })
+    const details = [{ type: "reasoning.encrypted", data: "redacted-thinking", format: "anthropic-claude-v1" }]
+    const sent: Record<string, unknown>[] = []
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        if (JSON.stringify(body.messages ?? []).includes('"type":"file"') && !body.plugins) {
+          return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        }
+        return Response.json({
+          choices: [{ message: { role: "assistant", content: "ok", reasoning_details: details } }],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([])).json()) as { choices: { message: Record<string, unknown> }[] }
+    const assistant = {
+      role: "assistant",
+      content: "ok",
+      reasoning_details: first.choices[0]!.message.reasoning_details,
+    }
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    const ocr = [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }]
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.messages).toEqual(sent[0]!.messages)
+    expect(JSON.stringify(sent[1]!.messages)).toContain("redacted-thinking")
+    expect(sent[1]!.plugins).toEqual(ocr)
+    sent.length = 0
+    expect((await invoke([assistant, file])).status).toBe(200)
+    expect(sent).toHaveLength(1)
+    expect(JSON.stringify(sent[0]!.messages)).toContain("redacted-thinking")
+    expect(sent[0]!.plugins).toEqual(ocr)
+  })
+
+  test("remembers no step when the retry that would prove it fails", async () => {
+    let ocrStatus = 503
+    const sent: Record<string, unknown>[] = []
+    const send = fileRoutingProxy(async (_url, init) => {
+      const body = JSON.parse(await new Response(init?.body).text()) as Record<string, unknown>
+      sent.push(body)
+      if (!body.plugins) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+      return ocrStatus === 200
+        ? Response.json({ choices: [{ message: { content: "PDF read" } }] })
+        : Response.json({ error: { code: ocrStatus, message: "busy" } }, { status: ocrStatus })
+    })
+    expect((await send("chat/completions", chatPdf)).status).toBe(503)
+    sent.length = 0
+    ocrStatus = 200
+    expect((await send("chat/completions", chatPdf)).status).toBe(200)
+    // Nothing was remembered, so the side starts with its normal request again.
+    expect(sent.map((body) => body.plugins)).toEqual([
+      undefined,
+      [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }],
+    ])
+    sent.length = 0
+    expect((await send("chat/completions", chatPdf)).status).toBe(200)
+    expect(sent).toHaveLength(1)
+  })
+
+  test("runs Gemini's tool-result rewrite after a file retry when the retry needs it", async () => {
+    const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    const plainToolResult = { role: "tool", tool_call_id: "call-1", content: "file listing" }
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        const text = JSON.stringify(body.messages ?? [])
+        if (text.includes("sig-")) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
+        if (text.includes('"content":"file listing"')) {
+          return Response.json(
+            {
+              error: {
+                code: 400,
+                message: "Provider returned error",
+                metadata: {
+                  provider_name: "Google AI Studio",
+                  raw: JSON.stringify({
+                    error: { code: 400, status: "INVALID_ARGUMENT", message: "Request contains an invalid argument." },
+                  }),
+                },
+              },
+            },
+            { status: 400 },
+          )
+        }
+        return Response.json({
+          provider: "Google",
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "ok",
+                reasoning_details: [{ type: "reasoning.encrypted", data: "sig-vertex", format: "google-gemini-v1" }],
+              },
+            },
+          ],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const first = (await (await invoke([{ role: "user", content: "hi" }])).json()) as {
+      choices: { message: Record<string, unknown> }[]
+    }
+    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
+    sent.length = 0
+    const response = await invoke([file, first.choices[0]!.message, plainToolResult])
+    expect(response.status).toBe(200)
+    expect(sent).toHaveLength(3)
+    expect(JSON.stringify(sent[2]!.messages)).toContain(JSON.stringify(JSON.stringify({ output: "file listing" })))
+  })
+
+  test("removes file-parser annotations from JSON and streamed answers, and keeps other annotations", async () => {
+    const fileNote = { type: "file", file: { hash: "parsed-hash", name: "paper.pdf", content: [{ type: "text" }] } }
+    const citation = { type: "url_citation", url_citation: { url: "https://example.test" } }
+    let stream = false
+    const send = fileRoutingProxy(async () =>
+      stream
+        ? new Response(
+            `data: ${JSON.stringify({ choices: [{ delta: { content: "PDF", annotations: [fileNote] } }] })}\n\ndata: [DONE]\n\n`,
+            { headers: { "content-type": "text/event-stream" } },
+          )
+        : Response.json({ choices: [{ message: { content: "PDF read", annotations: [fileNote, citation] } }] }),
+    )
+    const json = (await (await send("chat/completions", chatPdf)).json()) as { choices: { message: unknown }[] }
+    expect(json.choices[0]!.message).toEqual({ content: "PDF read", annotations: [citation] })
+    stream = true
+    const text = await (await send("chat/completions", { ...chatPdf, stream: true })).text()
+    expect(text).toContain('"content":"PDF"')
+    expect(text).not.toContain("parsed-hash")
+  })
+
   test.each([1, 4096])(
     "reads SSE lines split across %i-byte chunks",
     async (chunkSize) => {

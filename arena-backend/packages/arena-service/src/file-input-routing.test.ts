@@ -1,5 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { fileInputRetry, hasFileInput, withoutEncryptedReasoning } from "./file-input-routing"
+import type { ArenaDb } from "./collection"
+import {
+  fileInputRetry,
+  hasFileInput,
+  readFileInputStep,
+  recordFileInputStep,
+  withoutEncryptedReasoning,
+} from "./file-input-routing"
 
 const encrypted = { type: "reasoning.encrypted", data: "upstream-pin", format: "unknown", id: "rs_upstream" }
 const text = { type: "reasoning.text", text: "Private thought", index: 0 }
@@ -64,6 +71,16 @@ describe("withoutEncryptedReasoning", () => {
     })
     // The input body is never rewritten.
     expect(assistant.reasoning_details).toEqual([encrypted, text])
+  })
+
+  test("drops the signature from a signed text detail and keeps its text", () => {
+    const signed = { ...text, signature: "gemini-signature" }
+    expect(
+      withoutEncryptedReasoning({ messages: [{ role: "assistant", reasoning_details: [signed, encrypted] }] }),
+    ).toEqual({
+      messages: [{ role: "assistant", reasoning_details: [text] }],
+    })
+    expect(signed.signature).toBe("gemini-signature")
   })
 
   test("drops Responses reasoning items that carry encrypted content", () => {
@@ -153,5 +170,59 @@ describe("fileInputRetry", () => {
     { name: "ambiguous", plugins: [{ id: "file-parser" }, { id: "file-parser", pdf: { engine: "native" } }] },
   ])("does not initiate OCR when the parser is $name", async ({ plugins }) => {
     expect(await fileInputRetry({ ...responsesPdf, plugins }, "responses", refuse(), unpinned)).toBeUndefined()
+  })
+})
+
+describe("fileInputRetry for a model that keeps its reasoning", () => {
+  test("asks for OCR with the reasoning and routing unchanged", async () => {
+    const assistant = { role: "assistant", reasoning_details: [encrypted, text] }
+    const request = { messages: [assistant, { role: "user", content: [file] }], provider: { only: ["anthropic"] } }
+    const refusal = Response.json(
+      { error: { code: 404, message: "No endpoints found that support file input." } },
+      { status: 404 },
+    )
+    const retry = await fileInputRetry(request, "chat", refusal, (body) => ({ ...body, provider: {} }), true)
+    expect(retry?.step).toBe("ocr")
+    expect(retry?.request).toEqual({ ...request, plugins: [{ id: "file-parser", pdf: { engine: "mistral-ocr" } }] })
+  })
+})
+
+describe("recordFileInputStep", () => {
+  // Honors the filter shapes the record uses, and fails an upsert whose insert hits an existing _id,
+  // as MongoDB and the local SQLite store both do.
+  function stepDb() {
+    const rows = new Map<string, Record<string, unknown>>()
+    const matches = (row: Record<string, unknown>, filter: Record<string, any>): boolean =>
+      Object.entries(filter).every(([key, value]) => {
+        if (key === "$or") return (value as Record<string, any>[]).some((part) => matches(row, part))
+        if (value && typeof value === "object" && "$ne" in value) return row[key] !== value.$ne
+        if (value && typeof value === "object" && "$lte" in value) return (row[key] as Date) <= value.$lte
+        return row[key] === value
+      })
+    const collection = {
+      findOne: async (filter: Record<string, unknown>) =>
+        [...rows.values()].find((row) => matches(row, filter)) ?? null,
+      replaceOne: async (filter: Record<string, unknown>, document: Record<string, unknown>) => {
+        const current = [...rows.values()].find((row) => matches(row, filter))
+        if (!current && rows.has(document._id as string)) throw Object.assign(new Error("duplicate"), { code: 11000 })
+        rows.set(document._id as string, document)
+        return { acknowledged: true, matchedCount: current ? 1 : 0, modifiedCount: current ? 1 : 0 }
+      },
+    }
+    return { collection: () => collection } as unknown as ArenaDb
+  }
+  const key = { userId: "user-1", scopeID: "turn-1", assignmentID: "opaque-id" }
+
+  test("never goes back from a live OCR record, but replaces an expired one", async () => {
+    const db = stepDb()
+    const at = new Date("2026-12-04T00:00:00Z")
+    await recordFileInputStep(db, key, "ocr", at)
+    await recordFileInputStep(db, key, "without-reasoning", at)
+    expect(await readFileInputStep(db, key, at)).toBe("ocr")
+    const later = new Date(at.getTime() + 31 * 24 * 60 * 60 * 1000)
+    await recordFileInputStep(db, key, "without-reasoning", later)
+    expect(await readFileInputStep(db, key, later)).toBe("without-reasoning")
+    await recordFileInputStep(db, key, "ocr", later)
+    expect(await readFileInputStep(db, key, later)).toBe("ocr")
   })
 })

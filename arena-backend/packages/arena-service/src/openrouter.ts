@@ -40,6 +40,7 @@ import {
   fileInputRetry,
   hasFileInput,
   type FileInputStep,
+  keepsReasoningForFiles,
   readFileInputStep,
   recordFileInputStep,
   withoutEncryptedReasoning,
@@ -200,6 +201,16 @@ function metricsCollector(generationID: string, startedAt: number) {
   }
 }
 
+// OpenRouter's file parser adds a `file` annotation (hash, name, parsed text) to the answer. Only
+// a side whose PDF was parsed gets one, so it would tell the two sides apart.
+function withoutFileAnnotations(value: unknown) {
+  if (!record(value) || !Array.isArray(value.annotations)) return value
+  const kept = value.annotations.filter((annotation: unknown) => !(record(annotation) && annotation.type === "file"))
+  if (kept.length === value.annotations.length) return value
+  const { annotations: _annotations, ...rest } = value
+  return kept.length > 0 ? { ...rest, annotations: kept } : rest
+}
+
 function sanitizePayload(value: unknown, generationID: string, stream = false): unknown {
   if (!record(value)) return value
   const blocked = stream && filteredStreamChunk(value, generationID)
@@ -231,10 +242,19 @@ function sanitizePayload(value: unknown, generationID: string, stream = false): 
   // shows which models return them, so either would tell the voter which model answered.
   if (Array.isArray(sanitized.choices)) {
     sanitized.choices = sanitized.choices.map((choice) => {
-      if (!record(choice) || !("logprobs" in choice)) return choice
+      if (!record(choice)) return choice
       const { logprobs: _logprobs, ...rest } = choice
+      if ("message" in rest) rest.message = withoutFileAnnotations(rest.message)
+      if ("delta" in rest) rest.delta = withoutFileAnnotations(rest.delta)
       return rest
     })
+  }
+  if (Array.isArray(sanitized.output)) {
+    sanitized.output = sanitized.output.map((item) =>
+      record(item) && Array.isArray(item.content)
+        ? { ...item, content: item.content.map(withoutFileAnnotations) }
+        : item,
+    )
   }
   if (record(sanitized.data)) sanitized.data = sanitizePayload(sanitized.data, generationID)
   if (record(sanitized.response)) sanitized.response = sanitizePayload(sanitized.response, generationID)
@@ -982,7 +1002,11 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     const rememberedStep = fileInput
       ? await readFileInputStep(db, calibrationKey, context.now()).catch(() => undefined)
       : undefined
-    const unsigned = fileInput && (rememberedStep || !signedProvider) ? withoutEncryptedReasoning(mediaBody) : undefined
+    const keepReasoning = keepsReasoningForFiles(routeAssignment.model.slug)
+    const unsigned =
+      fileInput && !keepReasoning && (rememberedStep || !signedProvider)
+        ? withoutEncryptedReasoning(mediaBody)
+        : undefined
     const provider = unsigned ? routeAssignment.model.routing : signedProvider
     if (!provider) {
       return Response.json(
@@ -1074,19 +1098,25 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       model: routeAssignment.model.slug,
     }
     const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
-    let retry: { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
-    if (!request.signal.aborted) {
-      if (response.status === 404) retry = await fileInputRetry(budget.request, endpoint, response, unpinned)
-      else if (endpoint === "chat") retry = await geminiToolResultRetry(budget.request, response)
+    // After each refusal, try every fix that has not run yet: a file-input refusal can take two
+    // (without encrypted reasoning, then OCR), and the request they produce can still need Gemini's
+    // tool-result rewrite. Each fix runs at most once, so this ends after three retries.
+    let toolResultsRewritten = false
+    const nextRetry = async (): Promise<
+      { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
+    > => {
+      if (request.signal.aborted) return undefined
+      const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
+      if (file || endpoint !== "chat" || toolResultsRewritten) return file
+      const toolResults = await geminiToolResultRetry(budget.request, response)
+      if (toolResults) toolResultsRewritten = true
+      return toolResults
     }
-    // A file-input refusal can take two retries: first without encrypted reasoning, then with OCR.
-    for (let retries = 0; retries < 2 && retry; retries++) {
+    let fileStep: FileInputStep | undefined
+    let retry = await nextRetry()
+    for (let retries = 0; retries < 3 && retry; retries++) {
       if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
-      if (retry.step) {
-        await recordFileInputStep(db, calibrationKey, retry.step, context.now()).catch(() => {
-          console.error("[arena-service] Arena file input step could not be recorded")
-        })
-      }
+      fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
       await capture?.finish("failed", response.status)
@@ -1127,10 +1157,13 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
         signal: request.signal,
       })
       upstreamStatus = response.status
-      retry =
-        retry.step === "without-reasoning" && !request.signal.aborted
-          ? await fileInputRetry(budget.request, endpoint, response, unpinned)
-          : undefined
+      retry = await nextRetry()
+    }
+    // Only a step that got an answer is worth starting from next time.
+    if (fileStep && response.ok) {
+      await recordFileInputStep(db, calibrationKey, fileStep, context.now()).catch(() => {
+        console.error("[arena-service] Arena file input step could not be recorded")
+      })
     }
     const recordMeasuredInput = async (metrics: StoredGenerationMetrics | undefined) => {
       const promptTokens = metrics?.usage?.promptTokens
