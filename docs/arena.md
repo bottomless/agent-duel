@@ -1705,12 +1705,18 @@ actually verified. Use one utility request; increase evidence quality before add
   (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
   cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
   watchdog's two minutes while the app offered only Discard. Bound Git only where the
-  developer is leaving a battle: a stopped side’s save, restart recovery, the watchdog’s recovery,
-  and Discard (`limitGit`). Stopping a battle also starts that limit for a side that already
-  finished its prompt and is still saving (`TurnWork.stopped`), so a hung save ends on the Git
-  limit rather than waiting for the watchdog. A hung step there otherwise blocks every Arena
-  request before it can reach the stopped battle. A running battle waits for Git however long it
-  takes; a limit there failed sides whose `git add` was slow. Work that recovery starts and leaves
+  developer is leaving a battle: the save of a side the Stop cut off, restart recovery, the
+  watchdog’s recovery, and Discard (`limitGit`). Git the battle is already running when Stop lands
+  picks up the limit mid-step (`TurnWork.stopped`). A side that ended on its own before the Stop,
+  finished or failed, is the exception: its save waits for Git however long it takes
+  (`SavesOwnResult`), and the watchdog waits for that save before it judges the stop. On a large or
+  synced repository the save can take minutes, and the limit threw finished results away. Discard
+  stays open while it waits. When the engine restarts during that save, recovery saves the side
+  again after everything else, in the turn's own work: every Arena request waits for recovery, and
+  a hung step there would block them all before they reach the stopped battle. The battle stays in
+  `interrupted_recovery`, which reads as stopping with Discard open, until the save ends. A running
+  battle waits for Git however long it takes; a limit there failed sides whose `git add` was slow.
+  Work that recovery starts and leaves
   running, such as a resumed battle or a spare pair, waits too (`unlimitGit`). Opening a folder
   reads its Git layout, so bound that under the same rule and leave the load running. Do not answer
   for Git on a timeout: a folder recorded as not a repository stays that way until the engine
