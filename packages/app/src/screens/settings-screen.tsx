@@ -44,6 +44,7 @@ import { EditingTextInput } from "@/components/ui/text-input";
 import { KeyboardShortcutsSection } from "@/screens/settings/keyboard-shortcuts-section";
 import { FilesSection } from "@/screens/settings/files-section";
 import { StorageSection } from "@/screens/settings/storage-section";
+import { AboutSection } from "@/screens/settings/about-section";
 import { AgentPluginsSection } from "@/agent-plugins/settings-section";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
@@ -161,6 +162,8 @@ function matchesSectionSearch(query: string, item: SidebarSectionItem, t: TFunct
       "settings.general.language",
       "settings.general.account",
       "settings.general.openRouterKey",
+      "settings.about.title",
+      "settings.about.appVersion",
     ];
   return matchesSettingsSearch(
     query,
@@ -656,6 +659,13 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
               t("settings.general.language", { returnObjects: true }),
             ) ? (
               <GeneralSection settings={settings} handleLanguageChange={handleLanguageChange} />
+            ) : null}
+            {matchesSettingsSearch(
+              search,
+              t("settings.about.title"),
+              t("settings.about.appVersion"),
+            ) ? (
+              <AboutSection />
             ) : null}
           </>
         );
