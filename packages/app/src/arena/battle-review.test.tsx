@@ -305,6 +305,46 @@ describe("BattleReview", () => {
     expect(sentenceA?.parentElement).toBe(byTestId("arena-summary-column-b")?.parentElement);
   });
 
+  it("spans a brief's lead and closing line across both sides and marks each check", () => {
+    const brief = [
+      "Agent A retries a failed upload; Agent B gives up after the first error.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "| --- | --- | --- |",
+      "| Failed upload | Retries three times | Shows the error |",
+      "| Checks | Tests ✓ · Types ✓ | Tests ✗ |",
+      "",
+      "Both: neither tests a slow network.",
+    ].join("\n");
+    render({
+      summaryAvailable: true,
+      comparison: { state: "completed", output: brief } as never,
+    });
+    expect(byTestId("arena-summary-columns")).not.toBeNull();
+    // The lead is about both agents, so it sits in neither column.
+    expect(byTestId("arena-summary-column-a")).toBeNull();
+    const lead = Array.from(container.querySelectorAll("div")).find(
+      (node) =>
+        node.textContent ===
+        "Agent A retries a failed upload; Agent B gives up after the first error.",
+    );
+    expect(lead?.closest('[data-testid="arena-summary-rows"]')).toBeNull();
+    expect(byTestId("arena-summary-note")?.textContent).toBe("Both: neither tests a slow network.");
+    expect(
+      byTestId("arena-summary-note")?.closest('[data-testid="arena-summary-rows"]'),
+    ).toBeNull();
+    expect(container.querySelectorAll('[data-testid="arena-summary-check-passed"]')).toHaveLength(
+      2,
+    );
+    expect(container.querySelectorAll('[data-testid="arena-summary-check-failed"]')).toHaveLength(
+      1,
+    );
+    // Only the engine's row is coloured: the judge's rows keep their text as written.
+    const rows = byTestId("arena-summary-rows");
+    expect(rows?.textContent).toContain("Retries three times");
+    expect(rows?.textContent).toContain("Tests ✓ · Types ✓");
+  });
+
   it("folds only above the height a short report stays under", () => {
     expect(verdictFolds(null)).toBe(false);
     expect(verdictFolds(0)).toBe(false);
