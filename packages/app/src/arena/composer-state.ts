@@ -1,5 +1,6 @@
 import { ARENA_MAX_IMAGES } from "@/arena/constants";
 import type { MessagePayload } from "@/composer/types";
+import { i18n } from "@/i18n/i18next";
 
 /**
  * What the composer does while a battle owns the chat.
@@ -65,4 +66,17 @@ export function deriveArenaComposerQueueState(input: {
 /** The image limit for a composer whose sends go to the battle engine; a single agent's has none. */
 export function arenaComposerMaxImages(sendsToBattle: boolean): number | undefined {
   return sendsToBattle ? ARENA_MAX_IMAGES : undefined;
+}
+
+/**
+ * OpenCode's built-in compaction commands. The battle engine passes a send's text to both agents as
+ * a prompt, so either would cost a turn and compact nothing; a battle compacts on its own.
+ */
+export const ARENA_BATTLE_HIDDEN_COMMANDS: readonly string[] = ["compact", "summarize"];
+
+/** The error for a send that would reach the battle engine as one of those commands, if it is one. */
+export function arenaBattleCommandError(text: string): string | null {
+  const name = /^\/(\S+)/.exec(text.trim())?.[1];
+  if (name === undefined || !ARENA_BATTLE_HIDDEN_COMMANDS.includes(name)) return null;
+  return i18n.t("arena.compactCommandInBattle", { command: name });
 }

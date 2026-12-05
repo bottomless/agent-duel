@@ -593,9 +593,16 @@ Product decisions that are settled, so they do not get relitigated per feature:
   the next text, and every other block starts one gap down. Measure a change against the pane; every gap between blocks there is
   the same. Task checklists stay inline, where they were written. Other providers' chats keep
   Paseo's order and spacing.
-- Show automatic context compaction as an inline status, including inside subagents. Keep its
-  internal summary and synthetic continuation prompt out of the conversation; they are not
-  messages from the voter. Resume the contestant's visible work after the status.
+- Show automatic context compaction as an inline status, including inside subagents. A finished
+  compaction opens onto the summary the agent continued from (`ArenaCompactionRow` in the pane,
+  `CompactionMarker` in the chat), so the voter can check what it kept; a failed one says it
+  failed. The summary is the contestant's own text with no reasoning, so it reveals no more than
+  its answer. Keep the synthetic continuation prompt out of the conversation; it is not a message
+  from the voter. Resume the contestant's visible work after the status.
+- A battle send reaches both contestants as a prompt, so every composer that can start one (a
+  battle chat, New Chat, a new chat tab) leaves OpenCode's `/compact` and `/summarize` out of its
+  menu and refuses them typed (`arenaBattleCommandError`). New Chat refuses before it creates the
+  chat.
 - Questions stay in the conversation after submission, with each answer beneath its prompt.
   Keep the exchange outside folded activity and between the work before and after it, including
   in archived battles and the applied winner's conversation. Interrupted questions remain visible

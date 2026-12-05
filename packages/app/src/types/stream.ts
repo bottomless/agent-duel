@@ -505,7 +505,7 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     };
     return next;
   }
-  if (retained.kind === "compaction" && retained.status === "completed") {
+  if (retained.kind === "compaction" && retained.status !== "loading") {
     const tailIndex = tail.findIndex(
       (item) => item.kind === "compaction" && item.status === "loading",
     );
@@ -517,9 +517,10 @@ function mergeRetainedLifecycleItem(tail: StreamItem[], retained: StreamItem): S
     next[tailIndex] = {
       ...existing,
       timelineCursor: retained.timelineCursor,
-      status: "completed",
+      status: retained.status,
       trigger: retained.trigger ?? existing.trigger,
       preTokens: retained.preTokens ?? existing.preTokens,
+      summary: retained.summary ?? existing.summary,
     };
     return next;
   }
@@ -823,9 +824,10 @@ export interface CompactionItem {
   timelineCursor?: TimelinePosition;
   turnId?: string;
   timestamp: Date;
-  status: "loading" | "completed";
+  status: "loading" | "completed" | "failed";
   trigger?: "auto" | "manual";
   preTokens?: number;
+  summary?: string;
 }
 
 export interface PluginTimelineStreamItem {
@@ -1565,16 +1567,17 @@ function reduceTimelineCompaction(
   timestamp: Date,
   timelineCursor?: TimelinePosition,
 ): StreamItem[] {
-  if (item.status === "completed") {
+  if (item.status !== "loading") {
     const loadingIdx = state.findIndex((s) => s.kind === "compaction" && s.status === "loading");
     const existing = loadingIdx >= 0 ? state[loadingIdx] : undefined;
     if (loadingIdx >= 0 && existing && existing.kind === "compaction") {
       const updated: CompactionItem = {
         ...existing,
         ...(timelineCursor ? { timelineCursor } : {}),
-        status: "completed",
+        status: item.status,
         trigger: item.trigger ?? existing.trigger,
         preTokens: item.preTokens ?? existing.preTokens,
+        summary: item.summary ?? existing.summary,
       };
       return [...state.slice(0, loadingIdx), updated, ...state.slice(loadingIdx + 1)];
     }
@@ -1590,6 +1593,7 @@ function reduceTimelineCompaction(
     status: item.status,
     trigger: item.trigger,
     preTokens: item.preTokens,
+    summary: item.summary,
   };
   return [...state, compaction];
 }

@@ -151,6 +151,8 @@ import {
   usePendingBattlePrompt,
 } from "@/arena/pending-battle";
 import {
+  ARENA_BATTLE_HIDDEN_COMMANDS,
+  arenaBattleCommandError,
   arenaComposerMaxImages,
   deriveArenaComposerQueueState,
   resolveArenaComposerSubmit,
@@ -2818,6 +2820,8 @@ function ActiveAgentComposer({
       if (!payload.text.trim()) {
         throw new Error("Enter a prompt to start the battle.");
       }
+      const commandError = arenaBattleCommandError(payload.text);
+      if (commandError) throw new Error(commandError);
       const release = retainArenaPromptImages(payload.attachments);
       try {
         await arenaStart.mutateAsync({
@@ -2891,6 +2895,8 @@ function ActiveAgentComposer({
       if (!prompt) {
         throw new Error("Enter a reply for the battle.");
       }
+      const commandError = arenaBattleCommandError(prompt);
+      if (commandError) throw new Error(commandError);
       const release = retainArenaPromptImages(payload.attachments);
       try {
         await arenaReplyMutation.mutateAsync({
@@ -3016,6 +3022,8 @@ function ActiveAgentComposer({
   const composerMaxImages = arenaComposerMaxImages(
     composerPresentation.onSubmitMessage !== undefined,
   );
+  const composerHiddenCommands =
+    composerPresentation.onSubmitMessage !== undefined ? ARENA_BATTLE_HIDDEN_COMMANDS : undefined;
   // A reply to the battle adds no row at the chat's end: it shows in the panes, above the review.
   const handleMessageSent = useCallback(() => {
     if (!battleReplyEnabled) onMessageSent();
@@ -3057,6 +3065,7 @@ function ActiveAgentComposer({
           submitLabel={composerPresentation.submitLabel}
           placeholder={composerPresentation.placeholder}
           maxImages={composerMaxImages}
+          hiddenCommands={composerHiddenCommands}
           leftContent={battleReplyComposer.leftContent}
           isSubmitLoading={
             isSubmitLoading ||

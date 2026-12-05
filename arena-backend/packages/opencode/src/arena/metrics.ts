@@ -246,7 +246,10 @@ export function reviewEffort(events: readonly ReviewEventDocument[]): ReviewEffo
 }
 
 type ArchivedPart = { readonly type?: unknown; readonly text?: unknown }
-type ArchivedMessage = { readonly info?: { readonly id?: unknown; readonly role?: unknown }; readonly parts?: unknown }
+type ArchivedMessage = {
+  readonly info?: { readonly id?: unknown; readonly role?: unknown; readonly summary?: unknown }
+  readonly parts?: unknown
+}
 type ArchivedSession = { readonly messages?: unknown }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -260,6 +263,11 @@ function archivedMessages(transcript: unknown): readonly ArchivedMessage[] {
     if (isRecord(session) && Array.isArray(session.messages)) messages.push(...(session.messages as ArchivedMessage[]))
   }
   return messages
+}
+
+/** A reply of the side's own. A compaction's summary is an assistant row too, and the voter never reads it as one. */
+function isReply(message: ArchivedMessage) {
+  return message.info?.role === "assistant" && message.info.summary !== true
 }
 
 /** The prose of one message, in the order the card renders it. */
@@ -278,7 +286,7 @@ function textParts(message: ArchivedMessage | undefined): readonly string[] {
  */
 export function finalAssistantText(transcript: unknown, messageID?: string): string | undefined {
   const messages = archivedMessages(transcript)
-  const assistants = messages.filter((message) => message.info?.role === "assistant")
+  const assistants = messages.filter(isReply)
   const target = messages.find((message) => message.info?.id === messageID) ?? assistants.at(-1)
   const text = textParts(target).join("\n\n").trim()
   return text.length > 0 ? text : undefined
@@ -295,7 +303,7 @@ export function finalAssistantText(transcript: unknown, messageID?: string): str
  */
 export function textMessageCount(transcript: unknown): number {
   return archivedMessages(transcript)
-    .filter((message) => message.info?.role === "assistant")
+    .filter(isReply)
     .flatMap((message) => textParts(message))
     .filter((text) => text.trim().length > 0).length
 }
