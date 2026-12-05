@@ -285,7 +285,7 @@ import {
   matchesAgentUpdatesFilter,
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
-import { expandTilde } from "../utils/path.js";
+import { areEquivalentPaths, expandTilde } from "../utils/path.js";
 import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
@@ -506,6 +506,11 @@ type FetchAgentsResponseEntry = FetchAgentsResponsePayload["entries"][number];
 type FetchAgentsResponsePageInfo = FetchAgentsResponsePayload["pageInfo"];
 type AgentUpdatesFilter = FetchAgentsRequestFilter;
 type CreateAgentRequestMessage = Extract<SessionInboundMessage, { type: "create_agent_request" }>;
+
+interface ResolvedCreateAgentFork {
+  forkFrom: NonNullable<CreateAgentOptions["forkFrom"]>;
+  sourceWorkspaceId: string | undefined;
+}
 
 interface ResolvedSessionCreateAgentIntent {
   config: AgentSessionConfig;
@@ -5226,7 +5231,8 @@ export class Session {
         ...(attachments && attachments.length > 0 ? { attachments } : {}),
       };
       const workspacePromptTitle = resolveFirstAgentPromptTitle(firstAgentContext);
-      const forkFrom = await this.resolveCreateAgentForkFrom(msg.forkFrom);
+      const resolvedFork = await this.resolveCreateAgentForkFrom(msg.forkFrom);
+      const forkFrom = resolvedFork?.forkFrom;
       const worktreeTarget = await this.resolveForkWorktreeTarget(worktree, forkFrom);
       const createdWorktree = await this.createAgentLifecycleDispatch.createWorktreeForRequest({
         cwd: config.cwd,
@@ -5240,6 +5246,7 @@ export class Session {
         request: msg,
         createdWorktree,
         workspacePromptTitle,
+        fork: resolvedFork,
       });
       if (resolvedIntent.createdDirectoryWorkspace) {
         createdDirectoryWorkspaceId = resolvedIntent.intent.workspaceId;
@@ -5345,8 +5352,8 @@ export class Session {
 
   private async resolveCreateAgentForkFrom(
     forkRequest: CreateAgentRequestMessage["forkFrom"],
-  ): Promise<CreateAgentOptions["forkFrom"]> {
-    if (!forkRequest) return undefined;
+  ): Promise<ResolvedCreateAgentFork | null> {
+    if (!forkRequest) return null;
     const source = await ensureAgentLoaded(forkRequest.sourceAgentId, {
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -5356,10 +5363,28 @@ export class Session {
       throw new Error("The source agent does not have a persisted provider session");
     }
     return {
-      source: source.persistence,
-      sourceCwd: source.cwd,
-      ...(forkRequest.throughMessageId ? { throughMessageId: forkRequest.throughMessageId } : {}),
+      forkFrom: {
+        source: source.persistence,
+        sourceCwd: source.cwd,
+        ...(forkRequest.throughMessageId ? { throughMessageId: forkRequest.throughMessageId } : {}),
+      },
+      sourceWorkspaceId: source.workspaceId,
     };
+  }
+
+  private async resolveSameWorktreeForkProjectId(input: {
+    fork: ResolvedCreateAgentFork | null;
+    cwd: string;
+  }): Promise<string | undefined> {
+    const { fork, cwd } = input;
+    if (!fork || !areEquivalentPaths(cwd, fork.forkFrom.sourceCwd)) return undefined;
+    const sourceWorkspaceId = fork.sourceWorkspaceId;
+    if (!sourceWorkspaceId) return undefined;
+    const sourceWorkspace = await this.workspaceRegistry.get(sourceWorkspaceId);
+    if (!sourceWorkspace) {
+      throw new SessionRequestError("unknown", `Workspace ${sourceWorkspaceId} not found`);
+    }
+    return sourceWorkspace.projectId;
   }
 
   private async resolveForkWorktreeTarget(
@@ -5378,6 +5403,7 @@ export class Session {
     request: CreateAgentRequestMessage;
     createdWorktree: CreatePaseoWorktreeWorkflowResult | null;
     workspacePromptTitle: string | null;
+    fork: ResolvedCreateAgentFork | null;
   }): Promise<ResolvedSessionCreateAgentIntent> {
     const { request, createdWorktree } = input;
     const callerAgent = await this.resolveCreationCaller(request.callerAgentId);
@@ -5398,19 +5424,25 @@ export class Session {
         }
         return { workspaceId, cwd: workspace.cwd };
       },
-      createWorkspace: async () => ({
-        workspaceId: await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
-          createdWorktree: null,
+      createWorkspace: async () => {
+        const projectId = await this.resolveSameWorktreeForkProjectId({
+          fork: input.fork,
           cwd: config.cwd,
-          pendingFork: Boolean(request.forkFrom),
-          initialTitle: request.forkFrom
-            ? request.config.title?.trim() || input.workspacePromptTitle
-            : input.workspacePromptTitle,
-          background: inheritWorkspaceBackground(request.background, callerAgent),
-          callerWorkspaceId: callerAgent?.workspaceId,
-        }),
-        cwd: config.cwd,
-      }),
+        });
+        const workspaceId =
+          await this.workspaceProvisioning.resolveOrCreateWorkspaceIdForCreateAgent({
+            createdWorktree: null,
+            cwd: config.cwd,
+            pendingFork: Boolean(request.forkFrom),
+            projectId,
+            initialTitle: request.forkFrom
+              ? request.config.title?.trim() || input.workspacePromptTitle
+              : input.workspacePromptTitle,
+            background: inheritWorkspaceBackground(request.background, callerAgent),
+            callerWorkspaceId: callerAgent?.workspaceId,
+          });
+        return { workspaceId, cwd: config.cwd };
+      },
     });
     config = { ...config, cwd: intent.cwd };
 

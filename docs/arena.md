@@ -608,10 +608,11 @@ A workspace maps to one arena **chat**, which owns three things that move togeth
 canonical Git checkout and ref, a canonical OpenCode session, and a hash of that session's
 transcript. Every battle starts from that spine and exactly one contestant is applied back to it.
 Forking a chat clones that canonical OpenCode session through the selected provider message. A
-same-worktree fork creates another workspace backed by the current `cwd`. A new-worktree fork
-atomically creates a branch-off worktree and workspace. Both open the forked chat directly. The
-copied messages remain native transcript history; they are not flattened into the first battle
-prompt. The copy gives every message a new ID, while the battles that wrote them stay recorded in
+same-worktree fork creates another workspace in the source chat's project, backed by the current
+`cwd`, including when that directory is a worktree. A new-worktree fork atomically creates a
+branch-off worktree and workspace. Both open the forked chat directly. The copied messages
+remain native transcript history; they are not flattened into the first battle prompt.
+The copy gives every message a new ID, while the battles that wrote them stay recorded in
 the source chat, so the fork records where it came from: the source session and each copied
 message's new ID (`ForkLineageDocument`, written by the fork route through `recordFork`). A chat's
 history then starts with the decided battles it copied, moved onto its own message IDs
