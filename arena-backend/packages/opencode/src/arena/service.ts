@@ -85,7 +85,7 @@ import {
   producingArenaEnvironment,
   retargetArenaTranscriptPart,
 } from "./port-retarget"
-import { comparisonTimeline, showedOutput } from "./comparison-timeline"
+import { showedOutput } from "./comparison-activity"
 import { ArenaContestant, contestantPermissions } from "./contestant"
 import {
   battleAssignmentsDecided,
@@ -1256,8 +1256,28 @@ type SideRuntime = {
 
 type FinalizedSide = {
   readonly result: FinalizedResult
-  readonly transcript: string
   readonly artifactID: string
+}
+
+/**
+ * A side as the difference summary reads it: its result, and its archived root session, read back
+ * from the transcript artifact when both sides have settled. Held only until the summary starts.
+ */
+type ComparisonSide = {
+  readonly result: Pick<FinalizedResult, "finalCommit">
+  readonly artifactID: string
+  readonly messages: readonly unknown[]
+  readonly promptMessageID: string | undefined
+}
+
+/** What the summary's judge must never read: each contestant's assignment and model. */
+function hiddenFromJudge(turn: TurnDocument) {
+  return new Set(
+    Object.values(turn.placement).flatMap((assignment) => [
+      assignment.assignmentID,
+      ...(assignment.model ? [assignment.model] : []),
+    ]),
+  )
 }
 
 type ReplyTarget = Side | "both"
@@ -4586,15 +4606,6 @@ export const layer: Layer.Layer<
         createdAt: new Date(),
       }
       yield* promise(() => store.saveSessionArchive(document))
-      const root = archived.find((item) => item.sessionID === run.sessionID)
-      const storedRun = yield* promise(() => store.run(run.runID))
-      const hidden = new Set(
-        Object.values(turn.placement).flatMap((assignment) => [
-          assignment.assignmentID,
-          ...(assignment.model ? [assignment.model] : []),
-        ]),
-      )
-      const transcript = comparisonTimeline(root?.messages ?? [], storedRun?.promptMessageID, hidden)
       yield* promise(() =>
         store.updateRun(run.runID, {
           descendantSessionIDs: ids.slice(1),
@@ -4603,10 +4614,7 @@ export const layer: Layer.Layer<
           archivedAt: new Date(),
         }),
       )
-      return {
-        artifactID,
-        transcript,
-      }
+      return { artifactID }
     })
 
     /**
@@ -6139,8 +6147,8 @@ export const layer: Layer.Layer<
     const startUtility = Effect.fn("Arena.startUtility")(function* (
       store: Store,
       turn: TurnDocument,
-      a: { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string },
-      b: { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string },
+      a: ComparisonSide,
+      b: ComparisonSide,
       canonical: string,
     ) {
       const runs = yield* promise(() => store.runsForTurn(turn._id))
@@ -6262,8 +6270,9 @@ export const layer: Layer.Layer<
           baseToATruncated: evidence.baseToATruncated,
           baseToB: evidence.baseToB,
           baseToBTruncated: evidence.baseToBTruncated,
-          transcriptA: a.transcript,
-          transcriptB: b.transcript,
+          sideA: a,
+          sideB: b,
+          hidden: hiddenFromJudge(turn),
           artifactIDs: [a.artifactID, b.artifactID, ...patchArtifacts.map((artifact) => artifact.id)],
         }),
       )
@@ -11007,10 +11016,7 @@ export const layer: Layer.Layer<
           Effect.timeoutOption(Duration.seconds(5)),
         )
       }
-      const recovered = new Map<
-        Side,
-        { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string }
-      >()
+      const recovered = new Map<Side, ComparisonSide>()
       const recoverRun = (saved: RunDocument) =>
         Effect.gen(function* () {
           const runtime: SideRuntime = {
@@ -11047,34 +11053,33 @@ export const layer: Layer.Layer<
           const nextState: RunDocument["runState"] = settledState ? saved.runState : fallbackState
           const interrupted = stoppedTurn ? undefined : "Arena process restarted while the contestant was executing"
           const nextError = settledState ? saved.error : interrupted
-          const result = saved.finalCommit
-            ? yield* Effect.gen(function* () {
-                if (!settledState) {
-                  yield* promise(() =>
-                    store.updateRun(saved._id, {
-                      runState: nextState,
-                      durationMs: null,
-                      ...(nextError ? { error: nextError } : {}),
-                      completedAt: saved.completedAt ?? new Date(),
-                    }),
-                  )
-                }
-                const archived = yield* trackOperation(
-                  store,
-                  turn._id,
-                  "archiving_transcripts",
-                  archive(store, turn, runtime, nextState, nextError),
-                )
-                return { result: { finalCommit: saved.finalCommit! }, ...archived }
-              })
-            : yield* finalizeSide(
-                store,
-                turn,
-                runtime,
-                !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
-                true,
-                nextState,
+          if (saved.finalCommit) {
+            if (!settledState) {
+              yield* promise(() =>
+                store.updateRun(saved._id, {
+                  runState: nextState,
+                  durationMs: null,
+                  ...(nextError ? { error: nextError } : {}),
+                  completedAt: saved.completedAt ?? new Date(),
+                }),
               )
+            }
+            yield* trackOperation(
+              store,
+              turn._id,
+              "archiving_transcripts",
+              archive(store, turn, runtime, nextState, nextError),
+            )
+          } else {
+            yield* finalizeSide(
+              store,
+              turn,
+              runtime,
+              !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
+              true,
+              nextState,
+            )
+          }
           const refreshed = yield* promise(() => store.run(saved._id))
           const selectable =
             nextState === "complete" && !!refreshed?.finalCommit && !!refreshed.finalTree && !!refreshed.permanentRef
@@ -11082,7 +11087,13 @@ export const layer: Layer.Layer<
           yield* promise(() =>
             store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
           )
-          recovered.set(saved.side, result)
+          // The summary reads the side back from the archive just written, as it would after a vote.
+          // A side it cannot read, such as one whose transcript was over the artifact limit, gets
+          // no summary; its result is finalized above and stays selectable.
+          if (!stoppedTurn && turn.comparisonState !== "complete") {
+            const input = yield* comparisonInput(store, turn, saved.side).pipe(Effect.option)
+            if (Option.isSome(input)) recovered.set(saved.side, input.value)
+          }
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -13078,17 +13089,12 @@ export const layer: Layer.Layer<
         readonly messages: readonly unknown[]
       }>
       const root = archived.find((item) => item.sessionID === run.rootSessionID)
-      const hidden = new Set(
-        Object.values(turn.placement).flatMap((assignment) => [
-          assignment.assignmentID,
-          ...(assignment.model ? [assignment.model] : []),
-        ]),
-      )
       return {
         result: { finalCommit: run.finalCommit },
         artifactID,
-        transcript: comparisonTimeline(root?.messages ?? [], run.promptMessageID, hidden),
-      }
+        messages: root?.messages ?? [],
+        promptMessageID: run.promptMessageID,
+      } satisfies ComparisonSide
     })
 
     const startStopWatchdog = Effect.fnUntraced(function* (
