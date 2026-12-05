@@ -18,6 +18,12 @@
   <sub>v0.4.0-beta.28 · <a href="https://github.com/bottomless/agent-duel/releases/tag/v0.4.0-beta.28">Release notes</a></sub>
 </p>
 
+<p align="center">
+  Official site and downloads: <a href="https://agentduel.com">agentduel.com</a> · Source: <a href="https://github.com/bottomless/agent-duel">github.com/bottomless/agent-duel</a>
+  <br>
+  Votes from blind battles in the app make up the public <a href="https://agentduel.com/leaderboard">leaderboard</a>. License: <a href="LICENSE">AGPL-3.0-or-later</a>.
+</p>
+
 ## How a battle works
 
 **1. One prompt.** You describe a coding task once.
