@@ -5,7 +5,7 @@ import type { AgentSession, AgentStreamEvent } from "../../../agent-sdk-types.js
 import { ProviderSubagentStore } from "../../../provider-subagents/store.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import { OpenCodeV2Session } from "./session.js";
-import { SessionChildren } from "./children.js";
+import { CHILD_DELTA_REFRESH_MS, SessionChildren } from "./children.js";
 
 function setup() {
   const harness = new V2Harness();
@@ -191,4 +191,64 @@ test("a failed child reload rejects so winner hydration can retry", async () => 
   fail = false;
   await children.reload();
   expect(store.list("chat")).toMatchObject([{ id: "saved", status: "completed" }]);
+});
+
+test("a streaming child's deltas reread its transcript on a timer, not a full reconcile per token", async () => {
+  const harness = new V2Harness();
+  const child: SessionInfo = { ...harness.info, id: "child", parentID: "session", title: "Stream" };
+  const calls = { get: 0, active: 0, permissions: 0, messages: 0 };
+  harness.api.session.list = async (input) => ({
+    data: input?.parentID === "session" ? [child] : [],
+    cursor: {},
+  });
+  harness.api.session.get = async () => {
+    calls.get++;
+    return child;
+  };
+  const active = harness.api.session.active;
+  harness.api.session.active = async (...args) => {
+    calls.active++;
+    return active(...args);
+  };
+  harness.api.message.list = async () => {
+    calls.messages++;
+    return { data: [], cursor: {} };
+  };
+  const children = new SessionChildren({
+    client: () => harness.api,
+    id: "session",
+    emit: () => {},
+    reconcilePermissions: async () => {
+      calls.permissions++;
+    },
+  });
+  try {
+    await children.reconcile("session");
+    const tracked = { ...calls };
+    for (let ordinal = 0; ordinal < 50; ordinal++)
+      await children.observe({
+        id: `delta-${ordinal}`,
+        created: ordinal,
+        type: ordinal % 2 ? "session.text.delta" : "session.reasoning.delta",
+        data: { sessionID: "child", assistantMessageID: "reply", ordinal, delta: "x" },
+      });
+    expect(calls).toEqual(tracked);
+    await expect
+      .poll(() => calls.messages, { timeout: CHILD_DELTA_REFRESH_MS * 4 })
+      .toBe(tracked.messages + 1);
+    expect({ ...calls, messages: tracked.messages }).toEqual(tracked);
+    // Anything else still reconciles the child right away: permissions, forms and run state.
+    await children.observe({
+      id: "asked",
+      created: 60,
+      type: "session.execution.succeeded",
+      durable: { aggregateID: "child", seq: 1, version: 1 },
+      data: { sessionID: "child" },
+    });
+    expect(calls.get).toBe(tracked.get + 1);
+    expect(calls.permissions).toBe(tracked.permissions + 1);
+    expect(calls.active).toBe(tracked.active + 1);
+  } finally {
+    children.close();
+  }
 });

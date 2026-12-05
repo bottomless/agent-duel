@@ -17,15 +17,27 @@ interface ChildrenOptions {
   reconcilePermissions(id: string): Promise<void>;
   bindChild?: (id: string) => void;
 }
+/** How often a streaming child's transcript is re-read while only text deltas arrive. */
+export const CHILD_DELTA_REFRESH_MS = 500;
+
 export class SessionChildren {
   private readonly children = new Map<string, V2Timeline>();
   private readonly childStates = new Map<string, string>();
+  private readonly deltaRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
+  // Reads of a child's transcript run one at a time, in event order, so an older list never
+  // lands on its timeline after a newer one.
+  private reads: Promise<void> = Promise.resolve();
   constructor(private readonly options: ChildrenOptions) {}
   async reload() {
     // Winner hydration drops the daemon's store, including unchanged children from earlier turns.
+    this.close();
     this.children.clear();
     this.childStates.clear();
     await this.reconcile(this.options.id);
+  }
+  close() {
+    for (const timer of this.deltaRefreshes.values()) clearTimeout(timer);
+    this.deltaRefreshes.clear();
   }
   async observe(event: import("@opencode/client").OpenCodeEvent) {
     if (
@@ -40,10 +52,51 @@ export class SessionChildren {
       typeof event.data.sessionID === "string" &&
       this.children.has(event.data.sessionID)
     ) {
-      await this.reconcileChild(
-        await this.options.client().session.get({ sessionID: event.data.sessionID }),
+      const sessionID = event.data.sessionID;
+      // A delta changes only the child's transcript, many times a second. Read it on a timer
+      // instead of reconciling permissions, forms and run state once per token.
+      if (event.type.endsWith(".delta")) {
+        this.scheduleDeltaRefresh(sessionID);
+        return;
+      }
+      this.cancelDeltaRefresh(sessionID);
+      await this.serialize(async () =>
+        this.reconcileChild(await this.options.client().session.get({ sessionID })),
       );
     }
+  }
+  private scheduleDeltaRefresh(id: string) {
+    if (this.deltaRefreshes.has(id)) return;
+    const timer = setTimeout(() => {
+      this.deltaRefreshes.delete(id);
+      if (!this.children.has(id)) return;
+      void this.serialize(() => this.readTimeline(id)).catch(() => undefined);
+    }, CHILD_DELTA_REFRESH_MS);
+    timer.unref?.();
+    this.deltaRefreshes.set(id, timer);
+  }
+  private cancelDeltaRefresh(id: string) {
+    const timer = this.deltaRefreshes.get(id);
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    this.deltaRefreshes.delete(id);
+  }
+  private serialize(read: () => Promise<void>) {
+    const next = this.reads.then(read);
+    this.reads = next.catch(() => undefined);
+    return next;
+  }
+  private async readTimeline(id: string) {
+    const timeline = this.children.get(id);
+    if (!timeline) return;
+    await timeline.messages(await messages(this.options.client(), id), (event) => {
+      if (event.type === "timeline")
+        this.options.emit({
+          type: "provider_subagent",
+          provider: "opencode",
+          event: { type: "timeline", id, item: event.item, timestamp: event.timestamp },
+        });
+    });
   }
   async reconcile(parentID: string) {
     let cursor: string | undefined;
@@ -53,7 +106,7 @@ export class SessionChildren {
         limit: 100,
       });
       for (const child of page.data) {
-        await this.reconcileChild(child);
+        await this.serialize(() => this.reconcileChild(child));
         await this.reconcile(child.id);
       }
       cursor = page.cursor.next ?? undefined;

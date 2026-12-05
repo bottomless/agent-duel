@@ -281,8 +281,11 @@ import {
   pauseOwnedProcessGroups,
   persistedProxyRoutes,
   resumeProcessGroups,
+  sameServices,
+  sharedProcessTable,
   stopOwnedServices,
   terminalOpenUnder,
+  type ServiceAdapter,
 } from "./services"
 import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
@@ -2197,7 +2200,10 @@ export const layer: Layer.Layer<
       return { usable: true as const }
     })
 
-    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (run: RunDocument) {
+    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (
+      run: RunDocument,
+      adapter?: ServiceAdapter,
+    ) {
       const preview = previewRoute(run.worktree)
       const routes = preview ? previewRoutes(preview) : persistedProxyRoutes(run.services)
       const captured = yield* promise(() =>
@@ -2205,6 +2211,7 @@ export const layer: Layer.Layer<
           worktree: run.worktree,
           portAliases: run.portAliases,
           proxyRoutes: routes,
+          ...(adapter ? { adapter } : {}),
         }),
       )
       const owned = assignProxyRoutes(captured, routes)
@@ -2229,14 +2236,17 @@ export const layer: Layer.Layer<
       const controlsOnly = options.controlsOnly === true
       const store = yield* getStore
       if (options.discoverServices !== false && afterSequence < 0 && snapshot.chat.status === "battle_active") {
+        const adapter = sharedProcessTable()
         yield* Effect.forEach(
           snapshot.runs.filter((run) => !run.worktreeRemovedAt),
           (run) =>
-            discoverRunServices(run).pipe(
+            discoverRunServices(run, adapter).pipe(
               Effect.tap((services) =>
-                promise(() => store.updateRun(run._id, { services })).pipe(
-                  Effect.tap(() => Effect.sync(() => (run.services = services))),
-                ),
+                sameServices(services, run.services)
+                  ? Effect.void
+                  : promise(() => store.updateRun(run._id, { services })).pipe(
+                      Effect.tap(() => Effect.sync(() => (run.services = services))),
+                    ),
               ),
               Effect.catchCause((cause) =>
                 Effect.logWarning("Arena live service discovery failed", { runID: run._id, cause }),
@@ -13255,11 +13265,12 @@ export const layer: Layer.Layer<
           }
           if (chat.status !== "battle_active") return
           const runs = yield* promise(() => store.runsForTurn(turnID ?? chat.activeTurnID ?? ""))
+          // One read of the process table for both runs, and for every other stream discovering now.
+          const adapter = sharedProcessTable()
           for (const run of runs) {
             if (run.worktreeRemovedAt) continue
-            const services = yield* discoverRunServices(run)
-            if (JSON.stringify(services) !== JSON.stringify(run.services))
-              yield* promise(() => store.updateRun(run._id, { services }))
+            const services = yield* discoverRunServices(run, adapter)
+            if (!sameServices(services, run.services)) yield* promise(() => store.updateRun(run._id, { services }))
           }
         }).pipe(Effect.catchCause((cause) => Effect.logWarning("Arena stream service discovery failed", { cause })))
         const observedChat = yield* promise(() => store.chatForSession(rawSessionID))

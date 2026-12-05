@@ -1,4 +1,4 @@
-import { Cause, Effect, Queue, Stream } from "effect"
+import { Cause, Duration, Effect, Queue, Stream } from "effect"
 import type { ArenaSchema } from "./schema"
 import { readRecord, type ArenaLive, type LiveChange, type LiveNotification } from "./live"
 
@@ -235,8 +235,10 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           Effect.forkScoped,
         )
         // Service liveness has no event source; changed discoveries notify through the Store.
+        // Once a second, on the whole second, so every open stream discovers at the same moment
+        // and they share one read of the process table (`sharedProcessTable`).
         yield* source.discover.pipe(
-          Effect.andThen(Effect.sleep("1 second")),
+          Effect.andThen(Effect.suspend(() => Effect.sleep(Duration.millis(1000 - (Date.now() % 1000))))),
           Effect.forever,
           Effect.catchCause((cause) =>
             Effect.sync(() => {

@@ -31,6 +31,7 @@ function fixture() {
       canVote: false,
       canTie: false,
       canDiscardBattle: false,
+      canResumeBattle: false,
       canRetryResolution: false,
       canDiscardWinner: false,
       revealed: false,
@@ -53,6 +54,8 @@ function fixture() {
         durationMs: null,
         selectable: false,
         applicable: false,
+        canRetry: false,
+        canAcceptFailed: false,
         messages: [{ id: "m", sessionID: "a", role: "assistant" }],
         parts: { m: [{ id: "p", messageID: "m", sessionID: "a", type: "text", text: "" }] },
       },
@@ -409,4 +412,20 @@ test("unchanged service discovery does not periodically reread control state", a
   expect(controlReads).toBe(1)
   expect(frames).toHaveLength(1)
   expect(frames[0].kind).toBe("snapshot")
+})
+
+test("discovery runs on the whole second, so every open stream discovers at the same moment", async () => {
+  const at: number[] = []
+  const stream = createArenaStream({
+    live: new ArenaLive(),
+    read: () => Effect.sync(fixture),
+    discover: Effect.sync(() => {
+      at.push(Date.now())
+    }),
+    onChange: () => () => {},
+  })
+  await Effect.runPromise(stream.pipe(Stream.runDrain, Effect.timeout("2300 millis"), Effect.exit))
+  expect(at.length).toBeGreaterThanOrEqual(3)
+  // The first runs when the stream opens; each later one wakes just past a whole second.
+  for (const time of at.slice(1)) expect(time % 1000).toBeLessThan(150)
 })

@@ -406,8 +406,17 @@ export async function readWindowsListeners(): Promise<readonly { readonly pid: n
 }
 
 export async function windowsGroupListeners(group: number): Promise<readonly ServiceListener[]> {
-  const members = new Set(groupMembers(await readWindowsProcesses(), group))
-  const ports = new Set((await readWindowsListeners()).filter((item) => members.has(item.pid)).map((item) => item.port))
+  return groupListeners(await readWindowsProcesses(), await readWindowsListeners(), group)
+}
+
+/** The ports a group's members listen on, out of a process table and a listener table already read. */
+export function groupListeners(
+  rows: readonly WindowsProcessRow[],
+  listeners: readonly { readonly pid: number; readonly port: number }[],
+  group: number,
+): readonly ServiceListener[] {
+  const members = new Set(groupMembers(rows, group))
+  const ports = new Set(listeners.filter((item) => members.has(item.pid)).map((item) => item.port))
   return Array.from(ports, (port) => ({ port }))
 }
 

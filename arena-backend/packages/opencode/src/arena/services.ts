@@ -3,6 +3,9 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import type { ArenaPortAlias, CapturedService } from "./records"
 import {
+  groupListeners,
+  protectedPids,
+  readWindowsListeners,
   readWindowsProcesses,
   terminateWindowsGroup,
   windowsGroupAlive,
@@ -339,6 +342,21 @@ export function assignProxyRoutes(
     }
   })
 }
+
+/**
+ * Whether two discoveries found the same services. Every capture stamps `capturedAt` and
+ * `verifiedAt` with the time it ran, and nothing reads them back, so they are left out: a battle
+ * waiting for its vote rediscovers the same servers every second and must not rewrite the run.
+ */
+export function sameServices(
+  left: readonly CapturedService[] | undefined,
+  right: readonly CapturedService[] | undefined,
+) {
+  return comparable(left) === comparable(right)
+}
+
+const comparable = (services: readonly CapturedService[] | undefined) =>
+  JSON.stringify(services, (key, value) => (key === "capturedAt" || key === "verifiedAt" ? undefined : value))
 
 /** Reuse proxy routes persisted on a run when the live preview registry is unavailable. */
 export function persistedProxyRoutes(
@@ -796,6 +814,64 @@ export const defaultServiceAdapter: ServiceAdapter = {
     const own = Number((await commandOutput("ps", ["-o", "pgid=", "-p", String(process.pid)])).trim())
     return Number.isInteger(own) && own > 0 && own === processGroupID
   },
+}
+
+function once<A>(read: () => Promise<A>) {
+  let value: Promise<A> | undefined
+  return () => (value ??= read())
+}
+
+/**
+ * A capture-only adapter that reads the process table once and answers every question from that
+ * read. `captureOwnedServices` with the default adapter reads the whole table again for each owned
+ * group's protection check and listeners: on Windows a full walk of every process's memory, ~25 ms
+ * on the engine's own thread; elsewhere `lsof` and `ps`. Stopping keeps the default adapter, which
+ * reads after every signal.
+ */
+export function processTableSnapshot(): ServiceAdapter {
+  if (process.platform === "win32") {
+    const rows = once(readWindowsProcesses)
+    const listeners = once(readWindowsListeners)
+    return {
+      listProcesses: once(async () => windowsSnapshots(await rows())),
+      listTerminals: () => [],
+      isProtectedProcessGroup: async (group) => protectedPids(await rows()).has(group),
+      listenersForProcessGroup: async (group) => groupListeners(await rows(), await listeners(), group),
+    }
+  }
+  const byGroup = new Map<number, Promise<readonly ServiceListener[]>>()
+  const own = once(async () => Number((await commandOutput("ps", ["-o", "pgid=", "-p", String(process.pid)])).trim()))
+  return {
+    listProcesses: once(listRealProcesses),
+    listTerminals: () => [],
+    isProtectedProcessGroup: async (group) => {
+      const pgid = await own()
+      return Number.isInteger(pgid) && pgid > 0 && pgid === group
+    },
+    listenersForProcessGroup: (group) => {
+      const listeners = byGroup.get(group) ?? realListeners(group)
+      byGroup.set(group, listeners)
+      return listeners
+    },
+  }
+}
+
+/**
+ * How long one read of the process table answers periodic discovery. Every open Arena stream
+ * discovers on the whole second (`stream.ts`), both runs of each and every chat at once, so one
+ * read serves them all instead of one per run per stream.
+ */
+export const SHARED_PROCESS_TABLE_MS = 250
+
+let sharedTable: { readonly at: number; readonly adapter: ServiceAdapter } | undefined
+
+/** The `processTableSnapshot` periodic discovery shares, taken anew once the last one is older than `SHARED_PROCESS_TABLE_MS`. */
+export function sharedProcessTable(now = Date.now()): ServiceAdapter {
+  const age = sharedTable ? now - sharedTable.at : Number.POSITIVE_INFINITY
+  if (sharedTable && age >= 0 && age < SHARED_PROCESS_TABLE_MS) return sharedTable.adapter
+  const adapter = processTableSnapshot()
+  sharedTable = { at: now, adapter }
+  return adapter
 }
 
 export * as ArenaServices from "./services"
