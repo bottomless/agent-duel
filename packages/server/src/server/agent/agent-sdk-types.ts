@@ -861,8 +861,7 @@ export interface AgentSession {
     ): Promise<ArenaSnapshot>;
     interruptSteer(runId: string, messageId: string): Promise<ArenaSnapshot>;
     discardSteer(runId: string, messageIds: string[]): Promise<ArenaSnapshot>;
-    retryRun(runId: string): Promise<ArenaSnapshot>;
-    resumeBattle(turnId: string): Promise<ArenaSnapshot>;
+    retryBattle(turnId: string): Promise<ArenaSnapshot>;
     vote(
       turnId: string,
       vote: ArenaVote,

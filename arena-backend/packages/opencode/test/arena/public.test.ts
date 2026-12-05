@@ -143,7 +143,7 @@ describe("ArenaPublic", () => {
               name: "APIError",
               data: { message: ArenaResponseRecovery.COMPACTION_EMPTY, isRetryable: true },
             })}`,
-            errorRetryable: true,
+            failure: "external" as const,
             finalizedAt: now(),
           }
         : {}),
@@ -151,16 +151,22 @@ describe("ArenaPublic", () => {
     const output = project({ ...input, runs })
     expect(output.runs[0]).toMatchObject({
       error: "The agent could not summarize its context. Retry to continue.",
-      canRetry: true,
       selectable: false,
     })
-    expect(output.runs[1].canRetry).toBe(failedSides === 2)
     expect(output.runs[1].error).toBe(failedSides === 2 ? ArenaResponseRecovery.COMPACTION_EMPTY : undefined)
     expect(output.runs.every((run) => run.identity === undefined)).toBe(true)
-    expect(output.turn).toMatchObject({ canVote: false, canTie: false, canDiscardBattle: failedSides === 2 })
+    expect(output.turn).toMatchObject({
+      canRetry: true,
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: failedSides === 2,
+    })
     expect(JSON.stringify(output)).not.toMatch(/GLM|Qwen|private-assignment/)
-    const exhausted = project({ ...input, runs: runs.map((run) => ({ ...run, manualRetries: 2 })) })
-    expect(exhausted.runs.map((run) => run.canRetry)).toEqual([false, false])
+    const exhausted = project({
+      ...input,
+      runs: runs.map((run) => ({ ...run, failure: "model" as const, modelRetries: 2 })),
+    })
+    expect(exhausted.turn?.canRetry).toBe(false)
   })
 
   test.each([false, true])("explains a rejected BYOK key on both sides, revealed=%s", (revealed) => {
