@@ -29,6 +29,7 @@ export interface ResolveOrCreateWorkspaceIdInput {
   requestedWorkspaceId?: string;
   cwd: string;
   initialTitle: string | null;
+  projectId?: string;
   pendingFork?: boolean;
   background?: boolean;
   callerWorkspaceId?: string;
@@ -432,7 +433,7 @@ export function createWorkspaceProvisioningService(deps: {
     if (input.createdWorktree) return input.createdWorktree.workspace.workspaceId;
     if (input.requestedWorkspaceId) return input.requestedWorkspaceId;
     return (
-      await createWorkspaceForDirectory(input.cwd, input.initialTitle, undefined, {
+      await createWorkspaceForDirectory(input.cwd, input.initialTitle, input.projectId, {
         expectsInitialAgent: true,
         pendingFork: input.pendingFork,
         background: input.background,
