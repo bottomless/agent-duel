@@ -182,10 +182,8 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
         method: "POST",
         body: { messageIDs },
       }),
-    retryRun: (runId) =>
-      snapshot(`/arena/runs/${encodeURIComponent(runId)}/retry`, { method: "POST" }),
-    resumeBattle: (turnId) =>
-      snapshot(`/arena/turns/${encodeURIComponent(turnId)}/resume`, { method: "POST" }),
+    retryBattle: (turnId) =>
+      snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry`, { method: "POST" }),
     vote: (turnId, vote: ArenaVote, participantID, acceptFailed) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
         method: "POST",

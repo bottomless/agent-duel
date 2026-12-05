@@ -41,7 +41,6 @@ function run(input: Partial<ArenaRun> = {}): ArenaRun {
     durationMs: null,
     selectable: true,
     applicable: true,
-    canRetry: false,
     startedAt: new Date(s(0)).toISOString(),
     promptMessageID: "prompt",
     ...input,

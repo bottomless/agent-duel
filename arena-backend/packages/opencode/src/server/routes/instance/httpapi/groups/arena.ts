@@ -509,30 +509,17 @@ const group = HttpApiGroup.make("arena")
     ),
   )
   .add(
-    HttpApiEndpoint.post("retryRun", "/arena/runs/:runID/retry", {
-      params: { runID: Schema.String },
-      query: WorkspaceRoutingQuery,
-      success: ArenaSchema.Snapshot,
-      error: ArenaApiError,
-    }).annotateMerge(
-      OpenApi.annotations({
-        identifier: "arena.run.retry",
-        summary: "Retry a failed contestant",
-        description: "Run a contestant whose model request failed again, from its last finished step.",
-      }),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.post("resumeBattle", "/arena/turns/:turnID/resume", {
+    HttpApiEndpoint.post("retryBattle", "/arena/turns/:turnID/retry", {
       params: { turnID: Schema.String },
       query: WorkspaceRoutingQuery,
       success: ArenaSchema.Snapshot,
       error: ArenaApiError,
     }).annotateMerge(
       OpenApi.annotations({
-        identifier: "arena.turn.resume",
-        summary: "Resume an interrupted battle",
-        description: "Continue every contestant an engine restart cut off, together, from where it stopped.",
+        identifier: "arena.turn.retry",
+        summary: "Retry a battle",
+        description:
+          "Continue every contestant that failed or that an engine restart cut off, together, from where it stopped.",
       }),
     ),
   )
