@@ -8855,7 +8855,9 @@ export const layer: Layer.Layer<
      * battle puts anything there, and move a `.agent-duel` OneDrive already syncs once the checkout
      * is idle. What a move leaves behind is the user's to delete: the daemon tells them where.
      */
-    const oneDrive = systemOneDriveLocalState((message, fields) => console.info(`[arena] ${message}`, fields ?? {}))
+    const oneDrive = systemOneDriveLocalState(
+      (message, fields) => void runInService(Effect.logWarning(`Arena ${message}`, fields ?? {})),
+    )
     const localStateMoves = new Map<string, Fiber.Fiber<void>>()
     const localStateMoveLocks = new Map<string, Semaphore.Semaphore>()
     const fallbackLeftoversChecked = new Set<string>()
