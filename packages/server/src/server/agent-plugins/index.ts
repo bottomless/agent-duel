@@ -31,6 +31,7 @@ import {
 } from "./layout.js";
 import type { DetectedPlugin } from "./plugin.js";
 import { readState, updateIds, writeState, type AgentPluginsState } from "./state.js";
+import { fallbackOwner } from "../../utils/local-state-fallback.js";
 
 export interface AgentPluginsSelection {
   scope: AgentPluginScope;
@@ -150,7 +151,9 @@ async function resolveProjectRoot(cwd: string, runGit: RunGitCommand): Promise<s
   const resolved = await realpathOrNull(cwd);
   if (!resolved) return null;
   const slot = resolved.indexOf(`${path.sep}.agent-duel${path.sep}`);
-  const directory = slot >= 0 ? resolved.slice(0, slot) : resolved;
+  const prefix = slot >= 0 ? resolved.slice(0, slot) : resolved;
+  // A pool moved out of OneDrive sits under LocalAppData; its record names the checkout.
+  const directory = (slot >= 0 && (await fallbackOwner(prefix))?.checkout) || prefix;
   const result = await runGit(
     ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"],
     { cwd: directory, acceptExitCodes: [0, 128] },

@@ -2709,6 +2709,14 @@ export const ja: TranslationResources = {
   sidebarCallout: {
     dismiss: "閉じる",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: Agent Duel の作業ファイルをこの PC に移動しました",
+      description:
+        "OneDrive の同期で Agent Duel の作業ファイルの git が壊れていたため、作業ファイルを OneDrive の外、この PC に移しました。古いフォルダー {{folder}} はもう使われていないので削除できます。削除時に OneDrive から確認を求められます。",
+      show: "フォルダーを表示",
+    },
+  },
   agentPlugins: {
     description:
       "Claude Code と Codex にインストールしたプラグインのスキル、コマンド、MCP サーバー。",

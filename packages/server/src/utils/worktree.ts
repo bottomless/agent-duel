@@ -29,6 +29,7 @@ import {
 import { runGitCommand } from "./run-git-command.js";
 import { getCurrentBranch, resolveRepositoryDefaultBranch } from "./checkout-git.js";
 import { ignoreForFileProviderSync } from "./file-provider-ignore.js";
+import { fallbackOwner, fallbackStatePath } from "./local-state-fallback.js";
 import type { Logger } from "pino";
 import { resolvePaseoHome } from "../server/paseo-home.js";
 import { parseGitRevParsePath, resolveGitRevParsePath } from "./git-rev-parse-path.js";
@@ -541,9 +542,14 @@ export async function deriveWorktreeProjectHash(cwd: string): Promise<string> {
  */
 export const LOCAL_STATE_DIRNAME = ".agent-duel";
 
-/** Where a project's worktrees live: inside the project, beside its contestants. */
-export function localWorktreesRoot(repoRoot: string): string {
-  return join(repoRoot, LOCAL_STATE_DIRNAME, "worktrees");
+/**
+ * Where a project's worktrees live: inside the project, beside its contestants. A Windows checkout
+ * in OneDrive whose `.agent-duel` OneDrive would not exclude keeps them under `%LOCALAPPDATA%`
+ * instead, wherever the Arena backend moved its pool (`local-state-fallback.ts`).
+ */
+export async function localWorktreesRoot(repoRoot: string): Promise<string> {
+  const state = (await fallbackStatePath(repoRoot)) ?? join(repoRoot, LOCAL_STATE_DIRNAME);
+  return join(state, "worktrees");
 }
 
 /**
@@ -632,7 +638,7 @@ export async function getPaseoWorktreesRoot(
   if (!worktreesRoot) {
     try {
       const commonDir = await getGitCommonDir(cwd);
-      return localWorktreesRoot(await resolveRepoRootFromGitCommonDir(commonDir));
+      return await localWorktreesRoot(await resolveRepoRootFromGitCommonDir(commonDir));
     } catch {
       // Not a repository: fall through to the shared layout, which needs no checkout.
     }
@@ -663,13 +669,18 @@ async function resolveProjectLocalOwnership(
     .split(sep)
     .filter((part) => part.length > 0);
   if (rest.length === 0) return null;
-  if (repoRoot !== undefined && (await normalizePathForOwnership(repoRoot)) !== prefix) {
+  // Under the fallback the prefix is the state's own directory; its record names the checkout.
+  const relocated = await fallbackOwner(prefix);
+  const checkout = relocated ? await normalizePathForOwnership(relocated.checkout) : prefix;
+  if (repoRoot !== undefined && (await normalizePathForOwnership(repoRoot)) !== checkout) {
     return null;
   }
-  const worktreeRoot = localWorktreesRoot(prefix);
+  // Where this worktree is, not where new ones go: a checkout moved to the fallback keeps the
+  // worktrees it already had inside it.
+  const worktreeRoot = join(prefix, LOCAL_STATE_DIRNAME, "worktrees");
   return {
     allowed: true,
-    repoRoot: repoRoot ?? prefix,
+    repoRoot: repoRoot ?? checkout,
     worktreeRoot,
     worktreePath: join(worktreeRoot, rest[0]!),
   };
@@ -1027,7 +1038,10 @@ export async function deletePaseoWorktree({
     }
   }
 
-  if (cwd) {
+  // On Windows OneDrive marks the folders it syncs ReadOnly and git's rmdir does not clear the
+  // bit, so git would delete the files and fail on every folder. Node's rm clears it; prune below
+  // then drops the admin entry.
+  if (cwd && process.platform !== "win32") {
     try {
       await runGitCommand(["worktree", "remove", resolvedWorktree, "--force"], {
         cwd,
@@ -1097,7 +1111,7 @@ async function removeDirectoryWithRetries(path: string): Promise<void> {
       await new Promise((resolvePromise) => setTimeout(resolvePromise, delay));
     }
     try {
-      await rm(path, { recursive: true, force: true });
+      await rm(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 200 });
       if (!(await pathExists(path))) {
         return;
       }

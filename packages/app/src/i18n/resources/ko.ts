@@ -2689,6 +2689,14 @@ export const ko: TranslationResources = {
   sidebarCallout: {
     dismiss: "닫기",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: Agent Duel 작업 파일을 이 PC로 옮겼습니다",
+      description:
+        "OneDrive 동기화가 Agent Duel 작업 파일의 git을 계속 망가뜨려서 작업 파일을 OneDrive 밖, 이 PC로 옮겼습니다. 이전 폴더 {{folder}}는 더 이상 사용되지 않으니 삭제해도 됩니다. 삭제할 때 OneDrive가 확인을 요청합니다.",
+      show: "폴더 표시",
+    },
+  },
   agentPlugins: {
     description: "Claude Code와 Codex에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
     callout: {

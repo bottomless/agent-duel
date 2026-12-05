@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import os from "node:os"
 import { pathToFileURL } from "node:url"
+import { mkdtemp, rm } from "node:fs/promises"
+import path from "node:path"
+import { enableFallback, FALLBACK_ROOT_ENV, resetFallbackCache } from "@/worktree/onedrive/fallback"
 import {
   canonicalizeTranscriptPaths,
   localizeTranscriptPaths,
@@ -438,6 +441,26 @@ describe.skipIf(process.platform !== "win32")("Arena canonical path on Windows",
     expect((await canonicalizeTranscriptPaths({ type: "text", text }, paths, "assistant")).text).toBe(
       `Read ${root}\\src\\a.ts, ${root}/b.ts, ${root}\\.git and $TMPDIR\\shot.png`,
     )
+  })
+
+  test("turns a slot of a pool moved out of OneDrive into the checkout", async () => {
+    const fallback = await mkdtemp(path.join(os.tmpdir(), "arena-fallback-"))
+    process.env[FALLBACK_ROOT_ENV] = fallback
+    try {
+      const pool = `${await enableFallback(root, fallback)}\\worktrees\\0123456789abcdef`
+      const bash = `/${pool[0]!.toLowerCase()}${pool.slice(2).replaceAll("\\", "/")}`
+      const text = [
+        `Read ${pool}\\generation-2-b\\src\\a.ts and ${pool}\\generation-2-b.git`,
+        `${bash}/spare-89abcdef/b.ts`,
+      ].join("\n")
+      expect((await canonicalizeTranscriptPaths({ type: "text", text }, paths, "assistant")).text).toBe(
+        [`Read ${root}\\src\\a.ts and ${root}\\.git`, "/c/Users/dev/project/b.ts"].join("\n"),
+      )
+    } finally {
+      delete process.env[FALLBACK_ROOT_ENV]
+      resetFallbackCache()
+      await rm(fallback, { recursive: true, force: true })
+    }
   })
 
   test("turns a slot and a contestant temp directory Git Bash printed into Arena's own names", async () => {

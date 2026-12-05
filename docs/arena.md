@@ -662,7 +662,8 @@ The checkout is the one the workspace was created in. The new-workspace screen's
 decides which: Local runs in the source checkout, switched to the picked branch, and New worktree
 cuts a worktree at the picked ref with a detached HEAD, seeded with the checkout's ignored content
 the way a contestant is. That worktree lives at `<project>/.agent-duel/worktrees/<id>`, in the same
-excluded directory as the contestants, so deleting the project deletes everything it produced.
+excluded directory as the contestants, so deleting the project deletes everything it produced. A
+Windows checkout in OneDrive is the exception; see below.
 No branch is created or checked out, so the ref can already be checked out elsewhere; "Create branch
 here" in the workspace menu gives the worktree a branch once its work is worth keeping.
 
@@ -704,6 +705,65 @@ original beside them has the same bytes (`excludeSyncConflictCopies` in `arena/g
 `add -A` would carry the secret into a result and on into the checkout. A nested directory left
 with only its ignored original still prepares; it needs no public placeholder file. Already tracked
 files with similar names stay part of the battle.
+
+On Windows, a checkout in OneDrive keeps its state outside OneDrive, in
+`%LOCALAPPDATA%\agent-duel\projects\<name>-<hash>\.agent-duel` (`worktree/onedrive/`). Synced, the
+pool's churn failed git with `EBUSY` and `EPERM`, OneDrive set its tracked folders ReadOnly, its
+mass-delete prompt came up, and it uploaded gigabytes. Junctions, symlinks, attributes and the Cloud
+Files excluded pin all failed; OneDrive follows a junction and uploads through it. Its undocumented
+ignore file (`settings\<account>\odignore.txt`) does exclude the folder, but it is read only when
+OneDrive starts, so adding the rule meant restarting OneDrive, and OneDrive still spends about 75 ms
+of CPU on every item it marks excluded: a first battle's two sides in a small project (about 7,000
+items) kept a core busy for 7.5 min. Preparing a battle took the same time synced, excluded or
+outside OneDrive. Outside, OneDrive does nothing at all.
+
+- **Where.** Before a turn or a project prewarm first touches a checkout's state, the engine asks
+  Windows whether the checkout's real path is under a Cloud Files sync root
+  (`CfGetSyncRootInfoByPath`) and, when it is, writes a `checkout` record next to the fallback
+  state. That covers every OneDrive account and SharePoint library, and any other sync client built
+  on the same API. OneDrive's registry keys were the first source, and they needed guesses: a
+  `Business1` key stays behind for an account that was never set up. `localStatePath` is the one
+  place that answers where the state lives, and the daemon reads the same record
+  (`packages/server/src/utils/local-state-fallback.ts`), so a New worktree lands beside the pool. The
+  path keeps its `.agent-duel` segment because the sandbox, the transcript rewrite and the app find a
+  pool by that segment. Change the layout on both sides together. A prewarm waits for the record
+  before it builds spares: the clone probe creates `<checkout>/.agent-duel`, which would then read as
+  a synced state to migrate.
+- **Migration.** A checkout that already holds a `.agent-duel` keeps syncing it until it is moved.
+  Git fails to set up a battle's worktrees in a synced pool (`Contestant worktree does not match
+snapshot`, both first battles in testing), so a send moves the folder before its battle and waits,
+  giving OneDrive 15 s to settle; past that the battle runs synced and the move is retried every
+  2 min. Once no battle is running in the checkout, the engine releases its chats and spares without
+  deleting anything: their worktrees are only renamed into trashes in the folder, and the move takes
+  them along. A release deletes at full speed, over a thousand items in seconds, which brings up the
+  prompt. The engine then waits until every folder in the tree has read in sync for 5 s: renamed
+  while OneDrive still works through recent deletes, folders come back empty under the old name. It
+  then writes the record and renames the folder to `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree
+  worktrees, those stay where they are and only Arena's rebuildable pool is moved aside, one entry at
+  a time. A move cut short leaves the rest syncing, so a fallback checkout whose `.agent-duel` still
+  holds Arena entries is moved again the first time the engine settles it after a start.
+- **Old copies.** Agent Duel never deletes an old copy; the user does. Every delete it tried
+  brought up the mass-delete prompt, which pauses OneDrive's syncing until it is answered: a local
+  delete at any speed above the prompt's thresholds (100 files, 2 folders), and a move out of
+  OneDrive past about 1,500 files, which also downloads the online-only files it carries. Below the
+  thresholds, 50 files every 30 s and a folder every 8 s, 1,200 files took 40 min, and a copy with
+  `node_modules` would take most of a day. The daemon finds old copies by name in the projects the
+  app has (`oldLocalStateCopiesIn` in `packages/server/src/utils/local-state-fallback.ts`), and the
+  app shows a dismissible sidebar line for each, with Show folder, until the folder is gone
+  (`packages/app/src/arena/onedrive-callout.tsx`). Until then an old copy sits in the checkout, so
+  an `info/exclude` line keeps it out of git and `isLocalStateEntry` keeps it out of the
+  ignored-content copy, or it would land in a battle's base.
+- **Orphans.** State inside a checkout goes when the checkout does; fallback state stays after the
+  project is deleted or moved, with its worktrees' `node_modules` copies. At each start the engine
+  marks a fallback whose checkout is missing and deletes it at the first start a week or more later
+  (`worktree/onedrive/orphans.ts`). The week spares a folder renamed and back, or a project restored from the Recycle Bin, a rebuild
+  of every chat's worktrees. A missing drive starts no clock, and a chat still working in the
+  checkout holds the delete. Only Arena's rebuildable entries go: New worktree worktrees and
+  anything else stay, with the folder around them. Archiving a chat already deletes its worktrees.
+
+A synced folder is ReadOnly, and git's `rmdir` does not clear the bit, so on Windows both the engine
+and the daemon delete a worktree with Node's `rm` and then run `git worktree prune` instead of
+`git worktree remove`.
 
 A slot serves one generation at a time, at that generation's path, `generation-<n>-<side>`. `n`
 counts from 1 so the directory reads as the turn number the UI shows; turn indices stay 0-based in
@@ -1004,11 +1064,12 @@ servers the agents left running, as the next send would: winners often leave a p
 check their build, and it would hold the chat's largest copy for as long as it lived. It then
 disposes the pool's OpenCode instances, which take a language server the engine started with them,
 and keeps the slots only if a process still works in the pool. Free up in Settings → Storage
-releases every idle chat's. While an open project's volume has less than 10 GB free, only the latest chat on
-that volume keeps its slots, whatever the limit says (`LOW_DISK_BYTES`): they can be built again, and
-a full disk fails the git writes every battle and vote depends on. Chats on other volumes keep the
-limit, since releasing them frees nothing on the full one. The Storage page shows the fullest
-volume's free space and says when this applies.
+releases every idle chat's. While the volume an open project's slots live on has less than 10 GB free,
+only the latest chat on that volume keeps its slots, whatever the limit says (`LOW_DISK_BYTES`): they
+can be built again, and a full disk fails the git writes every battle and vote depends on. Chats on
+other volumes keep the limit, since releasing them frees nothing on the full one. The Storage page
+shows the fullest volume's free space and says when this applies. Measure where the slots are, not
+the project: a OneDrive checkout's are under `%LOCALAPPDATA%`, often on another drive.
 
 Cleanup runs in the background, oldest chat activity first. Viewing a workspace does not update that
 order. Pinned workspaces, foreground work, active agents or terminals, and unresolved battles stay
@@ -2204,7 +2265,10 @@ Use `$PASEO_HOME/engine.log` for the V2 engine's INFO diagnostics. The daemon se
 through `OPENCODE_LOG_FILE` in both source and packaged launches. Without that hook, the Arena
 host keeps its console logging. The file keeps the existing 50 MiB bound and trims to about
 25 MiB in place; crash reports attach its tail. Process command payloads are omitted from this file.
-Direct console warnings still go to the daemon log.
+Direct console warnings still go to the daemon log. The file logger lives in the route graph's
+context, so run detached work with `runInService` in `arena/service.ts`: a bare `Effect.runPromise`
+starts from Effect's defaults and logs to an engine stdout nothing keeps. Startup recovery did, and
+every line from it and the work it forks was lost.
 
 Diagnose deadlines with these logs and the proxy's `streamProgress` timestamps
 (`arena/proxy.ts`). Compare chunk receipt, response end, artifact saving, and closure: a stream

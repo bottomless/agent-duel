@@ -1048,9 +1048,31 @@ export const ArenaEnvironmentsGetStatusResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+/**
+ * A `.agent-duel-old-<ms>` folder a OneDrive checkout kept when its Agent Duel state moved to
+ * `%LOCALAPPDATA%`. Nothing uses it; the user deletes it, since a delete by Agent Duel brings up
+ * OneDrive's mass-delete prompt.
+ */
+export const ArenaOneDriveOldCopySchema = z.object({
+  projectRoot: z.string(),
+  path: z.string(),
+});
+export const ArenaOneDriveListOldCopiesRequestSchema = z.object({
+  type: z.literal("arena.onedrive.list_old_copies.request"),
+  requestId: z.string(),
+});
+export const ArenaOneDriveListOldCopiesResponseSchema = z.object({
+  type: z.literal("arena.onedrive.list_old_copies.response"),
+  payload: z.object({
+    requestId: z.string(),
+    copies: z.array(ArenaOneDriveOldCopySchema).nullable(),
+    error: z.string().nullable(),
+  }),
+});
 
 export type ArenaSnapshot = z.infer<typeof ArenaSnapshotSchema>;
 export type ArenaEnvironmentStatus = z.infer<typeof ArenaEnvironmentStatusSchema>;
+export type ArenaOneDriveOldCopy = z.infer<typeof ArenaOneDriveOldCopySchema>;
 export type ArenaEnvironmentTrim = z.infer<typeof ArenaEnvironmentTrimSchema>;
 export type ArenaRun = z.infer<typeof ArenaRunSchema>;
 export type ArenaHistoryItem = z.infer<typeof ArenaHistoryItemSchema>;

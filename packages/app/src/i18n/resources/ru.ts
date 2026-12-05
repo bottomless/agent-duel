@@ -2716,6 +2716,14 @@ export const ru: TranslationResources = {
   sidebarCallout: {
     dismiss: "Закрыть",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: рабочие файлы Agent Duel теперь на этом компьютере",
+      description:
+        "OneDrive ломал git в рабочих файлах Agent Duel, поэтому теперь они хранятся на этом компьютере, вне OneDrive. Старая папка {{folder}} больше не используется. Её можно удалить — OneDrive попросит подтвердить удаление.",
+      show: "Показать папку",
+    },
+  },
   agentPlugins: {
     description: "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code и Codex.",
     callout: {

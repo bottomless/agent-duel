@@ -627,12 +627,9 @@ describe("Arena ignored-content resync", () => {
     expect(await readdir(outside)).toEqual([])
   })
   test("lists ignored names exactly, so a whitespace variant of a copied root is discarded", async () => {
-    expect(parseIgnoredRoots(" notes.log\0.env \0.env\0dist/\0dist/x.js\0.git/x\0.agent-duel/y\0")).toEqual([
-      " notes.log",
-      ".env ",
-      ".env",
-      "dist",
-    ])
+    expect(
+      parseIgnoredRoots(" notes.log\0.env \0.env\0dist/\0dist/x.js\0.git/x\0.agent-duel/y\0.agent-duel-old-1/z\0"),
+    ).toEqual([" notes.log", ".env ", ".env", "dist"])
 
     const root = await repository("*.log\n.env*\nnode_modules/\n")
     await mkdir(join(root, "node_modules", "pkg"), { recursive: true })

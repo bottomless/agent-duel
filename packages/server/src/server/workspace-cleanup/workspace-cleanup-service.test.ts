@@ -26,6 +26,7 @@ import {
   SNAPSHOT_MAX_CHANGED_BYTES,
   verifyCodeSnapshot,
 } from "./code-snapshot.js";
+import { FALLBACK_ROOT_ENV, fallbackProjectDirectory } from "../../utils/local-state-fallback.js";
 import { WorkspaceAccess, workspaceAccess } from "./workspace-access.js";
 import {
   describeArchiveKeptWorktree,
@@ -36,6 +37,7 @@ import {
 const directories: string[] = [];
 const services: WorkspaceCleanupService[] = [];
 afterEach(async () => {
+  vi.unstubAllEnvs();
   for (const service of services.splice(0)) await service.close();
   for (const directory of directories.splice(0))
     rmSync(directory, { recursive: true, force: true });
@@ -508,6 +510,27 @@ test("a full volume keeps only its own latest chat's environments, and others ke
     { anchor: projects[2], keep: 1, volumeOf: projects[0] },
   ]);
   // Storage reports the fullest volume.
+  expect((await service.environmentStatus()).freeBytes).toBe(3_000_000_000);
+});
+
+test("a OneDrive project's environments are measured on the volume that holds them", async () => {
+  const disk = { free: 500_000_000_000 as number | null, byPath: {} as Record<string, number> };
+  const { projects, service, trims } = await environmentSetup({ keep: 5 }, disk);
+  const fallback = realpathSync(mkdtempSync(join(tmpdir(), "workspace-fallback-")));
+  directories.push(fallback);
+  vi.stubEnv(FALLBACK_ROOT_ENV, fallback);
+  // What the Arena backend writes when it keeps the older project's state out of OneDrive.
+  const location = await fallbackProjectDirectory(projects[0]!, fallback);
+  mkdirSync(location, { recursive: true });
+  writeFileSync(join(location, "checkout"), `${projects[0]}\n`);
+  // The project's own volume has room; the one holding its environments is almost full.
+  disk.byPath[location] = 3_000_000_000;
+  await service.initialize();
+  await vi.waitFor(() => expect(trims).toHaveLength(2));
+  expect(trims).toEqual([
+    { anchor: projects[2], keep: 5 },
+    { anchor: projects[2], keep: 1, volumeOf: location },
+  ]);
   expect((await service.environmentStatus()).freeBytes).toBe(3_000_000_000);
 });
 

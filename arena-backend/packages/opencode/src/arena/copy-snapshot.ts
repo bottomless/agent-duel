@@ -28,7 +28,7 @@ import {
 } from "@/util/copy-tree"
 import { discardTree, TRASH_DIRNAME } from "@/util/discard-tree"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
-import { isolatedRoot, LOCAL_STATE_DIRNAME, localStatePath } from "@/worktree/layout"
+import { isLocalStateEntry, isolatedRoot, LOCAL_STATE_DIRNAME, localStatePath } from "@/worktree/layout"
 import {
   decideIgnoredCopy,
   decideIgnoredTreeCopy,
@@ -338,7 +338,7 @@ export function parseIgnoredRoots(output: string): string[] {
         .map((entry) => (process.platform === "win32" ? entry.replaceAll("\\", "/") : entry))
         .filter((entry) => entry.length > 0)
         .filter((entry) => entry !== ".git" && !entry.startsWith(".git/"))
-        .filter((entry) => entry !== LOCAL_STATE_DIRNAME && !entry.startsWith(`${LOCAL_STATE_DIRNAME}/`)),
+        .filter((entry) => !isLocalStateEntry(entry)),
     ),
   )
   return roots.filter((entry) => !roots.some((other) => other !== entry && entry.startsWith(`${other}/`)))
