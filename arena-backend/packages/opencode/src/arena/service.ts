@@ -233,6 +233,7 @@ import {
   registry,
   setTelemetry,
   shellLedgerDirectory,
+  snapshotInputs,
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
@@ -1282,6 +1283,22 @@ type SideRuntime = {
   readonly interruptedBattleID?: string
   readonly worktree: Worktree.Info
   readonly assignment: HiddenAssignment
+}
+
+/**
+ * Research snapshots: starts the side's external input record and adds what this message carries.
+ * A no-op unless this engine collects snapshots, and never a reason for a prompt to fail.
+ */
+function recordSideInputs(
+  side: { readonly rootSessionID: string; readonly turnID: string; readonly side: "a" | "b"; readonly worktree: string },
+  prompt: { readonly parts: readonly unknown[]; readonly readable: readonly string[] } | undefined,
+) {
+  try {
+    const recorder = snapshotInputs()
+    if (!recorder) return
+    recorder.bind(side)
+    if (prompt) recorder.recordMessage(side.rootSessionID, prompt.parts, prompt.readable)
+  } catch {}
 }
 
 type FinalizedSide = {
@@ -5469,6 +5486,10 @@ export const layer: Layer.Layer<
       const beforeDispatch = yield* promise(() => store.turn(run.turnID))
       if (beforeDispatch?.state === "stopping" || beforeDispatch?.state === "early_selected") return Exit.void
       if (prompt) yield* allowReading(run.worktree.directory, run.sessionID, prompt.readable)
+      recordSideInputs(
+        { rootSessionID: run.sessionID, turnID: run.turnID, side: run.side, worktree: run.worktree.directory },
+        prompt,
+      )
       // Read before the boundary moves: a reply resumes the run its first prompt started.
       const system =
         (yield* startedSystem(run.worktree.directory, run.sessionID, storedRun?.promptMessageID)) ??
@@ -6924,6 +6945,23 @@ export const layer: Layer.Layer<
           )
         }
       })
+      // Research snapshots: side A's staged worktree is what both sides start with. Its ignored
+      // roots and its repository's refs are copied out before the side's tools open, so nothing can
+      // write under the copy. The freeze is bounded, never fails the battle, and is a no-op for a
+      // turn that is not collected.
+      const freezeStaged = (run: SideRuntime) =>
+        run.side !== "a"
+          ? Effect.void
+          : Effect.promise(async () => {
+              await snapshotInputs()
+                ?.freeze({
+                  turnID: turn._id,
+                  stagedRoot: run.worktree.directory,
+                  entries: copyManifest.entries,
+                  head: turn.baseSnapshot?.canonicalHead,
+                })
+                .catch(() => undefined)
+            })
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -6955,6 +6993,7 @@ export const layer: Layer.Layer<
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
+              if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),
@@ -7032,6 +7071,9 @@ export const layer: Layer.Layer<
       const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
+        // A side that needs no staging this turn has no gate to hold its tools, so its worktree is
+        // frozen here, before its prompt is sent.
+        if (!environmentSetups.get(run.side)) yield* freezeStaged(run)
         const settled = Deferred.await(environmentSettled[run.side])
         const settle = settleSide(store, turn, run, prompt, agent, false, settled, () => stoppedBySibling.has(run.side))
         const [prepared, outcome] = yield* Effect.all([finishEnvironments, settle], { concurrency: "unbounded" })
@@ -7798,6 +7840,14 @@ export const layer: Layer.Layer<
             working,
             (run) =>
               allowReading(run.worktree, SessionID.make(run.rootSessionID), prompt.readable).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() =>
+                    recordSideInputs(
+                      { rootSessionID: run.rootSessionID, turnID: run.turnID, side: run.side, worktree: run.worktree },
+                      prompt,
+                    ),
+                  ),
+                ),
                 Effect.andThen(startedSystem(run.worktree, SessionID.make(run.rootSessionID), run.promptMessageID)),
                 Effect.flatMap((system) =>
                   inDirectory(

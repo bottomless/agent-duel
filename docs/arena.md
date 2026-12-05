@@ -85,6 +85,92 @@ Research readers use `resolveResearchDocument` from arena-service under the same
 Deploy the control plane's updated arena-service dependency before shipping this protocol: an old
 server refuses chunks, which the desktop retains for automatic recovery after the server upgrade.
 
+For internal research, the hosted desktop collects one frozen starting tree per battle and a
+verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
+files. Every hosted project is eligible under the configured storage policy. BYOK creates no
+snapshot jobs or uploads.
+
+Before export, project both contestants' Git trees through the same path exclusions. Environment
+files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
+trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
+ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
+
+Three more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+for the base and is skipped with it, and a control plane that does not name its format gets none.
+
+- **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
+  symlinks. They are copied out of side A's staged worktree before that side's tools open, so
+  nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
+  check of the root before and after a copy does not see a write to a file below it. Without
+  copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
+  that does not fit is left out whole and named.
+- **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
+  refs are recorded from the host repository during the same gated step. The worker pins their
+  Git objects locally so retries can still restore the capture after the checkout changes. A shallow
+  clone is skipped. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
+  is left out of every revision that held it. Removing it changes the IDs of that commit, its
+  descendants and tags that point to them. Branches keep their names and merge topology. A ref
+  pointing directly or through tags to a standalone blob is omitted because it has no file path to
+  check. The restore verifies the retained refs. The local object store stays on the desktop.
+- **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads
+  them (`ReadTool.Observer`, a vendor patch in Core) and before it renders them, plus the payloads
+  a message carried. A paged read of a large file keeps the file from its start as far as the tool
+  read and says so (`complete: false`).
+
+`reads` is a record of observed reads, not of everything a contestant saw. Shell commands, the
+processes they start, glob and grep are not recorded, and each archive lists that under
+`unsupported`. Never infer a read from a permission request or a command line. A read is recorded
+with its bytes only in the turn's uploads and the project's authorized input roots; anywhere else,
+the main checkout included, it is counted without its path. Where the file really is decides, at
+the moment the read completes, so a link out of a root is not a read in it. The worker packages a
+side's reads only after the recorder wrote them, and again after every finalization of the side,
+also one that changed no file. An input root is a directory outside the
+project that the user names in `projects[].inputRoots` of
+`$PASEO_HOME/arena/research-snapshots/pilot.json`, as an absolute path. Naming one opens nothing to
+a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
+(`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
+`reads`, because ignored content is where a project keeps its credentials.
+
+The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
+current frozen tree with an earlier retained starting tree or the applied winner. A user edit
+between prompts belongs to the new starting tree. The worker can send a verified difference,
+reuse Git history already captured, and reference unchanged ignored or external file contents.
+For ignored and external files, a desktop can look up retained content by SHA-256 across the
+same account, even after its local cache is cleared. The lookup sends hashes of eligible files. A match lets the worker package
+only the missing file contents. When a verified local Git checkpoint matches a retained donor,
+the worker can reuse its history or pack only the new objects reachable from the frozen refs.
+If a donor disappears before upload, the worker rebuilds a standalone capture from its frozen source.
+The two contestants still have independent ending patches.
+
+On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
+control plane which captures the account still needs and resumes from its local queue on restart.
+The frozen starting tree can contain uncommitted edits and untracked files. A surviving comparison
+patch can recover a contestant's ending when it still reproduces the recorded tree. If only the
+starting commit survives for history, the manifest identifies that limitation.
+
+For other files, recovery uses the original copy records, surviving contestant worktrees, project
+folder, attachments and authorized input roots. A hosted model examines path references in each
+contestant's transcript for evidence of reads and changes. The copy records and explicit tool calls
+still work when the model is unavailable. A copy found later carries its source, size, timestamps
+and any matching historical evidence. Request these copies explicitly for scoring. A default
+evaluation fetch uses only inputs established at battle time.
+
+The control plane holds each battle to one byte budget across all of its captures and answers a
+capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
+skip; it never removes a stored capture to make room.
+
+The local queue belongs to the signed-in account and destination. The daemon forwards capture
+requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
+part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
+so a packaged desktop needs no storage setting or credential. For local development against a
+loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then
+accepts that exact origin only. A hosted control plane never gets this exception. Storage
+credentials stay on the control plane. Each part URL binds its byte count and SHA-256. The
+control plane verifies the stored length and S3 multipart checksum from metadata. A dataset
+reader verifies the whole file and rebuilds the Git trees when it retrieves a battle.
+
 The desktop's per-call copies are scrubbed, so the hosted control plane keeps each contestant call
 as OpenRouter received it, with the real model, routing, cache key and restored reasoning, and its
 raw response (`arena-service/src/generation-capture.ts`, `captureGenerations`). Messages, tools and
