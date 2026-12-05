@@ -7,6 +7,10 @@ import { useSessionStore } from "@/stores/session-store";
 import { arenaSubscription } from "./stream-subscription";
 
 const listenNothing = () => () => {};
+// A closed chat's snapshot, often megabytes, leaves memory this long after its last viewer goes.
+// Opening the chat subscribes again and gets a fresh one, so this only decides whether the old copy
+// shows while it loads. A closed workspace stays mounted in the deck for ten minutes first.
+const SNAPSHOT_GC_TIME_MS = 10 * 60_000;
 const noError = () => null;
 export function useArenaStream(serverId: string, agentId: string, turnId?: string) {
   const queryClient = useQueryClient();
@@ -42,6 +46,7 @@ export function useArenaStream(serverId: string, agentId: string, turnId?: strin
       : ["arena", "session", serverId, agentId],
     pushEvent: "arena.stream.update",
     enabled: false,
+    gcTime: SNAPSHOT_GC_TIME_MS,
     structuralSharing: false,
   });
   return {
