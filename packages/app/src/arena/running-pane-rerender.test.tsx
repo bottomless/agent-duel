@@ -28,11 +28,12 @@ vi.mock("./assistant-message", () => ({
 // A tool row reads its full part on every render, so this counts the rows drawn again.
 vi.mock("./full-tool-part", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./full-tool-part")>();
+  const onOpenedChange = () => {};
   return {
     ...actual,
     useFullToolPart: (part: Record<string, unknown>) => {
       drawn.tools.push(String(part.id));
-      return part;
+      return { part, onOpenedChange };
     },
   };
 });

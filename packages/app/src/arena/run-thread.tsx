@@ -121,8 +121,7 @@ function ArenaToolPart({
   runId?: string;
   pending: boolean;
 }) {
-  const [opened, setOpened] = useState(false);
-  const part = useFullToolPart(shown, runId, opened);
+  const { part, onOpenedChange } = useFullToolPart(shown, runId);
   const state = asRecord(part.state);
   const tool = typeof part.tool === "string" ? part.tool : "tool";
   const input = state?.input;
@@ -155,7 +154,7 @@ function ArenaToolPart({
         // A narrow window opens a call in a sheet that keeps the detail it opened with, so a shortened
         // call expands in place, where it loads whole.
         forceInline={arenaToolPartPreviewed(shown)}
-        onInlineDetailsExpandedChange={arenaToolPartPreviewed(shown) ? setOpened : undefined}
+        onInlineDetailsExpandedChange={arenaToolPartPreviewed(shown) ? onOpenedChange : undefined}
       />
     </ToolCallExpansionBoundary>
   );

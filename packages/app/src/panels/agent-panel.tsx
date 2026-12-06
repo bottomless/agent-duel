@@ -1923,9 +1923,18 @@ function ArenaAgentStream({
   );
   const arenaSession = useArenaSessionQuery(serverId, agentId ?? "");
   const arenaStatusError = useArenaStatusError(serverId, agentId, arenaSession.error);
+  // Read here once for the battle's rows, which would otherwise each subscribe for it.
+  const arenaClient = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const arenaPartSource = useMemo(
-    () => ({ serverId, agentId: agent.id, workspaceRoot: agent.cwd, onOpenWorkspaceFile, toast }),
-    [agent.id, agent.cwd, serverId, onOpenWorkspaceFile, toast],
+    () => ({
+      serverId,
+      agentId: agent.id,
+      client: arenaClient,
+      workspaceRoot: agent.cwd,
+      onOpenWorkspaceFile,
+      toast,
+    }),
+    [agent.id, agent.cwd, arenaClient, serverId, onOpenWorkspaceFile, toast],
   );
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
   // The collapsed summary arrives in the same frame the panes leave in.
