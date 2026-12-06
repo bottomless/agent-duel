@@ -47,7 +47,12 @@ interface ArenaPromptTimelineItem extends Pick<StreamItem, "id" | "kind"> {
 
 interface PendingArenaPromptInput {
   snapshot: ArenaSnapshot | undefined;
+  /**
+   * The chat's loaded tail and live head, searched in place rather than joined, because the caller
+   * runs on every battle packet. Neither is read while the battle is on screen.
+   */
   streamItems: readonly ArenaPromptTimelineItem[];
+  streamHead: readonly ArenaPromptTimelineItem[];
   pendingTurnId: string | null;
   timelineRange?: Pick<AgentTimelineCursorState, "epoch" | "startSeq">;
   promptIndex?: Pick<AgentTimelinePromptIndexPayload, "epoch" | "prompts">;
@@ -57,6 +62,7 @@ interface PendingArenaPromptInput {
 export function pendingArenaPrompt({
   snapshot,
   streamItems,
+  streamHead,
   pendingTurnId,
   timelineRange,
   promptIndex,
@@ -67,11 +73,10 @@ export function pendingArenaPrompt({
   const awaitingCanonicalPrompt =
     turn.state === "complete" && turn.id === pendingTurnId && turn.canonicalUserMessageID;
   if (!awaitingCanonicalPrompt) return null;
-  const canonicalPromptPresent = streamItems.some(
-    (item) =>
-      item.kind === "user_message" &&
-      (item.messageId === turn.canonicalUserMessageID || item.id === turn.canonicalUserMessageID),
-  );
+  const isTurnPrompt = (item: ArenaPromptTimelineItem) =>
+    item.kind === "user_message" &&
+    (item.messageId === turn.canonicalUserMessageID || item.id === turn.canonicalUserMessageID);
+  const canonicalPromptPresent = streamHead.some(isTurnPrompt) || streamItems.some(isTurnPrompt);
   // A reconnect can load only the tail of the winner. Match identity and epoch,
   // rather than mistaking a later message for evidence that this prompt was loaded.
   const indexedPrompt = promptIndex?.prompts.find(

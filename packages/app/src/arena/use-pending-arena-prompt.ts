@@ -64,7 +64,8 @@ export function usePendingArenaPrompt({
   });
   const pendingPrompt = pendingArenaPrompt({
     snapshot,
-    streamItems: [...streamItems, ...streamHead],
+    streamItems,
+    streamHead,
     pendingTurnId,
     timelineRange,
     promptIndex: promptIndex.data,

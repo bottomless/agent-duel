@@ -2566,10 +2566,10 @@ function useChatTasks({
     useShallow((state) => {
       const session = state.sessions[serverId];
       return tasksAfterBattle(
-        [
-          ...(session?.agentStreamTail.get(agentId) ?? []),
-          ...(session?.agentStreamHead.get(agentId) ?? []),
-        ],
+        {
+          tail: session?.agentStreamTail.get(agentId) ?? EMPTY_STREAM_ITEMS,
+          head: session?.agentStreamHead.get(agentId) ?? EMPTY_STREAM_ITEMS,
+        },
         battleEndedAt,
       );
     }),
