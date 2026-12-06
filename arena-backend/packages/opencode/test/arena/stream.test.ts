@@ -468,3 +468,45 @@ test("discovery backs off while nothing changes, on whole multiples of its perio
   // The change brings the next pass back to the next whole second.
   expect(fourth - third).toBeLessThan(1_150)
 }, 15_000)
+
+test("another chat's battle does not keep discovery from backing off", async () => {
+  const live = new ArenaLive()
+  const at: number[] = []
+  const elsewhere = { runID: "other", turnID: "other-turn", rootSessionID: "other" }
+  const stream = createArenaStream({
+    live,
+    read: () => Effect.sync(fixture),
+    discover: Effect.sync(() => {
+      at.push(Date.now())
+      return false
+    }),
+    onChange: () => () => {},
+  })
+  // Another battle streams the whole time.
+  const busy = setInterval(
+    () =>
+      live.capture(elsewhere, {
+        type: "message.part.updated",
+        properties: {
+          part: { id: `p${at.length}`, messageID: "m", sessionID: "other", type: "text", text: "", time: { start: 1 } },
+        },
+      }),
+    100,
+  )
+  const threePasses = Effect.promise(async () => {
+    while (at.length < 3) await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  await Effect.runPromise(
+    Effect.raceFirst(stream.pipe(Stream.runDrain, Effect.exit), threePasses).pipe(
+      Effect.timeout("9 seconds"),
+      Effect.ensuring(Effect.sync(() => clearInterval(busy))),
+      Effect.exit,
+    ),
+  )
+  expect(at.length).toBeGreaterThanOrEqual(3)
+  const [, second, third] = at as [number, number, number]
+  // Still the 2 s and 4 s boundaries, as with nothing streaming at all.
+  expect(second % 2_000).toBeLessThan(150)
+  expect(third % 4_000).toBeLessThan(150)
+  expect(third - second).toBeGreaterThan(1_800)
+}, 15_000)

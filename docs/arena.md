@@ -156,8 +156,8 @@ window must not close another window's watch.
 The daemon supplies the resolved account when opening a stream. A first watch
 can create or claim a Git-backed chat, so it must preserve the ownership contract in
 [data-model.md](data-model.md) without an extra transcript read. Recheck canonical checkout availability when an existing
-chat opens a stream. While blocked, the stream’s existing maintenance timer checks for
-a filesystem repair once a second and publishes recovery without rereading transcripts.
+chat opens a stream. While blocked, the stream’s discovery pass checks for a filesystem
+repair and publishes recovery without rereading transcripts.
 An ordinary chat in a folder without Git has no battle to watch. Leave it without a battle
 disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
 battle still reports stream failures when its repository becomes unavailable.
@@ -169,7 +169,9 @@ delegated work must remain visible while the parent waits, including after recon
 Append text only at its expected UTF-16 offset, batching for at most 100 ms. Keep this
 live overlay separate from durable event compression: token transport must not
 turn into one SQLite write per token. Control state does not reread transcripts;
-service discovery runs separately about once a second and publishes changes.
+service discovery runs separately and publishes changes. It runs once a second while the chat
+does something and backs off to every 2 s, then 4 s, while it is quiet; another chat's battle does
+not count.
 
 The stream carries a generation and increasing sequence. Ignore duplicates;
 resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
