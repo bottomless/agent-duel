@@ -17,6 +17,7 @@ import { reasoningContext } from "../reasoning"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
+import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
 import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
@@ -605,6 +606,8 @@ function install(context: Context, options: InstalledOptions) {
         const owner = assignment?.telemetry ? assignment.rootSessionID : sessionID
         Object.assign(event.env, options.previewEnvironment?.(owner, event.cwd) ?? previewEnvironment(owner))
         if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
+        // Ties what the command starts to it, so a side does not wait on a server it launched.
+        event.env[COMMAND_ID_ENV] = randomUUID()
         yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))
       }),
     )

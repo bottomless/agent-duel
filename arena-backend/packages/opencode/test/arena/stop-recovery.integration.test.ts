@@ -271,6 +271,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             }),
           children: () => Effect.succeed([]),
           messages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
+          projectMessages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
           canonicalMessages: () => Effect.succeed([]),
           pending: () => Effect.succeed([]),
           deliverPending: () => Effect.succeed(0),
@@ -303,6 +304,18 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
                 )
               }
               return part
+            }),
+          updateParts: (parts) =>
+            Effect.sync(() => {
+              for (const part of parts) {
+                const rec = sessions.get(part.sessionID)
+                if (!rec) continue
+                rec.messages = rec.messages.map((item) =>
+                  item.info.id === part.messageID
+                    ? { ...item, parts: item.parts.map((p) => (p.id === part.id ? part : p)) }
+                    : item,
+                )
+              }
             }),
           setAgentModel: () => Effect.void,
           messageSeqs: () => Effect.succeed(new Map()),
