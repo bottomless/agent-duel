@@ -118,10 +118,12 @@ test("changes held before the read finds its turn are dropped for other battles 
     message(live, watched, "early")
     found("turn")
     for (let index = 0; index < 2; index++) message(live, elsewhere, "after-" + index, 1024 * 1024)
+    // With the 3 MiB held above, this would pass the 4 MiB the build may hold.
+    message(live, watched, "late", 1.5 * 1024 * 1024)
   })
   expect(outcome).toMatchObject({ kind: "snapshot" })
   if (!("kind" in outcome) || outcome.kind !== "snapshot") return
-  expect(outcome.snapshot.runs[0]!.messages?.map((item) => (item as { id: string }).id)).toEqual(["m", "early"])
+  expect(outcome.snapshot.runs[0]!.messages?.map((item) => (item as { id: string }).id)).toEqual(["m", "early", "late"])
 })
 
 test("a slow build keeps more than 256 of the watched battle's changes", async () => {
