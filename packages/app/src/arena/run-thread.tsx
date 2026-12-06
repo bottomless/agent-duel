@@ -172,7 +172,11 @@ function ToolCallExpansionBoundary({ children }: { children: ReactNode }) {
   );
 }
 
-function ArenaPart({
+// Every packet renders each segment of the running pane again. An unchanged part keeps every prop
+// (`ArenaActivityPartView`), so its row skips the render instead of drawing its text or call again.
+// The memo sits on the part, not the segment: a subagent's row reads its child session from the
+// run, which changes while every part of its segment stays the same.
+const ArenaPart = memo(function ArenaPart({
   value,
   cwd,
   runId,
@@ -249,7 +253,7 @@ function ArenaPart({
     return <ArenaToolPart part={part} cwd={cwd} runId={runId} pending={pending} />;
   }
   return null;
-}
+});
 
 function messageRole(message: unknown): string | null {
   return stringField(message, "role");
@@ -423,8 +427,10 @@ function ArenaActivityPartView({
       permission={permission}
       questionResponding={question?.id === respondingQuestionId}
       permissionResponding={permission?.id === respondingPermissionId}
-      onQuestionResponse={onQuestionResponse}
-      onPermissionResponse={onPermissionResponse}
+      // The pane binds these handlers to its run, so each packet brings new ones. Only the part
+      // waiting on an answer takes them; every other part keeps its props and skips the render.
+      onQuestionResponse={question ? onQuestionResponse : undefined}
+      onPermissionResponse={permission ? onPermissionResponse : undefined}
     />
   );
 }
@@ -450,6 +456,17 @@ function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsC
     });
   }
   return needsInput(session);
+}
+
+const NO_DETAILS = () => null;
+
+/**
+ * A row's details close over the run, so they are a new function on every packet. The badge is
+ * memoized and draws them only while open, so a closed row hands it one that never changes and
+ * skips the render when its label is the same.
+ */
+function openDetails(expanded: boolean, renderDetails: () => ReactNode): () => ReactNode {
+  return expanded ? renderDetails : NO_DETAILS;
 }
 
 function ArenaActivitySegmentView({
@@ -511,7 +528,7 @@ function ArenaActivitySegmentView({
           isError={presentation.kind === "tool" && presentation.failed}
           isExpanded={hasDetails && expanded}
           onToggle={hasDetails ? toggle : undefined}
-          renderDetails={hasDetails ? renderDetails : undefined}
+          renderDetails={hasDetails ? openDetails(expanded, renderDetails) : undefined}
           disableOuterSpacing
           borderlessWhenExpanded
           bandWhenExpanded
@@ -592,7 +609,7 @@ function ArenaEarlierActivity({
         icon={Layers2}
         isExpanded={expanded}
         onToggle={toggle}
-        renderDetails={renderDetails}
+        renderDetails={openDetails(expanded, renderDetails)}
         disableOuterSpacing
         borderlessWhenExpanded
         bandWhenExpanded
