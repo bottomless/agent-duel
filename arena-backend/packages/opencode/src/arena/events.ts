@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "async_hooks"
 import { createHash } from "crypto"
 import { ArenaLive } from "./live"
 import { constants } from "fs"
@@ -190,6 +191,11 @@ function testCommand(tool: ReturnType<typeof completedTool>) {
     : undefined
 }
 
+// Taken outside any request. Events are published inside the model request that produced them, and a
+// promise keeps the async context it was chained in until it runs. Chained there, a queue running
+// behind kept every step's request context, and with it that step's whole request.
+const outsideRequest = AsyncLocalStorage.snapshot()
+
 export class Recorder {
   readonly live = new ArenaLive()
   readonly bySession = new Map<string, RunBinding>()
@@ -204,7 +210,8 @@ export class Recorder {
   readonly firstEventRuns = new Set<string>()
   readonly firstTokenRuns = new Set<string>()
   readonly lastActivityWrites = new Map<string, number>()
-  readonly normalizedByDurable = new Map<string, string>()
+  // By run, then by durable event ID: a run's entries go when it is unregistered.
+  readonly normalizedByDurable = new Map<string, Map<string, string>>()
   readonly pendingPartUpdates = new Map<string, PendingPartUpdate>()
   readonly listener: (event: GlobalEvent) => void
 
@@ -224,35 +231,37 @@ export class Recorder {
       const emittedAt = this.now()
       const wait = userWaitEvent(event)
       const previous = this.queues.get(binding.turnID) ?? Promise.resolve()
-      const next = previous
-        .then(async () => {
-          if (eventType(event) === "arena.model.activity") {
-            await this.recordActivity(binding, new Date())
-            return
-          }
-          if (wait?.phase === "asked") await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt)
-          if (wait?.phase === "ended") await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt)
-          const firstToolAt = toolStartedAt(event)
-          if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
-            await this.store.writeRun(
-              { _id: binding.runID },
-              { $min: { firstToolAt }, $set: { updatedAt: new Date() } },
-            )
-            this.firstToolRuns.add(binding.runID)
-          }
-          const partKey = updatedPartKey(event, binding.runID)
-          if (partKey) {
-            // Transcript snapshots are coalesced, but progress still makes the run active.
-            await this.recordActivity(binding, new Date())
-            this.pendingPartUpdates.set(partKey, { event, binding, ids })
-            return
-          }
-          if (eventType(event) !== "message.part.delta") await this.drainPendingParts(binding.runID)
-          await this.capture(event, binding, ids)
-        })
-        .catch((cause) => {
-          this.recordFailure(binding.turnID, cause)
-        })
+      const next = outsideRequest(() =>
+        previous
+          .then(async () => {
+            if (eventType(event) === "arena.model.activity") {
+              await this.recordActivity(binding, new Date())
+              return
+            }
+            if (wait?.phase === "asked") await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt)
+            if (wait?.phase === "ended") await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt)
+            const firstToolAt = toolStartedAt(event)
+            if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
+              await this.store.writeRun(
+                { _id: binding.runID },
+                { $min: { firstToolAt }, $set: { updatedAt: new Date() } },
+              )
+              this.firstToolRuns.add(binding.runID)
+            }
+            const partKey = updatedPartKey(event, binding.runID)
+            if (partKey) {
+              // Transcript snapshots are coalesced, but progress still makes the run active.
+              await this.recordActivity(binding, new Date())
+              this.pendingPartUpdates.set(partKey, { event, binding, ids })
+              return
+            }
+            if (eventType(event) !== "message.part.delta") await this.drainPendingParts(binding.runID)
+            await this.capture(event, binding, ids)
+          })
+          .catch((cause) => {
+            this.recordFailure(binding.turnID, cause)
+          }),
+      )
       this.queues.set(binding.turnID, next)
     }
     GlobalBus.on("event", this.listener)
@@ -373,6 +382,7 @@ export class Recorder {
       if (assignment.runID === runID) registry.assignments.delete(sessionID)
     }
     this.receiveSequence.delete(runID)
+    this.normalizedByDurable.delete(runID)
     this.tools.delete(runID)
     this.firstToolRuns.delete(runID)
     this.firstEventRuns.delete(runID)
@@ -451,7 +461,9 @@ export class Recorder {
     // multi-megabyte snapshot on every intermediate update.
     if (intermediateUserSummary(event)) return
     const durability = durable(event)
-    if (sync && durability.durableID && this.normalizedByDurable.has(durability.durableID)) return
+    const normalized = this.normalizedByDurable.get(binding.runID) ?? new Map<string, string>()
+    this.normalizedByDurable.set(binding.runID, normalized)
+    if (sync && durability.durableID && normalized.has(durability.durableID)) return
     if (sync && durability.durableID) {
       const existing = await this.store.rawEvents.findOne(
         { runID: binding.runID, durableID: durability.durableID },
@@ -459,7 +471,7 @@ export class Recorder {
       )
       if (existing) {
         if (existing.normalizedEventID) {
-          this.normalizedByDurable.set(durability.durableID, existing.normalizedEventID)
+          normalized.set(durability.durableID, existing.normalizedEventID)
         }
         return
       }
@@ -491,9 +503,8 @@ export class Recorder {
           createdAt: receivedAt,
         })
       : undefined
-    if (!sync && durability.durableID) this.normalizedByDurable.set(durability.durableID, normalizedID)
-    const linkedNormalizedID =
-      sync && durability.durableID ? this.normalizedByDurable.get(durability.durableID) : normalizedID
+    if (!sync && durability.durableID) normalized.set(durability.durableID, normalizedID)
+    const linkedNormalizedID = sync && durability.durableID ? normalized.get(durability.durableID) : normalizedID
     const safe = record(safeEvent) && "payload" in safeEvent ? safeEvent.payload : ArenaPrivacy.event(event.payload)
     const tool = completedTool(event)
     const gap = this.gaps.has(binding.turnID)
