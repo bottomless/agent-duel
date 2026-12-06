@@ -2,6 +2,7 @@ import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import {
   Fragment,
+  memo,
   useCallback,
   useContext,
   useMemo,
@@ -527,10 +528,10 @@ function ArenaActivitySegmentView({
 
 function segmentStandsAlone(
   segment: ArenaActivitySegment,
-  context: AssistantPartsContext,
+  subagents: AssistantPartsContext["subagents"],
 ): boolean {
   if (!segment.content) return false;
-  return isArenaQuestionPart(segment.content.part) || context.subagents.has(segment.content.part);
+  return isArenaQuestionPart(segment.content.part) || subagents.has(segment.content.part);
 }
 
 function ArenaEarlierActivity({
@@ -623,15 +624,26 @@ function ArenaActivityGroup({
     [context.run.parts, context.run.runState, context.subagents, isLatest, messageIds],
   );
   const awaitingResponse = isLatest && arenaRunIsAwaitingResponse(context.run);
-  const visibleSegments =
-    segments.length === 0 && awaitingResponse
-      ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
-      : segments;
-  const rows = projectArenaActivityRows(
-    visibleSegments,
-    context.run.runState,
-    (segment) => segmentStandsAlone(segment, context),
-    { superseded: !isLatest },
+  const visibleSegments = useMemo(
+    () =>
+      segments.length === 0 && awaitingResponse
+        ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
+        : segments,
+    [awaitingResponse, messageIds, segments],
+  );
+  // The fold walks the whole exchange, and a new fold makes the folded row summarize its work
+  // again, so it is worked out only when the segments change rather than on every render.
+  const { runState } = context.run;
+  const { subagents } = context;
+  const rows = useMemo(
+    () =>
+      projectArenaActivityRows(
+        visibleSegments,
+        runState,
+        (segment) => segmentStandsAlone(segment, subagents),
+        { superseded: !isLatest },
+      ),
+    [isLatest, runState, subagents, visibleSegments],
   );
   return rows.map((row) =>
     row.kind === "earlier" ? (
@@ -845,7 +857,10 @@ function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
   });
 }
 
-export function ArenaRunThread({
+// Every packet renders the battle again. A packet leaves the runs it does not touch as they were
+// (`applyArenaChanges` in the protocol), so the thread of the side it did not change skips the
+// render.
+export const ArenaRunThread = memo(function ArenaRunThread({
   run,
   applied = false,
   stoppedByEarlyPick = false,
@@ -949,7 +964,7 @@ export function ArenaRunThread({
       {retry}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   // One rhythm down the thread: a work row sits 13.5px between glyphs below its text and the

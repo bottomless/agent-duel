@@ -175,6 +175,8 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
         )
           throw new ArenaStreamMismatch();
         // A state change carries no thread, so the thread and what it left out stay as they were.
+        // A run the change left as it was keeps its object, so its battle pane skips the render
+        // (`BattlePane` in `packages/app/src/arena/battle-view.tsx`).
         const { messages, parts, activityOmitted, ...previousState } = previous;
         runs.push(
           JSON.stringify(previousState) === JSON.stringify(run)

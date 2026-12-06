@@ -1033,8 +1033,8 @@ function countedToolPart(
   return { type: "tool", tool, state: { status, input: counted, output: "done" } };
 }
 
-// Every packet renders every row of both panes again, while a packet replaces only the parts it
-// changed. A row works out an unchanged part's call from what it already has.
+// Every packet renders every row of the pane whose run it changed again, while a packet replaces
+// only the parts it changed. A row works out an unchanged part's call from what it already has.
 describe("tool row derivation", () => {
   const worktree = "/repo/.agent-duel/worktrees/turn/generation-1-a";
 

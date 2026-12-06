@@ -364,9 +364,10 @@ export function presentArenaWork({
 
 type ArenaToolPresentation = Omit<Extract<ArenaWorkPresentation, { kind: "tool" }>, "active">;
 
-// Every packet renders every row of both panes again. A packet replaces the part objects it
-// changes and never edits one in place (`applyArenaChanges` in the protocol), so what a call shows
-// is worked out once per part object. A part belongs to one run, so one worktree per part is kept.
+// Every packet renders every row of the pane whose run it changed again. A packet replaces the part
+// objects it changes and never edits one in place (`applyArenaChanges` in the protocol), so what a
+// call shows is worked out once per part object. A part belongs to one run, so one worktree per
+// part is kept.
 const toolPresentations = new WeakMap<object, { cwd?: string; value: ArenaToolPresentation }>();
 
 function presentArenaTool(
