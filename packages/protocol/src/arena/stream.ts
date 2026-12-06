@@ -108,6 +108,8 @@ function upsert(items: unknown[], item: Record<string, unknown>): unknown[] {
   return next;
 }
 
+// A change replaces the part objects it touches and never edits one in place: the battle pane keeps
+// what it works out from a part per part object (`packages/app/src/arena/work-summary.ts`).
 function applyRunChange(run: ArenaRun, change: Exclude<ArenaChange, { kind: "state" }>): ArenaRun {
   const parts = run.parts ?? {};
   const messages = run.messages ?? [];

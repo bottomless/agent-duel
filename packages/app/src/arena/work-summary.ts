@@ -348,13 +348,36 @@ export function presentArenaWork({
   return presentArenaTool(current, runState, cwd);
 }
 
+type ArenaToolPresentation = Omit<Extract<ArenaWorkPresentation, { kind: "tool" }>, "active">;
+
+// Every packet renders every row of both panes again. A packet replaces the part objects it
+// changes and never edits one in place (`applyArenaChanges` in the protocol), so what a call shows
+// is worked out once per part object. A part belongs to one run, so one worktree per part is kept.
+const toolPresentations = new WeakMap<object, { cwd?: string; value: ArenaToolPresentation }>();
+
 function presentArenaTool(
   part: unknown,
   runState: ArenaRun["runState"],
   cwd: string | undefined,
 ): ArenaWorkPresentation {
-  const record = asRecord(part) ?? {};
-  const active = arenaWorkPartIsActive(part, runState);
+  // Whether the call runs depends on the run's state too, so it is never kept.
+  return { ...toolPresentation(part, cwd), active: arenaWorkPartIsActive(part, runState) };
+}
+
+function toolPresentation(part: unknown, cwd: string | undefined): ArenaToolPresentation {
+  const record = asRecord(part);
+  if (!record) return deriveToolPresentation({}, cwd);
+  const cached = toolPresentations.get(record);
+  if (cached && cached.cwd === cwd) return cached.value;
+  const value = deriveToolPresentation(record, cwd);
+  toolPresentations.set(record, { cwd, value });
+  return value;
+}
+
+function deriveToolPresentation(
+  record: UnknownRecord,
+  cwd: string | undefined,
+): ArenaToolPresentation {
   const state = asRecord(record.state) ?? {};
   const toolName = typeof record.tool === "string" ? record.tool : "tool";
   const detail = deriveArenaToolCallDetail(toolName, state.input, state.output, cwd);
@@ -377,7 +400,6 @@ function presentArenaTool(
     secondaryLabel: display.summary,
     toolName,
     detail,
-    active,
     failed: status === "failed",
   };
 }
@@ -405,7 +427,18 @@ interface ArenaCountedToolSummary {
 
 type ArenaToolSummary = ArenaFileToolSummary | ArenaCountedToolSummary;
 
+// Kept per part object for the same reason as `toolPresentations`.
+const toolSummaries = new WeakMap<object, ArenaToolSummary>();
+
 function summarizeToolPart(part: UnknownRecord): ArenaToolSummary {
+  const cached = toolSummaries.get(part);
+  if (cached) return cached;
+  const summary = deriveToolSummary(part);
+  toolSummaries.set(part, summary);
+  return summary;
+}
+
+function deriveToolSummary(part: UnknownRecord): ArenaToolSummary {
   const tool = typeof part.tool === "string" ? part.tool : "tool";
   const state = asRecord(part.state);
   const detail = deriveArenaToolCallDetail(tool, state?.input, state?.output);

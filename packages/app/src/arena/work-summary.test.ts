@@ -899,3 +899,92 @@ describe("arenaWorkSummaryLabel", () => {
     expect(arenaWorkSummaryLabel(summary, false)).toBe("Reasoned");
   });
 });
+
+/** A tool part whose input counts how often a row reads it to work out what the call did. */
+function countedToolPart(
+  tool: string,
+  input: Record<string, unknown>,
+  reads: { count: number },
+  status = "completed",
+): unknown {
+  const counted = new Proxy(input, {
+    get(target, key, receiver) {
+      reads.count += 1;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  return { type: "tool", tool, state: { status, input: counted, output: "done" } };
+}
+
+// Every packet renders every row of both panes again, while a packet replaces only the parts it
+// changed. A row works out an unchanged part's call from what it already has.
+describe("tool row derivation", () => {
+  const worktree = "/repo/.agent-duel/worktrees/turn/generation-1-a";
+
+  it("reads no unchanged part again when a pane renders again", () => {
+    const reads = { count: 0 };
+    const parts = Array.from({ length: 1_000 }, (_, index) =>
+      index % 2 === 0
+        ? countedToolPart("read", { path: `${worktree}/src/file-${index}.ts` }, reads)
+        : countedToolPart("bash", { command: `npm test -- part-${index}` }, reads),
+    );
+    const first = summarizeArenaWork(parts);
+    expect(reads.count).toBeGreaterThan(0);
+
+    reads.count = 0;
+    expect(summarizeArenaWork(parts)).toEqual(first);
+    expect(reads.count).toBe(0);
+  });
+
+  it("reads again only the part a packet replaced", () => {
+    const reads = [{ count: 0 }, { count: 0 }, { count: 0 }];
+    const parts = [
+      countedToolPart("read", { path: "src/a.ts" }, reads[0]),
+      countedToolPart("read", { path: "src/a.ts" }, reads[1]),
+      countedToolPart("bash", { command: "npm test" }, reads[2]),
+    ];
+    expect(summarizeArenaWork(parts)).toMatchObject({ readFileCount: 1, commandCount: 1 });
+
+    for (const counter of reads) counter.count = 0;
+    const next = [parts[0], countedToolPart("edit", { path: "src/b.ts" }, reads[1]), parts[2]];
+    expect(summarizeArenaWork(next)).toMatchObject({
+      readFileCount: 1,
+      editedFileCount: 1,
+      commandCount: 1,
+    });
+    expect(reads.map((counter) => counter.count > 0)).toEqual([false, true, false]);
+  });
+
+  it("names a settled tool once and still follows whether it runs", () => {
+    const reads = { count: 0 };
+    const part = countedToolPart("read", { path: `${worktree}/src/app.ts` }, reads, "running");
+    const step = { parts: [part], isLatest: false, awaitingResponse: false, cwd: worktree };
+    expect(presentArenaWork({ ...step, runState: "pending" })).toMatchObject({
+      kind: "tool",
+      label: "Read",
+      secondaryLabel: "src/app.ts",
+      active: true,
+    });
+
+    reads.count = 0;
+    expect(presentArenaWork({ ...step, runState: "stopped" })).toMatchObject({
+      kind: "tool",
+      label: "Read",
+      secondaryLabel: "src/app.ts",
+      active: false,
+    });
+    expect(reads.count).toBe(0);
+  });
+
+  it("names a tool again for another worktree", () => {
+    const part = toolPart("read", { path: `${worktree}/src/app.ts` });
+    const step = { parts: [part], runState: "complete" as const, isLatest: false };
+    const secondaryLabel = (cwd?: string) => {
+      const presentation = presentArenaWork({ ...step, awaitingResponse: false, cwd });
+      return presentation.kind === "tool" ? presentation.secondaryLabel : undefined;
+    };
+    expect(secondaryLabel(worktree)).toBe("src/app.ts");
+    expect(secondaryLabel(undefined)).toBe(`${worktree}/src/app.ts`);
+    expect(secondaryLabel(worktree)).toBe("src/app.ts");
+  });
+});
