@@ -2009,6 +2009,75 @@ test("reconstructs only promoted session-owned running shells and reconciles exi
   }
 });
 
+test("lists shells again only for this session's own shells", async () => {
+  const harness = new V2Harness();
+  const shell = (id: string, sessionID: string) => ({
+    id,
+    status: "running" as const,
+    command: "sleep 120",
+    cwd: "/tmp/project",
+    shell: "sh",
+    file: "sh",
+    metadata: { sessionID },
+    time: { started: 1 },
+  });
+  let listCount = 0;
+  harness.api.shell.list = async () => {
+    listCount++;
+    return { location: harness.info.location, data: [] };
+  };
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  try {
+    await expect.poll(() => listCount).toBe(1);
+    // Another chat's contestant starts and ends a command: nothing here changed.
+    harness.push({
+      id: "other-created",
+      created: 2,
+      type: "shell.created",
+      data: { info: shell("sh_other", "another-session") },
+    });
+    harness.push({
+      id: "other-exited",
+      created: 3,
+      type: "shell.exited",
+      data: { id: "sh_other", status: "exited" },
+    });
+    harness.push({
+      id: "other-deleted",
+      created: 4,
+      type: "shell.deleted",
+      data: { id: "sh_other" },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(listCount).toBe(1);
+    harness.push({
+      id: "own-created",
+      created: 5,
+      type: "shell.created",
+      data: { info: shell("sh_own", harness.info.id) },
+    });
+    await expect.poll(() => listCount).toBe(2);
+    harness.push({
+      id: "own-exited",
+      created: 6,
+      type: "shell.exited",
+      data: { id: "sh_own", status: "exited" },
+    });
+    await expect.poll(() => listCount).toBe(3);
+    harness.push({ id: "own-deleted", created: 7, type: "shell.deleted", data: { id: "sh_own" } });
+    await expect.poll(() => listCount).toBe(4);
+    harness.push({ id: "again", created: 8, type: "shell.deleted", data: { id: "sh_own" } });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    expect(listCount).toBe(4);
+  } finally {
+    await session.close();
+  }
+});
+
 test("an exit received during shell listing cannot restore an old row", async () => {
   const harness = new V2Harness();
   harness.history.push({

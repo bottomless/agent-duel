@@ -140,8 +140,7 @@ import {
   diffHostRefs,
   finalize,
   finishWinnerPromotion,
-  importResultRef,
-  importWinnerRef,
+  importResultRefs,
   inspectCanonical,
   readCanonicalBranch,
   readComparisonFile,
@@ -277,12 +276,14 @@ import {
 import {
   assignProxyRoutes,
   captureOwnedServices,
-  defaultServiceAdapter,
   pauseOwnedProcessGroups,
   persistedProxyRoutes,
   resumeProcessGroups,
+  sameServices,
+  sharedProcessTable,
   stopOwnedServices,
   terminalOpenUnder,
+  type ServiceAdapter,
 } from "./services"
 import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
@@ -2197,7 +2198,10 @@ export const layer: Layer.Layer<
       return { usable: true as const }
     })
 
-    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (run: RunDocument) {
+    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (
+      run: RunDocument,
+      adapter?: ServiceAdapter,
+    ) {
       const preview = previewRoute(run.worktree)
       const routes = preview ? previewRoutes(preview) : persistedProxyRoutes(run.services)
       const captured = yield* promise(() =>
@@ -2205,6 +2209,7 @@ export const layer: Layer.Layer<
           worktree: run.worktree,
           portAliases: run.portAliases,
           proxyRoutes: routes,
+          ...(adapter ? { adapter } : {}),
         }),
       )
       const owned = assignProxyRoutes(captured, routes)
@@ -2229,14 +2234,17 @@ export const layer: Layer.Layer<
       const controlsOnly = options.controlsOnly === true
       const store = yield* getStore
       if (options.discoverServices !== false && afterSequence < 0 && snapshot.chat.status === "battle_active") {
+        const adapter = sharedProcessTable()
         yield* Effect.forEach(
           snapshot.runs.filter((run) => !run.worktreeRemovedAt),
           (run) =>
-            discoverRunServices(run).pipe(
+            discoverRunServices(run, adapter).pipe(
               Effect.tap((services) =>
-                promise(() => store.updateRun(run._id, { services })).pipe(
-                  Effect.tap(() => Effect.sync(() => (run.services = services))),
-                ),
+                sameServices(services, run.services)
+                  ? Effect.void
+                  : promise(() => store.updateRun(run._id, { services })).pipe(
+                      Effect.tap(() => Effect.sync(() => (run.services = services))),
+                    ),
               ),
               Effect.catchCause((cause) =>
                 Effect.logWarning("Arena live service discovery failed", { runID: run._id, cause }),
@@ -5081,51 +5089,6 @@ export const layer: Layer.Layer<
           "importing_results",
           "importRefsMs",
           Effect.gen(function* () {
-            yield* withGit(
-              importResultRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.host ?? run.worktree.directory,
-                sourceRef: result.permanentRef,
-                destinationRef: result.permanentRef,
-                expectedCommit: result.finalCommit,
-                ...(previous.commit ? { expectedDestinationCommit: previous.commit } : {}),
-              }),
-            ).pipe(Effect.mapError(error))
-            yield* withGit(
-              importResultRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.host ?? run.worktree.directory,
-                sourceRef: result.finalIndexRef,
-                destinationRef: result.finalIndexRef,
-                expectedCommit: result.finalIndexTree,
-                objectType: "tree",
-                ...(previous.indexTree ? { expectedDestinationCommit: previous.indexTree } : {}),
-              }),
-            ).pipe(Effect.mapError(error))
-            // The contestant's real HEAD, which a detached winner's commits hang from and which the
-            // wrapper commit does not reach when HEAD left the frozen base's line.
-            yield* withGit(
-              importWinnerRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.directory,
-                sourceRef: "HEAD",
-                destinationRef: `${permanentRef}-head-${result.rawHead}`,
-                expected: result.rawHead,
-              }),
-            ).pipe(Effect.mapError(error))
-            // The start a side that left the base's line is measured from, when the engine made it to
-            // carry the developer's uncommitted work (`FinalizedResult.changesFromRef`).
-            if (result.changesFromRef) {
-              yield* withGit(
-                importWinnerRef({
-                  canonical: chat.repository.root,
-                  sourceRepository: run.worktree.directory,
-                  sourceRef: result.changesFromRef,
-                  destinationRef: result.changesFromRef,
-                  expected: result.changesFrom,
-                }),
-              ).pipe(Effect.mapError(error))
-            }
             // Every ref the contestant moved, its own branch included. Their objects are imported now,
             // under the run's permanent ref, so the vote can review and apply them without the host.
             const host = run.worktree.host
@@ -5142,18 +5105,66 @@ export const layer: Layer.Layer<
             // A reply can replace a tag, or replace branch x with x/y. Keep each set immutable;
             // a partial import or an older set must never be overwritten to publish the new one.
             const refChangesPrefix = `${permanentRef}-refs-${digest(refChanges)}`
-            for (const change of refChanges) {
-              if (!change.after) continue
-              yield* withGit(
-                importWinnerRef({
-                  canonical: chat.repository.root,
-                  sourceRepository: host ?? run.worktree.directory,
-                  sourceRef: change.ref,
-                  destinationRef: `${refChangesPrefix}/${change.ref.slice("refs/".length)}`,
-                  expected: change.after,
-                }),
-              ).pipe(Effect.mapError(error))
-            }
+            // One import for all of them, all or none.
+            yield* withGit(
+              importResultRefs({
+                canonical: chat.repository.root,
+                refs: [
+                  {
+                    kind: "result",
+                    sourceRepository: host ?? run.worktree.directory,
+                    sourceRef: result.permanentRef,
+                    destinationRef: result.permanentRef,
+                    expectedCommit: result.finalCommit,
+                    ...(previous.commit ? { expectedDestinationCommit: previous.commit } : {}),
+                  },
+                  {
+                    kind: "result",
+                    sourceRepository: host ?? run.worktree.directory,
+                    sourceRef: result.finalIndexRef,
+                    destinationRef: result.finalIndexRef,
+                    expectedCommit: result.finalIndexTree,
+                    objectType: "tree",
+                    ...(previous.indexTree ? { expectedDestinationCommit: previous.indexTree } : {}),
+                  },
+                  // The contestant's real HEAD, which a detached winner's commits hang from and which
+                  // the wrapper commit does not reach when HEAD left the frozen base's line.
+                  {
+                    kind: "winner",
+                    sourceRepository: run.worktree.directory,
+                    sourceRef: "HEAD",
+                    destinationRef: `${permanentRef}-head-${result.rawHead}`,
+                    expected: result.rawHead,
+                  },
+                  // The start a side that left the base's line is measured from, when the engine made
+                  // it to carry the developer's uncommitted work (`FinalizedResult.changesFromRef`).
+                  ...(result.changesFromRef
+                    ? [
+                        {
+                          kind: "winner" as const,
+                          sourceRepository: run.worktree.directory,
+                          sourceRef: result.changesFromRef,
+                          destinationRef: result.changesFromRef,
+                          expected: result.changesFrom,
+                        },
+                      ]
+                    : []),
+                  ...refChanges.flatMap((change) =>
+                    change.after
+                      ? [
+                          {
+                            kind: "winner" as const,
+                            sourceRepository: host ?? run.worktree.directory,
+                            sourceRef: change.ref,
+                            destinationRef: `${refChangesPrefix}/${change.ref.slice("refs/".length)}`,
+                            expected: change.after,
+                          },
+                        ]
+                      : [],
+                  ),
+                ],
+              }),
+            ).pipe(Effect.mapError(error))
             return { refChanges, refChangesPrefix }
           }).pipe(gitDeadline("importing result refs")),
         ).pipe(Effect.mapError(error))
@@ -5374,7 +5385,7 @@ export const layer: Layer.Layer<
           const known = servers.get(pid)
           if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
           const listeners = yield* Effect.tryPromise(
-            async () => (await defaultServiceAdapter.listenersForProcessGroup?.(pid)) ?? [],
+            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
           ).pipe(Effect.catch(() => Effect.succeed([])))
           const server = listeners.length > 0
           servers.set(pid, { server, at: now })
@@ -13228,12 +13239,12 @@ export const layer: Layer.Layer<
         let inspectedBranch: { readonly branch: string | undefined } | undefined
         const discover = Effect.gen(function* () {
           const chat = yield* promise(() => store.chatForSession(rawSessionID))
-          if (!chat) return
+          if (!chat) return false
           // Filesystem repairs have no Store event. Check only blocked chats here;
           // recovery publishes a control change without rereading transcripts.
           if (chat.status === "blocked") {
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return false
           }
           // Cutting or switching a branch has no Store event either, and the app subscribes once
           // and then listens, so nothing else would re-read the checkout while the chat sits
@@ -13243,25 +13254,34 @@ export const layer: Layer.Layer<
             const branch = yield* withGit(readCanonicalBranch(chat.repository.root)).pipe(Effect.mapError(error))
             if (branch === chat.canonicalCheckout?.branch) {
               inspectedBranch = undefined
-              return
+              return false
             }
             // A head that moved with the branch (another chat's vote switched and committed) is not
             // recorded here, so the answer keeps disagreeing until this chat's next turn. Inspect
             // once per answer, not once a second for as long as the chat stays open.
-            if (inspectedBranch && inspectedBranch.branch === branch) return
+            if (inspectedBranch && inspectedBranch.branch === branch) return false
             inspectedBranch = { branch }
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return true
           }
-          if (chat.status !== "battle_active") return
+          if (chat.status !== "battle_active") return false
           const runs = yield* promise(() => store.runsForTurn(turnID ?? chat.activeTurnID ?? ""))
+          // One read of the process table for both runs, and for every other stream discovering now.
+          const adapter = sharedProcessTable()
+          let changed = false
           for (const run of runs) {
             if (run.worktreeRemovedAt) continue
-            const services = yield* discoverRunServices(run)
-            if (JSON.stringify(services) !== JSON.stringify(run.services))
-              yield* promise(() => store.updateRun(run._id, { services }))
+            const services = yield* discoverRunServices(run, adapter)
+            if (sameServices(services, run.services)) continue
+            changed = true
+            yield* promise(() => store.updateRun(run._id, { services }))
           }
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("Arena stream service discovery failed", { cause })))
+          return changed
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena stream service discovery failed", { cause }).pipe(Effect.as(false)),
+          ),
+        )
         const observedChat = yield* promise(() => store.chatForSession(rawSessionID))
         if (!observedChat) return yield* Effect.fail(new Error("Arena chat unavailable"))
         const frames = createArenaStream({

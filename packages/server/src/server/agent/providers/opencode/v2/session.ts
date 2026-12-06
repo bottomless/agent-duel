@@ -1205,6 +1205,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.streamAbort.abort();
     if (this.refreshTimer) clearTimeout(this.refreshTimer);
     this.background.disconnect();
+    this.children.close();
     await this.stream;
     await this.reconnecting?.catch(() => undefined);
     await this.sync.catch(() => undefined);
