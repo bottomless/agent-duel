@@ -123,6 +123,9 @@ function readPart(value: unknown): LivePart | undefined {
 export class ArenaLive {
   private readonly listeners = new Set<(event: LiveNotification) => void>()
   private readonly pending = new Map<string, Map<string, LivePart>>()
+  // By run: messages known to be finished. Core's text parts carry no end time, so a part still streaming
+  // is known by its message instead.
+  private readonly finished = new Map<string, Set<string>>()
   private readonly dirtyListeners = new Set<() => void>()
 
   subscribe(listener: (event: LiveNotification) => void): () => void {
@@ -145,9 +148,11 @@ export class ArenaLive {
   }
   release(runID: string) {
     this.pending.delete(runID)
+    this.finished.delete(runID)
   }
   close() {
     this.pending.clear()
+    this.finished.clear()
     this.listeners.clear()
     this.dirtyListeners.clear()
   }
@@ -164,16 +169,24 @@ export class ArenaLive {
     if (type === "message.updated") {
       const message = readMessage(properties.info)
       if (message) change = { kind: "message", runId, message }
-      // Core's text parts carry no end time, so a part still streaming is known by its message instead. A
-      // finished message is stored whole; kept here, each of its parts stayed for the rest of the run.
-      if (message && typeof readRecord(message.time)?.completed === "number")
+      // A finished message is stored whole. Kept here, each of its parts stayed for the rest of the run.
+      if (message && typeof readRecord(message.time)?.completed === "number") {
+        const finished = this.finished.get(runId) ?? new Set<string>()
+        finished.add(message.id)
+        this.finished.set(runId, finished)
         for (const part of this.partsFor(runId))
           if (part.messageID === message.id) this.pending.get(runId)?.delete(part.id)
+      }
     } else if (type === "message.part.updated") {
       const part = readPart(publicPart(properties.part))
       if (!part) return
       const time = readRecord(part.time)
-      if ((part.type === "text" || part.type === "reasoning") && typeof time?.end !== "number") {
+      // A finished message is published with all its parts after it, which would put them back.
+      const streaming =
+        (part.type === "text" || part.type === "reasoning") &&
+        typeof time?.end !== "number" &&
+        !this.finished.get(runId)?.has(part.messageID)
+      if (streaming) {
         const current = this.pending.get(runId) ?? new Map<string, LivePart>()
         current.set(part.id, part)
         this.pending.set(runId, current)

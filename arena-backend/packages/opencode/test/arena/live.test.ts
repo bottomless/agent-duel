@@ -85,6 +85,12 @@ describe("Arena live transcript", () => {
     expect(live.partsFor("run").map((part) => part.id)).toEqual(["done-text", "streaming-text"])
     message("done", { created: 1, completed: 2 })
     expect(live.partsFor("run").map((part) => part.id)).toEqual(["streaming-text"])
+    // Core publishes a finished message with every part after it.
+    live.capture(binding, {
+      type: "message.part.updated",
+      properties: { part: { id: "done-text", messageID: "done", sessionID: "root", type: "text", text: "hello" } },
+    })
+    expect(live.partsFor("run").map((part) => part.id)).toEqual(["streaming-text"])
   })
   test.each(["root", "child"])("applies %s tool blinding and publishes part removal", (sessionID) => {
     const live = new ArenaLive()
