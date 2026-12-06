@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useFetchQueries } from "@/data/query";
 import { arenaSizeErrorOr, isArenaSizeError } from "./chat-too-large";
@@ -45,7 +46,17 @@ type Opened = "never" | "open" | "closed";
  */
 export function useFullToolPart(part: UnknownRecord, runId: string | undefined) {
   const source = useContext(ArenaPartSourceContext);
-  const [opened, setOpened] = useState<Opened>("never");
+  const queryClient = useQueryClient();
+  const partId = typeof part.id === "string" ? part.id : undefined;
+  const queryKey = ["arena", "run-part", source?.serverId, source?.agentId, runId, partId];
+  // A row drawn again, folded into earlier updates or in the battle's summary, starts with the
+  // query an earlier row loaded. The chat keeps the call open but reports that only after the first
+  // render, so without it the open row would draw the preview first and then the whole part.
+  const [opened, setOpened] = useState<Opened>(() =>
+    arenaToolPartPreviewed(part) && queryClient.getQueryData(queryKey) !== undefined
+      ? "closed"
+      : "never",
+  );
   const onOpenedChange = useCallback((expanded: boolean) => {
     setOpened((current) => {
       if (expanded) return "open";
@@ -53,7 +64,6 @@ export function useFullToolPart(part: UnknownRecord, runId: string | undefined) 
     });
   }, []);
   const client = source?.client ?? null;
-  const partId = typeof part.id === "string" ? part.id : undefined;
   const status = record(part.state)?.status;
   // A long run draws thousands of calls and few are opened, so a row holds no query, and the cache
   // no entry for it, until it is first opened. It keeps the query after that, so a closed row still
@@ -63,7 +73,7 @@ export function useFullToolPart(part: UnknownRecord, runId: string | undefined) 
       ? []
       : [
           {
-            queryKey: ["arena", "run-part", source?.serverId, source?.agentId, runId, partId],
+            queryKey,
             dataShape: "value",
             // A finished call's part does not change: this only bounds how long it is kept, and a
             // row opened again reads the kept copy.
