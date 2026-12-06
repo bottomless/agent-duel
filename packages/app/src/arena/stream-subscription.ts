@@ -374,6 +374,21 @@ export function showArenaSnapshot(
   return shown;
 }
 
+/**
+ * Writes the answer to a shown battle's summary retry. The engine answers with the chat's current
+ * battle, so the shown battle's panes take it only when it is that battle, and the chat's only when
+ * that battle is the chat's latest.
+ */
+export function showRetriedSummary(
+  queryClient: QueryClient,
+  shown: { turnId: string; turnKey: QueryKey; chatKey: QueryKey },
+  snapshot: ArenaSnapshot,
+): void {
+  if (snapshot.turn?.id === shown.turnId) showArenaSnapshot(queryClient, shown.turnKey, snapshot);
+  if (snapshot.history.at(-1)?.id === shown.turnId)
+    showArenaSnapshot(queryClient, shown.chatKey, snapshot);
+}
+
 const registries = new WeakMap<
   QueryClient,
   WeakMap<ArenaStreamClient, Map<string, ArenaSubscription>>

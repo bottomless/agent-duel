@@ -10,6 +10,7 @@ import {
 import {
   ArenaSubscription,
   arenaSubscription,
+  showRetriedSummary,
   type ArenaStreamClient,
 } from "./stream-subscription";
 import { ArenaChatTooLargeError } from "./chat-too-large";
@@ -715,3 +716,58 @@ it.each([false, true])(
     }
   },
 );
+
+describe("a retried summary's answer", () => {
+  const chatKey = ["arena", "session", "server", "agent"];
+  const turnKey = (turnId: string) => ["arena", "turn", "server", "agent", turnId];
+  /** The chat as the engine answers a summary retry: its current battle, last in its history. */
+  function current(turnId: string) {
+    const chat = snapshot();
+    chat.turn = {
+      id: turnId,
+      index: 2,
+      state: "complete",
+      prompt: "latest",
+      baseSHA: "sha",
+      comparisonState: "pending",
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: false,
+      canResumeBattle: false,
+      canRetryResolution: false,
+      revealed: true,
+      createdAt: "t",
+      updatedAt: "t",
+    };
+    chat.history = [
+      { id: "older", index: 1, state: "complete", createdAt: "t", updatedAt: "t" },
+      { id: turnId, index: 2, state: "complete", createdAt: "t", updatedAt: "t" },
+    ];
+    return chat;
+  }
+
+  it("goes to the shown battle and the chat when it is the chat's latest battle", () => {
+    const queryClient = new QueryClient();
+    const answer = current("latest");
+    showRetriedSummary(
+      queryClient,
+      { turnId: "latest", turnKey: turnKey("latest"), chatKey },
+      answer,
+    );
+    expect(queryClient.getQueryData(turnKey("latest"))).toBe(answer);
+    expect(queryClient.getQueryData(chatKey)).toBe(answer);
+  });
+
+  it("leaves an older shown battle and the chat as they are", () => {
+    const queryClient = new QueryClient();
+    const shown = snapshot();
+    queryClient.setQueryData(turnKey("older"), shown);
+    showRetriedSummary(
+      queryClient,
+      { turnId: "older", turnKey: turnKey("older"), chatKey },
+      current("latest"),
+    );
+    expect(queryClient.getQueryData(turnKey("older"))).toBe(shown);
+    expect(queryClient.getQueryData(chatKey)).toBeUndefined();
+  });
+});

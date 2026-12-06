@@ -316,3 +316,197 @@ it.live("a question's reply or dismissal answers with the controls without decod
     expect(f.reads.transcripts).toBe(0)
   }),
 )
+
+// A steer, a reply and a Retry change a contestant's thread, so their answers carry both threads:
+// the app would otherwise show the old thread until the resubscribe's snapshot.
+const liveBattle = (options: { failed?: boolean } = {}) =>
+  Effect.gen(function* () {
+    const directory = yield* Effect.acquireRelease(
+      Effect.promise(() => mkdtemp(join(tmpdir(), "arena-live-answer-"))),
+      (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+    )
+    const store = yield* Effect.acquireRelease(
+      Effect.promise(() => connectLocalStore({ directory })),
+      (store) => Effect.promise(() => store.close()),
+    )
+    const previous = process.env.OPENCODE_ARENA
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    yield* Effect.addFinalizer(() =>
+      Effect.sync(() => {
+        setStoreForTest(undefined)
+        if (previous === undefined) delete process.env.OPENCODE_ARENA
+        else process.env.OPENCODE_ARENA = previous
+      }),
+    )
+    const transcripts = new Map<string, unknown[]>()
+    const serviceLayer = ArenaService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(Session, {
+            messages: ({ sessionID }) => Effect.sync(() => (transcripts.get(sessionID) ?? []) as never),
+            pending: () => Effect.succeed([]),
+            children: () => Effect.succeed([]),
+            get: (sessionID) => Effect.succeed({ id: sessionID, agent: "build", permission: [] } as never),
+            canonicalMessages: () => Effect.succeed([]),
+            cancelPending: () => Effect.void,
+            removeMessage: () => Effect.void,
+          }),
+          Layer.mock(Config.Service, {}),
+          Layer.mock(InstanceStore.Service, { provide: (_input, effect) => effect }),
+          Layer.mock(Git.Service, {}),
+          Layer.mock(SessionPrompt, {
+            cancel: () => Effect.void,
+            holdChildResults: () => Effect.void,
+            steer: () => Effect.void,
+          }),
+          Layer.mock(Image.Service, {}),
+          Layer.mock(SessionStatus, { get: () => Effect.succeed({ type: "busy" }) }),
+          Layer.mock(Permission, { list: () => Effect.succeed([]) }),
+          Layer.mock(Question, { list: () => Effect.succeed([]) }),
+          Layer.mock(Worktree.Service, {}),
+          Layer.mock(MoveSessionService, {}),
+          Layer.mock(LocationServiceMap.Service, {}),
+        ),
+      ),
+    )
+    const arena = yield* Effect.gen(function* () {
+      const context = yield* Layer.build(serviceLayer)
+      return yield* ArenaService.Service.pipe(Effect.provide(context))
+    })
+    // The first call recovers the battles an engine restart cut off; this one starts after it.
+    yield* arena.snapshot("none").pipe(Effect.ignore)
+    const chat: ChatDocument = {
+      _id: "chat",
+      repository: { projectID: "project", root: directory },
+      initialCanonicalSHA: "base",
+      currentCanonicalSHA: "base",
+      canonicalSessionID: "ses_live_canonical",
+      canonicalTranscriptVersion: 1,
+      canonicalTranscriptHash: "hash",
+      turnCount: 1,
+      status: "battle_active",
+      activeTurnID: "turn",
+      checkoutEvicted: true,
+      agentDuelCommit: "commit",
+      agentDuelBuildNumber: 0,
+      opencodeVersion: "version",
+      agentDuelVersion: "0.4.0-beta.28",
+      configuration: {
+        modelPool: "hash",
+        agent: "hash",
+        plugins: "hash",
+        mcp: "hash",
+        skills: "hash",
+        tools: "hash",
+        system: "hash",
+      },
+      utilityPromptVersion: "utility",
+      createdAt: now,
+      updatedAt: now,
+    }
+    yield* Effect.promise(() => store.createChat(chat))
+    const turn: TurnDocument = {
+      _id: "turn",
+      chatID: chat._id,
+      turnIndex: 0,
+      userPrompt: "prompt",
+      frozenBaseSHA: "base",
+      sourceCanonicalSessionID: chat.canonicalSessionID,
+      canonicalTranscriptHash: "hash",
+      pair: ["hidden/a", "hidden/b"],
+      placement: { a: assignment, b: { ...assignment, assignmentID: "assignment-b" } },
+      runIDs: { a: "run-a", b: "run-b" },
+      state: "running",
+      transitionTimestamps: { running: now },
+      // A failed side is finalized until a Retry claims it back.
+      finalizedSides: options.failed ? ["a"] : [],
+      selectableSides: [],
+      comparisonState: "pending",
+      createdAt: now,
+      updatedAt: now,
+    }
+    yield* Effect.promise(() => store.createTurn(turn))
+    for (const side of ["a", "b"] as const) {
+      const rootSessionID = `ses_live_${side}`
+      const message = (messageID: string, text: string, created: number) => ({
+        info: { id: messageID, sessionID: rootSessionID, role: "user", time: { created } },
+        parts: [{ id: `prt_${messageID}`, messageID, sessionID: rootSessionID, type: "text", text }],
+      })
+      // The prompt, then a steer still waiting for the side's next step.
+      transcripts.set(rootSessionID, [
+        message(`msg_${side}_prompt`, "prompt", 2),
+        message(`msg_${side}_steer`, "steer", 3),
+      ])
+      const failed = options.failed && side === "a"
+      yield* Effect.promise(() =>
+        store.runs.insertOne({
+          _id: `run-${side}`,
+          turnID: turn._id,
+          side,
+          rootSessionID,
+          descendantSessionIDs: [],
+          sourceCanonicalSessionID: chat.canonicalSessionID,
+          forkOperationID: `fork-${side}`,
+          moveOperationID: `move-${side}`,
+          promptMessageID: `msg_${side}_prompt`,
+          proxyAssignmentID: turn.placement[side].assignmentID,
+          assignment: turn.placement[side],
+          worktree: join(directory, side),
+          worktreeName: side,
+          worktreeCreatedAt: now,
+          readyAt: now,
+          startedAt: now,
+          durationMs: null,
+          runState: failed ? "error" : "pending",
+          ...(failed ? { error: "The provider failed", errorRetryable: true, completedAt: now, finalizedAt: now } : {}),
+          retries: [],
+          permissionOutcomes: [],
+          questionOutcomes: [],
+          toolCount: 0,
+          testCommands: [],
+          selectable: false,
+          createdAt: now,
+          updatedAt: now,
+        } satisfies RunDocument),
+      )
+    }
+    return { arena, turn }
+  })
+
+const threads = (answer: { runs: ReadonlyArray<{ messages?: ReadonlyArray<unknown> }> }) =>
+  answer.runs.map((run) => run.messages?.map((message) => (message as { id: string }).id))
+const both = [
+  ["msg_a_prompt", "msg_a_steer"],
+  ["msg_b_prompt", "msg_b_steer"],
+]
+
+it.live("interrupting a steer answers with both threads", () =>
+  Effect.gen(function* () {
+    const f = yield* liveBattle()
+    expect(threads(yield* f.arena.interruptSteer("run-a", "msg_a_steer"))).toEqual(both)
+    // Asked again while the first interruption still targets that steer.
+    expect(threads(yield* f.arena.interruptSteer("run-a", "msg_a_steer"))).toEqual(both)
+  }),
+)
+
+it.live("discarding a steer answers with both threads", () =>
+  Effect.gen(function* () {
+    const f = yield* liveBattle()
+    expect(threads(yield* f.arena.discardSteer("run-b", ["msg_b_steer"]))).toEqual(both)
+  }),
+)
+
+it.live("a reply answers with both threads", () =>
+  Effect.gen(function* () {
+    const f = yield* liveBattle()
+    expect(threads(yield* f.arena.reply(f.turn._id, "Check once more.", "a"))).toEqual(both)
+  }),
+)
+
+it.live("a Retry answers with both threads", () =>
+  Effect.gen(function* () {
+    const f = yield* liveBattle({ failed: true })
+    expect(threads(yield* f.arena.retryRun("run-a"))).toEqual(both)
+  }),
+)
