@@ -83,7 +83,15 @@ export interface SessionInterface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly create: (input?: SessionCreateInput) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly children: (parentID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo[], Error>
-  readonly messages: (input: { readonly sessionID: SessionSchema.ID }) => Effect.Effect<ArenaTranscript, Error>
+  /**
+   * `from` reads the transcript from that message on. A contestant root is a fork of the whole chat,
+   * and a run's thread starts at its prompt, so the forked rows before it need not be read. A message
+   * that is not in the transcript, such as a prompt still in the inbox, reads nothing.
+   */
+  readonly messages: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly from?: SessionV1.MessageID
+  }) => Effect.Effect<ArenaTranscript, Error>
   readonly canonicalMessages: (sessionID: SessionSchema.ID) => Effect.Effect<readonly SessionMessage.Info[], Error>
   /**
    * Input Core holds in the session inbox until the runner promotes it at a step boundary, such as
@@ -498,8 +506,26 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
       const inbox = yield* SessionInbox.Service
       const directory = yield* Directory
 
-      const messages = Effect.fn("ArenaSession.messages")(function* (input: { readonly sessionID: SessionSchema.ID }) {
-        const canonical = yield* sessions.messages({ ...input, order: "asc" })
+      // Core's cursor leaves its anchor out, and the anchor has to come first: an answer takes its
+      // parentID from the user message before it. The rows after it are read first, so any found
+      // were written after the anchor, and the anchor read that follows finds it too.
+      const messagesFrom = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, from: SessionMessage.ID) {
+        const after = yield* sessions.messages({ sessionID, order: "asc", cursor: { id: from, direction: "next" } })
+        const anchor = yield* sessions.message({ sessionID, messageID: from })
+        return anchor ? [anchor, ...after] : after
+      })
+
+      const messages = Effect.fn("ArenaSession.messages")(function* (input: {
+        readonly sessionID: SessionSchema.ID
+        readonly from?: SessionV1.MessageID
+      }) {
+        const canonical =
+          input.from === undefined
+            ? yield* sessions.messages({ sessionID: input.sessionID, order: "asc" })
+            : yield* messagesFrom(input.sessionID, currentMessageID(input.from))
+        // Without the rows before `from`, a user message there takes the session's current model and
+        // agent rather than the last switch before it. A contestant's are set once, right after its
+        // fork, and every later prompt and steer asks for the same ones, so the two agree.
         const info = yield* sessions.get(input.sessionID)
         return project(canonical, input.sessionID, info.model, info.agent)
       })

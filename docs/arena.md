@@ -138,7 +138,8 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
 
 - Omit tool-result attachments, which the app does not display, and history before the run's prompt.
   Each contestant is a fork of the whole chat; sending both complete forks can exceed the daemon's
-  64 MiB socket limit on opening a chat, voting, or replying.
+  64 MiB socket limit on opening a chat, voting, or replying. Read a live root from the prompt on
+  too (`steerTranscript`), or every snapshot and steer action decodes the whole chat and its images.
 - Preview large tool fields and prompt images; fetch their full parts when opened or displayed
   (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too.
 - Omit stored `events`, which no window reads. Trim the oldest messages once a run's thread exceeds

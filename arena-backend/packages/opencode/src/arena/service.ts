@@ -2263,10 +2263,18 @@ export const layer: Layer.Layer<
      */
     // A steer waits in Core's inbox until a step boundary delivers it, so the transcript alone
     // never holds a queued one. Pending input follows the delivered messages, as it will on delivery.
-    const steerTranscript = (sessionID: SessionID) =>
-      Effect.all([sessions.messages({ sessionID }), sessions.pending({ sessionID })]).pipe(
-        Effect.map(([messages, pending]) => [...messages, ...pending]),
-      )
+    // `from` is the run's prompt boundary (`promptBoundary`). The root is a fork of the whole chat,
+    // so the read starts at the prompt instead of decoding every earlier turn and its images; until
+    // the prompt is written (`null`) the thread is empty. An older run without a boundary and the
+    // archive, which keeps the whole chat, pass `undefined` and read it all.
+    const steerTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
+      if (from === null) return []
+      const [messages, pending] = yield* Effect.all([
+        sessions.messages({ sessionID, ...(from === undefined ? {} : { from: MessageID.make(from) }) }),
+        sessions.pending({ sessionID }),
+      ])
+      return [...messages, ...pending]
+    })
 
     const hydrateRuns = Effect.fn("Arena.hydrateRuns")(function* (
       projected: ReturnType<typeof project>,
@@ -2348,11 +2356,13 @@ export const layer: Layer.Layer<
                         // The root's queued steers show at the end of its thread.
                         (id) =>
                           id === run.rootSessionID
-                            ? steerTranscript(sessionID)
+                            ? steerTranscript(sessionID, promptBoundary(run))
                             : sessions.messages({ sessionID: SessionID.make(id) }),
                         { concurrency: 4 },
                       ).pipe(
                         Effect.map((transcripts) =>
+                          // `fromPrompt` stays as the guard: an older run reads the whole root, and a
+                          // row written after the prompt can still sort before it.
                           ArenaTranscript.withinBudget(
                             ArenaTranscript.fromPrompt(
                               ArenaTranscript.project(transcripts.flat()),
@@ -4438,8 +4448,8 @@ export const layer: Layer.Layer<
         const [info, messages] = yield* Effect.all([
           sessions.get(id).pipe(Effect.mapError(error)),
           // A steer still in Core's inbox, such as one queued when the engine stopped, stays in
-          // the archived thread; resuming the run delivers it.
-          (id === run.sessionID ? steerTranscript(id) : sessions.messages({ sessionID: id })).pipe(
+          // the archived thread; resuming the run delivers it. The archive keeps the whole chat.
+          (id === run.sessionID ? steerTranscript(id, undefined) : sessions.messages({ sessionID: id })).pipe(
             Effect.mapError(error),
           ),
         ])
@@ -5829,7 +5839,8 @@ export const layer: Layer.Layer<
       if (status.type === "idle") {
         return yield* Effect.fail(new Error("Arena contestant is no longer running"))
       }
-      const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID))
+      // A steer of this run follows its prompt, so the read can start there.
+      const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID, run.promptMessageID))
       const expectedIndex = messages.findIndex(
         (message) => message.info.id === expectedMessageID && message.info.role === "user",
       )
@@ -5904,7 +5915,7 @@ export const layer: Layer.Layer<
         if (status.type === "idle") {
           return yield* Effect.fail(new Error("Arena contestant is no longer running"))
         }
-        const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID))
+        const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID, run.promptMessageID))
         const boundaryIndex = run.promptMessageID
           ? messages.findIndex((message) => message.info.id === run.promptMessageID)
           : -1
