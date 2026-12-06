@@ -88,6 +88,7 @@ export class ArenaStreamHub {
         subscribers: new Set(),
       };
       this.entries.set(key, entry);
+      this.retire(key);
     }
     const current = entry;
     current.subscribers.add(subscriber);
@@ -121,7 +122,7 @@ export class ArenaStreamHub {
    * windows already on them: their streams carry the action's outcome as a state change, as they
    * do one made elsewhere. Resetting them instead had every window rebuild every target it showed,
    * past battles included, after every action. A window watching a target that reopens moves to
-   * the new stream once it has its snapshot, so windows go on sharing one stream per target.
+   * the new stream as it opens, so windows go on sharing one stream per target (`retire`).
    */
   invalidateBackend(backendKey: string): void {
     for (const [key, entry] of this.entries) {
@@ -161,10 +162,15 @@ export class ArenaStreamHub {
     return entry.snapshotLength > ARENA_PAYLOAD_LIMIT_BYTES;
   }
 
-  /** Moves the windows still on streams an action detached to `entry`, which has its snapshot. */
-  private retire(key: string, entry: Entry) {
+  /**
+   * Resets the windows still on streams an action detached from `key` once a window reopens it, so
+   * they rejoin the new stream and share its build; they go without updates until its snapshot
+   * lands. Left on the old stream until then, they were sent the battle twice whenever the action
+   * gave a run a new session, as a retry or a reply does: the old stream rebuilt it as well.
+   */
+  private retire(key: string) {
     const detached = this.detached.get(key);
-    if (!detached || this.entries.get(key) !== entry) return;
+    if (!detached) return;
     this.detached.delete(key);
     for (const old of detached)
       for (const subscriber of old.subscribers)
@@ -251,7 +257,6 @@ export class ArenaStreamHub {
         entry.snapshotLength = undefined;
         const packet = { generation: entry.generation, sequence: ++entry.sequence, frame };
         for (const subscriber of entry.subscribers) this.enqueue(key, entry, subscriber, packet);
-        if (frame.kind === "snapshot") this.retire(key, entry);
       }
     } catch (error) {
       // Recovery always starts from a new authoritative baseline; no durable-log replay. An engine

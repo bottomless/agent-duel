@@ -73,13 +73,16 @@ describe("shared Arena upstream", () => {
     upstream.push({ kind: "snapshot", snapshot: fixture() });
     await settle();
     hub.invalidateBackend("same");
-    const acting = hub.subscribe({ key: "same", open: next.open, deliver: () => {} });
-    expect(() => next.push({ kind: "snapshot", snapshot: fixture() })).not.toThrow();
+    let acting: ArenaStreamHandle | undefined;
+    expect(() => {
+      acting = hub.subscribe({ key: "same", open: next.open, deliver: () => {} });
+    }).not.toThrow();
+    next.push({ kind: "snapshot", snapshot: fixture() });
     await settle();
     expect(received.at(-1)?.frame.kind).toBe("reset");
     expect(hub.counts()).toEqual({ streams: 1, subscribers: 1, queued: 0, bytes: 0 });
     expect(upstream.counts().closed).toBe(1);
-    acting.close();
+    acting?.close();
   });
 
   it("leaves other windows on their stream after an action until the target they watch reopens", async () => {
@@ -130,15 +133,15 @@ describe("shared Arena upstream", () => {
     });
     expect(next.counts().opened).toBe(1);
     expect(acted).toEqual([]);
+    // The other window watching that target moves to it, and its old upstream closes.
+    expect(kinds(other)).toEqual(["snapshot", "changes", "reset"]);
+    await settle();
+    expect(old.counts()).toEqual({ opened: 1, closed: 1 });
     const current = fixture();
     current.chat.canonicalSHA = "after-action";
     next.push({ kind: "snapshot", snapshot: current });
     await settle();
     expect(acted[0]?.frame).toMatchObject({ snapshot: { chat: { canonicalSHA: "after-action" } } });
-
-    // Then the other window watching that target moves to it, and its old upstream closes.
-    expect(kinds(other)).toEqual(["snapshot", "changes", "reset"]);
-    expect(old.counts()).toEqual({ opened: 1, closed: 1 });
     const rejoined: ArenaStreamPacket[] = [];
     const moved = hub.subscribe({
       key: "current",
@@ -163,6 +166,52 @@ describe("shared Arena upstream", () => {
     expect(hub.counts().streams).toBe(0);
     expect(next.counts().closed).toBe(1);
     expect(turn.counts().closed).toBe(1);
+  });
+
+  it("has a second window share the reopened stream's snapshot after an action that rebuilds the battle", async () => {
+    const hub = new ArenaStreamHub();
+    const old = source();
+    const next = source();
+    const other: ArenaStreamPacket[] = [];
+    const kinds = (packets: ArenaStreamPacket[]) => packets.map((packet) => packet.frame.kind);
+    const subscribe = (open: typeof old.open, packets: ArenaStreamPacket[]) =>
+      hub.subscribe({
+        key: "current",
+        backendKey: "backend",
+        open,
+        deliver: (packet) => packets.push(packet),
+      });
+    const before: ArenaStreamPacket[] = [];
+    const acting = subscribe(old.open, before);
+    const watching = subscribe(old.open, other);
+    old.push({ kind: "snapshot", snapshot: fixture() });
+    await settle();
+    watching.acknowledge(other[0]!.generation, other[0]!.sequence);
+
+    // The window that acts pauses its stream, and the action detaches the other window's.
+    acting.close();
+    hub.invalidateBackend("backend");
+    const acted: ArenaStreamPacket[] = [];
+    const reopened = subscribe(next.open, acted);
+    // A retry or a reply gives a run a new session, so the engine rebuilds the whole battle for
+    // every stream still open on it.
+    const rebuilt = fixture();
+    rebuilt.chat.canonicalSHA = "rebuilt";
+    old.push({ kind: "snapshot", snapshot: rebuilt });
+    next.push({ kind: "snapshot", snapshot: rebuilt });
+    await settle();
+
+    // The old stream closed when the target reopened, so only the reopened one built it.
+    expect(old.counts()).toEqual({ opened: 1, closed: 1 });
+    expect(kinds(other)).toEqual(["snapshot", "reset"]);
+    const rejoined: ArenaStreamPacket[] = [];
+    const moved = subscribe(old.open, rejoined);
+    expect(kinds(rejoined)).toEqual(["snapshot"]);
+    expect(rejoined[0]?.generation).toBe(acted[0]?.generation);
+    expect(old.counts().opened).toBe(1);
+    expect(next.counts().opened).toBe(1);
+    reopened.close();
+    moved.close();
   });
 
   it("measures a cached snapshot once for any number of joins, and a queued packet once", async () => {
