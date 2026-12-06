@@ -10,6 +10,7 @@ import type { ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
 import type { ArenaStreamClient } from "./stream-subscription";
 import { useArenaStream } from "./use-arena-stream";
 import { useArenaLoopbackHidesHistoryError } from "./use-loopback-history";
+import { useArenaShownBattleStore } from "./shown-battle";
 import { useSessionStore } from "@/stores/session-store";
 
 const client: ArenaStreamClient = {
@@ -87,6 +88,47 @@ describe.each([
     await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
     expect(queryClient.getQueryData(key)).toBe(snapshot);
     reopened.unmount();
+  });
+});
+
+describe("the snapshot of a battle its chat shows", () => {
+  const chatKey = ["arena", "session", "server", "agent"];
+  const turnKey = ["arena", "turn", "server", "agent", "turn"];
+
+  afterEach(() => {
+    useArenaShownBattleStore.setState({ byAgent: {} });
+  });
+
+  it("stays while the chat is open with its tab hidden, and goes a minute after it is hidden", async () => {
+    queryClient.setQueryData(chatKey, snapshot);
+    queryClient.setQueryData(turnKey, snapshot);
+    act(() => useArenaShownBattleStore.getState().show("agent", "turn"));
+    // The workspace reads the chat's snapshot for as long as it is mounted.
+    const workspace = renderHook(() => useArenaStream("server", "agent"), { wrapper });
+    // Newer tabs in the pane unmount the chat's tab, and the shown battle with it.
+    renderHook(() => useArenaStream("server", "agent", "turn"), { wrapper }).unmount();
+    await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
+    expect(queryClient.getQueryData(turnKey)).toBe(snapshot);
+
+    act(() => useArenaShownBattleStore.getState().hide("agent"));
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(queryClient.getQueryData(turnKey)).toBeUndefined();
+    workspace.unmount();
+  });
+
+  it("goes a minute after the chat's own snapshot", async () => {
+    queryClient.setQueryData(chatKey, snapshot);
+    queryClient.setQueryData(turnKey, snapshot);
+    act(() => useArenaShownBattleStore.getState().show("agent", "turn"));
+    const workspace = renderHook(() => useArenaStream("server", "agent"), { wrapper });
+    renderHook(() => useArenaStream("server", "agent", "turn"), { wrapper }).unmount();
+
+    workspace.unmount();
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(queryClient.getQueryData(chatKey)).toBeUndefined();
+    expect(queryClient.getQueryData(turnKey)).toBe(snapshot);
+    await act(() => vi.advanceTimersByTimeAsync(60_000));
+    expect(queryClient.getQueryData(turnKey)).toBeUndefined();
   });
 });
 
