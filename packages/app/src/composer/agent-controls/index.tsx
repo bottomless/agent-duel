@@ -114,7 +114,7 @@ import {
   resolveBattleModeDisabled,
 } from "@/arena/conflict-guard";
 import { useArenaPreferences } from "@/arena/preferences";
-import { useArenaSessionQuery } from "@/arena/use-arena-session";
+import { useArenaSessionControl } from "@/arena/use-arena-session";
 import { SingleAgentSizeControl } from "./single-agent-size-control";
 import { singleAgentControlsLocked, type SingleAgentModelSize } from "@/arena/single-agent";
 
@@ -1108,7 +1108,7 @@ interface ArenaAgentControlsInput {
 
 function useArenaAgentControls({ serverId, agentId, agentStatus }: ArenaAgentControlsInput) {
   const arenaPreferences = useArenaPreferences(arenaAgentPreferenceKey(serverId, agentId));
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const singleAgent = arenaSession.data?.singleAgent;
   const singleAgentLocked = useMemo(
     () =>

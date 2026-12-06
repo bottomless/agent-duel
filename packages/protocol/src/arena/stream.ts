@@ -108,6 +108,8 @@ function upsert(items: unknown[], item: Record<string, unknown>): unknown[] {
   return next;
 }
 
+// A change replaces the part objects it touches and never edits one in place: the battle pane keeps
+// what it works out from a part per part object (`packages/app/src/arena/work-summary.ts`).
 function applyRunChange(run: ArenaRun, change: Exclude<ArenaChange, { kind: "state" }>): ArenaRun {
   const parts = run.parts ?? {};
   const messages = run.messages ?? [];
@@ -173,6 +175,8 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
         )
           throw new ArenaStreamMismatch();
         // A state change carries no thread, so the thread and what it left out stay as they were.
+        // A run the change left as it was keeps its object, so its battle pane skips the render
+        // (`BattlePane` in `packages/app/src/arena/battle-view.tsx`).
         const { messages, parts, activityOmitted, ...previousState } = previous;
         runs.push(
           JSON.stringify(previousState) === JSON.stringify(run)

@@ -157,7 +157,10 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
 The current chat and each opened historical turn are separate watch targets.
 Share one backend SSE connection per target and signed-in account, and one React Query record per
 window. The daemon delivers updates only to the subscribing socket; closing a
-window must not close another window's watch.
+window must not close another window's watch. In the window, only the battle panes read the whole
+record (`ArenaLiveBattle`). Everything else reads its control view, without the runs' transcripts
+(`useArenaSessionControl`), which keeps its identity across the packets that only add to a
+transcript; a reader of the whole record renders for each of them.
 
 The daemon supplies the resolved account when opening a stream. A first watch
 can create or claim a Git-backed chat, so it must preserve the ownership contract in
