@@ -8,6 +8,7 @@ import {
   projectArenaActivityRows,
   projectArenaActivitySegments,
   summarizeArenaWork,
+  type ArenaActivitySegment,
   type ArenaWorkSummary,
 } from "./work-summary";
 
@@ -774,7 +775,123 @@ describe("projectArenaActivityRows", () => {
       { kind: "segment", key: "final", segment: finalOnly },
     ]);
   });
+
+  // A settled pane works this out on every render, so it has to stay linear in the exchange.
+  it.each([
+    { work: "one call after each update", calls: 1, folded: 1_995 },
+    { work: "no work between updates", calls: 0, folded: 0 },
+  ])(
+    "finds the answer without rescanning the exchange for each long update, with $work",
+    ({ calls, folded }) => {
+      const reads = { count: 0 };
+      const counted = <T extends object>(value: T): T =>
+        new Proxy(value, {
+          get(target, key, receiver) {
+            reads.count += 1;
+            return Reflect.get(target, key, receiver);
+          },
+        });
+      const segments: ArenaActivitySegment[] = [];
+      for (let index = 0; index < 2_000; index += 1) {
+        const work = Array.from({ length: calls }, () => counted({ type: "tool", tool: "bash" }));
+        segments.push(counted(segment(`update-${index}`, counted(text("u".repeat(400))), work)));
+      }
+      segments.push(counted(segment("closing", counted(text("All checks pass.")))));
+
+      const rows = projectArenaActivityRows(segments, "complete");
+
+      expect(foldedCount(rows)).toBe(folded);
+      // A few reads per segment, where a scan from each update to the end made millions.
+      expect(reads.count).toBeLessThan(20 * segments.length);
+    },
+  );
+
+  it("stops the fold where a full scan of the work after each text would", () => {
+    const random = seededRandom(7);
+    const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)] as T;
+    const lengths = [0, 12, 90, 299, 300, 450, 900, 1_400, 5_000];
+    const trailingParts = [
+      { type: "tool", tool: "bash" },
+      { type: "reasoning", text: "thinking" },
+      { type: "thought", text: "thinking" },
+      { type: "step-start" },
+      { type: "tool", tool: "read" },
+    ];
+    for (let attempt = 0; attempt < 500; attempt += 1) {
+      const count = 1 + Math.floor(random() * 24);
+      const segments: ArenaActivitySegment[] = [];
+      for (let index = 0; index < count; index += 1) {
+        const roll = random();
+        let content: unknown = null;
+        if (roll < 0.75)
+          content = text(`${"x".repeat(pick(lengths))}${random() < 0.2 ? "   " : ""}`);
+        else if (roll < 0.85) content = toolPart("question", { questions: ["Scope?"] });
+        const trailing = Array.from(
+          { length: Math.floor(random() * 4) * Math.floor(random() * 3) },
+          () => pick(trailingParts),
+        );
+        const built: ArenaActivitySegment = segment(`s${index}`, content, trailing);
+        if (index === 0 && trailing.length > 0 && random() < 0.5) {
+          built.leading = Math.floor(random() * (trailing.length + 1));
+        }
+        segments.push(built);
+      }
+
+      expect(foldedCount(projectArenaActivityRows(segments, "complete"))).toBe(
+        Math.max(0, fullScanAnswerIndex(segments)),
+      );
+    }
+  });
 });
+
+function foldedCount(rows: ReturnType<typeof projectArenaActivityRows>): number {
+  const first = rows[0];
+  return first?.kind === "earlier" ? first.segments.length : 0;
+}
+
+/** Where the fold stopped when every long text counted all the work up to the closing line. */
+function fullScanAnswerIndex(segments: readonly ArenaActivitySegment[]): number {
+  const textLength = (segment: ArenaActivitySegment): number | null => {
+    const part = segment.content?.part as { type?: unknown; text?: unknown } | undefined;
+    if (part?.type !== "text" || typeof part.text !== "string" || part.text.length === 0) {
+      return null;
+    }
+    return part.text.trim().length;
+  };
+  const texts = segments.flatMap((segment, index) => (textLength(segment) === null ? [] : [index]));
+  const last = texts.at(-1);
+  if (last === undefined) return -1;
+  const closing = textLength(segments[last]) ?? 0;
+  let answer = last;
+  let answerLength = 0;
+  for (const index of texts.slice(0, -1)) {
+    const length = textLength(segments[index]) ?? 0;
+    if (length < 300 || length < 3 * closing) continue;
+    let work = 0;
+    for (let at = index; at < last; at += 1) {
+      const trailing =
+        at === index
+          ? segments[at].trailing.slice(segments[at].leading ?? 0)
+          : segments[at].trailing;
+      work += trailing.filter((entry) => arenaPartIsWork(entry.part)).length;
+    }
+    if (work <= 5 && length > answerLength) {
+      answer = index;
+      answerLength = length;
+    }
+  }
+  return answer;
+}
+
+function seededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4_294_967_296;
+  };
+}
 
 describe("arenaPartIsWork", () => {
   it("counts tool calls and thinking as work", () => {

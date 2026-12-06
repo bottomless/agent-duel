@@ -168,19 +168,19 @@ const ANSWER_MIN_CHARS = 300;
 const ANSWER_CLOSING_RATIO = 3;
 const ANSWER_MAX_WORK_AFTER = 5;
 
+function segmentIsTextUpdate(segment: ArenaActivitySegment): boolean {
+  return segment.content !== null && partIsTextUpdate(segment.content.part);
+}
+
 function segmentTextLength(segment: ArenaActivitySegment): number {
   const text = asRecord(segment.content?.part)?.text;
   return typeof text === "string" ? text.trim().length : 0;
 }
 
-/** Work steps between a segment's text and the text at `to`, leaving out work done before it. */
-function workAfter(segments: readonly ArenaActivitySegment[], from: number, to: number): number {
+function countWork(entries: readonly ArenaActivityPart[], from: number, to: number): number {
   let count = 0;
   for (let index = from; index < to; index += 1) {
-    const segment = segments[index];
-    const trailing =
-      index === from ? segment.trailing.slice(segment.leading ?? 0) : segment.trailing;
-    count += trailing.filter((entry) => arenaPartIsWork(entry.part)).length;
+    if (arenaPartIsWork(entries[index].part)) count += 1;
   }
   return count;
 }
@@ -192,22 +192,36 @@ function workAfter(segments: readonly ArenaActivitySegment[], from: number, to: 
  * judged. Then the longest such text is the answer, and the pane stays open from there.
  */
 function answerSegmentIndex(segments: readonly ArenaActivitySegment[]): number {
-  const texts = segments.flatMap((segment, index) =>
-    segment.content !== null && partIsTextUpdate(segment.content.part) ? [index] : [],
-  );
-  const last = texts.at(-1);
-  if (last === undefined) return -1;
+  let last = segments.length - 1;
+  while (last >= 0 && !segmentIsTextUpdate(segments[last])) last -= 1;
+  if (last < 0) return -1;
   const closing = segmentTextLength(segments[last]);
   let answer = last;
   let answerLength = 0;
-  for (const index of texts.slice(0, -1)) {
-    const length = segmentTextLength(segments[index]);
-    if (length < ANSWER_MIN_CHARS || length < ANSWER_CLOSING_RATIO * closing) continue;
-    if (workAfter(segments, index, last) > ANSWER_MAX_WORK_AFTER) continue;
-    if (length > answerLength) {
-      answer = index;
-      answerLength = length;
+  // Walks back from the closing line, adding up the work between it and each text. A settled pane
+  // works this out on every render, and counting from each long text to the end instead was
+  // quadratic in a long exchange. Once the work passes the limit no earlier text can be the answer.
+  let workBetween = 0;
+  for (let index = last - 1; index >= 0; index -= 1) {
+    const segment = segments[index];
+    const { trailing } = segment;
+    // Work the first text took from above it came before that text.
+    const before = Math.min(segment.leading ?? 0, trailing.length);
+    const after = countWork(trailing, before, trailing.length);
+    if (segmentIsTextUpdate(segment)) {
+      const length = segmentTextLength(segment);
+      const answers =
+        length >= ANSWER_MIN_CHARS &&
+        length >= ANSWER_CLOSING_RATIO * closing &&
+        workBetween + after <= ANSWER_MAX_WORK_AFTER;
+      // The earliest of equally long answers wins.
+      if (answers && length >= answerLength) {
+        answer = index;
+        answerLength = length;
+      }
     }
+    workBetween += after + countWork(trailing, 0, before);
+    if (workBetween > ANSWER_MAX_WORK_AFTER) break;
   }
   return answer;
 }
