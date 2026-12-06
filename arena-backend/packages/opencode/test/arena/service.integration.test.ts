@@ -1420,7 +1420,9 @@ describe("Arena service vertical slice", () => {
           body: JSON.stringify({ vote: "a" }),
         }),
       )
-      await expectLight(voted)
+      // A vote answers with the controls; the resubscribe after it brings the threads.
+      expect(voted.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
+      expect(JSON.stringify(voted).length).toBeLessThan(1024 * 1024)
       await waitForTurn(memory.store, turnID, "complete")
       await expectLight(await json<PublicSnapshot>(await request(`/arena/turns/${turnID}`, { headers })))
     } finally {
@@ -3020,7 +3022,7 @@ describe("Arena service vertical slice", () => {
     }
   })
 
-  test("keeps interaction responses hydrated while contestant questions settle", async () => {
+  test("answers contestant questions with the controls while they settle", async () => {
     await using directory = await tmpdir({
       git: true,
       config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
@@ -3084,8 +3086,8 @@ describe("Arena service vertical slice", () => {
       const repliedFirst = replied.runs.find((run) => run.id === first.id)
       const stillPending = replied.runs.find((run) => run.id === second.id)
       expect(repliedFirst?.questions).toEqual([])
-      expect(repliedFirst?.messages?.length).toBeGreaterThan(0)
-      expect(Object.values(repliedFirst?.parts ?? {}).flat().length).toBeGreaterThan(0)
+      // The answer clears the card; the resubscribe after it brings the threads.
+      expect(replied.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
       expect(stillPending?.questions?.map((question) => question.id)).toEqual([secondRequestID])
 
       const rejected = await json<PublicSnapshot>(
@@ -3096,8 +3098,7 @@ describe("Arena service vertical slice", () => {
       )
       const rejectedSecond = rejected.runs.find((run) => run.id === second.id)
       expect(rejectedSecond?.questions).toEqual([])
-      expect(rejectedSecond?.messages?.length).toBeGreaterThan(0)
-      expect(Object.values(rejectedSecond?.parts ?? {}).flat().length).toBeGreaterThan(0)
+      expect(rejected.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
       await streamed.until(
         (frame) =>
           frame.kind === "changes" &&

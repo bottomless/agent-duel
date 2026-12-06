@@ -239,7 +239,8 @@ const fixture = Effect.gen(function* () {
       Layer.mergeAll(
         Layer.mock(Session, { canonicalMessages: native.canonicalMessages, messages: native.messages }),
         Layer.mock(Config.Service, {}),
-        Layer.mock(InstanceStore.Service, {}),
+        // Every engine call that reaches a contestant's folder goes through the instance store.
+        Layer.mock(InstanceStore.Service, { provide: (_input, effect) => effect }),
         Layer.mock(Git.Service, {
           run: () =>
             Effect.succeed({
@@ -254,7 +255,7 @@ const fixture = Effect.gen(function* () {
         Layer.mock(Image.Service, {}),
         Layer.mock(SessionStatus, {}),
         Layer.mock(Permission, {}),
-        Layer.mock(Question, {}),
+        Layer.mock(Question, { reply: () => Effect.void, reject: () => Effect.void }),
         Layer.mock(Worktree.Service, {}),
         Layer.mock(MoveSessionService, {}),
         Layer.mock(LocationServiceMap.Service, {}),
@@ -298,6 +299,20 @@ it.live("the resolve before a send carries the controls without decoding either 
     expect(resolved.chat.id).toBe(f.chat._id)
     expect(resolved.turn?.id).toBe(f.turn._id)
     expect(resolved.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
+    expect(f.reads.transcripts).toBe(0)
+  }),
+)
+
+it.live("a question's reply or dismissal answers with the controls without decoding either archive", () =>
+  Effect.gen(function* () {
+    const f = yield* fixture
+    // The answer clears the card; the resubscribe after it brings the threads.
+    const replied = yield* f.arena.replyQuestion("run-a", "frm_a", [["Proceed"]])
+    expect(replied.turn?.id).toBe(f.turn._id)
+    expect(replied.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
+    expect(replied.runs.map((run) => run.questions)).toEqual([[], []])
+    const rejected = yield* f.arena.rejectQuestion("run-b", "frm_b")
+    expect(rejected.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
     expect(f.reads.transcripts).toBe(0)
   }),
 )
