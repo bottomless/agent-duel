@@ -80,6 +80,7 @@ import { buildWorkspaceArchiveRedirectRoute } from "@/utils/workspace-archive-na
 import {
   firstAgentCreationFailed,
   hasDraftBattle,
+  readAdmittedFirstBattle,
   resolveFirstBattle,
   returnFailedFirstSendToNewChat,
   startFirstBattle,
@@ -232,7 +233,7 @@ async function startDraftBattle(input: {
       return;
     }
     const started = admitted
-      ? snapshot
+      ? await readAdmittedFirstBattle({ client, agentId, resolved: snapshot })
       : await startFirstBattle({
           client,
           agentId,
