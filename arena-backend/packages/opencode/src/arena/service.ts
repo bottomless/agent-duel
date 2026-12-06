@@ -277,7 +277,6 @@ import {
 import {
   assignProxyRoutes,
   captureOwnedServices,
-  defaultServiceAdapter,
   pauseOwnedProcessGroups,
   persistedProxyRoutes,
   resumeProcessGroups,
@@ -5384,7 +5383,7 @@ export const layer: Layer.Layer<
           const known = servers.get(pid)
           if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
           const listeners = yield* Effect.tryPromise(
-            async () => (await defaultServiceAdapter.listenersForProcessGroup?.(pid)) ?? [],
+            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
           ).pipe(Effect.catch(() => Effect.succeed([])))
           const server = listeners.length > 0
           servers.set(pid, { server, at: now })

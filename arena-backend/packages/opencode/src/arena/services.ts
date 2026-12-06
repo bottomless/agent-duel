@@ -3,11 +3,13 @@ import { createHash } from "node:crypto"
 import path from "node:path"
 import type { ArenaPortAlias, CapturedService } from "./records"
 import {
+  commandListeners,
   groupListeners,
   protectedPids,
   readWindowsListeners,
   readWindowsProcesses,
   terminateWindowsGroup,
+  windowsCommandListeners,
   windowsGroupAlive,
   windowsGroupListeners,
   windowsGroupProtected,
@@ -81,6 +83,8 @@ export type ServiceAdapter = {
   readonly terminalAlive?: (terminalID: string) => Promise<boolean> | boolean
   /** Re-scan listeners after stopping. A missing method means no listener data is available. */
   readonly listenersForProcessGroup?: (processGroupID: number) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
+  /** The ports a contestant command listens on, given the pid of the shell it runs in. */
+  readonly listenersForCommand?: (pid: number) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
   readonly listenersForTerminal?: (terminalID: string) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
   readonly wait?: (milliseconds: number) => Promise<void> | void
   /** Refuse to signal groups shared with the daemon/test runner. */
@@ -808,6 +812,8 @@ export const defaultServiceAdapter: ServiceAdapter = {
     try { process.kill(-processGroupID, 0); return true } catch { return false }
   },
   listenersForProcessGroup: realListeners,
+  // Core starts each command's shell as a process group of its own, except on Windows.
+  listenersForCommand: (pid) => (process.platform === "win32" ? windowsCommandListeners(pid) : realListeners(pid)),
   wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   isProtectedProcessGroup: async (processGroupID) => {
     if (process.platform === "win32") return await windowsGroupProtected(processGroupID)
@@ -837,6 +843,7 @@ export function processTableSnapshot(): ServiceAdapter {
       listTerminals: () => [],
       isProtectedProcessGroup: async (group) => protectedPids(await rows()).has(group),
       listenersForProcessGroup: async (group) => groupListeners(await rows(), await listeners(), group),
+      listenersForCommand: async (pid) => commandListeners(await rows(), await listeners(), pid),
     }
   }
   const byGroup = new Map<number, Promise<readonly ServiceListener[]>>()
@@ -851,6 +858,11 @@ export function processTableSnapshot(): ServiceAdapter {
     listenersForProcessGroup: (group) => {
       const listeners = byGroup.get(group) ?? realListeners(group)
       byGroup.set(group, listeners)
+      return listeners
+    },
+    listenersForCommand: (pid) => {
+      const listeners = byGroup.get(pid) ?? realListeners(pid)
+      byGroup.set(pid, listeners)
       return listeners
     },
   }
