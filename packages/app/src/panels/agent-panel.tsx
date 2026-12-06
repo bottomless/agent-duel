@@ -134,7 +134,8 @@ import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agen
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
-import { ArenaBattleView, ArenaQueuedBattleView } from "@/arena/battle-view";
+import { ArenaQueuedBattleView } from "@/arena/battle-view";
+import { ArenaLiveBattle } from "@/arena/live-battle";
 import {
   activeTrunkConflicts,
   arenaParkedPromotion,
@@ -188,7 +189,7 @@ import {
 import { arenaAgentPreferenceKey } from "@/arena/constants";
 import { applyArenaPreferencePatch, useArenaPreferences } from "@/arena/preferences";
 import {
-  useArenaSessionQuery,
+  useArenaSessionControl,
   useArenaStartMutation,
   useArenaStatusError,
   useArenaTurnMutation,
@@ -1921,7 +1922,7 @@ function ArenaAgentStream({
           ?.find((message) => message.arenaFollowUp === "battle") ?? null)
       : null,
   );
-  const arenaSession = useArenaSessionQuery(serverId, agentId ?? "");
+  const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const arenaStatusError = useArenaStatusError(serverId, agentId, arenaSession.error);
   // Read here once for the battle's rows, which would otherwise each subscribe for it.
   const arenaClient = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
@@ -2060,16 +2061,17 @@ function ArenaAgentStream({
     );
   }, [agent.id, answeredTurnIds, serverId, summaryAnchorKey, summaryPlacement.inline, workspaceId]);
 
-  // The active battle owns setup progress and the contestant panes in the stream.
+  // The active battle owns setup progress and the contestant panes in the stream. It reads the
+  // transcripts itself, so this element, and the stream holding it, stay the same while the
+  // contestants stream.
+  const arenaLoaded = arenaSession.data !== undefined;
   const activeBattle = useMemo(() => {
-    const snapshot = arenaSession.data;
-    if (!snapshot || !arenaBattleOnScreen) return null;
+    if (!arenaLoaded || !arenaBattleOnScreen) return null;
     return (
-      <ArenaBattleView
+      <ArenaLiveBattle
         serverId={serverId}
         workspaceId={workspaceId}
         agentId={agent.id}
-        snapshot={snapshot}
         {...(startingBattle ? { startingPrompt: startingBattle } : {})}
         ruled={chatHasRows && !forkBoundaryEndsChat}
       />
@@ -2077,7 +2079,7 @@ function ArenaAgentStream({
   }, [
     agent.id,
     arenaBattleOnScreen,
-    arenaSession.data,
+    arenaLoaded,
     chatHasRows,
     forkBoundaryEndsChat,
     serverId,
@@ -2240,7 +2242,7 @@ function ArenaAgentStream({
         bottomOverlayHeight={bottomOverlayHeight}
         bottomOverlayTailClearance={bottomOverlayTailClearance}
         bottomOverlayControlClearance={bottomOverlayControlClearance}
-        arenaChat={arenaSession.data !== undefined}
+        arenaChat={arenaLoaded}
         arenaHistory={battleHistory}
       />
     </ArenaPartSourceContext.Provider>
@@ -2315,7 +2317,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onDecisionPillHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }) {
-  const arenaSession = useArenaSessionQuery(serverId, agentId ?? "");
+  const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
   const supportsArenaBattleReplies = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.arenaBattleReplies === true,
@@ -2558,7 +2560,7 @@ function useChatTasks({
   serverId: string;
   agentId: string;
 }): TodoEntry[] | undefined {
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const arenaPreferences = useArenaPreferences(arenaAgentPreferenceKey(serverId, agentId));
   const { battleIsActive } = useMemo(
     () => deriveArenaReplyState(arenaSession.data),
@@ -2596,7 +2598,7 @@ function useSingleAgentComposerState({
   active: boolean;
 }) {
   const arenaPreferences = useArenaPreferences(arenaAgentPreferenceKey(serverId, agentId));
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const toast = useToast();
   const singleAgentRunning = useSessionStore((state) => {
@@ -2658,7 +2660,7 @@ function ActiveAgentComposer({
   const toast = useToast();
   const arenaPreferenceKey = arenaAgentPreferenceKey(serverId, agentId);
   const arenaPreferences = useArenaPreferences(arenaPreferenceKey);
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const arenaStart = useArenaStartMutation(serverId, agentId);
   const arenaReplyMutation = useArenaTurnMutation(serverId, agentId);
   const offeredConflictResolutionTurnID = useRef<string | null>(null);

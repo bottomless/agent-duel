@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   useIsMutating,
@@ -18,6 +18,7 @@ import type {
   ArenaVote,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useArenaStream } from "./use-arena-stream";
+import { createArenaControlView } from "./control-view";
 import { arenaSubscription } from "./stream-subscription";
 import { useSessionStore } from "@/stores/session-store";
 import { arenaByokKey } from "@/byok/key";
@@ -84,8 +85,23 @@ export async function replaceArenaSessionSnapshot({
  */
 const CONFLICT_REFRESH_MS = 5_000;
 
-export function useArenaSessionQuery(serverId: string, agentId: string) {
-  const query = useArenaStream(serverId, agentId);
+/**
+ * The chat's snapshot without the contestants' transcripts (`createArenaControlView`). It renders
+ * again when the battle's state changes, not for every packet a running contestant sends. Only
+ * the battle panes read the whole snapshot (`ArenaLiveBattle`).
+ */
+export function useArenaSessionControl(serverId: string, agentId: string) {
+  const [controlView] = useState(createArenaControlView);
+  const query = useArenaStream(serverId, agentId, undefined, controlView);
+  useArenaSessionUpkeep(query);
+  return query;
+}
+
+function useArenaSessionUpkeep(query: {
+  data: ArenaSnapshot | undefined;
+  error: Error | null;
+  refetch: () => Promise<unknown>;
+}) {
   const snapshot = query.data;
   const chat = snapshot?.chat;
   const conflicted =
@@ -107,7 +123,6 @@ export function useArenaSessionQuery(serverId: string, agentId: string) {
   useEffect(() => {
     if (accountWait) requestAccountSessionCheck();
   }, [accountWait]);
-  return query;
 }
 
 function pauseArena(

@@ -99,7 +99,7 @@ import {
 import type { ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
 import { resolveArenaSeatMenuSides } from "@/arena/terminal-target";
 import { ArenaEnvironmentButton } from "@/arena/readiness-strip";
-import { useArenaSessionQuery } from "@/arena/use-arena-session";
+import { useArenaSessionControl } from "@/arena/use-arena-session";
 import { isArenaBattleOnScreen } from "@/arena/summary-anchor";
 import { BATTLE_RAIL } from "@/arena/battle-layout";
 import { useAppSettings } from "@/hooks/use-settings";
@@ -557,7 +557,7 @@ function WorkspaceHeaderTitleBar({
  * changes sit in the overflow, the way they do when the header is too narrow for them.
  */
 function useArenaWorkspaceHeader(
-  arenaSnapshot: ReturnType<typeof useArenaSessionQuery>["data"],
+  arenaSnapshot: ReturnType<typeof useArenaSessionControl>["data"],
   headerActionsCollapsed: boolean,
 ) {
   const arenaChat = Boolean(arenaSnapshot);
@@ -1388,7 +1388,7 @@ function WorkspaceScreenContent({
     }
     return null;
   }, [uiTabs]);
-  const { data: arenaSnapshot } = useArenaSessionQuery(normalizedServerId, chatAgentId ?? "");
+  const { data: arenaSnapshot } = useArenaSessionControl(normalizedServerId, chatAgentId ?? "");
   const arenaSeatSides = useMemo(
     () => (chatAgentId ? resolveArenaSeatMenuSides(arenaSnapshot) : EMPTY_ARENA_SIDES),
     [arenaSnapshot, chatAgentId],
