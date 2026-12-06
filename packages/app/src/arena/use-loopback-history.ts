@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { initialLoopbackHistoryState, stepLoopbackHistory } from "./loopback-history";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
-import { useArenaSessionUpdatedAt, useArenaStreamConnection } from "./use-arena-stream";
+import { useArenaStreamConnection } from "./use-arena-stream";
+
+const listenNothing = () => () => {};
+const neverAnswered = () => 0;
 
 /**
  * Whether the chat hides its history banner because the battle stream already shows the loopback
@@ -14,19 +17,19 @@ export function useArenaLoopbackHidesHistoryError(input: {
   retryHistory: () => void;
 }): boolean {
   const { serverId, agentId, historyFailed, retryHistory } = input;
-  const { error } = useArenaStreamConnection(serverId, agentId ?? "");
+  // The stream's error and answer time, not its snapshot, so a packet does not render this.
+  const { subscription, error } = useArenaStreamConnection(serverId, agentId ?? "");
+  const answeredAt = useSyncExternalStore(
+    subscription?.listen ?? listenNothing,
+    subscription?.getAnsweredAt ?? neverAnswered,
+    neverAnswered,
+  );
   const [state, setState] = useState(initialLoopbackHistoryState);
   const refused = error instanceof ArenaLoopbackRequiredError;
-  // Only a refusal, and the wait for the snapshot after it, read when the stream published.
-  const dataUpdatedAt = useArenaSessionUpdatedAt(
-    serverId,
-    agentId ?? "",
-    refused || state.refusedAt !== null,
-  );
   const step = stepLoopbackHistory(state, {
     refused,
     streamFailed: error !== null && !refused,
-    dataUpdatedAt,
+    answeredAt,
     historyFailed,
   });
   const nextRefusedAt = step.state.refusedAt;

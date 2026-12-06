@@ -190,7 +190,21 @@ resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
 has no durable replay: reconnect with a fresh snapshot that includes unfinished
 text. Keep the last content visible while retrying with a 1–30 second backoff.
 Invalidate the old subscription before a battle action, show its response
-immediately, and resubscribe whether that action succeeds or fails.
+immediately, and resubscribe whether that action succeeds or fails. Frames and responses share no
+revision, so the resubscribe is what keeps a frame sent before the action from rolling its response
+back. After an action the daemon opens a new stream for any new subscriber instead of handing out a
+snapshot it cached before the action. Windows already watching keep their stream, which carries the
+outcome as a state change; a window watching a target that reopens moves to the new stream once it
+has its snapshot (`invalidateBackend` in `server/arena-stream-hub.ts`). A response, like the
+resolve before a send, carries the battle's controls without the
+contestants' threads, which the resubscribe's snapshot brings; building them into the response as
+well read both contestants' whole chats twice per action. A steer, a reply and a Retry change a
+thread, so their responses carry it. The app writes a response through `mergeArenaAnswer`, which
+keeps the threads on screen for the same runs until the snapshot arrives. When a snapshot replaces one
+the app already shows, write it through `reconcileArenaSnapshot`
+(`packages/protocol/src/arena/stream.ts`), as resubscribes, state changes and action answers do: it
+keeps each message, part, run and history item whose content is unchanged, and a replaced object
+redraws its row even when nothing in it changed.
 
 Keep history caches within active subscriptions and rebuild them on reconnect;
 turn mutations and writes through another SQLite connection invalidate the cached history.
@@ -199,9 +213,13 @@ vote, and metric records for research. Recover missed rewind notifications at st
 an idle chat opens, before serving its history. A surviving prompt keeps its summary; an active
 battle's graft must settle before checking which prompts remain.
 
-A subscriber acknowledges each delivered packet before receiving the next.
-Keep the initial snapshot outside its pending change buffer. More than 256
-pending packets or 4 MiB resets that subscriber; other subscribers continue.
+A subscriber acknowledges each delivered packet before receiving the next. The app acknowledges a
+packet once it is applied and redraws changes at most every 50 ms (`PUBLISH_INTERVAL_MS` in
+`arena/stream-subscription.ts`), so a slow render drains the daemon's queue between renders instead
+of taking one packet per render. Keep the initial snapshot outside its pending change buffer. More
+than 256 pending packets or 4 MiB resets that subscriber; other subscribers continue. A window
+rendering a long battle cannot acknowledge, so a packet left unacknowledged resets its subscriber
+only after the socket lease would have closed a window that stopped responding.
 Release upstream readers, queues and timers when the last subscriber leaves.
 The request/response pairs are `arena.stream.subscribe`, `unsubscribe` and
 `ack`; `arena.stream.update` carries the data. App and daemon ship this contract

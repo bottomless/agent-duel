@@ -2191,10 +2191,7 @@ export const layer: Layer.Layer<
     /**
      * Fill each contestant's thread in, from its archive or from the live session.
      *
-     * Split out of `projectSnapshot` because every mutation answers with a snapshot too, and
-     * the client writes those straight over its cached snapshot. An unhydrated answer therefore
-     * empties both contestant threads until the subscription resynchronizes — a visible blink now
-     * that the panes stay up through a resolution instead of unmounting on the vote.
+     * Split out of `projectSnapshot` because every mutation answers with a snapshot too (`respond`).
      *
      * Service discovery stays in `projectSnapshot`: a mutation should not wait for discovery, and
      * a mutation has no reason to probe services it is often about to stop.
@@ -2340,10 +2337,16 @@ export const layer: Layer.Layer<
       )
     })
 
-    /** The snapshot a mutation answers with. Hydrated, because the client writes it over the poll. */
-    const respond = Effect.fn("Arena.respond")(function* (store: Store, chatID: string) {
+    /**
+     * The snapshot a mutation answers with: the battle's controls, without the contestants' threads.
+     * The app keeps the threads it shows (`mergeArenaAnswer`) and resubscribes after every action,
+     * and that snapshot brings them; building them here as well read both whole forked chats, or
+     * decoded both archives, a second time per click. `threads` is for an action whose change is in
+     * a thread, a steer or a retry, which would otherwise show the old thread until then.
+     */
+    const respond = Effect.fn("Arena.respond")(function* (store: Store, chatID: string, threads = false) {
       const current = yield* promise(() => store.snapshot(chatID))
-      return yield* hydrateRuns(project(current), current)
+      return yield* hydrateRuns(project(current), current, !threads)
     })
 
     const configuration = Effect.fn("Arena.configuration")(function* () {
@@ -2771,8 +2774,9 @@ export const layer: Layer.Layer<
       return run
     })
 
+    // Controls only, like `respond`: the answer clears the card, and the resubscribe brings the threads.
     const replySnapshot = Effect.fn("Arena.replySnapshot")(function* (store: Store, turnID: string) {
-      return yield* projectSnapshot(yield* promise(() => store.snapshotTurn(turnID)), -1)
+      return yield* projectSnapshot(yield* promise(() => store.snapshotTurn(turnID)), -1, { controlsOnly: true })
     })
 
     const replyPermission = Effect.fn("Arena.replyPermission")(function* (
@@ -3250,7 +3254,8 @@ export const layer: Layer.Layer<
             yield* reconcileRewoundTurns(store, existing._id)
             const current = yield* promise(() => store.snapshot(existing._id))
             yield* warmInitialPair(store, current.chat)
-            return yield* projectSnapshot(current, -1)
+            // Its callers, a send above all, read the chat and its battles; the stream brings the threads.
+            return yield* projectSnapshot(current, -1, { controlsOnly: true })
           }
 
           const sessionID = SessionID.make(rawSessionID)
@@ -4819,7 +4824,8 @@ export const layer: Layer.Layer<
           ...(admittedParticipantID ? { participantID: admittedParticipantID } : {}),
         }),
       )
-      return yield* projectSnapshot(yield* promise(() => store.snapshot(chat._id)), -1)
+      // A rating changes no thread; the last battle's archives stay unread, as in `respond`.
+      return yield* projectSnapshot(yield* promise(() => store.snapshot(chat._id)), -1, { controlsOnly: true })
     })
 
     const finalizeSettled = Effect.fn("Arena.finalizeSide")(function* (
@@ -5748,7 +5754,7 @@ export const layer: Layer.Layer<
         }
         const turn = yield* promise(() => store.turn(run.turnID))
         if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
-        return yield* respond(store, turn.chatID)
+        return yield* respond(store, turn.chatID, true)
       }
       const status = yield* inDirectory(run.worktree, statuses.get(sessionID))
       if (status.type === "idle") {
@@ -5793,7 +5799,7 @@ export const layer: Layer.Layer<
       yield* promise(() => store.endUserWaits(runID, new Date()))
       const turn = yield* promise(() => store.turn(run.turnID))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     const discardSteer = Effect.fn("Arena.discardSteer")(function* (
@@ -5864,7 +5870,7 @@ export const layer: Layer.Layer<
           run.worktree,
           sessions.cancelPending({ sessionID, messageIDs: expectedMessageIDs.map((id) => MessageID.make(id)) }),
         )
-        return yield* respond(store, turn.chatID)
+        return yield* respond(store, turn.chatID, true)
       }).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
@@ -7751,7 +7757,7 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     /**
@@ -7809,7 +7815,7 @@ export const layer: Layer.Layer<
           }),
         failure: { message: "Arena contestant retry failed", runID },
       })
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     /**

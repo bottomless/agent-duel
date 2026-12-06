@@ -150,8 +150,8 @@ describe("a long Arena chat", () => {
         )
         await waitForTurn(store, turnID, "complete")
         await waitForReady(store, attached.chat.id)
-        // Opening the chat again, as every send does first, reads the archived runs.
-        const reopened = await (await arenaRequest(`/arena/sessions/${source.id}`, { headers })).text()
+        // Opening the chat again reads the archived runs.
+        const reopened = await firstFrame(await arenaRequest(`/arena/sessions/${source.id}/stream`, { headers }))
         expectOnlyTurn(reopened, turn)
         sizes.push(Buffer.byteLength(reopened))
       }
@@ -295,7 +295,7 @@ describe("a long Arena chat", () => {
       // from the new archive, not one read before the follow-up.
       const fetchedOnce = new Set<string>()
       const expectNewPhotos = async () => {
-        const snapshot = await json<PublicSnapshot>(await arenaRequest(`/arena/sessions/${source.id}`, { headers }))
+        const snapshot = await json<PublicSnapshot>(await arenaRequest(`/arena/chats/${attached.chat.id}`, { headers }))
         const fresh = imageParts(snapshot).filter(({ part }) => !fetchedOnce.has(part.id))
         expect(fresh).toHaveLength(8)
         for (const { run, part } of fresh) {
@@ -326,7 +326,7 @@ describe("a long Arena chat", () => {
       }
 
       const expectPhotosOnRequest = async () => {
-        const text = await (await arenaRequest(`/arena/sessions/${source.id}`, { headers })).text()
+        const text = await (await arenaRequest(`/arena/chats/${attached.chat.id}`, { headers })).text()
         // Sent whole, these 16 photos on two sides were about 18 MB.
         expect(Buffer.byteLength(text)).toBeLessThan(200_000)
         const snapshot = JSON.parse(text) as PublicSnapshot
@@ -336,7 +336,10 @@ describe("a long Arena chat", () => {
         // Every photo at once, as two panes ask when they open; the last few by run and part alone.
         const fetched = await Promise.all(
           shown.map(async ({ run, part }, index) => {
-            const location = index < shown.length - 4 ? `?${new URLSearchParams({ sessionID: part.sessionID, messageID: part.messageID })}` : ""
+            const location =
+              index < shown.length - 4
+                ? `?${new URLSearchParams({ sessionID: part.sessionID, messageID: part.messageID })}`
+                : ""
             return json<{ part: FilePart }>(
               await arenaRequest(
                 `/arena/runs/${encodeURIComponent(run.id)}/parts/${encodeURIComponent(part.id)}${location}`,

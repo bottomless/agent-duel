@@ -11,11 +11,12 @@ import { applyArenaChanges } from "@getpaseo/protocol/arena/stream";
 vi.stubGlobal("React", React);
 
 const battleViews = vi.hoisted(() => [] as ArenaSnapshot[]);
-// The stream the loopback check reads its refusal from, driven by the test.
+// The stream the loopback check reads its refusal and answer time from, driven by the test.
 const subscription = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   const fake = {
     error: null as Error | null,
+    answeredAt: 0,
     listen: (listener: () => void) => {
       listeners.add(listener);
       return () => {
@@ -23,10 +24,16 @@ const subscription = vi.hoisted(() => {
       };
     },
     getError: () => fake.error,
+    getAnsweredAt: () => fake.answeredAt,
     retain: () => () => {},
     refresh: () => Promise.resolve({ isError: false }),
     fail: (error: Error | null) => {
       fake.error = error;
+      for (const listener of listeners) listener();
+    },
+    /** The daemon answers a subscribe with a snapshot. */
+    answer: () => {
+      fake.answeredAt = Date.now();
       for (const listener of listeners) listener();
     },
   };
@@ -230,6 +237,7 @@ beforeEach(() => {
   loopback.hidden = false;
   loopback.retries = 0;
   subscription.error = null;
+  subscription.answeredAt = 0;
 });
 
 afterEach(() => {
@@ -363,7 +371,9 @@ describe("the history banner after a loopback refusal", () => {
     });
     expect(loopback.hidden).toBe(true);
     expect(loopback.retries).toBe(0);
-    await stream(1);
+    await act(async () => {
+      subscription.answer();
+    });
     expect(loopback.hidden).toBe(false);
     expect(loopback.retries).toBe(1);
     const before = renders.loopback;

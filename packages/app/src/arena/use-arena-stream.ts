@@ -4,17 +4,12 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useReplicaQuery } from "@/data/query";
 import { useSessionStore } from "@/stores/session-store";
+import { retireClosedArenaSnapshots } from "./snapshot-retention";
 import { arenaSubscription } from "./stream-subscription";
 
 const listenNothing = () => () => {};
-// A closed chat's snapshot, often megabytes, leaves memory this long after its last viewer goes.
-// Opening the chat subscribes again and gets a fresh one, so this only decides whether the old copy
-// shows while it loads. A closed workspace stays mounted in the deck for ten minutes first.
-const SNAPSHOT_GC_TIME_MS = 10 * 60_000;
 const noError = () => null;
 const PUSH_EVENT = "arena.stream.update";
-const NO_CHANGE_PROPS: [] = [];
-const UPDATED_AT: ["dataUpdatedAt"] = ["dataUpdatedAt"];
 
 function arenaStreamQueryKey(serverId: string, agentId: string, turnId?: string): QueryKey {
   return turnId
@@ -47,6 +42,7 @@ export function useArenaStreamConnection(serverId: string, agentId: string, turn
     [queryClient, client, supported, serverId, agentId, turnId, active],
   );
   useEffect(() => subscription?.retain(), [subscription]);
+  useEffect(() => retireClosedArenaSnapshots(queryClient), [queryClient]);
   const error = useSyncExternalStore(
     subscription?.listen ?? listenNothing,
     subscription?.getError ?? noError,
@@ -74,9 +70,9 @@ export function useArenaStream<TData = ArenaSnapshot>(
     queryKey: arenaStreamQueryKey(serverId, agentId, turnId),
     pushEvent: PUSH_EVENT,
     enabled: false,
-    gcTime: SNAPSHOT_GC_TIME_MS,
-    // An observer's options become the query's own, so this stays off for every observer: a
-    // deep comparison of each packet's snapshot costs more than the renders it would save.
+    // An observer's options become the query's own, so this stays off for every observer. Writers
+    // keep unchanged objects by ID (reconcileArenaSnapshot); comparing here would walk the whole
+    // battle on every packet and match messages by position.
     structuralSharing: false,
     ...(select ? { select } : {}),
   });
@@ -93,18 +89,4 @@ export function useArenaStream<TData = ArenaSnapshot>(
     isLoading: Boolean(subscription) && data === undefined && !error,
     refetch: subscription?.refresh ?? (() => Promise.resolve({ isError: true })),
   };
-}
-
-/**
- * When the chat's stream last published. It renders the caller again for a packet only while
- * `watch` is on.
- */
-export function useArenaSessionUpdatedAt(serverId: string, agentId: string, watch: boolean) {
-  return useReplicaQuery<ArenaSnapshot>({
-    queryKey: arenaStreamQueryKey(serverId, agentId),
-    pushEvent: PUSH_EVENT,
-    enabled: false,
-    structuralSharing: false,
-    notifyOnChangeProps: watch ? UPDATED_AT : NO_CHANGE_PROPS,
-  }).dataUpdatedAt;
 }
