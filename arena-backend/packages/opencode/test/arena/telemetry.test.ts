@@ -184,6 +184,54 @@ describe("ArenaTelemetry", () => {
     expect(runUsage).toMatchObject({ cost: 0.25, upstreamInferenceCost: 0.5, totalTokens: 120 })
   })
 
+  test("reveals a run's calls with one read of the run's total", async () => {
+    const generations = new Map(
+      Array.from({ length: 50 }, (_, index) => {
+        const generation = { _id: `call-${index}`, runID: "run-many", startedAt: new Date() } as GenerationDocument
+        return [generation._id, generation] as const
+      }),
+    )
+    let reads = 0
+    let runUsage: GenerationDocument["usage"]
+    const arena = store({
+      generationsForRuns: async () => {
+        reads++
+        return [...generations.values()]
+      },
+      updateGeneration: async (id: string, patch: Partial<GenerationDocument>) => {
+        const updated = { ...generations.get(id)!, ...patch }
+        generations.set(id, updated)
+        return updated
+      },
+      updateRun: async (_id: string, patch: { usage?: GenerationDocument["usage"] }) => {
+        runUsage = patch.usage
+        return patch
+      },
+    })
+    const usage = {
+      promptTokens: 2,
+      completionTokens: 1,
+      reasoningTokens: 0,
+      totalTokens: 3,
+      cacheReadTokens: 0,
+      cacheWriteTokens: 0,
+      cost: 0.5,
+      upstreamInferenceCost: 0,
+      attempts: 1,
+      latencyMs: 1,
+    }
+
+    await create(arena).reveal?.({
+      runIDs: ["run-many"],
+      metrics: [...generations.keys()].map((generationID) => ({ generationID, usage, finishReason: "stop" })),
+    })
+
+    // One read finds the calls to reveal, one sums the run after they are written.
+    expect(reads).toBe(2)
+    expect(runUsage).toMatchObject({ totalTokens: 150, cost: 25 })
+    expect([...generations.values()].every((generation) => generation.finishReason === "stop")).toBe(true)
+  })
+
   test("keeps the response's cache counts when the service recorded no metrics", async () => {
     let generation: GenerationDocument | undefined
     const arena = store({
