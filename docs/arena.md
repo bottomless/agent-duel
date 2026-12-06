@@ -176,7 +176,11 @@ resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
 has no durable replay: reconnect with a fresh snapshot that includes unfinished
 text. Keep the last content visible while retrying with a 1–30 second backoff.
 Invalidate the old subscription before a battle action, show its response
-immediately, and resubscribe whether that action succeeds or fails.
+immediately, and resubscribe whether that action succeeds or fails. When a snapshot replaces one
+the app already shows, write it through `reconcileArenaSnapshot`
+(`packages/protocol/src/arena/stream.ts`), as resubscribes, state changes and action answers do: it
+keeps each message, part, run and history item whose content is unchanged, and a replaced object
+redraws its row even when nothing in it changed.
 
 Keep history caches within active subscriptions and rebuild them on reconnect;
 turn mutations and writes through another SQLite connection invalidate the cached history.

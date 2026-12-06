@@ -2,6 +2,7 @@ import { arenaUpgradeTimeout, type ArenaDatabaseUpgrade } from "@getpaseo/protoc
 import { i18n } from "@/i18n/i18next";
 import {
   applyArenaChanges,
+  reconcileArenaSnapshot,
   type ArenaStreamPacket,
   type ArenaStreamTarget,
 } from "@getpaseo/protocol/arena/stream";
@@ -53,6 +54,8 @@ export class ArenaSubscription {
     private readonly target: ArenaStreamTarget,
     private readonly publish: (snapshot: ArenaSnapshot) => void,
     private readonly idle?: () => void,
+    /** What the panes show now, which can be an action's answer or outlive this subscription. */
+    private readonly shown?: () => ArenaSnapshot | undefined,
   ) {}
 
   getError = () => this.error;
@@ -245,7 +248,12 @@ export class ArenaSubscription {
         (packet.generation !== this.generation || packet.sequence !== this.sequence + 1)
       )
         throw new Error(i18n.t("arena.sequenceChanged"));
-      if (packet.frame.kind === "snapshot") this.snapshot = packet.frame.snapshot;
+      if (packet.frame.kind === "snapshot")
+        // Every resubscribe sends one; keeping what did not change spares redrawing both panes.
+        this.snapshot = reconcileArenaSnapshot(
+          this.shown?.() ?? this.snapshot,
+          packet.frame.snapshot,
+        );
       else {
         if (!this.snapshot || this.generation === null)
           throw new Error(i18n.t("arena.updateBeforeSnapshot"));
@@ -269,6 +277,20 @@ export class ArenaSubscription {
       this.recover(error instanceof Error ? error : new Error(String(error)));
     }
   }
+}
+
+/**
+ * Writes a snapshot the daemon answered with, keeping what the panes already show of it. Returns
+ * the snapshot as written.
+ */
+export function showArenaSnapshot(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  snapshot: ArenaSnapshot,
+): ArenaSnapshot {
+  const shown = reconcileArenaSnapshot(queryClient.getQueryData<ArenaSnapshot>(queryKey), snapshot);
+  queryClient.setQueryData(queryKey, shown);
+  return shown;
 }
 
 const registries = new WeakMap<
@@ -304,6 +326,7 @@ export function arenaSubscription(
     () => {
       if (registry.get(key) === subscription) registry.delete(key);
     },
+    () => queryClient.getQueryData<ArenaSnapshot>(queryKey),
   );
   subscriptions.set(key, subscription);
   return subscription;

@@ -18,7 +18,7 @@ import type {
   ArenaVote,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useArenaStream } from "./use-arena-stream";
-import { arenaSubscription } from "./stream-subscription";
+import { arenaSubscription, showArenaSnapshot } from "./stream-subscription";
 import { useSessionStore } from "@/stores/session-store";
 import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
@@ -64,9 +64,10 @@ export async function replaceArenaSessionSnapshot({
 }: ArenaSessionSnapshotWrite): Promise<void> {
   const queryKey = arenaSessionQueryKey(serverId, agentId);
   // Mutation callbacks invalidate the old stream before writing the acknowledgement.
-  queryClient.setQueryData(queryKey, snapshot);
+  const shown = showArenaSnapshot(queryClient, queryKey, snapshot);
   await queryClient.cancelQueries({ queryKey, exact: true });
-  queryClient.setQueryData(queryKey, snapshot);
+  // Cancelling can restore what a fetch replaced; otherwise the answer is still there.
+  if (queryClient.getQueryData(queryKey) !== shown) queryClient.setQueryData(queryKey, shown);
 }
 
 /**
@@ -201,14 +202,14 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
         prompt,
         attachments: await encodeArenaPromptAttachments(attachments),
         onResolved: (current) => {
-          queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), current);
+          showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), current);
         },
       }).catch((error: unknown) => {
         throw neutralBattleStartError(noticeAccountSessionRejection(arenaSizeErrorOr(error)));
       });
     },
     onSuccess: (snapshot) => {
-      queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), snapshot);
+      showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), snapshot);
     },
   });
 }

@@ -1,6 +1,6 @@
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
-import { arenaSubscription } from "./stream-subscription";
+import { arenaSubscription, showArenaSnapshot } from "./stream-subscription";
 import { arenaSizeErrorOr } from "./chat-too-large";
 import { ArenaStreamStatus } from "./stream-status";
 import { useArenaStream } from "./use-arena-stream";
@@ -698,9 +698,9 @@ function ShownBattleReview({
         .catch((error: unknown) => Promise.reject(noticeAccountSessionRejection(error)));
     },
     onSuccess: (snapshot) => {
-      queryClient.setQueryData(turnQueryKey, snapshot);
+      showArenaSnapshot(queryClient, turnQueryKey, snapshot);
       if (snapshot.history.at(-1)?.id === item.id) {
-        queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), snapshot);
+        showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), snapshot);
       }
     },
   });

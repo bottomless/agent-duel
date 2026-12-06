@@ -1,6 +1,6 @@
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { ArenaSnapshotSchema, type ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { arenaSessionQueryKey, replaceArenaSessionSnapshot } from "./use-arena-session";
 
 describe("replaceArenaSessionSnapshot", () => {
@@ -52,4 +52,73 @@ describe("replaceArenaSessionSnapshot", () => {
     await replacement;
     expect(queryClient.getQueryData(queryKey)).toBe(acknowledged);
   });
+
+  it("keeps the panes' unchanged parts and writes the answer once", async () => {
+    // The stream query turns structural sharing off (use-arena-stream.ts).
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = arenaSessionQueryKey("server-1", "agent-1");
+    const shown = battle(300);
+    queryClient.setQueryData(queryKey, shown);
+    const answer: ArenaSnapshot = JSON.parse(JSON.stringify(shown));
+    answer.chat.status = "ready";
+    const done = { id: "p4", messageID: "m4", sessionID: "a", type: "text", text: "done" };
+    answer.runs[0].parts = { ...answer.runs[0].parts, m4: [done] };
+    let writes = 0;
+    queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "success") writes++;
+    });
+
+    await replaceArenaSessionSnapshot({
+      queryClient,
+      serverId: "server-1",
+      agentId: "agent-1",
+      snapshot: answer,
+    });
+
+    const written = queryClient.getQueryData<ArenaSnapshot>(queryKey);
+    expect(written).toStrictEqual(answer);
+    const kept = new Set(shown.runs.flatMap((run) => Object.values(run.parts ?? {}).flat()));
+    const parts = (written?.runs ?? []).flatMap((run) => Object.values(run.parts ?? {}).flat());
+    expect(parts.filter((part) => !kept.has(part))).toHaveLength(1);
+    expect(written?.runs[1]).toBe(shown.runs[1]);
+    expect(writes).toBe(1);
+  });
 });
+
+function battle(steps: number): ArenaSnapshot {
+  return ArenaSnapshotSchema.parse({
+    chat: {
+      id: "chat",
+      status: "battle_active",
+      canonicalSessionID: "s",
+      canonicalSHA: "sha",
+      trunk: { worktreeName: "trunk" },
+    },
+    environment: {},
+    history: [],
+    events: [],
+    runs: ["a", "b"].map((side) => ({
+      id: side,
+      side,
+      sessionID: side,
+      descendantSessionIDs: [],
+      worktree: "/tmp/" + side,
+      worktreeName: side,
+      worktreeActive: true,
+      runState: "complete",
+      durationMs: null,
+      selectable: true,
+      applicable: true,
+      canRetry: false,
+      messages: Array.from({ length: steps }, (_, step) => ({ id: `m${step}`, sessionID: side })),
+      parts: Object.fromEntries(
+        Array.from({ length: steps }, (_, step) => [
+          `m${step}`,
+          [{ id: `p${step}`, messageID: `m${step}`, sessionID: side, type: "text", text: "ok" }],
+        ]),
+      ),
+    })),
+  });
+}

@@ -1,8 +1,13 @@
 import type { ArenaDatabaseUpgrade } from "@getpaseo/protocol/arena-upgrade";
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
+import { ArenaSnapshotSchema, type ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { ArenaStreamPacketSchema, type ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
-import { ArenaSubscription, type ArenaStreamClient } from "./stream-subscription";
+import {
+  ArenaSubscription,
+  arenaSubscription,
+  type ArenaStreamClient,
+} from "./stream-subscription";
 import { ArenaChatTooLargeError } from "./chat-too-large";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
 import { arenaRunStatusLabel } from "./run-stats";
@@ -450,6 +455,113 @@ describe("Arena UI subscription", () => {
     expect(received).toHaveLength(1);
     client.emit({ ...baseline(), generation: "new" });
     expect(received).toHaveLength(2);
+    off();
+    await Promise.resolve();
+  });
+});
+
+describe("Arena resnapshots", () => {
+  /** A battle whose sides each worked `steps` steps, one message and one part each. */
+  function worked(steps: number) {
+    const battle = snapshot();
+    battle.runs = ["a", "b"].map((side) => ({
+      id: side,
+      side: side === "a" ? "a" : "b",
+      sessionID: side,
+      descendantSessionIDs: [],
+      worktree: "/tmp/" + side,
+      worktreeName: side,
+      worktreeActive: true,
+      runState: "pending",
+      durationMs: null,
+      selectable: false,
+      applicable: false,
+      canRetry: false,
+      messages: Array.from({ length: steps }, (_, step) => ({
+        id: `m${step}`,
+        sessionID: side,
+        role: "assistant",
+      })),
+      parts: Object.fromEntries(
+        Array.from({ length: steps }, (_, step) => [
+          `m${step}`,
+          [
+            {
+              id: `p${step}`,
+              messageID: `m${step}`,
+              sessionID: side,
+              type: "tool",
+              state: { status: "completed", input: { step } },
+            },
+          ],
+        ]),
+      ),
+    }));
+    return battle;
+  }
+  const decoded = (battle: ArenaSnapshot): ArenaSnapshot => JSON.parse(JSON.stringify(battle));
+  /** How many parts of `next` are not objects `previous` already held. */
+  function replacedParts(previous: ArenaSnapshot | undefined, next: ArenaSnapshot | undefined) {
+    const held = new Set(
+      (previous?.runs ?? []).flatMap((run) => Object.values(run.parts ?? {}).flat()),
+    );
+    return (next?.runs ?? [])
+      .flatMap((run) => Object.values(run.parts ?? {}).flat())
+      .filter((part) => !held.has(part)).length;
+  }
+
+  it("keeps what is on screen when a battle action or a return resubscribes", async () => {
+    // The stream query turns structural sharing off (use-arena-stream.ts).
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = ["arena", "session", "server", "agent"];
+    const shown = () => queryClient.getQueryData<ArenaSnapshot>(queryKey);
+    const client = new Client();
+    const battle = worked(500);
+    const stream = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    let off = stream.retain();
+    await Promise.resolve();
+    client.emit({ generation: "g", sequence: 1, frame: { kind: "snapshot", snapshot: battle } });
+    const onScreen = shown();
+    expect(onScreen).toBe(battle);
+
+    // A battle action pauses the stream; its new subscription starts with a full snapshot.
+    stream.pause()();
+    const again = decoded(battle);
+    expect(replacedParts(onScreen, again)).toBe(1_000);
+    client.emit({
+      generation: "action",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: again },
+    });
+    expect(replacedParts(onScreen, shown())).toBe(0);
+    expect(shown()).toBe(onScreen);
+
+    // Hiding the chat drops the subscription; the one that opens on return reads the screen.
+    off();
+    await Promise.resolve();
+    const reopened = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    expect(reopened).not.toBe(stream);
+    off = reopened.retain();
+    await Promise.resolve();
+    const returned = decoded(battle);
+    const failed = {
+      id: "p7",
+      messageID: "m7",
+      sessionID: "a",
+      type: "tool",
+      state: { status: "error" },
+    };
+    returned.runs[0].parts = { ...returned.runs[0].parts, m7: [failed] };
+    client.emit({
+      generation: "back",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: returned },
+    });
+    expect(replacedParts(onScreen, shown())).toBe(1);
+    expect(shown()).toStrictEqual(returned);
+    expect(shown()?.runs[1]).toBe(onScreen?.runs[1]);
     off();
     await Promise.resolve();
   });

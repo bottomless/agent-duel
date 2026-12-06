@@ -42,6 +42,8 @@ export function useArenaStream(serverId: string, agentId: string, turnId?: strin
       : ["arena", "session", serverId, agentId],
     pushEvent: "arena.stream.update",
     enabled: false,
+    // Writers keep unchanged objects by ID (reconcileArenaSnapshot); comparing here would walk the
+    // whole battle on every packet and match messages by position.
     structuralSharing: false,
   });
   return {

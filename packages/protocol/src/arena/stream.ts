@@ -156,6 +156,137 @@ function applyRunChange(run: ArenaRun, change: Exclude<ArenaChange, { kind: "sta
   }
 }
 
+// Past this many objects and arrays, or this deep, a value counts as changed: a needless redraw of
+// one row costs less than the walk, and a row kept on a guess could show stale content.
+const COMPARE_NODE_LIMIT = 20_000;
+const COMPARE_DEPTH_LIMIT = 64;
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (!isRecord(value)) return false;
+  const prototype: unknown = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+interface CompareBudget {
+  nodes: number;
+}
+
+/** JSON equality with key order, within a budget; anything else, or over budget, is unequal. */
+function sameWithin(a: unknown, b: unknown, budget: CompareBudget, depth: number): boolean {
+  if (a === b) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
+  budget.nodes -= 1;
+  if (budget.nodes < 0 || depth > COMPARE_DEPTH_LIMIT) return false;
+  if (Array.isArray(a) || Array.isArray(b))
+    return Array.isArray(a) && Array.isArray(b) && sameItems(a, b, budget, depth);
+  return isPlainRecord(a) && isPlainRecord(b) && sameFields(a, b, budget, depth);
+}
+
+function sameItems(a: unknown[], b: unknown[], budget: CompareBudget, depth: number): boolean {
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index++)
+    if (!sameWithin(a[index], b[index], budget, depth + 1)) return false;
+  return true;
+}
+
+function sameFields(
+  a: Record<string, unknown>,
+  b: Record<string, unknown>,
+  budget: CompareBudget,
+  depth: number,
+): boolean {
+  const keys = Object.keys(a);
+  const otherKeys = Object.keys(b);
+  if (keys.length !== otherKeys.length) return false;
+  for (let index = 0; index < keys.length; index++) {
+    const key = keys[index];
+    if (key !== otherKeys[index] || !sameWithin(a[key], b[key], budget, depth + 1)) return false;
+  }
+  return true;
+}
+
+function keepSame(previous: unknown, next: unknown): unknown {
+  return sameWithin(previous, next, { nodes: COMPARE_NODE_LIMIT }, 0) ? previous : next;
+}
+
+function idOf(item: unknown): string | undefined {
+  return isRecord(item) && typeof item.id === "string" ? item.id : undefined;
+}
+
+/** `next`, with each item that matches the previous item of its ID swapped for that item. */
+function reuseById(
+  previous: unknown,
+  next: unknown,
+  reuse: (previous: unknown, next: unknown) => unknown,
+): unknown {
+  if (previous === next || !Array.isArray(previous) || !Array.isArray(next))
+    return keepSame(previous, next);
+  const byId = new Map<string, unknown>();
+  for (const item of previous) {
+    const id = idOf(item);
+    if (id !== undefined) byId.set(id, item);
+  }
+  let unchanged = previous.length === next.length;
+  const items = next.map((item, index) => {
+    const id = idOf(item);
+    const match = id === undefined ? previous[index] : byId.get(id);
+    const kept = match === undefined ? item : reuse(match, item);
+    if (kept !== previous[index]) unchanged = false;
+    return kept;
+  });
+  return unchanged ? previous : items;
+}
+
+/** `next`, with each field `reuse` matched to its previous value swapped for that value. */
+function reuseFields<T extends Record<string, unknown>>(
+  previous: T,
+  next: T,
+  reuse: (key: string, previous: unknown, next: unknown) => unknown,
+): T {
+  if (previous === next) return previous;
+  const previousKeys = Object.keys(previous);
+  const keys = Object.keys(next);
+  let unchanged = previousKeys.length === keys.length;
+  const kept: [string, unknown][] = [];
+  for (const [index, key] of keys.entries()) {
+    const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
+    const value = Object.hasOwn(previous, key) ? reuse(key, before, next[key]) : next[key];
+    if (value !== next[key]) kept.push([key, value]);
+    if (previousKeys[index] !== key || value !== before) unchanged = false;
+  }
+  // Every value swapped in equals the one it replaces, so the copy keeps `next`'s shape.
+  return unchanged ? previous : Object.assign({ ...next }, Object.fromEntries(kept));
+}
+
+function reuseRun(previous: unknown, next: unknown): unknown {
+  if (!isPlainRecord(previous) || !isPlainRecord(next)) return keepSame(previous, next);
+  return reuseFields(previous, next, (key, before, after) => {
+    if (key === "messages") return reuseById(before, after, keepSame);
+    if (key !== "parts") return keepSame(before, after);
+    if (!isPlainRecord(before) || !isPlainRecord(after)) return keepSame(before, after);
+    return reuseFields(before, after, (_messageId, list, nextList) =>
+      reuseById(list, nextList, keepSame),
+    );
+  });
+}
+
+/**
+ * `next`, keeping each message, part, run, history item and section of `previous` whose content is
+ * the same, and `previous` itself when nothing changed. A snapshot replaces every object, and a
+ * replaced object redraws its row even when its content is unchanged.
+ */
+export function reconcileArenaSnapshot(
+  previous: ArenaSnapshot | undefined,
+  next: ArenaSnapshot,
+): ArenaSnapshot {
+  if (!previous) return next;
+  return reuseFields(previous, next, (key, before, after) => {
+    if (key === "runs") return reuseById(before, after, reuseRun);
+    if (key === "history") return reuseById(before, after, keepSame);
+    return keepSame(before, after);
+  });
+}
+
 export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[]): ArenaSnapshot {
   let current = snapshot;
   for (const change of changes) {
@@ -185,7 +316,8 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
               },
         );
       }
-      current = { ...next, runs };
+      // Every control change decodes history, turn and chat afresh; keep the ones that held.
+      current = reconcileArenaSnapshot(current, { ...next, runs });
       continue;
     }
     const index = current.runs.findIndex((run) => run.id === change.runId);
