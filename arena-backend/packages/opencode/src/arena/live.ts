@@ -164,6 +164,11 @@ export class ArenaLive {
     if (type === "message.updated") {
       const message = readMessage(properties.info)
       if (message) change = { kind: "message", runId, message }
+      // Core's text parts carry no end time, so a part still streaming is known by its message instead. A
+      // finished message is stored whole; kept here, each of its parts stayed for the rest of the run.
+      if (message && typeof readRecord(message.time)?.completed === "number")
+        for (const part of this.partsFor(runId))
+          if (part.messageID === message.id) this.pending.get(runId)?.delete(part.id)
     } else if (type === "message.part.updated") {
       const part = readPart(publicPart(properties.part))
       if (!part) return
