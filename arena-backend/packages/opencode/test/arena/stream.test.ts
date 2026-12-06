@@ -362,10 +362,11 @@ test("bounds bootstrap event buffering and releases observers on overflow", asyn
   const running = Effect.runPromise(stream.pipe(Stream.runDrain))
   const failure = running.catch((error: unknown) => error)
   await started
-  for (let index = 0; index < 260; index++)
+  // A build caps what it holds by size, not by count (stream-bootstrap.test.ts).
+  for (let index = 0; index < 5; index++)
     live.capture(binding, {
       type: "message.updated",
-      properties: { info: { id: "message-" + index, sessionID: "a" } },
+      properties: { info: { id: "message-" + index, sessionID: "a", note: "x".repeat(1024 * 1024) } },
     })
   release()
   const result = await failure

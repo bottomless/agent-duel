@@ -9,7 +9,9 @@ export type Frame =
 
 interface Source {
   live: ArenaLive
-  read: (full: boolean) => Effect.Effect<ArenaSchema.Snapshot, Error>
+  // A full read calls `found` with the turn it is building as soon as it knows it, so the build
+  // stops holding live changes from other battles in the engine.
+  read: (full: boolean, found?: (turnID: string | undefined) => void) => Effect.Effect<ArenaSchema.Snapshot, Error>
   /** Whether the services it found differ from the ones recorded. */
   discover: Effect.Effect<boolean, Error>
   onChange: (listener: () => void) => () => void
@@ -38,38 +40,89 @@ function key(change: LiveChange): string {
   }
 }
 
+const REMOVED = Symbol("removed")
+
+// A copy of a read's message or part list, indexed by id once, so each change is a lookup rather
+// than a scan and a copy of a list that runs to thousands in a long turn.
+class Records {
+  private readonly items: unknown[]
+  private readonly index = new Map<string, number>()
+  private repeated = false
+  private removed = false
+
+  constructor(items: readonly unknown[]) {
+    this.items = [...items]
+    this.items.forEach((item, position) => {
+      const id = readRecord(item)?.id
+      if (typeof id !== "string") return
+      if (this.index.has(id)) this.repeated = true
+      else this.index.set(id, position)
+    })
+  }
+  put(item: { id: string }) {
+    const position = this.index.get(item.id)
+    if (position !== undefined) {
+      this.items[position] = item
+      return
+    }
+    this.index.set(item.id, this.items.length)
+    this.items.push(item)
+  }
+  remove(id: string) {
+    const position = this.index.get(id)
+    if (position === undefined) return
+    this.index.delete(id)
+    this.removed = true
+    this.items[position] = REMOVED
+    // A read holds each id once; should one repeat, drop its later copies too.
+    if (this.repeated)
+      for (let next = position + 1; next < this.items.length; next++)
+        if (readRecord(this.items[next])?.id === id) this.items[next] = REMOVED
+  }
+  list(): unknown[] {
+    return this.removed ? this.items.filter((item) => item !== REMOVED) : this.items
+  }
+}
+
 export function reconcileBootstrap(
   snapshot: ArenaSchema.Snapshot,
   changes: Iterable<LiveChange>,
   live: ArenaLive,
 ): ArenaSchema.Snapshot {
-  const selected = [...changes]
-  for (const run of snapshot.runs)
-    for (const part of live.partsFor(run.id)) selected.push({ kind: "part", runId: run.id, part })
+  const byRun = new Map<string, LiveChange[]>()
+  function add(change: LiveChange) {
+    const list = byRun.get(change.runId)
+    if (list) list.push(change)
+    else byRun.set(change.runId, [change])
+  }
+  for (const change of changes) add(change)
+  for (const run of snapshot.runs) for (const part of live.partsFor(run.id)) add({ kind: "part", runId: run.id, part })
   const runs = snapshot.runs.map((run) => {
-    let messages = [...(run.messages ?? [])]
+    const selected = byRun.get(run.id)
+    if (!selected) return { ...run, messages: run.messages ?? [], parts: run.parts ?? {} }
+    const messages = new Records(run.messages ?? [])
     const parts: Record<string, readonly unknown[]> = { ...(run.parts ?? {}) }
-    function put(items: readonly unknown[], item: Record<string, unknown>): unknown[] {
-      const index = items.findIndex((value) => readRecord(value)?.id === item.id)
-      const next = [...items]
-      if (index < 0) next.push(item)
-      else next[index] = item
-      return next
+    // By message: its part list, copied and indexed the first time a change touches it.
+    const touched = new Map<string, Records>()
+    function partsOf(messageID: string) {
+      let records = touched.get(messageID)
+      if (!records) {
+        records = new Records(parts[messageID] ?? [])
+        touched.set(messageID, records)
+      }
+      return records
     }
     for (const change of selected) {
-      if (change.runId !== run.id) continue
-      if (change.kind === "message") messages = put(messages, change.message)
-      else if (change.kind === "part")
-        parts[change.part.messageID] = put(parts[change.part.messageID] ?? [], change.part)
+      if (change.kind === "message") messages.put(change.message)
+      else if (change.kind === "part") partsOf(change.part.messageID).put(change.part)
       else if (change.kind === "remove_message") {
-        messages = messages.filter((item) => readRecord(item)?.id !== change.messageId)
+        messages.remove(change.messageId)
+        touched.delete(change.messageId)
         delete parts[change.messageId]
-      } else if (change.kind === "remove_part")
-        parts[change.messageId] = (parts[change.messageId] ?? []).filter(
-          (item) => readRecord(item)?.id !== change.partId,
-        )
+      } else if (change.kind === "remove_part") partsOf(change.messageId).remove(change.partId)
     }
-    return { ...run, messages, parts }
+    for (const [messageID, records] of touched) parts[messageID] = records.list()
+    return { ...run, messages: messages.list(), parts }
   })
   return { ...snapshot, runs, events: [] }
 }
@@ -86,10 +139,13 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
   return Stream.callback<Frame, Error>(
     (queue) =>
       Effect.gen(function* () {
-        const bootstrap = new Map<string, LiveChange>()
+        // Changes that arrive while a snapshot builds, by the record they replace.
+        const bootstrap = new Map<string, { turnID: string; change: LiveNotification["replacement"]; bytes: number }>()
         let pending: LiveChange[] = []
         let pendingBytes = 0
         let building = true
+        // The turn the build reads, once the read has found it. Boxed: a chat without a battle has none.
+        let target: { readonly turnID: string | undefined } | undefined
         let dirty = true
         let revision = 0
         let currentTurn: string | undefined
@@ -113,6 +169,19 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           revision += 1
           active = true
         }
+        function drop(id: string) {
+          const held = bootstrap.get(id)
+          if (!held) return
+          pendingBytes -= held.bytes
+          bootstrap.delete(id)
+        }
+        // The engine has one live feed for every battle. Until the build knows its turn it holds them
+        // all; after, only its own, so another chat's battle cannot overflow this one's build.
+        function aim(turnID: string | undefined) {
+          if (!building) return
+          target = { turnID }
+          for (const [id, held] of bootstrap) if (held.turnID !== turnID) drop(id)
+        }
         function capture(event: LiveNotification) {
           active = true
           if (overflow) return
@@ -120,23 +189,23 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           if (building) {
             // In-progress text already lives in the separate baseline overlay.
             if (event.change.kind === "text") return
-            if (event.replacement.kind === "remove_message") {
-              for (const [id, change] of bootstrap) {
+            if (target && event.turnID !== target.turnID) return
+            const replacement = event.replacement
+            if (replacement.kind === "remove_message") {
+              for (const [id, { change }] of bootstrap) {
                 if (
-                  change.runId === event.replacement.runId &&
+                  change.runId === replacement.runId &&
                   change.kind === "part" &&
-                  change.part.messageID === event.replacement.messageId
-                ) {
-                  pendingBytes -= Buffer.byteLength(JSON.stringify(change))
-                  bootstrap.delete(id)
-                }
+                  change.part.messageID === replacement.messageId
+                )
+                  drop(id)
               }
             }
-            const id = key(event.replacement)
-            const previous = bootstrap.get(id)
-            if (previous) pendingBytes -= Buffer.byteLength(JSON.stringify(previous))
-            bootstrap.set(id, event.replacement)
-            pendingBytes += Buffer.byteLength(JSON.stringify(event.replacement))
+            const id = key(replacement)
+            const bytes = Buffer.byteLength(JSON.stringify(replacement))
+            // Replaced in place: new messages and parts must keep the order they arrived in.
+            pendingBytes += bytes - (bootstrap.get(id)?.bytes ?? 0)
+            bootstrap.set(id, { turnID: event.turnID, change: replacement, bytes })
           } else {
             const change = event.change
             pendingRoots.set(change.runId, event.rootSessionID)
@@ -151,7 +220,9 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
             } else pending.push({ ...change })
             pendingBytes += Buffer.byteLength(JSON.stringify(change))
           }
-          if (pendingBytes > 4 * 1024 * 1024 || bootstrap.size + pending.length > 256) fail()
+          // The build's map holds one entry per changed record, so only its bytes count. Counted
+          // against 256 as well, a slow build of a busy battle failed and started over.
+          if (pendingBytes > 4 * 1024 * 1024 || pending.length > 256) fail()
         }
 
         const off = source.live.subscribe(capture)
@@ -169,12 +240,17 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
 
         const hydrate = Effect.gen(function* () {
           building = true
+          target = undefined
           pending = []
           pendingBytes = 0
           bootstrap.clear()
-          const read = yield* source.read(true)
+          const read = yield* source.read(true, aim)
           if (overflow) return yield* Effect.fail(new Error("Arena bootstrap buffer exceeded"))
-          const snapshot = reconcileBootstrap(read, bootstrap.values(), source.live)
+          const snapshot = reconcileBootstrap(
+            read,
+            Array.from(bootstrap.values(), (held) => held.change),
+            source.live,
+          )
           currentTurn = snapshot.turn?.id
           currentLifecycle = lifecycle(snapshot)
           currentSessions = new Map(snapshot.runs.map((run) => [run.id, run.sessionID]))

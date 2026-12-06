@@ -201,16 +201,10 @@ export class ArenaLive {
         this.dirty()
         return
       }
-      if (previous.type === "reasoning" || previous.type === "thought") {
-        const redacted: LiveChange = { kind: "part", runId, part: previous }
-        this.emit({
-          turnID: binding.turnID,
-          rootSessionID: binding.rootSessionID,
-          change: redacted,
-          replacement: redacted,
-        })
-        return
-      }
+      // Reasoning is redacted, so a delta changes nothing the window shows: the part went out when it
+      // started and goes again when it ends, and a late subscriber reads it from `pending`. Sent again
+      // for every delta, it re-rendered the running pane for nothing throughout a long thought.
+      if (previous.type === "reasoning" || previous.type === "thought") return
       const part = { ...previous, text: previous.text + properties.delta }
       current.set(part.id, part)
       const delta: LiveChange = {

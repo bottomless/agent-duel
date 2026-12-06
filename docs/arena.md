@@ -138,9 +138,15 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
 
 - Omit tool-result attachments, which the app does not display, and history before the run's prompt.
   Each contestant is a fork of the whole chat; sending both complete forks can exceed the daemon's
-  64 MiB socket limit on opening a chat, voting, or replying.
+  64 MiB socket limit on opening a chat, voting, or replying. Read a live root from the prompt on
+  too (`steerTranscript`), or every snapshot and steer action decodes the whole chat and its images.
+  An archive also holds the whole fork, and a side is archived as soon as it finishes, so every
+  later build reads it. Read it through `arena/archived-run.ts`, which decodes each archive once for
+  snapshots and part fetches and cuts it to the turn before blinding.
 - Preview large tool fields and prompt images; fetch their full parts when opened or displayed
-  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too.
+  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too. Read a
+  live part from its own message row (`getPart`), or each photo shown and each call opened decodes
+  the whole chat.
 - Omit stored `events`, which no window reads. Trim the oldest messages once a run's thread exceeds
   8 MiB, and show `activityOmitted` in its pane so the voter knows what is missing.
 - Refuse a response still over half the socket limit with `chat_too_large` or
@@ -162,8 +168,10 @@ An ordinary chat in a folder without Git has no battle to watch. Leave it withou
 disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
 battle still reports stream failures when its repository becomes unavailable.
 
-Begin with a redacted snapshot, reconciled with events received during the read
-and unfinished token text held in memory. Then apply messages and parts by ID.
+Begin with a redacted snapshot, reconciled with the watched turn's events received during the
+read and unfinished token text held in memory. The engine has one live feed for every battle:
+hold only the watched turn's events during the read and cap them by size alone, or a slow read on
+a busy engine fails and starts over. Then apply messages and parts by ID.
 Include each contestant's descendant sessions in both the live feed and transcript snapshots;
 delegated work must remain visible while the parent waits, including after reconnecting or archiving.
 Append text only at its expected UTF-16 offset, batching for at most 100 ms. Keep this

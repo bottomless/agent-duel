@@ -1,5 +1,15 @@
 import { readRecord, withPartPreviews, publicPart } from "./live"
 import { ArenaPrivacy } from "./privacy"
+import type { RunDocument } from "./records"
+
+/**
+ * Where a run's thread starts for `fromPrompt`. A run writes its prompt when it starts, so until then
+ * its root session is only the forked chat (`null`), and the window, which shows nothing before the
+ * start, gets none of it. A run that started without recording a boundary is older.
+ */
+export function promptBoundary(run: Pick<RunDocument, "promptMessageID" | "startedAt">): string | undefined | null {
+  return run.promptMessageID ?? (run.startedAt ? undefined : null)
+}
 
 /**
  * Shared by live snapshots and archives so reconnecting preserves descendant activity and applies
@@ -105,9 +115,10 @@ const ACTIVITY_LIMIT = 8 * 1024 * 1024
  * threads, and past the daemon's limit the window could not load the battle, vote on it or reply to it.
  * Images and large tool fields already go as previews, so only an extreme turn comes near this. It
  * leaves out the oldest messages first, but never the prompt or one the pane still acts on: each
- * session's newest message, which a subagent card reads its state from; a subagent's task call, which
- * places its card; a tool call waiting on a question or permission, which the pane answers inline; and
- * the latest task list. It counts the messages it left out in `activityOmitted` for the pane to say so.
+ * session's newest message, which a subagent card reads its state from; a subagent's `task` or
+ * `subagent` call, which places and names its card and gives it a finished status; a tool
+ * call waiting on a question or permission, which the pane answers inline; and the latest task list.
+ * It counts the messages it left out in `activityOmitted` for the pane to say so.
  */
 export function withinBudget(
   transcript: ReturnType<typeof project>,
@@ -132,7 +143,9 @@ export function withinBudget(
       const record = readRecord(part)
       if (record?.type !== "tool") continue
       const status = readRecord(record.state)?.status
-      if (status === "pending" || status === "running" || record.tool === "task") kept.add(message.id)
+      // OpenCode 1.x names the delegation tool `task`, 2.x `subagent`; the app reads both.
+      const delegation = record.tool === "task" || record.tool === "subagent"
+      if (status === "pending" || status === "running" || delegation) kept.add(message.id)
       // The pane's task list is the latest one the run finished writing.
       if (record.tool === "todowrite" && status === "completed") tasks = message.id
     }
