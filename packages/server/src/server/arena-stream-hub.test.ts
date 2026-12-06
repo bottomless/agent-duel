@@ -1,6 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { ArenaStreamHub } from "./arena-stream-hub.js";
+import { describe, expect, it, vi } from "vitest";
+import { ArenaStreamHub, type ArenaStreamHandle } from "./arena-stream-hub.js";
 import { ArenaLoopbackRequiredError } from "./arena/loopback-required.js";
+import {
+  APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
+  APPLICATION_SOCKET_LEASE_MS,
+} from "./websocket/physical-socket.js";
 import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaStreamFrame, ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
 
@@ -53,9 +57,10 @@ function source() {
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 describe("shared Arena upstream", () => {
-  it("continues resetting other windows when a closed socket rejects reset delivery", async () => {
+  it("continues moving other windows when a closed socket rejects reset delivery", async () => {
     const hub = new ArenaStreamHub();
     const upstream = source();
+    const next = source();
     const received: ArenaStreamPacket[] = [];
     hub.subscribe({
       key: "same",
@@ -67,11 +72,201 @@ describe("shared Arena upstream", () => {
     hub.subscribe({ key: "same", open: upstream.open, deliver: (packet) => received.push(packet) });
     upstream.push({ kind: "snapshot", snapshot: fixture() });
     await settle();
-    expect(() => hub.invalidateBackend("same")).not.toThrow();
+    hub.invalidateBackend("same");
+    const acting = hub.subscribe({ key: "same", open: next.open, deliver: () => {} });
+    expect(() => next.push({ kind: "snapshot", snapshot: fixture() })).not.toThrow();
     await settle();
     expect(received.at(-1)?.frame.kind).toBe("reset");
-    expect(hub.counts()).toEqual({ streams: 0, subscribers: 0, queued: 0, bytes: 0 });
+    expect(hub.counts()).toEqual({ streams: 1, subscribers: 1, queued: 0, bytes: 0 });
     expect(upstream.counts().closed).toBe(1);
+    acting.close();
+  });
+
+  it("leaves other windows on their stream after an action until the target they watch reopens", async () => {
+    const hub = new ArenaStreamHub();
+    const old = source();
+    const turn = source();
+    const next = source();
+    const other: ArenaStreamPacket[] = [];
+    const otherTurn: ArenaStreamPacket[] = [];
+    const kinds = (packets: ArenaStreamPacket[]) => packets.map((packet) => packet.frame.kind);
+    const ack = (handle: ArenaStreamHandle, packets: ArenaStreamPacket[]) =>
+      handle.acknowledge(packets.at(-1)!.generation, packets.at(-1)!.sequence);
+    const watching = hub.subscribe({
+      key: "current",
+      backendKey: "backend",
+      open: old.open,
+      deliver: (packet) => other.push(packet),
+    });
+    const watchingTurn = hub.subscribe({
+      key: "turn",
+      backendKey: "backend",
+      open: turn.open,
+      deliver: (packet) => otherTurn.push(packet),
+    });
+    old.push({ kind: "snapshot", snapshot: fixture() });
+    turn.push({ kind: "snapshot", snapshot: fixture() });
+    await settle();
+    ack(watching, other);
+    ack(watchingTurn, otherTurn);
+
+    hub.invalidateBackend("backend");
+    await settle();
+    // Their streams carry the action's outcome as a state change, as they do one from elsewhere.
+    expect(kinds(other)).toEqual(["snapshot"]);
+    expect(kinds(otherTurn)).toEqual(["snapshot"]);
+    old.push({ kind: "changes", changes: [] });
+    await settle();
+    expect(kinds(other)).toEqual(["snapshot", "changes"]);
+    ack(watching, other);
+
+    // The window that acted reopens the target it paused, from a new upstream and not the cache.
+    const acted: ArenaStreamPacket[] = [];
+    const acting = hub.subscribe({
+      key: "current",
+      backendKey: "backend",
+      open: next.open,
+      deliver: (packet) => acted.push(packet),
+    });
+    expect(next.counts().opened).toBe(1);
+    expect(acted).toEqual([]);
+    const current = fixture();
+    current.chat.canonicalSHA = "after-action";
+    next.push({ kind: "snapshot", snapshot: current });
+    await settle();
+    expect(acted[0]?.frame).toMatchObject({ snapshot: { chat: { canonicalSHA: "after-action" } } });
+
+    // Then the other window watching that target moves to it, and its old upstream closes.
+    expect(kinds(other)).toEqual(["snapshot", "changes", "reset"]);
+    expect(old.counts()).toEqual({ opened: 1, closed: 1 });
+    const rejoined: ArenaStreamPacket[] = [];
+    const moved = hub.subscribe({
+      key: "current",
+      backendKey: "backend",
+      open: old.open,
+      deliver: (packet) => rejoined.push(packet),
+    });
+    expect(rejoined[0]?.frame).toMatchObject({
+      snapshot: { chat: { canonicalSHA: "after-action" } },
+    });
+    expect(old.counts().opened).toBe(1);
+    expect(next.counts().opened).toBe(1);
+
+    // A battle nobody reopened keeps its stream.
+    expect(kinds(otherTurn)).toEqual(["snapshot"]);
+    expect(turn.counts()).toEqual({ opened: 1, closed: 0 });
+    expect(hub.counts()).toMatchObject({ streams: 2, subscribers: 3 });
+    acting.close();
+    moved.close();
+    watchingTurn.close();
+    await settle();
+    expect(hub.counts().streams).toBe(0);
+    expect(next.counts().closed).toBe(1);
+    expect(turn.counts().closed).toBe(1);
+  });
+
+  it("measures a cached snapshot once for any number of joins, and a queued packet once", async () => {
+    const stringify = vi.spyOn(JSON, "stringify");
+    try {
+      const hub = new ArenaStreamHub();
+      const upstream = source();
+      const packets: ArenaStreamPacket[] = [];
+      const handle = hub.subscribe({
+        key: "same",
+        open: upstream.open,
+        deliver: (packet) => packets.push(packet),
+      });
+      upstream.push({ kind: "snapshot", snapshot: fixture() });
+      await settle();
+      for (const canonicalSHA of ["b", "c", "d", "e"]) {
+        const state = fixture();
+        state.chat.canonicalSHA = canonicalSHA;
+        upstream.push({ kind: "changes", changes: [{ kind: "state", snapshot: state }] });
+      }
+      await settle();
+      expect(hub.counts().queued).toBe(4);
+      const joined: ArenaStreamPacket[] = [];
+      for (let window = 0; window < 5; window++)
+        hub.subscribe({
+          key: "same",
+          open: upstream.open,
+          deliver: (packet) => joined.push(packet),
+        });
+      while (packets.length < 5)
+        handle.acknowledge(packets.at(-1)!.generation, packets.at(-1)!.sequence);
+      handle.acknowledge(packets[4]!.generation, packets[4]!.sequence);
+      expect(hub.counts()).toEqual({ streams: 1, subscribers: 6, queued: 0, bytes: 0 });
+
+      const measured = (value: unknown) =>
+        stringify.mock.calls.filter(([argument]) => argument === value).length;
+      expect(joined).toHaveLength(5);
+      const cached = joined[0]!.frame.kind === "snapshot" ? joined[0]!.frame.snapshot : undefined;
+      expect(measured(cached)).toBe(1);
+      expect(packets.slice(1).map(measured)).toEqual([1, 1, 1, 1]);
+    } finally {
+      stringify.mockRestore();
+    }
+  });
+
+  it("waits out a window busy rendering instead of starting it over", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const hub = new ArenaStreamHub();
+      const upstream = source();
+      const packets: ArenaStreamPacket[] = [];
+      const handle = hub.subscribe({
+        key: "same",
+        open: upstream.open,
+        deliver: (packet) => packets.push(packet),
+      });
+      upstream.push({ kind: "snapshot", snapshot: fixture() });
+      await settle();
+      handle.acknowledge(packets[0]!.generation, packets[0]!.sequence);
+      upstream.push({ kind: "changes", changes: [] });
+      await settle();
+      // Rendering the snapshot holds the next acknowledgement; the window still pings, so its
+      // socket stays open and nothing here should start it over.
+      vi.advanceTimersByTime(30_000);
+      expect(packets.map((packet) => packet.frame.kind)).toEqual(["snapshot", "changes"]);
+      expect(upstream.counts()).toEqual({ opened: 1, closed: 0 });
+      handle.acknowledge(packets[1]!.generation, packets[1]!.sequence);
+      upstream.push({ kind: "changes", changes: [] });
+      await settle();
+      expect(packets).toHaveLength(3);
+      handle.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resets a subscription its window stopped reading only after a silent socket would close", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const hub = new ArenaStreamHub();
+      const upstream = source();
+      const packets: ArenaStreamPacket[] = [];
+      hub.subscribe({
+        key: "same",
+        open: upstream.open,
+        deliver: (packet) => packets.push(packet),
+      });
+      upstream.push({ kind: "snapshot", snapshot: fixture() });
+      await settle();
+      // A window that stops responding loses its socket within the lease and its check interval.
+      vi.advanceTimersByTime(
+        APPLICATION_SOCKET_LEASE_MS + APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
+      );
+      expect(packets).toHaveLength(1);
+      vi.advanceTimersByTime(10_000);
+      expect(packets.at(-1)?.frame).toMatchObject({
+        kind: "reset",
+        reason: "Arena receiver stopped acknowledging updates",
+      });
+      await settle();
+      expect(upstream.counts()).toEqual({ opened: 1, closed: 1 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("starts every window over instead of handing a late one a cache past the window limit", async () => {
