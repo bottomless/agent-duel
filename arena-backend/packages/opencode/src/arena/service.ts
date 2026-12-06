@@ -13116,7 +13116,7 @@ export const layer: Layer.Layer<
         }
         if (!recorder) return yield* Effect.fail(new Error("Arena recorder unavailable"))
         const live = recorder.live
-        const read = (full: boolean) =>
+        const read = (full: boolean, found?: (turnID: string | undefined) => void) =>
           Effect.gen(function* () {
             const chat = yield* promise(() => store.chatForSession(rawSessionID))
             if (!chat) return yield* Effect.fail(new Error("Arena chat unavailable"))
@@ -13134,6 +13134,8 @@ export const layer: Layer.Layer<
               )
             )
               return yield* Effect.fail(new Error("Arena turn does not belong to this session"))
+            // Before the slow part: the stream then holds only this turn's changes while the threads load.
+            found?.(current.turn?._id)
             return yield* projectSnapshot(current, full ? -1 : 0, { controlsOnly: !full, discoverServices: false })
           })
         // The branch answer the poll last ran a full inspection for. Boxed, because a detached

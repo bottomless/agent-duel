@@ -168,8 +168,10 @@ An ordinary chat in a folder without Git has no battle to watch. Leave it withou
 disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
 battle still reports stream failures when its repository becomes unavailable.
 
-Begin with a redacted snapshot, reconciled with events received during the read
-and unfinished token text held in memory. Then apply messages and parts by ID.
+Begin with a redacted snapshot, reconciled with the watched turn's events received during the
+read and unfinished token text held in memory. The engine has one live feed for every battle:
+hold only the watched turn's events during the read and cap them by size alone, or a slow read on
+a busy engine fails and starts over. Then apply messages and parts by ID.
 Include each contestant's descendant sessions in both the live feed and transcript snapshots;
 delegated work must remain visible while the parent waits, including after reconnecting or archiving.
 Append text only at its expected UTF-16 offset, batching for at most 100 ms. Keep this
