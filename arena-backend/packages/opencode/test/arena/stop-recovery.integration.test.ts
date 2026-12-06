@@ -271,6 +271,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             }),
           children: () => Effect.succeed([]),
           messages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
+          projectMessages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
           canonicalMessages: () => Effect.succeed([]),
           pending: () => Effect.succeed([]),
           deliverPending: () => Effect.succeed(0),

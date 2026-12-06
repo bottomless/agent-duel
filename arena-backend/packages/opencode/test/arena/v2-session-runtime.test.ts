@@ -30,6 +30,8 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
 import type { Tool } from "@opencode/schema/tool"
 import {
+  MessageID as ArenaMessageID,
+  MoveSessionService,
   Session as ArenaSession,
   SessionPrompt as ArenaPrompt,
   SessionStatus as ArenaStatus,
@@ -38,6 +40,9 @@ import {
   sessionNode,
   statusNode,
 } from "../../src/arena/session-runtime"
+import { forkSessionInto } from "../../src/arena/fork"
+import { InstanceStore } from "../../src/project/instance-store"
+import { Git } from "../../src/git"
 import {
   ARENA_SENT_AT,
   CONTINUE_AFTER_INCOMPLETE_STREAM,
@@ -877,6 +882,151 @@ describe("Arena V2 native session storage", () => {
             : [],
         ),
       ).toEqual([["ran ls /side"], ["ran cat /side/a"], ["ran pwd"]])
+    }),
+  )
+
+  it.effect("writes a screenshot the prune clears once, leaving the rows two writes left", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const arena = yield* ArenaSession
+      const database = yield* Database.Service
+      const source = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/repo") }),
+      })
+      const shot = (id: string, base64: string) => ({
+        type: "tool" as const,
+        id,
+        name: "read",
+        state: {
+          status: "completed" as const,
+          input: { path: "/repo/shot.png" },
+          content: [
+            { type: "text" as const, text: "Image read successfully" },
+            {
+              type: "file" as const,
+              uri: `data:image/png;base64,${base64}`,
+              mime: "image/png",
+              name: "/repo/shot.png",
+            },
+          ],
+        },
+        time: { created: at, ran: at, completed: at },
+      })
+      const assistant = (id: string, content: SessionMessage.AssistantContent[]): SessionMessage.Assistant => ({
+        id: SessionMessage.ID.make(id),
+        type: "assistant",
+        agent: Agent.ID.make("build"),
+        model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+        content,
+        time: { created: at, completed: at },
+        finish: "tool-calls",
+      })
+      const user = (id: string, text: string): SessionMessage.User => ({
+        id: SessionMessage.ID.make(id),
+        type: "user",
+        text,
+        time: { created: at },
+      })
+      // The earlier screenshot is before the turn boundary, so the copy clears it; the later one keeps its image.
+      const history = [
+        user("msg_shot_ask", "Look at /repo/shot.png"),
+        assistant("msg_shot_old", [shot("call_old", "T0xE")]),
+        user("msg_shot_turn", "Look again"),
+        assistant("msg_shot_new", [shot("call_new", "TkVX")]),
+      ]
+      for (const [seq, message] of history.entries()) yield* seedGraftMessage({ sessionID: source.id, seq, message })
+
+      const written: SessionMessage.Info[] = []
+      const recording = {
+        ...arena,
+        updateCanonicalMessage: (input: { sessionID: Session.ID; message: SessionMessage.Info }) => {
+          written.push(input.message)
+          return arena.updateCanonicalMessage(input)
+        },
+      }
+      // The order before this change: the rewritten row first, then its parts on top of the stored row.
+      const twoWrites = {
+        ...recording,
+        updateParts: (
+          parts: Parameters<typeof arena.updateParts>[0],
+          bases?: ReadonlyMap<string, SessionMessage.Info>,
+        ) =>
+          Effect.gen(function* () {
+            for (const base of bases?.values() ?? []) {
+              const owner = parts.find((part) => String(part.messageID) === String(base.id))!
+              yield* recording.updateCanonicalMessage({
+                sessionID: Session.ID.make(String(owner.sessionID)),
+                message: base,
+              })
+            }
+            yield* arena.updateParts(parts)
+          }),
+      }
+      const fork = (session: typeof arena) =>
+        forkSessionInto({
+          sessionID: source.id,
+          destination: "/side",
+          moveSession: false,
+          roots: { canonical: "/repo", worktree: "/side" },
+          pathMode: "transcript",
+          pruneToolOutputBefore: ArenaMessageID.make("msg_shot_turn"),
+          expireReasoning: true,
+          part: (part) => part,
+        }).pipe(
+          Effect.provideService(ArenaSession, session),
+          Effect.provideService(MoveSessionService, { moveSession: () => Effect.void }),
+          Effect.provideService(InstanceStore.Service, { provide: (_input, effect) => effect } as never),
+          Effect.provideService(Git.Service, {} as never),
+        )
+      const rows = (sessionID: string) =>
+        Effect.gen(function* () {
+          const id = Session.ID.make(sessionID)
+          const messages = yield* database.db
+            .select()
+            .from(SessionMessageTable)
+            .where(eq(SessionMessageTable.session_id, id))
+            .orderBy(SessionMessageTable.seq)
+            .all()
+          const parts = yield* database.db
+            .select()
+            .from(SessionPartTable)
+            .where(eq(SessionPartTable.session_id, id))
+            .orderBy(SessionPartTable.message_id, SessionPartTable.ordinal)
+            .all()
+          let text = JSON.stringify({
+            messages: messages.map(({ time_updated: _, ...row }) => row),
+            // A part row's times say when it was written, which differs between the two forks.
+            parts: parts.map(({ time_created: _, time_updated: __, ...row }) => row),
+          })
+          for (const message of messages) text = text.replaceAll(message.id, `message_${message.seq}`)
+          return text.replaceAll(sessionID, "copy")
+        })
+
+      const once = yield* fork(recording)
+      const onceWrites = written.splice(0)
+      const twice = yield* fork(twoWrites)
+      expect(written.some((message) => JSON.stringify(message).includes("T0xE"))).toBe(true)
+      expect(onceWrites.some((message) => JSON.stringify(message).includes("T0xE"))).toBe(false)
+      expect(yield* rows(String(once.id))).toEqual(yield* rows(String(twice.id)))
+
+      const copy = yield* arena.canonicalMessages(Session.ID.make(String(once.id)))
+      const results = copy.flatMap((message) =>
+        message.type === "assistant"
+          ? message.content.flatMap((item) =>
+              item.type === "tool" && item.state.status === "completed" ? [[item.state.input, item.state.content]] : [],
+            )
+          : [],
+      )
+      expect(results).toEqual([
+        [{ path: "/side/shot.png" }, [{ type: "text", text: "[Old tool result content cleared]" }]],
+        [
+          { path: "/side/shot.png" },
+          [
+            { type: "text", text: "Image read successfully" },
+            { type: "file", uri: "data:image/png;base64,TkVX", mime: "image/png", name: "/side/shot.png" },
+          ],
+        ],
+      ])
     }),
   )
 

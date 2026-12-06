@@ -84,6 +84,11 @@ export interface SessionInterface {
   readonly create: (input?: SessionCreateInput) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly children: (parentID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo[], Error>
   readonly messages: (input: { readonly sessionID: SessionSchema.ID }) => Effect.Effect<ArenaTranscript, Error>
+  /** The transcript `messages` would read once the session's canonical rows are `messages`. Writes nothing. */
+  readonly projectMessages: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly messages: readonly SessionMessage.Info[]
+  }) => Effect.Effect<ArenaTranscript, Error>
   readonly canonicalMessages: (sessionID: SessionSchema.ID) => Effect.Effect<readonly SessionMessage.Info[], Error>
   /**
    * Input Core holds in the session inbox until the runner promotes it at a step boundary, such as
@@ -121,8 +126,14 @@ export interface SessionInterface {
     readonly message: SessionMessage.Info
   }) => Effect.Effect<SessionMessage.Info, Error>
   readonly updatePart: (part: ArenaPart) => Effect.Effect<ArenaPart, Error>
-  /** `updatePart` for many parts, with one read and one write per message instead of one per part. */
-  readonly updateParts: (parts: readonly ArenaPart[]) => Effect.Effect<void, Error>
+  /**
+   * `updatePart` for many parts, with one read and one write per message instead of one per part.
+   * A message in `bases`, by ID, takes the parts on top of that version instead of its stored row.
+   */
+  readonly updateParts: (
+    parts: readonly ArenaPart[],
+    bases?: ReadonlyMap<string, SessionMessage.Info>,
+  ) => Effect.Effect<void, Error>
   readonly removeMessage: (input: {
     readonly sessionID: SessionSchema.ID
     readonly messageID: SessionV1.MessageID
@@ -502,8 +513,15 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
 
       const messages = Effect.fn("ArenaSession.messages")(function* (input: { readonly sessionID: SessionSchema.ID }) {
         const canonical = yield* sessions.messages({ ...input, order: "asc" })
+        return yield* projectMessages({ sessionID: input.sessionID, messages: canonical })
+      })
+
+      const projectMessages = Effect.fn("ArenaSession.projectMessages")(function* (input: {
+        readonly sessionID: SessionSchema.ID
+        readonly messages: readonly SessionMessage.Info[]
+      }) {
         const info = yield* sessions.get(input.sessionID)
-        return project(canonical, input.sessionID, info.model, info.agent)
+        return project(input.messages, input.sessionID, info.model, info.agent)
       })
 
       const pending = Effect.fn("ArenaSession.pending")(function* (input: { readonly sessionID: SessionSchema.ID }) {
@@ -617,11 +635,20 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         return input.message
       })
 
-      /** Writes parts of one message: one read of it, and one content event or row write. */
-      const updateMessageParts = Effect.fnUntraced(function* (parts: readonly ArenaPart[]) {
+      /**
+       * Writes parts of one message: one read of it, and one content event or row write. An assistant
+       * `base` stands in for the stored row; its content goes out with the parts, the rest of the row stays.
+       */
+      const updateMessageParts = Effect.fnUntraced(function* (
+        parts: readonly ArenaPart[],
+        base?: SessionMessage.Info,
+      ) {
         const first = parts[0]
         if (!first) return
-        const current = yield* getCanonical(currentSessionID(first.sessionID), currentMessageID(first.messageID))
+        const current =
+          base?.type === "assistant"
+            ? base
+            : yield* getCanonical(currentSessionID(first.sessionID), currentMessageID(first.messageID))
         const position = (part: ArenaPart) => Number(part.id.slice(part.id.lastIndexOf("_") + 1))
         if (current.type === "assistant") {
           const content = [...current.content]
@@ -662,7 +689,10 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         return part
       })
 
-      const updateParts = Effect.fn("ArenaSession.updateParts")(function* (parts: readonly ArenaPart[]) {
+      const updateParts = Effect.fn("ArenaSession.updateParts")(function* (
+        parts: readonly ArenaPart[],
+        bases?: ReadonlyMap<string, SessionMessage.Info>,
+      ) {
         const byMessage = new Map<string, ArenaPart[]>()
         for (const part of parts) {
           const key = `${part.sessionID}/${part.messageID}`
@@ -670,7 +700,8 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           if (group) group.push(part)
           else byMessage.set(key, [part])
         }
-        for (const group of byMessage.values()) yield* updateMessageParts(group)
+        for (const group of byMessage.values())
+          yield* updateMessageParts(group, bases?.get(String(group[0]!.messageID)))
       })
 
       const copyMessage = Effect.fn("ArenaSession.copyMessage")(function* (input: {
@@ -770,6 +801,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         children: (parentID) =>
           normalizeError(sessions.list({ parentID }).pipe(Effect.map((result) => result.data.map(projectSession)))),
         messages: (input) => normalizeError(messages(input)),
+        projectMessages: (input) => normalizeError(projectMessages(input)),
         canonicalMessages: (sessionID) => normalizeError(sessions.messages({ sessionID, order: "asc" })),
         pending: (input) => normalizeError(pending(input)),
         cancelPending: (input) => normalizeError(cancelPending(input)),
@@ -787,7 +819,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         updateMessage: (message) => normalizeError(updateMessage(message)),
         updateCanonicalMessage: (input) => normalizeError(updateCanonicalMessage(input)),
         updatePart: (part) => normalizeError(updatePart(part)),
-        updateParts: (parts) => normalizeError(updateParts(parts)),
+        updateParts: (parts, bases) => normalizeError(updateParts(parts, bases)),
         removeMessage: (input) =>
           normalizeError(
             Effect.gen(function* () {

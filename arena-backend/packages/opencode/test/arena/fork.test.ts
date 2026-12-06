@@ -72,6 +72,8 @@ async function fork(
   const moved: unknown[] = []
   const created: unknown[] = []
   const canonical: unknown[] = []
+  const transcript = () =>
+    copies.ids.map((id) => ({ info: { ...info, id }, parts: id === copies.boundary ? [] : parts }))
   const user = {
     type: "user",
     id: targetMessageID,
@@ -110,10 +112,8 @@ async function fork(
               Effect.sync(() => {
                 canonical.push(input.message)
               }),
-            messages: () =>
-              Effect.succeed(
-                copies.ids.map((id) => ({ info: { ...info, id }, parts: id === copies.boundary ? [] : parts })),
-              ),
+            messages: () => Effect.succeed(transcript()),
+            projectMessages: () => Effect.succeed(transcript()),
             updatePart: (part) =>
               Effect.sync(() => {
                 written.push(part)
