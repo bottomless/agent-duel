@@ -277,22 +277,26 @@ function reuseById(
   return unchanged ? previous : items;
 }
 
-/** `next`, with each field `reuse` matched to its previous value swapped for that value. */
+/**
+ * `next`, with each field `reuse` matched to its previous value swapped for that value. Field order
+ * does not count here: these fields are read by name, and a run a state change rebuilt holds its
+ * thread after its status while every parsed frame holds it before.
+ */
 function reuseFields<T extends Record<string, unknown>>(
   previous: T,
   next: T,
   reuse: (key: string, previous: unknown, next: unknown) => unknown,
 ): T {
   if (previous === next) return previous;
-  const previousKeys = Object.keys(previous);
   const keys = Object.keys(next);
-  let unchanged = previousKeys.length === keys.length;
+  let unchanged = Object.keys(previous).length === keys.length;
   const kept: [string, unknown][] = [];
-  for (const [index, key] of keys.entries()) {
-    const before = Object.hasOwn(previous, key) ? previous[key] : undefined;
-    const value = Object.hasOwn(previous, key) ? reuse(key, before, next[key]) : next[key];
+  for (const key of keys) {
+    const had = Object.hasOwn(previous, key);
+    const before = had ? previous[key] : undefined;
+    const value = had ? reuse(key, before, next[key]) : next[key];
     if (value !== next[key]) kept.push([key, value]);
-    if (previousKeys[index] !== key || value !== before) unchanged = false;
+    if (!had || value !== before) unchanged = false;
   }
   // Every value swapped in equals the one it replaces, so the copy keeps `next`'s shape.
   return unchanged ? previous : Object.assign({ ...next }, Object.fromEntries(kept));

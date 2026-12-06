@@ -482,6 +482,24 @@ describe("Arena state changes", () => {
     expect(next.turn).toBe(after.turn);
     expect(applyArenaChanges(next, [{ kind: "state", snapshot: control(next) }])).toBe(next);
   });
+
+  it("keeps a run a state change touched when a resnapshot repeats it", () => {
+    // The daemon parses every frame, which puts a run's fields in schema order: the thread before
+    // the live status, permissions and questions.
+    const live = battle(3);
+    for (const run of live.runs)
+      Object.assign(run, { status: "busy", permissions: [], questions: [] });
+    const before = ArenaSnapshotSchema.parse(live);
+    const state = ArenaSnapshotSchema.parse(control(before));
+    state.runs[1].status = "idle";
+    const after = applyArenaChanges(before, [{ kind: "state", snapshot: state }]);
+    expect(after.runs[1].status).toBe("idle");
+
+    const fresh = ArenaSnapshotSchema.parse(clone(after));
+    const reconciled = reconcileArenaSnapshot(after, fresh);
+    expect(reconciled.runs[1]).toBe(after.runs[1]);
+    expect(reconciled).toBe(after);
+  });
 });
 
 describe("mergeArenaAnswer", () => {
