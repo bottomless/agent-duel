@@ -76,10 +76,22 @@ vi.mock("@/components/question-form-card", () => ({
   QuestionFormCard: () => <div data-testid="pending-question" />,
 }));
 vi.mock("@/components/markdown/renderer", () => ({ MarkdownRenderer: () => null }));
-vi.mock("./permission", () => ({
-  ArenaPermissionCard: () => null,
-  arenaPendingPermissions: () => [],
-}));
+// The real pending list, read from the run; the card answers once when pressed.
+vi.mock("./permission", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./permission")>();
+  const { useCallback: useCardCallback } = await import("react");
+  function ArenaPermissionCard({
+    permission,
+    onRespond,
+  }: {
+    permission: ArenaPendingPermission;
+    onRespond: (permission: ArenaPendingPermission, response: ArenaPermissionReply) => void;
+  }) {
+    const allowOnce = useCardCallback(() => onRespond(permission, "once"), [onRespond, permission]);
+    return <button type="button" data-testid="pending-permission" onClick={allowOnce} />;
+  }
+  return { ...actual, ArenaPermissionCard };
+});
 vi.mock("./task-progress-card", () => ({ ArenaTaskProgressCard: () => null }));
 vi.mock("./prompt-attachment-pills", () => ({ arenaMessageAttachmentPills: () => [] }));
 vi.mock("./run-turns", () => ({
@@ -336,6 +348,62 @@ describe("a running pane taking a packet", () => {
     act(() => view.rerender(pane(only(snapshot))));
 
     expect(view.getByTestId("pending-question")).toBeTruthy();
+  });
+
+  it("turns an unchanged call into its permission card when the permission arrives", () => {
+    const run = longRun();
+    const edit = {
+      id: "edit",
+      callID: "edit",
+      type: "tool",
+      tool: "edit",
+      state: { status: "running", input: { filePath: `${WORKTREE}/src/app.ts` } },
+    };
+    let snapshot = battle({
+      ...run,
+      messages: [
+        ...(run.messages ?? []),
+        { id: "m-edit", role: "assistant", sessionID: "session-b" },
+      ],
+      parts: { ...run.parts, "m-edit": [edit] },
+    });
+    const view = render(pane(only(snapshot)));
+    expect(view.queryByTestId("pending-permission")).toBeNull();
+    expect(drawn.tools).toContain("edit");
+
+    const { messages: _messages, parts: _parts, ...state } = only(snapshot);
+    const change: ArenaChange = {
+      kind: "state",
+      snapshot: {
+        ...snapshot,
+        runs: [
+          {
+            ...state,
+            permissions: [
+              {
+                id: "permission",
+                permission: "edit",
+                patterns: ["src/app.ts"],
+                tool: { callID: "edit" },
+              },
+            ],
+          },
+        ],
+      },
+    };
+    snapshot = applyArenaChanges(snapshot, [change]);
+    expect(only(snapshot).parts?.["m-edit"]?.[0]).toBe(edit);
+    clearDrawn();
+    act(() => view.rerender(pane(only(snapshot))));
+
+    // The call waiting on the answer draws as the card, not as its tool row.
+    expect(drawn.tools).not.toContain("edit");
+    act(() => view.getByTestId("pending-permission").click());
+    expect(respond).toHaveBeenCalledWith(
+      only(snapshot),
+      { id: "permission", permission: "edit", patterns: ["src/app.ts"], toolCallId: "edit" },
+      "once",
+    );
   });
 
   it("keeps a subagent's row moving while its own parts stream", () => {
