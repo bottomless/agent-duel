@@ -22,6 +22,7 @@ import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } f
 import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
 import {
   canCompactHistory,
+  repliedSinceCheckpoint,
   compactionResponse,
   classification,
   promptCacheKey,
@@ -358,11 +359,37 @@ function install(context: Context, options: InstalledOptions) {
     // holds none between requests. Reloading the stored history in `model.request` would re-read every image since the
     // checkpoint on each request, every few seconds for a request waiting out an outage.
     const compactionOffers = new Map<string, boolean>()
+    // Core leaves a reply with nothing to replay out of the request: an empty one, or a failed one with no local call
+    // that ran. It still answered the input before it, which compaction can then summarize. Only a request that shows
+    // no reply and carries more than one input reads the stored history for it, once per first and newest input: a
+    // retry rebuilds the same request, and a checkpoint replaces the first one while it can keep the newest.
+    const storedOffers = new Map<string, { readonly inputs: string; readonly offer: boolean }>()
+    const compactionOffer = (sessionID: Session.ID, messages: readonly Message[]) =>
+      Effect.suspend(() => {
+        const key = String(sessionID)
+        const ids = messages.flatMap((message) =>
+          message.role === "user" && message.id !== undefined ? [message.id] : [],
+        )
+        const replied = canCompactHistory(messages)
+        if (replied || ids.length < 2) {
+          storedOffers.delete(key)
+          return Effect.succeed(replied)
+        }
+        const inputs = `${ids[0]} ${ids.at(-1)}`
+        const known = storedOffers.get(key)
+        if (known?.inputs === inputs) return Effect.succeed(known.offer)
+        return context.session.context({ sessionID }).pipe(
+          Effect.map(repliedSinceCheckpoint),
+          Effect.tap((offer) => Effect.sync(() => storedOffers.set(key, { inputs, offer }))),
+          Effect.orElseSucceed(() => false),
+        )
+      })
     yield* context.session.hook(
       "context",
       (event) =>
         // Read before the rewrites below, which can drop a reply.
-        Effect.sync(() => compactionOffers.set(String(event.sessionID), canCompactHistory(event.messages))).pipe(
+        compactionOffer(event.sessionID, event.messages).pipe(
+          Effect.map((offer) => compactionOffers.set(String(event.sessionID), offer)),
           Effect.andThen(ensureAssignment(context, options, String(event.sessionID))),
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),

@@ -171,6 +171,18 @@ export function canCompactHistory(messages: readonly { readonly role: string; re
   return messages.some((message) => message.role === "assistant" && message.id !== undefined)
 }
 
+/** Whether the stored history holds a settled model reply newer than its latest completed checkpoint. */
+export function repliedSinceCheckpoint(
+  messages: readonly { readonly type: string; readonly status?: string; readonly finish?: string }[],
+) {
+  const last = messages.findLast(
+    (message) =>
+      (message.type === "assistant" && message.finish !== undefined) ||
+      (message.type === "compaction" && message.status === "completed"),
+  )
+  return last?.type === "assistant"
+}
+
 /** Translate only the control plane's neutral refusal into Core's native overflow recovery signal. */
 export async function compactionResponse(
   response: Response,

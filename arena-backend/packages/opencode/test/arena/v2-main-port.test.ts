@@ -16,7 +16,7 @@ import type { Session } from "@opencode/schema/session"
 import type { PromptInput } from "@opencode/schema/prompt-input"
 import { AssignmentRegistry } from "@/arena/proxy"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime/plugin"
-import { canCompactHistory, compactionResponse } from "@/arena/engine-runtime/request"
+import { canCompactHistory, compactionResponse, repliedSinceCheckpoint } from "@/arena/engine-runtime/request"
 import {
   compactionRequiredError,
   networkUnavailableError,
@@ -213,8 +213,9 @@ test.each([false, true])(
     )
     const primary = calls.filter((call) => call.kind === "generation")
     expect(primary.map((call) => call.offer)).toEqual([null, "auto", "auto", "auto", "auto", null])
-    // The offer comes from the request's own messages, so the plugin never reloads the history.
-    expect(historyLoads).toBe(0)
+    // The offer comes from the request's own messages. Only the request after the summary shows no reply, so the plugin
+    // reads the stored history once.
+    expect(historyLoads).toBe(1)
     expect(calls.filter((call) => call.kind === "compaction").map((call) => call.offer)).toEqual([null, null])
     // A savings refusal still fits the window, so the first summary reads the conversation as it is. A provider's own
     // refusal goes out as shortened text, without the assistant turns.
@@ -253,6 +254,60 @@ test("a request waiting out an outage keeps its compaction offer without reloadi
   expect(offers).toEqual([null, null, "auto", "auto"])
   expect(historyLoads).toBe(0)
 })
+
+test.each(["empty", "filtered"] as const)(
+  "a follow-up at the hard edge compacts after an earlier %s reply the request leaves out",
+  async (mode) => {
+    const offers: (string | null)[] = []
+    let summaries = 0
+    const { historyLoads } = await runner(
+      async (request) => {
+        const kind = request.headers.get("x-arena-generation-classification")
+        if (kind === "utility") return reply("Title")
+        if (kind === "compaction") {
+          summaries++
+          return reply(summary)
+        }
+        offers.push(request.headers.get("x-arena-compaction"))
+        // Core replays neither an empty reply nor a failed one with no local call that ran.
+        if (offers.length === 1)
+          return mode === "empty"
+            ? reply("")
+            : new Response(
+                [
+                  { delta: { content: "A partial answer" }, finish_reason: null },
+                  { delta: {}, finish_reason: "content_filter" },
+                ]
+                  .map(
+                    (choice) => `data: ${JSON.stringify({ id: "response", choices: [{ index: 0, ...choice }] })}\n\n`,
+                  )
+                  .join("") + "data: [DONE]\n\n",
+                { headers: { "content-type": "text/event-stream" } },
+              )
+        // The follow-up crosses the endpoint's hard edge, which the control plane refuses marked or not.
+        if (offers.length === 2) return refusal(true)
+        return reply("Finished")
+      },
+      async (sessions, id) => {
+        await prompt(sessions, id, "Earlier exchange")
+        await prompt(sessions, id, "Follow-up past the hard edge")
+        const messages = await Effect.runPromise(sessions.messages({ sessionID: id, order: "asc" }))
+        expect(messages.filter((message) => message.type === "assistant").map((message) => message.finish)).toEqual([
+          mode === "empty" ? "stop" : "content-filter",
+          "stop",
+        ])
+        expect(messages.filter((message) => message.type === "assistant").at(-1)).toMatchObject({
+          content: [{ type: "text", text: "Finished" }],
+        })
+      },
+    )
+    // The stored reply answered the earlier prompt, so that exchange can be summarized. The request after the
+    // summary has nothing older left to shrink. Neither request shows a reply, so each reads the stored history once.
+    expect(offers).toEqual([null, "auto", null])
+    expect(summaries).toBe(1)
+    expect(historyLoads).toBe(2)
+  },
+)
 
 test("first-request and post-summary hard refusals fail neutrally without another compaction", async () => {
   for (const afterSummary of [false, true]) {
@@ -406,6 +461,18 @@ test("only the exact neutral 413 is converted and history eligibility stops at a
   ).toBe(true)
   // Core adds its step-limit instruction as an assistant message without an ID.
   expect(canCompactHistory([next, Message.assistant(MAX_STEPS_PROMPT)])).toBe(false)
+  // The stored history counts a settled reply the request left out, but not one older than the checkpoint.
+  expect(repliedSinceCheckpoint([{ type: "user" }, { type: "assistant", finish: "error" }, { type: "user" }])).toBe(
+    true,
+  )
+  expect(
+    repliedSinceCheckpoint([
+      { type: "assistant", finish: "stop" },
+      { type: "compaction", status: "completed" },
+      { type: "assistant" },
+      { type: "user" },
+    ]),
+  ).toBe(false)
 })
 
 test("native shell refuses retired ports and hosts for contestants and descendants before execution", async () => {
