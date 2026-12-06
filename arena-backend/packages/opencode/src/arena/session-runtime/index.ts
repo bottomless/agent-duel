@@ -774,13 +774,18 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         pending: (input) => normalizeError(pending(input)),
         cancelPending: (input) => normalizeError(cancelPending(input)),
         deliverPending: (sessionID) => normalizeError(deliverPending(sessionID)),
+        // A pane fetches every photo it shows and each tool call opened, and a contestant root is a
+        // fork of the whole chat, so this reads the one row: a part is projected from its own message
+        // alone. The session's model and agent only fill in the message's info, which is not returned.
         getPart: (input) =>
           normalizeError(
             Effect.gen(function* () {
-              const transcript = yield* messages({ sessionID: input.sessionID })
-              return transcript
-                .find((entry) => entry.info.id === input.messageID)
-                ?.parts.find((part) => part.id === input.partID)
+              const message = yield* sessions.message({
+                sessionID: input.sessionID,
+                messageID: currentMessageID(input.messageID),
+              })
+              if (!message) return undefined
+              return project([message], input.sessionID)[0]?.parts.find((part) => part.id === input.partID)
             }),
           ),
         fork: (input) => normalizeError(fork(input)),

@@ -141,7 +141,9 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
   64 MiB socket limit on opening a chat, voting, or replying. Read a live root from the prompt on
   too (`steerTranscript`), or every snapshot and steer action decodes the whole chat and its images.
 - Preview large tool fields and prompt images; fetch their full parts when opened or displayed
-  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too.
+  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too. Read a
+  live part from its own message row (`getPart`), or each photo shown and each call opened decodes
+  the whole chat.
 - Omit stored `events`, which no window reads. Trim the oldest messages once a run's thread exceeds
   8 MiB, and show `activityOmitted` in its pane so the voter knows what is missing.
 - Refuse a response still over half the socket limit with `chat_too_large` or
