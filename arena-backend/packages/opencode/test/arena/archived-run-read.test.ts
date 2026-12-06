@@ -247,6 +247,26 @@ describe("an archived run's reads", () => {
     }
   })
 
+  test("read each store's own archive of a run with the same IDs", async () => {
+    // Run IDs and archive times are unique within a store only; every engine test numbers its runs
+    // and dates its archives alike, each in a store of its own.
+    const otherDirectory = await mkdtemp(path.join(os.tmpdir(), "arena-archived-run-other-"))
+    const other = await connectLocalStore({ directory: otherDirectory })
+    try {
+      const first = archive(1)
+      const replied = reply(first)
+      const run = await archivedRun(store, "run-stores", first.sessions, first.prompt.info.id)
+      const elsewhere = { ...run, transcriptArchiveID: await write(other, "run-stores", replied) }
+      expect(elsewhere.transcriptArchiveID).toBe(run.transcriptArchiveID)
+
+      expect((await archivedThread(store, run)).thread).toEqual(wholeArchiveThread(first.sessions, run))
+      expect((await archivedThread(other, elsewhere)).thread).toEqual(wholeArchiveThread(replied, elsewhere))
+    } finally {
+      await other.close()
+      await rm(otherDirectory, { recursive: true, force: true })
+    }
+  })
+
   test("keep at most four archives decoded", async () => {
     const runs = []
     for (let index = 0; index < 5; index++) {

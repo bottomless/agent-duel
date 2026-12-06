@@ -47,11 +47,21 @@ type ArchivedRead = {
 // archive, which holds the whole chat the run was forked from. A pane also fetches each photo it shows
 // and each call it opens. So an archive is decoded once, cut to this turn before it is blinded, and kept
 // as what both readers need. A reply or Retry archives the run again under the same IDs, so the key
-// carries when it was archived and the prompt it is read from.
+// carries when it was archived and the prompt it is read from. Run IDs are unique within one store
+// only, so each store keeps its own.
 const ARCHIVED_RUN_CACHE_LIMIT = 4
-const archivedRunCache = new Map<string, Promise<ArchivedRead>>()
+const archivedRunCaches = new WeakMap<Store, Map<string, Promise<ArchivedRead>>>()
+
+function archivedRunCacheOf(store: Store) {
+  const existing = archivedRunCaches.get(store)
+  if (existing) return existing
+  const created = new Map<string, Promise<ArchivedRead>>()
+  archivedRunCaches.set(store, created)
+  return created
+}
 
 function archivedRun(store: Store, run: ArchivedRunDocument): Promise<ArchivedRead> {
+  const archivedRunCache = archivedRunCacheOf(store)
   const boundary = ArenaTranscript.promptBoundary(run)
   const key = `${run._id}|${run.transcriptArchiveID ?? ""}|${run.archivedAt?.getTime() ?? ""}|${String(boundary)}`
   const cached = archivedRunCache.get(key)
