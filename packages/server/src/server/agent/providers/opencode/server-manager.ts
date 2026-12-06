@@ -5,6 +5,7 @@ import { stat } from "node:fs/promises";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import type { Logger } from "pino";
 import type { GetArenaDaemonUrls } from "../../../arena/daemon-urls.js";
 
@@ -56,6 +57,19 @@ const OPENCODE_STARTUP_RETRY_MAX_MS = 5 * 60_000;
 const OPENCODE_SERVER_GRACEFUL_SHUTDOWN_TIMEOUT_MS = 5_000;
 const OPENCODE_SERVER_FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 const OPENCODE_CONTROL_TOKEN_ENV = "PASEO_OPENCODE_CONTROL_TOKEN";
+// How much of the engine's last stderr a crash report carries.
+export const ENGINE_STDERR_TAIL_CHARACTERS = 8_192;
+const ENGINE_STDERR_TAIL_LINES = 40;
+
+export function stderrTailLines(tail: string): string[] {
+  const lines = stripVTControlCharacters(tail)
+    .split(/\r?\n/)
+    .filter((line) => line.trim().length > 0);
+  // A tail cut at its cap starts mid-line.
+  if (tail.length >= ENGINE_STDERR_TAIL_CHARACTERS) lines.shift();
+  return lines.slice(-ENGINE_STDERR_TAIL_LINES);
+}
+
 export const ARENA_BACKEND_ROOT_ENV = "PASEO_ARENA_BACKEND_ROOT";
 export const ARENA_BACKEND_EXECUTABLE_ENV = "PASEO_ARENA_BACKEND_EXECUTABLE";
 
@@ -669,6 +683,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     let started = false;
     let settled = false;
     let stderrBuffer = "";
+    // The end of stderr, where a crashing engine writes its last words; `stderrBuffer` keeps the
+    // start for startup errors.
+    let stderrTail = "";
     let stdoutBuffer = "";
     let upgradeDetected = false;
     let backgroundImport = false;
@@ -787,6 +804,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       serverProcess.stderr?.on("data", (data: Buffer) => {
         const output = data.toString();
         stderrBuffer = appendCapped(stderrBuffer, output);
+        stderrTail = (stderrTail + output).slice(-ENGINE_STDERR_TAIL_CHARACTERS);
         this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
       });
 
@@ -811,7 +829,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         );
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         if (!server.stopping) {
-          // The engine's stderr is in the daemon log; what it was doing is in its own.
+          // Its last stderr leads, since the daemon log's tail may have moved past it; what it was
+          // doing is in its own log.
           reportCrash(
             {
               process: "engine",
@@ -822,7 +841,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
               exitCode: code,
               signal,
             },
-            [resolveEngineLogPath()],
+            {
+              sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail) }],
+              logPaths: [resolveEngineLogPath()],
+            },
           );
         }
         if (server.arenaRuntimeToken) {

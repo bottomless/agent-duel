@@ -1,3 +1,4 @@
+import path from "node:path";
 import { app } from "electron";
 import log from "electron-log/main";
 import {
@@ -9,6 +10,7 @@ import {
   releaseRunningMarker,
   resolvePaseoHome,
 } from "@getpaseo/server";
+import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
 import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
 
 type CrashInput = Parameters<typeof recordCrashReport>[0]["crash"];
@@ -32,15 +34,19 @@ export function startCrashReporting(): void {
   const home = resolvePaseoHome(process.env);
   const version = app.getVersion();
   let quitting = false;
+  // The daemon's log says what the app was asking of it, and its latest runtime metrics.
+  const daemonLogPath = path.join(home, "daemon.log");
   const record = (crash: CrashInput) => {
     const logPath = desktopLogPath();
     return recordCrashReport({
       home,
       crash,
       appVersion: version,
-      logPaths: logPath ? [logPath] : [],
+      logPaths: logPath ? [logPath, daemonLogPath] : [daemonLogPath],
+      sections: [describeElectronState()],
     });
   };
+  startElectronStateSampling();
 
   const previous = claimRunningMarker({ home, name: "app", version });
   if (previous) {

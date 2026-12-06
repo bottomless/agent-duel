@@ -1,3 +1,4 @@
+import path from "node:path";
 import { beforeEach, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -18,6 +19,10 @@ vi.mock("@getpaseo/server", () => ({
   recordCrashReport: mocks.record,
   recordSessionEnding: mocks.sessionEnding,
   releaseRunningMarker: mocks.release,
+}));
+vi.mock("./crash-report-electron.js", () => ({
+  describeElectronState: () => ({ title: "electron", lines: ["commit: 1 GB free of 32 GB"] }),
+  startElectronStateSampling: vi.fn(),
 }));
 
 import { startCrashReporting } from "./crash-reports.js";
@@ -53,7 +58,8 @@ test("desktop startup monitors crashes and clears its marker on quit", () => {
           exitCode: 9,
           external: false,
         },
-        logPaths: ["/tmp/arena-app.log"],
+        logPaths: ["/tmp/arena-app.log", path.join("/tmp/arena-merge-desktop", "daemon.log")],
+        sections: [{ title: "electron", lines: ["commit: 1 GB free of 32 GB"] }],
       }),
     );
     quit();
