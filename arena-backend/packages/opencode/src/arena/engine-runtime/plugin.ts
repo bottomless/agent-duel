@@ -353,10 +353,17 @@ function install(context: Context, options: InstalledOptions) {
           ...bounded.report,
         })
       })
+    // Whether the primary request a session is preparing may be offered compaction. Core runs `context` and then
+    // `model.request` in one prepare, for every step and every retry, and `model.request` takes the entry, so a session
+    // holds none between requests. Reloading the stored history in `model.request` would re-read every image since the
+    // checkpoint on each request, every few seconds for a request waiting out an outage.
+    const compactionOffers = new Map<string, boolean>()
     yield* context.session.hook(
       "context",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
+        // Read before the rewrites below, which can drop a reply.
+        Effect.sync(() => compactionOffers.set(String(event.sessionID), canCompactHistory(event.messages))).pipe(
+          Effect.andThen(ensureAssignment(context, options, String(event.sessionID))),
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),
         ),
@@ -416,33 +423,33 @@ function install(context: Context, options: InstalledOptions) {
     yield* context.session.hook(
       "model.request",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
-          Effect.andThen(
-            Effect.all({
-              session: context.session.get({ sessionID: event.sessionID }),
-              history:
-                event.kind === "primary"
-                  ? context.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-                  : Effect.succeed([]),
-            }).pipe(
-              Effect.map(({ session, history }) => {
-                const assignment = options.assignments?.assignments.get(String(event.sessionID))
-                event.headers = {
-                  ...event.headers,
-                  ...requestHeaders({
-                    sessionID: String(event.sessionID),
-                    kind: event.kind,
-                    parentSessionID: session.parentID,
-                    rootSessionID: assignment?.rootSessionID,
-                    requestID: sessionRequestIDs.next(String(event.sessionID), event.kind),
-                    arenaCompaction: canCompactHistory(history),
-                  }),
-                }
-              }),
-              Effect.orElseSucceed(() => undefined),
+        Effect.suspend(() => {
+          const sessionID = String(event.sessionID)
+          // Only a primary request has an entry. A title request for the session can be prepared between its two hooks.
+          const offer = event.kind === "primary" && compactionOffers.get(sessionID) === true
+          if (event.kind === "primary") compactionOffers.delete(sessionID)
+          return ensureAssignment(context, options, sessionID).pipe(
+            Effect.andThen(
+              context.session.get({ sessionID: event.sessionID }).pipe(
+                Effect.map((session) => {
+                  const assignment = options.assignments?.assignments.get(sessionID)
+                  event.headers = {
+                    ...event.headers,
+                    ...requestHeaders({
+                      sessionID,
+                      kind: event.kind,
+                      parentSessionID: session.parentID,
+                      rootSessionID: assignment?.rootSessionID,
+                      requestID: sessionRequestIDs.next(sessionID, event.kind),
+                      arenaCompaction: offer,
+                    }),
+                  }
+                }),
+                Effect.orElseSucceed(() => undefined),
+              ),
             ),
-          ),
-        ),
+          )
+        }),
       { providerID: String(PROVIDER_ID) },
     )
 

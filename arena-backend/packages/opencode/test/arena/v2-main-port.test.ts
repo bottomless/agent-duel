@@ -1,12 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpServer } from "effect/http"
-import { LanguageModel } from "@opencode/ai"
+import { LanguageModel, Message } from "@opencode/ai"
 import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
 import { RequestExecutor } from "@opencode/ai/route"
 import { requestExecutor } from "@opencode/core/effect/app-node-platform"
 import { createRoutes } from "@opencode/server/routes"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
+import { MAX_STEPS_PROMPT } from "@opencode/core/session/runner/max-steps"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { contestantModel } from "@/arena/engine-runtime/models"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
@@ -16,7 +17,11 @@ import type { PromptInput } from "@opencode/schema/prompt-input"
 import { AssignmentRegistry } from "@/arena/proxy"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime/plugin"
 import { canCompactHistory, compactionResponse } from "@/arena/engine-runtime/request"
-import { compactionRequiredError, requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
+import {
+  compactionRequiredError,
+  networkUnavailableError,
+  requestTooLargeMessage,
+} from "@agent-duel/arena-service/request-error"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { abandonedAttempts, messagesToGraft } from "@/arena/session-runtime/projection"
 import { ArenaPorts } from "@/arena/ports"
@@ -47,18 +52,32 @@ async function runner(
   const assignments = new AssignmentRegistry()
   const scope = Scope.makeUnsafe()
   const directory = await mkdtemp(path.join(tmpdir(), "arena-native-port-"))
+  // The plugin's own reads of the stored history. Core's runner loads it separately for each step.
+  let historyLoads = 0
   try {
+    const plugin = createArenaEnginePlugin({
+      enabled: true,
+      assignments,
+      contestantFetch: (input, init) => fetch(new Request(input, init)),
+      retryDelayMs: 0,
+    })
     const extension = Layer.effectDiscard(
       Effect.gen(function* () {
         const sdk = yield* SdkPlugins.Service
-        yield* sdk.register(
-          createArenaEnginePlugin({
-            enabled: true,
-            assignments,
-            contestantFetch: (input, init) => fetch(new Request(input, init)),
-            retryDelayMs: 0,
-          }),
-        )
+        yield* sdk.register({
+          ...plugin,
+          effect: (context) =>
+            plugin.effect({
+              ...context,
+              session: {
+                ...context.session,
+                context: (input) => {
+                  historyLoads++
+                  return context.session.context(input)
+                },
+              },
+            }),
+        })
       }),
     )
     // In-process Core and SQLite: no HTTP listener, daemon, or model service.
@@ -129,6 +148,7 @@ async function runner(
       telemetry: false,
     })
     await body(sessions, info.id)
+    return { historyLoads }
   } finally {
     await Effect.runPromise(Scope.close(scope, Exit.void))
     await rm(directory, { recursive: true, force: true })
@@ -151,7 +171,7 @@ test.each([false, true])(
     let refused = false
     let summaryRefused = false
     let generations = 0
-    await runner(
+    const { historyLoads } = await runner(
       async (request) => {
         const kind = request.headers.get("x-arena-generation-classification")
         const offer = request.headers.get("x-arena-compaction")
@@ -193,6 +213,8 @@ test.each([false, true])(
     )
     const primary = calls.filter((call) => call.kind === "generation")
     expect(primary.map((call) => call.offer)).toEqual([null, "auto", "auto", "auto", "auto", null])
+    // The offer comes from the request's own messages, so the plugin never reloads the history.
+    expect(historyLoads).toBe(0)
     expect(calls.filter((call) => call.kind === "compaction").map((call) => call.offer)).toEqual([null, null])
     // A savings refusal still fits the window, so the first summary reads the conversation as it is. A provider's own
     // refusal goes out as shortened text, without the assistant turns.
@@ -206,6 +228,31 @@ test.each([false, true])(
     }
   },
 )
+
+test("a request waiting out an outage keeps its compaction offer without reloading the history", async () => {
+  const offers: (string | null)[] = []
+  const { historyLoads } = await runner(
+    async (request) => {
+      if (request.headers.get("x-arena-generation-classification") !== "generation") return reply("Title")
+      offers.push(request.headers.get("x-arena-compaction"))
+      // The first attempt of each prompt finds the network down, which the plugin retries without limit.
+      if (offers.length % 2 === 1) return Response.json(networkUnavailableError(), { status: 503 })
+      return reply("Answer")
+    },
+    async (sessions, id) => {
+      await prompt(sessions, id, "Earlier exchange")
+      await prompt(sessions, id, "Continue")
+      const messages = await Effect.runPromise(sessions.messages({ sessionID: id, order: "asc" }))
+      expect(messages.filter((message) => message.type === "assistant").map((message) => message.finish)).toEqual([
+        "stop",
+        "stop",
+      ])
+    },
+  )
+  // A failed attempt that sent nothing is not a reply, so the first request stays unmarked when retried.
+  expect(offers).toEqual([null, null, "auto", "auto"])
+  expect(historyLoads).toBe(0)
+})
 
 test("first-request and post-summary hard refusals fail neutrally without another compaction", async () => {
   for (const afterSummary of [false, true]) {
@@ -340,21 +387,25 @@ test("only the exact neutral 413 is converted and history eligibility stops at a
     Response.json(compactionRequiredError(), { status: 400 }),
   ])
     expect(await compactionResponse(response, request, "primary")).toBe(response)
-  expect(canCompactHistory([{ type: "user" }])).toBe(false)
+  // Core builds a request from the latest checkpoint on, and renders the checkpoint as a user message.
+  const checkpoint = Message.make({ id: "msg_checkpoint", role: "user", content: "<conversation-checkpoint>" })
+  const next = Message.make({ id: "msg_next", role: "user", content: "Next" })
+  expect(canCompactHistory([next])).toBe(false)
+  expect(canCompactHistory([checkpoint, next])).toBe(false)
   expect(
     canCompactHistory([
-      { type: "assistant", finish: "stop" },
-      { type: "compaction", status: "completed" },
-      { type: "user" },
-    ]),
-  ).toBe(false)
-  expect(
-    canCompactHistory([
-      { type: "compaction", status: "completed" },
-      { type: "assistant", finish: "stop" },
-      { type: "user" },
+      checkpoint,
+      Message.make({
+        id: "msg_reply",
+        role: "assistant",
+        content: [{ type: "tool-call", id: "call", name: "read", input: {} }],
+      }),
+      Message.tool({ id: "call", name: "read", result: "file" }),
+      next,
     ]),
   ).toBe(true)
+  // Core adds its step-limit instruction as an assistant message without an ID.
+  expect(canCompactHistory([next, Message.assistant(MAX_STEPS_PROMPT)])).toBe(false)
 })
 
 test("native shell refuses retired ports and hosts for contestants and descendants before execution", async () => {
