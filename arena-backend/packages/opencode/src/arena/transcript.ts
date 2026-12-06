@@ -101,8 +101,9 @@ function inRoot(message: unknown, rootSessionID: string) {
 const ACTIVITY_LIMIT = 8 * 1024 * 1024
 
 /**
- * A run's thread at most `limit` long. Every snapshot, vote and reply answer carries both runs'
- * threads, and past the daemon's limit the window could not load the battle, vote on it or reply to it.
+ * A run's thread at most `limit` long. Every snapshot and every answer that changes a thread (a
+ * steer, a reply, a Retry) carries both runs' threads, and past the daemon's limit the window could
+ * not load the battle or reply to it.
  * Images and large tool fields already go as previews, so only an extreme turn comes near this. It
  * leaves out the oldest messages first, but never the prompt or one the pane still acts on: each
  * session's newest message, which a subagent card reads its state from; a subagent's task call, which
