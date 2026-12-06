@@ -66,7 +66,7 @@ const bash = (command: string, result: string) => ({
 })
 
 /** A run forked from a chat of `turns` earlier turns, each with a long tool output, as `Arena.archive` writes it. */
-function archive(turns: number, followUp = false) {
+function archive(turns: number) {
   const root = []
   for (let turn = 0; turn < turns; turn++) {
     root.push(message(rootSessionID, "user", [text(`earlier question ${turn}`)]))
@@ -75,10 +75,6 @@ function archive(turns: number, followUp = false) {
   const prompt = message(rootSessionID, "user", [text("this turn's question")])
   const answer = message(rootSessionID, "assistant", [bash("build", output("b")), text("built it")])
   root.push(prompt, answer)
-  if (followUp) {
-    root.push(message(rootSessionID, "user", [text("and the tests")]))
-    root.push(message(rootSessionID, "assistant", [bash("test", output("t")), text("tests pass")]))
-  }
   const child = [
     message(childSessionID, "user", [text("look around")]),
     message(childSessionID, "assistant", [bash("ls", output("c"))]),
@@ -104,6 +100,17 @@ function archive(turns: number, followUp = false) {
     },
   ]
   return { sessions, prompt, answer }
+}
+
+/** The same run after a reply: its root keeps the prompt and gains the follow-up and its answer. */
+function reply(archived: ReturnType<typeof archive>) {
+  const followUp = [
+    message(rootSessionID, "user", [text("and the tests")]),
+    message(rootSessionID, "assistant", [bash("test", output("t")), text("tests pass")]),
+  ]
+  return archived.sessions.map((session) =>
+    session.sessionID === rootSessionID ? { ...session, messages: [...session.messages, ...followUp] } : session,
+  )
 }
 
 /** Writes the archive as `Arena.archive` does, first removing an earlier one as a reply's reset does. */
@@ -217,17 +224,22 @@ describe("an archived run's reads", () => {
     const run = await archivedRun(store, "run-reply", first.sessions, first.prompt.info.id)
     expect((await archivedThread(store, run)).thread.messages).toHaveLength(4)
 
-    // A reply writes the run's archive again, under the same IDs, and records when.
-    const replied = archive(3, true)
-    const rewritten = await archivedRun(store, "run-reply", replied.sessions, replied.prompt.info.id)
+    // A reply or Retry keeps the run's prompt and writes its archive again under the same IDs, so
+    // only when it was archived tells the two apart.
+    const replied = reply(first)
+    const rewritten = await archivedRun(store, "run-reply", replied, first.prompt.info.id)
+    expect([rewritten.transcriptArchiveID, rewritten.promptMessageID]).toEqual([
+      run.transcriptArchiveID,
+      run.promptMessageID,
+    ])
     const decode = spyOn(ArenaTranscriptArtifact, "decode")
     try {
       const thread = (await archivedThread(store, rewritten)).thread
-      const followUp = replied.sessions[0].messages.at(-1)!
+      const followUp = replied[0].messages.at(-1)!
       const part = await archivedPart(store, rewritten, followUp.parts[0].id)
 
       expect(decode.mock.calls.length).toBe(1)
-      expect(thread).toEqual(wholeArchiveThread(replied.sessions, rewritten))
+      expect(thread).toEqual(wholeArchiveThread(replied, rewritten))
       expect(thread.messages).toHaveLength(6)
       expect(readRecord(readRecord(part)?.state)?.output).toBe(output("t"))
     } finally {
