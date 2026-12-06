@@ -143,7 +143,11 @@ function without(items: unknown[], remove: (item: unknown) => boolean, draft: Dr
   return next;
 }
 
-/** Writes `change` into `run`, which this call has already copied. */
+/**
+ * Writes `change` into `run`, which this call has already copied. A change replaces the part
+ * objects it touches and never edits one in place that a reader could already hold: the battle pane
+ * keeps what it works out from a part per part object (`packages/app/src/arena/work-summary.ts`).
+ */
 function applyRunChange(
   run: ArenaRun,
   change: Exclude<ArenaChange, { kind: "state" }>,
@@ -385,6 +389,8 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
         const previous = current.runs.find((candidate) => candidate.id === run.id);
         if (!previous || !sameRun(previous, run)) throw new ArenaStreamMismatch();
         // A state change carries no thread, so the thread and what it left out stay as they were.
+        // A run the change left as it was keeps its object, so its battle pane skips the render
+        // (`BattlePane` in `packages/app/src/arena/battle-view.tsx`).
         runs.push(keepThread(previous, run));
       }
       // Every control change decodes history, turn and chat afresh; keep the ones that held.

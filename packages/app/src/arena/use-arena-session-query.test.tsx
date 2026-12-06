@@ -7,7 +7,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaStreamClient } from "./stream-subscription";
-import { useArenaSessionQuery } from "./use-arena-session";
+import { useArenaSessionControl } from "./use-arena-session";
 import { useSessionStore } from "@/stores/session-store";
 
 class Client implements ArenaStreamClient {
@@ -72,9 +72,9 @@ const wrapper = ({ children }: { children: React.ReactNode }) =>
 
 /** The panes of one open chat that each read its session. */
 function useChatPanes() {
-  useArenaSessionQuery("server", "agent");
-  useArenaSessionQuery("server", "agent");
-  return useArenaSessionQuery("server", "agent");
+  useArenaSessionControl("server", "agent");
+  useArenaSessionControl("server", "agent");
+  return useArenaSessionControl("server", "agent");
 }
 
 beforeEach(() => {
@@ -126,7 +126,7 @@ describe("conflict re-read", () => {
 
   it("keeps re-reading while one pane stays and stops when the last one leaves", async () => {
     const first = await open();
-    const second = renderHook(() => useArenaSessionQuery("server", "agent"), { wrapper });
+    const second = renderHook(() => useArenaSessionControl("server", "agent"), { wrapper });
     await act(async () => client.answer(["src/a.ts"]));
 
     first.unmount();

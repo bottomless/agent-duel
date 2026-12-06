@@ -1,7 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { initialLoopbackHistoryState, stepLoopbackHistory } from "./loopback-history";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
-import { useArenaStream } from "./use-arena-stream";
+import { useArenaStreamConnection } from "./use-arena-stream";
 
 const listenNothing = () => () => {};
 const neverAnswered = () => 0;
@@ -17,17 +17,18 @@ export function useArenaLoopbackHidesHistoryError(input: {
   retryHistory: () => void;
 }): boolean {
   const { serverId, agentId, historyFailed, retryHistory } = input;
-  const stream = useArenaStream(serverId, agentId ?? "");
+  // The stream's error and answer time, not its snapshot, so a packet does not render this.
+  const { subscription, error } = useArenaStreamConnection(serverId, agentId ?? "");
   const answeredAt = useSyncExternalStore(
-    stream.subscription?.listen ?? listenNothing,
-    stream.subscription?.getAnsweredAt ?? neverAnswered,
+    subscription?.listen ?? listenNothing,
+    subscription?.getAnsweredAt ?? neverAnswered,
     neverAnswered,
   );
   const [state, setState] = useState(initialLoopbackHistoryState);
-  const refused = stream.error instanceof ArenaLoopbackRequiredError;
+  const refused = error instanceof ArenaLoopbackRequiredError;
   const step = stepLoopbackHistory(state, {
     refused,
-    streamFailed: stream.error !== null && !refused,
+    streamFailed: error !== null && !refused,
     answeredAt,
     historyFailed,
   });
