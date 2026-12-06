@@ -5,7 +5,7 @@ import path from "node:path"
 import { Database } from "bun:sqlite"
 import { describe, expect, test } from "bun:test"
 import { connectLocalStore } from "@/arena/local-store"
-import { MAX_RUN_ARTIFACT_BYTES } from "@/arena/artifact"
+import { MAX_ARTIFACT_BYTES, MAX_RUN_ARTIFACT_BYTES } from "@/arena/artifact"
 import { ArenaTranscriptArtifact } from "@/arena/transcript-artifact"
 import type { ArenaRecord } from "@agent-duel/arena-service/collection"
 import type { ChatDocument, ComparisonDocument, GenerationDocument, RunDocument } from "@/arena/records"
@@ -410,9 +410,7 @@ describe("local Arena store", () => {
       await store.close()
 
       const database = new Database(path.join(directory, "arena.sqlite"))
-      database
-        .query("DELETE FROM arena_metadata WHERE key = 'privacy.blinded-generation-telemetry'")
-        .run()
+      database.query("DELETE FROM arena_metadata WHERE key = 'privacy.blinded-generation-telemetry'").run()
       database.close()
 
       store = await connectLocalStore({ directory })
@@ -643,6 +641,43 @@ describe("local Arena store", () => {
       )
       await store.close()
     } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("reads a run's stored bytes once, counts each write, and reads again after a deletion", async () => {
+    const directory = await temporaryDirectory()
+    const store = await connectLocalStore({ directory })
+    try {
+      const artifact = (_id: string, bytes: number) =>
+        store.storeArtifact({
+          _id,
+          runID: "run",
+          kind: "other",
+          mimeType: "application/json",
+          encoding: "binary",
+          compression: "none",
+          data: Buffer.alloc(bytes, _id),
+          createdAt: now,
+        })
+      const find = store.artifacts.find.bind(store.artifacts)
+      let reads = 0
+      store.artifacts.find = (filter, options) => {
+        if (filter?.runID === "run") reads++
+        return find(filter, options)
+      }
+      // Ten artifacts at the per-artifact limit fill the run budget, less ten bytes.
+      for (const index of Array.from({ length: 9 }, (_, index) => index))
+        await artifact(`part-${index}`, MAX_ARTIFACT_BYTES)
+      await artifact("last", MAX_ARTIFACT_BYTES - 10)
+      expect((await artifact("over", 20)).storedSize).toBe(10)
+      expect((await artifact("full", 20)).storedSize).toBe(0)
+      expect(reads).toBe(1)
+      await store.artifacts.deleteOne({ _id: "part-0" })
+      expect((await artifact("freed", 20)).storedSize).toBe(20)
+      expect(reads).toBe(2)
+    } finally {
+      await store.close()
       await rm(directory, { recursive: true, force: true })
     }
   })

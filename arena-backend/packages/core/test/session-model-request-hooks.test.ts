@@ -1,5 +1,5 @@
 import { describe, expect } from "bun:test"
-import { ToolDefinition } from "@opencode/ai/effect"
+import { Message, ToolDefinition } from "@opencode/ai/effect"
 import { OpenAIChat } from "@opencode/ai/protocols"
 import { Agent } from "@opencode/schema/agent"
 import { Money } from "@opencode/schema/money"
@@ -110,6 +110,30 @@ describe("SessionModelRequest HTTP hooks", () => {
           { hook: "response", kind, agent: Agent.ID.make("build") },
         ]),
       )
+    }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
+  )
+
+  it.effect("lets the request go while something still holds its HTTP middleware", () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      yield* hooks.register("session", "http.request", () => Effect.void)
+      const requests = yield* SessionModelRequest.Service.pipe(Effect.provide(SessionModelRequest.layer))
+      // Only the middleware leaves, the way async context keeps it for the whole model call.
+      const held = yield* Effect.fnUntraced(function* () {
+        const prepared = yield* requests.primary({
+          session,
+          agent: Agent.ID.make("build"),
+          model,
+          system: [],
+          messages: [Message.user("x".repeat(100_000))],
+        })
+        return { http: prepared.options.http, request: new WeakRef(prepared.request) }
+      })()
+      expect(held.http).toBeDefined()
+
+      yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 0)))
+      Bun.gc(true)
+      expect(held.request.deref()).toBeUndefined()
     }).pipe(Effect.provideService(SessionModelTransport.Service, transport)),
   )
 
