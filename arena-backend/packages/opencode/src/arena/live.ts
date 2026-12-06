@@ -3,6 +3,8 @@ import { ArenaPrivacy } from "./privacy"
 import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 
 export interface LiveBinding {
+  /** The run's chat, so a permission or status event wakes only that chat's streams. */
+  readonly chatID?: string
   readonly runID: string
   readonly turnID: string
   readonly rootSessionID: string
@@ -126,7 +128,7 @@ export class ArenaLive {
   // By run: messages known to be finished. Core's text parts carry no end time, so a part still streaming
   // is known by its message instead.
   private readonly finished = new Map<string, Set<string>>()
-  private readonly dirtyListeners = new Set<() => void>()
+  private readonly dirtyListeners = new Set<{ readonly listener: () => void; readonly chatID?: string }>()
 
   subscribe(listener: (event: LiveNotification) => void): () => void {
     this.listeners.add(listener)
@@ -134,14 +136,17 @@ export class ArenaLive {
       this.listeners.delete(listener)
     }
   }
-  onDirty(listener: () => void): () => void {
-    this.dirtyListeners.add(listener)
+  /** As `Store.onChange`: a listener with a chat hears that chat's runs and runs of no known chat. */
+  onDirty(listener: () => void, chatID?: string): () => void {
+    const observer = { listener, chatID }
+    this.dirtyListeners.add(observer)
     return () => {
-      this.dirtyListeners.delete(listener)
+      this.dirtyListeners.delete(observer)
     }
   }
-  dirty() {
-    for (const listener of this.dirtyListeners) listener()
+  dirty(chatID?: string) {
+    for (const observer of this.dirtyListeners)
+      if (!chatID || !observer.chatID || observer.chatID === chatID) observer.listener()
   }
   partsFor(runID: string): LivePart[] {
     return [...(this.pending.get(runID)?.values() ?? [])]
@@ -198,7 +203,7 @@ export class ArenaLive {
       const current = this.pending.get(runId)
       const previous = current?.get(properties.partID)
       if (!current || !previous || typeof previous.text !== "string") {
-        this.dirty()
+        this.dirty(binding.chatID)
         return
       }
       if (previous.type === "reasoning" || previous.type === "thought") {
@@ -245,7 +250,7 @@ export class ArenaLive {
       type === "session.status" ||
       type === "session.error"
     )
-      this.dirty()
+      this.dirty(binding.chatID)
     if (change) this.emit({ turnID: binding.turnID, rootSessionID: binding.rootSessionID, change, replacement: change })
   }
 

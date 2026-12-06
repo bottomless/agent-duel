@@ -168,8 +168,11 @@ Include each contestant's descendant sessions in both the live feed and transcri
 delegated work must remain visible while the parent waits, including after reconnecting or archiving.
 Append text only at its expected UTF-16 offset, batching for at most 100 ms. Keep this
 live overlay separate from durable event compression: token transport must not
-turn into one SQLite write per token. Control state does not reread transcripts;
-service discovery runs separately about once a second and publishes changes.
+turn into one SQLite write per token. Control state does not reread transcripts: only a
+subscribe's full read checks the transcript for a frontier rating a stopped engine left unsettled,
+since a turn's end settles its own. A run's writes and its permission and status events wake only
+its chat's streams, because every woken stream rereads its control state. Service discovery runs
+separately about once a second and publishes changes.
 
 The stream carries a generation and increasing sequence. Ignore duplicates;
 resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
