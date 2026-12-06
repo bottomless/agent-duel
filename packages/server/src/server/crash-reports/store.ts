@@ -22,6 +22,7 @@ import {
   feedbackLogTailMaximumLines,
   type CrashReport,
 } from "@getpaseo/protocol/feedback/schemas";
+import { describeSystemState } from "./system-state.js";
 
 // Crash reports are written synchronously where the crash happens, often in a process about to
 // exit, and the daemon sends them as feedback once it has a signed-in session. Every write and
@@ -29,7 +30,12 @@ import {
 const DIRECTORY = "crash-reports";
 const MAXIMUM_REPORTS = 20;
 const MAXIMUM_AGE_MS = 14 * 24 * 60 * 60 * 1000;
-const LOG_TAIL_BYTES = 256 * 1024;
+const LOG_TAIL_BYTES = 1024 * 1024;
+// Lines before the log tails: the system state and what the caller adds. The logs keep the rest.
+const MAXIMUM_SECTION_LINES = 80;
+// Lines a process logs on a timer. A tail keeps only the newest of each, or a quiet hour before a
+// crash fills it: the daemon's runtime metrics are 3 KB every 30 seconds.
+const PERIODIC_LOG_MARKERS = ['"msg":"ws_runtime_metrics"'];
 
 const storedCrashReportSchema = z
   .object({
@@ -52,6 +58,12 @@ const storedCrashReportSchema = z
   })
   .strict();
 export type StoredCrashReport = z.infer<typeof storedCrashReportSchema>;
+
+/** Lines about a crash that no log file holds, such as the engine's last stderr. */
+export interface CrashReportSection {
+  readonly title: string;
+  readonly lines: readonly string[];
+}
 
 export interface CrashInput {
   readonly process: CrashReport["process"];
@@ -100,7 +112,24 @@ export function operatingSystemName(): string {
   return `${os.type()} ${os.release()} ${os.arch()}`.slice(0, 128);
 }
 
-/** The last lines of a log, oldest first, read without loading the whole file. */
+/** Drops every periodic line but the newest of its kind. */
+function dropOlderPeriodicLines(lines: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const kept: string[] = [];
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    const marker = PERIODIC_LOG_MARKERS.find((candidate) => line.includes(candidate));
+    if (marker && seen.has(marker)) continue;
+    if (marker) seen.add(marker);
+    kept.push(line);
+  }
+  return kept.toReversed();
+}
+
+/**
+ * The last lines of a log, oldest first, read without loading the whole file. Periodic lines are
+ * dropped but the newest of each kind.
+ */
 export function readLogTail(logPath: string, maximumLines = feedbackLogTailMaximumLines): string[] {
   let descriptor: number | undefined;
   try {
@@ -112,8 +141,8 @@ export function readLogTail(logPath: string, maximumLines = feedbackLogTailMaxim
     const lines = buffer.toString("utf8").split("\n");
     // The first line of a window that starts mid-file is a fragment.
     if (start > 0) lines.shift();
-    return lines
-      .filter((line) => line.trim().length > 0)
+    if (maximumLines <= 0) return [];
+    return dropOlderPeriodicLines(lines.filter((line) => line.trim().length > 0))
       .slice(-maximumLines)
       .map((line) => line.slice(0, feedbackLogLineMaximumLength));
   } catch {
@@ -123,17 +152,44 @@ export function readLogTail(logPath: string, maximumLines = feedbackLogTailMaxim
   }
 }
 
-/**
- * The tails of the logs, in order. Several logs share the line budget, each under a header line
- * naming its file.
- */
-export function readLogTails(logPaths: readonly string[]): string[] {
-  if (logPaths.length <= 1) return logPaths[0] ? readLogTail(logPaths[0]) : [];
-  const share = Math.floor(feedbackLogTailMaximumLines / logPaths.length) - 1;
+/** The tails of the logs, in order, sharing the line budget, each under its file's name. */
+export function readLogTails(
+  logPaths: readonly string[],
+  maximumLines = feedbackLogTailMaximumLines,
+): string[] {
+  if (logPaths.length === 0) return [];
+  const share = Math.floor(maximumLines / logPaths.length) - 1;
   return logPaths.flatMap((logPath) => [
     `==> ${path.basename(logPath)} <==`,
     ...readLogTail(logPath, share),
   ]);
+}
+
+function renderSections(sections: readonly CrashReportSection[]): string[] {
+  return sections
+    .flatMap((section) =>
+      section.lines.length > 0 ? [`==> ${section.title} <==`, ...section.lines] : [],
+    )
+    .slice(0, MAXIMUM_SECTION_LINES)
+    .map((line) => line.slice(0, feedbackLogLineMaximumLength));
+}
+
+/**
+ * What a report attaches, in order: the system state, the caller's sections, then the tails of the
+ * logs in the lines left.
+ */
+function crashReportContext(input: {
+  readonly home: string;
+  readonly exitCode: number | null;
+  readonly sections: readonly CrashReportSection[];
+  readonly logPaths: readonly string[];
+}): string[] {
+  const system = { title: "system", lines: describeSystemState(input) };
+  const sections = renderSections([system, ...input.sections]);
+  return [
+    ...sections,
+    ...readLogTails(input.logPaths, feedbackLogTailMaximumLines - sections.length),
+  ];
 }
 
 export function recordCrashReport(input: {
@@ -141,6 +197,7 @@ export function recordCrashReport(input: {
   readonly crash: CrashInput;
   readonly appVersion: string | null;
   readonly logPaths?: readonly string[];
+  readonly sections?: readonly CrashReportSection[];
 }): StoredCrashReport | null {
   try {
     const report = storedCrashReportSchema.parse({
@@ -155,7 +212,12 @@ export function recordCrashReport(input: {
       },
       appVersion: input.appVersion?.trim().slice(0, 64) || null,
       operatingSystem: operatingSystemName(),
-      logTail: readLogTails(input.logPaths ?? []),
+      logTail: crashReportContext({
+        home: input.home,
+        exitCode: input.crash.exitCode ?? null,
+        sections: input.sections ?? [],
+        logPaths: input.logPaths ?? [],
+      }),
       external: input.crash.external ?? isExternalEnd(input.crash),
     });
     writeCrashReport(input.home, report);
