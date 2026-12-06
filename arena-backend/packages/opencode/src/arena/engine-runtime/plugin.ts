@@ -657,10 +657,13 @@ function install(context: Context, options: InstalledOptions) {
           const command = params.command
           return Effect.gen(function* () {
             const sessionID = String(call.sessionID)
-            if (arenaSession(options, sessionID)) {
+            // A descendant holds its run's assignment, so the run is read by ID, not found by
+            // scanning every run in the store for the session.
+            const runID = options.assignments.assignments.get(sessionID)?.runID
+            if (runID !== undefined) {
               // A failed lookup refuses nothing, matching the legacy shell policy.
               const refusal = yield* Effect.tryPromise(async () => {
-                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), sessionID)
+                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), runID)
                 return environment ? ArenaPorts.violation(environment, command) : undefined
               }).pipe(Effect.orElseSucceed(() => undefined))
               if (refusal) return yield* new Tool.Error({ message: refusal })

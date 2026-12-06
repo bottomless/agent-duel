@@ -474,7 +474,7 @@ test("native shell refuses retired ports and hosts for contestants and descendan
   }
   try {
     await Effect.runPromise(createArenaEnginePlugin({ enabled: true, assignments }).effect(context).pipe(Effect.scoped))
-    const environment = await ArenaPorts.environment(store, "root")
+    const environment = await ArenaPorts.environment(store, "current")
     expect(environment?.retiredPorts).toEqual(new Set([20000]))
     const host = [...environment!.retiredHosts][0]
     for (const sessionID of ["root", "child"])
