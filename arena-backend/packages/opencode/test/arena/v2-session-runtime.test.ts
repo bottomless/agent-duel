@@ -828,6 +828,58 @@ describe("Arena V2 native session storage", () => {
     }),
   )
 
+  // A fork writes a long chat's changed parts in one batch, one write per message.
+  it.effect("keeps every changed part of a message written in one batch", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const arena = yield* ArenaSession
+      const session = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/arena-runtime-test") }),
+      })
+      const call = (id: string, command: string) => ({
+        type: "tool" as const,
+        id,
+        name: "shell",
+        state: {
+          status: "completed" as const,
+          input: { command },
+          content: [{ type: "text" as const, text: `ran ${command}` }],
+        },
+        time: { created: at, ran: at, completed: at },
+      })
+      yield* seedGraftMessage({
+        sessionID: session.id,
+        seq: 0,
+        message: {
+          id: SessionMessage.ID.make("msg_two_tools"),
+          type: "assistant",
+          agent: Agent.ID.make("build"),
+          model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+          content: [call("call_one", "ls /repo"), call("call_two", "cat /repo/a"), call("call_three", "pwd")],
+          time: { created: at, completed: at },
+          finish: "tool-calls",
+        },
+      })
+      const parts = project(yield* arena.canonicalMessages(session.id), session.id)[0]?.parts ?? []
+      const changed = parts.flatMap((part) =>
+        part.type === "tool" && part.state.status === "completed" && part.state.output.includes("/repo")
+          ? [{ ...part, state: { ...part.state, output: part.state.output.replace("/repo", "/side") } }]
+          : [],
+      )
+      expect(changed).toHaveLength(2)
+      yield* arena.updateParts(changed)
+      const [message] = yield* arena.canonicalMessages(session.id)
+      if (message?.type !== "assistant") throw new Error("assistant message missing")
+      expect(
+        message.content.map((item) =>
+          item.type === "tool" && item.state.status === "completed"
+            ? item.state.content.map((entry) => (entry.type === "text" ? entry.text : entry.type))
+            : [],
+        ),
+      ).toEqual([["ran ls /side"], ["ran cat /side/a"], ["ran pwd"]])
+    }),
+  )
+
   // OpenCode 2.4 stores an assistant's content in session_part rows and appends inline content after them on read.
   it.effect("rewrites and copies an assistant whose content is in part rows without repeating it", () =>
     Effect.gen(function* () {

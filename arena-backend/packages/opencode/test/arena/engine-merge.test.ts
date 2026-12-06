@@ -172,6 +172,10 @@ describe("engine merge ports", () => {
                   written.push(value)
                   return value
                 }),
+              updateParts: (values) =>
+                Effect.sync(() => {
+                  written.push(...values)
+                }),
             }),
             Layer.mock(MoveSessionService, { moveSession: () => Effect.void }),
             // The fork's operations already hold their session adapter; no location services run here.

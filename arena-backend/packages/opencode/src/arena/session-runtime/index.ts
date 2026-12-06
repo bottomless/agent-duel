@@ -121,6 +121,8 @@ export interface SessionInterface {
     readonly message: SessionMessage.Info
   }) => Effect.Effect<SessionMessage.Info, Error>
   readonly updatePart: (part: ArenaPart) => Effect.Effect<ArenaPart, Error>
+  /** `updatePart` for many parts, with one read and one write per message instead of one per part. */
+  readonly updateParts: (parts: readonly ArenaPart[]) => Effect.Effect<void, Error>
   readonly removeMessage: (input: {
     readonly sessionID: SessionSchema.ID
     readonly messageID: SessionV1.MessageID
@@ -615,36 +617,60 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         return input.message
       })
 
-      const updatePart = Effect.fn("ArenaSession.updatePart")(function* (part: ArenaPart) {
-        const current = yield* getCanonical(currentSessionID(part.sessionID), currentMessageID(part.messageID))
+      /** Writes parts of one message: one read of it, and one content event or row write. */
+      const updateMessageParts = Effect.fnUntraced(function* (parts: readonly ArenaPart[]) {
+        const first = parts[0]
+        if (!first) return
+        const current = yield* getCanonical(currentSessionID(first.sessionID), currentMessageID(first.messageID))
+        const position = (part: ArenaPart) => Number(part.id.slice(part.id.lastIndexOf("_") + 1))
         if (current.type === "assistant") {
-          const index = Number(part.id.slice(part.id.lastIndexOf("_") + 1))
-          const content = current.content.map((item, itemIndex) =>
-            itemIndex === index ? replaceCanonicalPart(item, part) : item,
-          )
+          const content = [...current.content]
+          for (const part of parts) {
+            const index = position(part)
+            if (index in content) content[index] = replaceCanonicalPart(content[index]!, part)
+          }
           yield* bus.publish(SessionEvent.MessageContentUpdated, {
-            sessionID: part.sessionID,
-            messageID: currentMessageID(part.messageID),
+            sessionID: first.sessionID,
+            messageID: currentMessageID(first.messageID),
             content: content.map((item) => Schema.encodeSync(SessionMessage.AssistantContent)(item)),
           })
         } else if (current.type === "user") {
-          const index = Number(part.id.slice(part.id.lastIndexOf("_") + 1))
-          if (part.type === "text" && index === 0) {
-            yield* updateRow(database, part.sessionID as SessionSchema.ID, { ...current, text: part.text })
-          } else if (part.type === "file" && index > 0) {
-            const files = [...(current.files ?? [])]
-            const comma = part.url.indexOf(",")
-            const data = comma === -1 ? "" : part.url.slice(comma + 1)
-            files[index - 1] = Prompt.FileAttachment.make({
-              data,
-              mime: part.mime,
-              source: { type: "inline" },
-              name: part.filename,
-            })
-            yield* updateRow(database, part.sessionID as SessionSchema.ID, { ...current, files })
+          let next = current
+          for (const part of parts) {
+            const index = position(part)
+            if (part.type === "text" && index === 0) {
+              next = { ...next, text: part.text }
+            } else if (part.type === "file" && index > 0) {
+              const files = [...(next.files ?? [])]
+              const comma = part.url.indexOf(",")
+              const data = comma === -1 ? "" : part.url.slice(comma + 1)
+              files[index - 1] = Prompt.FileAttachment.make({
+                data,
+                mime: part.mime,
+                source: { type: "inline" },
+                name: part.filename,
+              })
+              next = { ...next, files }
+            }
           }
+          if (next !== current) yield* updateRow(database, first.sessionID as SessionSchema.ID, next)
         }
+      })
+
+      const updatePart = Effect.fn("ArenaSession.updatePart")(function* (part: ArenaPart) {
+        yield* updateMessageParts([part])
         return part
+      })
+
+      const updateParts = Effect.fn("ArenaSession.updateParts")(function* (parts: readonly ArenaPart[]) {
+        const byMessage = new Map<string, ArenaPart[]>()
+        for (const part of parts) {
+          const key = `${part.sessionID}/${part.messageID}`
+          const group = byMessage.get(key)
+          if (group) group.push(part)
+          else byMessage.set(key, [part])
+        }
+        for (const group of byMessage.values()) yield* updateMessageParts(group)
       })
 
       const copyMessage = Effect.fn("ArenaSession.copyMessage")(function* (input: {
@@ -761,6 +787,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         updateMessage: (message) => normalizeError(updateMessage(message)),
         updateCanonicalMessage: (input) => normalizeError(updateCanonicalMessage(input)),
         updatePart: (part) => normalizeError(updatePart(part)),
+        updateParts: (parts) => normalizeError(updateParts(parts)),
         removeMessage: (input) =>
           normalizeError(
             Effect.gen(function* () {
