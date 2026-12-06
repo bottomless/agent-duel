@@ -368,16 +368,20 @@ export function create(store: Store): Telemetry {
       runAttempts.set(metadata.requestID, { generationID: id, attemptIndex })
       attempts.set(metadata.assignment.runID, runAttempts)
       if (previous && !previous.waited) {
-        await store.recordGenerationRetry(metadata.assignment.runID, {
-          requestID: metadata.requestID,
-          generationID: id,
-          retryParentID: previous.generationID,
-          attemptIndex,
-          observedAt: metadata.startedAt,
-        })
+        await store.recordGenerationRetry(
+          metadata.assignment.runID,
+          {
+            requestID: metadata.requestID,
+            generationID: id,
+            retryParentID: previous.generationID,
+            attemptIndex,
+            observedAt: metadata.startedAt,
+          },
+          metadata.assignment.chatID,
+        )
       }
       if (metadata.sessionID !== metadata.assignment.rootSessionID) {
-        await store.addDescendant(metadata.assignment.runID, metadata.sessionID)
+        await store.addDescendant(metadata.assignment.runID, metadata.sessionID, metadata.assignment.chatID)
       }
       active.set(metadata, { id, callIndex, metadata, chunks: [] })
     },

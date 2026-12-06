@@ -5300,6 +5300,7 @@ export const layer: Layer.Layer<
         scopeID: run.turnID,
         assignmentID: run.proxyAssignmentID,
         telemetry: true,
+        chatID,
       }
       registry.assign(run.rootSessionID, assignment)
       const currentRecorder = recorder

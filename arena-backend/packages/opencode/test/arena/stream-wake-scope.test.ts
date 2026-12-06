@@ -6,6 +6,8 @@ import { join } from "node:path"
 import { GlobalBus } from "@/bus/global"
 import { Recorder } from "@/arena/events"
 import { connectLocalStore } from "@/arena/local-store"
+import { AssignmentRegistry, proxy } from "@/arena/proxy"
+import { create as createTelemetry } from "@/arena/telemetry"
 import type { ChatDocument } from "@/arena/records"
 import { recoverOnce, setStoreForTest } from "@/arena/runtime"
 import { ArenaService } from "@/arena/service"
@@ -111,6 +113,7 @@ function busyBinding(directory: string) {
       scopeID: "turn-busy",
       assignmentID: "assignment-busy",
       telemetry: true,
+      chatID: "chat-busy",
     },
   }
 }
@@ -198,6 +201,68 @@ test("a battle's recorded writes and permission requests wake only its own chat'
     for (const off of offs) off()
     recorder.unregister("run-busy")
     recorder.close()
+    await store.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("a battle's model requests wake only its own chat's streams", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "arena-wake-requests-"))
+  const store = await connectLocalStore({ directory })
+  const wakes = { idle: 0, busy: 0, everyChat: 0 }
+  const offs = [
+    store.onChange(() => wakes.idle++, "chat-idle"),
+    store.onChange(() => wakes.busy++, "chat-busy"),
+    store.onChange(() => wakes.everyChat++),
+  ]
+  try {
+    // The battle's chat has no open stream, so nothing has read its turn into a cached history.
+    await store.db.collection<{ _id: string; turnID: string; toolCount: number }>("runs").insertOne({
+      _id: "run-busy",
+      turnID: "turn-busy",
+      toolCount: 0,
+    })
+    const registry = new AssignmentRegistry()
+    registry.assign(busySession, busyBinding(directory).assignment)
+    const telemetry = createTelemetry(store)
+    const send = async (index: number, sessionID: string, parentSessionID?: string) => {
+      const response = await proxy(
+        new Request("http://arena.invalid/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Session-Id": sessionID,
+            ...(parentSessionID ? { "x-parent-session-id": parentSessionID } : {}),
+            "x-arena-request-id": `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+          },
+          body: JSON.stringify({ model: "contestant", messages: [] }),
+        }),
+        registry,
+        {
+          upstream: "https://unit.invalid",
+          fetch: async () =>
+            Response.json({
+              id: "upstream",
+              choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            }),
+          telemetry,
+        },
+      )
+      await response.text()
+    }
+    // The contestant's steps, a subagent's steps, and a resend of the subagent's last request.
+    for (let index = 0; index < 10; index++) await send(index, busySession)
+    for (let index = 10; index < 20; index++) await send(index, "ses_busy_subagent", busySession)
+    await send(19, "ses_busy_subagent", busySession)
+
+    expect((await store.generationsForRuns(["run-busy"])).length).toBe(21)
+    expect((await store.run("run-busy"))?.descendantSessionIDs).toEqual(["ses_busy_subagent"])
+    expect(wakes.busy).toBeGreaterThan(0)
+    expect(wakes.everyChat).toBe(wakes.busy)
+    expect(wakes.idle).toBe(0)
+  } finally {
+    for (const off of offs) off()
     await store.close()
     await rm(directory, { recursive: true, force: true })
   }

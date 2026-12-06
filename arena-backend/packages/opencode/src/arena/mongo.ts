@@ -1097,14 +1097,14 @@ export class Store {
     return updated
   }
 
-  async recordGenerationRetry(runID: string, retry: GenerationRetry) {
+  async recordGenerationRetry(runID: string, retry: GenerationRetry, chatID?: string) {
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       { $addToSet: { retries: retry }, $set: { updatedAt: new Date() } },
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena run not found: ${runID}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
@@ -1123,6 +1123,10 @@ export class Store {
     return insertIdempotent(this.generations, generation)
   }
 
+  /**
+   * Wakes no stream: no control read includes a generation, and the proxy writes each model request's
+   * generation three times or more, which woke every open chat's stream.
+   */
   async updateGeneration(
     generationID: string,
     patch: Partial<Omit<GenerationDocument, "_id" | "runID" | "callIndex">>,
@@ -1133,7 +1137,6 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena generation not found: ${generationID}`)
-    this.changed()
     return updated
   }
 
