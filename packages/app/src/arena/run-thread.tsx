@@ -315,17 +315,14 @@ function buildRenderGroups(run: Pick<ArenaRun, "messages" | "parts" | "id">): Re
       continue;
     }
     if (messageRole(message) === "user") {
-      const parts = run.parts?.[id] ?? [];
-      if (parts.some((part) => stringField(part, "type") === "compaction")) {
+      const shown = userMessageShows(id, run.parts?.[id] ?? []);
+      if (shown === "compaction") {
         const group: CompactionGroup = { kind: "compaction", key: id };
         compactions.set(id, group);
         groups.push(group);
-        continue;
+      } else if (shown === "user") {
+        groups.push({ kind: "user", message });
       }
-      const content = arenaUserMessageContent(id, parts);
-      if (!content.text && content.images.length === 0 && content.attachments.length === 0)
-        continue;
-      groups.push({ kind: "user", message });
       continue;
     }
     const last = groups.at(-1);
@@ -336,6 +333,43 @@ function buildRenderGroups(run: Pick<ArenaRun, "messages" | "parts" | "id">): Re
     }
   }
   return groups;
+}
+
+/** How a user message shows in the thread: as a compaction, as itself, or not at all. */
+function userMessageShows(id: string, parts: readonly unknown[]): "compaction" | "user" | null {
+  if (parts.some((part) => stringField(part, "type") === "compaction")) return "compaction";
+  const content = arenaUserMessageContent(id, parts);
+  if (!content.text && content.images.length === 0 && content.attachments.length === 0) {
+    return null;
+  }
+  return "user";
+}
+
+/**
+ * The compaction a thread ends on, as `buildRenderGroups` groups it. A subagent's row shows it,
+ * and every packet draws that row again, so this reads back from the end of the transcript.
+ */
+function trailingCompaction(
+  run: Pick<ArenaRun, "messages" | "parts" | "id">,
+): CompactionGroup | undefined {
+  const messages = run.messages ?? [];
+  // A compaction keeps the last summary written for it: the first one met from the end.
+  const summaries = new Map<string, UnknownRecord>();
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (isCompactionSummary(message)) {
+      const parentID = stringField(message, "parentID");
+      const summary = asRecord(message);
+      if (parentID && summary && !summaries.has(parentID)) summaries.set(parentID, summary);
+      continue;
+    }
+    if (messageRole(message) !== "user") return undefined;
+    const id = messageId(message) ?? fallbackMessageId(run.id, message);
+    const shown = userMessageShows(id, run.parts?.[id] ?? []);
+    if (shown === "compaction") return { kind: "compaction", key: id, summary: summaries.get(id) };
+    if (shown === "user") return undefined;
+  }
+  return undefined;
 }
 
 interface AssistantPartsContext {
@@ -440,6 +474,11 @@ function activityPartKey(entry: ArenaActivityPart): string {
 }
 
 function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsContext): boolean {
+  // Every packet draws each subagent's row again. With nothing waiting on an answer, no part of
+  // its transcript can be, so the walk is skipped.
+  if (context.pendingQuestions.length === 0 && context.pendingPermissions.length === 0) {
+    return false;
+  }
   const visited = new Set<string>();
   function needsInput(current: ArenaSessionThread): boolean {
     if (visited.has(current.id)) return false;
@@ -456,6 +495,21 @@ function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsC
     });
   }
   return needsInput(session);
+}
+
+/**
+ * A session's last work part. A subagent's row shows only its latest work, and every packet draws
+ * that row again, so this reads back from the end of the transcript.
+ */
+function latestSessionWork(messages: readonly unknown[], parts: ArenaRun["parts"]): unknown {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (messageRole(message) !== "assistant" || isCompactionSummary(message)) continue;
+    const id = messageId(message);
+    const work = id ? parts?.[id]?.findLast(arenaPartIsWork) : undefined;
+    if (work !== undefined) return work;
+  }
+  return undefined;
 }
 
 const NO_DETAILS = () => null;
@@ -703,16 +757,13 @@ function ArenaSubagent({
     }),
     [context, session],
   );
-  const work = session.messages.flatMap((message) => {
-    if (messageRole(message) !== "assistant" || isCompactionSummary(message)) return [];
-    const id = messageId(message);
-    return id ? (context.run.parts?.[id] ?? []).filter(arenaPartIsWork) : [];
-  });
+  const latestWork = latestSessionWork(session.messages, context.run.parts);
   const awaitingResponse = arenaRunIsAwaitingResponse(childContext.run);
   const responding = arenaRunIsResponding(childContext.run);
   const needsInput = sessionNeedsInput(session, context);
   const workPresentation = presentArenaWork({
-    parts: work,
+    // Presenting the latest work reads only its last part.
+    parts: latestWork === undefined ? [] : [latestWork],
     runState: childContext.run.runState,
     isLatest: true,
     awaitingResponse,
@@ -728,14 +779,13 @@ function ArenaSubagent({
   };
   const status = statusLabels[childContext.run.runState];
   const pending = childContext.run.runState === "pending";
-  const lastGroup = buildRenderGroups(childContext.run).at(-1);
-  const compaction =
-    lastGroup?.kind === "compaction"
-      ? compactionPresentation(lastGroup, childContext.run.runState)
-      : null;
+  const lastCompaction = trailingCompaction(childContext.run);
+  const compaction = lastCompaction
+    ? compactionPresentation(lastCompaction, childContext.run.runState)
+    : null;
   const latest = compaction ? { kind: "reasoning" as const, ...compaction } : workPresentation;
   const hasActivity =
-    pending && (work.length > 0 || awaitingResponse || responding || latest.active);
+    pending && (latestWork !== undefined || awaitingResponse || responding || latest.active);
   const activityLabel = hasActivity ? latest.label : status;
   const showTool = hasActivity && latest.kind === "tool";
   let activityIcon = arenaWorkIcon(latest);
