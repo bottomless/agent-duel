@@ -85,6 +85,37 @@ describe("replaceArenaSessionSnapshot", () => {
     expect(written?.runs[1]).toBe(shown.runs[1]);
     expect(writes).toBe(1);
   });
+
+  it("keeps the panes' threads when the answer carries only the controls", async () => {
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = arenaSessionQueryKey("server-1", "agent-1");
+    const shown = battle(300);
+    queryClient.setQueryData(queryKey, shown);
+    // The engine answers an action without the threads; the resubscribe after it brings them.
+    const answer: ArenaSnapshot = JSON.parse(JSON.stringify(shown));
+    answer.chat.status = "ready";
+    for (const run of answer.runs) {
+      delete run.messages;
+      delete run.parts;
+    }
+    answer.runs[0].runState = "stopped";
+
+    await replaceArenaSessionSnapshot({
+      queryClient,
+      serverId: "server-1",
+      agentId: "agent-1",
+      snapshot: answer,
+    });
+
+    const written = queryClient.getQueryData<ArenaSnapshot>(queryKey);
+    expect(written?.chat.status).toBe("ready");
+    expect(written?.runs[0].runState).toBe("stopped");
+    expect(written?.runs[0].messages).toBe(shown.runs[0].messages);
+    expect(written?.runs[0].parts).toBe(shown.runs[0].parts);
+    expect(written?.runs[1]).toBe(shown.runs[1]);
+  });
 });
 
 function battle(steps: number): ArenaSnapshot {

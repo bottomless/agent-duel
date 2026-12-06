@@ -2,6 +2,7 @@ import { arenaUpgradeTimeout, type ArenaDatabaseUpgrade } from "@getpaseo/protoc
 import { i18n } from "@/i18n/i18next";
 import {
   applyArenaChanges,
+  mergeArenaAnswer,
   reconcileArenaSnapshot,
   type ArenaStreamPacket,
   type ArenaStreamTarget,
@@ -280,15 +281,16 @@ export class ArenaSubscription {
 }
 
 /**
- * Writes a snapshot the daemon answered with, keeping what the panes already show of it. Returns
- * the snapshot as written.
+ * Writes a snapshot the daemon answered with, keeping what the panes already show of it, threads
+ * included when the answer carries only the controls (`mergeArenaAnswer`). Returns the snapshot as
+ * written.
  */
 export function showArenaSnapshot(
   queryClient: QueryClient,
   queryKey: QueryKey,
   snapshot: ArenaSnapshot,
 ): ArenaSnapshot {
-  const shown = reconcileArenaSnapshot(queryClient.getQueryData<ArenaSnapshot>(queryKey), snapshot);
+  const shown = mergeArenaAnswer(queryClient.getQueryData<ArenaSnapshot>(queryKey), snapshot);
   queryClient.setQueryData(queryKey, shown);
   return shown;
 }

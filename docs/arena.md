@@ -176,7 +176,13 @@ resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
 has no durable replay: reconnect with a fresh snapshot that includes unfinished
 text. Keep the last content visible while retrying with a 1–30 second backoff.
 Invalidate the old subscription before a battle action, show its response
-immediately, and resubscribe whether that action succeeds or fails. When a snapshot replaces one
+immediately, and resubscribe whether that action succeeds or fails. Frames and responses share no
+revision, so the resubscribe is what keeps a frame sent before the action from rolling its response
+back. A response, like the resolve before a send, carries the battle's controls without the
+contestants' threads, which the resubscribe's snapshot brings; building them into the response as
+well read both contestants' whole chats twice per action. A steer, a reply and a Retry change a
+thread, so their responses carry it. The app writes a response through `mergeArenaAnswer`, which
+keeps the threads on screen for the same runs until the snapshot arrives. When a snapshot replaces one
 the app already shows, write it through `reconcileArenaSnapshot`
 (`packages/protocol/src/arena/stream.ts`), as resubscribes, state changes and action answers do: it
 keeps each message, part, run and history item whose content is unchanged, and a replaced object

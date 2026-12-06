@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyArenaChanges,
   ArenaStreamMismatch,
+  mergeArenaAnswer,
   reconcileArenaSnapshot,
   type ArenaChange,
 } from "./stream.js";
@@ -480,5 +481,86 @@ describe("Arena state changes", () => {
     expect(next.history[1]).toStrictEqual(changed.history[1]);
     expect(next.turn).toBe(after.turn);
     expect(applyArenaChanges(next, [{ kind: "state", snapshot: control(next) }])).toBe(next);
+  });
+});
+
+describe("mergeArenaAnswer", () => {
+  /** An action's answer: the battle's controls, decoded afresh, without the contestants' threads. */
+  function controls(snapshot: ArenaSnapshot): ArenaSnapshot {
+    const answer = clone(snapshot);
+    for (const run of answer.runs) {
+      delete run.messages;
+      delete run.parts;
+      delete run.activityOmitted;
+    }
+    return answer;
+  }
+
+  it("keeps the threads on screen and takes the answer's controls", () => {
+    const shown = battle(2_000);
+    shown.runs[0].activityOmitted = 3;
+    const answer = controls(shown);
+    answer.runs[0].runState = "complete";
+    answer.chat.status = "ready";
+    const merged = mergeArenaAnswer(shown, answer);
+    expect(rebuilt(shown, merged)).toBe(0);
+    expect(merged.runs[0].messages).toBe(shown.runs[0].messages);
+    expect(merged.runs[0].parts).toBe(shown.runs[0].parts);
+    expect(merged.runs[0].activityOmitted).toBe(3);
+    expect(merged.runs[0].runState).toBe("complete");
+    expect(merged.chat.status).toBe("ready");
+    expect(merged.runs[1]).toBe(shown.runs[1]);
+    expect(merged.history).toBe(shown.history);
+    expect(mergeArenaAnswer(shown, controls(shown))).toBe(shown);
+  });
+
+  it("takes a run whose session changed as the answer has it", () => {
+    const shown = battle(2);
+    const answer = controls(shown);
+    answer.runs[0].sessionID = "retried";
+    const merged = mergeArenaAnswer(shown, answer);
+    expect(merged.runs[0].messages).toBeUndefined();
+    expect(merged.runs[0].sessionID).toBe("retried");
+    expect(merged.runs[1].messages).toBe(shown.runs[1].messages);
+  });
+
+  it("takes a new battle as the answer has it", () => {
+    const shown = battle(2);
+    const answer = controls(shown);
+    answer.turn = {
+      id: "next",
+      index: 4,
+      state: "creating",
+      prompt: "again",
+      baseSHA: "sha",
+      comparisonState: "pending",
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: false,
+      canResumeBattle: false,
+      canRetryResolution: false,
+      revealed: false,
+      createdAt: "t",
+      updatedAt: "t",
+    };
+    const merged = mergeArenaAnswer(shown, answer);
+    expect(merged.runs.every((run) => run.messages === undefined)).toBe(true);
+    expect(merged.turn?.id).toBe("next");
+  });
+
+  it("shows a thread the answer carries, keeping what did not change", () => {
+    const shown = battle(3);
+    const answer = clone(shown);
+    const removed = answer.runs[0].messages?.pop() as { id: string };
+    delete answer.runs[0].parts?.[removed.id];
+    const merged = mergeArenaAnswer(shown, answer);
+    expect(merged).toStrictEqual(answer);
+    expect(rebuilt(shown, merged)).toBe(0);
+    expect(merged.runs[1]).toBe(shown.runs[1]);
+  });
+
+  it("shows the answer as it is when nothing is on screen", () => {
+    const answer = controls(battle(1));
+    expect(mergeArenaAnswer(undefined, answer)).toBe(answer);
   });
 });

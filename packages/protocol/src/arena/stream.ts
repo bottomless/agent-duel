@@ -327,6 +327,47 @@ export function reconcileArenaSnapshot(
   });
 }
 
+/** Whether `run` is `previous` again: the same contestant session, answering the same prompt. */
+function sameRun(previous: ArenaRun, run: ArenaRun): boolean {
+  return (
+    previous.id === run.id &&
+    previous.sessionID === run.sessionID &&
+    previous.promptMessageID === run.promptMessageID
+  );
+}
+
+/**
+ * `run`, sent without its thread, with the thread `previous` holds and what that thread left out;
+ * `previous` itself when nothing else changed either.
+ */
+function keepThread(previous: ArenaRun, run: ArenaRun): ArenaRun {
+  const { messages, parts, activityOmitted, ...previousState } = previous;
+  if (JSON.stringify(previousState) === JSON.stringify(run)) return previous;
+  return { ...run, messages, parts, ...(activityOmitted === undefined ? {} : { activityOmitted }) };
+}
+
+/**
+ * A battle action's `answer`, written over the snapshot on screen. An answer carries the battle's
+ * controls and leaves the contestants' threads out unless the action changed one, and the snapshot
+ * of the resubscribe that follows every action brings them. Until then a run sent without its thread
+ * keeps the one on screen, as a `state` change does, when it is the same run of the same battle. A
+ * new battle or a new session shows as the answer has it. Unchanged objects stay, as in
+ * `reconcileArenaSnapshot`.
+ */
+export function mergeArenaAnswer(
+  previous: ArenaSnapshot | undefined,
+  answer: ArenaSnapshot,
+): ArenaSnapshot {
+  if (!previous || previous.chat.id !== answer.chat.id || previous.turn?.id !== answer.turn?.id)
+    return reconcileArenaSnapshot(previous, answer);
+  const runs = answer.runs.map((run) => {
+    if (run.messages !== undefined || run.parts !== undefined) return run;
+    const shown = previous.runs.find((candidate) => sameRun(candidate, run));
+    return shown ? keepThread(shown, run) : run;
+  });
+  return reconcileArenaSnapshot(previous, { ...answer, runs });
+}
+
 export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[]): ArenaSnapshot {
   const draft = new Draft();
   let current = snapshot;
@@ -338,24 +379,9 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
       const runs: ArenaRun[] = [];
       for (const run of next.runs) {
         const previous = current.runs.find((candidate) => candidate.id === run.id);
-        if (
-          !previous ||
-          previous.sessionID !== run.sessionID ||
-          previous.promptMessageID !== run.promptMessageID
-        )
-          throw new ArenaStreamMismatch();
+        if (!previous || !sameRun(previous, run)) throw new ArenaStreamMismatch();
         // A state change carries no thread, so the thread and what it left out stay as they were.
-        const { messages, parts, activityOmitted, ...previousState } = previous;
-        runs.push(
-          JSON.stringify(previousState) === JSON.stringify(run)
-            ? previous
-            : {
-                ...run,
-                messages,
-                parts,
-                ...(activityOmitted === undefined ? {} : { activityOmitted }),
-              },
-        );
+        runs.push(keepThread(previous, run));
       }
       // Every control change decodes history, turn and chat afresh; keep the ones that held.
       current = reconcileArenaSnapshot(current, { ...next, runs });

@@ -698,7 +698,8 @@ function ShownBattleReview({
         .catch((error: unknown) => Promise.reject(noticeAccountSessionRejection(error)));
     },
     onSuccess: (snapshot) => {
-      showArenaSnapshot(queryClient, turnQueryKey, snapshot);
+      // The answer is the chat's current battle, and only that battle's panes may take it.
+      if (snapshot.turn?.id === item.id) showArenaSnapshot(queryClient, turnQueryKey, snapshot);
       if (snapshot.history.at(-1)?.id === item.id) {
         showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), snapshot);
       }

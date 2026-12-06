@@ -5539,7 +5539,7 @@ describe("Arena service vertical slice", () => {
       const partiallyCompleted = await waitForOneCompletedRun(memory.store, turnID)
       expect(partiallyCompleted.filter((run) => run.completedAt)).toHaveLength(1)
       expect(partiallyCompleted.filter((run) => !run.completedAt)).toHaveLength(1)
-      const activeSession = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
+      const activeSession = await json<PublicSnapshot>(await request(`/arena/chats/${attached.chat.id}`, { headers }))
       expect(activeSession.chat.status).toBe("battle_active")
       expect(activeSession.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
       expect(activeSession.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
@@ -7204,8 +7204,10 @@ describe("Arena service vertical slice", () => {
 
       const resolved = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       expect(resolved.chat.id).toBe(attached.chat.id)
-      expect(resolved.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
-      expect(resolved.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
+      // The resolve before a send carries the controls; reading the chat brings both archived threads.
+      const archived = await json<PublicSnapshot>(await request(`/arena/chats/${attached.chat.id}`, { headers }))
+      expect(archived.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
+      expect(archived.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
       const normalRequestBoundary = router.contestantRequests.length
       const normal = await request(`/session/${source.id}/message`, {
         method: "POST",
