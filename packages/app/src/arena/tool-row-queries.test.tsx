@@ -153,6 +153,14 @@ function partQueries(queryClient: QueryClient): number {
   return queryClient.getQueryCache().findAll({ queryKey: ["arena", "run-part"] }).length;
 }
 
+/** Rows that hold a part query; a kept entry with no row holding it counts for none. */
+function partObservers(queryClient: QueryClient): number {
+  return queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["arena", "run-part"] })
+    .reduce((total, query) => total + query.getObserversCount(), 0);
+}
+
 function row(view: ReturnType<typeof render>, step: number): HTMLElement {
   const found = view.getAllByTestId("tool-call")[step];
   if (!found) throw new Error(`The pane drew no call for step ${step}`);
@@ -194,6 +202,9 @@ describe("a long pane's tool rows", () => {
     await waitFor(() => expect(row(view, 3).dataset.result).toBe(WHOLE));
 
     fireEvent.click(within(row(view, 3)).getByText("close"));
+    expect(row(view, 3).dataset.result).toBe(WHOLE);
+    expect(partObservers(queryClient)).toBe(1);
+
     fireEvent.click(within(row(view, 3)).getByText("open"));
 
     expect(row(view, 3).dataset.result).toBe(WHOLE);
