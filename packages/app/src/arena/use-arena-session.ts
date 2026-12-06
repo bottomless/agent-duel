@@ -70,21 +70,6 @@ export async function replaceArenaSessionSnapshot({
   if (queryClient.getQueryData(queryKey) !== shown) queryClient.setQueryData(queryKey, shown);
 }
 
-/**
- * How often a checkout stopped on conflicts is re-read while a callout stands over it.
- *
- * Everything else about a chat reaches the app as a push: the daemon writes it and the stream
- * carries it. Conflicts are the exception, because the thing that clears them is a file on disk.
- * Resolving them writes nothing the daemon can hear -- not from the user's own terminal, and not
- * from the agent the callout offered, whose edits are ordinary file writes either way. Nothing is
- * pushed, so the callout would stand over a resolved checkout until the next reload.
- *
- * Both callouts wait on the same kind of answer and so share the clock: a conflicted trunk, and a
- * promotion parked on the markers the winner left. This is the one thing still asked for on a
- * timer, and only while one of them is up.
- */
-const CONFLICT_REFRESH_MS = 5_000;
-
 export function useArenaSessionQuery(serverId: string, agentId: string) {
   const query = useArenaStream(serverId, agentId);
   const snapshot = query.data;
@@ -92,14 +77,13 @@ export function useArenaSessionQuery(serverId: string, agentId: string) {
   const conflicted =
     (chat !== undefined && activeTrunkConflicts(chat) !== null) ||
     arenaParkedPromotion(snapshot)?.kind === "conflicted";
-  const refresh = query.refetch;
+  const subscription = query.subscription;
   // A battle too large to load answers the same on every refresh, and refreshing clears the message.
   const tooLarge = query.error instanceof ArenaChatTooLargeError;
   useEffect(() => {
     if (!conflicted || tooLarge) return;
-    const timer = setInterval(() => void refresh(), CONFLICT_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [conflicted, tooLarge, refresh]);
+    return subscription?.watchConflicts();
+  }, [conflicted, tooLarge, subscription]);
   // A contestant whose model request the control plane refused waits for a new sign-in, with no
   // request of the user's to fail. Recheck the session so the app can ask for one. The network
   // wait is rechecked too: the daemon answers a 401 it could not check that way, and the recheck

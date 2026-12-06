@@ -29,8 +29,25 @@ export interface ArenaStreamClient {
   arenaStreamAck(subscriptionId: string, generation: string, sequence: number): Promise<void>;
 }
 
+/**
+ * How often a checkout stopped on conflicts is re-read while a callout stands over it.
+ *
+ * Everything else about a chat reaches the app as a push: the daemon writes it and the stream
+ * carries it. Conflicts are the exception, because the thing that clears them is a file on disk.
+ * Resolving them writes nothing the daemon can hear -- not from the user's own terminal, and not
+ * from the agent the callout offered, whose edits are ordinary file writes either way. Nothing is
+ * pushed, so the callout would stand over a resolved checkout until the next reload.
+ *
+ * Both callouts wait on the same kind of answer and so share the clock: a conflicted trunk, and a
+ * promotion parked on the markers the winner left. This is the one thing still asked for on a
+ * timer, and only while one of them is up.
+ */
+const CONFLICT_REFRESH_MS = 5_000;
+
 export class ArenaSubscription {
   private consumers = 0;
+  private conflictWatchers = 0;
+  private conflictTimer: ReturnType<typeof setInterval> | undefined;
   private ownershipScheduled = false;
   private pauses = 0;
   private id: string | null = null;
@@ -111,6 +128,25 @@ export class ArenaSubscription {
       released = true;
       this.consumers -= 1;
       this.reconcileOwnership();
+    };
+  }
+
+  /**
+   * Re-reads the chat every `CONFLICT_REFRESH_MS` while any caller holds a watch. Every pane of an
+   * open chat reads the same conflicts; one clock per subscription keeps that to one resubscribe
+   * per period instead of one per pane.
+   */
+  watchConflicts(): () => void {
+    this.conflictWatchers += 1;
+    this.conflictTimer ??= setInterval(() => void this.refresh(), CONFLICT_REFRESH_MS);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.conflictWatchers -= 1;
+      if (this.conflictWatchers) return;
+      clearInterval(this.conflictTimer);
+      this.conflictTimer = undefined;
     };
   }
 
