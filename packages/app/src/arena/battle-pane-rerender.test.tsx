@@ -12,6 +12,9 @@ vi.stubGlobal("React", React);
 
 // Each pane's text rows, counted per run: a pane that renders again draws its answer again.
 const textRenders = vi.hoisted(() => new Map<string, number>());
+// Each pane's own renders, counted per run: a pane draws the follow provider around its thread
+// every time it renders, whether or not the thread inside renders again.
+const paneRenders = vi.hoisted(() => new Map<string, number>());
 const battleActions = vi.hoisted(() => ({
   pending: false,
   pendingAction: null,
@@ -53,7 +56,11 @@ vi.mock("./permission", () => ({
 vi.mock("./run-turns", () => ({
   ArenaMessageAnchor: ({ children }: { children: React.ReactNode }) => children,
   ArenaMessageAnchorProvider: ({ children }: { children: React.ReactNode }) => children,
-  ArenaPauseFollowProvider: ({ children }: { children: React.ReactNode }) => children,
+  ArenaPauseFollowProvider: ({ children }: { children: React.ReactElement<{ run: ArenaRun }> }) => {
+    const runId = children.props.run.id;
+    paneRenders.set(runId, (paneRenders.get(runId) ?? 0) + 1);
+    return children;
+  },
   ArenaRunTurnsMenu: () => null,
   useArenaPauseFollow: () => null,
 }));
@@ -204,6 +211,7 @@ function workFor(run: ArenaRun) {
 
 beforeEach(() => {
   textRenders.clear();
+  paneRenders.clear();
   vi.mocked(projectArenaActivityRows).mockClear();
   vi.mocked(summarizeArenaWork).mockClear();
 });
@@ -227,8 +235,10 @@ describe("a finished pane while the other side streams", () => {
     const settled = snapshot.runs[0] as ArenaRun;
     expect(workFor(settled).rows).toBeGreaterThan(0);
     expect(workFor(settled).texts).toBeGreaterThan(0);
+    expect(paneRenders.get("run-a")).toBeGreaterThan(0);
 
     textRenders.clear();
+    paneRenders.clear();
     vi.mocked(projectArenaActivityRows).mockClear();
     vi.mocked(summarizeArenaWork).mockClear();
     for (let packet = 0; packet < 10; packet += 1) {
@@ -244,8 +254,11 @@ describe("a finished pane while the other side streams", () => {
     }
 
     expect(snapshot.runs[0]).toBe(settled);
+    // The pane itself skips the render, not only the thread inside it.
+    expect(paneRenders.get("run-a") ?? 0).toBe(0);
     expect(workFor(settled)).toEqual({ rows: 0, summaries: 0, texts: 0 });
     // The running side still draws every packet.
+    expect(paneRenders.get("run-b")).toBe(10);
     expect(textRenders.get("run-b")).toBe(10);
   });
 });
