@@ -1587,54 +1587,203 @@ type PrivateRefImport = {
   readonly expected: string
 }
 
-const importPrivateRef = Effect.fn("ArenaGit.importPrivateRef")(function* (
-  input: PrivateRefImport & { readonly objectType?: "commit" | "tree"; readonly previous?: string },
+type PrivateRefImportItem = Omit<PrivateRefImport, "canonical"> & {
+  readonly objectType?: "commit" | "tree"
+  readonly previous?: string
+}
+
+/** The object each of `refs` that exists points to; a symbolic ref reads as its target's. */
+const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
+  git: Git.Interface,
+  root: string,
+  refs: readonly string[],
 ) {
+  const values = new Map<string, string>()
+  const wanted = new Set(refs)
+  // A name is also a prefix pattern for `for-each-ref`, so only exact names are kept. Batches keep
+  // the command line short on Windows.
+  for (let index = 0; index < refs.length; index += 100) {
+    const listed = yield* read(git, root, "inspect_imported_result_ref", [
+      "for-each-ref",
+      "--format=%(objectname) %(refname)",
+      ...refs.slice(index, index + 100),
+    ])
+    for (const line of listed.split("\n")) {
+      const space = line.indexOf(" ")
+      if (space < 0) continue
+      const name = line.slice(space + 1)
+      if (wanted.has(name)) values.set(name, line.slice(0, space))
+    }
+  }
+  return values
+})
+
+/**
+ * Import refs from contestant repositories into the canonical one with one listing of the
+ * destinations, one object lookup and one fetch per source path, and one ref transaction. A hosted
+ * side names two paths, its host and its worktree, since only the worktree knows its `HEAD`.
+ * A side's finalization imports several refs; one git process costs tens of milliseconds on
+ * Windows, and importing them one at a time took six or more each. The transaction is atomic: a refused
+ * name or a destination that moved underneath imports none of them.
+ */
+const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
+  canonical: string,
+  inputs: readonly PrivateRefImportItem[],
+) {
+  if (inputs.length === 0) return [] as string[]
   const git = yield* Git.Service
-  const root = yield* readRoot(git, input.canonical, "find_import_result_root")
-  const ref = input.destinationRef
-  yield* run(git, root, "validate_destination_result_ref", ["check-ref-format", ref])
-  const current = yield* git.run(["rev-parse", "--verify", "--quiet", ref], { cwd: root })
-  if (current.exitCode !== 0 && current.exitCode !== 1) {
-    return yield* Effect.fail(new OperationError("inspect_imported_result_ref", current.stderr.toString("utf8").trim()))
+  const root = yield* readRoot(git, canonical, "find_import_result_root")
+  const existing = yield* readRefValues(
+    git,
+    root,
+    inputs.map((input) => input.destinationRef),
+  )
+  const oids: (string | undefined)[] = inputs.map(() => undefined)
+  const pending: number[] = []
+  for (const [index, input] of inputs.entries()) {
+    const current = existing.get(input.destinationRef)
+    // A winner ref already in place needs nothing from its host, which may be gone by now.
+    if (current === input.expected && !input.objectType) {
+      oids[index] = input.expected
+      continue
+    }
+    if (current && current !== input.expected && current !== input.previous) {
+      return yield* Effect.fail(
+        new OperationError(
+          "import_result_ref",
+          `Destination result ref ${input.destinationRef} already points to ${current}`,
+        ),
+      )
+    }
+    pending.push(index)
   }
-  const existing = current.exitCode === 0 ? output(current) : undefined
-  if (existing === input.expected && !input.objectType) return input.expected
-  if (existing && existing !== input.expected && existing !== input.previous) {
-    return yield* Effect.fail(
-      new OperationError("import_result_ref", `Destination result ref ${ref} already points to ${existing}`),
-    )
+
+  const sources = new Map<string, number[]>()
+  for (const index of pending) {
+    const source = inputs[index]!.sourceRepository
+    sources.set(source, [...(sources.get(source) ?? []), index])
   }
-  const revision = input.objectType ? `${input.sourceRef}^{${input.objectType}}` : input.sourceRef
-  const oid = yield* read(git, input.sourceRepository, "read_source_result_commit", ["rev-parse", "--verify", revision])
-  if (oid !== input.expected) {
-    return yield* Effect.fail(
-      new OperationError("verify_source_result_commit", `Source result changed from ${input.expected} to ${oid}`),
-    )
+  const fetches = new Map<string, Set<string>>()
+  for (const [source, indexes] of sources) {
+    const revisions = indexes.map((index) => {
+      const input = inputs[index]!
+      return input.objectType ? `${input.sourceRef}^{${input.objectType}}` : input.sourceRef
+    })
+    const looked = yield* read(git, source, "read_source_result_commit", ["cat-file", "--batch-check=%(objectname)"], {
+      stdin: Stream.make(new TextEncoder().encode(`${revisions.join("\n")}\n`)),
+    })
+    const lines = looked.split("\n").map((line) => line.trim())
+    for (const [position, index] of indexes.entries()) {
+      const input = inputs[index]!
+      const oid = lines[position] ?? ""
+      // `<revision> missing` or `<revision> ambiguous` instead of an object name.
+      if (!/^[0-9a-f]{40,64}$/.test(oid)) {
+        return yield* Effect.fail(
+          new OperationError("read_source_result_commit", oid || `${revisions[position]} missing`),
+        )
+      }
+      if (oid !== input.expected) {
+        return yield* Effect.fail(
+          new OperationError("verify_source_result_commit", `Source result changed from ${input.expected} to ${oid}`),
+        )
+      }
+      oids[index] = oid
+      if (existing.get(input.destinationRef) !== oid) fetches.set(source, (fetches.get(source) ?? new Set()).add(oid))
+    }
   }
-  if (existing === oid) return oid
-  // Fetch only the verified object. A fetch refspec outside heads/tags can overwrite even without
-  // '+', including a ref created after the read above or one of a different object type.
-  yield* run(git, root, "import_result_ref", [
-    "fetch",
-    "--no-tags",
-    "--no-write-fetch-head",
-    input.sourceRepository,
-    oid,
-  ])
-  const updated = yield* git.run(["update-ref", "--no-deref", ref, oid, existing ?? ""], { cwd: root })
+
+  const writes = pending.filter((index) => existing.get(inputs[index]!.destinationRef) !== oids[index])
+  if (writes.length === 0) return oids as string[]
+  // Fetch only the verified objects. A fetch refspec outside heads/tags can overwrite even without
+  // '+', including a ref created after the reads above or one of a different object type.
+  for (const [source, wanted] of fetches) {
+    yield* run(git, root, "import_result_ref", ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", source], {
+      stdin: Stream.make(new TextEncoder().encode(`${[...wanted].join("\n")}\n`)),
+    })
+  }
+  const lines = writes.map((index) => {
+    const ref = inputs[index]!.destinationRef
+    const current = existing.get(ref)
+    return current ? `update ${ref} ${oids[index]} ${current}` : `create ${ref} ${oids[index]}`
+  })
+  const updated = yield* git.run(["update-ref", "--no-deref", "--stdin"], {
+    cwd: root,
+    stdin: Stream.make(new TextEncoder().encode(`${lines.join("\n")}\n`)),
+  })
   if (updated.exitCode !== 0) {
-    const after = yield* git.run(["rev-parse", "--verify", "--quiet", ref], { cwd: root })
-    if (after.exitCode !== 0 || output(after) !== oid) {
+    // Another import of the same results may have published them first; anything else is a refusal.
+    const after = yield* readRefValues(
+      git,
+      root,
+      writes.map((index) => inputs[index]!.destinationRef),
+    )
+    if (writes.some((index) => after.get(inputs[index]!.destinationRef) !== oids[index])) {
       return yield* Effect.fail(new OperationError("import_result_ref", updated.stderr.toString("utf8").trim()))
     }
   }
-  return oid
+  return oids as string[]
+})
+
+const importPrivateRef = Effect.fn("ArenaGit.importPrivateRef")(function* (
+  input: PrivateRefImportItem & { readonly canonical: string },
+) {
+  const [oid] = yield* importPrivateRefs(input.canonical, [input])
+  return oid!
 })
 
 /** Preserve the exact ref object, including an annotated tag, without replacing an existing ref. */
 export const importWinnerRef = Effect.fn("ArenaGit.importWinnerRef")(function* (input: PrivateRefImport) {
   yield* importPrivateRef(input)
+})
+
+/** One ref of `importResultRefs`: a result ref is re-verified at its source, a winner ref is kept once in place. */
+export type ResultRefImport =
+  | {
+      readonly kind: "result"
+      readonly sourceRepository: string
+      readonly sourceRef: string
+      readonly destinationRef: string
+      readonly expectedCommit: string
+      readonly objectType?: "commit" | "tree"
+      /** Previous admitted destination value when finalization is continuing the same run. */
+      readonly expectedDestinationCommit?: string
+    }
+  | {
+      readonly kind: "winner"
+      readonly sourceRepository: string
+      readonly sourceRef: string
+      readonly destinationRef: string
+      readonly expected: string
+    }
+
+/**
+ * `importResultRef` and `importWinnerRef` for several refs at once, all or none: one fetch per
+ * source path and one ref transaction.
+ */
+export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function* (input: {
+  readonly canonical: string
+  readonly refs: readonly ResultRefImport[]
+}) {
+  return yield* importPrivateRefs(
+    input.canonical,
+    input.refs.map((ref) =>
+      ref.kind === "result"
+        ? {
+            sourceRepository: ref.sourceRepository,
+            sourceRef: ref.sourceRef,
+            destinationRef: ref.destinationRef,
+            expected: ref.expectedCommit,
+            objectType: ref.objectType ?? "commit",
+            previous: ref.expectedDestinationCommit,
+          }
+        : {
+            sourceRepository: ref.sourceRepository,
+            sourceRef: ref.sourceRef,
+            destinationRef: ref.destinationRef,
+            expected: ref.expected,
+          },
+    ),
+  )
 })
 
 /** A ref the winner changed, measured against the developer's repository for `decideRef`. */
