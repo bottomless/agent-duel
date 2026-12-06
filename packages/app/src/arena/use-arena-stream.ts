@@ -4,6 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useReplicaQuery } from "@/data/query";
 import { useSessionStore } from "@/stores/session-store";
+import { retireClosedArenaSnapshots } from "./snapshot-retention";
 import { arenaSubscription } from "./stream-subscription";
 
 const listenNothing = () => () => {};
@@ -31,6 +32,7 @@ export function useArenaStream(serverId: string, agentId: string, turnId?: strin
     [queryClient, client, supported, serverId, agentId, turnId, active],
   );
   useEffect(() => subscription?.retain(), [subscription]);
+  useEffect(() => retireClosedArenaSnapshots(queryClient), [queryClient]);
   const error = useSyncExternalStore(
     subscription?.listen ?? listenNothing,
     subscription?.getError ?? noError,
