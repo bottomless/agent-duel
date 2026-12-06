@@ -2,7 +2,11 @@ import type { ArenaDatabaseUpgrade } from "@getpaseo/protocol/arena-upgrade";
 import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import { ArenaSnapshotSchema, type ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
-import { ArenaStreamPacketSchema, type ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
+import {
+  ArenaStreamPacketSchema,
+  applyArenaChanges,
+  type ArenaStreamPacket,
+} from "@getpaseo/protocol/arena/stream";
 import {
   ArenaSubscription,
   arenaSubscription,
@@ -211,6 +215,7 @@ describe("Arena UI subscription", () => {
         sequence: 2,
         frame: { kind: "changes", changes: [{ kind: "state", snapshot: fresh }] },
       });
+      await vi.advanceTimersByTimeAsync(100);
       expect(arenaRunStatusLabel(states.at(-1)!.runs[0]!, Date.now())).toBe("Working");
       client.isConnected = false;
       client.connection?.({ status: "disconnected" });
@@ -394,25 +399,31 @@ describe("Arena UI subscription", () => {
   });
 
   it("shares ownership and keeps the connection until the last consumer leaves", async () => {
-    const client = new Client();
-    const received: unknown[] = [];
-    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
-      received.push(state),
-    );
-    const a = stream.retain();
-    const b = stream.retain();
-    await Promise.resolve();
-    expect(client.subscriptions).toHaveLength(1);
-    client.emit(baseline());
-    a();
-    expect(client.unsubscriptions).toHaveLength(0);
-    client.emit({ generation: "g", sequence: 2, frame: { kind: "changes", changes: [] } });
-    expect(received).toHaveLength(2);
-    b();
-    await Promise.resolve();
-    expect(client.unsubscriptions).toHaveLength(1);
-    expect(client.listener).toBeUndefined();
-    expect(client.connection).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      const client = new Client();
+      const received: unknown[] = [];
+      const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+        received.push(state),
+      );
+      const a = stream.retain();
+      const b = stream.retain();
+      await Promise.resolve();
+      expect(client.subscriptions).toHaveLength(1);
+      client.emit(baseline());
+      a();
+      expect(client.unsubscriptions).toHaveLength(0);
+      client.emit({ generation: "g", sequence: 2, frame: { kind: "changes", changes: [] } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(received).toHaveLength(2);
+      b();
+      await Promise.resolve();
+      expect(client.unsubscriptions).toHaveLength(1);
+      expect(client.listener).toBeUndefined();
+      expect(client.connection).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("ignores duplicates and reopens after a gap without clearing content", async () => {
     const client = new Client();
@@ -457,6 +468,106 @@ describe("Arena UI subscription", () => {
     expect(received).toHaveLength(2);
     off();
     await Promise.resolve();
+  });
+});
+
+describe("Arena stream publishing", () => {
+  /** Ten state changes after the baseline, as the engine sends them while a render runs. */
+  function burst() {
+    return Array.from({ length: 10 }, (_, index) => {
+      const state = snapshot();
+      state.chat.canonicalSHA = `sha-${index + 2}`;
+      return {
+        generation: "g",
+        sequence: index + 2,
+        frame: { kind: "changes" as const, changes: [{ kind: "state" as const, snapshot: state }] },
+      };
+    });
+  }
+
+  it("draws a burst of changes once and still acknowledges every packet", async () => {
+    vi.useFakeTimers();
+    const client = new Client();
+    const published: ArenaSnapshot[] = [];
+    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+      published.push(state),
+    );
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      const base = snapshot();
+      client.emit({ generation: "g", sequence: 1, frame: { kind: "snapshot", snapshot: base } });
+      expect(published).toHaveLength(1);
+      const packets = burst();
+      for (const packet of packets) client.emit(packet);
+      // Each packet is acknowledged as it lands, so the daemon keeps sending while nothing redraws.
+      expect(client.acknowledgements).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(published).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(published).toHaveLength(2);
+      expect(published[1]).toStrictEqual(
+        packets.reduce((state, packet) => applyArenaChanges(state, packet.frame.changes), base),
+      );
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws a snapshot at once, in place of changes still waiting", async () => {
+    vi.useFakeTimers();
+    const client = new Client();
+    const published: ArenaSnapshot[] = [];
+    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+      published.push(state),
+    );
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      client.emit(baseline());
+      client.emit(burst()[0]!);
+      const rebuilt = snapshot();
+      rebuilt.chat.canonicalSHA = "rebuilt";
+      client.emit({ generation: "g", sequence: 3, frame: { kind: "snapshot", snapshot: rebuilt } });
+      expect(published.map((state) => state.chat.canonicalSHA)).toEqual(["sha", "rebuilt"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(published).toHaveLength(2);
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never draws changes from before a battle action over its answer", async () => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = ["arena", "session", "server", "agent"];
+    const client = new Client();
+    const stream = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      client.emit(baseline());
+      for (const packet of burst()) client.emit(packet);
+      const writes = vi.spyOn(queryClient, "setQueryData");
+      // The action pauses the stream, then writes its answer before the stream resumes.
+      const resume = stream.pause();
+      const answer = snapshot();
+      answer.chat.canonicalSHA = "answer";
+      queryClient.setQueryData(queryKey, answer);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(queryKey)).toBe(answer);
+      resume();
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
   });
 });
 

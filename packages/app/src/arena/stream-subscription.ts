@@ -44,6 +44,18 @@ export interface ArenaStreamClient {
  */
 const CONFLICT_REFRESH_MS = 5_000;
 
+/**
+ * How long a change waits to be drawn; every change that lands meanwhile is drawn with it.
+ *
+ * The daemon sends the next packet only once this one is acknowledged, and the app acknowledges a
+ * packet as soon as it is applied. A long battle can take longer to render than the engine's
+ * 100 ms flush, and the daemon queues what arrives meanwhile, up to 256 packets before it resets
+ * the stream. Drawn one by one, the window took one packet per render and the queue only grew.
+ * A timer rather than an animation frame: after a long task the next frame comes too soon to drain
+ * much, and a hidden window gets none.
+ */
+const PUBLISH_INTERVAL_MS = 50;
+
 export class ArenaSubscription {
   private consumers = 0;
   private conflictWatchers = 0;
@@ -56,6 +68,7 @@ export class ArenaSubscription {
   private snapshot: ArenaSnapshot | undefined;
   private cancelBaselineTimeout: (() => void) | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private offUpdates: (() => void) | undefined;
   private offConnection: (() => void) | undefined;
   private failures = 0;
@@ -192,6 +205,9 @@ export class ArenaSubscription {
     this.cancelBaselineTimeout = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    // A battle action pauses the stream and then writes its answer; a draw still waiting would
+    // put the changes from before the action back over it.
+    this.cancelPublish();
     const id = this.id;
     this.id = null;
     this.generation = null;
@@ -267,6 +283,22 @@ export class ArenaSubscription {
     else this.recover(new Error(frame.reason));
   }
 
+  private cancelPublish() {
+    if (this.publishTimer) clearTimeout(this.publishTimer);
+    this.publishTimer = undefined;
+  }
+
+  private publishNow() {
+    this.cancelPublish();
+    if (this.snapshot) this.publish(this.snapshot);
+  }
+
+  /** A snapshot replaces what the panes show, and a refresh waits for it; changes are drawn together. */
+  private draw(frame: ArenaStreamPacket["frame"]["kind"]) {
+    if (frame === "snapshot" || this.waiters.size) this.publishNow();
+    else this.publishTimer ??= setTimeout(() => this.publishNow(), PUBLISH_INTERVAL_MS);
+  }
+
   private receive(packet: ArenaStreamPacket) {
     const id = this.id;
     if (!id) return;
@@ -300,7 +332,7 @@ export class ArenaSubscription {
       this.cancelBaselineTimeout = undefined;
       this.generation = packet.generation;
       this.sequence = packet.sequence;
-      this.publish(this.snapshot);
+      this.draw(packet.frame.kind);
       for (const finish of this.waiters) finish({ isError: false, data: this.snapshot });
       this.failures = 0;
       if (this.error) this.setError(null);

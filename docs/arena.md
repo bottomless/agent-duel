@@ -195,9 +195,11 @@ vote, and metric records for research. Recover missed rewind notifications at st
 an idle chat opens, before serving its history. A surviving prompt keeps its summary; an active
 battle's graft must settle before checking which prompts remain.
 
-A subscriber acknowledges each delivered packet before receiving the next.
-Keep the initial snapshot outside its pending change buffer. More than 256
-pending packets or 4 MiB resets that subscriber; other subscribers continue.
+A subscriber acknowledges each delivered packet before receiving the next. The app acknowledges a
+packet once it is applied and redraws changes at most every 50 ms (`PUBLISH_INTERVAL_MS` in
+`arena/stream-subscription.ts`), so a slow render drains the daemon's queue between renders instead
+of taking one packet per render. Keep the initial snapshot outside its pending change buffer. More
+than 256 pending packets or 4 MiB resets that subscriber; other subscribers continue.
 Release upstream readers, queues and timers when the last subscriber leaves.
 The request/response pairs are `arena.stream.subscribe`, `unsubscribe` and
 `ack`; `arena.stream.update` carries the data. App and daemon ship this contract
