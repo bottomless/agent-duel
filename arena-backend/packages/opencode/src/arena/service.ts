@@ -13237,12 +13237,12 @@ export const layer: Layer.Layer<
         let inspectedBranch: { readonly branch: string | undefined } | undefined
         const discover = Effect.gen(function* () {
           const chat = yield* promise(() => store.chatForSession(rawSessionID))
-          if (!chat) return
+          if (!chat) return false
           // Filesystem repairs have no Store event. Check only blocked chats here;
           // recovery publishes a control change without rereading transcripts.
           if (chat.status === "blocked") {
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return false
           }
           // Cutting or switching a branch has no Store event either, and the app subscribes once
           // and then listens, so nothing else would re-read the checkout while the chat sits
@@ -13252,26 +13252,34 @@ export const layer: Layer.Layer<
             const branch = yield* withGit(readCanonicalBranch(chat.repository.root)).pipe(Effect.mapError(error))
             if (branch === chat.canonicalCheckout?.branch) {
               inspectedBranch = undefined
-              return
+              return false
             }
             // A head that moved with the branch (another chat's vote switched and committed) is not
             // recorded here, so the answer keeps disagreeing until this chat's next turn. Inspect
             // once per answer, not once a second for as long as the chat stays open.
-            if (inspectedBranch && inspectedBranch.branch === branch) return
+            if (inspectedBranch && inspectedBranch.branch === branch) return false
             inspectedBranch = { branch }
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return true
           }
-          if (chat.status !== "battle_active") return
+          if (chat.status !== "battle_active") return false
           const runs = yield* promise(() => store.runsForTurn(turnID ?? chat.activeTurnID ?? ""))
           // One read of the process table for both runs, and for every other stream discovering now.
           const adapter = sharedProcessTable()
+          let changed = false
           for (const run of runs) {
             if (run.worktreeRemovedAt) continue
             const services = yield* discoverRunServices(run, adapter)
-            if (!sameServices(services, run.services)) yield* promise(() => store.updateRun(run._id, { services }))
+            if (sameServices(services, run.services)) continue
+            changed = true
+            yield* promise(() => store.updateRun(run._id, { services }))
           }
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("Arena stream service discovery failed", { cause })))
+          return changed
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena stream service discovery failed", { cause }).pipe(Effect.as(false)),
+          ),
+        )
         const observedChat = yield* promise(() => store.chatForSession(rawSessionID))
         if (!observedChat) return yield* Effect.fail(new Error("Arena chat unavailable"))
         const frames = createArenaStream({

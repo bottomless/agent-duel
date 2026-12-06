@@ -10,9 +10,18 @@ export type Frame =
 interface Source {
   live: ArenaLive
   read: (full: boolean) => Effect.Effect<ArenaSchema.Snapshot, Error>
-  discover: Effect.Effect<void, Error>
+  /** Whether the services it found differ from the ones recorded. */
+  discover: Effect.Effect<boolean, Error>
   onChange: (listener: () => void) => () => void
 }
+
+/**
+ * How long discovery waits before its next pass, in milliseconds. It polls once a second while the
+ * chat changes or its services do, and backs off while neither does: a battle waiting for its vote
+ * changes nothing for minutes. Each period divides the next, so streams on different steps still
+ * wake together and share one read of the process table (`sharedProcessTable`).
+ */
+export const DISCOVERY_PERIODS_MS = [1_000, 2_000, 4_000] as const
 
 function key(change: LiveChange): string {
   switch (change.kind) {
@@ -89,6 +98,9 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
         const pendingRoots = new Map<string, string>()
         let lastControl = ""
         let overflow = false
+        // Anything the chat did since the last discovery, and how far discovery has backed off.
+        let active = false
+        let quiet = 0
 
         function fail() {
           overflow = true
@@ -99,8 +111,10 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
         function changed() {
           dirty = true
           revision += 1
+          active = true
         }
         function capture(event: LiveNotification) {
+          active = true
           if (overflow) return
           if (!building && event.turnID !== currentTurn) return
           if (building) {
@@ -235,10 +249,15 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           Effect.forkScoped,
         )
         // Service liveness has no event source; changed discoveries notify through the Store.
-        // Once a second, on the whole second, so every open stream discovers at the same moment
-        // and they share one read of the process table (`sharedProcessTable`).
-        yield* source.discover.pipe(
-          Effect.andThen(Effect.suspend(() => Effect.sleep(Duration.millis(1000 - (Date.now() % 1000))))),
+        // On a whole multiple of its period, so every open stream discovers at the same moment.
+        const discover = Effect.gen(function* () {
+          const found = yield* source.discover
+          quiet = found || active ? 0 : Math.min(quiet + 1, DISCOVERY_PERIODS_MS.length - 1)
+          active = false
+          const period = DISCOVERY_PERIODS_MS[quiet]!
+          yield* Effect.sleep(Duration.millis(period - (Date.now() % period)))
+        })
+        yield* discover.pipe(
           Effect.forever,
           Effect.catchCause((cause) =>
             Effect.sync(() => {
