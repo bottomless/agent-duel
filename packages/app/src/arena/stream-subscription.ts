@@ -74,6 +74,7 @@ export class ArenaSubscription {
   private failures = 0;
   private notBattleRepository = false;
   private error: Error | null = null;
+  private answeredAt = 0;
   private readonly waiters = new Set<
     (result: { isError: boolean; data?: ArenaSnapshot }) => void
   >();
@@ -90,6 +91,11 @@ export class ArenaSubscription {
   ) {}
 
   getError = () => this.error;
+  /**
+   * When the daemon last sent a snapshot; 0 before the first. A snapshot that repeats what the panes
+   * show is not written to the query, so the query's update time does not tell that it came.
+   */
+  getAnsweredAt = () => this.answeredAt;
   listen = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -290,13 +296,27 @@ export class ArenaSubscription {
 
   private publishNow() {
     this.cancelPublish();
-    if (this.snapshot) this.publish(this.snapshot);
+    // A packet that changed nothing leaves the panes' own snapshot; writing it again would still
+    // stamp the query and redraw every reader of the stream.
+    if (this.snapshot && this.snapshot !== this.shown?.()) this.publish(this.snapshot);
   }
 
   /** A snapshot replaces what the panes show, and a refresh waits for it; changes are drawn together. */
   private draw(frame: ArenaStreamPacket["frame"]["kind"]) {
     if (frame === "snapshot" || this.waiters.size) this.publishNow();
     else this.publishTimer ??= setTimeout(() => this.publishNow(), PUBLISH_INTERVAL_MS);
+  }
+
+  private apply(frame: Exclude<ArenaStreamPacket["frame"], { kind: "reset" }>) {
+    if (frame.kind === "snapshot") {
+      // Every resubscribe sends one; keeping what did not change spares redrawing both panes.
+      this.snapshot = reconcileArenaSnapshot(this.shown?.() ?? this.snapshot, frame.snapshot);
+      this.answeredAt = Date.now();
+      return;
+    }
+    if (!this.snapshot || this.generation === null)
+      throw new Error(i18n.t("arena.updateBeforeSnapshot"));
+    this.snapshot = applyArenaChanges(this.snapshot, frame.changes);
   }
 
   private receive(packet: ArenaStreamPacket) {
@@ -317,17 +337,7 @@ export class ArenaSubscription {
         (packet.generation !== this.generation || packet.sequence !== this.sequence + 1)
       )
         throw new Error(i18n.t("arena.sequenceChanged"));
-      if (packet.frame.kind === "snapshot")
-        // Every resubscribe sends one; keeping what did not change spares redrawing both panes.
-        this.snapshot = reconcileArenaSnapshot(
-          this.shown?.() ?? this.snapshot,
-          packet.frame.snapshot,
-        );
-      else {
-        if (!this.snapshot || this.generation === null)
-          throw new Error(i18n.t("arena.updateBeforeSnapshot"));
-        this.snapshot = applyArenaChanges(this.snapshot, packet.frame.changes);
-      }
+      this.apply(packet.frame);
       this.cancelBaselineTimeout?.();
       this.cancelBaselineTimeout = undefined;
       this.generation = packet.generation;
@@ -335,7 +345,8 @@ export class ArenaSubscription {
       this.draw(packet.frame.kind);
       for (const finish of this.waiters) finish({ isError: false, data: this.snapshot });
       this.failures = 0;
-      if (this.error) this.setError(null);
+      // A snapshot also tells the readers of `getAnsweredAt`.
+      if (this.error || packet.frame.kind === "snapshot") this.setError(null);
       void this.client
         .arenaStreamAck(id, packet.generation, packet.sequence)
         .catch((error: unknown) => {

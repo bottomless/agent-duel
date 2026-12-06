@@ -1,7 +1,10 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { initialLoopbackHistoryState, stepLoopbackHistory } from "./loopback-history";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
 import { useArenaStream } from "./use-arena-stream";
+
+const listenNothing = () => () => {};
+const neverAnswered = () => 0;
 
 /**
  * Whether the chat hides its history banner because the battle stream already shows the loopback
@@ -15,12 +18,17 @@ export function useArenaLoopbackHidesHistoryError(input: {
 }): boolean {
   const { serverId, agentId, historyFailed, retryHistory } = input;
   const stream = useArenaStream(serverId, agentId ?? "");
+  const answeredAt = useSyncExternalStore(
+    stream.subscription?.listen ?? listenNothing,
+    stream.subscription?.getAnsweredAt ?? neverAnswered,
+    neverAnswered,
+  );
   const [state, setState] = useState(initialLoopbackHistoryState);
   const refused = stream.error instanceof ArenaLoopbackRequiredError;
   const step = stepLoopbackHistory(state, {
     refused,
     streamFailed: stream.error !== null && !refused,
-    dataUpdatedAt: stream.dataUpdatedAt,
+    answeredAt,
     historyFailed,
   });
   const nextRefusedAt = step.state.refusedAt;

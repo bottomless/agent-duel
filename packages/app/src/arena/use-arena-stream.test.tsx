@@ -5,9 +5,11 @@ import React from "react";
 import { act, renderHook } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
+import { ArenaSnapshotSchema, type ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
 import type { ArenaStreamClient } from "./stream-subscription";
 import { useArenaStream } from "./use-arena-stream";
+import { useArenaLoopbackHidesHistoryError } from "./use-loopback-history";
 import { useSessionStore } from "@/stores/session-store";
 
 const client: ArenaStreamClient = {
@@ -85,5 +87,122 @@ describe.each([
     await act(() => vi.advanceTimersByTimeAsync(10 * 60_000));
     expect(queryClient.getQueryData(key)).toBe(snapshot);
     reopened.unmount();
+  });
+});
+
+/** A daemon connection that hands each packet to the subscription it names. */
+function streamingClient() {
+  const subscriptions: string[] = [];
+  let listener: Parameters<ArenaStreamClient["subscribeArenaUpdates"]>[0] | undefined;
+  const streaming: ArenaStreamClient = {
+    ...client,
+    subscribeArenaUpdates: (next) => {
+      listener = next;
+      return () => {
+        listener = undefined;
+      };
+    },
+    subscribeConnectionStatus: (connection) => {
+      connection({ status: "connected" });
+      return () => {};
+    },
+    arenaStreamSubscribe: async (_agent, id) => {
+      subscriptions.push(id);
+    },
+  };
+  useSessionStore.setState({
+    sessions: { server: { client: streaming, serverInfo: { features: { arena: true } } } },
+  } as never);
+  return {
+    /** Delivers `packet`, then lets the query cache tell its readers. */
+    emit: async (packet: ArenaStreamPacket) => {
+      act(() => listener?.({ ...packet, subscriptionId: subscriptions.at(-1)! }));
+      await act(() => vi.advanceTimersByTimeAsync(0));
+    },
+    subscriptions,
+  };
+}
+
+const decoded = (value: ArenaSnapshot): ArenaSnapshot => JSON.parse(JSON.stringify(value));
+
+describe("a stream that repeats what the panes show", () => {
+  it("does not draw them again", async () => {
+    const daemon = streamingClient();
+    let renders = 0;
+    const view = renderHook(
+      () => {
+        renders += 1;
+        return useArenaStream("server", "agent");
+      },
+      { wrapper },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await daemon.emit({ generation: "g", sequence: 1, frame: { kind: "snapshot", snapshot } });
+    expect(view.result.current.data).toBe(snapshot);
+    const drawn = renders;
+
+    // A state change that changes nothing.
+    await daemon.emit({
+      generation: "g",
+      sequence: 2,
+      frame: { kind: "changes", changes: [{ kind: "state", snapshot: decoded(snapshot) }] },
+    });
+    await act(() => vi.advanceTimersByTimeAsync(100));
+    // The conflict callout's refresh, answered with the same chat.
+    let refreshed: Promise<unknown> | undefined;
+    act(() => {
+      refreshed = view.result.current.refetch();
+    });
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(daemon.subscriptions).toHaveLength(2);
+    await daemon.emit({
+      generation: "h",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: decoded(snapshot) },
+    });
+    await act(async () => {
+      await refreshed;
+    });
+
+    expect(renders).toBe(drawn);
+    expect(view.result.current.data).toBe(snapshot);
+    view.unmount();
+  });
+
+  it("still fetches history a loopback refusal hid once the stream answers again", async () => {
+    const daemon = streamingClient();
+    queryClient.setQueryData(["arena", "session", "server", "agent"], snapshot);
+    const retryHistory = vi.fn();
+    const view = renderHook(
+      () => ({
+        hidden: useArenaLoopbackHidesHistoryError({
+          serverId: "server",
+          agentId: "agent",
+          historyFailed: true,
+          retryHistory,
+        }),
+        stream: useArenaStream("server", "agent"),
+      }),
+      { wrapper },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await daemon.emit({
+      generation: "g",
+      sequence: 1,
+      frame: { kind: "reset", reason: "loopback", code: "loopback_required" },
+    });
+    expect(view.result.current.hidden).toBe(true);
+
+    // Retry; the engine starts and answers with the chat the panes already show.
+    act(() => view.result.current.stream.subscription?.retry());
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    await daemon.emit({
+      generation: "h",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: decoded(snapshot) },
+    });
+    expect(view.result.current.hidden).toBe(false);
+    expect(retryHistory).toHaveBeenCalledTimes(1);
+    view.unmount();
   });
 });

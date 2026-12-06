@@ -5,7 +5,7 @@
  * again then.
  */
 export interface LoopbackHistoryState {
-  /** When the stream last published a snapshot before the refusal; null while not refused. */
+  /** When the stream last sent a snapshot before the refusal; null while not refused. */
   readonly refusedAt: number | null;
 }
 
@@ -15,7 +15,7 @@ export interface LoopbackHistoryInput {
   /** The stream failed for some other reason, which the history banner may well share. */
   readonly streamFailed: boolean;
   /** The stream's last snapshot time; 0 before the first one. */
-  readonly dataUpdatedAt: number;
+  readonly answeredAt: number;
   readonly historyFailed: boolean;
 }
 
@@ -33,7 +33,7 @@ export function stepLoopbackHistory(
 ): LoopbackHistoryStep {
   if (input.refused) {
     return {
-      state: { refusedAt: state.refusedAt ?? input.dataUpdatedAt },
+      state: { refusedAt: state.refusedAt ?? input.answeredAt },
       hideHistoryError: true,
       retryHistory: false,
     };
@@ -43,7 +43,7 @@ export function stepLoopbackHistory(
   }
   // The stream's Retry clears the refusal before it reconnects; only a new snapshot means the
   // engine started, and the history that failed beside the refusal can load now.
-  if (input.dataUpdatedAt > state.refusedAt) {
+  if (input.answeredAt > state.refusedAt) {
     return {
       state: initialLoopbackHistoryState,
       hideHistoryError: false,
