@@ -1,5 +1,15 @@
 import { readRecord, withPartPreviews, publicPart } from "./live"
 import { ArenaPrivacy } from "./privacy"
+import type { RunDocument } from "./records"
+
+/**
+ * Where a run's thread starts for `fromPrompt`. A run writes its prompt when it starts, so until then
+ * its root session is only the forked chat (`null`), and the window, which shows nothing before the
+ * start, gets none of it. A run that started without recording a boundary is older.
+ */
+export function promptBoundary(run: Pick<RunDocument, "promptMessageID" | "startedAt">): string | undefined | null {
+  return run.promptMessageID ?? (run.startedAt ? undefined : null)
+}
 
 /**
  * Shared by live snapshots and archives so reconnecting preserves descendant activity and applies

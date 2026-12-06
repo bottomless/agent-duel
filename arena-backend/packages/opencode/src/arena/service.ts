@@ -199,8 +199,8 @@ import { ArenaSchema } from "./schema"
 import { ArenaPrivacy } from "./privacy"
 import { buildIdentity, resolveBuildMetadata } from "./provenance"
 import { ArenaTranscriptArtifact } from "./transcript-artifact"
-import { readRecord, withPartPreviews } from "./live"
-import { ArenaTranscript } from "./transcript"
+import { ArenaTranscript, promptBoundary } from "./transcript"
+import { archivedMessages, archivedPart, archivedSessions, archivedThread } from "./archived-run"
 import { excludeFromBackup } from "./backup-exclusion"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
@@ -418,18 +418,6 @@ class PartialApplyError extends Error {
   }
 }
 
-/** The sessions a run's transcript archive holds, as `Arena.archive` wrote them. */
-async function archivedSessions(store: Store, run: RunDocument): Promise<unknown[]> {
-  const manifest = run.transcriptArchiveID
-    ? await store.sessionArchives.findOne({ _id: run.transcriptArchiveID, runID: run._id })
-    : undefined
-  const artifact = await store.artifacts.findOne({ _id: manifest?.artifactIDs[0] ?? `${run._id}|transcript` })
-  if (!artifact) throw new Error(`Arena transcript archive not found: ${run._id}`)
-  const payload = ArenaTranscriptArtifact.decode(artifact)
-  if (!Array.isArray(payload)) throw new Error(`Arena transcript archive is invalid: ${run._id}`)
-  return payload
-}
-
 /**
  * Whether either side showed the voter anything this turn. A discard of a battle neither did, because
  * both failed on their first request or were stopped before answering, names nobody. A run without a
@@ -444,64 +432,6 @@ async function anySideShowedOutput(store: Store, turnID: string) {
     if (!sessions || showedOutput(archivedMessages(sessions), boundary)) return true
   }
   return false
-}
-
-function archivedMessages(payload: readonly unknown[]): unknown[] {
-  return payload.flatMap((item) =>
-    typeof item === "object" && item !== null && "messages" in item && Array.isArray(item.messages)
-      ? item.messages
-      : [],
-  )
-}
-
-/**
- * Where a run's thread starts for `ArenaTranscript.fromPrompt`. A run writes its prompt when it starts,
- * so until then its root session is only the forked chat (`null`), and the window, which shows nothing
- * before the start, gets none of it. A run that started without recording a boundary is older.
- */
-function promptBoundary(run: RunDocument): string | undefined | null {
-  return run.promptMessageID ?? (run.startedAt ? undefined : null)
-}
-
-// A pane asks for every photo it shows, and a turn of photo follow-ups shows dozens at once, so an
-// archive is decoded once and the parts a window can ask for are kept by ID: this turn's, and only
-// those a snapshot shortened, since the archive also holds the whole chat the run was forked from.
-// A reply or Retry archives the run again under the same ID, so the key carries when it was archived.
-const ARCHIVED_PART_CACHE_LIMIT = 4
-const archivedPartCache = new Map<string, Promise<Map<string, unknown>>>()
-
-function archivedParts(store: Store, run: RunDocument): Promise<Map<string, unknown>> {
-  const key = `${run._id}|${run.transcriptArchiveID ?? ""}|${run.archivedAt?.getTime() ?? ""}`
-  const cached = archivedPartCache.get(key)
-  if (cached) {
-    archivedPartCache.delete(key)
-    archivedPartCache.set(key, cached)
-    return cached
-  }
-  const loading = archivedSessions(store, run).then((payload) => {
-    const parts = new Map<string, unknown>()
-    for (const message of ArenaTranscript.fromPromptMessages(
-      archivedMessages(payload),
-      run.rootSessionID,
-      promptBoundary(run),
-    )) {
-      const list = readRecord(message)?.parts
-      if (!Array.isArray(list)) continue
-      for (const part of list) {
-        const id = readRecord(part)?.id
-        const whole = ArenaTranscript.windowPart(part)
-        if (typeof id === "string" && whole && withPartPreviews(whole) !== whole) parts.set(id, whole)
-      }
-    }
-    return parts
-  })
-  loading.catch(() => archivedPartCache.delete(key))
-  archivedPartCache.set(key, loading)
-  for (const oldest of archivedPartCache.keys()) {
-    if (archivedPartCache.size <= ARCHIVED_PART_CACHE_LIMIT) break
-    archivedPartCache.delete(oldest)
-  }
-  return loading
 }
 
 /**
@@ -2299,39 +2229,11 @@ export const layer: Layer.Layer<
             if (run.archiveComplete) {
               const archived = yield* bestEffort(
                 promise(async () => {
-                  const payload = await archivedSessions(store, run)
-                  const root = payload.find(
-                    (item): item is Record<string, unknown> =>
-                      typeof item === "object" &&
-                      item !== null &&
-                      !Array.isArray(item) &&
-                      "sessionID" in item &&
-                      item.sessionID === run.rootSessionID,
-                  )
-                  if (!root || !Array.isArray(root.messages)) {
-                    throw new Error(`Arena root transcript archive is missing: ${run._id}`)
-                  }
-                  // The archive holds the whole chat the run was forked from; only this turn's part is
-                  // read back. Its images stay named, and the window fetches the ones it shows.
-                  const transcript = ArenaTranscript.withinBudget(
-                    ArenaTranscript.fromPrompt(
-                      ArenaTranscript.project(archivedMessages(payload)),
-                      run.rootSessionID,
-                      promptBoundary(run),
-                    ),
-                    run.rootSessionID,
-                    promptBoundary(run),
-                  )
-                  const permissions = Array.isArray(root.permissionState)
-                    ? root.permissionState.map((request) => safeRequest("permission.asked", request))
-                    : []
-                  const questions = Array.isArray(root.questionState)
-                    ? root.questionState.map((request) => safeRequest("question.asked", request))
-                    : []
+                  const { thread, permissionState, questionState } = await archivedThread(store, run)
                   return {
-                    ...transcript,
-                    permissions,
-                    questions,
+                    ...thread,
+                    permissions: permissionState.map((request) => safeRequest("permission.asked", request)),
+                    questions: questionState.map((request) => safeRequest("question.asked", request)),
                   }
                 }),
               )
@@ -2554,7 +2456,7 @@ export const layer: Layer.Layer<
       const run = yield* promise(() => store.run(runID))
       if (!run) return yield* Effect.fail(new Error(`Arena run not found: ${runID}`))
       if (run.archiveComplete) {
-        const part = (yield* promise(() => archivedParts(store, run))).get(partID)
+        const part = yield* promise(() => archivedPart(store, run, partID))
         if (part === undefined) return { part: null }
         // An archive names its images by their content; the whole part carries the image itself.
         const whole = yield* promise(() => ArenaTranscriptArtifact.withImages(store, run._id, part))

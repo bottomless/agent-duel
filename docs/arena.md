@@ -140,6 +140,9 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
   Each contestant is a fork of the whole chat; sending both complete forks can exceed the daemon's
   64 MiB socket limit on opening a chat, voting, or replying. Read a live root from the prompt on
   too (`steerTranscript`), or every snapshot and steer action decodes the whole chat and its images.
+  An archive also holds the whole fork, and a side is archived as soon as it finishes, so every
+  later build reads it. Read it through `arena/archived-run.ts`, which decodes each archive once for
+  snapshots and part fetches and cuts it to the turn before blinding.
 - Preview large tool fields and prompt images; fetch their full parts when opened or displayed
   (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too. Read a
   live part from its own message row (`getPart`), or each photo shown and each call opened decodes
