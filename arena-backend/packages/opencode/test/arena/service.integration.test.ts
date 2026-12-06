@@ -282,6 +282,8 @@ function memoryStore() {
       battleMetrics,
       portCursors,
       artifactQueues: new Map<string, Promise<void>>(),
+      runArtifactBytes: new Map<string, number>(),
+      artifactDeletions: 0,
     }) as Store
   return {
     store: restart(),
