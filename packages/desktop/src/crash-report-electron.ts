@@ -1,0 +1,139 @@
+import { app } from "electron";
+import { z } from "zod";
+import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/server";
+
+// What Electron knows that the daemon cannot: Windows' commit charge, the memory of each Chromium
+// process, and the GPU. A dead process's memory is gone by the time its exit is reported, so the
+// last sample before the crash rides along with the current one.
+const SAMPLE_INTERVAL_MS = 30_000;
+
+const gpuInfoSchema = z.object({
+  gpuDevice: z
+    .array(
+      z.object({
+        active: z.boolean().optional(),
+        vendorId: z.number().optional(),
+        deviceId: z.number().optional(),
+        deviceString: z.string().optional(),
+        driverVersion: z.string().optional(),
+      }),
+    )
+    .optional(),
+});
+
+let gpuLines: string[] = [];
+let lastSample: { readonly at: number; readonly processes: string } | null = null;
+
+function attempt(read: () => string | null): string[] {
+  try {
+    const value = read();
+    return value ? [value] : [];
+  } catch {
+    return [];
+  }
+}
+
+function kilobytes(value: number): string {
+  return formatBytes(value * 1024);
+}
+
+function hex(value: number | undefined): string {
+  return `0x${(value ?? 0).toString(16).padStart(4, "0")}`;
+}
+
+/** Each kind of Chromium process with its memory, largest first. */
+function describeProcesses(): string {
+  const groups = new Map<
+    string,
+    { count: number; workingSet: number; peak: number; private: number | null }
+  >();
+  for (const metric of app.getAppMetrics()) {
+    const label =
+      metric.type === "Utility" ? (metric.name ?? metric.serviceName ?? "Utility") : metric.type;
+    const group = groups.get(label) ?? { count: 0, workingSet: 0, peak: 0, private: null };
+    group.count += 1;
+    group.workingSet += metric.memory.workingSetSize;
+    group.peak += metric.memory.peakWorkingSetSize;
+    if (metric.memory.privateBytes !== undefined) {
+      group.private = (group.private ?? 0) + metric.memory.privateBytes;
+    }
+    groups.set(label, group);
+  }
+  return [...groups.entries()]
+    .sort(([, left], [, right]) => right.workingSet - left.workingSet)
+    .map(([label, group]) => {
+      const name = group.count > 1 ? `${label} x${group.count}` : label;
+      const detail = [`peak ${kilobytes(group.peak)}`];
+      if (group.private !== null) detail.push(`private ${kilobytes(group.private)}`);
+      return `${name} ${kilobytes(group.workingSet)} (${detail.join(", ")})`;
+    })
+    .join("; ");
+}
+
+function describeCommit(): string | null {
+  const memory = process.getSystemMemoryInfo();
+  if (memory.swapTotal === undefined || memory.swapFree === undefined) return null;
+  // Windows reports its commit limit, memory plus page file, as swap.
+  const label = process.platform === "win32" ? "commit" : "swap";
+  return `${label}: ${kilobytes(memory.swapFree)} free of ${kilobytes(memory.swapTotal)}`;
+}
+
+function describeGpuFeatures(): string {
+  const off = Object.entries(app.getGPUFeatureStatus())
+    .filter(([, status]) => typeof status === "string" && !status.startsWith("enabled"))
+    .map(([feature, status]) => `${feature} ${status}`);
+  return off.length > 0 ? `gpu features off: ${off.join(", ")}` : "gpu features: all enabled";
+}
+
+function describeGpuDevices(info: unknown): string[] {
+  const devices = gpuInfoSchema.parse(info).gpuDevice ?? [];
+  return devices.map((device) => {
+    const name = device.deviceString ? ` ${device.deviceString}` : "";
+    const driver = device.driverVersion ? `, driver ${device.driverVersion}` : "";
+    const active = device.active ? " (active)" : "";
+    return `gpu: ${hex(device.vendorId)}:${hex(device.deviceId)}${name}${driver}${active}`;
+  });
+}
+
+/** Starts the samples a later crash report reads. Call after the app is ready. */
+export function startElectronStateSampling(): void {
+  try {
+    void app
+      .getGPUInfo("basic")
+      .then((info) => {
+        gpuLines = describeGpuDevices(info);
+        return undefined;
+      })
+      .catch(() => undefined);
+  } catch {
+    // A report without the GPU still has everything else.
+  }
+  const sample = () => {
+    try {
+      lastSample = { at: Date.now(), processes: describeProcesses() };
+    } catch {
+      // The previous sample stays.
+    }
+  };
+  sample();
+  setInterval(sample, SAMPLE_INTERVAL_MS).unref();
+}
+
+/** Electron's view of the machine for a crash report, read synchronously. */
+export function describeElectronState(now = Date.now()): CrashReportSection {
+  return {
+    title: "electron",
+    lines: [
+      ...attempt(describeCommit),
+      ...attempt(() => `processes now: ${describeProcesses()}`),
+      ...attempt(() =>
+        // A sample taken this moment repeats the line above.
+        lastSample && now - lastSample.at >= 1000
+          ? `processes ${formatDuration((now - lastSample.at) / 1000)} before: ${lastSample.processes}`
+          : null,
+      ),
+      ...gpuLines,
+      ...attempt(describeGpuFeatures),
+    ],
+  };
+}

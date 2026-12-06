@@ -441,8 +441,8 @@ session, and agent-manager traces for stuck-state debugging.
 
 The battle engine logs to `$PASEO_HOME/engine.log`, which the daemon sets with
 `OPENCODE_LOG_FILE`; an engine started any other way logs to
-`~/.local/share/opencode/log/opencode.log`. The engine's stderr lands in `daemon.log`, so an engine
-crash report attaches the tails of both.
+`~/.local/share/opencode/log/opencode.log`. The engine's stderr also lands in `daemon.log`. What a
+crash report attaches is in [accounts](accounts.md).
 
 The supervisor rotates `daemon.log`. Persisted `log.file.rotate` settings in
 `$PASEO_HOME/config.json` win first. Without persisted config, the optional

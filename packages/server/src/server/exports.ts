@@ -10,7 +10,9 @@ export {
   recordSessionEnding,
   releaseRunningMarker,
   releaseStoppedMarker,
+  type CrashReportSection,
 } from "./crash-reports/store.js";
+export { formatBytes, formatDuration } from "./crash-reports/system-state.js";
 export { getOrCreateServerId } from "./server-id.js";
 export { createRootLogger, type LogLevel, type LogFormat } from "./logger.js";
 export {
