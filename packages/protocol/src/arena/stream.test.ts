@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { applyArenaChanges, ArenaStreamMismatch, reconcileArenaSnapshot } from "./stream.js";
+import {
+  applyArenaChanges,
+  ArenaStreamMismatch,
+  reconcileArenaSnapshot,
+  type ArenaChange,
+} from "./stream.js";
 import { ArenaSnapshotSchema, type ArenaRun, type ArenaSnapshot } from "./rpc-schemas.js";
 
 function fixture() {
@@ -283,6 +288,148 @@ describe("reconcileArenaSnapshot", () => {
     expect(reconciled).toStrictEqual(fresh);
     expect(reconciled.runs[0].parts?.m0[0]).toBe(fresh.runs[0].parts?.m0[0]);
     expect(reconciled.runs[0].parts?.m0[1]).toBe(shown.runs[0].parts?.m0[1]);
+  });
+});
+
+describe("a packet of many changes", () => {
+  type RunChange = Exclude<ArenaChange, { kind: "state" }>;
+
+  function text(runId: string, step: number, offset: number, more: string): RunChange {
+    return {
+      kind: "text",
+      runId,
+      messageId: `m${step}`,
+      partId: `m${step}-text`,
+      offset,
+      text: more,
+    };
+  }
+
+  const ids = (run: ArenaRun) =>
+    (run.messages ?? []).map((message) => (message as { id: string }).id);
+
+  /** Text, part, message and removal changes across both runs, several on the same part. */
+  function packet(): RunChange[] {
+    const changes: RunChange[] = [];
+    for (let step = 100; step < 110; step++) {
+      changes.push(text("a", step, 2, " and"), text("a", step, 6, " more"));
+      changes.push({ kind: "part", runId: "a", part: toolPart("a", step, { status: "error" }) });
+    }
+    for (let step = 4_000; step < 4_004; step++) {
+      const id = `m${step}`;
+      changes.push({ kind: "message", runId: "a", message: { id, sessionID: "a" } });
+      changes.push({
+        kind: "part",
+        runId: "a",
+        part: { id: `${id}-text`, messageID: id, sessionID: "a", type: "text", text: "" },
+      });
+      changes.push(text("a", step, 0, "new"), text("a", step, 3, " work"));
+    }
+    changes.push({ kind: "remove_part", runId: "a", messageId: "m200", partId: "m200-tool" });
+    changes.push({ kind: "remove_message", runId: "a", messageId: "m201" });
+    changes.push({ kind: "remove_message", runId: "a", messageId: "m4003" });
+    changes.push(text("b", 7, 2, "!"), text("b", 7, 3, "!"));
+    return changes;
+  }
+
+  it("matches applying the changes one at a time and leaves the input and packet alone", () => {
+    const before = battle(4_000);
+    const changes = packet();
+    const input = structuredClone(before);
+    const sent = structuredClone(changes);
+    const after = applyArenaChanges(before, changes);
+    const oneByOne = changes.reduce(
+      (current, change) => applyArenaChanges(current, [change]),
+      before,
+    );
+    expect(after).toStrictEqual(oneByOne);
+    expect(before).toStrictEqual(input);
+    expect(changes).toStrictEqual(sent);
+    expect(after.runs[0].parts?.m101[1]).toMatchObject({ text: "ok and more" });
+    expect(after.runs[0].parts?.m101[0]).toMatchObject({ state: { status: "error" } });
+    expect(after.runs[0].parts?.m200.map((part) => (part as { id: string }).id)).toEqual([
+      "m200-text",
+    ]);
+    expect(after.runs[0].parts?.m4002).toEqual([
+      { id: "m4002-text", messageID: "m4002", sessionID: "a", type: "text", text: "new work" },
+    ]);
+    expect(after.runs[0].parts?.m201).toBeUndefined();
+    expect(after.runs[0].parts?.m4003).toBeUndefined();
+    expect(ids(after.runs[0])).toEqual([
+      ...ids(before.runs[0]).filter((id) => id !== "m201"),
+      "m4000",
+      "m4001",
+      "m4002",
+    ]);
+    expect(after.runs[1].parts?.m7[1]).toMatchObject({ text: "ok!!" });
+    expect(after.runs[0].parts?.m0).toBe(before.runs[0].parts?.m0);
+    expect(after.runs[0].parts?.m3999).toBe(before.runs[0].parts?.m3999);
+    expect(after.runs[1].parts?.m8).toBe(before.runs[1].parts?.m8);
+    expect(after.runs[1].messages).toBe(before.runs[1].messages);
+  });
+
+  it("matches applying them one at a time around a state change in the same packet", () => {
+    const before = battle(40);
+    const state = structuredClone(before);
+    for (const run of state.runs) {
+      delete run.messages;
+      delete run.parts;
+    }
+    state.runs[0].runState = "complete";
+    const changes: ArenaChange[] = [
+      text("a", 3, 2, " and"),
+      { kind: "state", snapshot: state },
+      text("a", 3, 6, " more"),
+      { kind: "remove_message", runId: "a", messageId: "m4" },
+      { kind: "state", snapshot: structuredClone(state) },
+      text("a", 5, 2, "!"),
+    ];
+    const input = structuredClone(before);
+    const after = applyArenaChanges(before, changes);
+    const oneByOne = changes.reduce(
+      (current, change) => applyArenaChanges(current, [change]),
+      before,
+    );
+    expect(after).toStrictEqual(oneByOne);
+    expect(before).toStrictEqual(input);
+    expect(after.runs[0].runState).toBe("complete");
+    expect(after.runs[0].parts?.m3[1]).toMatchObject({ text: "ok and more" });
+    expect(after.runs[0].parts?.m5[1]).toMatchObject({ text: "ok!" });
+    expect(after.runs[1]).toBe(before.runs[1]);
+  });
+
+  it("leaves the snapshot it was given alone when a change in the packet does not apply", () => {
+    const before = battle(40);
+    const input = structuredClone(before);
+    expect(() =>
+      applyArenaChanges(before, [
+        text("a", 3, 2, " and"),
+        { kind: "remove_message", runId: "a", messageId: "m4" },
+        text("a", 5, 9, "!"),
+      ]),
+    ).toThrow(ArenaStreamMismatch);
+    expect(before).toStrictEqual(input);
+  });
+
+  it("costs about the same per change in a long thread as in a short one", () => {
+    // The engine sends up to 256 changes in one packet. Each step's text grows by one character.
+    const changes = Array.from({ length: 256 }, (_, index) =>
+      text("a", index % 40, 2 + Math.floor(index / 40), "."),
+    );
+    const fastest = (snapshot: ArenaSnapshot) => {
+      let best = Infinity;
+      for (let attempt = 0; attempt < 7; attempt++) {
+        const start = performance.now();
+        applyArenaChanges(snapshot, changes);
+        best = Math.min(best, performance.now() - start);
+      }
+      return best;
+    };
+    const short = fastest(battle(40));
+    const long = fastest(battle(4_000));
+    // Copying the parts record for every change made the long thread hundreds of times slower;
+    // copied once, it costs one copy more than the short one.
+    expect(long).toBeLessThan(short * 10 + 2);
   });
 });
 

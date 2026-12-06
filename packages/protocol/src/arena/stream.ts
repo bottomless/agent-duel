@@ -99,59 +99,99 @@ function record(value: unknown): Record<string, unknown> {
   return value;
 }
 
-function upsert(items: unknown[], item: Record<string, unknown>): unknown[] {
+/**
+ * The copies one `applyArenaChanges` call has made, which are the only objects it writes in place.
+ * A run's parts record has a key per message, so a packet copies each one it touches once rather
+ * than once per change. The snapshot it was given and the packet's own objects are never written.
+ */
+class Draft {
+  private readonly own = new WeakSet<object>();
+
+  array<T>(items: T[]): T[] {
+    if (this.own.has(items)) return items;
+    const copy = [...items];
+    this.own.add(copy);
+    return copy;
+  }
+
+  object<T extends object>(value: T): T {
+    if (this.own.has(value)) return value;
+    const copy = { ...value };
+    this.own.add(copy);
+    return copy;
+  }
+}
+
+function upsert(items: unknown[], item: Record<string, unknown>, draft: Draft): unknown[] {
   const index = items.findIndex((candidate) => record(candidate).id === item.id);
-  if (index < 0) return [...items, item];
-  if (items[index] === item) return items;
-  const next = [...items];
-  next[index] = item;
+  if (index >= 0 && items[index] === item) return items;
+  const next = draft.array(items);
+  if (index < 0) next.push(item);
+  else next[index] = item;
   return next;
 }
 
-function applyRunChange(run: ArenaRun, change: Exclude<ArenaChange, { kind: "state" }>): ArenaRun {
-  const parts = run.parts ?? {};
-  const messages = run.messages ?? [];
+/** `items` without the ones `remove` matches, copied only when it matches one. */
+function without(items: unknown[], remove: (item: unknown) => boolean, draft: Draft): unknown[] {
+  const first = items.findIndex(remove);
+  if (first < 0) return items;
+  const next = draft.array(items);
+  let kept = first;
+  for (let index = first + 1; index < next.length; index++)
+    if (!remove(next[index])) next[kept++] = next[index];
+  next.length = kept;
+  return next;
+}
+
+/** Writes `change` into `run`, which this call has already copied. */
+function applyRunChange(
+  run: ArenaRun,
+  change: Exclude<ArenaChange, { kind: "state" }>,
+  draft: Draft,
+): void {
   switch (change.kind) {
     case "message":
       // The engine assigns root and descendant events to the contestant's run.
-      return { ...run, messages: upsert(messages, change.message) };
-    case "part":
-      return {
-        ...run,
-        parts: {
-          ...parts,
-          [change.part.messageID]: upsert(parts[change.part.messageID] ?? [], change.part),
-        },
-      };
-    case "remove_message": {
-      const next = { ...parts };
-      delete next[change.messageId];
-      return {
-        ...run,
-        messages: messages.filter((message) => record(message).id !== change.messageId),
-        parts: next,
-      };
+      run.messages = upsert(run.messages ?? [], change.message, draft);
+      return;
+    case "part": {
+      const parts = (run.parts = draft.object(run.parts ?? {}));
+      parts[change.part.messageID] = upsert(parts[change.part.messageID] ?? [], change.part, draft);
+      return;
     }
-    case "remove_part":
-      return {
-        ...run,
-        parts: {
-          ...parts,
-          [change.messageId]: (parts[change.messageId] ?? []).filter(
-            (part) => record(part).id !== change.partId,
-          ),
-        },
-      };
+    case "remove_message": {
+      run.messages = without(
+        run.messages ?? [],
+        (message) => record(message).id === change.messageId,
+        draft,
+      );
+      const parts = (run.parts = draft.object(run.parts ?? {}));
+      delete parts[change.messageId];
+      return;
+    }
+    case "remove_part": {
+      const parts = (run.parts = draft.object(run.parts ?? {}));
+      parts[change.messageId] = without(
+        parts[change.messageId] ?? [],
+        (part) => record(part).id === change.partId,
+        draft,
+      );
+      return;
+    }
     case "text": {
-      const list = parts[change.messageId] ?? [];
+      const list = run.parts?.[change.messageId] ?? [];
       const index = list.findIndex((part) => record(part).id === change.partId);
       if (index < 0) throw new ArenaStreamMismatch();
       const previous = record(list[index]);
       if (typeof previous.text !== "string" || previous.text.length !== change.offset)
         throw new ArenaStreamMismatch();
-      const next = [...list];
-      next[index] = { ...previous, text: previous.text + change.text };
-      return { ...run, parts: { ...parts, [change.messageId]: next } };
+      const parts = (run.parts = draft.object(run.parts ?? {}));
+      const next = (parts[change.messageId] = draft.array(list));
+      // Later deltas to the same part in this packet extend the copy made for the first.
+      const part = draft.object(previous);
+      part.text = previous.text + change.text;
+      next[index] = part;
+      return;
     }
   }
 }
@@ -288,6 +328,7 @@ export function reconcileArenaSnapshot(
 }
 
 export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[]): ArenaSnapshot {
+  const draft = new Draft();
   let current = snapshot;
   for (const change of changes) {
     if (change.kind === "state") {
@@ -322,9 +363,10 @@ export function applyArenaChanges(snapshot: ArenaSnapshot, changes: ArenaChange[
     }
     const index = current.runs.findIndex((run) => run.id === change.runId);
     if (index < 0) throw new ArenaStreamMismatch();
-    const runs = [...current.runs];
-    runs[index] = applyRunChange(runs[index], change);
-    current = { ...current, runs };
+    current = draft.object(current);
+    const runs = (current.runs = draft.array(current.runs));
+    const run = (runs[index] = draft.object(runs[index]));
+    applyRunChange(run, change, draft);
   }
   return current;
 }
