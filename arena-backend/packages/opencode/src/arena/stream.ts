@@ -8,6 +8,8 @@ export type Frame =
   | { kind: "reset"; reason: string; code?: "not_battle_repository" }
 
 interface Source {
+  /** The watched chat: another chat's run events do not wake this stream. */
+  chatID?: string
   live: ArenaLive
   // A full read calls `found` with the turn it is building as soon as it knows it, so the build
   // stops holding live changes from other battles in the engine.
@@ -226,7 +228,7 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
         }
 
         const off = source.live.subscribe(capture)
-        const offDirty = source.live.onDirty(changed)
+        const offDirty = source.live.onDirty(changed, source.chatID)
         const offChange = source.onChange(changed)
         yield* Effect.addFinalizer(() =>
           Effect.sync(() => {

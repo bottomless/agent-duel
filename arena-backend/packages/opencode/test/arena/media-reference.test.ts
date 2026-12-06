@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setSystemTime, test } from "bun:test"
+import { afterEach, describe, expect, setSystemTime, spyOn, test } from "bun:test"
 import { createHash } from "crypto"
 import { createArenaService } from "@agent-duel/arena-service"
 import type { ArenaDb } from "@agent-duel/arena-service/collection"
@@ -819,5 +819,51 @@ describe("media by reference", () => {
     expect(body.f).toBe(overCap)
     expect(String(body.a)).toStartWith("arena-media:sha256:")
     expect(body.d).toEqual([body.a])
+  })
+
+  test("an image a request named before is not decoded again, and still uploads its own bytes", async () => {
+    // Each request's body is parsed afresh, so every image from an earlier step comes back as a new string.
+    const payloads = [41, 42].map((fill) => Buffer.alloc(200_000, fill).toString("base64"))
+    const urls = [...payloads, payloads[0]!].map((payload) => `data:image/png;base64,${payload}`)
+    const body = () =>
+      JSON.parse(
+        JSON.stringify({
+          messages: [{ role: "user", content: urls.map((url) => ({ type: "image_url", image_url: { url } })) }],
+        }),
+      ) as Record<string, unknown>
+    const decode = spyOn(Buffer, "from")
+    let first: ReturnType<typeof referenceMedia>
+    let later: ReturnType<typeof referenceMedia>
+    try {
+      first = referenceMedia(body())
+      // The same image twice in one body is decoded once.
+      expect(decode).toHaveBeenCalledTimes(2)
+      decode.mockClear()
+      later = referenceMedia(body())
+      expect(decode).toHaveBeenCalledTimes(0)
+    } finally {
+      decode.mockRestore()
+    }
+    expect(later.body).toEqual(first.body)
+    expect([...later.media.keys()]).toEqual([...first.media.keys()])
+    expect([...later.media.keys()]).toEqual(
+      payloads.map((payload) => createHash("sha256").update(Buffer.from(payload, "base64")).digest("hex")),
+    )
+
+    const plane = scripted(storageUrls)
+    const puts: string[] = []
+    const refused = await uploadMedia({
+      execute: plane.execute,
+      put: async (_url, init) => {
+        puts.push(Buffer.from(init.body as Uint8Array).toString("base64"))
+        return new Response(null, { status: 200 })
+      },
+      upstream: "http://control-seen.invalid/api/openrouter",
+      routing: {},
+      media: later.media.values(),
+      signal: new AbortController().signal,
+    })
+    expect(refused).toBeUndefined()
+    expect(puts.toSorted()).toEqual(payloads.toSorted())
   })
 })

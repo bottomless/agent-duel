@@ -13,6 +13,8 @@ import { registry } from "./runtime"
 import type { Store } from "./mongo"
 
 type RunBinding = {
+  /** The run's chat. Its writes and permission events wake only that chat's streams; absent, every chat's. */
+  readonly chatID?: string
   readonly turnID: string
   readonly runID: string
   readonly rootSessionID: string
@@ -238,13 +240,16 @@ export class Recorder {
               await this.recordActivity(binding, new Date())
               return
             }
-            if (wait?.phase === "asked") await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt)
-            if (wait?.phase === "ended") await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt)
+            if (wait?.phase === "asked")
+              await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt, binding.chatID)
+            if (wait?.phase === "ended")
+              await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt, binding.chatID)
             const firstToolAt = toolStartedAt(event)
             if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
               await this.store.writeRun(
                 { _id: binding.runID },
                 { $min: { firstToolAt }, $set: { updatedAt: new Date() } },
+                binding.chatID,
               )
               this.firstToolRuns.add(binding.runID)
             }
@@ -411,6 +416,7 @@ export class Recorder {
           $set: { lastEventAt: receivedAt, updatedAt: receivedAt },
           ...(firstEvent ? { $min: { firstEventAt: receivedAt } } : {}),
         },
+        binding.chatID,
       )
     }
     if (firstEvent) this.firstEventRuns.add(binding.runID)
@@ -424,7 +430,8 @@ export class Recorder {
     if (ids.sessionID && !this.bySession.has(ids.sessionID)) {
       this.bySession.set(ids.sessionID, binding)
       registry.assign(ids.sessionID, binding.assignment)
-      if (ids.sessionID !== binding.rootSessionID) await this.store.addDescendant(binding.runID, ids.sessionID)
+      if (ids.sessionID !== binding.rootSessionID)
+        await this.store.addDescendant(binding.runID, ids.sessionID, binding.chatID)
     }
     const receivedAt = new Date()
     const sync = record(event.payload) && event.payload.type === "sync"
@@ -452,6 +459,7 @@ export class Recorder {
           },
           ...(firstToken ? { $min: { firstEventAt: receivedAt } } : {}),
         },
+        binding.chatID,
       )
       return
     }
@@ -509,46 +517,52 @@ export class Recorder {
     const tool = completedTool(event)
     const gap = this.gaps.has(binding.turnID)
     const writes: Promise<unknown>[] = [
-      this.store.saveRawEvent({
-        _id: rawID,
-        turnID: binding.turnID,
-        runID: binding.runID,
-        rootSessionID: binding.rootSessionID,
-        sessionID: ids.sessionID ?? binding.rootSessionID,
-        parentSessionID: ids.parentSessionID,
-        receiveSequence,
-        receivedAt,
-        type,
-        directory: event.directory,
-        workspaceID: event.workspace,
-        ...durability,
-        classification: sync ? "sync" : "live",
-        normalizedEventID: linkedNormalizedID,
-        ...(artifactID ? { artifactID } : {}),
-        originalSize: artifact?.originalSize ?? raw.bytes.byteLength,
-        storedSize: artifact?.storedSize ?? 0,
-        contentHash: raw.hash,
-        truncated: artifact?.truncated ?? true,
-        ...(snapshotKey ? { snapshotKey } : {}),
-      }),
+      this.store.saveRawEvent(
+        {
+          _id: rawID,
+          turnID: binding.turnID,
+          runID: binding.runID,
+          rootSessionID: binding.rootSessionID,
+          sessionID: ids.sessionID ?? binding.rootSessionID,
+          parentSessionID: ids.parentSessionID,
+          receiveSequence,
+          receivedAt,
+          type,
+          directory: event.directory,
+          workspaceID: event.workspace,
+          ...durability,
+          classification: sync ? "sync" : "live",
+          normalizedEventID: linkedNormalizedID,
+          ...(artifactID ? { artifactID } : {}),
+          originalSize: artifact?.originalSize ?? raw.bytes.byteLength,
+          storedSize: artifact?.storedSize ?? 0,
+          contentHash: raw.hash,
+          truncated: artifact?.truncated ?? true,
+          ...(snapshotKey ? { snapshotKey } : {}),
+        },
+        binding.chatID,
+      ),
     ]
     if (!sync) {
       writes.push(
-        this.store.saveEvent({
-          _id: normalizedID,
-          turnID: binding.turnID,
-          runID: binding.runID,
-          sessionID: ids.sessionID ?? binding.rootSessionID,
-          sequence,
-          receivedAt,
-          type,
-          payload: (record(safe) ? safe : { value: safe }) as Readonly<Record<string, unknown>>,
-          redactionVersion: "arena-privacy-v1",
-          normalizationVersion: "arena-events-v1",
-          coalesced: snapshotKey !== undefined,
-          gap,
-          ...(snapshotKey ? { snapshotKey, contentHash: raw.hash } : {}),
-        }),
+        this.store.saveEvent(
+          {
+            _id: normalizedID,
+            turnID: binding.turnID,
+            runID: binding.runID,
+            sessionID: ids.sessionID ?? binding.rootSessionID,
+            sequence,
+            receivedAt,
+            type,
+            payload: (record(safe) ? safe : { value: safe }) as Readonly<Record<string, unknown>>,
+            redactionVersion: "arena-privacy-v1",
+            normalizationVersion: "arena-events-v1",
+            coalesced: snapshotKey !== undefined,
+            gap,
+            ...(snapshotKey ? { snapshotKey, contentHash: raw.hash } : {}),
+          },
+          binding.chatID,
+        ),
       )
     }
     const outcomes = await Promise.allSettled(writes)
@@ -584,6 +598,7 @@ export class Recorder {
             $set: { updatedAt: receivedAt },
             ...(test ? { $addToSet: { testCommands: test } } : {}),
           },
+          binding.chatID,
         )
       }
     }

@@ -23,6 +23,7 @@ import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } f
 import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
 import {
   canCompactHistory,
+  repliedSinceCheckpoint,
   compactionResponse,
   classification,
   promptCacheKey,
@@ -354,10 +355,43 @@ function install(context: Context, options: InstalledOptions) {
           ...bounded.report,
         })
       })
+    // Whether the primary request a session is preparing may be offered compaction. Core runs `context` and then
+    // `model.request` in one prepare, for every step and every retry, and `model.request` takes the entry, so a session
+    // holds none between requests. Reloading the stored history in `model.request` would re-read every image since the
+    // checkpoint on each request, every few seconds for a request waiting out an outage.
+    const compactionOffers = new Map<string, boolean>()
+    // Core leaves a reply with nothing to replay out of the request: an empty one, or a failed one with no local call
+    // that ran. It still answered the input before it, which compaction can then summarize. Only a request that shows
+    // no reply and carries more than one input reads the stored history for it, once per first and newest input: a
+    // retry rebuilds the same request, and a checkpoint replaces the first one while it can keep the newest.
+    const storedOffers = new Map<string, { readonly inputs: string; readonly offer: boolean }>()
+    const compactionOffer = (sessionID: Session.ID, messages: readonly Message[]) =>
+      Effect.suspend(() => {
+        const key = String(sessionID)
+        const ids = messages.flatMap((message) =>
+          message.role === "user" && message.id !== undefined ? [message.id] : [],
+        )
+        const replied = canCompactHistory(messages)
+        if (replied || ids.length < 2) {
+          storedOffers.delete(key)
+          return Effect.succeed(replied)
+        }
+        const inputs = `${ids[0]} ${ids.at(-1)}`
+        const known = storedOffers.get(key)
+        if (known?.inputs === inputs) return Effect.succeed(known.offer)
+        return context.session.context({ sessionID }).pipe(
+          Effect.map(repliedSinceCheckpoint),
+          Effect.tap((offer) => Effect.sync(() => storedOffers.set(key, { inputs, offer }))),
+          Effect.orElseSucceed(() => false),
+        )
+      })
     yield* context.session.hook(
       "context",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
+        // Read before the rewrites below, which can drop a reply.
+        compactionOffer(event.sessionID, event.messages).pipe(
+          Effect.map((offer) => compactionOffers.set(String(event.sessionID), offer)),
+          Effect.andThen(ensureAssignment(context, options, String(event.sessionID))),
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),
         ),
@@ -417,33 +451,33 @@ function install(context: Context, options: InstalledOptions) {
     yield* context.session.hook(
       "model.request",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
-          Effect.andThen(
-            Effect.all({
-              session: context.session.get({ sessionID: event.sessionID }),
-              history:
-                event.kind === "primary"
-                  ? context.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-                  : Effect.succeed([]),
-            }).pipe(
-              Effect.map(({ session, history }) => {
-                const assignment = options.assignments?.assignments.get(String(event.sessionID))
-                event.headers = {
-                  ...event.headers,
-                  ...requestHeaders({
-                    sessionID: String(event.sessionID),
-                    kind: event.kind,
-                    parentSessionID: session.parentID,
-                    rootSessionID: assignment?.rootSessionID,
-                    requestID: sessionRequestIDs.next(String(event.sessionID), event.kind),
-                    arenaCompaction: canCompactHistory(history),
-                  }),
-                }
-              }),
-              Effect.orElseSucceed(() => undefined),
+        Effect.suspend(() => {
+          const sessionID = String(event.sessionID)
+          // Only a primary request has an entry. A title request for the session can be prepared between its two hooks.
+          const offer = event.kind === "primary" && compactionOffers.get(sessionID) === true
+          if (event.kind === "primary") compactionOffers.delete(sessionID)
+          return ensureAssignment(context, options, sessionID).pipe(
+            Effect.andThen(
+              context.session.get({ sessionID: event.sessionID }).pipe(
+                Effect.map((session) => {
+                  const assignment = options.assignments?.assignments.get(sessionID)
+                  event.headers = {
+                    ...event.headers,
+                    ...requestHeaders({
+                      sessionID,
+                      kind: event.kind,
+                      parentSessionID: session.parentID,
+                      rootSessionID: assignment?.rootSessionID,
+                      requestID: sessionRequestIDs.next(sessionID, event.kind),
+                      arenaCompaction: offer,
+                    }),
+                  }
+                }),
+                Effect.orElseSucceed(() => undefined),
+              ),
             ),
-          ),
-        ),
+          )
+        }),
       { providerID: String(PROVIDER_ID) },
     )
 
@@ -653,10 +687,13 @@ function install(context: Context, options: InstalledOptions) {
           const command = params.command
           return Effect.gen(function* () {
             const sessionID = String(call.sessionID)
-            if (arenaSession(options, sessionID)) {
+            // A descendant holds its run's assignment, so the run is read by ID, not found by
+            // scanning every run in the store for the session.
+            const runID = options.assignments.assignments.get(sessionID)?.runID
+            if (runID !== undefined) {
               // A failed lookup refuses nothing, matching the legacy shell policy.
               const refusal = yield* Effect.tryPromise(async () => {
-                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), sessionID)
+                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), runID)
                 return environment ? ArenaPorts.violation(environment, command) : undefined
               }).pipe(Effect.orElseSucceed(() => undefined))
               if (refusal) return yield* new Tool.Error({ message: refusal })

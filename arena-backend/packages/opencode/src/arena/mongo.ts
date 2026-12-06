@@ -211,22 +211,32 @@ export class Store {
     if (updated) this.changed({ chatID: updated._id })
     return updated
   }
-  async writeRun(filter: ArenaFilter<RunDocument>, update: ArenaUpdate<RunDocument>) {
+  /**
+   * `chatID` names the run's chat. The recorder writes a run on every tool call, and a write that
+   * names neither its chat nor a turn an open stream has read wakes every chat's stream.
+   */
+  async writeRun(filter: ArenaFilter<RunDocument>, update: ArenaUpdate<RunDocument>, chatID?: string) {
     const result = await this.runs.updateOne(filter, update)
-    if (result.modifiedCount) this.changed({ turnID: typeof filter.turnID === "string" ? filter.turnID : undefined })
+    if (result.modifiedCount)
+      this.changed({ chatID, turnID: typeof filter.turnID === "string" ? filter.turnID : undefined })
     return result
   }
 
   /** The run began waiting for the user on a question or permission request. */
-  async recordUserWaitAsked(runID: string, requestID: string, at: Date) {
-    return this.writeRun({ _id: runID }, { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } })
+  async recordUserWaitAsked(runID: string, requestID: string, at: Date, chatID?: string) {
+    return this.writeRun(
+      { _id: runID },
+      { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } },
+      chatID,
+    )
   }
 
   /** The user settled a question or permission request, or Core withdrew it. The first end counts. */
-  async recordUserWaitEnded(runID: string, requestID: string, at: Date) {
+  async recordUserWaitEnded(runID: string, requestID: string, at: Date, chatID?: string) {
     return this.writeRun(
       { _id: runID, [`userWaits.${requestID}.askedAt`]: { $exists: true } },
       { $min: { [`userWaits.${requestID}.endedAt`]: at }, $set: { updatedAt: at } },
+      chatID,
     )
   }
 
@@ -1076,25 +1086,25 @@ export class Store {
     return this.updateTurn(turnID, { comparisonState: "failed" })
   }
 
-  async addDescendant(runID: string, sessionID: string) {
+  async addDescendant(runID: string, sessionID: string, chatID?: string) {
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       { $addToSet: { descendantSessionIDs: sessionID }, $set: { updatedAt: new Date() } },
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena run not found: ${runID}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
-  async recordGenerationRetry(runID: string, retry: GenerationRetry) {
+  async recordGenerationRetry(runID: string, retry: GenerationRetry, chatID?: string) {
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       { $addToSet: { retries: retry }, $set: { updatedAt: new Date() } },
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena run not found: ${runID}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
@@ -1113,6 +1123,10 @@ export class Store {
     return insertIdempotent(this.generations, generation)
   }
 
+  /**
+   * Wakes no stream: no control read includes a generation, and the proxy writes each model request's
+   * generation three times or more, which woke every open chat's stream.
+   */
   async updateGeneration(
     generationID: string,
     patch: Partial<Omit<GenerationDocument, "_id" | "runID" | "callIndex">>,
@@ -1123,7 +1137,6 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena generation not found: ${generationID}`)
-    this.changed()
     return updated
   }
 
@@ -1213,7 +1226,8 @@ export class Store {
     return updated
   }
 
-  async saveEvent(event: ArenaEventDocument) {
+  /** `chatID` as for `writeRun`: a coalesced part is saved again on every update. */
+  async saveEvent(event: ArenaEventDocument, chatID?: string) {
     if (!event.snapshotKey) return insertIdempotent(this.events, event)
     const claimed = await insertClaimed(this.events, {
       ...event,
@@ -1241,11 +1255,11 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena event snapshot upsert failed: ${_id}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
-  async saveRawEvent(event: RawEventDocument) {
+  async saveRawEvent(event: RawEventDocument, chatID?: string) {
     if (!event.snapshotKey) return insertIdempotent(this.rawEvents, event)
     const claimed = await insertClaimed(this.rawEvents, {
       ...event,
@@ -1273,7 +1287,7 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena raw event snapshot upsert failed: ${_id}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 

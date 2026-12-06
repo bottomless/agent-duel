@@ -5216,19 +5216,21 @@ export const layer: Layer.Layer<
     // The proxy routes a contestant's requests, and the recorder keeps its events, only for a run
     // bound in this process. A battle binds each run as it starts it. After an engine restart a
     // settled run is bound to nothing, so resuming it for a reply or a retry binds it again.
-    const bindRun = Effect.fnUntraced(function* (run: RunDocument) {
+    const bindRun = Effect.fnUntraced(function* (run: RunDocument, chatID: string) {
       const assignment = {
         runID: run._id,
         rootSessionID: run.rootSessionID,
         scopeID: run.turnID,
         assignmentID: run.proxyAssignmentID,
         telemetry: true,
+        chatID,
       }
       registry.assign(run.rootSessionID, assignment)
       const currentRecorder = recorder
       if (currentRecorder) {
         yield* promise(() =>
           currentRecorder.register({
+            chatID,
             turnID: run.turnID,
             runID: run._id,
             rootSessionID: run.rootSessionID,
@@ -6496,7 +6498,7 @@ export const layer: Layer.Layer<
             createdAt: now,
           }),
         )
-        yield* bindRun(run)
+        yield* bindRun(run, turn.chatID)
         const runtime = {
           side,
           turnID: turn._id,
@@ -7564,7 +7566,9 @@ export const layer: Layer.Layer<
         if (turn.state === "awaiting_vote") {
           yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
         }
-        return yield* Effect.forEach(runs, (run) => input.reset(run).pipe(Effect.tap(bindRun)))
+        return yield* Effect.forEach(runs, (run) =>
+          input.reset(run).pipe(Effect.tap((reset) => bindRun(reset, turn.chatID))),
+        )
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -13131,7 +13135,10 @@ export const layer: Layer.Layer<
           Effect.gen(function* () {
             const chat = yield* promise(() => store.chatForSession(rawSessionID))
             if (!chat) return yield* Effect.fail(new Error("Arena chat unavailable"))
-            yield* recoverInterruptedSingleAgentRating(store, chat.canonicalSessionID)
+            // The check loads the whole canonical transcript, and a chat waiting for its rating
+            // would load it on every wake. A turn's end settles its rating (`reconcileNormalTurn`),
+            // so only a rating a stopped engine left needs it, and the subscribe's full read finds that.
+            if (full) yield* recoverInterruptedSingleAgentRating(store, chat.canonicalSessionID)
             const current = yield* promise(() =>
               turnID
                 ? store.snapshotTurn(turnID, Number.MAX_SAFE_INTEGER)
@@ -13163,8 +13170,8 @@ export const layer: Layer.Layer<
           }
           // Cutting or switching a branch has no Store event either, and the app subscribes once
           // and then listens, so nothing else would re-read the checkout while the chat sits
-          // ready. Reading the branch is a single git process; the full inspection runs only when
-          // that answer stops matching what the chat recorded.
+          // ready. The branch comes from the HEAD file, with Git only when the file cannot tell; the
+          // full inspection runs only when that answer stops matching what the chat recorded.
           if (chat.status === "ready") {
             const branch = yield* withGit(readCanonicalBranch(chat.repository.root)).pipe(Effect.mapError(error))
             if (branch === chat.canonicalCheckout?.branch) {
@@ -13200,6 +13207,7 @@ export const layer: Layer.Layer<
         const observedChat = yield* promise(() => store.chatForSession(rawSessionID))
         if (!observedChat) return yield* Effect.fail(new Error("Arena chat unavailable"))
         const frames = createArenaStream({
+          chatID: observedChat._id,
           live,
           read,
           discover,
