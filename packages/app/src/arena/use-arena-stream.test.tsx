@@ -167,6 +167,32 @@ function streamingClient() {
 
 const decoded = (value: ArenaSnapshot): ArenaSnapshot => JSON.parse(JSON.stringify(value));
 
+/** A battle whose side B is writing its answer. */
+const running = ArenaSnapshotSchema.parse({
+  ...snapshot,
+  chat: { ...snapshot.chat, status: "battle_active" },
+  runs: [
+    {
+      id: "run-b",
+      side: "b",
+      sessionID: "session-b",
+      descendantSessionIDs: [],
+      worktree: "/tmp/b",
+      worktreeName: "b",
+      worktreeActive: true,
+      runState: "pending",
+      durationMs: null,
+      selectable: false,
+      applicable: false,
+      canRetry: false,
+      startedAt: "2026-12-06T12:00:00.000Z",
+      promptMessageID: "b-prompt",
+      messages: [{ id: "b-answer", role: "assistant", sessionID: "session-b" }],
+      parts: { "b-answer": [{ id: "b-text", type: "text", text: "Working" }] },
+    },
+  ],
+});
+
 describe("a stream that repeats what the panes show", () => {
   it("does not draw them again", async () => {
     const daemon = streamingClient();
@@ -245,6 +271,68 @@ describe("a stream that repeats what the panes show", () => {
     });
     expect(view.result.current.hidden).toBe(false);
     expect(retryHistory).toHaveBeenCalledTimes(1);
+    view.unmount();
+  });
+});
+
+describe("the history banner's loopback check", () => {
+  it("does not render for a running side's packets", async () => {
+    const daemon = streamingClient();
+    let renders = 0;
+    const view = renderHook(
+      () => {
+        renders += 1;
+        return useArenaLoopbackHidesHistoryError({
+          serverId: "server",
+          agentId: "agent",
+          historyFailed: true,
+          retryHistory: () => {},
+        });
+      },
+      { wrapper },
+    );
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    await daemon.emit({
+      generation: "g",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: running },
+    });
+    const drawn = renders;
+
+    // A running side sends a packet about every 100 ms, and the stream draws each one.
+    let text = "Working";
+    for (let sequence = 2; sequence <= 11; sequence += 1) {
+      const words = ` step ${sequence}`;
+      await daemon.emit({
+        generation: "g",
+        sequence,
+        frame: {
+          kind: "changes",
+          changes: [
+            {
+              kind: "text",
+              runId: "run-b",
+              messageId: "b-answer",
+              partId: "b-text",
+              offset: text.length,
+              text: words,
+            },
+          ],
+        },
+      });
+      text += words;
+      await act(() => vi.advanceTimersByTimeAsync(100));
+    }
+
+    const drawnSnapshot = queryClient.getQueryData<ArenaSnapshot>([
+      "arena",
+      "session",
+      "server",
+      "agent",
+    ]);
+    expect(drawnSnapshot?.runs[0]?.parts?.["b-answer"]).toMatchObject([{ text }]);
+    expect(renders).toBe(drawn);
+    expect(view.result.current).toBe(false);
     view.unmount();
   });
 });
