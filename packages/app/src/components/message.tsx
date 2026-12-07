@@ -181,6 +181,9 @@ const WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS = `
       background-position: var(--paseo-shimmer-end, 200px) 0;
     }
   }
+  [data-paseo-shimmer-text]::before {
+    content: attr(data-paseo-shimmer-text);
+  }
   @media (prefers-reduced-motion: reduce) {
     [style*="--paseo-shimmer-start"] {
       animation: none !important;
@@ -1797,15 +1800,16 @@ function ExpandableBadgeWebShimmerOverlay({
   shimmerLabelTextStyle,
   shimmerSecondaryTextStyle,
 }: ExpandableBadgeWebShimmerOverlayProps) {
+  // The overlay repeats the row's text to paint the shimmer over it. It draws that text from a
+  // data attribute (`::before`, see WEB_TOOLCALL_SHIMMER_KEYFRAME_CSS), so the page text, find in
+  // page and screen readers see the row once while it loads.
+  const labelDataSet = useMemo(() => ({ paseoShimmerText: label }), [label]);
+  const secondaryDataSet = useMemo(() => ({ paseoShimmerText: secondaryLabel }), [secondaryLabel]);
   return (
-    <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none">
-      <Text style={shimmerLabelTextStyle} numberOfLines={1}>
-        {label}
-      </Text>
+    <View style={expandableBadgeStylesheet.shimmerOverlay} pointerEvents="none" aria-hidden>
+      <Text style={shimmerLabelTextStyle} numberOfLines={1} dataSet={labelDataSet} />
       {secondaryLabel ? (
-        <Text style={shimmerSecondaryTextStyle} numberOfLines={1}>
-          {secondaryLabel}
-        </Text>
+        <Text style={shimmerSecondaryTextStyle} numberOfLines={1} dataSet={secondaryDataSet} />
       ) : null}
       {!secondaryLabel ? <View style={expandableBadgeStylesheet.spacer} /> : null}
     </View>

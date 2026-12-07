@@ -177,7 +177,6 @@ describe("Arena labels", () => {
       durationMs: 0,
       selectable: false,
       applicable: false,
-      canRetry: false,
     };
     expect(arenaRunStatusLabel(completeRun, 0)).toBe("サインイン待ち");
   });

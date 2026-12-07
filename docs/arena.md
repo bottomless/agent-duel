@@ -461,7 +461,7 @@ soon as the failed drain ends, before the side's prompt returns, so the side's f
 in `engine-runtime/plugin.ts` runs it; Retry then answers the steer from the thread. A failure that
 never reaches the retry decision (an exhausted retry schedule, a failed compaction) leaves the queue
 for Retry.
-An engine restart leaves it in the inbox: the interrupted run's archive shows it, and Resume delivers it.
+An engine restart leaves it in the inbox: the interrupted run's archive shows it, and Retry delivers it.
 The toolbar stays on one row.
 When its own available width is narrow, shorten the target labels, show tool permissions as a
 status icon, and use the send arrow; retain the target-specific placeholder and accessible labels. Tool permissions use a quiet
@@ -532,7 +532,8 @@ reads `Choose A`, `Accept B` under `Agent B failed · choosing either won't coun
 Discard battle`, and two read `Accept A`, `Accept B` under `Both agents failed · accepting either won't
 count as a vote · Discard battle`. With no saved result the line falls back to `Agent B failed ·
 choosing A won't count as a vote`, or `Both agents failed · retry or discard` and `Both agents
-failed`; with neither side to take, the pill is hidden and the line's `Discard battle` is the only choice. The resolved battle's
+failed`; with neither side to take, the pill is hidden and the line's `Discard battle` is the only choice. When a failed side
+can go on, **Retry** sits before `Discard battle` on that line ([States and failure](#states-and-failure)). The resolved battle's
 header says `Vote not counted`, and names an accepted side `(failed, accepted)`. Accept confirms first, because the work can be partial. Choosing early stops the other side, so it confirms first. The confirmation belongs to that turn's
 running state; close it when the turn changes so it cannot cover the normal vote. Discarding a battle also requires
 confirmation, which offers an optional reason (`Both wrong`, `Changed my mind`, `Other`). Action failures remain on the battle until another attempt; the normal
@@ -620,10 +621,11 @@ A workspace maps to one arena **chat**, which owns three things that move togeth
 canonical Git checkout and ref, a canonical OpenCode session, and a hash of that session's
 transcript. Every battle starts from that spine and exactly one contestant is applied back to it.
 Forking a chat clones that canonical OpenCode session through the selected provider message. A
-same-worktree fork creates another workspace backed by the current `cwd`. A new-worktree fork
-atomically creates a branch-off worktree and workspace. Both open the forked chat directly. The
-copied messages remain native transcript history; they are not flattened into the first battle
-prompt. The copy gives every message a new ID, while the battles that wrote them stay recorded in
+same-worktree fork creates another workspace in the source chat's project, backed by the current
+`cwd`, including when that directory is a worktree. A new-worktree fork atomically creates a
+branch-off worktree and workspace. Both open the forked chat directly. The copied messages
+remain native transcript history; they are not flattened into the first battle prompt.
+The copy gives every message a new ID, while the battles that wrote them stay recorded in
 the source chat, so the fork records where it came from: the source session and each copied
 message's new ID (`ForkLineageDocument`, written by the fork route through `recordFork`). A chat's
 history then starts with the decided battles it copied, moved onto its own message IDs
@@ -1010,6 +1012,38 @@ a full disk fails the git writes every battle and vote depends on. Chats on othe
 limit, since releasing them frees nothing on the full one. The Storage page shows the fullest
 volume's free space and says when this applies.
 
+A battle waiting for its vote, or for a decision after Stop, is outside that rule, and users leave
+many there for weeks. Once one has waited 72 hours since it entered that state or its chat was last
+closed (`unvotedReleaseMs` in `arena/unvoted-release.ts`), each trim deletes its worktrees' files
+under the same checks as a release, whatever the limit, and its chat takes no place in the limit
+after. It keeps what the vote, a reply and a retry read: each side's result under `refs/battles/`,
+the contestant sessions the vote grafts, and each worktree's `.git` link and host. Do not rebuild a
+released side's host from the checkout: the checkout holds the other side's result from finalize,
+and a reply would let the contestant read it. The run records `filesReleasedAt`, and the app hides
+the side's terminal, files and worktree menu (`worktreeActive` is false). A reply, a retry or a
+resume first writes the side again from its recorded result and the checkout's ignored content
+(`restoreReleasedRun`), and restores the result refs its next finalize advances. Ignored files the
+contestant wrote, such as installed packages or a build, and its running servers are gone. After a
+vote, the released slots are adopted for the next pair like any free slot. A side that did not
+record its whole result keeps its files.
+
+The limit counts only the chats a store knows, and only the store whose chat owns a pool releases or
+archives it, at the path the chat recorded when it was made. Nothing updates that path. So a pool is
+left for good when its store is gone (its home was deleted or reset), when its checkout was moved or
+renamed and stays there (the pools travel with it, and the chat turns blocked), and when the
+checkout was copied with them. After every trim, with the limit off too, and from Free up, the
+daemon names every open workspace's checkouts and the engine deletes those pools
+(`arena/orphan-pools.ts`, `/arena/environments/orphans`). Deleting a checkout needs nothing: its
+pools go with it. A source build's dev home works in the same projects as the installed app, so a
+pool no chat of this store owns can still be another home's. Each engine therefore marks the pools
+of its own chats in `.agent-duel/worktrees/.owners/` with its home, and a pool marked by a home
+whose `arena.sqlite` still exists is never touched. A pool marked by this home or by a gone home goes
+once it is a day untouched, which leaves time to move a checkout back as its blocked chat asks. An
+unmarked pool goes after fourteen days: pools from before markers, and a home on an older build,
+which still renames its slots every turn it is used. A pool a process works in stays, and nothing
+goes when processes cannot be listed. The sweep also removes markers whose pool is gone and clones a
+stopped engine left in `.staging`.
+
 Cleanup runs in the background, oldest chat activity first. Viewing a workspace does not update that
 order. Pinned workspaces, foreground work, active agents or terminals, and unresolved battles stay
 protected. If no safe candidate exists, the count can remain above the limit without blocking creation.
@@ -1085,7 +1119,7 @@ Keep the error and retry instruction in the scrolling setup area
 until dismissed, so a long startup error cannot cover the composer. Start freezes canonical `HEAD`
 together with the exact staged, unstaged, and
 nonignored-untracked state in `refs/battles/<chat>/turn-<n>-<incarnation>/base`, then draws a pair.
-Allocate a fresh namespace at each start. Resume, vote, and recovery use the stored base ref,
+Allocate a fresh namespace at each start. Retry, vote, and recovery use the stored base ref,
 including the old ordinal-only names.
 
 Never reuse a turn index. The logical turn ID built from it also keys the hosted pair draw, research
@@ -1477,7 +1511,10 @@ A side's changes are measured from the base, except for a side that moved to ano
 history leaves the base's, such as an open PR's tip (`changesFrom` in `finalize`). That side wins as
 its own branch and leaves the battle's branch alone, so it is measured from where the two histories
 meet. Measured from the base, it was credited with undoing everything the base gained after the
-branch forked. Files changed, the difference summary, the pane totals and the metrics use that
+branch forked. When the developer's checkout had uncommitted work, that start is the meeting commit
+with the work merged onto it, kept under the run's `-from-` ref: `git checkout` carried the work to
+the other branch, and measured from the bare commit the side was credited with it. Work that does not
+merge onto that commit leaves the bare one. Files changed, the difference summary, the pane totals and the metrics use that
 commit, and the summary is told which files the base changed since, so their A/B differences are
 not read as edits. An opened file still shows the base as its one original. A side still on the
 battle's branch or detached head is measured from the base, because winning moves that branch,
@@ -1566,7 +1603,7 @@ field. Each layer has its own file:
   copies; the source keeps its state for recovery. This changes provider state in the copied rows
   and the new canonical transcript hash recorded after promotion. Do not migrate existing stored
   history or strip envelopes when saving a message.
-  Keep envelopes throughout one assignment's tool loop, retries, and Resume after an engine restart.
+  Keep envelopes throughout one assignment's tool loop and retries, including Retry after an engine restart.
   A running turn loses its sealed reasoning when the key rotates; cloud instances must share that
   key. BYOK sealing provides no secrecy from the user who owns that key.
   `Thinking redacted` is display text: never turn it into a reply or retain it as reasoning in a
@@ -1757,7 +1794,7 @@ worse in review. Rows before the first loaded prompt get no head and no result u
 loads, since nothing yet says whose answer they are. A battle that kept no answer (discarded at the
 vote, after Stop, after a restart or from the archive) is its result alone, at the same right
 edge, with no avatar: **Battle discarded**, both models and Show battle (`ArenaUnkeptResult`); a
-battle that could not start says so the same way with **Try again**.
+battle that could not start says so the same way with **Retry**.
 Neither is a card: the boxed summary main drew read as an object dropped between turns. The chat after a battle sits on the battle's rails (`agent-stream/arena-row-layout.tsx`):
 every prompt, a plain turn's and a steer's as well as a battle's, keeps its bubble at the battle's
 right edge (`ArenaRow` `prompt`), and the rest
@@ -1878,7 +1915,7 @@ failed single-agent send stays in the queue for editing and retry.
 identities once either side has shown text, reasoning, or a tool call. Two cases stay blind:
 
 - A battle that failed during creation ends locally before the control plane answers. The chat
-  shows **Battle couldn't start**; **Try again** sends the same prompt with a new pair.
+  shows **Battle couldn't start**; **Retry** sends the same prompt with a new pair.
 - A discarded battle with no output from either side shows **Battle discarded**
   (`anySideShowedOutput`).
 
@@ -1972,25 +2009,42 @@ is ready again. A turn startup finds in `creation_failed`, because the previous 
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
 pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle.
 
+A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
+tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
+worktree, and finalize moves the side's refs on from whatever an earlier attempt wrote. Event writes
+it refused leave a gap marker, written once there is room, and the battle goes on; any other refused
+event write still fails the turn. While either waits, the turn has `waitingForDiskSince` and the app
+says the disk is full. A stop, a resolution or a discard ends the wait, and the side fails as it did
+before. Production saw full disks only on Linux, where every contestant worktree is a real copy.
+
+Before a battle builds its worktrees, the engine estimates what they will write. Each new worktree
+gets the tracked files fresh, and where the checkout cannot clone, also the object store and the
+copied ignored content. A prepared pair it reuses or refreshes counts as nothing. When the volume
+would keep less than 10 GB, the daemon's low-disk line, the engine first releases other idle chats'
+worktrees on it, skipping a chat whose start lock is busy so two short sends cannot wait on each
+other. If it is still short, the battle starts anyway with `lowDiskSpace` on the turn, and the app
+warns how much it needs. The headroom covers what contestants write, a build or an install, which
+nothing can estimate.
+
 A battle already awaiting its vote keeps its prompt, both results and vote controls after an engine
 restart. Reopen the workspace after signing back in; no daemon restart is required. Sign-out and
 account changes [restart the engine](accounts.md#how-the-session-travels), but the
 [local store remains shared across accounts](data-model.md#who-owns-a-battle-record).
 
-A battle still running when the engine stops reopens for Resume or Discard
+A battle still running when the engine stops reopens for Retry or Discard
 (`reopenInterruptedTurn`); quitting the app records no decision. A side that had finished keeps its
 result. A side that was working is committed as `interrupted`: its cut-off response is closed the way a stop closes it, so
 its unfinished tool calls end interrupted and are never run again. The pill then holds only
-**Resume**, its one filled choice, and **Discard** (`canResumeBattle`). Resume (`resumeBattle`)
-claims every interrupted side at once and continues each from its cut-off response. No side resumes
-alone, and an interrupted run has no Retry, because a side that started first would get a head start
-on a battle meant to be fair. Before continuing, each interrupted side gets the same hidden note
+**Retry**, its one filled choice, and **Discard** (`canResumeBattle`). Retry claims every
+interrupted side at once and continues each from its cut-off response. No interrupted side
+continues alone, because a side that started first would get a head start on a battle meant to be
+fair (`battleRetries` offers none until `canResumeBattle`). Before continuing, each interrupted side gets the same hidden note
 once per battle: “The engine restarted. Check the current state before you run a step again.” A
 finished side gets no note. Exclude this reminder from the winner's canonical history after the
 vote; keep other synthetic messages, including background subagent results and the stopped-shell
 notice below. The reminder cannot guarantee that a contestant will avoid repeating a completed
-command. Until Resume, hide review and refuse every vote, including for a side
-that finished: the other side has not finished. Resume spends no manual retry. Never resume
+command. Until Retry, hide review and refuse every vote, including for a side
+that finished: the other side has not finished. A restart spends none of a side's model retries. Never resume
 automatically at startup: it spends on both contestants before the voter returns, and a quit can
 be intended to stop the work. Two cases still recover as a
 stopped battle (`canReopenInterruptedBattle`): one the voter was already stopping, and one with a side
@@ -2006,7 +2060,7 @@ worktree (`arena/engine-runtime/shell-ledger.ts`). Stop only what that list name
 home, so another home's engine is out of reach, and an entry whose engine still runs stays. An entry
 names the PID and when it started, since the system reuses PIDs; a group whose leader has gone is
 left alone, since nothing proves whose it is. Do not identify shells by an environment variable:
-macOS hides another process's environment. After Resume, each affected side gets the same neutral
+macOS hides another process's environment. After Retry, each affected side gets the same neutral
 note that its background shell stopped and can be started again. A side with no stopped shell gets
 no note. With Battle off, the matching engine-exit error stays in its place in the chat and reads
 “The engine restarted, and a running command stopped.” in the app's language. Other exits keep their
@@ -2097,20 +2151,39 @@ text rules can lose content inside reopened JSON, HTML, or SQL blocks. Improve t
 rewriting the rows.
 
 A run that fails after the budget can be retried by hand, or its saved work accepted as it stands. A
-failed run cannot be chosen or tied (see [Resolving](#resolving)). When the failure is one the policy above would
-have retried, or an empty compaction summary, the pane shows **Retry** under its error
-(`errorRetryable`, set in `finalizeSide`).
-Retry continues the same session on the same assignment from its last finished step, adding no
-message (`prompts.loop`), so the battle stays blind. The pane and the applied turn's **Worked for**
-footer show the winner's active time across attempts, excluding the wait before Retry.
-Retry first removes the run's half answers and the
-notes after them (`abandonedAttempts`), because the new answer starts over and none of them is part
-of it. A half answer that ran a tool stays, because the tool's work is in the worktree. The other side
-keeps working, and the turn finalizes
-again once both have settled, as after a reply. Each run gets two retries
-(`MAX_MANUAL_RUN_RETRIES`): every retry is paid for, and a failure that keeps repeating is answered
-by the other side or a new prompt. Use `canRetryRun` in `arena/domain.ts` for both the service
-refusal and the app's button.
+failed run cannot be chosen or tied (see [Resolving](#resolving)). The battle has one **Retry**, and
+the voter never picks how a side goes on: there is one button, not one per pane or per kind of
+failure. It sits on the line that names the failure, also while the other side still works, and
+among the choices after a restart. It never takes a side's place in the row, which holds Choose
+early there. Retry claims every side that can
+go on together, each the way it can (`battleRetries` in `arena/domain.ts`, used by the service and,
+through the turn's `canRetry`, by the app). A side that finished is left alone, so with one failed
+side only that side runs again:
+
+| The side                               | Retry                                                                      |
+| -------------------------------------- | -------------------------------------------------------------------------- |
+| Stopped by the content filter          | Never: the same prompt is refused again                                    |
+| Failed for any other reason            | Continues from its last finished step (`prompts.loop`)                     |
+| Cut off by an engine restart           | Continues its cut-off response, only with every other cut-off side (above) |
+| Answered, but its result was not saved | Saves it again with no model call (`prompts.join`)                         |
+
+Retry adds no visible message, so the battle stays blind. The pane and the applied turn's
+**Worked for** footer show the winner's active time across attempts, excluding the wait before
+Retry. Retry first removes the run's half answers and the notes after them (`abandonedAttempts`),
+because the new answer starts over and none of them is part of it. A half answer that ran a tool
+stays, because the tool's work is in the worktree. A side the background wait limit stopped gets
+one hidden note that its background work was stopped (`backgroundWaitInput`). The other side keeps
+working, and the turn finalizes again once both have settled, as after a reply. A save failure
+parks the battle in `awaiting_stop_resolution`, so Retry claims it from there too, unless the voter
+stopped the battle.
+
+Each side gets two retries of failures the model caused (`MAX_MANUAL_RUN_RETRIES`, counted in
+`modelRetries`): every retry is paid for, and a failure that keeps repeating is answered by the other
+side or a new prompt. A failure from outside the model spends none, because Retry succeeds once its
+cause clears: payment, a rate limit, an outage, the network, an exhausted model timeout, or an
+engine error. `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
+it in the run's `failure`, which a later save failure does not overwrite. Runs from before that
+field are sorted from their error (`runFailure`).
 
 An Arena model request that gets no response headers for 150 seconds fails with `Response headers
 timed out`, and one that gets no SSE event for 330 seconds fails with `SSE read timed out`. Keep the
@@ -2130,11 +2203,11 @@ finished response resets the count even if its tool failed: the fetch layer cann
 A pre-header `Response headers timed out` never spends the mid-stream recovery budget, sets no
 continuation note, and shows **Waiting for network** during Core's normal retry backoff (not a
 persistent wait). Five consecutive pre-header timeouts are retried (`MAX_HEADER_TIMEOUT_RETRIES`);
-the sixth fails the run with the neutral `HEADER_TIMEOUT_EXHAUSTED` text and marks it retryable
-through **Retry**. Any 2xx response, a new prompt, or the end of the run resets that count. Only
+the sixth fails the run with the neutral `HEADER_TIMEOUT_EXHAUSTED` text, which **Retry**
+continues without spending a model retry. Any 2xx response, a new prompt, or the end of the run resets that count. Only
 the contestant's own model requests count toward either budget; title and compaction requests
 neither count nor end a recovery. Both counters live in memory and reset after an engine restart;
-continuing an interrupted battle still requires Resume.
+continuing an interrupted battle still requires Retry.
 
 The chunk deadline is Core's, inside `AISDK.providerFetch`. It moves on every parsed SSE event, so
 chunks that carry only OpenRouter `reasoning_details` keep a long thought alive, and keep-alive
@@ -2180,8 +2253,8 @@ hides earlier history from the next request. Core retains the history on failure
 fails immediately. A reply missing the required summary headings, including an empty reply, gets
 one reminder before failure. If the summary is still empty, the pane says “The agent could not
 summarize its context. Retry to continue.” Retry compacts again from the retained history on the
-same assignment, within the manual retry limit above. Each side can recover independently, including
-when both summaries failed; the other side's work and the vote rules stay unchanged.
+same assignment and spends one of the side's model retries. When both summaries failed, Retry
+continues both; the vote rules stay unchanged.
 
 A connection can also die without closing. On some mobile networks the hosted function finishes the
 response while the desktop never receives another byte or a close, and only the 330-second silence deadline

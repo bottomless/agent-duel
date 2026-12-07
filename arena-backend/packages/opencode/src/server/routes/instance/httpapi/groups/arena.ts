@@ -169,6 +169,8 @@ export const EnvironmentTrimResult = Schema.Struct({
   released: Schema.Number,
   kept: Schema.Number,
 })
+export const OrphanPoolsPayload = Schema.Struct({ checkouts: Schema.Array(Schema.String) })
+export const OrphanPoolsResult = Schema.Struct({ removed: Schema.Number })
 export const QuestionReplyPayload = Schema.Struct({ answers: Schema.Array(Schema.Array(Schema.String)) })
 export const ForkSessionPayload = Schema.Struct({
   destination: Schema.String,
@@ -509,30 +511,17 @@ const group = HttpApiGroup.make("arena")
     ),
   )
   .add(
-    HttpApiEndpoint.post("retryRun", "/arena/runs/:runID/retry", {
-      params: { runID: Schema.String },
-      query: WorkspaceRoutingQuery,
-      success: ArenaSchema.Snapshot,
-      error: ArenaApiError,
-    }).annotateMerge(
-      OpenApi.annotations({
-        identifier: "arena.run.retry",
-        summary: "Retry a failed contestant",
-        description: "Run a contestant whose model request failed again, from its last finished step.",
-      }),
-    ),
-  )
-  .add(
-    HttpApiEndpoint.post("resumeBattle", "/arena/turns/:turnID/resume", {
+    HttpApiEndpoint.post("retryBattle", "/arena/turns/:turnID/retry", {
       params: { turnID: Schema.String },
       query: WorkspaceRoutingQuery,
       success: ArenaSchema.Snapshot,
       error: ArenaApiError,
     }).annotateMerge(
       OpenApi.annotations({
-        identifier: "arena.turn.resume",
-        summary: "Resume an interrupted battle",
-        description: "Continue every contestant an engine restart cut off, together, from where it stopped.",
+        identifier: "arena.turn.retry",
+        summary: "Retry a battle",
+        description:
+          "Continue every contestant that failed or that an engine restart cut off, together, from where it stopped.",
       }),
     ),
   )
@@ -684,6 +673,21 @@ const group = HttpApiGroup.make("arena")
         summary: "Release idle chats' contestant worktrees",
         description:
           "Keep contestant worktrees for the chats with the latest battle activity and release the others' while they are idle. Covers every chat, whichever directory routes the request, or with `volumeOf` only the chats whose worktrees are on that path's volume.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("removeOrphanPools", "/arena/environments/orphans", {
+      query: WorkspaceRoutingQuery,
+      payload: OrphanPoolsPayload,
+      success: OrphanPoolsResult,
+      error: ArenaApiError,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "arena.environments.orphans",
+        summary: "Delete contestant worktree pools no Arena home owns",
+        description:
+          "Mark this home's chats' worktree pools as its own, then delete the pools under `checkouts` and those chats' checkouts that no home owns: a home's store is gone, or the checkout was moved or copied with them. A pool marked by another home that still exists, or one a process works in, stays.",
       }),
     ),
   )

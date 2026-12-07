@@ -98,6 +98,9 @@ export async function detectGlobalInstructions(input: {
     path.join(home, ".claude", "CLAUDE.md"),
   ]);
   if (!file) return null;
-  const shown = file.startsWith(`${home}${path.sep}`) ? `~/${path.relative(home, file)}` : file;
+  // With forward slashes on Windows too, as the skills' `~/.claude/skills` and git's paths show.
+  const shown = file.startsWith(`${home}${path.sep}`)
+    ? `~/${path.relative(home, file).split(path.sep).join("/")}`
+    : file;
   return { id: INSTRUCTIONS_IDS.global, files: [shown] };
 }

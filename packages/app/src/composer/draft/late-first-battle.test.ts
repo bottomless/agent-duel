@@ -91,6 +91,7 @@ function battleSnapshot(prompt: string): ArenaSnapshot {
       canTie: false,
       canDiscardBattle: false,
       canResumeBattle: false,
+      canRetry: false,
       canRetryResolution: false,
       revealed: false,
       createdAt: "2026-11-23T00:00:00Z",

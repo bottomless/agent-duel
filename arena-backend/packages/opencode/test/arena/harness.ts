@@ -14,6 +14,7 @@ import type {
   GenerationDocument,
   RawEventDocument,
   PortCursorDocument,
+  ForkLineageDocument,
   RunDocument,
   SessionArchiveDocument,
   SingleAgentRatingDocument,
@@ -246,6 +247,7 @@ export function memoryStore() {
   const reviewEvents = collection<ReviewEventDocument>()
   const battleMetrics = collection<BattleMetricsDocument>()
   const portCursors = collection<PortCursorDocument>()
+  const forkLineages = collection<ForkLineageDocument>()
   const restart = () =>
     Object.assign(Object.create(Store.prototype), {
       chats,
@@ -262,6 +264,7 @@ export function memoryStore() {
       reviewEvents,
       battleMetrics,
       portCursors,
+      forkLineages,
       artifactQueues: new Map<string, Promise<void>>(),
     }) as Store
   return {
@@ -621,6 +624,7 @@ export type PublicSnapshot = {
     readonly canTie: boolean
     readonly canDiscardBattle: boolean
     readonly canResumeBattle?: boolean
+    readonly canRetry?: boolean
     readonly revealed: boolean
     readonly identities?: {
       readonly a: { readonly name: string }
@@ -632,7 +636,6 @@ export type PublicSnapshot = {
     readonly side: "a" | "b"
     readonly runState?: string
     readonly selectable: boolean
-    readonly canRetry?: boolean
     readonly error?: string
     readonly diff?: { readonly files: number; readonly additions: number; readonly deletions: number }
     readonly identity?: { readonly name: string }
