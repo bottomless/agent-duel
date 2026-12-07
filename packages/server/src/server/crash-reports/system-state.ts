@@ -20,6 +20,7 @@ const WINDOWS_EXIT_CODES: Record<number, string> = {
   0xc00000fd: "STATUS_STACK_OVERFLOW",
   0xc000012d: "STATUS_COMMITMENT_LIMIT, the system ran out of memory and page file",
   0xc0000135: "STATUS_DLL_NOT_FOUND",
+  0xc0000139: "STATUS_ENTRYPOINT_NOT_FOUND, a Windows function this version lacks",
   0xc000013a: "STATUS_CONTROL_C_EXIT",
   0xc0000142: "STATUS_DLL_INIT_FAILED, often no memory left to start the process",
   0xc0000374: "STATUS_HEAP_CORRUPTION",
@@ -52,6 +53,14 @@ export function describeExitCode(
 export function formatBytes(bytes: number): string {
   if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
   return `${Math.round(bytes / 1024 ** 2)} MB`;
+}
+
+/** A clock's offset from UTC, east positive, such as `UTC+05:30`. */
+export function formatUtcOffset(minutesEast: number): string {
+  const sign = minutesEast < 0 ? "-" : "+";
+  const minutes = Math.abs(minutesEast);
+  const hours = String(Math.floor(minutes / 60)).padStart(2, "0");
+  return `UTC${sign}${hours}:${String(minutes % 60).padStart(2, "0")}`;
 }
 
 export function formatDuration(seconds: number): string {
@@ -126,5 +135,7 @@ export function describeSystemState(input: {
       return `process memory: rss ${formatBytes(usage.rss)}, heap ${formatBytes(usage.heapUsed)} of ${formatBytes(usage.heapTotal)}`;
     }),
     ...line(() => `cpus: ${os.availableParallelism()}`),
+    // The desktop log stamps its lines in local time and the daemon's log in UTC.
+    ...line(() => `time zone: ${formatUtcOffset(-new Date().getTimezoneOffset())}`),
   ];
 }

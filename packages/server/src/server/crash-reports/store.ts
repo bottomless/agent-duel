@@ -33,9 +33,16 @@ const MAXIMUM_AGE_MS = 14 * 24 * 60 * 60 * 1000;
 const LOG_TAIL_BYTES = 1024 * 1024;
 // Lines before the log tails: the system state and what the caller adds. The logs keep the rest.
 const MAXIMUM_SECTION_LINES = 80;
-// Lines a process logs on a timer. A tail keeps only the newest of each, or a quiet hour before a
-// crash fills it: the daemon's runtime metrics are 3 KB every 30 seconds.
-const PERIODIC_LOG_MARKERS = ['"msg":"ws_runtime_metrics"'];
+// Entries a process logs on a timer. A tail keeps only the newest of each, or a quiet hour before
+// a crash fills it: the daemon's runtime metrics are 3 KB every 30 seconds, and the desktop's update
+// check is about 16 lines every 30 minutes, which once filled a whole 200-line report.
+const PERIODIC_LOG_MARKERS = [
+  '"msg":"ws_runtime_metrics"',
+  "[auto-updater] check started",
+  "[auto-updater] check completed",
+  "[auto-updater] update available",
+  "[auto-updater] update downloaded",
+];
 
 const storedCrashReportSchema = z
   .object({
@@ -112,23 +119,37 @@ export function operatingSystemName(): string {
   return `${os.type()} ${os.release()} ${os.arch()}`.slice(0, 128);
 }
 
-/** Drops every periodic line but the newest of its kind. */
-function dropOlderPeriodicLines(lines: readonly string[]): string[] {
+/**
+ * Whether a line continues the entry above it. The desktop log prints an object over indented
+ * lines that end with a closing brace; every daemon and engine line is an entry of its own.
+ */
+function continuesEntry(line: string): boolean {
+  return /^[\s}\]]/.test(line);
+}
+
+/** Drops every periodic entry but the newest of its kind, with the lines that continue it. */
+function dropOlderPeriodicEntries(lines: readonly string[]): string[] {
+  const entries: string[][] = [];
+  for (const line of lines) {
+    const entry = entries.at(-1);
+    if (entry && continuesEntry(line)) entry.push(line);
+    else entries.push([line]);
+  }
   const seen = new Set<string>();
   const dropped = new Set<number>();
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const line = lines[index];
-    const marker = PERIODIC_LOG_MARKERS.find((candidate) => line.includes(candidate));
+  for (let index = entries.length - 1; index >= 0; index -= 1) {
+    const head = entries[index][0];
+    const marker = PERIODIC_LOG_MARKERS.find((candidate) => head.includes(candidate));
     if (!marker) continue;
     if (seen.has(marker)) dropped.add(index);
     else seen.add(marker);
   }
   // The supervisor scripts compile this file against ES2022, which has no toReversed().
-  return lines.filter((_, index) => !dropped.has(index));
+  return entries.filter((_, index) => !dropped.has(index)).flat();
 }
 
 /**
- * The last lines of a log, oldest first, read without loading the whole file. Periodic lines are
+ * The last lines of a log, oldest first, read without loading the whole file. Periodic entries are
  * dropped but the newest of each kind.
  */
 export function readLogTail(logPath: string, maximumLines = feedbackLogTailMaximumLines): string[] {
@@ -143,7 +164,7 @@ export function readLogTail(logPath: string, maximumLines = feedbackLogTailMaxim
     // The first line of a window that starts mid-file is a fragment.
     if (start > 0) lines.shift();
     if (maximumLines <= 0) return [];
-    return dropOlderPeriodicLines(lines.filter((line) => line.trim().length > 0))
+    return dropOlderPeriodicEntries(lines.filter((line) => line.trim().length > 0))
       .slice(-maximumLines)
       .map((line) => line.slice(0, feedbackLogLineMaximumLength));
   } catch {

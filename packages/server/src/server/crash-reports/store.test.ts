@@ -132,6 +132,32 @@ describe("crash report store", () => {
     expect(readLogTail(logPath)).toEqual(["first", "second", metrics(3), "third"]);
   });
 
+  it("keeps only the newest of the desktop's update checks, with each one's object lines", () => {
+    const logPath = path.join(home, "main.log");
+    const check = (time: string) => [
+      `[2026-12-06 ${time}.894] [info]  [auto-updater] check started {`,
+      "  currentVersion: '0.4.0-beta.28',",
+      "  intent: 'automatic'",
+      "}",
+      `[2026-12-06 ${time}.950] [info]  [auto-updater] check completed {`,
+      "  hasUpdate: false,",
+      "  errorMessage: null",
+      "}",
+    ];
+    const opened = [
+      "[2026-12-06 14:20:01.000] [info]  [browser-webview] registered {",
+      "  webContentsId: 3,",
+      "  registeredBrowserIds: [ 'f06b3530' ]",
+      "}",
+    ];
+    writeFileSync(
+      logPath,
+      [...check("14:14:08"), ...opened, ...check("14:44:08"), ...check("15:14:08")].join("\n"),
+    );
+
+    expect(readLogTail(logPath)).toEqual([...opened, ...check("15:14:08")]);
+  });
+
   it("drops the partial first line of a log it reads from the middle", () => {
     const logPath = path.join(home, "daemon.log");
     writeFileSync(logPath, `${"x".repeat(1100 * 1024)}\nwhole line\n`);
