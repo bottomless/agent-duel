@@ -507,6 +507,6 @@ it.live("a reply answers with both threads", () =>
 it.live("a Retry answers with both threads", () =>
   Effect.gen(function* () {
     const f = yield* liveBattle({ failed: true })
-    expect(threads(yield* f.arena.retryRun("run-a"))).toEqual(both)
+    expect(threads(yield* f.arena.retryBattle(f.turn._id))).toEqual(both)
   }),
 )
