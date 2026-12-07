@@ -151,6 +151,7 @@ export const ko: TranslationResources = {
     closedBattle: "배틀 중 Agent Duel이 닫혔습니다 · 다시 시도 또는 삭제",
     bothFailedRetry: "두 에이전트 실패 · 다시 시도 또는 삭제",
     bothFailed: "두 에이전트 실패",
+    sideFailed: "에이전트 {{side}} 실패",
     finishing: "마무리 중",
     stoppingBattle: "배틀 중지 중",
     failedStart: "배틀 시작 실패",

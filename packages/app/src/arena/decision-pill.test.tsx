@@ -193,7 +193,7 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
   });
 
-  it("offers Retry in a failed side's place while the other still works", () => {
+  it("offers Retry on the failure line while the other side still works", () => {
     const view = render(
       <ArenaDecisionPill
         serverId="server"
@@ -205,12 +205,30 @@ describe("ArenaDecisionPill", () => {
         onHeightChange={noop}
       />,
     );
+    expect(view.getByText("Agent A failed")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
+    // Stop stands alone, as while both work, so Retry never takes the place of A's Choose early.
     const row = within(view.getByTestId("arena-battle-choice-row"));
-    expect(row.queryByTestId("arena-retry-battle")).not.toBeNull();
+    expect(row.queryByTestId("arena-retry-battle")).toBeNull();
     expect(row.queryByTestId("arena-stop-battle")).not.toBeNull();
-    // The other side's place says it still works, as when a side can be picked early.
-    expect(row.queryByTestId("arena-working-b")).not.toBeNull();
+    expect(row.queryByTestId("arena-working-b")).toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
+  });
+
+  it("names no failure while running when the failed side cannot be retried", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [failed("a"), run({ id: "run-b", side: "b", runState: "pending", selectable: false })],
+          { canTie: false, canDiscardBattle: false, canRetry: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.queryByText("Agent A failed")).toBeNull();
+    expect(view.queryByTestId("arena-retry-battle")).toBeNull();
   });
 
   it("offers Choose and Accept while one result can be chosen, and Discard on the failure line", () => {

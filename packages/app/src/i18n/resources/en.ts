@@ -146,6 +146,7 @@ export const en = {
     closedBattle: "Agent Duel closed during the battle · retry or discard",
     bothFailedRetry: "Both agents failed · retry or discard",
     bothFailed: "Both agents failed",
+    sideFailed: "Agent {{side}} failed",
     finishing: "Finishing up",
     stoppingBattle: "Stopping the battle",
     failedStart: "Battle failed to start",

@@ -158,6 +158,7 @@ export const fr: TranslationResources = {
     closedBattle: "Agent Duel s’est fermé pendant la bataille · réessayer ou abandonner",
     bothFailedRetry: "Les deux agents ont échoué · réessayer ou abandonner",
     bothFailed: "Les deux agents ont échoué",
+    sideFailed: "L’agent {{side}} a échoué",
     finishing: "Finalisation",
     stoppingBattle: "Arrêt de la bataille",
     failedStart: "La bataille n’a pas pu démarrer",

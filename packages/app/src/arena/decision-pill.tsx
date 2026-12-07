@@ -155,10 +155,23 @@ function stoppedHint(phase: Extract<ArenaDecisionPhase, { kind: "awaiting_stop_r
   return i18n.t("arena.stoppedChoose");
 }
 
+/** While the other side still works, the side that failed and that Retry continues, if any. */
+function runningRetrySide(
+  phase: Extract<ArenaDecisionPhase, { kind: "running" }>,
+): ArenaSide | null {
+  if (!phase.canRetry) return null;
+  if (phase.a.run?.runState === "error") return "a";
+  if (phase.b.run?.runState === "error") return "b";
+  return null;
+}
+
 /** The line above the pill that says why the usual choices changed, if they did. */
 function decisionHint(phase: ArenaDecisionPhase): string | null {
-  // While running, the side still working is named in its own place in the row instead.
-  if (phase.kind === "running") return null;
+  // While running, the line names only a failure that Retry beside it can continue.
+  if (phase.kind === "running") {
+    const failed = runningRetrySide(phase);
+    return failed ? i18n.t("arena.sideFailed", { side: failed.toUpperCase() }) : null;
+  }
   if (phase.kind === "awaiting_stop_resolution") return stoppedHint(phase);
   if (phase.kind !== "awaiting_vote") return null;
   if (phase.canResume) return i18n.t("arena.closedBattle");
@@ -186,7 +199,8 @@ function pillHasChoice(phase: ArenaDecisionPhase): boolean {
  * At the vote Discard sits at the end of the line that says a side failed rather than among the
  * vote's choices, so it shows only when that line explains why the battle can be thrown away.
  * After a stop or a restart it stays among the choices. Retry sits on the same line, before
- * Discard, wherever a failure can go on; after a restart it is among the choices instead.
+ * Discard, wherever a failure can go on, also while the other side still works; after a restart
+ * it is among the choices instead.
  */
 function DecisionHintRow({
   phase,
@@ -199,7 +213,8 @@ function DecisionHintRow({
   if (!hint) return null;
   const atVote = phase.kind === "awaiting_vote" && !phase.canResume;
   const discard = atVote && phase.canDiscard;
-  const retry = (atVote || phase.kind === "awaiting_stop_resolution") && phase.canRetry;
+  const lineRetry = atVote || phase.kind === "awaiting_stop_resolution" || phase.kind === "running";
+  const retry = lineRetry && phase.canRetry;
   return (
     <View style={styles.hintRow}>
       <Text style={styles.hint}>{hint}</Text>
@@ -335,11 +350,11 @@ function WorkingStatus({ side }: { side: ArenaSide }) {
 }
 
 /**
- * Once one side has finished or failed, the row is one control, built like the vote's
- * (`ArenaChoiceGroup`): each side's place holds what applies to it, its Choose early once it has
- * finished, its Retry once it failed, its status while it works, with Stop between them at the
- * exact centre. The status is the group's quiet part, as Tie is at the
- * vote, so the running row and the vote read as one control in two states.
+ * Once one side has finished, the row is one control, built like the vote's (`ArenaChoiceGroup`):
+ * each side's place holds what applies to it, its Choose early once it has finished, its status
+ * while it works, with Stop between them at the exact centre. The status is the group's quiet part, as Tie is at the
+ * vote, so the running row and the vote read as one control in two states. A failed side has no
+ * Choose early, so while the other works Stop stands alone and Retry is on the failure line above.
  */
 function RunningSides({
   phase,
@@ -349,16 +364,10 @@ function RunningSides({
   actions: ArenaBattleActions;
 }) {
   const waiting = arenaRunningWaitingSide(phase);
-  const runState = (side: ArenaSide) => (side === "a" ? phase.a : phase.b).run?.runState;
-  // While the other side works, the battle's Retry concerns only the side that failed.
-  const retries = (side: ArenaSide) => phase.canRetry && runState(side) === "error";
   const slot = (side: ArenaSide) => {
     const canPick = side === "a" ? phase.canPickA : phase.canPickB;
     if (canPick) return <BattlePaneDecision side={side} phase={phase} actions={actions} />;
-    if (retries(side)) return <RetryDecision actions={actions} placement="side" />;
-    const other = side === "a" ? "b" : "a";
-    const working = waiting === side || (retries(other) && runState(side) === "pending");
-    return working ? <WorkingStatus side={side} /> : null;
+    return waiting === side ? <WorkingStatus side={side} /> : null;
   };
   // The sides share a width, so Stop sits at the exact centre, where Tie will be at the vote.
   return (
@@ -378,7 +387,7 @@ function DecisionRow({
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
 }) {
-  if (phase.kind === "running" && (phase.canPickA || phase.canPickB || phase.canRetry)) {
+  if (phase.kind === "running" && (phase.canPickA || phase.canPickB)) {
     return <RunningSides phase={phase} actions={actions} />;
   }
   if (!pillHasChoice(phase)) return null;

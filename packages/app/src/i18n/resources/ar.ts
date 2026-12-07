@@ -148,6 +148,7 @@ export const ar: TranslationResources = {
     closedBattle: "أُغلق Agent Duel أثناء المعركة · أعد المحاولة أو تجاهل",
     bothFailedRetry: "فشل كلا الوكيلين · أعد المحاولة أو تجاهل",
     bothFailed: "فشل كلا الوكيلين",
+    sideFailed: "فشل الوكيل {{side}}",
     finishing: "جارٍ الإنهاء",
     stoppingBattle: "جارٍ إيقاف المعركة",
     failedStart: "فشل بدء المعركة",

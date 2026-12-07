@@ -151,6 +151,7 @@ export const ja: TranslationResources = {
     closedBattle: "バトル中にAgent Duelが閉じられました · 再試行または破棄",
     bothFailedRetry: "両エージェントが失敗 · 再試行または破棄",
     bothFailed: "両エージェントが失敗",
+    sideFailed: "エージェント{{side}}が失敗しました",
     finishing: "仕上げ中",
     stoppingBattle: "バトルを停止中",
     failedStart: "バトルの開始に失敗",

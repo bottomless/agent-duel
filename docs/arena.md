@@ -2078,8 +2078,9 @@ rewriting the rows.
 A run that fails after the budget can be retried by hand, or its saved work accepted as it stands. A
 failed run cannot be chosen or tied (see [Resolving](#resolving)). The battle has one **Retry**, and
 the voter never picks how a side goes on: there is one button, not one per pane or per kind of
-failure. It sits on the line that names the failure, in the failed side's place in the row while
-the other side still works, and among the choices after a restart. Retry claims every side that can
+failure. It sits on the line that names the failure, also while the other side still works, and
+among the choices after a restart. It never takes a side's place in the row, which holds Choose
+early there. Retry claims every side that can
 go on together, each the way it can (`battleRetries` in `arena/domain.ts`, used by the service and,
 through the turn's `canRetry`, by the app). A side that finished is left alone, so with one failed
 side only that side runs again:

@@ -29,7 +29,7 @@ export type ArenaDecisionPhase =
       canStop: boolean;
       canPickA: boolean;
       canPickB: boolean;
-      /** A side failed while the other still works; Retry continues it in its own place. */
+      /** A side failed while the other still works; Retry on the failure line continues it. */
       canRetry: boolean;
     }
   | {

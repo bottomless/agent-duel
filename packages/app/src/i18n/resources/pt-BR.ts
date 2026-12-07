@@ -155,6 +155,7 @@ export const ptBR: TranslationResources = {
     closedBattle: "Agent Duel fechou durante a batalha · tente novamente ou descarte",
     bothFailedRetry: "Ambos os agentes falharam · tente novamente ou descarte",
     bothFailed: "Ambos os agentes falharam",
+    sideFailed: "O agente {{side}} falhou",
     finishing: "Finalizando",
     stoppingBattle: "Parando a batalha",
     failedStart: "Falha ao iniciar a batalha",

@@ -150,6 +150,7 @@ export const ru: TranslationResources = {
     closedBattle: "Agent Duel закрылся во время битвы · повторите или отмените",
     bothFailedRetry: "Оба агента завершились с ошибкой · повторите или отмените",
     bothFailed: "Оба агента завершились с ошибкой",
+    sideFailed: "Агент {{side}} не справился",
     finishing: "Завершение",
     stoppingBattle: "Остановка битвы",
     failedStart: "Не удалось начать битву",

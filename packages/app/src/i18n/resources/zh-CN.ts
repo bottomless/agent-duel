@@ -147,6 +147,7 @@ export const zhCN: TranslationResources = {
     closedBattle: "Agent Duel 在对战中关闭 · 重试或放弃",
     bothFailedRetry: "两个智能体均失败 · 重试或放弃",
     bothFailed: "两个智能体均失败",
+    sideFailed: "智能体 {{side}} 失败",
     finishing: "正在收尾",
     stoppingBattle: "正在停止对战",
     failedStart: "对战启动失败",

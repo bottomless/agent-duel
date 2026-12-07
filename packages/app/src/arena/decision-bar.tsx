@@ -465,16 +465,16 @@ export function VoteDecision({
 /**
  * The battle's one way on after a side failed or the engine's restart cut it off: the engine goes
  * on with every such side together, each the way it can (`battleRetries`). After a restart it is
- * the one filled choice in the pill, so it reads apart from Discard beside it. On the line that
- * says a side failed it sits beside that line's Discard (`placement="hint"`), and while the other
- * side still works it takes the failed side's place in the row (`placement="side"`).
+ * the one filled choice in the pill, so it reads apart from Discard beside it. Everywhere else it
+ * sits on the line that says a side failed, before that line's Discard (`placement="hint"`), even
+ * while the other side still works: the row below holds only choices and Stop.
  */
 export function RetryDecision({
   actions,
   placement,
 }: {
   actions: ArenaBattleActions;
-  placement: "pill" | "hint" | "side";
+  placement: "pill" | "hint";
 }) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
@@ -482,20 +482,6 @@ export function RetryDecision({
     void actions.retry();
   }, [actions]);
   const loading = pendingAction?.kind === "retry_battle";
-  // In the running row it is drawn like Stop beside it, so neither reads as the one to press.
-  if (placement === "side") {
-    return (
-      <ArenaRunningPillButton
-        hoverSide={null}
-        label={t("arena.retry")}
-        loading={loading}
-        disabled={pending}
-        onPress={retry}
-        accessibilityLabel={t("arena.retryBattle")}
-        testID="arena-retry-battle"
-      />
-    );
-  }
   const inPill = placement === "pill";
   return (
     <Button
