@@ -4,12 +4,14 @@ const mocks = vi.hoisted(() => ({
   metrics: [] as unknown[],
   features: {} as Record<string, string>,
   gpuInfo: {} as unknown,
+  on: vi.fn(),
 }));
 vi.mock("electron", () => ({
   app: {
     getAppMetrics: () => mocks.metrics,
     getGPUFeatureStatus: () => mocks.features,
     getGPUInfo: () => Promise.resolve(mocks.gpuInfo),
+    on: mocks.on,
   },
 }));
 vi.mock("@getpaseo/server", () => ({
@@ -58,7 +60,7 @@ test("a crash report carries Electron's processes, the sample before the crash, 
 
   startElectronStateSampling();
   await vi.waitFor(() =>
-    expect(describeElectronState().lines).toContainEqual(expect.stringMatching(/^gpu: /)),
+    expect(describeElectronState().lines).toContainEqual(expect.stringMatching(/^gpu: 0x/)),
   );
   // The GPU process dies; only the sample remembers it.
   mocks.metrics = [metric("Browser", 200)];
@@ -73,4 +75,27 @@ test("a crash report carries Electron's processes, the sample before the crash, 
     "gpu: 0x10de:0x2484, driver 31.0.15.5222 (active)",
     "gpu features off: webgl unavailable_software",
   ]);
+});
+
+test("a report written before the GPU reports does not read Chromium's software defaults", async () => {
+  vi.resetModules();
+  const fresh = await import("./crash-report-electron.js");
+  mocks.gpuInfo = new Promise(() => undefined);
+  mocks.features = { gpu_compositing: "disabled_software" };
+  mocks.metrics = [metric("Browser", 200)];
+  mocks.on.mockClear();
+
+  fresh.startElectronStateSampling();
+
+  const early = fresh.describeElectronState().lines;
+  expect(early).toContain("gpu: not reported yet");
+  expect(early).not.toContainEqual(expect.stringMatching(/^gpu features/));
+
+  mocks.features = { gpu_compositing: "enabled" };
+  const update = mocks.on.mock.calls.find(([event]) => event === "gpu-info-update")?.[1];
+  update?.();
+
+  const later = fresh.describeElectronState().lines;
+  expect(later).toContain("gpu features: all enabled");
+  expect(later).not.toContain("gpu: not reported yet");
 });

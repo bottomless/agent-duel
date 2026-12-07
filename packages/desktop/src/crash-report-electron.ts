@@ -22,6 +22,9 @@ const gpuInfoSchema = z.object({
 });
 
 let gpuLines: string[] = [];
+// Until the GPU process reports, Chromium's feature status reads as software
+// rendering, so a report written that early would blame a GPU that is fine.
+let gpuReported = false;
 let lastSample: { readonly at: number; readonly processes: string } | null = null;
 
 function attempt(read: () => string | null): string[] {
@@ -101,10 +104,14 @@ export function startElectronStateSampling(): void {
     void app
       .getGPUInfo("basic")
       .then((info) => {
+        gpuReported = true;
         gpuLines = describeGpuDevices(info);
         return undefined;
       })
       .catch(() => undefined);
+    app.on("gpu-info-update", () => {
+      gpuReported = true;
+    });
   } catch {
     // A report without the GPU still has everything else.
   }
@@ -133,7 +140,7 @@ export function describeElectronState(now = Date.now()): CrashReportSection {
           : null,
       ),
       ...gpuLines,
-      ...attempt(describeGpuFeatures),
+      ...(gpuReported ? attempt(describeGpuFeatures) : ["gpu: not reported yet"]),
     ],
   };
 }
