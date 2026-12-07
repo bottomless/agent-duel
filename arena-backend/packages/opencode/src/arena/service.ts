@@ -911,6 +911,8 @@ const CHILD_POLL_INTERVAL = Duration.millis(100)
 const SHELL_POLL_INTERVAL = Duration.millis(500)
 /** How long a side that ended waits for its cancelled child agents before it finalizes anyway. */
 const CHILD_SETTLE_TIMEOUT_MS = 15_000
+/** How long a settled battle waits for the event recorder before it goes on while the queue drains. */
+const RECORDER_DRAIN_WAIT = Duration.minutes(1)
 
 /** Where a repository keeps the spare pair for its next new chat, under its isolated root. */
 const PROJECT_SPARE_DIRNAME = "_spares"
@@ -1698,6 +1700,41 @@ export const layer: Layer.Layer<
     let telemetryStore: Store | undefined
     let telemetry: ReturnType<typeof createTelemetry> | undefined
     let recorder: Recorder | undefined
+    /**
+     * A turn's queued events still being written after its battle went on without them. Battle
+     * metrics read the tool count those events add, so they wait for this before reading.
+     */
+    const recorderDrains = new Map<string, Promise<void>>()
+    /**
+     * Waits for a turn's queued events, at most RECORDER_DRAIN_WAIT. Neither the vote, the report
+     * nor cleanup reads them, so a queue that runs behind drains in the background instead of
+     * holding the battle. `drained` runs once the queue is empty, whether in time or later.
+     */
+    const awaitRecorder = Effect.fnUntraced(function* (turnID: string, drained?: () => void) {
+      const current = recorder
+      if (!current) return drained?.()
+      const flushing = current.flush(turnID)
+      // Awaited below or in the background; this only keeps a late failure from going unhandled.
+      flushing.catch(() => undefined)
+      const flushed = yield* promise(() => flushing).pipe(Effect.timeoutOption(RECORDER_DRAIN_WAIT))
+      if (Option.isSome(flushed)) return drained?.()
+      yield* Effect.logWarning("Arena event recorder is behind; the battle goes on while it drains", { turnID })
+      const drain = flushing.then(
+        () => undefined,
+        () => undefined,
+      )
+      recorderDrains.set(turnID, drain)
+      void drain.then(() => {
+        if (recorderDrains.get(turnID) === drain) recorderDrains.delete(turnID)
+      })
+      yield* Effect.tryPromise({ try: () => flushing, catch: (cause) => cause }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logError("Arena event recorder failed after the battle went on", { turnID, cause }),
+        ),
+        Effect.ensuring(Effect.sync(() => drained?.())),
+        Effect.forkIn(scope),
+      )
+    })
     const activeNormalTurns = normalTurnReservations()
     const activatingBattles = new Set<string>()
     const chatCreationLocks = new Map<string, Semaphore.Semaphore>()
@@ -6189,8 +6226,7 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       canonical: string,
     ) {
-      const currentRecorder = recorder
-      if (currentRecorder) yield* promise(() => currentRecorder.flush(turn._id))
+      yield* awaitRecorder(turn._id)
       const current = yield* promise(() => store.turn(turn._id))
       if (current?.resolution?.kind === "early" && current.appliedSide) {
         return yield* promote(store, current, current.appliedSide, current.resolution, current.vote, true)
@@ -6961,8 +6997,7 @@ export const layer: Layer.Layer<
         const runs = yield* promise(() => store.runsForTurn(turn._id))
         const retried = (side: Side) => (runs.find((run) => run.side === side)?.manualRetries ?? 0) > 0
         if ((Exit.isFailure(outcomeA) && !retried("a")) || (Exit.isFailure(outcomeB) && !retried("b"))) {
-          const currentRecorder = recorder
-          if (currentRecorder) yield* promise(() => currentRecorder.flush(turn._id))
+          yield* awaitRecorder(turn._id)
           const current = yield* promise(() => store.turn(turn._id))
           if (current?.resolution?.kind === "early" && current.appliedSide) {
             return yield* promote(store, current, current.appliedSide, current.resolution, current.vote, true).pipe(
@@ -10533,11 +10568,9 @@ export const layer: Layer.Layer<
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const runs = yield* ensureArchives(store, turn)
+      // Releasing a run resets its turn's event numbering, so a queue still draining keeps its runs.
       const currentRecorder = recorder
-      if (currentRecorder) {
-        yield* promise(() => currentRecorder.flush(turn._id))
-        runs.forEach((run) => currentRecorder.unregister(run._id))
-      }
+      yield* awaitRecorder(turn._id, () => runs.forEach((run) => currentRecorder?.unregister(run._id)))
       const failures = yield* Effect.forEach(
         runs,
         (run) =>
@@ -11671,6 +11704,9 @@ export const layer: Layer.Layer<
      * duplicates and a definition change can be replayed over history.
      */
     const recordBattleMetrics = Effect.fn("Arena.recordBattleMetrics")(function* (store: Store, turnID: string) {
+      // A vote and a discard fork this, so waiting for a lagging queue holds neither.
+      const drain = recorderDrains.get(turnID)
+      if (drain) yield* Effect.promise(() => drain)
       const turn = yield* promise(() => store.turn(turnID))
       if (!turn) return
       const chat = yield* promise(() => store.chat(turn.chatID))
