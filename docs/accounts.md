@@ -160,7 +160,9 @@ The daemon password and account session are separate credentials; a remote clien
   strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
   the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
   then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
-  grow its page file, and every process that asks for memory then fails at once. The desktop log is
+  grow its page file, and every process that asks for memory then fails at once. A healthy Mac keeps
+  a few hundred MB free, so on macOS the memory line is the kernel's pressure level and swap, which
+  only `sysctl` reads; it is sampled every 30 seconds so a crash starts no process. The desktop log is
   in local time and the daemon's in UTC, so the report records the UTC offset. Entries a process
   logs on a timer would fill a tail in a quiet hour, so a tail keeps only the newest of each
   (`store.ts`). Name a disk by what the app keeps on it, never by its path. A report recorded on the
@@ -186,7 +188,9 @@ The daemon password and account session are separate credentials; a remote clien
 - Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
   the app's first minute goes only to the desktop log; one sooner, a second, or one after which no
   new GPU process starts (`launch-failed`) is reported (`GPU_EXIT_STARTUP_MS`). Its message has no
-  numbers, so a GPU that fails on every start reads as one crash. A child process's exit stays
+  numbers, so a GPU that fails on every start reads as one crash. On macOS and Linux Electron gives
+  a child's exit as waitpid's status (SIGKILL reads 9, exit code 3 reads 768), so the app splits it
+  into the code or the signal (`childExit`). A child process's exit stays
   `process: "app"`: the control plane answers 400 to a value its schema does not know, and the
   reports keep waiting.
 - A daemon killed after it began a requested shutdown is a normal exit. Quitting the desktop app

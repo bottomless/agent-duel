@@ -1,3 +1,4 @@
+import os from "node:os";
 import path from "node:path";
 import { app } from "electron";
 import log from "electron-log/main";
@@ -9,6 +10,7 @@ import {
   recordSessionEnding,
   releaseRunningMarker,
   resolvePaseoHome,
+  startSystemStateSampling,
 } from "@getpaseo/server";
 import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
 import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
@@ -30,6 +32,18 @@ const GPU_RESTARTED_REASONS: ReadonlySet<string> = new Set([
   "killed",
   "oom",
 ]);
+
+/**
+ * How a child process ended. Electron gives waitpid's status on macOS and Linux, so a process
+ * killed by SIGKILL reads 9 and one that exited with code 3 reads 768.
+ */
+function childExit(status: number): Pick<CrashInput, "exitCode" | "signal"> {
+  if (process.platform === "win32") return { exitCode: status, signal: null };
+  const signal = status & 0x7f;
+  if (signal === 0) return { exitCode: status >> 8, signal: null };
+  const name = Object.entries(os.constants.signals).find(([, number]) => number === signal)?.[0];
+  return { exitCode: null, signal: name ?? `signal ${signal}` };
+}
 
 function desktopLogPath(): string | undefined {
   try {
@@ -65,6 +79,7 @@ export function startCrashReporting(): void {
     });
   };
   startElectronStateSampling();
+  startSystemStateSampling();
 
   const previous = claimRunningMarker({ home, name: "app", version });
   if (previous) {
@@ -101,7 +116,7 @@ export function startCrashReporting(): void {
       process: "window",
       kind: "exit",
       message: `A window's renderer process ended: ${details.reason}`,
-      exitCode: details.exitCode,
+      ...childExit(details.exitCode),
       // `killed`: another process ended it, such as macOS reclaiming memory or Activity Monitor.
       external: details.reason === "killed",
     });
@@ -112,6 +127,7 @@ export function startCrashReporting(): void {
     // app's own recovery, not something outside it ending a process.
     if (isExpectedGpuRestart(details.type)) return;
     const ended = `Electron's ${details.type} process ended: ${details.reason}${details.name ? ` (${details.name})` : ""}`;
+    const exit = childExit(details.exitCode);
     let when = "";
     if (details.type === "GPU") {
       gpuExits += 1;
@@ -122,9 +138,10 @@ export function startCrashReporting(): void {
         GPU_RESTARTED_REASONS.has(details.reason)
       ) {
         // In the desktop log, so a later report's tail shows it.
-        log.warn(`[crash-reports] ${ended}; Chromium starts a new one, so it is not reported`, {
-          exitCode: details.exitCode,
-        });
+        log.warn(
+          `[crash-reports] ${ended}; Chromium starts a new one, so it is not reported`,
+          exit,
+        );
         return;
       }
       // Without numbers, so the same crash on every start reads as one message; the system
@@ -136,7 +153,7 @@ export function startCrashReporting(): void {
       process: "app",
       kind: "exit",
       message: `${ended}${when}`,
-      exitCode: details.exitCode,
+      ...exit,
       external: details.reason === "killed",
     });
   });

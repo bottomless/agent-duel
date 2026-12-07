@@ -1,3 +1,4 @@
+import { execFile, execFileSync } from "node:child_process";
 import { statSync, statfsSync } from "node:fs";
 import os from "node:os";
 
@@ -73,6 +74,82 @@ export function formatDuration(seconds: number): string {
   return `${Math.floor(seconds)}s`;
 }
 
+// A healthy Mac keeps a few hundred MB free and the rest in caches and the compressor, so its free
+// memory says nothing. Whether it was short is the kernel's pressure level, which Activity Monitor
+// graphs, and its swap. Only sysctl reads them, so they are sampled and a crash reads the sample: a
+// process about to exit starts nothing.
+const SYSCTL = "/usr/sbin/sysctl";
+const MACOS_MEMORY_SYSCTL_ARGS = [
+  "-n",
+  "kern.memorystatus_vm_pressure_level",
+  "kern.memorystatus_level",
+  "vm.swapusage",
+];
+const MACOS_PRESSURE_LEVELS: Record<string, string> = {
+  "1": "normal",
+  "2": "warning",
+  "4": "critical",
+};
+const MEMORY_SAMPLE_INTERVAL_MS = 30_000;
+
+interface MemorySample {
+  readonly at: number;
+  readonly sysctl: string;
+}
+
+let macMemorySample: MemorySample | null = null;
+
+function describeSwap(totalMegabytes: number, usedMegabytes: number): string {
+  if (totalMegabytes === 0) return "no swap";
+  return `swap ${formatBytes(usedMegabytes * 1024 ** 2)} used of ${formatBytes(totalMegabytes * 1024 ** 2)}`;
+}
+
+/**
+ * macOS memory from `sysctl -n` output, such as
+ * `pressure normal (56% available), swap 4.6 GB used of 6.0 GB, 16.0 GB total`.
+ */
+export function describeMacMemory(sysctl: string, totalBytes: number): string | null {
+  const [level = "", available = "", swapUsage = ""] = sysctl.trim().split("\n");
+  const swap = /total = ([\d.]+)M\s+used = ([\d.]+)M/.exec(swapUsage);
+  if (!/^\d+$/.test(level) || !/^\d+$/.test(available) || !swap) return null;
+  const pressure = MACOS_PRESSURE_LEVELS[level] ?? `level ${level}`;
+  return `pressure ${pressure} (${available}% available), ${describeSwap(Number(swap[1]), Number(swap[2]))}, ${formatBytes(totalBytes)} total`;
+}
+
+/** Keeps a recent macOS memory sample, so a crash report reads it without starting a process. */
+export function startSystemStateSampling(): void {
+  if (process.platform !== "darwin") return;
+  function sample(): void {
+    execFile(
+      SYSCTL,
+      MACOS_MEMORY_SYSCTL_ARGS,
+      { encoding: "utf8", timeout: 5_000 },
+      (error, stdout) => {
+        // A failed read keeps the previous sample.
+        if (!error) macMemorySample = { at: Date.now(), sysctl: stdout };
+      },
+    );
+  }
+  sample();
+  setInterval(sample, MEMORY_SAMPLE_INTERVAL_MS).unref();
+}
+
+function describeMemory(platform: NodeJS.Platform): string | null {
+  const total = os.totalmem();
+  if (platform !== "darwin")
+    return `memory: ${formatBytes(os.freemem())} free of ${formatBytes(total)}`;
+  // Before the first sample, such as an unclean shutdown recorded as the app starts, read it now.
+  const sample = macMemorySample ?? {
+    at: Date.now(),
+    sysctl: execFileSync(SYSCTL, MACOS_MEMORY_SYSCTL_ARGS, { encoding: "utf8", timeout: 1_000 }),
+  };
+  const memory = describeMacMemory(sample.sysctl, total);
+  if (!memory) return null;
+  const age = (Date.now() - sample.at) / 1000;
+  if (age < 1) return `memory: ${memory}`;
+  return `memory ${formatDuration(age)} before: ${memory}`;
+}
+
 // Each line is read on its own, so one that fails leaves the rest.
 function line(read: () => string | null): string[] {
   try {
@@ -132,7 +209,7 @@ export function describeSystemState(input: {
   const recorder = process.versions.electron ? "app" : "daemon";
   return [
     ...line(() => describeExitCode(input.exitCode, platform)),
-    ...line(() => `memory: ${formatBytes(os.freemem())} free of ${formatBytes(os.totalmem())}`),
+    ...line(() => describeMemory(platform)),
     ...line(() => describeDisks(input.home, platform)),
     ...line(
       () =>

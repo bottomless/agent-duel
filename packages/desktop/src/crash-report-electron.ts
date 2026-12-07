@@ -1,3 +1,4 @@
+import os from "node:os";
 import { app } from "electron";
 import { z } from "zod";
 import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/server";
@@ -6,6 +7,8 @@ import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/
 // process, and the GPU. A dead process's memory is gone by the time its exit is reported, so the
 // last sample before the crash rides along with the current one.
 const SAMPLE_INTERVAL_MS = 30_000;
+// Apple silicon's GPU reports device 0 and no name: it is part of the chip the CPU names.
+const APPLE_VENDOR_ID = 0x106b;
 
 const gpuInfoSchema = z.object({
   gpuDevice: z
@@ -20,6 +23,7 @@ const gpuInfoSchema = z.object({
     )
     .optional(),
 });
+type GpuDevice = NonNullable<z.infer<typeof gpuInfoSchema>["gpuDevice"]>[number];
 
 let gpuLines: string[] = [];
 // Until the GPU process reports, Chromium's feature status reads as software
@@ -81,17 +85,32 @@ function describeCommit(): string | null {
   return `${label}: ${kilobytes(memory.swapFree)} free of ${kilobytes(memory.swapTotal)}`;
 }
 
+// A GPU in trouble shows as features drawn in software or unavailable. Chromium keeps others off
+// on a healthy machine (`disabled_off`, `disabled_off_ok`), so those are left out.
+function isGpuFallback(status: string): boolean {
+  return status.includes("software") || status.startsWith("unavailable");
+}
+
 function describeGpuFeatures(): string {
   const off = Object.entries(app.getGPUFeatureStatus())
-    .filter(([, status]) => typeof status === "string" && !status.startsWith("enabled"))
+    .filter(([, status]) => typeof status === "string" && isGpuFallback(status))
     .map(([feature, status]) => `${feature} ${status}`);
-  return off.length > 0 ? `gpu features off: ${off.join(", ")}` : "gpu features: all enabled";
+  return off.length > 0
+    ? `gpu features off: ${off.join(", ")}`
+    : "gpu features: hardware accelerated";
+}
+
+function gpuName(device: GpuDevice): string | undefined {
+  if (device.deviceString) return device.deviceString;
+  if (device.vendorId === APPLE_VENDOR_ID) return os.cpus()[0]?.model;
+  return undefined;
 }
 
 function describeGpuDevices(info: unknown): string[] {
   const devices = gpuInfoSchema.parse(info).gpuDevice ?? [];
   return devices.map((device) => {
-    const name = device.deviceString ? ` ${device.deviceString}` : "";
+    const deviceName = gpuName(device);
+    const name = deviceName ? ` ${deviceName}` : "";
     const driver = device.driverVersion ? `, driver ${device.driverVersion}` : "";
     const active = device.active ? " (active)" : "";
     return `gpu: ${hex(device.vendorId)}:${hex(device.deviceId)}${name}${driver}${active}`;

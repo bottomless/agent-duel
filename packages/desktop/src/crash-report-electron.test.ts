@@ -1,3 +1,4 @@
+import os from "node:os";
 import { afterEach, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -49,7 +50,13 @@ test("a crash report carries Electron's processes, the sample before the crash, 
       { active: true, vendorId: 0x10de, deviceId: 0x2484, driverVersion: "31.0.15.5222" },
     ],
   };
-  mocks.features = { gpu_compositing: "enabled", webgl: "unavailable_software" };
+  mocks.features = {
+    gpu_compositing: "enabled",
+    webgl: "unavailable_software",
+    // Off by default on a healthy machine.
+    trees_in_viz: "disabled_off",
+    raw_draw: "disabled_off_ok",
+  };
   mocks.metrics = [
     metric("Browser", 200),
     metric("GPU", 900),
@@ -96,6 +103,30 @@ test("a report written before the GPU reports does not read Chromium's software 
   update?.();
 
   const later = fresh.describeElectronState().lines;
-  expect(later).toContain("gpu features: all enabled");
+  expect(later).toContain("gpu features: hardware accelerated");
   expect(later).not.toContain("gpu: not reported yet");
+});
+
+test("an Apple silicon GPU is named by its chip", async () => {
+  vi.resetModules();
+  const fresh = await import("./crash-report-electron.js");
+  // What Electron reports on a healthy M4 Mac.
+  mocks.gpuInfo = { gpuDevice: [{ active: true, vendorId: 0x106b, deviceId: 0 }] };
+  mocks.features = {
+    gpu_compositing: "enabled",
+    direct_rendering_display_compositor: "disabled_off_ok",
+    raw_draw: "disabled_off_ok",
+    trees_in_viz: "disabled_off",
+    webnn: "disabled_off",
+  };
+  mocks.metrics = [metric("Browser", 200)];
+
+  fresh.startElectronStateSampling();
+
+  await vi.waitFor(() =>
+    expect(fresh.describeElectronState().lines).toContain(
+      `gpu: 0x106b:0x0000 ${os.cpus()[0].model} (active)`,
+    ),
+  );
+  expect(fresh.describeElectronState().lines).toContain("gpu features: hardware accelerated");
 });

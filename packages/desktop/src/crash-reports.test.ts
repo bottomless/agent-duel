@@ -23,6 +23,7 @@ vi.mock("@getpaseo/server", () => ({
   recordCrashReport: mocks.record,
   recordSessionEnding: mocks.sessionEnding,
   releaseRunningMarker: mocks.release,
+  startSystemStateSampling: vi.fn(),
 }));
 vi.mock("./crash-report-electron.js", () => ({
   describeElectronState: () => ({ title: "electron", lines: ["commit: 1 GB free of 32 GB"] }),
@@ -32,7 +33,11 @@ vi.mock("./crash-report-electron.js", () => ({
 import { startCrashReporting } from "./crash-reports.js";
 import { noteGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
 
+const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+
 beforeEach(() => {
+  // Most cases below are what production reported on Windows, where an exit code is the code.
+  Object.defineProperty(process, "platform", { value: "win32" });
   mocks.app.on.mockClear();
   mocks.record.mockClear();
   mocks.release.mockClear();
@@ -42,6 +47,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+  Object.defineProperty(process, "platform", platform);
 });
 
 function appListener(name: string) {
@@ -65,6 +71,7 @@ test("desktop startup monitors crashes and clears its marker on quit", () => {
           kind: "exit",
           message: "A window's renderer process ended: crashed",
           exitCode: 9,
+          signal: null,
           external: false,
         },
         logPaths: ["/tmp/arena-app.log", path.join("/tmp/arena-merge-desktop", "daemon.log")],
@@ -147,7 +154,7 @@ test("a GPU process that ends well into a run is logged, not reported, until it 
     expect(mocks.record).not.toHaveBeenCalled();
     expect(mocks.warn).toHaveBeenCalledWith(
       "[crash-reports] Electron's GPU process ended: crashed; Chromium starts a new one, so it is not reported",
-      { exitCode: 2 },
+      { exitCode: 2, signal: null },
     );
 
     vi.advanceTimersByTime(10 * 60_000);
@@ -159,6 +166,7 @@ test("a GPU process that ends well into a run is logged, not reported, until it 
           kind: "exit",
           message: "Electron's GPU process ended: crashed, again since the app started",
           exitCode: 34,
+          signal: null,
           external: false,
         },
       }),
@@ -185,6 +193,7 @@ test("a GPU process that ends while the app starts is reported", () => {
           kind: "exit",
           message: "Electron's GPU process ended: crashed, within a minute of the app starting",
           exitCode: 0x80000003,
+          signal: null,
           external: false,
         },
       }),
@@ -212,8 +221,40 @@ test("a GPU process that cannot start again is reported, even well into a run", 
           kind: "exit",
           message: "Electron's GPU process ended: launch-failed",
           exitCode: 0,
+          signal: null,
           external: false,
         },
+      }),
+    );
+  } finally {
+    on.mockRestore();
+  }
+});
+
+test("on macOS a child process's exit reads as the signal or the code in Electron's wait status", () => {
+  vi.useFakeTimers({ now: new Date("2030-01-01T09:00:00.000Z") });
+  Object.defineProperty(process, "platform", { value: "darwin" });
+  const on = vi.spyOn(process, "on").mockReturnValue(process);
+  try {
+    startCrashReporting();
+    const childGone = appListener("child-process-gone");
+
+    // `kill -9` of the GPU process on a Mac.
+    childGone({}, { type: "GPU", reason: "killed", exitCode: 9 });
+    expect(mocks.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        crash: expect.objectContaining({ exitCode: null, signal: "SIGKILL", external: true }),
+      }),
+    );
+
+    // A utility process that called exit(3).
+    childGone(
+      {},
+      { type: "Utility", reason: "abnormal-exit", exitCode: 768, name: "Audio Service" },
+    );
+    expect(mocks.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        crash: expect.objectContaining({ exitCode: 3, signal: null }),
       }),
     );
   } finally {

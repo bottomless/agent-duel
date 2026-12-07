@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   describeExitCode,
+  describeMacMemory,
   describeSystemState,
   formatBytes,
   formatDuration,
@@ -63,6 +64,35 @@ describe("crash report system state", () => {
     expect(text).not.toContain(home);
     expect(text).not.toContain(os.tmpdir());
     expect(text).not.toContain(os.hostname());
+  });
+
+  it("reads a Mac's memory as its pressure and swap, since its free memory is always low", () => {
+    const total = 16 * 1024 ** 3;
+    // Two moments on one 16 GB Mac with about 300 MB free in both; Activity Monitor was green in the first.
+    expect(
+      describeMacMemory(
+        "1\n52\ntotal = 6144.00M  used = 5199.25M  free = 944.75M  (encrypted)\n",
+        total,
+      ),
+    ).toBe("pressure normal (52% available), swap 5.1 GB used of 6.0 GB, 16.0 GB total");
+    expect(
+      describeMacMemory(
+        "2\n43\ntotal = 6144.00M  used = 5087.25M  free = 1056.75M  (encrypted)\n",
+        total,
+      ),
+    ).toBe("pressure warning (43% available), swap 5.0 GB used of 6.0 GB, 16.0 GB total");
+    expect(describeMacMemory("4\n8\ntotal = 0.00M  used = 0.00M  free = 0.00M  \n", total)).toBe(
+      "pressure critical (8% available), no swap, 16.0 GB total",
+    );
+    expect(describeMacMemory("sysctl: unknown oid\n", total)).toBeNull();
+  });
+
+  it.runIf(process.platform === "darwin")("reads this Mac's memory pressure", () => {
+    const lines = describeSystemState({ home, platform: "darwin" });
+
+    expect(lines).toContainEqual(
+      expect.stringMatching(/^memory: pressure (normal|warning|critical) \(\d+% available\), /),
+    );
   });
 
   it("formats sizes and durations for a person to read", () => {
