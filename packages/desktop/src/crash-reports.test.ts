@@ -157,7 +157,7 @@ test("a GPU process that ends well into a run is logged, not reported, until it 
         crash: {
           process: "app",
           kind: "exit",
-          message: "Electron's GPU process ended: crashed, 2 times since the app started",
+          message: "Electron's GPU process ended: crashed, again since the app started",
           exitCode: 34,
           external: false,
         },
@@ -183,8 +183,35 @@ test("a GPU process that ends while the app starts is reported", () => {
         crash: {
           process: "app",
           kind: "exit",
-          message: "Electron's GPU process ended: crashed, 2 s after the app started",
+          message: "Electron's GPU process ended: crashed, within a minute of the app starting",
           exitCode: 0x80000003,
+          external: false,
+        },
+      }),
+    );
+  } finally {
+    on.mockRestore();
+  }
+});
+
+test("a GPU process that cannot start again is reported, even well into a run", () => {
+  vi.useFakeTimers({ now: new Date("2030-01-01T09:00:00.000Z") });
+  const on = vi.spyOn(process, "on").mockReturnValue(process);
+  try {
+    startCrashReporting();
+    const childGone = appListener("child-process-gone");
+
+    // No new GPU process follows `launch-failed`, so the app is left without one.
+    vi.advanceTimersByTime(45 * 60_000);
+    childGone({}, { type: "GPU", reason: "launch-failed", exitCode: 0 });
+    expect(mocks.warn).not.toHaveBeenCalled();
+    expect(mocks.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        crash: {
+          process: "app",
+          kind: "exit",
+          message: "Electron's GPU process ended: launch-failed",
+          exitCode: 0,
           external: false,
         },
       }),

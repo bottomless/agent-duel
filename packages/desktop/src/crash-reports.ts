@@ -22,6 +22,14 @@ type CrashInput = Parameters<typeof recordCrashReport>[0]["crash"];
  * cannot rely on; one machine's ended 2 seconds into every start.
  */
 const GPU_EXIT_STARTUP_MS = 60_000;
+// The reasons after which Chromium starts a new GPU process. After `launch-failed` or
+// `integrity-failure` none started, so those are always reported.
+const GPU_RESTARTED_REASONS: ReadonlySet<string> = new Set([
+  "crashed",
+  "abnormal-exit",
+  "killed",
+  "oom",
+]);
 
 function desktopLogPath(): string | undefined {
   try {
@@ -108,17 +116,21 @@ export function startCrashReporting(): void {
     if (details.type === "GPU") {
       gpuExits += 1;
       const sinceStart = Date.now() - startedAt;
-      if (gpuExits === 1 && sinceStart >= GPU_EXIT_STARTUP_MS) {
+      if (
+        gpuExits === 1 &&
+        sinceStart >= GPU_EXIT_STARTUP_MS &&
+        GPU_RESTARTED_REASONS.has(details.reason)
+      ) {
         // In the desktop log, so a later report's tail shows it.
         log.warn(`[crash-reports] ${ended}; Chromium starts a new one, so it is not reported`, {
           exitCode: details.exitCode,
         });
         return;
       }
-      when =
-        gpuExits === 1
-          ? `, ${Math.round(sinceStart / 1000)} s after the app started`
-          : `, ${gpuExits} times since the app started`;
+      // Without numbers, so the same crash on every start reads as one message; the system
+      // section's uptime says how long the app had run.
+      if (gpuExits > 1) when = ", again since the app started";
+      else if (sinceStart < GPU_EXIT_STARTUP_MS) when = ", within a minute of the app starting";
     }
     record({
       process: "app",

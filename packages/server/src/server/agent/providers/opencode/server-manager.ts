@@ -843,6 +843,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
               : "The battle engine exited before it was ready",
             exitCode: code,
             signal,
+            // The report carries the time of the exit, so it lines up with the logs.
+            occurredAt: Date.now(),
           };
           // Unref'd: a daemon on its way out reports nothing for an engine that went first.
           setTimeout(() => {

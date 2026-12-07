@@ -95,6 +95,22 @@ describe("crash report store", () => {
     expect(tail.length).toBeLessThanOrEqual(200);
   });
 
+  it("keeps the time a caller says the crash happened", () => {
+    const report = recordCrashReport({
+      home,
+      crash: {
+        process: "engine",
+        kind: "exit",
+        message: "The battle engine exited unexpectedly",
+        exitCode: 1,
+        occurredAt: Date.parse("2026-12-07T14:33:43.918Z"),
+      },
+      appVersion: null,
+    });
+
+    expect(report?.crash.occurredAt).toBe("2026-12-07T14:33:43.918Z");
+  });
+
   it("puts the caller's sections after the system state and before the logs", () => {
     const logPath = path.join(home, "daemon.log");
     writeFileSync(logPath, "daemon line\n");

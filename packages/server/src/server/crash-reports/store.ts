@@ -80,6 +80,8 @@ export interface CrashInput {
   readonly signal?: string | null;
   /** Set where only the caller can tell, such as Electron's `killed` reason; see `isExternalEnd`. */
   readonly external?: boolean;
+  /** When it happened, in epoch milliseconds, for a caller that records it later. Defaults to now. */
+  readonly occurredAt?: number;
 }
 
 // Signals a process receives from someone else. A crash in the process itself raises SIGSEGV,
@@ -227,7 +229,7 @@ export function recordCrashReport(input: {
       crash: {
         process: input.crash.process,
         kind: input.crash.kind,
-        occurredAt: new Date().toISOString(),
+        occurredAt: new Date(input.crash.occurredAt ?? Date.now()).toISOString(),
         message: input.crash.message.trim().slice(0, 5_000) || "No error message",
         exitCode: input.crash.exitCode ?? null,
         signal: input.crash.signal || null,

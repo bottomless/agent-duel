@@ -956,6 +956,7 @@ describe("OpenCodeServerManager generations", () => {
 
     // Ending the daemon's process tree on a Windows quit can end the engine first, with exit code
     // 1. A daemon ended a moment later must not have recorded it by then.
+    const exitedAt = Date.now();
     child.exitNormally(1);
     child.stderr.emit("data", Buffer.from("written as it ended\n"));
     await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS - 1);
@@ -971,6 +972,7 @@ describe("OpenCodeServerManager generations", () => {
         message: "The battle engine exited unexpectedly",
         exitCode: 1,
         signal: null,
+        occurredAt: exitedAt,
       },
       {
         sections: [{ title: "engine stderr", lines: ["written as it ended"] }],
