@@ -85,18 +85,21 @@ function describeCommit(): string | null {
   return `${label}: ${kilobytes(memory.swapFree)} free of ${kilobytes(memory.swapTotal)}`;
 }
 
-// A GPU in trouble shows as features drawn in software or unavailable. Chromium keeps others off
-// on a healthy machine (`disabled_off`, `disabled_off_ok`), so those are left out.
-function isGpuFallback(status: string): boolean {
-  return status.includes("software") || status.startsWith("unavailable");
+// A GPU in trouble shows as features drawn in software, unavailable, or accelerated at reduced
+// performance (`enabled_readback`). Chromium keeps others off on a healthy machine (`disabled_off`,
+// `disabled_off_ok`), so those are left out.
+function isGpuDegraded(status: string): boolean {
+  return (
+    status.includes("software") || status.startsWith("unavailable") || status.endsWith("readback")
+  );
 }
 
 function describeGpuFeatures(): string {
-  const off = Object.entries(app.getGPUFeatureStatus())
-    .filter(([, status]) => typeof status === "string" && isGpuFallback(status))
+  const degraded = Object.entries(app.getGPUFeatureStatus())
+    .filter(([, status]) => typeof status === "string" && isGpuDegraded(status))
     .map(([feature, status]) => `${feature} ${status}`);
-  return off.length > 0
-    ? `gpu features off: ${off.join(", ")}`
+  return degraded.length > 0
+    ? `gpu features degraded: ${degraded.join(", ")}`
     : "gpu features: hardware accelerated";
 }
 

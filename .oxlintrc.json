@@ -147,7 +147,7 @@
                 "writeFileSync"
               ],
               // Crash diagnostics: a crash is recorded synchronously, often in a process about to exit.
-              // execFileSync reads macOS memory only for a crash recorded before the first sample.
+              // execFileSync reads macOS memory pressure and swap as a crash is recorded; only sysctl has them.
               "server/crash-reports/system-state.ts": ["statSync", "statfsSync", "execFileSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
               "server/daemon-keypair.ts": ["existsSync", "readFileSync"],

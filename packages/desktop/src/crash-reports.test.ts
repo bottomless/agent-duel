@@ -26,7 +26,7 @@ vi.mock("@getpaseo/server", () => ({
   startSystemStateSampling: vi.fn(),
 }));
 vi.mock("./crash-report-electron.js", () => ({
-  describeElectronState: () => ({ title: "electron", lines: ["commit: 1 GB free of 32 GB"] }),
+  describeElectronState: () => ({ title: "electron", lines: ["commit: 1 GiB free of 32 GiB"] }),
   startElectronStateSampling: vi.fn(),
 }));
 
@@ -75,7 +75,7 @@ test("desktop startup monitors crashes and clears its marker on quit", () => {
           external: false,
         },
         logPaths: ["/tmp/arena-app.log", path.join("/tmp/arena-merge-desktop", "daemon.log")],
-        sections: [{ title: "electron", lines: ["commit: 1 GB free of 32 GB"] }],
+        sections: [{ title: "electron", lines: ["commit: 1 GiB free of 32 GiB"] }],
       }),
     );
     quit();

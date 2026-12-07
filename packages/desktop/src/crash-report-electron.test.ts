@@ -16,7 +16,7 @@ vi.mock("electron", () => ({
   },
 }));
 vi.mock("@getpaseo/server", () => ({
-  formatBytes: (bytes: number) => `${bytes / 1024 ** 2} MB`,
+  formatBytes: (bytes: number) => `${bytes / 1024 ** 2} MiB`,
   formatDuration: (seconds: number) => `${seconds}s`,
 }));
 
@@ -50,9 +50,11 @@ test("a crash report carries Electron's processes, the sample before the crash, 
       { active: true, vendorId: 0x10de, deviceId: 0x2484, driverVersion: "31.0.15.5222" },
     ],
   };
+  // A GPU Chromium stopped compositing with: WebGL still runs on it, read back to the CPU.
   mocks.features = {
-    gpu_compositing: "enabled",
-    webgl: "unavailable_software",
+    gpu_compositing: "disabled_software",
+    webgl: "enabled_readback",
+    webgpu: "unavailable_off",
     // Off by default on a healthy machine.
     trees_in_viz: "disabled_off",
     raw_draw: "disabled_off_ok",
@@ -76,11 +78,11 @@ test("a crash report carries Electron's processes, the sample before the crash, 
 
   expect(state.title).toBe("electron");
   expect(state.lines).toEqual([
-    expect.stringMatching(/^(commit|swap): 1 MB free of 32 MB$/),
-    "processes now: Browser 200 MB (peak 400 MB, private 200 MB)",
-    "processes 23s before: GPU 900 MB (peak 1800 MB, private 900 MB); Tab x2 400 MB (peak 800 MB, private 400 MB); Browser 200 MB (peak 400 MB, private 200 MB); Network Service 40 MB (peak 80 MB, private 40 MB)",
+    expect.stringMatching(/^(commit|swap): 1 MiB free of 32 MiB$/),
+    "processes now: Browser 200 MiB (peak 400 MiB, private 200 MiB)",
+    "processes 23s before: GPU 900 MiB (peak 1800 MiB, private 900 MiB); Tab x2 400 MiB (peak 800 MiB, private 400 MiB); Browser 200 MiB (peak 400 MiB, private 200 MiB); Network Service 40 MiB (peak 80 MiB, private 40 MiB)",
     "gpu: 0x10de:0x2484, driver 31.0.15.5222 (active)",
-    "gpu features off: webgl unavailable_software",
+    "gpu features degraded: gpu_compositing disabled_software, webgl enabled_readback, webgpu unavailable_off",
   ]);
 });
 

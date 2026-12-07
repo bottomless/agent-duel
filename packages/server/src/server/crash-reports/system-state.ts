@@ -52,8 +52,8 @@ export function describeExitCode(
 }
 
 export function formatBytes(bytes: number): string {
-  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-  return `${Math.round(bytes / 1024 ** 2)} MB`;
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  return `${Math.round(bytes / 1024 ** 2)} MiB`;
 }
 
 /** A clock's offset from UTC, east positive, such as `UTC+05:30`. */
@@ -68,23 +68,21 @@ export function formatDuration(seconds: number): string {
   const days = Math.floor(seconds / 86_400);
   const hours = Math.floor((seconds % 86_400) / 3_600);
   const minutes = Math.floor((seconds % 3_600) / 60);
+  const rest = Math.floor(seconds % 60);
   if (days > 0) return `${days}d ${hours}h`;
   if (hours > 0) return `${hours}h ${minutes}m`;
-  if (minutes > 0) return `${minutes}m`;
-  return `${Math.floor(seconds)}s`;
+  // Seconds while they still tell, such as whether a GPU exit came in the app's first minute.
+  if (minutes >= 10 || (minutes > 0 && rest === 0)) return `${minutes}m`;
+  if (minutes > 0) return `${minutes}m ${rest}s`;
+  return `${rest}s`;
 }
 
 // A healthy Mac keeps a few hundred MB free and the rest in caches and the compressor, so its free
 // memory says nothing. Whether it was short is the kernel's pressure level, which Activity Monitor
-// graphs, and its swap. Only sysctl reads them, so they are sampled and a crash reads the sample: a
-// process about to exit starts nothing.
+// graphs, and its swap; only sysctl reads them. A crash reads them as it is recorded. A machine out
+// of memory may not start one more process, so a sample taken every 30 seconds stands in then.
 const SYSCTL = "/usr/sbin/sysctl";
-const MACOS_MEMORY_SYSCTL_ARGS = [
-  "-n",
-  "kern.memorystatus_vm_pressure_level",
-  "kern.memorystatus_level",
-  "vm.swapusage",
-];
+const MACOS_MEMORY_SYSCTL_ARGS = ["-n", "kern.memorystatus_vm_pressure_level", "vm.swapusage"];
 const MACOS_PRESSURE_LEVELS: Record<string, string> = {
   "1": "normal",
   "2": "warning",
@@ -106,17 +104,17 @@ function describeSwap(totalMegabytes: number, usedMegabytes: number): string {
 
 /**
  * macOS memory from `sysctl -n` output, such as
- * `pressure normal (56% available), swap 4.6 GB used of 6.0 GB, 16.0 GB total`.
+ * `pressure normal, swap 4.6 GiB used of 6.0 GiB, 16.0 GiB total`.
  */
 export function describeMacMemory(sysctl: string, totalBytes: number): string | null {
-  const [level = "", available = "", swapUsage = ""] = sysctl.trim().split("\n");
+  const [level = "", swapUsage = ""] = sysctl.trim().split("\n");
   const swap = /total = ([\d.]+)M\s+used = ([\d.]+)M/.exec(swapUsage);
-  if (!/^\d+$/.test(level) || !/^\d+$/.test(available) || !swap) return null;
+  if (!/^\d+$/.test(level) || !swap) return null;
   const pressure = MACOS_PRESSURE_LEVELS[level] ?? `level ${level}`;
-  return `pressure ${pressure} (${available}% available), ${describeSwap(Number(swap[1]), Number(swap[2]))}, ${formatBytes(totalBytes)} total`;
+  return `pressure ${pressure}, ${describeSwap(Number(swap[1]), Number(swap[2]))}, ${formatBytes(totalBytes)} total`;
 }
 
-/** Keeps a recent macOS memory sample, so a crash report reads it without starting a process. */
+/** Keeps a recent macOS memory sample for a crash recorded when sysctl cannot start. */
 export function startSystemStateSampling(): void {
   if (process.platform !== "darwin") return;
   function sample(): void {
@@ -134,17 +132,26 @@ export function startSystemStateSampling(): void {
   setInterval(sample, MEMORY_SAMPLE_INTERVAL_MS).unref();
 }
 
+function readMacMemory(): MemorySample | null {
+  try {
+    const sysctl = execFileSync(SYSCTL, MACOS_MEMORY_SYSCTL_ARGS, {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 1_000,
+    });
+    return { at: Date.now(), sysctl };
+  } catch {
+    return macMemorySample;
+  }
+}
+
 function describeMemory(platform: NodeJS.Platform): string | null {
   const total = os.totalmem();
   if (platform !== "darwin")
     return `memory: ${formatBytes(os.freemem())} free of ${formatBytes(total)}`;
-  // Before the first sample, such as an unclean shutdown recorded as the app starts, read it now.
-  const sample = macMemorySample ?? {
-    at: Date.now(),
-    sysctl: execFileSync(SYSCTL, MACOS_MEMORY_SYSCTL_ARGS, { encoding: "utf8", timeout: 1_000 }),
-  };
-  const memory = describeMacMemory(sample.sysctl, total);
-  if (!memory) return null;
+  const sample = readMacMemory();
+  const memory = sample && describeMacMemory(sample.sysctl, total);
+  if (!sample || !memory) return null;
   const age = (Date.now() - sample.at) / 1000;
   if (age < 1) return `memory: ${memory}`;
   return `memory ${formatDuration(age)} before: ${memory}`;
