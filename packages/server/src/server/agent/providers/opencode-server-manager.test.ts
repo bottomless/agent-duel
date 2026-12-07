@@ -22,6 +22,7 @@ import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill
 import type { AgentClient } from "../agent-sdk-types.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
+  ENGINE_EXIT_REPORT_DELAY_MS,
   OpenCodeServerManager,
   resolveOpenCodeServerLaunch,
   type OpenCodeCommandPrefixResolver,
@@ -35,9 +36,17 @@ import { findArenaLoopbackRequired } from "../../arena/loopback-required.js";
 import { createArenaByokService } from "../../accounts/byok.js";
 import { clearArenaCredentials, installArenaCredentials } from "../../accounts/credentials.js";
 
+// The crash store is on disk under the daemon's home; these tests only need what reaches it.
+const crashReports = vi.hoisted(() => ({ reportCrash: vi.fn() }));
+vi.mock("../../crash-reports/reporter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../crash-reports/reporter.js")>()),
+  reportCrash: crashReports.reportCrash,
+}));
+
 afterEach(() => {
   vi.useRealTimers();
   clearArenaCredentials();
+  crashReports.reportCrash.mockClear();
 });
 
 describe("Agent Arena OpenCode launch", () => {
@@ -934,6 +943,51 @@ describe("OpenCodeServerManager generations", () => {
     expect(getArenaDatabaseUpgrade()).toBeNull();
     await acquired.release();
     await manager.shutdown();
+  });
+
+  test("records an unexpected engine exit only once the daemon has outlived it", async () => {
+    vi.useFakeTimers();
+    const { manager, runtime } = createTestManager([4495, 4496], { autoAnnounce: false });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4495);
+    child.announceListening();
+    const acquired = await pending;
+
+    // Ending the daemon's process tree on a Windows quit can end the engine first, with exit code
+    // 1. A daemon ended a moment later must not have recorded it by then.
+    child.exitNormally(1);
+    child.stderr.emit("data", Buffer.from("written as it ended\n"));
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS - 1);
+    expect(crashReports.reportCrash).not.toHaveBeenCalled();
+
+    // A daemon that lives on records it, with the stderr that arrived after the exit.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(
+      {
+        process: "engine",
+        kind: "exit",
+        message: "The battle engine exited unexpectedly",
+        exitCode: 1,
+        signal: null,
+      },
+      {
+        sections: [{ title: "engine stderr", lines: ["written as it ended"] }],
+        logPaths: [resolveEngineLogPath()],
+      },
+    );
+    await acquired.release();
+
+    // A stop the daemon asked for is still never recorded.
+    const restarted = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.processForPort(4496).announceListening();
+    await (await restarted).release();
+    await manager.shutdown();
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+    expect(runtime.terminatedPorts).toEqual([4496]);
+    expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
   });
 
   test("dedicated starts wait for an ongoing upgrade before spawning", async () => {

@@ -14,6 +14,7 @@ import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import { reportCrash } from "../../../crash-reports/reporter.js";
+import type { CrashInput } from "../../../crash-reports/store.js";
 import {
   createProviderEnv,
   resolveProviderLaunch,
@@ -60,6 +61,13 @@ const OPENCODE_CONTROL_TOKEN_ENV = "PASEO_OPENCODE_CONTROL_TOKEN";
 // How much of the engine's last stderr a crash report carries.
 export const ENGINE_STDERR_TAIL_CHARACTERS = 8_192;
 const ENGINE_STDERR_TAIL_LINES = 40;
+/**
+ * How long the daemon outlives an unexpected engine exit before it records it. Ending the daemon's
+ * process tree (`taskkill /T /F` when a Windows quit cannot stop it over the CLI, or Windows
+ * itself at shut down) can end the engine first, with exit code 1. A daemon ended with it never
+ * records that exit. Stderr the engine wrote just before it ended arrives meanwhile too.
+ */
+export const ENGINE_EXIT_REPORT_DELAY_MS = 2_000;
 
 export function stderrTailLines(tail: string): string[] {
   const lines = stripVTControlCharacters(tail).split(/\r?\n/);
@@ -827,23 +835,24 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         );
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         if (!server.stopping) {
-          // Its last stderr leads, since the daemon log's tail may have moved past it; what it was
-          // doing is in its own log.
-          reportCrash(
-            {
-              process: "engine",
-              kind: "exit",
-              message: started
-                ? "The battle engine exited unexpectedly"
-                : "The battle engine exited before it was ready",
-              exitCode: code,
-              signal,
-            },
-            {
+          const crash: CrashInput = {
+            process: "engine",
+            kind: "exit",
+            message: started
+              ? "The battle engine exited unexpectedly"
+              : "The battle engine exited before it was ready",
+            exitCode: code,
+            signal,
+          };
+          // Unref'd: a daemon on its way out reports nothing for an engine that went first.
+          setTimeout(() => {
+            // Its last stderr leads, since the daemon log's tail may have moved past it; what it
+            // was doing is in its own log.
+            reportCrash(crash, {
               sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail) }],
               logPaths: [resolveEngineLogPath()],
-            },
-          );
+            });
+          }, ENGINE_EXIT_REPORT_DELAY_MS).unref();
         }
         if (server.arenaRuntimeToken) {
           revokeArenaRuntimeCredentials(server.arenaRuntimeToken);

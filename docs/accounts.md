@@ -183,13 +183,19 @@ The daemon password and account session are separate credentials; a remote clien
   reason also covers a process the app ends itself, so a caller that does must say so: the macOS
   compositor watchdog announces its GPU restart before it kills (`noteGpuRestart`), and that end
   is not reported.
+- Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
+  the app's first minute goes only to the desktop log; one sooner, or a second, is reported
+  (`GPU_EXIT_STARTUP_MS`). A child process's exit stays `process: "app"`: the control plane
+  answers 400 to a value its schema does not know, and the reports keep waiting.
 - A daemon killed after it began a requested shutdown is a normal exit. Quitting the desktop app
   kills a daemon that is still stopping after 5 seconds, so the worker marks its running marker
   as stopping (`recordMarkerStopping`) before anything that can hang. A Windows shut down, restart
   or sign out skips `before-quit` and ends the app and the daemon without a signal. Only the app's
   windows hear of it (`session-end`), so the app marks every marker then (`recordSessionEnding`).
   The boot-time check in `claimRunningMarker` misses it: a shut down with Fast Startup keeps the
-  uptime.
+  uptime. Ending the daemon's process tree, by `taskkill /T /F` or by Windows, can end the engine
+  a moment before the daemon, so the daemon records an unexpected engine exit 2 seconds late and a
+  daemon ended with it records nothing (`ENGINE_EXIT_REPORT_DELAY_MS`).
 - The control plane counts each sign-in step anonymously per day, so the drop between installing and
   signing in can be read. Each app window load reports once through `POST /api/auth/opened`, from
   the screen it shows: `signed-in` or `signed-out`, `first` or `repeat`, and whether this install

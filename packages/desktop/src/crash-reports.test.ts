@@ -1,15 +1,19 @@
 import path from "node:path";
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
   app: { getVersion: () => "merge-test", on: vi.fn() },
   record: vi.fn(),
   release: vi.fn(),
   sessionEnding: vi.fn(),
+  warn: vi.fn(),
 }));
 vi.mock("electron", () => ({ app: mocks.app }));
 vi.mock("electron-log/main", () => ({
-  default: { transports: { file: { getFile: () => ({ path: "/tmp/arena-app.log" }) } } },
+  default: {
+    transports: { file: { getFile: () => ({ path: "/tmp/arena-app.log" }) } },
+    warn: mocks.warn,
+  },
 }));
 vi.mock("@getpaseo/server", () => ({
   resolvePaseoHome: () => "/tmp/arena-merge-desktop",
@@ -33,6 +37,11 @@ beforeEach(() => {
   mocks.record.mockClear();
   mocks.release.mockClear();
   mocks.sessionEnding.mockClear();
+  mocks.warn.mockClear();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 function appListener(name: string) {
@@ -119,6 +128,67 @@ test("the compositor watchdog's own GPU restart is not reported as a crash", () 
       { type: "Utility", reason: "killed", exitCode: 1073807364, name: "Audio Service" },
     );
     expect(mocks.record).toHaveBeenCalledTimes(1);
+  } finally {
+    on.mockRestore();
+  }
+});
+
+test("a GPU process that ends well into a run is logged, not reported, until it ends again", () => {
+  // Far from the real clock, so the watchdog restart announced above is long past.
+  vi.useFakeTimers({ now: new Date("2030-01-01T09:00:00.000Z") });
+  const on = vi.spyOn(process, "on").mockReturnValue(process);
+  try {
+    startCrashReporting();
+    const childGone = appListener("child-process-gone");
+
+    // What production reported on Windows while the app kept running.
+    vi.advanceTimersByTime(45 * 60_000);
+    childGone({}, { type: "GPU", reason: "crashed", exitCode: 2 });
+    expect(mocks.record).not.toHaveBeenCalled();
+    expect(mocks.warn).toHaveBeenCalledWith(
+      "[crash-reports] Electron's GPU process ended: crashed; Chromium starts a new one, so it is not reported",
+      { exitCode: 2 },
+    );
+
+    vi.advanceTimersByTime(10 * 60_000);
+    childGone({}, { type: "GPU", reason: "crashed", exitCode: 34 });
+    expect(mocks.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        crash: {
+          process: "app",
+          kind: "exit",
+          message: "Electron's GPU process ended: crashed, 2 times since the app started",
+          exitCode: 34,
+          external: false,
+        },
+      }),
+    );
+  } finally {
+    on.mockRestore();
+  }
+});
+
+test("a GPU process that ends while the app starts is reported", () => {
+  vi.useFakeTimers({ now: new Date("2030-01-01T09:00:00.000Z") });
+  const on = vi.spyOn(process, "on").mockReturnValue(process);
+  try {
+    startCrashReporting();
+    const childGone = appListener("child-process-gone");
+
+    // One Windows 10 machine's GPU process hit a breakpoint 2 seconds into every start.
+    vi.advanceTimersByTime(2_000);
+    childGone({}, { type: "GPU", reason: "crashed", exitCode: 0x80000003 });
+    expect(mocks.record).toHaveBeenCalledWith(
+      expect.objectContaining({
+        crash: {
+          process: "app",
+          kind: "exit",
+          message: "Electron's GPU process ended: crashed, 2 s after the app started",
+          exitCode: 0x80000003,
+          external: false,
+        },
+      }),
+    );
   } finally {
     on.mockRestore();
   }

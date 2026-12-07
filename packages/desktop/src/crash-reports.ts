@@ -15,6 +15,14 @@ import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.j
 
 type CrashInput = Parameters<typeof recordCrashReport>[0]["crash"];
 
+/**
+ * A GPU process that ends after this long, for the first time in a run, is not reported. Chromium
+ * starts a new one and the app carries on: production reported GPU exits 2 and 34 well into a
+ * session, and those apps kept running. One that ends sooner, or a second one, is a GPU the app
+ * cannot rely on; one machine's ended 2 seconds into every start.
+ */
+const GPU_EXIT_STARTUP_MS = 60_000;
+
 function desktopLogPath(): string | undefined {
   try {
     return log.transports.file.getFile().path;
@@ -33,7 +41,9 @@ function desktopLogPath(): string | undefined {
 export function startCrashReporting(): void {
   const home = resolvePaseoHome(process.env);
   const version = app.getVersion();
+  const startedAt = Date.now();
   let quitting = false;
+  let gpuExits = 0;
   // The daemon's log says what the app was asking of it, and its latest runtime metrics.
   const daemonLogPath = path.join(home, "daemon.log");
   const record = (crash: CrashInput) => {
@@ -93,10 +103,27 @@ export function startCrashReporting(): void {
     // The macOS compositor watchdog SIGKILLs the GPU process to unfreeze a window. That is the
     // app's own recovery, not something outside it ending a process.
     if (isExpectedGpuRestart(details.type)) return;
+    const ended = `Electron's ${details.type} process ended: ${details.reason}${details.name ? ` (${details.name})` : ""}`;
+    let when = "";
+    if (details.type === "GPU") {
+      gpuExits += 1;
+      const sinceStart = Date.now() - startedAt;
+      if (gpuExits === 1 && sinceStart >= GPU_EXIT_STARTUP_MS) {
+        // In the desktop log, so a later report's tail shows it.
+        log.warn(`[crash-reports] ${ended}; Chromium starts a new one, so it is not reported`, {
+          exitCode: details.exitCode,
+        });
+        return;
+      }
+      when =
+        gpuExits === 1
+          ? `, ${Math.round(sinceStart / 1000)} s after the app started`
+          : `, ${gpuExits} times since the app started`;
+    }
     record({
       process: "app",
       kind: "exit",
-      message: `Electron's ${details.type} process ended: ${details.reason}${details.name ? ` (${details.name})` : ""}`,
+      message: `${ended}${when}`,
       exitCode: details.exitCode,
       external: details.reason === "killed",
     });
