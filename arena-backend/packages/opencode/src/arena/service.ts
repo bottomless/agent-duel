@@ -69,10 +69,16 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
-import { checkoutStatePath, LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import {
+  checkoutStatePath,
+  LOCAL_STATE_DIRNAME,
+  localStatePath,
+  oldLocalStatePattern,
+  PRIVATE_REF_PREFIXES,
+} from "@/worktree/layout"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { systemOneDriveLocalState } from "@/worktree/onedrive"
-import { fallbackRoot } from "@/worktree/onedrive/fallback"
+import { fallbackRoot, fallbackStatePath } from "@/worktree/onedrive/fallback"
 import { moveToFallback, rebuildableEntries } from "@/worktree/onedrive/migration"
 import { sweepOrphans } from "@/worktree/onedrive/orphans"
 import { windowsNative } from "@/worktree/onedrive/native"
@@ -416,6 +422,25 @@ export class ArenaSideClosingError extends Error {
   constructor(side: string) {
     super(`Agent ${side.toUpperCase()} is finishing its turn. Send your message again.`)
     this.name = "ArenaSideClosingError"
+  }
+}
+
+/**
+ * A send refused because its checkout's `.agent-duel` is still in OneDrive and could not move out
+ * first. Battling there fails to set up worktrees and churns the folder OneDrive syncs. `reason` is
+ * why the move was postponed (`moveToFallback`, `releaseCheckoutState`).
+ */
+export class LocalStateMovingError extends Error {
+  constructor(readonly reason: string) {
+    const detail = reason.startsWith("OneDrive is still syncing")
+      ? "OneDrive is still syncing that folder. Send again in a minute or two."
+      : reason === "the app shows a chat"
+        ? "Another chat in this project is open. Close it and send again."
+        : reason.startsWith("a chat is") || reason.startsWith("a send") || reason === "an agent is working"
+          ? "Another chat in this project is still working. Send again once it finishes."
+          : "The move failed, and Agent Duel tries it again every few minutes. Send again later."
+    super(`Agent Duel can't start a battle until it moves this project's .agent-duel folder out of OneDrive. ${detail}`)
+    this.name = "LocalStateMovingError"
   }
 }
 
@@ -1971,8 +1996,14 @@ export const layer: Layer.Layer<
         tmp: ArenaContestant.tmpDirectory(sessionID),
         readOnly: spellings(repositoryRoot),
         // The checkout's own `.agent-duel` too, when the state moved to the fallback: New worktree
-        // folders made before the move stay there.
-        blocked: [...new Set([localStatePath(repositoryRoot), checkoutStatePath(repositoryRoot)])].flatMap(spellings),
+        // folders made before the move stay there. Its old copies hold earlier battles' worktrees.
+        blocked: [
+          ...new Set([
+            localStatePath(repositoryRoot),
+            checkoutStatePath(repositoryRoot),
+            oldLocalStatePattern(repositoryRoot),
+          ]),
+        ].flatMap(spellings),
         own: [...spellings(worktree), ...spellings(hostRepoPath(worktree))],
       } satisfies ArenaContestant.Sandbox
     }
@@ -9247,6 +9278,7 @@ export const layer: Layer.Layer<
       const state = projectSpareState(store)
       const key = directoryIdentity(owner.repository.root)
       if (state.builds.has(key) || (state.ready.get(key)?.length ?? 0) >= PROJECT_SPARE_TARGET) return
+      if (yield* stateStillSynced(owner.repository.root)) return
       const fiber = yield* build.pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena project spare creation failed", { chatID: owner._id, cause }),
@@ -9300,6 +9332,7 @@ export const layer: Layer.Layer<
       yield* ensureLocalState(directory).pipe(
         Effect.catchCause((cause) => Effect.logWarning("Arena could not settle a project's local state", { cause })),
       )
+      // `forkProjectSpareBuild` leaves out a checkout whose state still syncs.
       if (!projectSparesEnabled()) return
       const store = yield* available()
       const inspected = yield* Effect.exit(withGit(inspectCanonical(directory)))
@@ -9361,12 +9394,32 @@ export const layer: Layer.Layer<
     const fallbackLeftoversChecked = new Set<string>()
 
     /**
+     * Agent Duel never deletes at full speed in a `.agent-duel` OneDrive syncs, for as long as the
+     * engine runs: deletes there bring up the mass-delete prompt. What a release or a discard gives
+     * up waits in a trash, and the move takes it into the old copy. Held from the first time the
+     * engine finds the checkout synced, and at every start for each one it recorded, before
+     * recovery sweeps anything.
+     */
+    const holdSyncedState = (root: string) => worktrees.keepDeletesHeld(join(root, LOCAL_STATE_DIRNAME))
+
+    /**
+     * Whether the checkout's state is still in a `.agent-duel` OneDrive syncs, waiting to move.
+     * Warm pairs and spares are not built there: battles never start there, and the move would
+     * release them again.
+     */
+    const stateStillSynced = (root: string) =>
+      Effect.promise(() => oneDrive.ensure(root)).pipe(Effect.map((outcome) => outcome.kind === "needs-migration"))
+
+    /**
      * `sending` is the chat a send is about to start a battle in. Its worktrees would land in a
      * `.agent-duel` OneDrive still syncs, where git fails to set them up (`Contestant worktree does
-     * not match snapshot`), so the move runs first and the send waits for it.
+     * not match snapshot`), so the move runs first and the send waits for it. A send the move
+     * cannot finish for is refused: the battle starts only once its worktrees can go to the
+     * fallback.
      */
     const ensureLocalState = Effect.fnUntraced(function* (root: string, sending?: string) {
       const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
+      if (outcome.kind !== "outside") yield* holdSyncedState(root)
       if (outcome.kind === "needs-migration") {
         const moved = sending
           ? yield* moveLocalState(root, { sending, settleTimeoutMs: SEND_MOVE_SETTLE_TIMEOUT_MS }).pipe(
@@ -9375,6 +9428,7 @@ export const layer: Layer.Layer<
             )
           : undefined
         if (!moved?.done) yield* scheduleLocalStateMove(root)
+        if (moved && !moved.done) return yield* Effect.fail(new LocalStateMovingError(moved.reason ?? ""))
       }
       if (outcome.kind === "fallback") yield* moveFallbackLeftovers(root)
       return outcome
@@ -9389,7 +9443,11 @@ export const layer: Layer.Layer<
       const key = directoryIdentity(root)
       if (fallbackLeftoversChecked.has(key)) return
       fallbackLeftoversChecked.add(key)
-      const leftovers = yield* Effect.promise(() => rebuildableEntries(join(root, LOCAL_STATE_DIRNAME)))
+      const leftovers = yield* Effect.tryPromise(() => rebuildableEntries(join(root, LOCAL_STATE_DIRNAME))).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Arena could not read a checkout's synced state", { root, cause }).pipe(Effect.as([])),
+        ),
+      )
       if (leftovers.length > 0) yield* scheduleLocalStateMove(root)
     })
 
@@ -9466,8 +9524,12 @@ export const layer: Layer.Layer<
       // into a trash there, and the move takes it along into the old copy.
       const moved = yield* worktrees.holdingDeletes(join(root, LOCAL_STATE_DIRNAME))(
         Effect.gen(function* () {
-          const released = yield* releaseCheckoutState(store, root, options.sending)
-          if (!released.released) return { kind: "postponed", reason: released.reason } as const
+          // A checkout already reading its state from the fallback has only leftovers here, which
+          // nothing uses: its chats' worktrees are in the fallback and stay.
+          if (!fallbackStatePath(root)) {
+            const released = yield* releaseCheckoutState(store, root, options.sending)
+            if (!released.released) return { kind: "postponed", reason: released.reason } as const
+          }
           const commonGitDir = yield* canonicalCommonDir({
             _id: `project:${directoryIdentity(root)}`,
             repository: { root },
@@ -9965,6 +10027,7 @@ export const layer: Layer.Layer<
       /** Stand down for a prompt sent to the chat's agent meanwhile, whatever the generation. */
       yieldToPrompts = false,
     ) {
+      if (yield* stateStillSynced(chat.repository.root)) return
       const generation = owner.kind === "turn" ? owner.turn.turnIndex + 1 : 0
       const existing = owner.kind === "turn" ? owner.turn.warmPreparation : chat.initialWarmPreparation
       // A ready pair this process did not prepare, one left by a restart, is prepared again in
@@ -11403,6 +11466,9 @@ export const layer: Layer.Layer<
     })
 
     recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store) {
+      // Before anything below sweeps a trash: a move out of OneDrive that a quit cut short left the
+      // released worktrees in trashes inside the synced folder (`holdSyncedState`).
+      for (const project of yield* Effect.promise(() => oneDrive.projects())) yield* holdSyncedState(project.checkout)
       // First, so a shell the last engine left running cannot write into a worktree this recovery
       // commits, and no Resume can start while it still runs.
       const stopped = yield* stopOrphanShellsOnce

@@ -1,6 +1,6 @@
 import { createHash } from "crypto"
 import { existsSync, readFileSync, realpathSync } from "fs"
-import { mkdir, writeFile } from "fs/promises"
+import { appendFile, mkdir, writeFile } from "fs/promises"
 import path from "path"
 
 /**
@@ -75,6 +75,22 @@ export function fallbackStatePath(checkout: string, root = fallbackRoot()) {
   const state = path.join(directory, LOCAL_STATE_DIRNAME)
   enabled.set(`${root}\0${identity}`, state)
   return state
+}
+
+/**
+ * The old copies a move left in the checkout, one path a line, beside the `checkout` record. The
+ * daemon lists these for the app to offer for deletion (`oldLocalStateCopiesIn` in
+ * `packages/server/src/utils/local-state-fallback.ts`), never a folder found by its name: a
+ * folder of the user's can carry the same prefix.
+ */
+export const OLD_COPIES_RECORD = "old-copies"
+
+/** Add `old` to the checkout's `OLD_COPIES_RECORD`, before the move renames anything there. */
+export async function recordOldCopy(checkout: string, old: string, root = fallbackRoot()) {
+  if (!root) throw new Error("No fallback directory on this platform")
+  const directory = fallbackProjectDirectory(checkout, root)
+  await mkdir(directory, { recursive: true })
+  await appendFile(path.join(directory, OLD_COPIES_RECORD), `${old}\n`, "utf8")
 }
 
 /** Move the checkout's future state to the fallback directory and return its path. */

@@ -8,6 +8,7 @@ import { ArenaContestant, contestantPermissions } from "@/arena/contestant"
 import { deriveSubagentSessionPermission } from "@/agent/subagent-permissions"
 import { excludedBelow } from "@/tool/external-directory"
 import { TRUNCATION_DIR } from "@/tool/truncation-dir"
+import { oldLocalStatePattern } from "@/worktree/layout"
 
 const Permission = {
   merge: (...rulesets: PermissionV1.Ruleset[]) => rulesets.flat(),
@@ -269,5 +270,27 @@ describe("searches that start above a blocked directory", () => {
 
   test("escape glob characters in the path", () => {
     expect(excludedBelow("/Users/dev", ["/Users/dev/a[1]{x}"])).toEqual(["/a\\[1\\]\\{x\\}", "/a\\[1\\]\\{x\\}/**"])
+  })
+
+  test("keep a blocked pattern's wildcard, so a search from the checkout leaves out its old copies", () => {
+    expect(excludedBelow(checkout, [oldCopies])).toEqual(["/.agent-duel-old-*", "/.agent-duel-old-*/**"])
+  })
+})
+
+const oldCopies = path.normalize(oldLocalStatePattern(checkout))
+
+describe("a checkout's OneDrive old copies", () => {
+  test("are denied like .agent-duel: they hold earlier battles' worktrees, the losers' too", () => {
+    const ruleset = Permission.merge(
+      agentRules,
+      contestantPermissions(undefined, { ...sandbox, blocked: [state, oldCopies] }),
+    )
+    for (const directory of [
+      path.join(checkout, ".agent-duel-old-1765000000000"),
+      path.join(checkout, ".agent-duel-old-1765000000000", "worktrees", "1e5a93c70dbcca48", "generation-3-b", "src"),
+    ]) {
+      expect(access(ruleset, directory)).toBe("deny")
+    }
+    expect(access(ruleset, path.join(checkout, "src"))).toBe("allow")
   })
 })

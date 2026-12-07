@@ -76,4 +76,20 @@ describe("Worktree.holdingDeletes", () => {
 
     expect(readdirSync(path.join(chat, ".trash"))).toEqual([])
   })
+
+  test("keeps a trash under a directory held for the process, from a sweep or a drain", async () => {
+    const { state, chat } = chatWithTrash()
+
+    await run(
+      Effect.gen(function* () {
+        const svc = yield* Worktree.Service
+        yield* svc.keepDeletesHeld(state)
+        yield* svc.keepDeletesHeld(state)
+        yield* svc.sweepTrash(chat)
+        yield* svc.drainTrash(chat)
+      }),
+    )
+
+    expect(readdirSync(path.join(chat, ".trash"))).toEqual(["generation-1-a-dead"])
+  })
 })

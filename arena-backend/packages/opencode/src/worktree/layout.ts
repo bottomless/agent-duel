@@ -13,16 +13,27 @@ export const LOCAL_STATE_DIRNAME = ".agent-duel"
 
 /**
  * A `.agent-duel` OneDrive synced, renamed away when its state moved to the fallback
- * (`onedrive/migration.ts`). It sits in the checkout until the user deletes it, so git and the
- * ignored-content copy have to skip it like the state itself. The daemon finds it by the same
- * prefix (`packages/server/src/utils/local-state-fallback.ts`).
+ * (`onedrive/migration.ts`), as `.agent-duel-old-<ms>`. It sits in the checkout until the user
+ * deletes it, so git and the ignored-content copy have to skip it like the state itself, and
+ * contestants must not reach it: it holds earlier battles' worktrees, the losers' included. The
+ * daemon lists only the copies the move recorded (`OLD_COPIES_RECORD` in `onedrive/fallback.ts`),
+ * never a folder by its name.
  */
 export const OLD_LOCAL_STATE_PREFIX = ".agent-duel-old-"
+const OLD_LOCAL_STATE_NAME = /^\.agent-duel-old-\d+$/
 
 /** Whether a checkout-relative path (`/`-separated) is Agent Duel's state or an old copy of it. */
 export function isLocalStateEntry(relative: string) {
   const top = relative.split("/")[0]!
-  return top === LOCAL_STATE_DIRNAME || top.startsWith(OLD_LOCAL_STATE_PREFIX)
+  return top === LOCAL_STATE_DIRNAME || OLD_LOCAL_STATE_NAME.test(top)
+}
+
+/**
+ * A permission pattern for every old copy in the checkout, present or to come: a contestant
+ * sandbox lists it with the state directories it blocks.
+ */
+export function oldLocalStatePattern(checkout: string) {
+  return `${checkout}/${OLD_LOCAL_STATE_PREFIX}*`
 }
 
 /**

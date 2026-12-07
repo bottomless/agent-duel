@@ -80,6 +80,19 @@ describe("sweepOrphans", () => {
     expect(existsSync(path.join(p.state, "clone-probe-1"))).toBe(false)
   })
 
+  test("deletes nothing when it cannot list the state", async () => {
+    await using tmp = await tempDirectory()
+    // A file where the worktrees folder should be: listing it fails with something other than "not there".
+    const p = await project(tmp.path, "app", ["clone-probe-1/x", "worktrees"])
+    await rm(p.checkout, { recursive: true })
+    await writeFile(path.join(p.directory, "missing-since"), "1\n")
+    expect(await sweepOrphans(p.root, { now: () => 1 + ORPHAN_GRACE_MS })).toEqual([
+      { checkout: p.checkout, outcome: "unreadable" },
+    ])
+    expect(existsSync(path.join(p.state, "clone-probe-1", "x"))).toBe(true)
+    expect(fallbackStatePath(p.checkout, p.root)).toBeDefined()
+  })
+
   test("leaves a missing checkout's state alone while a chat in it is working", async () => {
     await using tmp = await tempDirectory()
     const p = await project(tmp.path, "app", ["worktrees/_spares/spare-1/a.ts"])

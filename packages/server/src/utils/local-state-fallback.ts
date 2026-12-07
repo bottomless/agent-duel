@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readdir, readFile, realpath, stat } from "node:fs/promises";
+import { lstat, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 
 /**
@@ -11,6 +11,8 @@ import path from "node:path";
  */
 export const FALLBACK_ROOT_ENV = "AGENT_DUEL_FALLBACK_STATE_ROOT";
 const CHECKOUT_RECORD = "checkout";
+/** The old copies a move left in the checkout, one path a line (`OLD_COPIES_RECORD` there). */
+const OLD_COPIES_RECORD = "old-copies";
 const LOCAL_STATE_DIRNAME = ".agent-duel";
 /**
  * The name the backend gives a OneDrive checkout's synced `.agent-duel` when it moves the state to
@@ -56,24 +58,51 @@ export async function fallbackStatePath(
 }
 
 /**
- * The old `.agent-duel` copies the checkouts kept when their state moved to the fallback. Nothing
- * reads them; the user deletes them, since a delete by Agent Duel brings up OneDrive's mass-delete
- * prompt.
+ * The old `.agent-duel` copies the checkouts kept when their state moved to the fallback, still
+ * there. Nothing reads them; the user deletes them, since a delete by Agent Duel brings up
+ * OneDrive's mass-delete prompt. Only the copies the move recorded beside the `checkout` record:
+ * the app offers each for deletion, and a folder of the user's can carry the same name prefix.
  */
 export async function oldLocalStateCopiesIn(
   checkouts: readonly string[],
+  root = fallbackRoot(),
 ): Promise<Array<{ projectRoot: string; path: string }>> {
+  if (!root) return [];
   const copies: Array<{ projectRoot: string; path: string }> = [];
   for (const projectRoot of checkouts) {
-    // Names only: a synced folder's cloud reparse point can make its entry read as a link.
-    const names = await readdir(projectRoot).catch(() => [] as string[]);
-    for (const name of names) {
-      if (name.startsWith(OLD_LOCAL_STATE_PREFIX)) {
-        copies.push({ projectRoot, path: path.join(projectRoot, name) });
+    const directory = await fallbackProjectDirectory(projectRoot, root);
+    const recorded = await readFile(path.join(directory, OLD_COPIES_RECORD), "utf8").catch(
+      () => "",
+    );
+    const seen = new Set<string>();
+    for (const line of recorded.split(/\r?\n/)) {
+      const copy = line.trim();
+      // Directly in the checkout, under the move's name: the record is only ever this.
+      if (
+        !copy ||
+        seen.has(copy) ||
+        !path.basename(copy).startsWith(OLD_LOCAL_STATE_PREFIX) ||
+        !(await sameDirectory(path.dirname(copy), projectRoot))
+      ) {
+        continue;
       }
+      seen.add(copy);
+      if (await present(copy)) copies.push({ projectRoot, path: copy });
     }
   }
   return copies;
+}
+
+async function sameDirectory(left: string, right: string) {
+  return (await checkoutIdentity(left)) === (await checkoutIdentity(right));
+}
+
+/** There at all: a synced folder's cloud reparse point can make it read as a link. */
+async function present(target: string) {
+  return lstat(target).then(
+    () => true,
+    () => false,
+  );
 }
 
 /**

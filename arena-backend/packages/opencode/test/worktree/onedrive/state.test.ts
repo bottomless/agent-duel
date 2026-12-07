@@ -91,22 +91,59 @@ describe("OneDriveLocalState", () => {
     expect(await state.ensure(checkout)).toEqual({ kind: "outside" })
   })
 
-  test("asks again after Windows fails to answer", async () => {
-    await using tmp = await tempDirectory()
-    const checkout = path.join(tmp.path, "OneDrive", "app")
+  /** A checkout Windows answers for from `answers` in turn, then as not synced. */
+  async function unsure(tmp: string, answers: SyncRootState[]) {
+    const checkout = path.join(tmp, "OneDrive", "app")
     await mkdir(checkout, { recursive: true })
-    const answers: SyncRootState[] = [
-      { kind: "unknown", hresult: 0x80070005 },
-      { kind: "synced", provider: "OneDrive - Personal" },
-    ]
-    const fallbackRoot = path.join(tmp.path, "agent-duel", "projects")
+    const fallbackRoot = path.join(tmp, "agent-duel", "projects")
     const state = new OneDriveLocalState({
       syncRoot: async () => answers.shift() ?? { kind: "not-synced" },
-      stateFile: undefined,
+      stateFile: path.join(tmp, "agent-duel", "onedrive.json"),
       fallbackRoot,
+      unknownRetryMs: [0, 0],
     })
-    expect(await state.ensure(checkout)).toEqual({ kind: "outside" })
-    expect(await state.ensure(checkout)).toEqual({ kind: "fallback" })
-    expect(fallbackStatePath(checkout, fallbackRoot)).toStartWith(fallbackRoot)
+    return { checkout, fallbackRoot, state }
+  }
+
+  test("asks again while Windows cannot say", async () => {
+    await using tmp = await tempDirectory()
+    const pc = await unsure(tmp.path, [
+      { kind: "unknown", hresult: 0x80070005 },
+      { kind: "unknown", hresult: 0x80070005 },
+      { kind: "synced", provider: "OneDrive - Personal" },
+    ])
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "fallback" })
+    expect((await pc.state.projects())[0]?.provider).toBe("OneDrive - Personal")
+  })
+
+  test("puts a new checkout's state in the fallback when Windows never says", async () => {
+    await using tmp = await tempDirectory()
+    const unknown: SyncRootState = { kind: "unknown", hresult: 0x80070005 }
+    const pc = await unsure(tmp.path, [unknown, unknown, unknown])
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "fallback" })
+    expect(fallbackStatePath(pc.checkout, pc.fallbackRoot)).toStartWith(pc.fallbackRoot)
+    expect(existsSync(path.join(pc.checkout, ".agent-duel"))).toBe(false)
+    expect((await pc.state.projects())[0]).toEqual({ checkout: pc.checkout, provider: "unknown", state: "fallback" })
+  })
+
+  test("leaves an existing state where it is when Windows never says, and asks again next time", async () => {
+    await using tmp = await tempDirectory()
+    const unknown: SyncRootState = { kind: "unknown", hresult: 0x80070005 }
+    const pc = await unsure(tmp.path, [unknown, unknown, unknown, { kind: "synced", provider: "OneDrive - Personal" }])
+    await mkdir(path.join(pc.checkout, ".agent-duel"))
+    // A move waits for OneDrive's placeholder states, which a folder outside a sync root never has.
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "outside" })
+    expect(await pc.state.projects()).toEqual([])
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "needs-migration", provider: "OneDrive - Personal" })
+  })
+
+  test("settles nothing for a checkout that is not there", async () => {
+    await using tmp = await tempDirectory()
+    const pc = await machine(tmp.path)
+    const checkout = path.join(path.dirname(await pc.project("app")), "gone")
+    expect(await pc.state.ensure(checkout)).toEqual({ kind: "outside" })
+    expect(pc.asked).toEqual([])
+    await mkdir(checkout)
+    expect(await pc.state.ensure(checkout)).toEqual({ kind: "fallback" })
   })
 })

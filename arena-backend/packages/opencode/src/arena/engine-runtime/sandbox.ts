@@ -3,7 +3,7 @@ import { realpathSync } from "node:fs"
 import { Permission } from "@opencode/schema/permission"
 import { Global } from "@opencode/util/global"
 import { DIRECTORY as SHELL_OUTPUT } from "@opencode/core/shell"
-import { localStatePath } from "@/worktree/layout"
+import { localStatePath, oldLocalStatePattern } from "@/worktree/layout"
 
 const GLOB_SUFFIX = path.sep + "*"
 
@@ -73,9 +73,14 @@ export function sandboxForSession(sessionID: string, worktree: string, mainDirec
     sessionID,
     tmp,
     readOnly: spellings(mainDirectory),
-    // Both: a checkout whose state moved out of OneDrive can still hold New worktree folders there.
+    // Both: a checkout whose state moved out of OneDrive can still hold New worktree folders there,
+    // and its old copies hold earlier battles' worktrees.
     blocked: [
-      ...new Set([path.normalize(localStatePath(mainDirectory)), path.join(mainDirectory, ".agent-duel")]),
+      ...new Set([
+        path.normalize(localStatePath(mainDirectory)),
+        path.join(mainDirectory, ".agent-duel"),
+        path.normalize(oldLocalStatePattern(mainDirectory)),
+      ]),
     ].flatMap(spellings),
     own: spellings(worktree),
   }

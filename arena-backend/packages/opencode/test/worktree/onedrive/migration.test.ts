@@ -2,7 +2,12 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { existsSync } from "fs"
 import { mkdir, readdir, readFile, writeFile } from "fs/promises"
 import path from "path"
-import { fallbackStatePath, resetFallbackCache } from "@/worktree/onedrive/fallback"
+import {
+  fallbackProjectDirectory,
+  fallbackStatePath,
+  OLD_COPIES_RECORD,
+  resetFallbackCache,
+} from "@/worktree/onedrive/fallback"
 import {
   excludeOldCopies,
   keptEntries,
@@ -58,6 +63,14 @@ describe("keptEntries", () => {
     expect(await rebuildableEntries(tmp.path)).toEqual([])
     expect(await rebuildableEntries(path.join(tmp.path, "missing"))).toEqual([])
   })
+
+  test("throws when it cannot list the worktrees, instead of finding none", async () => {
+    await using tmp = await tempDirectory()
+    // A file where the folder should be: listing it fails with something other than "not there".
+    await tree(tmp.path, ["worktrees"])
+    await expect(keptEntries(tmp.path)).rejects.toThrow()
+    await expect(rebuildableEntries(tmp.path)).rejects.toThrow()
+  })
 })
 
 describe("excludeOldCopies", () => {
@@ -94,6 +107,12 @@ describe("moveToFallback", () => {
     return { checkout, commonGitDir, fallbackRoot: path.join(tmp, "projects") }
   }
 
+  /** The old copies the move recorded for the app to list. */
+  async function recorded(p: { checkout: string; fallbackRoot: string }) {
+    const file = path.join(fallbackProjectDirectory(p.checkout, p.fallbackRoot), OLD_COPIES_RECORD)
+    return (await readFile(file, "utf8")).split("\n").filter(Boolean)
+  }
+
   afterEach(() => resetFallbackCache())
 
   test("renames the whole folder away when the user has no worktrees in it", async () => {
@@ -107,6 +126,17 @@ describe("moveToFallback", () => {
     expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toStartWith(p.fallbackRoot)
     expect(await readFile(path.join(p.commonGitDir, "info", "exclude"), "utf8")).toBe(`${OLD_COPY_EXCLUDE}
 `)
+    expect(await recorded(p)).toEqual([old])
+  })
+
+  test("leaves everything in place when it cannot list the worktrees", async () => {
+    await using tmp = await tempDirectory()
+    const p = await project(tmp.path, [".agent-duel/worktrees"])
+    const outcome = await moveToFallback(p.checkout, { ...oneDrive(), ...p })
+    expect(outcome.kind).toBe("postponed")
+    expect(existsSync(path.join(p.checkout, ".agent-duel", "worktrees"))).toBe(true)
+    expect(await oldCopies(p.checkout)).toEqual([])
+    expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeUndefined()
   })
 
   test("moves only what Arena rebuilds and leaves the user's worktrees in place", async () => {
@@ -122,6 +152,7 @@ describe("moveToFallback", () => {
     expect(existsSync(path.join(p.checkout, ".agent-duel", "worktrees", "_spares"))).toBe(false)
     expect(existsSync(path.join(old, "worktrees", "_spares", "spare-1", "a.ts"))).toBe(true)
     expect(fallbackStatePath(p.checkout, p.fallbackRoot)).toBeDefined()
+    expect(await recorded(p)).toEqual([old])
   })
 
   test("leaves no old copy when only the user's worktrees are there", async () => {

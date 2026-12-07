@@ -28,6 +28,8 @@ export type OrphanOutcome =
   | "deleted"
   /** Arena's entries deleted; the user's own entries and the folder stay. */
   | "kept-user-entries"
+  /** Its contents could not be listed, so nothing was deleted; the next start tries again. */
+  | "unreadable"
 
 export type OrphanSweepOptions = {
   readonly now?: () => number
@@ -72,12 +74,16 @@ async function sweepProject(directory: string, checkout: string, options: Orphan
   if (await options.busy?.(checkout)) return "busy"
 
   const state = path.join(directory, LOCAL_STATE_DIRNAME)
+  // Listed first: a folder that cannot be read could hold the user's New worktrees.
+  const listed = await Promise.all([keptEntries(state), rebuildableEntries(state)]).catch(() => undefined)
+  if (!listed) return "unreadable"
+  const [kept, rebuildable] = listed
   forgetFallback(checkout)
-  if ((await keptEntries(state)).length === 0) {
+  if (kept.length === 0) {
     await removeTree(directory)
     return "deleted"
   }
-  for (const entry of await rebuildableEntries(state)) await removeTree(path.join(state, entry))
+  for (const entry of rebuildable) await removeTree(path.join(state, entry))
   return "kept-user-entries"
 }
 

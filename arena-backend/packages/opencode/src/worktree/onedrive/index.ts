@@ -38,7 +38,10 @@ export type ProjectState = "fallback" | "syncing"
 
 export type ProjectRecord = {
   readonly checkout: string
-  /** The sync root's provider, as Windows names it: `OneDrive - Personal`. */
+  /**
+   * The sync root's provider, as Windows names it: `OneDrive - Personal`. `unknown` when Windows
+   * could not say and the checkout went to the fallback to be safe.
+   */
   readonly provider: string
   readonly state: ProjectState
 }
@@ -55,9 +58,14 @@ export type OneDriveDependencies = {
   readonly stateFile: string | undefined
   readonly fallbackRoot: string | undefined
   readonly log?: (message: string, fields?: Record<string, unknown>) => void
+  /** Waits before asking again while Windows cannot say; `UNKNOWN_RETRY_MS` unless set. */
+  readonly unknownRetryMs?: readonly number[]
 }
 
 const EMPTY: Persisted = { version: 1, projects: {} }
+const UNKNOWN_RETRY_MS = [250, 1_000]
+/** The provider recorded for a checkout Windows could not place, which went to the fallback. */
+const UNKNOWN_PROVIDER = "unknown"
 
 export class OneDriveLocalState {
   readonly #deps: OneDriveDependencies
@@ -103,18 +111,43 @@ export class OneDriveLocalState {
   async #ensure(checkout: string): Promise<EnsureOutcome> {
     if (fallbackStatePath(checkout, this.#deps.fallbackRoot)) return { kind: "fallback" }
     if (!this.#deps.fallbackRoot) return { kind: "outside" }
-    // The real path: a junction or a subst drive can lead into a sync root.
-    const root = await this.#deps.syncRoot(await realpath(checkout).catch(() => checkout))
+    // The real path: a junction or a subst drive can lead into a sync root. Thrown when missing, so
+    // not remembered: nothing battles in a checkout that is not there.
+    const real = await realpath(checkout)
+    const root = await this.#syncRoot(real)
     if (!root || root.kind === "not-synced") return { kind: "outside" }
-    // Thrown, so not remembered: the next battle asks again.
-    if (root.kind === "unknown") throw new Error(`CfGetSyncRootInfoByPath failed: 0x${root.hresult.toString(16)}`)
-    if (await exists(path.join(checkout, LOCAL_STATE_DIRNAME))) {
-      await this.#recordProject(checkout, root.provider, "syncing")
-      return { kind: "needs-migration", provider: root.provider }
+    const present = await exists(path.join(checkout, LOCAL_STATE_DIRNAME))
+    if (root.kind === "unknown") {
+      // Thrown, so not remembered: the next battle asks again. A move needs OneDrive's placeholder
+      // states to settle, which a folder outside a sync root never reports, so an existing state
+      // stays where it is.
+      if (present) throw new Error(`CfGetSyncRootInfoByPath failed: 0x${root.hresult.toString(16)}`)
+      // Nothing there yet: the fallback is safe either way, and the first battle must not land in a
+      // sync root.
+      this.#log("OneDrive sync state unknown, so the checkout's state goes to the fallback", {
+        checkout,
+        hresult: `0x${root.hresult.toString(16)}`,
+      })
+    }
+    const provider = root.kind === "synced" ? root.provider : UNKNOWN_PROVIDER
+    if (present) {
+      await this.#recordProject(checkout, provider, "syncing")
+      return { kind: "needs-migration", provider }
     }
     await enableFallback(checkout, this.#deps.fallbackRoot)
-    await this.#recordProject(checkout, root.provider, "fallback")
+    await this.#recordProject(checkout, provider, "fallback")
     return { kind: "fallback" }
+  }
+
+  /** Windows' answer, asked again a few times while it cannot say. */
+  async #syncRoot(real: string) {
+    let root = await this.#deps.syncRoot(real)
+    for (const delay of this.#deps.unknownRetryMs ?? UNKNOWN_RETRY_MS) {
+      if (root?.kind !== "unknown") break
+      await new Promise((resolve) => setTimeout(resolve, delay))
+      root = await this.#deps.syncRoot(real)
+    }
+    return root
   }
 
   /** Every synced checkout this module has looked at. */

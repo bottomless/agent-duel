@@ -304,6 +304,13 @@ export interface Interface {
    * takes the trash along into the old copy the user deletes (`worktree/onedrive/migration.ts`).
    */
   readonly holdingDeletes: (directory: string) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
+  /**
+   * Hold deletes under `directory` for the rest of the process, as `holdingDeletes` does for one
+   * effect. For the `.agent-duel` in a checkout OneDrive syncs, from the first time the engine
+   * finds it: a move cut short leaves its trashes there, and a sweep after the restart brought up
+   * the mass-delete prompt before the move resumed.
+   */
+  readonly keepDeletesHeld: (directory: string) => Effect.Effect<void>
   readonly create: (input?: CreateInput) => Effect.Effect<Info, Error>
   readonly list: () => Effect.Effect<(Omit<Info, "branch"> & { branch?: string })[], Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<boolean, Error>
@@ -1011,18 +1018,21 @@ export const layer: Layer.Layer<
 
     /** Directories `holdingDeletes` holds, with how many callers hold each. */
     const heldDeletes = new Map<string, number>()
+    /** Directories `keepDeletesHeld` holds for the rest of the process. */
+    const keptHeld = new Set<string>()
     const heldKey = (directory: string) => {
       const resolved = pathSvc.resolve(directory)
       return process.platform === "win32" ? resolved.toLowerCase() : resolved
     }
     const deletesHeld = (target: string) => {
-      if (heldDeletes.size === 0) return false
+      if (heldDeletes.size === 0 && keptHeld.size === 0) return false
       const key = heldKey(target)
-      for (const held of heldDeletes.keys()) {
+      for (const held of [...heldDeletes.keys(), ...keptHeld]) {
         if (key === held || key.startsWith(`${held}${pathSvc.sep}`)) return true
       }
       return false
     }
+    const keepDeletesHeld = (directory: string) => Effect.sync(() => void keptHeld.add(heldKey(directory)))
 
     const holdingDeletes =
       (directory: string) =>
@@ -2055,6 +2065,7 @@ export const layer: Layer.Layer<
       sweepTrash: sweepTrashAt,
       drainTrash: drainTrashAt,
       holdingDeletes,
+      keepDeletesHeld,
       createFromInfo: (info, command) => inCurrentDirectory(createFromInfo(info, command)),
       createFromInfoAt: (info, ref, command, options) =>
         inCurrentDirectory(createFromInfoAt(info, ref, command, options)),

@@ -1,7 +1,7 @@
 import { appendFile, mkdir, readdir, readFile } from "fs/promises"
 import path from "path"
 import { renameRetrying } from "@/util/rename-retry"
-import { enableFallback } from "./fallback"
+import { enableFallback, recordOldCopy } from "./fallback"
 import { type PlaceholderState } from "./native"
 import { waitForTreeSettled, type Poll } from "./settle"
 import { LOCAL_STATE_DIRNAME, OLD_LOCAL_STATE_PREFIX } from "../layout"
@@ -15,8 +15,11 @@ import { LOCAL_STATE_DIRNAME, OLD_LOCAL_STATE_PREFIX } from "../layout"
  */
 export { LOCAL_STATE_DIRNAME }
 export const OLD_COPY_PREFIX = OLD_LOCAL_STATE_PREFIX
-/** The `info/exclude` line that keeps git, and so every battle's base, blind to old copies. */
-export const OLD_COPY_EXCLUDE = `/${OLD_LOCAL_STATE_PREFIX}*/`
+/**
+ * The `info/exclude` line that keeps git, and so every battle's base, blind to old copies. Named
+ * `<prefix><ms>`, so a folder of the user's that only starts the same stays in git.
+ */
+export const OLD_COPY_EXCLUDE = `/${OLD_LOCAL_STATE_PREFIX}[0-9]*/`
 
 /** What lives directly under `.agent-duel/worktrees` and can be built again. */
 const REBUILDABLE_POOL_ENTRY = /^(?:[0-9a-f]{16}|_spares|\.trash|\.staging)$/
@@ -30,26 +33,37 @@ export type Win32Files = {
 }
 
 /**
+ * A directory's names; none when it is not there. Any other failure throws: read as empty, a
+ * `worktrees` the process could not list sent the user's New worktree folders, uncommitted work
+ * and all, into an old copy the app offers to delete.
+ */
+async function names(directory: string) {
+  return readdir(directory).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return [] as string[]
+    throw error
+  })
+}
+
+/**
  * Entries in a checkout's local state that are not Arena's to rebuild: worktrees the user made with
  * New worktree (`worktrees/<id>`), and anything Agent Duel did not put there. Relative to the
- * state directory.
+ * state directory. Throws when it cannot list them.
  */
 export async function keptEntries(state: string) {
-  const top = await readdir(state).catch(() => [] as string[])
-  const kept = top.filter((name) => !REBUILDABLE_STATE_ENTRY.test(name))
-  const pool = await readdir(path.join(state, "worktrees")).catch(() => [] as string[])
+  const kept = (await names(state)).filter((name) => !REBUILDABLE_STATE_ENTRY.test(name))
+  const pool = await names(path.join(state, "worktrees"))
   kept.push(...pool.filter((name) => !REBUILDABLE_POOL_ENTRY.test(name)).map((name) => `worktrees/${name}`))
   return kept
 }
 
 /**
  * What `keptEntries` leaves out, relative to the state directory: Arena's own entries, each of
- * which can go. `worktrees` itself stays, since the user's worktrees live in it.
+ * which can go. `worktrees` itself stays, since the user's worktrees live in it. Throws when it
+ * cannot list them.
  */
 export async function rebuildableEntries(state: string) {
-  const top = await readdir(state).catch(() => [] as string[])
-  const entries = top.filter((name) => name !== "worktrees" && REBUILDABLE_STATE_ENTRY.test(name))
-  const pool = await readdir(path.join(state, "worktrees")).catch(() => [] as string[])
+  const entries = (await names(state)).filter((name) => name !== "worktrees" && REBUILDABLE_STATE_ENTRY.test(name))
+  const pool = await names(path.join(state, "worktrees"))
   entries.push(...pool.filter((name) => REBUILDABLE_POOL_ENTRY.test(name)).map((name) => path.join("worktrees", name)))
   return entries
 }
@@ -83,14 +97,17 @@ export async function moveToFallback(checkout: string, options: MoveOptions): Pr
     timeoutMs: options.settleTimeoutMs,
   })
   if (!settled) return { kind: "postponed", reason: "OneDrive is still syncing changes in it" }
-  const kept = await keptEntries(state)
-  const rebuildable = await rebuildableEntries(state)
+  const listed = await Promise.all([keptEntries(state), rebuildableEntries(state)]).catch((error: unknown) => error)
+  if (!Array.isArray(listed)) return { kind: "postponed", reason: `its contents could not be read: ${String(listed)}` }
+  const [kept, rebuildable] = listed
   // First, so a move cut short below leaves a checkout that reads its state from the fallback and
   // finds the rest here as leftovers.
   await enableFallback(checkout, options.fallbackRoot)
   if (kept.length > 0 && rebuildable.length === 0) return { kind: "moved", old: undefined, kept: kept.length }
   const old = path.join(checkout, `${OLD_COPY_PREFIX}${now()}`)
   await excludeOldCopies(options.commonGitDir)
+  // Before the rename: the app lists only recorded copies, and a copy it does not list stays.
+  await recordOldCopy(checkout, old, options.fallbackRoot)
   if (kept.length === 0) {
     await renameRetrying(state, old)
     return { kind: "moved", old, kept: 0 }

@@ -84,15 +84,23 @@ describe("local state fallback", () => {
 });
 
 describe("oldLocalStateCopiesIn", () => {
-  it("lists each checkout's old .agent-duel copies and nothing else", async () => {
+  it("lists the old .agent-duel copies a move recorded and still there, nothing else", async () => {
     const other = path.join(directory, "Other");
+    const moved = path.join(checkout, ".agent-duel-old-1764000000000");
+    const deleted = path.join(checkout, ".agent-duel-old-1763000000000");
     await mkdir(path.join(checkout, ".agent-duel"));
-    await mkdir(path.join(checkout, ".agent-duel-old-1764000000000", "worktrees"), {
-      recursive: true,
-    });
+    await mkdir(path.join(moved, "worktrees"), { recursive: true });
+    // The user's own folder with the same prefix, never recorded.
+    await mkdir(path.join(checkout, ".agent-duel-old-personal-notes"));
     await mkdir(other);
-    expect(await oldLocalStateCopiesIn([checkout, other, path.join(directory, "gone")])).toEqual([
-      { projectRoot: checkout, path: path.join(checkout, ".agent-duel-old-1764000000000") },
-    ]);
+    const project = await enableFallback(checkout);
+    // As the backend's `recordOldCopy` writes it, one path a line; the user deleted one since.
+    await writeFile(
+      path.join(project, "old-copies"),
+      `${deleted}\n${moved}\n${path.join(other, ".agent-duel-old-1")}\n`,
+    );
+    expect(
+      await oldLocalStateCopiesIn([checkout, other, path.join(directory, "gone")], root),
+    ).toEqual([{ projectRoot: checkout, path: moved }]);
   });
 });

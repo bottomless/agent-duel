@@ -730,38 +730,57 @@ outside OneDrive. Outside, OneDrive does nothing at all.
   path keeps its `.agent-duel` segment because the sandbox, the transcript rewrite and the app find a
   pool by that segment. Change the layout on both sides together. A prewarm waits for the record
   before it builds spares: the clone probe creates `<checkout>/.agent-duel`, which would then read as
-  a synced state to migrate.
+  a synced state to migrate. When Windows cannot say (any other `HRESULT`), the engine asks twice
+  more, then sends a checkout with no `.agent-duel` yet to the fallback anyway, recorded with the
+  provider `unknown`: the fallback works for any checkout, and the first battle must not land in a
+  sync root. One that already holds a `.agent-duel` stays put and is asked again at the next battle,
+  since a move waits for placeholder states a folder outside a sync root never reports.
 - **Migration.** A checkout that already holds a `.agent-duel` keeps syncing it until it is moved.
   Git fails to set up a battle's worktrees in a synced pool (`Contestant worktree does not match
 snapshot`, both first battles in testing), so a send moves the folder before its battle and waits,
-  giving OneDrive 15 s to settle; past that the battle runs synced and the move is retried every
-  2 min. Once no battle is running in the checkout, the engine releases its chats and spares without
-  deleting anything: their worktrees are only renamed into trashes in the folder, and the move takes
-  them along. A release deletes at full speed, over a thousand items in seconds, which brings up the
-  prompt. The engine then waits until every folder in the tree has read in sync for 5 s: renamed
-  while OneDrive still works through recent deletes, folders come back empty under the old name. It
-  then writes the record and renames the folder to `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree
-  worktrees, those stay where they are and only Arena's rebuildable pool is moved aside, one entry at
-  a time. A move cut short leaves the rest syncing, so a fallback checkout whose `.agent-duel` still
-  holds Arena entries is moved again the first time the engine settles it after a start.
+  giving OneDrive 15 s to settle. A send the move cannot finish for is refused with why
+  (`LocalStateMovingError`), and the move is retried every 2 min: OneDrive still syncing the folder,
+  or another chat in the checkout busy or open in the app. Warm pairs and spares are not built in a
+  synced state either. Once no battle is running in the checkout, the engine releases its chats and
+  spares without deleting anything: their worktrees are only renamed into trashes in the folder, and
+  the move takes them along. A release deletes at full speed, over a thousand items in seconds,
+  which brings up the prompt. The engine holds deletes in a synced `.agent-duel` for as long as it
+  runs, from the first time it finds the checkout synced, and at each start for every checkout it
+  recorded, before recovery sweeps a trash: a quit between the release and the rename left those
+  trashes behind, and the next start's sweep deleted them. A release or archive there waits its
+  10 s for an empty trash and goes on. The engine then waits until every folder in the tree has read
+  in sync for 5 s: renamed while OneDrive still works through recent deletes, folders come back
+  empty under the old name. It then writes the record and renames the folder to
+  `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree worktrees, those stay
+  where they are and only Arena's rebuildable pool is moved aside, one entry at a time. A listing
+  that fails postpones the move, and the orphan sweep below skips the folder: read as empty, an
+  unreadable `worktrees` sent the user's New worktrees, uncommitted work and all, into the old
+  copy. A move cut short leaves the rest syncing, so a fallback checkout whose `.agent-duel` still
+  holds Arena entries is moved again the first time the engine settles it after a start, without
+  releasing its chats, whose worktrees are in the fallback already.
 - **Old copies.** Agent Duel never deletes an old copy; the user does. Every delete it tried
   brought up the mass-delete prompt, which pauses OneDrive's syncing until it is answered: a local
   delete at any speed above the prompt's thresholds (100 files, 2 folders), and a move out of
   OneDrive past about 1,500 files, which also downloads the online-only files it carries. Below the
   thresholds, 50 files every 30 s and a folder every 8 s, 1,200 files took 40 min, and a copy with
-  `node_modules` would take most of a day. The daemon finds old copies by name in the projects the
-  app has (`oldLocalStateCopiesIn` in `packages/server/src/utils/local-state-fallback.ts`), and the
-  app shows a dismissible sidebar line for each, with Show folder, until the folder is gone
-  (`packages/app/src/arena/onedrive-callout.tsx`). Until then an old copy sits in the checkout, so
-  an `info/exclude` line keeps it out of git and `isLocalStateEntry` keeps it out of the
-  ignored-content copy, or it would land in a battle's base.
+  `node_modules` would take most of a day. The move records each copy in an `old-copies` file
+  beside the `checkout` record before it renames anything, and the daemon lists only recorded
+  copies still there, in the projects the app has (`oldLocalStateCopiesIn` in
+  `packages/server/src/utils/local-state-fallback.ts`): found by name, a user's own
+  `.agent-duel-old-notes` was offered for deletion. The app shows a dismissible sidebar line for
+  each, with Show folder, until the folder is gone (`packages/app/src/arena/onedrive-callout.tsx`).
+  Until then an old copy sits in the checkout. An `info/exclude` line keeps it out of git and
+  `isLocalStateEntry` keeps it out of the ignored-content copy, both by the `<ms>` name, or it would
+  land in a battle's base. Contestant sandboxes block `<checkout>/.agent-duel-old-*` like
+  `.agent-duel`: the copy holds earlier battles' worktrees, the losers' included, and the checkout
+  around it is readable.
 - **Orphans.** State inside a checkout goes when the checkout does; fallback state stays after the
   project is deleted or moved, with its worktrees' `node_modules` copies. At each start the engine
   marks a fallback whose checkout is missing and deletes it at the first start a week or more later
   (`worktree/onedrive/orphans.ts`). The week spares a folder renamed and back, or a project restored from the Recycle Bin, a rebuild
-  of every chat's worktrees. A missing drive starts no clock, and a chat still working in the
-  checkout holds the delete. Only Arena's rebuildable entries go: New worktree worktrees and
-  anything else stay, with the folder around them. Archiving a chat already deletes its worktrees.
+  of every chat's worktrees. A missing drive starts no clock, a chat still working in the checkout
+  holds the delete, and a state it cannot list is left for the next start. Only Arena's rebuildable
+  entries go: New worktree worktrees and anything else stay, with the folder around them. Archiving a chat already deletes its worktrees.
 
 A synced folder is ReadOnly, and git's `rmdir` does not clear the bit, so on Windows both the engine
 and the daemon delete a worktree with Node's `rm` and then run `git worktree prune` instead of

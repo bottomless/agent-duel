@@ -58,7 +58,8 @@ export async function assertExternalDirectory(ctx: Tool.Context, target?: string
  * Ripgrep globs that leave the blocked directories below `cwd` out of a search started there. The
  * permission check sees only where a search starts, so a search from a parent directory would
  * otherwise list files inside a blocked one. Each glob is anchored with a leading `/`: unanchored, a
- * one-segment path matches that name at any depth.
+ * one-segment path matches that name at any depth. A `*` stays a wildcard, as it is in the
+ * permission rule: an Arena sandbox blocks a checkout's OneDrive old copies by one pattern.
  */
 export function excludedBelow(cwd: string, blocked: readonly string[] | undefined): string[] {
   return (blocked ?? []).flatMap((directory) => {
@@ -69,7 +70,7 @@ export function excludedBelow(cwd: string, blocked: readonly string[] | undefine
       relative
         .split(path.sep)
         .join("/")
-        .replace(/[\\[\]{}*?!]/g, "\\$&")
+        .replace(/[\\[\]{}?!]/g, "\\$&")
     return [anchored, `${anchored}/**`]
   })
 }
