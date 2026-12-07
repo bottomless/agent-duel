@@ -2711,6 +2711,14 @@ export const en = {
   sidebarCallout: {
     dismiss: "Dismiss",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: Agent Duel's working files moved to this PC",
+      description:
+        "OneDrive kept breaking git in Agent Duel's working files, so they now live on this PC, outside OneDrive. The old folder, {{folder}}, isn't used anymore. You can delete it; OneDrive will ask you to confirm.",
+      show: "Show folder",
+    },
+  },
   agentPlugins: {
     description:
       "Skills, commands and MCP servers from the plugins you installed in Claude Code and Codex.",

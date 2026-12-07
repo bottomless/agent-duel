@@ -297,6 +297,13 @@ export interface Interface {
    * disk back, and a delete left in the background dies with the process if it stops first.
    */
   readonly drainTrash: (root: string) => Effect.Effect<void>
+  /**
+   * Run `effect` with deletes under `directory` held: a tree discarded there is renamed into its
+   * trash and left, and no trash there is swept. For a `.agent-duel` OneDrive syncs while it moves
+   * out: deleted at full speed, its worktrees bring up OneDrive's mass-delete prompt, so the move
+   * takes the trash along into the old copy the user deletes (`worktree/onedrive/migration.ts`).
+   */
+  readonly holdingDeletes: (directory: string) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>
   readonly create: (input?: CreateInput) => Effect.Effect<Info, Error>
   readonly list: () => Effect.Effect<(Omit<Info, "branch"> & { branch?: string })[], Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<boolean, Error>
@@ -1002,14 +1009,65 @@ export const layer: Layer.Layer<
       )
     }
 
+    /** Directories `holdingDeletes` holds, with how many callers hold each. */
+    const heldDeletes = new Map<string, number>()
+    const heldKey = (directory: string) => {
+      const resolved = pathSvc.resolve(directory)
+      return process.platform === "win32" ? resolved.toLowerCase() : resolved
+    }
+    const deletesHeld = (target: string) => {
+      if (heldDeletes.size === 0) return false
+      const key = heldKey(target)
+      for (const held of heldDeletes.keys()) {
+        if (key === held || key.startsWith(`${held}${pathSvc.sep}`)) return true
+      }
+      return false
+    }
+
+    const holdingDeletes =
+      (directory: string) =>
+      <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const key = heldKey(directory)
+            heldDeletes.set(key, (heldDeletes.get(key) ?? 0) + 1)
+            return key
+          }),
+          () => effect,
+          (key) =>
+            Effect.sync(() => {
+              const count = (heldDeletes.get(key) ?? 1) - 1
+              if (count > 0) heldDeletes.set(key, count)
+              else heldDeletes.delete(key)
+            }),
+        )
+
+    /**
+     * `cleanDirectory` while deletes are held: out of the way by rename, or left where it is when
+     * it cannot be. Whoever holds the deletes takes it along. A tree already in a trash stays.
+     */
+    const holdTree = Effect.fnUntraced(function* (target: string) {
+      if (pathSvc.basename(pathSvc.dirname(target)) === TRASH_DIRNAME) return
+      if (!(yield* present(target))) return
+      yield* realTrash(trashFor(target))
+      yield* Effect.promise(() => discardTree(target))
+    })
+
     function cleanDirectory(target: string) {
+      return Effect.gen(function* () {
+        if (deletesHeld(target)) return yield* holdTree(target)
+        yield* removeTree(target)
+      })
+    }
+
+    function removeTree(target: string) {
       return Effect.tryPromise({
         try: async () => {
           const fsp = await import("fs/promises")
           const attempts = process.platform === "win32" ? 50 : 5
           for (const attempt of Array.from({ length: attempts }, (_, i) => i)) {
             try {
-              await fsp.rm(target, { recursive: true, force: true })
+              await fsp.rm(target, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
               return
             } catch (error) {
               if (attempt === attempts - 1) throw error
@@ -1058,6 +1116,8 @@ export const layer: Layer.Layer<
       yield* realTrash(trashFor(target))
       const grave = yield* Effect.promise(() => discardTree(target))
       if (!grave) return false
+      // Decided here, not in the fork: a fork that starts after the hold ends would delete it.
+      if (deletesHeld(grave)) return true
       // Nothing waits on this and nothing depends on it finishing: the path the caller wanted
       // is already free, and a delete that dies with the daemon is swept at the next start.
       yield* cleanDirectory(grave).pipe(
@@ -1106,6 +1166,7 @@ export const layer: Layer.Layer<
      */
     const drainTrashAt = Effect.fnUntraced(function* (root: string) {
       const trash = pathSvc.join(root, TRASH_DIRNAME)
+      if (deletesHeld(trash)) return
       yield* realTrash(trash).pipe(
         Effect.flatMap((usable) => (usable ? Effect.promise(() => sweepUnparked(trash)) : Effect.succeed(0))),
         Effect.flatMap((cleared) =>
@@ -1249,9 +1310,15 @@ export const layer: Layer.Layer<
         return true
       }
 
-      const removed = yield* git(["worktree", "remove", "--force", entry.path], {
-        cwd: repo,
-      })
+      // On Windows OneDrive marks the folders it syncs ReadOnly, and git's rmdir does not clear the
+      // bit, so git removes the files and fails on the folders. Delete the tree here instead (rm
+      // clears it) and let prune drop the admin entry.
+      const removed =
+        process.platform === "win32"
+          ? yield* cleanDirectory(entry.path).pipe(Effect.andThen(git(["worktree", "prune"], { cwd: repo })))
+          : yield* git(["worktree", "remove", "--force", entry.path], {
+              cwd: repo,
+            })
       if (removed.code !== 0) {
         const next = yield* git(["worktree", "list", "--porcelain"], { cwd: repo })
         if (next.code !== 0) {
@@ -1325,7 +1392,9 @@ export const layer: Layer.Layer<
           // turn does, so the caller is a user waiting on a prompt, and the tree being cleared
           // is the previous turn's — a hundred thousand files they have no reason to wait for.
           if (!(yield* discardDirectory(entry.path))) {
-            yield* git(["worktree", "remove", "--force", entry.path], { cwd: repo })
+            // ReadOnly folders from OneDrive stop git's rmdir; see `remove`.
+            if (process.platform === "win32") yield* cleanDirectory(entry.path)
+            else yield* git(["worktree", "remove", "--force", entry.path], { cwd: repo })
           }
         }
       }
@@ -1985,6 +2054,7 @@ export const layer: Layer.Layer<
       retire: (directory) => inCurrentDirectory(retire(directory)),
       sweepTrash: sweepTrashAt,
       drainTrash: drainTrashAt,
+      holdingDeletes,
       createFromInfo: (info, command) => inCurrentDirectory(createFromInfo(info, command)),
       createFromInfoAt: (info, ref, command, options) =>
         inCurrentDirectory(createFromInfoAt(info, ref, command, options)),

@@ -286,6 +286,7 @@ import {
   type AgentUpdatesService,
 } from "./session/agent-updates/agent-updates-service.js";
 import { areEquivalentPaths, expandTilde } from "../utils/path.js";
+import { oldLocalStateCopiesIn } from "../utils/local-state-fallback.js";
 import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
@@ -3433,8 +3434,34 @@ export class Session {
         return this.handleArenaEnvironmentsTrimRequest(msg);
       case "arena.environments.get_status.request":
         return this.handleArenaEnvironmentsStatusRequest(msg);
+      case "arena.onedrive.list_old_copies.request":
+        return this.handleArenaOneDriveOldCopiesRequest(msg);
       default:
         return undefined;
+    }
+  }
+
+  private async handleArenaOneDriveOldCopiesRequest(
+    msg: Extract<SessionInboundMessage, { type: "arena.onedrive.list_old_copies.request" }>,
+  ): Promise<void> {
+    try {
+      const roots = (await this.projectRegistry.list())
+        .filter((project) => !project.archivedAt)
+        .map((project) => project.rootPath);
+      const copies = await oldLocalStateCopiesIn(roots);
+      this.emit({
+        type: "arena.onedrive.list_old_copies.response",
+        payload: { requestId: msg.requestId, copies, error: null },
+      });
+    } catch (error) {
+      this.emit({
+        type: "arena.onedrive.list_old_copies.response",
+        payload: {
+          requestId: msg.requestId,
+          copies: null,
+          error: getErrorMessageOr(error, "Old OneDrive copies could not be listed"),
+        },
+      });
     }
   }
 

@@ -2747,6 +2747,14 @@ export const es: TranslationResources = {
   sidebarCallout: {
     dismiss: "Despedir",
   },
+  oneDrive: {
+    oldCopyCallout: {
+      title: "{{project}}: los archivos de trabajo de Agent Duel ahora están en este equipo",
+      description:
+        "OneDrive rompía git en los archivos de trabajo de Agent Duel, así que ahora están en este equipo, fuera de OneDrive. La carpeta antigua, {{folder}}, ya no se usa. Puedes eliminarla; OneDrive te pedirá que lo confirmes.",
+      show: "Mostrar carpeta",
+    },
+  },
   agentPlugins: {
     description:
       "Habilidades, comandos y servidores MCP de los plugins que instalaste en Claude Code y Codex.",

@@ -46,6 +46,7 @@ import type {
   ArenaComparisonDiff,
   ArenaComparisonFileDiff,
   ArenaEnvironmentStatus,
+  ArenaOneDriveOldCopy,
   ArenaEnvironmentTrim,
   ArenaReplyTarget,
   ArenaSingleAgentVote,
@@ -4308,6 +4309,18 @@ export class DaemonClient {
       });
     if (!payload.status) throw new Error(payload.error ?? "Storage status is unavailable");
     return payload.status;
+  }
+
+  /** Old `.agent-duel` copies OneDrive checkouts kept when their state moved to this PC. */
+  async listArenaOneDriveOldCopies(requestId?: string): Promise<ArenaOneDriveOldCopy[]> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.onedrive.list_old_copies.response">({
+        requestId,
+        message: { type: "arena.onedrive.list_old_copies.request" },
+      });
+    if (!payload.copies)
+      throw new Error(payload.error ?? "Old OneDrive copies could not be listed");
+    return payload.copies;
   }
 
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {

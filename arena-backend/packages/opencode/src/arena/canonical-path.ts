@@ -237,8 +237,12 @@ async function transcript<T>(
  * `~` or `$HOME`. The pool's own directory, which names no slot, is left as it is.
  */
 function arenaReferences(input: ArenaRoots): (text: string) => string {
-  const pool = isolatedRoot(input.canonical).slice(input.canonical.length)
+  const poolRoot = isolatedRoot(input.canonical)
   const flags = WINDOWS ? "gi" : "g"
+  // A checkout whose state moved out of OneDrive keeps its pool under `%LOCALAPPDATA%`, not inside
+  // the checkout; its slots are spelled from the pool's own path (`onedrive/fallback.ts`).
+  if (!fold(poolRoot).startsWith(fold(input.canonical) + "/")) return relocatedArenaReferences(input, poolRoot, flags)
+  const pool = poolRoot.slice(input.canonical.length)
   // Each spelling of the checkout is replaced by the checkout in that spelling, so a path Git Bash
   // printed stays one Git Bash can use.
   const slots = [input.canonical, ...bashSpellings(input.canonical)].map((canonical, index) => {
@@ -266,6 +270,43 @@ function arenaReferences(input: ArenaRoots): (text: string) => string {
     temps.reduce(
       (value, temp) => value.replace(temp, () => "$TMPDIR"),
       slots.reduce((value, slot) => slot(value), text),
+    )
+}
+
+/**
+ * `arenaReferences` for a pool outside the checkout: each spelling of the pool's own path, with a
+ * slot after it, becomes the checkout in the matching spelling.
+ */
+function relocatedArenaReferences(input: ArenaRoots, poolRoot: string, flags: string): (text: string) => string {
+  const slotName = `${SLASH}${SLOT_PATH_PATTERN.replaceAll("/", SLASH)}(\\.git)?(?![\\w-])`
+  const replacer = (spellings: readonly string[], canonical: string) => {
+    const slot = new RegExp(`(?:${spellings.join("|")})${slotName}`, flags)
+    const git = `${canonical}${WINDOWS && canonical.includes("\\") ? "\\" : "/"}.git`
+    return (text: string) => text.replace(slot, (_match, host?: string) => (host ? git : canonical))
+  }
+  const home = input.home
+  const underHome = home !== undefined && fold(poolRoot).startsWith(fold(home) + "/")
+  const native = replacer(
+    [
+      privateOptional(poolRoot),
+      ...(underHome
+        ? ["~", "\\$HOME", "\\$\\{HOME\\}"].map((spelling) => spelling + pathPattern(poolRoot.slice(home.length)))
+        : []),
+    ],
+    input.canonical,
+  )
+  // Git Bash spells both paths from their drive; the checkout's drive spelling is its last one.
+  const bashCanonical = bashSpellings(input.canonical).at(-1)
+  const bash = bashCanonical
+    ? bashSpellings(poolRoot).map((spelling) => replacer([privateOptional(spelling)], bashCanonical))
+    : []
+  const temps = [input.temp, ...bashSpellings(input.temp)].map(
+    (temp) => new RegExp(`${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`, flags),
+  )
+  return (text) =>
+    temps.reduce(
+      (value, temp) => value.replace(temp, () => "$TMPDIR"),
+      [native, ...bash].reduce((value, slot) => slot(value), text),
     )
 }
 

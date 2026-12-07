@@ -1,5 +1,5 @@
 import path from "path"
-import { LOCAL_STATE_DIRNAME } from "@/worktree/layout"
+import { isLocalStateEntry } from "@/worktree/layout"
 import type { Worktree } from "@/worktree"
 
 /**
@@ -17,7 +17,7 @@ export function parseIgnoredPaths(output: string): readonly string[] {
         .map((entry) => entry.trim().replace(/\/+$/, ""))
         .filter((entry) => entry.length > 0)
         .filter((entry) => entry !== ".git" && !entry.startsWith(".git/"))
-        .filter((entry) => entry !== LOCAL_STATE_DIRNAME && !entry.startsWith(`${LOCAL_STATE_DIRNAME}/`)),
+        .filter((entry) => !isLocalStateEntry(entry)),
     ),
   )
   return roots.filter((entry) => !roots.some((other) => other !== entry && entry.startsWith(`${other}/`)))

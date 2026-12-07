@@ -1,6 +1,7 @@
-import { mkdir, readdir, rename, rm } from "fs/promises"
+import { mkdir, readdir, rm } from "fs/promises"
 import path from "path"
 import { randomUUID } from "crypto"
+import { renameRetrying } from "./rename-retry"
 
 /**
  * Where discarded trees wait to be deleted, relative to the directory they came from.
@@ -33,7 +34,9 @@ export async function discardTree(target: string, trash = trashFor(target)): Pro
   const grave = path.join(trash, `${path.basename(target)}-${randomUUID()}`)
   try {
     await mkdir(trash, { recursive: true })
-    await rename(target, grave)
+    // A second's worth of retries: Defender, the indexer or OneDrive often hold a file just written,
+    // and the fallback is deleting the whole tree while the caller waits.
+    await renameRetrying(target, grave, { attempts: 10 })
     return grave
   } catch {
     return undefined
@@ -51,7 +54,12 @@ export async function sweepTrash(trash: string): Promise<number> {
   const entries = await readdir(trash).catch(() => [] as string[])
   let cleared = 0
   for (const entry of entries) {
-    const removed = await rm(path.join(trash, entry), { recursive: true, force: true }).then(
+    const removed = await rm(path.join(trash, entry), {
+      recursive: true,
+      force: true,
+      maxRetries: 3,
+      retryDelay: 100,
+    }).then(
       () => true,
       () => false,
     )

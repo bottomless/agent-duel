@@ -1,5 +1,14 @@
 import { describe, expect, test } from "bun:test"
-import { battleWriteEstimate, isDiskFull, objectBytesFromCount, trackedBytesFromListing } from "@/arena/disk-space"
+import { mkdtemp, rm, statfs } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import {
+  battleWriteEstimate,
+  freeBytes,
+  isDiskFull,
+  objectBytesFromCount,
+  trackedBytesFromListing,
+} from "@/arena/disk-space"
 
 describe("isDiskFull", () => {
   test("recognises a full disk from Node, git, SQLite and Windows, however deep the cause", () => {
@@ -53,5 +62,22 @@ describe("battle size", () => {
     expect(battleWriteEstimate({ worktrees: 2, cloned: true, ...sizes })).toBe(200)
     expect(battleWriteEstimate({ worktrees: 3, cloned: false, ...sizes })).toBe(3 * 11_100)
     expect(battleWriteEstimate({ worktrees: 0, cloned: false, ...sizes })).toBe(0)
+  })
+})
+
+describe("freeBytes", () => {
+  test("measures a folder that is not there yet on its nearest existing parent's volume", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "free-space-"))
+    try {
+      const stats = await statfs(directory)
+      const expected = Number(stats.bavail) * Number(stats.bsize)
+      // A pool is measured before its first battle creates it; statfs alone fails there.
+      const measured = await freeBytes(join(directory, "state", "worktrees", "_spares"))
+      expect(measured).toBeNumber()
+      // Other processes write to the same volume between the two readings.
+      expect(Math.abs(measured! - expected)).toBeLessThan(1_000_000_000)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 })

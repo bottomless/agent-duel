@@ -1,4 +1,5 @@
 import { statfs } from "fs/promises"
+import { dirname } from "path"
 
 /**
  * Disk space around a battle.
@@ -78,12 +79,26 @@ export function battleWriteEstimate(input: {
   return input.worktrees * perWorktree
 }
 
-/** Free bytes on the volume a path is on, or undefined when the platform cannot say. */
+/**
+ * Free bytes on the volume that holds, or will hold, `path`, or undefined when the platform cannot
+ * say. A folder that is not there yet, such as a chat's pool before its first battle, is measured
+ * at its nearest existing parent: `statfs` fails on a missing path.
+ */
 export async function freeBytes(path: string) {
-  return statfs(path).then(
+  const existing = await existingParent(path)
+  if (existing === undefined) return undefined
+  return statfs(existing).then(
     (stats) => Number(stats.bavail) * Number(stats.bsize),
     () => undefined,
   )
+}
+
+/** `path` itself when it exists, else its nearest parent that does. */
+export async function existingParent(path: string): Promise<string | undefined> {
+  for (let current = path; ; current = dirname(current)) {
+    if (await statfs(current).then(Boolean, () => false)) return current
+    if (dirname(current) === current) return undefined
+  }
 }
 
 export * as ArenaDiskSpace from "./disk-space"
