@@ -165,8 +165,8 @@ transcript; a reader of the whole record renders for each of them.
 The daemon supplies the resolved account when opening a stream. A first watch
 can create or claim a Git-backed chat, so it must preserve the ownership contract in
 [data-model.md](data-model.md) without an extra transcript read. Recheck canonical checkout availability when an existing
-chat opens a stream. While blocked, the stream’s existing maintenance timer checks for
-a filesystem repair once a second and publishes recovery without rereading transcripts.
+chat opens a stream. While blocked, the stream’s discovery pass checks for a filesystem
+repair and publishes recovery without rereading transcripts.
 An ordinary chat in a folder without Git has no battle to watch. Leave it without a battle
 disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
 battle still reports stream failures when its repository becomes unavailable.
@@ -183,7 +183,8 @@ turn into one SQLite write per token. Control state does not reread transcripts:
 subscribe's full read checks the transcript for a frontier rating a stopped engine left unsettled,
 since a turn's end settles its own. A run's writes and its permission and status events wake only
 its chat's streams, because every woken stream rereads its control state. Service discovery runs
-separately about once a second and publishes changes.
+separately and publishes changes. It runs once a second while the chat does something and backs off
+to every 2 s, then 4 s, while it is quiet; another chat's battle does not count.
 
 The stream carries a generation and increasing sequence. Ignore duplicates;
 resynchronize on a gap, invalid text offset, disconnect or overflow. Version one

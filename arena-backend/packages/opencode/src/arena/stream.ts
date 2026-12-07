@@ -185,7 +185,8 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           for (const [id, held] of bootstrap) if (held.turnID !== turnID) drop(id)
         }
         function capture(event: LiveNotification) {
-          active = true
+          // The feed carries every battle in the engine; only this chat's own keep discovery quick.
+          if (event.turnID === currentTurn) active = true
           if (overflow) return
           if (!building && event.turnID !== currentTurn) return
           if (building) {
