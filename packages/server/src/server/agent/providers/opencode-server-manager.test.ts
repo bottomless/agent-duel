@@ -23,6 +23,7 @@ import type { AgentClient } from "../agent-sdk-types.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
   ENGINE_EXIT_REPORT_DELAY_MS,
+  ENGINE_STDERR_TAIL_CHARACTERS,
   OpenCodeServerManager,
   resolveOpenCodeServerLaunch,
   type OpenCodeCommandPrefixResolver,
@@ -990,6 +991,35 @@ describe("OpenCodeServerManager generations", () => {
     await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
     expect(runtime.terminatedPorts).toEqual([4496]);
     expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
+  });
+
+  test("an engine crash carries its stderr whole: split characters and an uncut first line", async () => {
+    vi.useFakeTimers();
+    const { manager, runtime } = createTestManager([4497], { autoAnnounce: false });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4497);
+    child.announceListening();
+    const acquired = await pending;
+
+    // Exactly as long as the tail's cap, so nothing was cut. The second line's "ı" is two bytes,
+    // and the first chunk ends between them.
+    const first = "panic: out of memory";
+    const second = `at C:\\Users\\Kullanıcı\\${"z".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 23)}`;
+    const stderr = Buffer.from(`${first}\n${second}`);
+    expect(stderr.toString()).toHaveLength(ENGINE_STDERR_TAIL_CHARACTERS);
+    const split = stderr.indexOf("ı") + 1;
+    child.stderr.emit("data", stderr.subarray(0, split));
+    child.stderr.emit("data", stderr.subarray(split));
+    child.exitNormally(1);
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(expect.anything(), {
+      sections: [{ title: "engine stderr", lines: [first, second] }],
+      logPaths: [resolveEngineLogPath()],
+    });
+    await acquired.release();
+    await manager.shutdown();
   });
 
   test("dedicated starts wait for an ongoing upgrade before spawning", async () => {

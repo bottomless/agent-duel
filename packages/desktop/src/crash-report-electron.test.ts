@@ -35,6 +35,12 @@ function metric(type: string, megabytes: number, extra: Record<string, unknown> 
   };
 }
 
+function gpuInfoUpdate(): () => void {
+  const listener = mocks.on.mock.calls.find(([event]) => event === "gpu-info-update")?.[1];
+  if (typeof listener !== "function") throw new Error("no gpu-info-update listener");
+  return listener;
+}
+
 afterEach(() => {
   vi.useRealTimers();
   Reflect.deleteProperty(process, "getSystemMemoryInfo");
@@ -71,6 +77,7 @@ test("a crash report carries Electron's processes, the sample before the crash, 
   await vi.waitFor(() =>
     expect(describeElectronState().lines).toContainEqual(expect.stringMatching(/^gpu: 0x/)),
   );
+  gpuInfoUpdate()();
   // The GPU process dies; only the sample remembers it.
   mocks.metrics = [metric("Browser", 200)];
 
@@ -89,24 +96,26 @@ test("a crash report carries Electron's processes, the sample before the crash, 
 test("a report written before the GPU reports does not read Chromium's software defaults", async () => {
   vi.resetModules();
   const fresh = await import("./crash-report-electron.js");
-  mocks.gpuInfo = new Promise(() => undefined);
-  mocks.features = { gpu_compositing: "disabled_software" };
+  // Basic GPU info arrives at once; the feature status still reads as Chromium's defaults.
+  mocks.gpuInfo = { gpuDevice: [{ active: true, vendorId: 0x10de, deviceId: 0x2484 }] };
+  mocks.features = { gpu_compositing: "disabled_software", rasterization: "disabled_software" };
   mocks.metrics = [metric("Browser", 200)];
   mocks.on.mockClear();
 
   fresh.startElectronStateSampling();
+  await vi.waitFor(() =>
+    expect(fresh.describeElectronState().lines).toContain("gpu: 0x10de:0x2484 (active)"),
+  );
 
   const early = fresh.describeElectronState().lines;
-  expect(early).toContain("gpu: not reported yet");
-  expect(early).not.toContainEqual(expect.stringMatching(/^gpu features/));
+  expect(early).toContain("gpu features: not reported yet");
+  expect(early).not.toContainEqual(expect.stringMatching(/^gpu features (off|degraded)/));
 
-  mocks.features = { gpu_compositing: "enabled" };
-  const update = mocks.on.mock.calls.find(([event]) => event === "gpu-info-update")?.[1];
-  update?.();
-
-  const later = fresh.describeElectronState().lines;
-  expect(later).toContain("gpu features: hardware accelerated");
-  expect(later).not.toContain("gpu: not reported yet");
+  // A GPU that falls back to software after it reports is described as it is.
+  gpuInfoUpdate()();
+  expect(fresh.describeElectronState().lines).toContain(
+    "gpu features degraded: gpu_compositing disabled_software, rasterization disabled_software",
+  );
 });
 
 test("an Apple silicon GPU is named by its chip", async () => {
@@ -122,6 +131,7 @@ test("an Apple silicon GPU is named by its chip", async () => {
     webnn: "disabled_off",
   };
   mocks.metrics = [metric("Browser", 200)];
+  mocks.on.mockClear();
 
   fresh.startElectronStateSampling();
 
@@ -130,5 +140,6 @@ test("an Apple silicon GPU is named by its chip", async () => {
       `gpu: 0x106b:0x0000 ${os.cpus()[0].model} (active)`,
     ),
   );
+  // The GPU reported before the listener was added; its compositing says so.
   expect(fresh.describeElectronState().lines).toContain("gpu features: hardware accelerated");
 });

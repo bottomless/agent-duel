@@ -5,6 +5,7 @@ import { stat } from "node:fs/promises";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
+import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import type { Logger } from "pino";
 import type { GetArenaDaemonUrls } from "../../../arena/daemon-urls.js";
@@ -69,10 +70,11 @@ const ENGINE_STDERR_TAIL_LINES = 40;
  */
 export const ENGINE_EXIT_REPORT_DELAY_MS = 2_000;
 
-export function stderrTailLines(tail: string): string[] {
+/** The engine's last stderr lines. `cut` says the tail lost its start to the cap. */
+export function stderrTailLines(tail: string, cut: boolean): string[] {
   const lines = stripVTControlCharacters(tail).split(/\r?\n/);
-  // A tail cut at its cap starts mid-line. Cut on a line break, its first piece is empty.
-  if (tail.length >= ENGINE_STDERR_TAIL_CHARACTERS) lines.shift();
+  // A cut tail starts mid-line. Cut on a line break, its first piece is empty.
+  if (cut) lines.shift();
   return lines.filter((line) => line.trim().length > 0).slice(-ENGINE_STDERR_TAIL_LINES);
 }
 
@@ -692,6 +694,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     // The end of stderr, where a crashing engine writes its last words; `stderrBuffer` keeps the
     // start for startup errors.
     let stderrTail = "";
+    let stderrCut = false;
+    // A chunk can end inside a multi-byte character, so stderr decodes as one stream.
+    const stderrDecoder = new StringDecoder("utf8");
     let stdoutBuffer = "";
     let upgradeDetected = false;
     let backgroundImport = false;
@@ -808,9 +813,12 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
       });
 
       serverProcess.stderr?.on("data", (data: Buffer) => {
-        const output = data.toString();
+        const output = stderrDecoder.write(data);
+        if (output.length === 0) return;
         stderrBuffer = appendCapped(stderrBuffer, output);
-        stderrTail = (stderrTail + output).slice(-ENGINE_STDERR_TAIL_CHARACTERS);
+        const tail = stderrTail + output;
+        stderrCut ||= tail.length > ENGINE_STDERR_TAIL_CHARACTERS;
+        stderrTail = tail.slice(-ENGINE_STDERR_TAIL_CHARACTERS);
         this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
       });
 
@@ -851,7 +859,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
             // Its last stderr leads, since the daemon log's tail may have moved past it; what it
             // was doing is in its own log.
             reportCrash(crash, {
-              sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail) }],
+              sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail, stderrCut) }],
               logPaths: [resolveEngineLogPath()],
             });
           }, ENGINE_EXIT_REPORT_DELAY_MS).unref();

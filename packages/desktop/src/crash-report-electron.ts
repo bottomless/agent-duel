@@ -26,8 +26,9 @@ const gpuInfoSchema = z.object({
 type GpuDevice = NonNullable<z.infer<typeof gpuInfoSchema>["gpuDevice"]>[number];
 
 let gpuLines: string[] = [];
-// Until the GPU process reports, Chromium's feature status reads as software
-// rendering, so a report written that early would blame a GPU that is fine.
+// Until the GPU process reports, Chromium's feature status reads as software rendering, so a
+// report written that early would blame a GPU that is fine. Basic GPU info does not wait for that
+// report: on an M4 it arrived 1 ms after ready, and the GPU process reported 29 ms later.
 let gpuReported = false;
 let lastSample: { readonly at: number; readonly processes: string } | null = null;
 
@@ -103,6 +104,11 @@ function describeGpuFeatures(): string {
     : "gpu features: hardware accelerated";
 }
 
+function gpuHasReported(): boolean {
+  // The report can come before the listener; GPU compositing reads enabled only after it.
+  return gpuReported || app.getGPUFeatureStatus().gpu_compositing.startsWith("enabled");
+}
+
 function gpuName(device: GpuDevice): string | undefined {
   if (device.deviceString) return device.deviceString;
   if (device.vendorId === APPLE_VENDOR_ID) return os.cpus()[0]?.model;
@@ -126,7 +132,6 @@ export function startElectronStateSampling(): void {
     void app
       .getGPUInfo("basic")
       .then((info) => {
-        gpuReported = true;
         gpuLines = describeGpuDevices(info);
         return undefined;
       })
@@ -162,7 +167,9 @@ export function describeElectronState(now = Date.now()): CrashReportSection {
           : null,
       ),
       ...gpuLines,
-      ...(gpuReported ? attempt(describeGpuFeatures) : ["gpu: not reported yet"]),
+      ...attempt(() =>
+        gpuHasReported() ? describeGpuFeatures() : "gpu features: not reported yet",
+      ),
     ],
   };
 }
