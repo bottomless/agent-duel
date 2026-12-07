@@ -169,6 +169,7 @@ describe("a contestant worktree registered in a repository of its own", () => {
 
   // Results reach the checkout loose, and a host copy copied each loose object as a file of its
   // own. Packing them must not drop one: an object without a ref may still be the engine's.
+  // Its repacks take about 7 s on Windows, past the 5 s default.
   test("is copied whole after the checkout's loose objects are packed", async () => {
     const { root, head, branch } = checkout()
     const gitDir = path.join(root, ".git")
@@ -195,7 +196,7 @@ describe("a contestant worktree registered in a repository of its own", () => {
     const { host } = await contestant(root, "agent-a", head, branch)
     expect(objects(host)).toEqual(before)
     expect(git(host, "cat-file", "-t", unreachable)).toBe("blob")
-  })
+  }, 60_000)
 
   // A checkout cloned with `--reference` or `--shared` reads its mirror's packs; copying them into
   // the checkout would make every host copy larger.
