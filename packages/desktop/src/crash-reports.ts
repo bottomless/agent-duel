@@ -33,12 +33,23 @@ const GPU_RESTARTED_REASONS: ReadonlySet<string> = new Set([
   "oom",
 ]);
 
+// The reasons whose exit code Chromium reads from waitpid on macOS and Linux. A process that never
+// started (`launch-failed`, `integrity-failure`) has Chromium's own launch result code instead.
+const WAIT_STATUS_REASONS: ReadonlySet<string> = new Set([
+  "crashed",
+  "abnormal-exit",
+  "killed",
+  "oom",
+]);
+
 /**
  * How a child process ended. Electron gives waitpid's status on macOS and Linux, so a process
  * killed by SIGKILL reads 9 and one that exited with code 3 reads 768.
  */
-function childExit(status: number): Pick<CrashInput, "exitCode" | "signal"> {
-  if (process.platform === "win32") return { exitCode: status, signal: null };
+function childExit(reason: string, status: number): Pick<CrashInput, "exitCode" | "signal"> {
+  if (process.platform === "win32" || !WAIT_STATUS_REASONS.has(reason)) {
+    return { exitCode: status, signal: null };
+  }
   const signal = status & 0x7f;
   if (signal === 0) return { exitCode: status >> 8, signal: null };
   const name = Object.entries(os.constants.signals).find(([, number]) => number === signal)?.[0];
@@ -116,7 +127,7 @@ export function startCrashReporting(): void {
       process: "window",
       kind: "exit",
       message: `A window's renderer process ended: ${details.reason}`,
-      ...childExit(details.exitCode),
+      ...childExit(details.reason, details.exitCode),
       // `killed`: another process ended it, such as macOS reclaiming memory or Activity Monitor.
       external: details.reason === "killed",
     });
@@ -127,7 +138,7 @@ export function startCrashReporting(): void {
     // app's own recovery, not something outside it ending a process.
     if (isExpectedGpuRestart(details.type)) return;
     const ended = `Electron's ${details.type} process ended: ${details.reason}${details.name ? ` (${details.name})` : ""}`;
-    const exit = childExit(details.exitCode);
+    const exit = childExit(details.reason, details.exitCode);
     let when = "";
     if (details.type === "GPU") {
       gpuExits += 1;

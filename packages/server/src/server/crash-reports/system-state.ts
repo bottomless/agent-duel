@@ -150,6 +150,12 @@ function describeMemory(platform: NodeJS.Platform): string | null {
   return `memory ${formatDuration(age)} before: ${memory}`;
 }
 
+// The packaged daemon runs the Electron binary in node mode, which sets `process.versions.electron`
+// too; only the app's main process has Electron's process type.
+function isElectronMain(): boolean {
+  return "type" in process && process.type === "browser";
+}
+
 // Each line is read on its own, so one that fails leaves the rest.
 function line(read: () => string | null): string[] {
   try {
@@ -206,7 +212,7 @@ export function describeSystemState(input: {
 }): string[] {
   const platform = input.platform ?? process.platform;
   // The process recording the crash, never the engine: the daemon records the engine's crashes.
-  const recorder = process.versions.electron ? "app" : "daemon";
+  const recorder = isElectronMain() ? "app" : "daemon";
   return [
     ...line(() => describeExitCode(input.exitCode, platform)),
     ...line(() => describeMemory(platform)),

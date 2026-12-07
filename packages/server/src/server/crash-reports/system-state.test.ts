@@ -66,6 +66,21 @@ describe("crash report system state", () => {
     expect(text).not.toContain(os.hostname());
   });
 
+  it("names the daemon run as Electron in node mode, and the app by Electron's process type", () => {
+    // The packaged daemon runs the Electron binary with ELECTRON_RUN_AS_NODE, which keeps this.
+    Object.defineProperty(process.versions, "electron", { value: "44.2.0", configurable: true });
+    try {
+      expect(describeSystemState({ home })).toContainEqual(
+        expect.stringMatching(/^daemon memory: /),
+      );
+      Object.defineProperty(process, "type", { value: "browser", configurable: true });
+      expect(describeSystemState({ home })).toContainEqual(expect.stringMatching(/^app memory: /));
+    } finally {
+      Reflect.deleteProperty(process.versions, "electron");
+      Reflect.deleteProperty(process, "type");
+    }
+  });
+
   it("reads a Mac's memory as its pressure and swap, since its free memory is always low", () => {
     const total = 16 * 1024 ** 3;
     // Two moments on one 16 GB Mac with about 300 MB free in both; Activity Monitor was green in the first.
