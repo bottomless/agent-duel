@@ -769,7 +769,9 @@ seal goes whenever its chat's warm record is written or a send takes the pair. A
 at startup is cleared, a finished turn's too, since release and eviction wait while any record is
 pending (`clearInterruptedWarmPair`). A turn that has not finished keeps its record for recovery.
 Clearing an earlier turn's record keeps the seal, which describes the next pair, and the forked
-sessions that turn's runs took over (`unusedWarmSlots`).
+sessions that turn's runs took over (`unusedWarmSlots`). Discarding a battle clears its own refresh
+record still pending the same way (`finishDiscard`), since nothing finishes that refresh after the
+discard.
 
 To keep the refresh off a send, startup recovery takes the most recently updated chat and, when it is
 idle with a ready pair and no single-agent pass since its last battle, trusts the pair from its seal

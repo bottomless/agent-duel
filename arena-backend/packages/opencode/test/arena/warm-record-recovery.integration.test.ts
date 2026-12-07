@@ -53,9 +53,13 @@ async function repository() {
  * A chat past two turns whose turns hold `records`, after a restart, with a folder in its pool.
  * Startup recovery runs before the request that opens the chat is answered. A `claimed` record is
  * the refresh its turn's send took: side a's worktree and forked session became that turn's run,
- * and side b's fork is one no run took over.
+ * and side b's fork is one no run took over. An `active` chat holds its last turn as the battle in
+ * progress, as a battle the restart cut off does.
  */
-async function restartedChat(records: Array<{ state: string; generation: number; claimed?: boolean }>) {
+async function restartedChat(
+  records: Array<{ state: string; generation: number; claimed?: boolean }>,
+  options?: { active?: boolean },
+) {
   const root = await repository()
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-warm-record-data-"))
   let store = await connectLocalStore({ directory: dataDir })
@@ -76,6 +80,7 @@ async function restartedChat(records: Array<{ state: string; generation: number;
   if ((await store.chat(chatID))?.repository.root !== root)
     throw new Error("the chat must belong to the test repository")
   await store.updateChat({ _id: chatID }, { $set: { turnCount: 2 } })
+  const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
   const turnIDs: string[] = []
   const forks: { owned?: string; spare?: string } = {}
   for (const [turnIndex, { state, generation, claimed }] of records.entries()) {
@@ -86,6 +91,7 @@ async function restartedChat(records: Array<{ state: string; generation: number;
       forks.owned = await newSession(root, "Run on side a")
       forks.spare = await newSession(root, "Warm fork on side b")
       const runWorktree = path.join(dataDir, "run-a")
+      await mkdir(runWorktree, { recursive: true })
       worktrees = {
         a: { side: "a", name: "run-a", directory: runWorktree, forkedSessionID: forks.owned, ready: true },
         b: {
@@ -107,17 +113,34 @@ async function restartedChat(records: Array<{ state: string; generation: number;
         runState: "interrupted",
       } as unknown as RunDocument)
     }
+    // The pair the control plane drew for an active battle, which a discard reveals.
+    const placement = options?.active
+      ? await json<{ assignments: Array<{ assignmentID: string }> }>(
+          await fetch("https://control.test/api/arena/assignments", {
+            method: "POST",
+            headers: { Authorization: "Bearer test-session" },
+            body: JSON.stringify({ action: "create", kind: "battle", scopeID: id }),
+          }),
+        ).then(({ assignments: [a, b] }) => ({ a, b }))
+      : {}
     await store.turns.insertOne({
       _id: id,
       chatID,
       turnIndex,
       state,
+      userPrompt: "Fix the bug.",
+      frozenBaseSHA: head,
+      comparisonState: "skipped",
+      placement,
+      runIDs: claimed ? { a: `${id}|a` } : {},
       createdAt: new Date(),
       updatedAt: new Date(),
       transitionTimestamps: { [state]: new Date() },
       warmPreparation: { generation, state: "pending", worktrees },
     } as unknown as TurnDocument)
   }
+  if (options?.active)
+    await store.updateChat({ _id: chatID }, { $set: { status: "battle_active", activeTurnID: turnIDs.at(-1) } })
   await store.close()
   store = await connectLocalStore({ directory: dataDir })
   setStoreForTest(store)
@@ -185,6 +208,29 @@ test("keeps the warm record of a turn that has not finished, since recovery may 
   const chat = await restartedChat([{ state: "awaiting_vote", generation: 0 }])
   try {
     expect((await chat.store.turn(chat.turnIDs[0]))?.warmPreparation?.state).toBe("pending")
+  } finally {
+    await chat.dispose()
+  }
+}, 60_000)
+
+// A restart while a send was still refreshing the warm pair leaves that turn's record pending, and
+// startup keeps it while the turn is unsettled. Discarding the battle then left it pending until
+// the next start, holding the chat's worktrees, since nothing finishes that refresh once it is discarded.
+test("clears the discarded battle's warm record still pending, without waiting for a restart", async () => {
+  const chat = await restartedChat([{ state: "awaiting_vote", generation: 0, claimed: true }], { active: true })
+  try {
+    const [turnID] = chat.turnIDs
+    const discarded = await arenaRequest(inProject(`/arena/turns/${turnID}/stop-resolution`, chat.root), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ resolution: "discard" }),
+    })
+    expect(discarded.status).toBe(200)
+    expect((await chat.store.turn(turnID!))?.state).toBe("discarded")
+    expect((await chat.store.turn(turnID!))?.warmPreparation).toBeUndefined()
+    // The discard removes the run's own session; the fork no run took over goes with the record.
+    expect(await chat.sessionStatus(chat.forks.spare!)).not.toBe(200)
+    expect(await chat.trim()).toMatchObject({ released: 1, kept: 0 })
   } finally {
     await chat.dispose()
   }

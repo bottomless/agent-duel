@@ -12880,6 +12880,16 @@ export const layer: Layer.Layer<
         ),
       )
       yield* promise(() => store.transitionTurn(turn._id, "discarded"))
+      // The refresh this turn's send claimed, left pending by a restart, is never finished once the
+      // battle is discarded, and release and eviction wait while it is (`warmRecordsOf`). Only the
+      // forked sessions no run took over go (`unusedWarmSlots`).
+      const discarded = yield* promise(() => store.turn(turn._id))
+      const stale = discarded?.warmPreparation
+      if (discarded && stale?.state === "pending" && stale.generation === discarded.turnIndex) {
+        const runs = yield* promise(() => store.runsForChat(chat._id))
+        yield* writeWarmRecordNow(store, { kind: "turn", turn: discarded }, undefined)
+        yield* disposeWarmSessions(unusedWarmSlots([stale], runs).map((slot) => slot.forkedSessionID))
+      }
       yield* promise(() =>
         store.completeTurn({
           chatID: chat._id,
