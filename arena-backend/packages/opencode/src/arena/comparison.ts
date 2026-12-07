@@ -3,7 +3,7 @@ import type { ComparisonDocument, UsageTotals } from "./records"
 import { backend } from "./runtime"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
 import { prepareEvidence, type ComparisonFileFact } from "./comparison-evidence"
-import { activity, BROUGHT_IN, checkFacts, checksCell, type Activity } from "./comparison-activity"
+import { activity, BROUGHT_IN, checkFacts, type Activity } from "./comparison-activity"
 
 // The service falls back to the next utility model when the first fails, so the record names the
 // first choice here and the model that answered in `resolvedModel`.
@@ -159,7 +159,7 @@ function reportInstructions(namesChat: boolean) {
     "3. A claim in an agent's answer that its patch, its command output or the computed facts contradict.",
     "4. Risk to what already exists: changed existing behavior, removed tests, shared code, data, schemas.",
     "5. Work or actions nobody asked for: extra features, new dependencies, commits, pushes, pull requests, stray files.",
-    "The app shows a Checks row built from the computed facts under your table: do not write one. Mention a check only when it decides between the results, such as one agent's check failing or still running, or one agent checking its final code while the other ran nothing, and then in the computed facts' own terms.",
+    "Mention a test, type check, lint or build only when it decides between the results, such as one agent's failing or still running, or one agent checking its final code while the other ran nothing, and then in the computed facts' own terms.",
     "Add the Both line only for a problem both results share with the request, and only when the lead does not already say it.",
     ...(namesChat
       ? [
@@ -286,23 +286,6 @@ function sideSections(name: "A" | "B", run: Activity) {
     chars: lines.join("\n").length,
     truncated: log.truncated || earlier.truncated || final.truncated || answers.some((answer) => answer.truncated),
   }
-}
-
-/**
- * The Checks row, last in the report's table, where the app colours its marks. It is computed from
- * the commands each side ran, so a row the judge wrote despite its instructions gives way to it.
- * Without a table there is nothing to attach it to, so it comes in one of its own.
- */
-function withChecks(report: string, a: Activity, b: Activity) {
-  if (a.checks.length === 0 && b.checks.length === 0) return report
-  const row = `| Checks | ${checksCell(a)} | ${checksCell(b)} |`
-  const lines = report.split("\n").filter((line) => !/^\s*\|\s*(\*\*)?checks(\*\*)?\s*\|/i.test(line))
-  const header = lines.findIndex((line) =>
-    /^\s*\|.*\|\s*(\*\*)?agent a(\*\*)?\s*\|\s*(\*\*)?agent b(\*\*)?\s*\|\s*$/i.test(line),
-  )
-  if (header === -1) return `${lines.join("\n").trimEnd()}\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n${row}`
-  const end = lines.findIndex((line, index) => index > header && !line.trim().startsWith("|"))
-  return lines.toSpliced(end === -1 ? lines.length : end, 0, row).join("\n")
 }
 
 /**
@@ -726,9 +709,8 @@ export async function generate(input: Input) {
     }
     const parsed = JSON.parse(raw) as unknown
     const content = output(parsed)
-    const titled = content && namesChat ? splitTitle(content) : { output: content }
-    if (!titled.output) throw new Error("Utility response did not contain comparison text")
-    const report = { ...titled, output: withChecks(titled.output, runA, runB) }
+    const report = content && namesChat ? splitTitle(content) : { output: content }
+    if (!report.output) throw new Error("Utility response did not contain comparison text")
     const rawUsage =
       typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>).usage

@@ -37,14 +37,13 @@ const boldParagraphs = `## What each agent did
 | New slogan text | "Dark hours. Bright cups." | "Stay dark. Drink gold." |
 | E2e test updated | Yes — assertion changed to "Bright cups" | No — assertion still expects "night shift" (will fail) |`;
 
-// A brief from the comparison prompt (arena-comparison-v17), with the Checks row the engine appends.
+// A brief from the comparison prompt (arena-comparison-v17).
 const brief = `Agent A's import skips a row with a bad date and says which; Agent B's stops at the first one.
 
 | Aspect | Agent A | Agent B |
 |---|---|---|
 | Bad date in a row | Skips it, prints "row 4: bad date" | Stops the import with a stack trace |
 | \`--dry-run\` | Prints the rows it would write | No change |
-| Checks | Tests ✓ · Types ✓ | Tests ✗ · no check after its last code edit |
 
 Both: neither handles an empty file.`;
 
@@ -56,7 +55,7 @@ function sides(report: string): SummarySides {
 }
 
 describe("parseSummaryColumns: brief", () => {
-  it("splits a brief into its lead, rows, Checks row and closing line", () => {
+  it("splits a brief into its lead, rows and closing line", () => {
     expect(parseSummaryColumns(brief)).toEqual({
       kind: "brief",
       lead: "Agent A's import skips a row with a bad date and says which; Agent B's stops at the first one.",
@@ -68,16 +67,11 @@ describe("parseSummaryColumns: brief", () => {
         },
         { aspect: "`--dry-run`", a: "Prints the rows it would write", b: "No change" },
       ],
-      checks: {
-        aspect: "Checks",
-        a: "Tests ✓ · Types ✓",
-        b: "Tests ✗ · no check after its last code edit",
-      },
       note: "Both: neither handles an empty file.",
     });
   });
 
-  it("reads a brief with no lead, no closing line and no Checks row", () => {
+  it("reads a brief with no lead and no closing line", () => {
     expect(
       parseSummaryColumns(
         "| Aspect | Agent A | Agent B |\n|---|---|---|\n| Retry | Three times | Once |",
@@ -86,22 +80,7 @@ describe("parseSummaryColumns: brief", () => {
       kind: "brief",
       lead: null,
       rows: [{ aspect: "Retry", a: "Three times", b: "Once" }],
-      checks: null,
       note: null,
-    });
-  });
-
-  it("keeps a Checks row the judge wrote above other rows as an ordinary row", () => {
-    const columns = parseSummaryColumns(
-      "Lead.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Checks | ran tests | none |\n| Copy | x | y |",
-    );
-    expect(columns).toMatchObject({
-      kind: "brief",
-      rows: [
-        { aspect: "Checks", a: "ran tests", b: "none" },
-        { aspect: "Copy", a: "x", b: "y" },
-      ],
-      checks: null,
     });
   });
 

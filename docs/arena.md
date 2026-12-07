@@ -338,8 +338,7 @@ Everything about one side sits under that side, and only what is about both span
 column opens with a hairline. The summary's lead spans the columns, being about both; each row of
 the differences table puts each side's value under that side's answer (`summary-columns.ts`), each
 row one cell with the aspect above the value: beside it, a fixed label column left a narrow answer's
-value a few words wide. The Checks row comes last, its ✓ and ✗ in the status colours, and the
-`Both:` line spans the width again under the table, muted. A report from before the brief has a
+value a few words wide. The `Both:` line spans the width again under the table, muted. A report from before the brief has a
 sentence per side in place of the lead, each under its side. The summary stacks A's part above B's
 exactly when the answers stack, which it works out from its own width (`summaryColumnsStacked` in
 `battle-layout.ts`); a shown battle wraps its answers on a different rule and sets its own
@@ -363,18 +362,17 @@ The judge writes a brief (`arena/comparison.ts`): a lead of at most 25 words on 
 likely to change the vote, a table of one to three differences, and a `Both:` line only for a
 problem both results share. About 4 in 10 voters open neither Changes nor a file before voting,
 and the report it replaced opened on a recap of work both agents did, a median of 179 words, which
-buried what decided the battle. The engine then adds the Checks row to the table (`checksCell` in
-`arena/comparison-activity.ts`): each kind of check's last run with ✓ or ✗, computed from the
-commands, because most of the judge's errors were about what the agents ran. A result the engine
-cannot read shows as "ran" with no mark: readers took "?" for a failure. A command that runs
-several checks, such as `npm run lint && npm test`, has one output and one exit code, so each check
-gets only its own part of them (`settle`): a lint failure must not mark the tests it stopped before
-as failed. A check whose part cannot be found shows "ran", and one the chain never reached is left
-out. "Never ran: program missing" means the shell or interpreter found no such program or script,
-not that a check reported a missing module. Whether the code changed
-after the last check is one flag for the side, not one per kind, because a composite command such
-as `pnpm verify` covers more kinds than it names. "No checks found in its commands" means none was
-recognised, not that none ran: an ad hoc script is not a check. Show it whole unless it exceeds a screen of the card, when
+buried what decided the battle. Do not add a row of check results under the table; the owner
+turned it down. A test, type check, lint or build appears only as one of the differences, when it
+decides between the results. The judge gets each kind of check's last result as a computed fact
+(`checkFacts` in `arena/comparison-activity.ts`), because most of its errors were about what the
+agents ran. A command that runs several checks, such as `npm run lint && npm test`, has one output
+and one exit code, so each check gets only its own part of them (`settle`): a lint failure must not
+mark the tests it stopped before as failed. A check whose part cannot be found has an unclear
+result, and one the chain never reached is left out. A missing program means the shell or
+interpreter found no such program or script, not that a check reported a missing module. Whether
+the code changed after the last check is one fact for the side, not one per kind, because a
+composite command such as `pnpm verify` covers more kinds than it names. Show it whole unless it exceeds a screen of the card, when
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
 Markdown one; the columns once skipped the fold and a long report pushed the vote out of view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that

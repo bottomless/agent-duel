@@ -1,8 +1,7 @@
 /**
  * A side's turn as the difference summary reads it: a short log of what it did, its answers, and
  * facts computed from the commands it ran (each kind of check's last result, git actions, commands
- * still running). The judge weighs them against the patches, and the Checks row under its report is
- * built from them, so a voter sees which checks each side ran without the judge restating them.
+ * still running). The judge weighs them against the patches.
  */
 
 export type CheckKind = "tests" | "types" | "lint" | "build" | "check"
@@ -83,13 +82,6 @@ export interface Activity {
 }
 
 const ORDER: readonly CheckKind[] = ["tests", "types", "lint", "build", "check"]
-const NAMES: Record<CheckKind, string> = {
-  tests: "Tests",
-  types: "Types",
-  lint: "Lint",
-  build: "Build",
-  check: "Other checks",
-}
 
 // A check is recognised by the program a command segment runs, never by a word anywhere in it:
 // `test -x node_modules/.bin/vitest` or a heredoc that writes `test_*.py` is not a check. The package
@@ -1010,37 +1002,6 @@ export function checkFacts(run: Activity) {
       ? []
       : [fresh ? "a check ran after its last code edit" : "no check ran after its last code edit"]),
   ]
-}
-
-/**
- * The side's cell of the Checks row: a mark per kind of check from its last run, the kinds whose
- * program was missing, and a flag when no check ran after its last code edit. A result it cannot
- * read keeps its kind without a mark: graders read "Build ?" as a failure, and a missing Build as a
- * build never run.
- */
-export function checksCell(run: Activity) {
-  const ran = ranChecks(run)
-  const never = ORDER.filter(
-    (kind) =>
-      run.checks.some((check) => check.kind === kind && neverRan(check.result)) &&
-      !ran.some((check) => check.kind === kind),
-  ).map((kind) => `${NAMES[kind]} never ran: program missing`)
-  if (ran.length === 0) {
-    if (never.length > 0) return never.join(" · ")
-    return run.commands > 0 ? "No checks found in its commands" : "Ran no commands"
-  }
-  const marks = ORDER.flatMap((kind) => {
-    const last = ran.findLast((check) => check.kind === kind)
-    if (!last) return []
-    const value = verdict(last)
-    if (value === "passed") return [`${NAMES[kind]} ✓`]
-    if (value === "failed" || value === "exit") return [`${NAMES[kind]} ✗`]
-    if (value === "running") return [`${NAMES[kind]} still running`]
-    if (value === "stopped") return [`${NAMES[kind]} stopped`]
-    return [`${NAMES[kind]} ran`]
-  })
-  const fresh = checkedLastEdit(run, ran)
-  return [...marks, ...never, ...(fresh === false ? ["no check after its last code edit"] : [])].join(" · ")
 }
 
 /**
