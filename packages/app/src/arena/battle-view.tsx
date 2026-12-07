@@ -32,6 +32,7 @@ import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { ARENA_MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { MessageOuterSpacingProvider, UserMessage } from "@/components/message";
+import { ArenaBattleDiskCallout } from "./readiness-strip";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ArenaRunThread } from "./run-thread";
 import { ArenaWorkingInRow } from "./working-in-row";
@@ -1010,6 +1011,7 @@ export function ArenaBattleView({
           </View>
         </View>
       </View>
+      <ArenaBattleDiskCallout snapshot={snapshot} />
       {settingUp ? (
         <BattleReadingColumn>
           <ArenaTransitionTimeline phase="setup" turn={turn} />
