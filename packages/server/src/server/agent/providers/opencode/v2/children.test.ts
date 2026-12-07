@@ -56,20 +56,26 @@ describe("OpenCode v2 child presentation", () => {
 
   test("publishes changed child facts on live events even when its timestamp is unchanged", async () => {
     const { children, child, upserts } = setup();
-    await children.observe({ id: "created", created: 1, type: "session.created", data: child });
-    child.model = { providerID: "test", id: "next-model", variant: "low" };
-    child.tokens.output += 1200;
-    await children.observe({
-      id: "finished",
-      created: 2,
-      type: "session.execution.succeeded",
-      durable: { aggregateID: "child", seq: 1, version: 1 },
-      data: { sessionID: "child" },
-    });
-    expect(upserts().map((event) => event.subtitle)).toEqual([
-      "worker · worker-model · Extra High · 18.8k tokens",
-      "worker · next-model · Low · 20k tokens",
-    ]);
+    try {
+      children.enqueue({ id: "created", created: 1, type: "session.created", data: child });
+      await expect.poll(() => upserts()).toHaveLength(1);
+      child.model = { providerID: "test", id: "next-model", variant: "low" };
+      child.tokens.output += 1200;
+      children.enqueue({
+        id: "finished",
+        created: 2,
+        type: "session.execution.succeeded",
+        durable: { aggregateID: "child", seq: 1, version: 1 },
+        data: { sessionID: "child" },
+      });
+      await expect.poll(() => upserts()).toHaveLength(2);
+      expect(upserts().map((event) => event.subtitle)).toEqual([
+        "worker · worker-model · Extra High · 18.8k tokens",
+        "worker · next-model · Low · 20k tokens",
+      ]);
+    } finally {
+      children.close();
+    }
   });
 
   test("keeps available agent information before a child has a model or token usage", async () => {
@@ -226,7 +232,7 @@ test("a streaming child's deltas reread its transcript on a timer, not a full re
     await children.reconcile("session");
     const tracked = { ...calls };
     for (let ordinal = 0; ordinal < 50; ordinal++)
-      await children.observe({
+      children.enqueue({
         id: `delta-${ordinal}`,
         created: ordinal,
         type: ordinal % 2 ? "session.text.delta" : "session.reasoning.delta",
@@ -238,17 +244,113 @@ test("a streaming child's deltas reread its transcript on a timer, not a full re
       .toBe(tracked.messages + 1);
     expect({ ...calls, messages: tracked.messages }).toEqual(tracked);
     // Anything else still reconciles the child right away: permissions, forms and run state.
-    await children.observe({
+    children.enqueue({
       id: "asked",
       created: 60,
       type: "session.execution.succeeded",
       durable: { aggregateID: "child", seq: 1, version: 1 },
       data: { sessionID: "child" },
     });
-    expect(calls.get).toBe(tracked.get + 1);
+    await expect.poll(() => calls.get).toBe(tracked.get + 1);
     expect(calls.permissions).toBe(tracked.permissions + 1);
     expect(calls.active).toBe(tracked.active + 1);
   } finally {
     children.close();
   }
+});
+
+test("reconciles a burst of child events once, off the event reader, from the transcript's tail", async () => {
+  const harness = new V2Harness();
+  const child: SessionInfo = { ...harness.info, id: "child", parentID: "session", title: "Worker" };
+  let getCalls = 0;
+  const messageCalls: Array<{ order?: string; cursor?: string }> = [];
+  harness.api.session.list = async (input) => ({
+    data: input?.parentID === "session" ? [child] : [],
+    cursor: {},
+  });
+  harness.api.session.get = async () => {
+    getCalls += 1;
+    return child;
+  };
+  const list = harness.api.message.list;
+  harness.api.message.list = async (input, options) => {
+    messageCalls.push({ order: input.order, cursor: input.cursor });
+    return list(input, options);
+  };
+  harness.history.push({ id: "c-prompt", type: "user", text: "Work", time: { created: 1 } });
+  const events: AgentStreamEvent[] = [];
+  const children = new SessionChildren({
+    client: () => harness.api,
+    id: "session",
+    emit: (event) => events.push(event),
+    reconcilePermissions: async () => {},
+  });
+  try {
+    await children.reconcile("session");
+    getCalls = 0;
+    messageCalls.length = 0;
+    harness.history.push({
+      id: "c-msg-1",
+      type: "assistant",
+      agent: "worker",
+      model: { providerID: "test", id: "model" },
+      time: { created: 10 },
+      content: [{ type: "text", text: "hello world" }],
+    });
+    for (let i = 0; i < 40; i++)
+      children.enqueue({
+        id: `tool-${i}`,
+        created: 10 + i,
+        type: "session.tool.updated",
+        data: { sessionID: "child", assistantMessageID: "c-msg-1" },
+      } as never);
+    // Enqueue returns at once; the burst becomes one reconcile.
+    expect(getCalls).toBe(0);
+    await expect.poll(() => getCalls).toBe(1);
+    await expect
+      .poll(() =>
+        events.some(
+          (event) =>
+            event.type === "provider_subagent" &&
+            event.event.type === "timeline" &&
+            event.event.item.type === "assistant_message" &&
+            event.event.item.text === "hello world",
+        ),
+      )
+      .toBe(true);
+    expect(messageCalls).toEqual([{ order: "desc", cursor: undefined }]);
+  } finally {
+    children.close();
+  }
+});
+
+test("closing drops queued child reconciliations", async () => {
+  const harness = new V2Harness();
+  const child: SessionInfo = { ...harness.info, id: "child", parentID: "session" };
+  let getCalls = 0;
+  harness.api.session.list = async (input) => ({
+    data: input?.parentID === "session" ? [child] : [],
+    cursor: {},
+  });
+  harness.api.session.get = async () => {
+    getCalls += 1;
+    return child;
+  };
+  const children = new SessionChildren({
+    client: () => harness.api,
+    id: "session",
+    emit: () => {},
+    reconcilePermissions: async () => {},
+  });
+  await children.reconcile("session");
+  children.enqueue({
+    id: "done",
+    created: 1,
+    type: "session.execution.succeeded",
+    durable: { aggregateID: "child", seq: 1, version: 1 },
+    data: { sessionID: "child" },
+  });
+  children.close();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(getCalls).toBe(0);
 });

@@ -43,7 +43,7 @@ import {
   type DeferredSelection,
 } from "./configuration.js";
 import { commands } from "./commands.js";
-import { messages } from "./history.js";
+import { messages, syncTailMessages } from "./history.js";
 import { SessionPermissions } from "./permissions.js";
 import { SessionUsage } from "./usage.js";
 import { createArenaSessionApi } from "./arena.js";
@@ -55,6 +55,11 @@ export const SELECTION_TIMEOUT_MS = 60_000;
 const READ_BACK_TIMEOUT_MS = 10_000;
 /** How many times `getRuntimeInfo` reads again when a selection write overlapped its read. */
 const RUNTIME_READ_ATTEMPTS = 3;
+/**
+ * Silence on the event stream this long reconnects it. The engine writes an SSE heartbeat at
+ * least every 15 seconds, also to an idle session, so only a half-open socket stays this quiet.
+ */
+const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 45_000;
 
 /** A queued selection job: its abort signal, and `write` to wrap each engine write it sends. */
 interface SelectionJob {
@@ -125,6 +130,12 @@ export class OpenCodeV2Session implements AgentSession {
   private streamAbort = new AbortController();
   private exited = false;
   private reconnecting: Promise<void> | null = null;
+  private connectionSync: Promise<void> | null = null;
+  private connectionDirty = false;
+  // Tool calls and assistant messages keep the turn they first appeared in, so a late update
+  // from a stopped turn is not filed under the next one. Only the last two turns' items are kept.
+  private readonly itemTurnIds = new Map<string, string>();
+  private taggedTurnIds: string[] = [];
   private launchEnv: Record<string, string> | undefined;
   private sync: Promise<void> = Promise.resolve();
   private dirty = false;
@@ -161,6 +172,7 @@ export class OpenCodeV2Session implements AgentSession {
     private readonly acquire?: () => Promise<V2Connection>,
     private readonly moved?: (connection: V2Connection) => void,
     private readonly uploadsRoot?: string,
+    private readonly streamIdleTimeoutMs = DEFAULT_STREAM_IDLE_TIMEOUT_MS,
   ) {
     this.arenaEnabled = Boolean(connection.arena);
     this.background = new OpenCodeBackgroundInventory({
@@ -185,12 +197,23 @@ export class OpenCodeV2Session implements AgentSession {
       emit: (event) => this.emit(event),
       reconcilePermissions: (id) => this.permissions.reconcile(id),
       bindChild,
+      reportError: (error) =>
+        this.logger.warn(
+          { error: toDiagnosticErrorMessage(error) },
+          "OpenCode child reconciliation failed",
+        ),
     });
     this.turns = new SessionTurns({
       client: () => this.client,
       id: info.id,
       cwd: config.cwd,
       signal: this.abort.signal,
+      logger: this.logger,
+      sessionIdleTime: () => this.info.time.idle,
+      // A turn's own read can overlap a selection write; the agent and model stay as cached.
+      updateInfo: (next) => {
+        this.info = { ...next, agent: this.info.agent, model: this.info.model };
+      },
       emit: (event) => {
         this.emit(event);
         if (
@@ -204,6 +227,7 @@ export class OpenCodeV2Session implements AgentSession {
         await this.reconcile();
         return { info: this.info, history: this.history };
       },
+      scheduleReconcile: () => this.scheduleReconcile(),
       reportReconciliationError: (error) =>
         this.logger.warn(
           { error: toDiagnosticErrorMessage(error) },
@@ -296,7 +320,9 @@ export class OpenCodeV2Session implements AgentSession {
     await this.configureConnection();
     const location = { directory: this.config.cwd };
     this.modes = modesFromV2((await this.client.agent.list({ location })).data);
-    await this.timeline.messages(await messages(this.client, this.id), () => {});
+    // Live snapshots read only the tail and splice it onto this copy.
+    this.history = await messages(this.client, this.id);
+    await this.timeline.messages(this.history, () => {});
     await this.startStream();
     await this.children.reconcile(this.id);
   }
@@ -379,6 +405,7 @@ export class OpenCodeV2Session implements AgentSession {
   private async reconnect() {
     if (!this.acquire) throw new Error("OpenCode helper server exited");
     await this.stream;
+    await this.connectionSync?.catch(() => undefined);
     await this.sync.catch(() => undefined);
     await this.connection
       .unbindSession(this.id, this.config.cwd)
@@ -440,7 +467,27 @@ export class OpenCodeV2Session implements AgentSession {
     for (const listener of this.listeners) listener(event);
   }
   private emitTimeline(event: AgentStreamEvent) {
-    this.emit({ ...event, ...(this.turns.id ? { turnId: this.turns.id } : {}) });
+    const turnId = this.timelineTurnId(event);
+    this.emit({ ...event, ...(turnId ? { turnId } : {}) });
+  }
+  private timelineTurnId(event: AgentStreamEvent): string | undefined {
+    const current = this.turns.id;
+    if (event.type !== "timeline") return current;
+    const { item } = event;
+    let key: string | undefined;
+    if (item.type === "tool_call") key = `tool:${item.callId}`;
+    else if (item.type === "assistant_message" && item.messageId) key = `message:${item.messageId}`;
+    if (!key) return current;
+    const owner = this.itemTurnIds.get(key);
+    if (owner) return owner;
+    if (!current) return undefined;
+    if (this.taggedTurnIds.at(-1) !== current) {
+      this.taggedTurnIds = [...this.taggedTurnIds.slice(-1), current];
+      for (const [tagged, turnId] of this.itemTurnIds)
+        if (!this.taggedTurnIds.includes(turnId)) this.itemTurnIds.delete(tagged);
+    }
+    this.itemTurnIds.set(key, current);
+    return current;
   }
   async *streamHistory() {
     await this.reconnectIfExited();
@@ -1047,17 +1094,19 @@ export class OpenCodeV2Session implements AgentSession {
   }
   private async reconcileSnapshot() {
     // Never wait for the selection queue here: a queued job can be the one that reconnects.
-    let history: SessionMessageInfo[] = [];
+    let synced = { history: this.history, startIndex: this.history.length };
     await this.readInfo(false, async () => {
       const [info, read] = await Promise.all([
         this.client.session.get({ sessionID: this.id }),
-        messages(this.client, this.id),
+        syncTailMessages(this.client, this.id, this.history, { signal: this.abort.signal }),
       ]);
-      history = read;
+      synced = read;
       return info;
     });
-    this.history = history;
-    await this.timeline.messages(history, (event) => this.emitTimeline(event));
+    this.history = synced.history;
+    await this.timeline.messages(synced.history, (event) => this.emitTimeline(event), {
+      startIndex: synced.startIndex,
+    });
     await this.permissions.reconcile(this.id);
   }
   private async reconcile() {
@@ -1071,15 +1120,42 @@ export class OpenCodeV2Session implements AgentSession {
       await this.reconcileSnapshot();
     }
   }
-  private async reconcileConnection() {
+  private async reconcileConnection(signal: AbortSignal) {
     await this.connection.bindSession(this.id, this.config.cwd);
+    if (this.closed || signal.aborted) return;
     // Session environments are process-local. Reapply this agent's snapshot before
     // reconciling a new connection, including event-stream reconnections.
     if (this.launchEnv)
       await this.client.session.environment({ sessionID: this.id, variables: this.launchEnv });
+    if (this.closed || signal.aborted) return;
     await this.reconcile();
+    if (this.closed || signal.aborted) return;
     await this.children.reconcile(this.id);
+    if (this.closed || signal.aborted) return;
     await this.turns.reconcile();
+  }
+  private scheduleConnectionReconcile(signal: AbortSignal) {
+    this.connectionDirty = true;
+    if (this.connectionSync) return;
+    this.connectionSync = this.drainConnectionReconcile(signal).finally(() => {
+      this.connectionSync = null;
+    });
+  }
+  private async drainConnectionReconcile(signal: AbortSignal) {
+    while (this.connectionDirty && !this.closed && !signal.aborted) {
+      this.connectionDirty = false;
+      try {
+        await this.reconcileConnection(signal);
+        if (this.closed || signal.aborted) return;
+        this.background.start(this.client);
+      } catch (error) {
+        if (this.closed || signal.aborted) return;
+        this.logger.warn(
+          { error: toDiagnosticErrorMessage(error) },
+          "OpenCode reconnect reconciliation failed",
+        );
+      }
+    }
   }
   private scheduleReconcile() {
     if (this.refreshTimer || this.closed) return;
@@ -1128,29 +1204,77 @@ export class OpenCodeV2Session implements AgentSession {
     this.turns.observe(event);
     this.scheduleReconcile();
   }
+  private async consumeAttempt(
+    signal: AbortSignal,
+    state: { connected: boolean },
+    ready: () => void,
+  ) {
+    const attempt = new AbortController();
+    const attemptSignal = AbortSignal.any([signal, attempt.signal]);
+    let watchdog: ReturnType<typeof setTimeout> | null = null;
+    let stalled = false;
+    let attemptConnected = state.connected;
+    // Any bytes, keepalive comments included, prove the socket is alive.
+    const resetWatchdog = () => {
+      if (watchdog) clearTimeout(watchdog);
+      if (!attemptConnected || this.closed || attemptSignal.aborted) return;
+      watchdog = setTimeout(() => {
+        stalled = true;
+        attempt.abort(new Error("OpenCode event stream stalled"));
+      }, this.streamIdleTimeoutMs);
+      watchdog.unref();
+    };
+    if (attemptConnected) resetWatchdog();
+    try {
+      for await (const event of this.client.event.subscribe({
+        signal: attemptSignal,
+        onActivity: resetWatchdog,
+      })) {
+        if (this.closed || signal.aborted) return;
+        if (event.type === "server.connected") {
+          attemptConnected = true;
+          resetWatchdog();
+          await this.handleServerConnected(signal, state, ready);
+        } else resetWatchdog();
+        this.background.observe(event);
+        this.children.enqueue(event);
+        this.observeOwnEvent(event);
+      }
+      if (this.closed || signal.aborted) return;
+      if (stalled) throw new Error("OpenCode event stream stalled");
+      if (!state.connected) throw new Error("OpenCode event stream ended before connecting");
+    } finally {
+      if (watchdog) clearTimeout(watchdog);
+      attempt.abort();
+    }
+  }
+  private async handleServerConnected(
+    signal: AbortSignal,
+    state: { connected: boolean },
+    ready: () => void,
+  ) {
+    this.timeline.resetStreams();
+    if (!state.connected) {
+      await this.reconcileConnection(signal);
+      signal.throwIfAborted();
+      this.background.start(this.client);
+      state.connected = true;
+      ready();
+      return;
+    }
+    // Reconcile a reconnection off the reader, so a burst of events cannot overflow the
+    // client's 4,096-event subscriber buffer while the reconciliation's requests run.
+    this.scheduleConnectionReconcile(signal);
+  }
   private async consume(ready: () => void, fail: (error: unknown) => void) {
     const signal = AbortSignal.any([this.abort.signal, this.streamAbort.signal]);
-    let connected = false;
+    const state = { connected: false };
     while (!this.closed && !signal.aborted) {
       try {
-        for await (const event of this.client.event.subscribe({ signal })) {
-          if (this.closed || signal.aborted) return;
-          if (event.type === "server.connected") {
-            this.timeline.resetStreams();
-            await this.reconcileConnection();
-            signal.throwIfAborted();
-            this.background.start(this.client);
-            connected = true;
-            ready();
-          }
-          this.background.observe(event);
-          await this.children.observe(event);
-          this.observeOwnEvent(event);
-        }
-        if (!connected) throw new Error("OpenCode event stream ended before connecting");
+        await this.consumeAttempt(signal, state, ready);
       } catch (error) {
         if (this.closed || signal.aborted) return;
-        if (!connected) {
+        if (!state.connected) {
           fail(error);
           return;
         }
@@ -1159,6 +1283,7 @@ export class OpenCodeV2Session implements AgentSession {
           "OpenCode event stream interrupted; reconciling on reconnect",
         );
       }
+      if (this.closed || signal.aborted) return;
       this.background.disconnect();
       await delay(100, undefined, { signal }).catch(() => undefined);
     }
@@ -1206,6 +1331,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.background.disconnect();
     this.children.close();
     await this.stream;
+    await this.connectionSync?.catch(() => undefined);
     await this.reconnecting?.catch(() => undefined);
     await this.sync.catch(() => undefined);
     await this.connection
@@ -1219,6 +1345,7 @@ export class OpenCodeV2Session implements AgentSession {
     } finally {
       await this.connection.release();
     }
+    this.itemTurnIds.clear();
     this.listeners.clear();
   }
 }
