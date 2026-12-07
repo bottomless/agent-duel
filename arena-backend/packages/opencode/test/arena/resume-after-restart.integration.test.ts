@@ -283,9 +283,10 @@ describe("Arena after an engine restart", () => {
       )
       expect(reopened.turn?.state).toBe("awaiting_vote")
       expect(reopened.turn?.canResumeBattle).toBe(true)
-      expect(reopened.runs.map((run) => [run.side, run.runState, run.selectable, run.canRetry, run.error])).toEqual([
-        ["a", "interrupted", false, false, "Interrupted when Agent Duel closed"],
-        ["b", "interrupted", false, false, "Interrupted when Agent Duel closed"],
+      expect(reopened.turn?.canRetry).toBe(true)
+      expect(reopened.runs.map((run) => [run.side, run.runState, run.selectable, run.error])).toEqual([
+        ["a", "interrupted", false, "Interrupted when Agent Duel closed"],
+        ["b", "interrupted", false, "Interrupted when Agent Duel closed"],
       ])
       // Nothing the restart cut off is left running in the panes.
       const toolStates = reopened.runs.flatMap((run) =>
@@ -299,22 +300,16 @@ describe("Arena after an engine restart", () => {
       await waitForSettledComparison(store, turnID)
       expect((await store.turn(turnID))?.comparisonState).toBe("skipped")
       expect(router.reportCalls()).toBe(0)
-      // The battle is resumed or discarded, never voted on as it stands.
+      // The battle is retried or discarded, never voted on as it stands.
       const voted = await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}/vote`, {
         method: "POST",
         headers,
         body: JSON.stringify({ vote: "a" }),
       })
       expect(voted.ok).toBe(false)
-      // A side cannot be resumed alone.
-      const single = await arenaRequest(`/arena/runs/${encodeURIComponent(runs[0]!._id)}/retry`, {
-        method: "POST",
-        headers,
-      })
-      expect(single.ok).toBe(false)
 
       const resumed = await json<PublicSnapshot>(
-        await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}/resume`, { method: "POST", headers }),
+        await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}/retry`, { method: "POST", headers }),
       )
       expect(resumed.turn?.state).toBe("running")
       expect(resumed.runs.map((run) => run.runState)).toEqual(["pending", "pending"])
@@ -351,7 +346,7 @@ describe("Arena after an engine restart", () => {
       const settled = await waitForFinalizedRuns(store, turnID)
       const failed = settled.find((run) => run.runState === "error")
       if (!failed) throw new Error("No contestant failed")
-      expect(failed.errorRetryable).toBe(true)
+      expect(failed.failure).toBe("external")
       const failedModel = router.modelForAssignment(failed.assignment.assignmentID)
       if (!failedModel) throw new Error("Failed run did not retain an opaque assignment")
       expect(router.calls.get(failedModel)).toBe(1)
@@ -365,7 +360,7 @@ describe("Arena after an engine restart", () => {
       store = await restartEngine(store, arenaDirectory.path)
 
       const retried = await json<PublicSnapshot>(
-        await arenaRequest(`/arena/runs/${encodeURIComponent(failed._id)}/retry`, { method: "POST", headers }),
+        await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}/retry`, { method: "POST", headers }),
       )
       expect(retried.turn?.state).toBe("running")
       await waitForTurn(store, turnID, "awaiting_vote")

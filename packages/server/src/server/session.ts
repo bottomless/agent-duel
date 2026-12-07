@@ -3400,7 +3400,7 @@ export class Session {
       case "arena.turn.record_review.request":
       case "arena.turn.vote.request":
       case "arena.turn.stop.request":
-      case "arena.turn.resume.request":
+      case "arena.turn.retry.request":
       case "arena.turn.resolve_stop.request":
       case "arena.turn.retry_comparison.request":
       case "arena.turn.retry_resolution.request":
@@ -3418,7 +3418,6 @@ export class Session {
     switch (msg.type) {
       case "arena.run.steer.discard.request":
       case "arena.run.steer.interrupt.request":
-      case "arena.run.retry.request":
       case "arena.run.question.reply.request":
       case "arena.run.question.reject.request":
       case "arena.run.permission.reply.request":
@@ -6068,11 +6067,11 @@ export class Session {
           });
           return;
         }
-        case "arena.turn.resume.request": {
-          const result = await arena.resumeBattle(msg.turnId);
+        case "arena.turn.retry.request": {
+          const result = await arena.retryBattle(msg.turnId);
           this.syncArenaPreviewRoutes(result);
           this.emit({
-            type: "arena.turn.resume.response",
+            type: "arena.turn.retry.response",
             payload: { requestId: msg.requestId, snapshot: result },
           });
           return;
@@ -6146,15 +6145,6 @@ export class Session {
         this.syncArenaPreviewRoutes(result);
         this.emit({
           type: "arena.run.steer.interrupt.response",
-          payload: { requestId: msg.requestId, snapshot: result },
-        });
-        return;
-      }
-      case "arena.run.retry.request": {
-        const result = await arena.retryRun(msg.runId);
-        this.syncArenaPreviewRoutes(result);
-        this.emit({
-          type: "arena.run.retry.response",
           payload: { requestId: msg.requestId, snapshot: result },
         });
         return;

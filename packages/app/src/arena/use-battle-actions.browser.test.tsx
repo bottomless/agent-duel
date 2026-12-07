@@ -55,6 +55,7 @@ function runningTurn(): Turn {
     canTie: false,
     canDiscardBattle: false,
     canResumeBattle: false,
+    canRetry: false,
     canRetryResolution: false,
     revealed: false,
     createdAt: "2026-11-02T00:00:00.000Z",

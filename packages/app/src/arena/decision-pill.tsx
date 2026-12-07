@@ -12,7 +12,7 @@ import {
   ArenaPastDecision,
   arenaPastChoice,
   DiscardDecision,
-  ResumeDecision,
+  RetryDecision,
   VoteDecision,
 } from "./decision-bar";
 import {
@@ -155,10 +155,23 @@ function stoppedHint(phase: Extract<ArenaDecisionPhase, { kind: "awaiting_stop_r
   return i18n.t("arena.stoppedChoose");
 }
 
+/** While the other side still works, the side that failed and that Retry continues, if any. */
+function runningRetrySide(
+  phase: Extract<ArenaDecisionPhase, { kind: "running" }>,
+): ArenaSide | null {
+  if (!phase.canRetry) return null;
+  if (phase.a.run?.runState === "error") return "a";
+  if (phase.b.run?.runState === "error") return "b";
+  return null;
+}
+
 /** The line above the pill that says why the usual choices changed, if they did. */
 function decisionHint(phase: ArenaDecisionPhase): string | null {
-  // While running, the side still working is named in its own place in the row instead.
-  if (phase.kind === "running") return null;
+  // While running, the line names only a failure that Retry beside it can continue.
+  if (phase.kind === "running") {
+    const failed = runningRetrySide(phase);
+    return failed ? i18n.t("arena.sideFailed", { side: failed.toUpperCase() }) : null;
+  }
   if (phase.kind === "awaiting_stop_resolution") return stoppedHint(phase);
   if (phase.kind !== "awaiting_vote") return null;
   if (phase.canResume) return i18n.t("arena.closedBattle");
@@ -185,7 +198,9 @@ function pillHasChoice(phase: ArenaDecisionPhase): boolean {
 /**
  * At the vote Discard sits at the end of the line that says a side failed rather than among the
  * vote's choices, so it shows only when that line explains why the battle can be thrown away.
- * After a stop or a restart it stays among the choices.
+ * After a stop or a restart it stays among the choices. Retry sits on the same line, before
+ * Discard, wherever a failure can go on, also while the other side still works; after a restart
+ * it is among the choices instead.
  */
 function DecisionHintRow({
   phase,
@@ -196,10 +211,14 @@ function DecisionHintRow({
 }) {
   const hint = decisionHint(phase);
   if (!hint) return null;
-  const discard = phase.kind === "awaiting_vote" && !phase.canResume && phase.canDiscard;
+  const atVote = phase.kind === "awaiting_vote" && !phase.canResume;
+  const discard = atVote && phase.canDiscard;
+  const lineRetry = atVote || phase.kind === "awaiting_stop_resolution" || phase.kind === "running";
+  const retry = lineRetry && phase.canRetry;
   return (
     <View style={styles.hintRow}>
       <Text style={styles.hint}>{hint}</Text>
+      {retry ? <RetryDecision actions={actions} placement="hint" /> : null}
       {discard ? <DiscardDecision actions={actions} placement="hint" /> : null}
     </View>
   );
@@ -286,13 +305,13 @@ function DecisionChoices({
   if (interrupted) {
     return (
       <ArenaChoiceGroup testID="arena-battle-choice-row">
-        <ResumeDecision actions={actions} />
+        {phase.canRetry ? <RetryDecision actions={actions} placement="pill" /> : null}
         <DiscardDecision actions={actions} />
       </ArenaChoiceGroup>
     );
   }
-  // A failed side shows Accept in its Choose's place, or nothing if its result was not saved, and
-  // each failed pane keeps its Retry.
+  // A failed side shows Accept in its Choose's place, or nothing if its result was not saved. Its
+  // Retry is the battle's, on the failure line above.
   const sideA = <BattlePaneDecision side="a" phase={phase} actions={actions} />;
   const sideB = <BattlePaneDecision side="b" phase={phase} actions={actions} />;
   let middle: ReactNode = null;
@@ -334,7 +353,8 @@ function WorkingStatus({ side }: { side: ArenaSide }) {
  * Once one side has finished, the row is one control, built like the vote's (`ArenaChoiceGroup`):
  * each side's place holds what applies to it, its Choose early once it has finished, its status
  * while it works, with Stop between them at the exact centre. The status is the group's quiet part, as Tie is at the
- * vote, so the running row and the vote read as one control in two states.
+ * vote, so the running row and the vote read as one control in two states. A failed side has no
+ * Choose early, so while the other works Stop stands alone and Retry is on the failure line above.
  */
 function RunningSides({
   phase,

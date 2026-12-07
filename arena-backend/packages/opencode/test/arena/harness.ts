@@ -621,6 +621,7 @@ export type PublicSnapshot = {
     readonly canTie: boolean
     readonly canDiscardBattle: boolean
     readonly canResumeBattle?: boolean
+    readonly canRetry?: boolean
     readonly revealed: boolean
     readonly identities?: {
       readonly a: { readonly name: string }
@@ -632,7 +633,6 @@ export type PublicSnapshot = {
     readonly side: "a" | "b"
     readonly runState?: string
     readonly selectable: boolean
-    readonly canRetry?: boolean
     readonly error?: string
     readonly diff?: { readonly files: number; readonly additions: number; readonly deletions: number }
     readonly identity?: { readonly name: string }

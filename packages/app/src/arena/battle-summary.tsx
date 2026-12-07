@@ -746,7 +746,7 @@ function ShownBattleReview({
 
 /**
  * A battle that failed while it was being created. Neither side ran, so there is nothing to expand
- * and nobody to name. Try again sends the same prompt as a new battle, which draws a new pair.
+ * and nobody to name. Retry sends the same prompt as a new battle, which draws a new pair.
  */
 function FailedBattleStart({
   serverId,
@@ -804,7 +804,7 @@ function FailedBattleStart({
               onPress={handleStartAgain}
               testID="arena-failed-start-retry"
             >
-              {t("arena.tryAgain")}
+              {t("arena.retry")}
             </Button>
           ) : null}
         </View>

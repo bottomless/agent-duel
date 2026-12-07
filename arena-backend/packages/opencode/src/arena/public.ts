@@ -5,7 +5,7 @@ import {
   canDiscardBattle,
   isStoppingBattle,
   canResumeBattle,
-  canRetryRun,
+  canRetryBattle,
   canTie,
   canVote,
   identitiesRevealed,
@@ -106,8 +106,6 @@ export type PublicRun = {
   readonly permanentRef?: string
   readonly selectable: boolean
   readonly applicable: boolean
-  /** The voter may retry this failed run; see `canRetryRun`. */
-  readonly canRetry: boolean
   /** The voter may accept this failed run's work anyway; see `canAcceptFailed`. */
   readonly canAcceptFailed: boolean
   readonly identity?: PublicIdentity
@@ -423,6 +421,7 @@ export function project(snapshot: BattleSnapshot) {
             canTie: canTie(turn, snapshot.runs),
             canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
             canResumeBattle: canResumeBattle(turn, snapshot.runs),
+            canRetry: canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&
@@ -520,7 +519,6 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
         applicable: run.applicability === "applicable",
-        canRetry: turn !== undefined && canRetryRun(turn, run),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

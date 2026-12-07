@@ -1,4 +1,13 @@
-import type { BattleState, DiscardReason, DiscardStage, Resolution, Side, Vote, VoteDiscardedReason } from "./domain"
+import type {
+  BattleState,
+  DiscardReason,
+  DiscardStage,
+  Resolution,
+  RunFailure,
+  Side,
+  Vote,
+  VoteDiscardedReason,
+} from "./domain"
 import type { ArenaActiveOperation, ArenaOperationProgress } from "./operation-tracker"
 import type { RefChange, RefOutcome } from "./ref-types"
 import type { GenerationMetrics, UsageTotals } from "@agent-duel/arena-service/metrics"
@@ -589,10 +598,17 @@ export type RunDocument = {
   userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
   error?: string
-  /** The error is a failed model request the engine itself would retry, so the voter may retry it. */
+  /**
+   * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
+   * failure replaces `error` afterwards, so a run whose model had finished has none.
+   */
+  failure?: RunFailure
+  /** What older engines recorded in place of `failure`: Core would have retried the request. */
   errorRetryable?: boolean
   /** How many times the voter retried this run after it failed. */
   manualRetries?: number
+  /** How many of those retried a failure the model caused, which `MAX_MANUAL_RUN_RETRIES` caps. */
+  modelRetries?: number
   retries: ReadonlyArray<GenerationRetry>
   /**
    * What this run's telemetry records; absent on runs from before it was versioned. 1: one request ID
