@@ -264,8 +264,7 @@ export class OpenCodeV2Session implements AgentSession {
         api().reply(turnId, prompt, target, attachments),
       interruptSteer: (runId, messageId) => api().interruptSteer(runId, messageId),
       discardSteer: (runId, messageIds) => api().discardSteer(runId, messageIds),
-      retryRun: (runId) => api().retryRun(runId),
-      resumeBattle: (turnId) => api().resumeBattle(turnId),
+      retryBattle: (turnId) => api().retryBattle(turnId),
       vote: (turnId, vote, participantId, acceptFailed) =>
         api().vote(turnId, vote, participantId, acceptFailed),
       recordReview: (turnId, events, participantId, ipAddress) =>

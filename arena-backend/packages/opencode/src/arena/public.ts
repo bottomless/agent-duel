@@ -5,7 +5,7 @@ import {
   canDiscardBattle,
   isStoppingBattle,
   canResumeBattle,
-  canRetryRun,
+  canRetryBattle,
   canTie,
   canVote,
   identitiesRevealed,
@@ -106,8 +106,6 @@ export type PublicRun = {
   readonly permanentRef?: string
   readonly selectable: boolean
   readonly applicable: boolean
-  /** The voter may retry this failed run; see `canRetryRun`. */
-  readonly canRetry: boolean
   /** The voter may accept this failed run's work anyway; see `canAcceptFailed`. */
   readonly canAcceptFailed: boolean
   readonly identity?: PublicIdentity
@@ -423,6 +421,7 @@ export function project(snapshot: BattleSnapshot) {
             canTie: canTie(turn, snapshot.runs),
             canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
             canResumeBattle: canResumeBattle(turn, snapshot.runs),
+            canRetry: canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&
@@ -433,6 +432,8 @@ export function project(snapshot: BattleSnapshot) {
               turn.state === "application_failed" &&
               ["review", "manual", "blocked", "failed"].includes(turn.gitApplication?.state ?? ""),
             revealed,
+            ...(turn.lowDiskSpace ? { lowDiskSpace: turn.lowDiskSpace } : {}),
+            ...(turn.waitingForDiskSince ? { waitingForDiskSince: turn.waitingForDiskSince } : {}),
             // Background cleanup can update updatedAt after ordinary chat resumes.
             endedAt: turn.transitionTimestamps.complete ?? turn.transitionTimestamps.discarded,
             ...(stopping && turn.transitionTimestamps.stopping
@@ -478,7 +479,8 @@ export function project(snapshot: BattleSnapshot) {
         worktree: run.worktree,
         worktreeName: run.worktreeName ?? basename(run.worktree),
         ...(run.branchAtRun ? { branchAtRun: run.branchAtRun } : {}),
-        worktreeActive: !run.worktreeRemovedAt,
+        // A worktree whose files were released has nothing to open until a reply writes them again.
+        worktreeActive: !run.worktreeRemovedAt && !run.filesReleasedAt,
         ...(run.copyOmissions ? { copyOmissions: copyOmissions(run.copyOmissions) } : {}),
         ...(run.portAliases ? { portAliases: run.portAliases } : {}),
         ...(run.services
@@ -520,7 +522,6 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
         applicable: run.applicability === "applicable",
-        canRetry: turn !== undefined && canRetryRun(turn, run),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

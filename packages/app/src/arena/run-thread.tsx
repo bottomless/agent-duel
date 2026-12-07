@@ -932,7 +932,6 @@ export const ArenaRunThread = memo(function ArenaRunThread({
   stoppedByEarlyPick = false,
   leading,
   queuedSteers,
-  retry,
   respondingQuestionId = null,
   respondingPermissionId = null,
   onQuestionResponse,
@@ -947,8 +946,6 @@ export const ArenaRunThread = memo(function ArenaRunThread({
   leading?: ReactNode;
   /** Steers the model has not received yet; they show after everything the run has done. */
   queuedSteers?: ReactNode;
-  /** Retry for a failed run, under its error. */
-  retry?: ReactNode;
   respondingQuestionId?: string | null;
   respondingPermissionId?: string | null;
   onQuestionResponse?: (question: ArenaPendingQuestion, response: AgentPermissionResponse) => void;
@@ -1027,7 +1024,6 @@ export const ArenaRunThread = memo(function ArenaRunThread({
         </Text>
       ) : null}
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
-      {retry}
     </View>
   );
 });

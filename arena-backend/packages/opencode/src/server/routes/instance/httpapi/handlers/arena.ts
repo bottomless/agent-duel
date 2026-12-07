@@ -126,8 +126,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       )
       .handle("interruptSteer", (ctx) => map(arena.interruptSteer(ctx.params.runID, ctx.params.messageID)))
       .handle("discardSteer", (ctx) => map(arena.discardSteer(ctx.params.runID, ctx.payload.messageIDs)))
-      .handle("retryRun", (ctx) => map(arena.retryRun(ctx.params.runID)))
-      .handle("resumeBattle", (ctx) => map(arena.resumeBattle(ctx.params.turnID)))
+      .handle("retryBattle", (ctx) => map(arena.retryBattle(ctx.params.turnID)))
       .handle("reply", (ctx) =>
         map(arena.reply(ctx.params.turnID, ctx.payload.prompt, ctx.payload.target, ctx.payload.attachments)),
       )
@@ -155,6 +154,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
         map(arena.releaseCheckout(ctx.payload.root).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
       )
       .handle("trimEnvironments", (ctx) => map(arena.trimEnvironments(ctx.payload.keep, ctx.payload.volumeOf)))
+      .handle("removeOrphanPools", (ctx) => map(arena.removeOrphanPools(ctx.payload.checkouts)))
       .handle("prewarmProject", (ctx) =>
         map(arena.prewarmProject(ctx.payload.root).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
       )

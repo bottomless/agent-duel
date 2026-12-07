@@ -53,7 +53,7 @@ import {
 import { ArenaEngineIdle } from "../../src/arena/engine-runtime/idle"
 import { copyKeepingReferences, resolveKeptReference } from "../../src/arena/compaction-reference"
 import { SessionHistory } from "@opencode/core/session/history"
-import { battleResumeInput } from "../../src/arena/resume-note"
+import { backgroundWaitInput, battleResumeInput } from "../../src/arena/resume-note"
 import { expireCopiedReasoning } from "../../src/arena/reasoning"
 import { SessionRetry } from "../../src/session/retry"
 import { toLLMMessages } from "@opencode/core/session/runner/to-llm-message"
@@ -1786,6 +1786,33 @@ describe("interrupted battle Resume notice", () => {
         expect(yield* sessions.inbox(session.id)).toEqual([])
         expect(yield* sessions.messages({ sessionID: session.id })).toEqual(history)
       }
+    }),
+  )
+
+  it.effect("tells a retried side once per failure that the wait limit stopped its background work", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const arena = yield* ArenaSession
+      const prompt = yield* ArenaPrompt
+      const location = Location.Ref.make({ directory: AbsolutePath.make("/arena-background-wait-note-test") })
+      const session = yield* sessions.create({ location })
+      const note =
+        "Your background agents and commands ran past the wait limit and were stopped. Check the current state, and start again only what is still needed."
+      yield* prompt.loop({ sessionID: session.id, backgroundWaitAt: 1 })
+      yield* prompt.loop({ sessionID: session.id, backgroundWaitAt: 1 })
+      expect((yield* sessions.inbox(session.id)).map((message) => message.payload)).toEqual([{ text: note }])
+      yield* arena.deliverPending(session.id)
+      // A later failure of the same side is a new one, so its Retry says so again.
+      yield* prompt.loop({ sessionID: session.id, backgroundWaitAt: 2 })
+      expect((yield* sessions.inbox(session.id)).map((message) => message.payload)).toEqual([{ text: note }])
+      yield* arena.deliverPending(session.id)
+      const source = yield* arena.canonicalMessages(session.id)
+      expect(source.map((message) => message.id)).toEqual([
+        backgroundWaitInput(session.id, 1).id,
+        backgroundWaitInput(session.id, 2).id,
+      ])
+      // It concerns this battle's side alone, so the winner's history leaves it out.
+      expect(messagesToGraft(source, SessionMessage.ID.make("msg_0"))).toEqual([])
     }),
   )
 

@@ -23,7 +23,7 @@ vi.mock("./use-battle-actions", () => ({
     tie: vi.fn(),
     stop: vi.fn(),
     resolveStop: vi.fn(),
-    resume: vi.fn(),
+    retry: vi.fn(),
   }),
 }));
 
@@ -49,14 +49,15 @@ function run(input: Partial<ArenaRun>): ArenaRun {
     durationMs: null,
     selectable: true,
     applicable: true,
-    canRetry: false,
     ...input,
   };
 }
 
+type Turn = NonNullable<ArenaSnapshot["turn"]>;
+
 function awaitingVote(
   runs: ArenaRun[],
-  turn: { canTie: boolean; canDiscardBattle: boolean; canResumeBattle?: boolean },
+  turn: Pick<Turn, "canTie" | "canDiscardBattle"> & Partial<Turn>,
 ): ArenaSnapshot {
   return {
     chat: {
@@ -80,6 +81,7 @@ function awaitingVote(
       createdAt: "2026-10-14T10:00:00.000Z",
       updatedAt: "2026-10-14T10:00:00.000Z",
       canResumeBattle: false,
+      canRetry: false,
       ...turn,
     },
     history: [],
@@ -88,14 +90,13 @@ function awaitingVote(
   };
 }
 
-const failed = (side: "a" | "b", canRetry: boolean) =>
+const failed = (side: "a" | "b") =>
   run({
     id: `run-${side}`,
     side,
     runState: "error",
     selectable: false,
     applicable: false,
-    canRetry,
   });
 
 function choiceRowDiscard(view: ReturnType<typeof render>) {
@@ -105,19 +106,21 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
 describe("ArenaDecisionPill", () => {
   afterEach(cleanup);
 
-  it("offers Discard alone, on the failure line, when both agents failed with no saved work", () => {
+  it("offers Retry and Discard, on the failure line, when both agents failed with no saved work", () => {
     const view = render(
       <ArenaDecisionPill
         serverId="server"
         agentId="agent"
-        snapshot={awaitingVote([failed("a", true), failed("b", false)], {
+        snapshot={awaitingVote([failed("a"), failed("b")], {
           canTie: false,
           canDiscardBattle: true,
+          canRetry: true,
         })}
         onHeightChange={noop}
       />,
     );
     expect(view.getByText("Both agents failed · retry or discard")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
     // Nothing is left to choose, so no empty pill sits under the line.
     expect(view.queryByTestId("arena-battle-choice-row")).toBeNull();
@@ -136,8 +139,8 @@ describe("ArenaDecisionPill", () => {
         agentId="agent"
         snapshot={awaitingVote(
           [
-            { ...failed("a", false), canAcceptFailed: true },
-            { ...failed("b", true), canAcceptFailed: true },
+            { ...failed("a"), canAcceptFailed: true },
+            { ...failed("b"), canAcceptFailed: true },
           ],
           { canTie: false, canDiscardBattle: true },
         )}
@@ -154,12 +157,12 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-choose-tie")).toBeNull();
   });
 
-  it("drops retry from the hint once neither side can be retried", () => {
+  it("drops Retry once neither side can be retried", () => {
     const view = render(
       <ArenaDecisionPill
         serverId="server"
         agentId="agent"
-        snapshot={awaitingVote([failed("a", false), failed("b", false)], {
+        snapshot={awaitingVote([failed("a"), failed("b")], {
           canTie: false,
           canDiscardBattle: true,
         })}
@@ -167,7 +170,65 @@ describe("ArenaDecisionPill", () => {
       />,
     );
     expect(view.getByText("Both agents failed")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
+  });
+
+  it("offers Retry beside Discard when one side failed and the other finished", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote([failed("a"), run({ id: "run-b", side: "b" })], {
+          canTie: false,
+          canDiscardBattle: true,
+          canRetry: true,
+        })}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.getByText("Agent A failed · choosing B won't count as a vote")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
+    expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
+    expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
+  });
+
+  it("offers Retry on the failure line while the other side still works", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [failed("a"), run({ id: "run-b", side: "b", runState: "pending", selectable: false })],
+          { canTie: false, canDiscardBattle: false, canRetry: true, state: "running" },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.getByText("Agent A failed")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
+    // Stop stands alone, as while both work, so Retry never takes the place of A's Choose early.
+    const row = within(view.getByTestId("arena-battle-choice-row"));
+    expect(row.queryByTestId("arena-retry-battle")).toBeNull();
+    expect(row.queryByTestId("arena-stop-battle")).not.toBeNull();
+    expect(row.queryByTestId("arena-working-b")).toBeNull();
+    expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
+  });
+
+  it("names no failure while running when the failed side cannot be retried", () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [failed("a"), run({ id: "run-b", side: "b", runState: "pending", selectable: false })],
+          { canTie: false, canDiscardBattle: false, canRetry: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.queryByText("Agent A failed")).toBeNull();
+    expect(view.queryByTestId("arena-retry-battle")).toBeNull();
   });
 
   it("offers Choose and Accept while one result can be chosen, and Discard on the failure line", () => {
@@ -176,7 +237,7 @@ describe("ArenaDecisionPill", () => {
         serverId="server"
         agentId="agent"
         snapshot={awaitingVote(
-          [{ ...failed("a", false), canAcceptFailed: true }, run({ id: "run-b", side: "b" })],
+          [{ ...failed("a"), canAcceptFailed: true }, run({ id: "run-b", side: "b" })],
           { canTie: false, canDiscardBattle: true },
         )}
         onHeightChange={noop}
@@ -198,7 +259,7 @@ describe("ArenaDecisionPill", () => {
       <ArenaDecisionPill
         serverId="server"
         agentId="agent"
-        snapshot={awaitingVote([failed("a", false), run({ id: "run-b", side: "b" })], {
+        snapshot={awaitingVote([failed("a"), run({ id: "run-b", side: "b" })], {
           canTie: false,
           canDiscardBattle: true,
         })}
@@ -239,7 +300,7 @@ describe("ArenaDecisionPill", () => {
       applicable: false,
     });
 
-  it("offers only Resume and Discard when the restart cut off both agents", () => {
+  it("offers only Retry and Discard when the restart cut off both agents", () => {
     const view = render(
       <ArenaDecisionPill
         serverId="server"
@@ -248,12 +309,13 @@ describe("ArenaDecisionPill", () => {
           canTie: false,
           canDiscardBattle: true,
           canResumeBattle: true,
+          canRetry: true,
         })}
         onHeightChange={noop}
       />,
     );
-    expect(view.getByText("Agent Duel closed during the battle · resume or discard")).toBeTruthy();
-    expect(view.queryByTestId("arena-resume-interrupted")).not.toBeNull();
+    expect(view.getByText("Agent Duel closed during the battle · retry or discard")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
     expect(view.queryByTestId("arena-choose-a")).toBeNull();
     expect(view.queryByTestId("arena-choose-b")).toBeNull();
@@ -269,12 +331,13 @@ describe("ArenaDecisionPill", () => {
           canTie: false,
           canDiscardBattle: true,
           canResumeBattle: true,
+          canRetry: true,
         })}
         onHeightChange={noop}
       />,
     );
-    expect(view.getByText("Agent Duel closed during the battle · resume or discard")).toBeTruthy();
-    expect(view.queryByTestId("arena-resume-interrupted")).not.toBeNull();
+    expect(view.getByText("Agent Duel closed during the battle · retry or discard")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
     expect(view.queryByTestId("arena-choose-a")).toBeNull();
     expect(view.queryByTestId("arena-choose-tie")).toBeNull();
@@ -311,6 +374,27 @@ describe("a failed side after a stop", () => {
     );
     expect(view.getByTestId("arena-stopped-choose-a").textContent).toBe("Accept A");
     expect(view.getByTestId("arena-stopped-choose-b").textContent).toBe("Choose B");
+    expect(view.queryByTestId("arena-retry-battle")).toBeNull();
+    view.unmount();
+  });
+
+  it("offers Retry on the failure line when a result could not be saved", () => {
+    const parked = awaitingVote([run({ id: "run-a", side: "a" }), failed("b")], {
+      canTie: false,
+      canDiscardBattle: true,
+      canRetry: true,
+      state: "awaiting_stop_resolution",
+    });
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={parked}
+        onHeightChange={noop}
+      />,
+    );
+    expect(view.getByText("Agent B failed · choosing either won't count as a vote")).toBeTruthy();
+    expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     view.unmount();
   });
 });
@@ -329,7 +413,7 @@ const STOPPED_WITH_ACCEPTABLE_FAILURE: ArenaSnapshot = (() => {
 const STOPPED_AFTER_FAILURE: ArenaSnapshot = (() => {
   const snapshot = awaitingVote(
     [
-      failed("a", false),
+      failed("a"),
       run({ id: "run-b", side: "b", runState: "stopped", selectable: false, applicable: true }),
     ],
     { canTie: false, canDiscardBattle: true },

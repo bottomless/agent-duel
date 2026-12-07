@@ -39,7 +39,7 @@ import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { shellRestartInput } from "@/arena/shell-restart"
-import { battleResumeInput } from "@/arena/resume-note"
+import { backgroundWaitInput, battleResumeInput } from "@/arena/resume-note"
 import { cancelSessionShells, knownShells, pendingShellsOf, type PendingShell } from "@/arena/engine-runtime/shell"
 import { EXTERNAL_WRITE } from "@/arena/contestant"
 import type {
@@ -178,6 +178,8 @@ export interface PromptInterface {
   readonly prompt: (input: ArenaPromptInput) => Effect.Effect<import("./schema").WithParts | undefined, Error>
   readonly loop: (input: {
     readonly interruptedBattleID?: string
+    /** When the wait limit stopped this session's background work, for a Retry after it. */
+    readonly backgroundWaitAt?: number
     readonly stoppedShellIDs?: readonly string[]
     readonly sessionID: SessionSchema.ID
   }) => Effect.Effect<import("./schema").WithParts | undefined, Error>
@@ -956,6 +958,7 @@ const promptLayer: Layer.Layer<
     ) {
       const notes = [
         ...(input.interruptedBattleID ? [battleResumeInput(input.sessionID, input.interruptedBattleID)] : []),
+        ...(input.backgroundWaitAt === undefined ? [] : [backgroundWaitInput(input.sessionID, input.backgroundWaitAt)]),
         shellRestartInput(input.sessionID, input.stoppedShellIDs),
       ]
       for (const note of notes) {

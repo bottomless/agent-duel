@@ -33,6 +33,7 @@ import type { AgentPermissionResponse } from "@getpaseo/protocol/agent-types";
 import { ARENA_MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { MessageOuterSpacingProvider, UserMessage } from "@/components/message";
+import { ArenaBattleDiskCallout } from "./readiness-strip";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ArenaRunThread } from "./run-thread";
 import { ArenaWorkingInRow } from "./working-in-row";
@@ -56,7 +57,6 @@ import { Button } from "@/components/ui/button";
 import { useContainerWidth } from "@/hooks/use-container-width";
 import { Alert } from "@/components/ui/alert";
 import { ArenaQueuedSteers } from "./queued-steers";
-import { ArenaRunRetry } from "./run-retry";
 import { ArenaTransitionRow, arenaTransitionRowVisible } from "./transition-row";
 import { ArenaTransitionTimeline } from "./transition-timeline";
 import { arenaResolutionStatus, arenaSetupStatus } from "./transition-progress";
@@ -524,11 +524,6 @@ const BattlePane = memo(function BattlePane({
       ) : null,
     [dispatched, serverId, agentId],
   );
-  const retry = useMemo(
-    () =>
-      dispatched ? <ArenaRunRetry run={dispatched} serverId={serverId} agentId={agentId} /> : null,
-    [dispatched, serverId, agentId],
-  );
   const worktree = dispatched?.worktree;
   const workingIn = useMemo(
     () =>
@@ -594,7 +589,6 @@ const BattlePane = memo(function BattlePane({
                     leading={workingIn}
                     stoppedByEarlyPick={stoppedByEarlyPick}
                     queuedSteers={queuedSteers}
-                    retry={retry}
                     respondingQuestionId={respondingQuestionId}
                     respondingPermissionId={respondingPermissionId}
                     onQuestionResponse={handleQuestionResponse}
@@ -1025,6 +1019,7 @@ export function ArenaBattleView({
           </View>
         </View>
       </View>
+      <ArenaBattleDiskCallout snapshot={snapshot} />
       {settingUp ? (
         <BattleReadingColumn>
           <ArenaTransitionTimeline phase="setup" turn={turn} />
