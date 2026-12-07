@@ -2,10 +2,9 @@
  * The comparison report split along the battle's two columns, so each side's part sits under that
  * side's answer. Since `arena-comparison-v17` the judge writes a brief: one lead sentence about
  * both agents, a table with the columns Aspect, Agent A, Agent B, and a line on a problem both
- * share; the engine appends a Checks row, computed from the commands each agent ran, to that table
- * (`arena/comparison.ts`). Earlier reports open with each agent's sentences under "What each agent
- * did" and put the table under "Where they differ". Nothing enforces either shape, so anything that
- * does not split cleanly returns null and the report is shown whole.
+ * share (`arena/comparison.ts`). Earlier reports open with each agent's sentences under "What each
+ * agent did" and put the table under "Where they differ". Nothing enforces either shape, so anything
+ * that does not split cleanly returns null and the report is shown whole.
  */
 export interface SummaryRow {
   aspect: string;
@@ -19,8 +18,6 @@ export interface SummaryBrief {
   /** The difference most likely to change the choice, written about both agents. */
   lead: string | null;
   rows: SummaryRow[];
-  /** The engine's Checks row, its marks coloured when shown. */
-  checks: SummaryRow | null;
   /** What follows the table: a problem both results share ("Both: …"). */
   note: string | null;
 }
@@ -40,7 +37,6 @@ export type SummaryColumns = SummaryBrief | SummarySides;
 
 const DIFFER_HEADING = /(?:^|\n)[ \t]*(?:#+[ \t]*)?(?:\*\*)?where they differ(?:\*\*)?:?[ \t]*/i;
 const DID_HEADING = /^\s*(?:#+[ \t]*)?(?:\*\*)?what each agent did(?:\*\*)?:?\s*/i;
-const CHECKS_ASPECT = /^(?:\*\*)?checks(?:\*\*)?$/i;
 // A brief's lead and note are prose. Headings, lists, quotes or code blocks around the table mean
 // the judge wrote something else, which reads better whole than squeezed into a sentence.
 const BLOCK_MARKDOWN = /^[ \t]*(?:#|[-*+][ \t]|\d+[.)][ \t]|>|```)/m;
@@ -67,16 +63,12 @@ function parseBrief(report: string): SummaryBrief | null {
   // One table: a second one is a shape the columns cannot hold.
   if (lines.slice(end).some(isTableLine)) return null;
   if (BLOCK_MARKDOWN.test(before) || BLOCK_MARKDOWN.test(after)) return null;
-  const table = parseRows(lines.slice(first, end));
-  if (!table) return null;
-  // The engine appends the Checks row last; one the judge wrote anywhere else is an ordinary row.
-  const last = table.at(-1);
-  const checks = last && CHECKS_ASPECT.test(last.aspect) ? last : null;
+  const rows = parseRows(lines.slice(first, end));
+  if (!rows) return null;
   return {
     kind: "brief",
     lead: before ? collapse(before) : null,
-    rows: checks ? table.slice(0, -1) : table,
-    checks,
+    rows,
     note: after ? collapse(after) : null,
   };
 }

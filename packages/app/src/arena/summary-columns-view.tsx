@@ -58,53 +58,16 @@ function InlineText({
   );
 }
 
-/**
- * The engine's Checks value with its marks in their status colours, so a failed check stands out
- * in a row the voter scans. The marks keep their glyphs: colour alone would not carry the result.
- */
-function ChecksText({ text }: { text: string }) {
-  const parts = useMemo(
-    () =>
-      text
-        .split(/([✓✗])/)
-        .filter(Boolean)
-        .map((part, position) => ({ id: `${position}:${part}`, part })),
-    [text],
-  );
-  return (
-    <Text style={styles.value}>
-      {parts.map(({ id, part }) => {
-        if (part === "✓") {
-          return (
-            <Text key={id} style={styles.passed} testID="arena-summary-check-passed">
-              {part}
-            </Text>
-          );
-        }
-        if (part === "✗") {
-          return (
-            <Text key={id} style={styles.failed} testID="arena-summary-check-failed">
-              {part}
-            </Text>
-          );
-        }
-        return <Fragment key={id}>{part}</Fragment>;
-      })}
-    </Text>
-  );
-}
-
 /** One side's cell of a row: the aspect above that side's value. */
-function RowCell({ row, side, checks }: { row: SummaryRow; side: "a" | "b"; checks: boolean }) {
-  const value = side === "a" ? row.a : row.b;
+function RowCell({ row, side }: { row: SummaryRow; side: "a" | "b" }) {
   return (
     <>
       <InlineText text={row.aspect} style={styles.aspect} codeStyle={styles.aspectCode} />
-      {checks ? (
-        <ChecksText text={value} />
-      ) : (
-        <InlineText text={value} style={styles.value} codeStyle={styles.valueCode} />
-      )}
+      <InlineText
+        text={side === "a" ? row.a : row.b}
+        style={styles.value}
+        codeStyle={styles.valueCode}
+      />
     </>
   );
 }
@@ -113,17 +76,15 @@ interface ShownRow {
   /** The aspect, numbered when the judge used it twice. */
   id: string;
   row: SummaryRow;
-  checks: boolean;
 }
 
-function shownRows(rows: SummaryRow[], checks: SummaryRow | null = null): ShownRow[] {
+function shownRows(rows: SummaryRow[]): ShownRow[] {
   const seen = new Map<string, number>();
-  const shown = rows.map((row) => {
+  return rows.map((row) => {
     const count = (seen.get(row.aspect) ?? 0) + 1;
     seen.set(row.aspect, count);
-    return { id: count === 1 ? row.aspect : `${row.aspect} ${count}`, row, checks: false };
+    return { id: count === 1 ? row.aspect : `${row.aspect} ${count}`, row };
   });
-  return checks ? [...shown, { id: "arena-checks", row: checks, checks: true }] : shown;
 }
 
 function SideColumn({
@@ -140,7 +101,7 @@ function SideColumn({
       {sentence ? (
         <InlineText text={sentence} style={styles.sentence} codeStyle={styles.sentenceCode} />
       ) : null}
-      {rows.map(({ id, row, checks }, index) => (
+      {rows.map(({ id, row }, index) => (
         <View
           key={id}
           style={[
@@ -149,7 +110,7 @@ function SideColumn({
             index === 0 && sentence !== null && styles.afterLead,
           ]}
         >
-          <RowCell row={row} side={side} checks={checks} />
+          <RowCell row={row} side={side} />
         </View>
       ))}
     </View>
@@ -184,7 +145,7 @@ function SideBySideRows({
           </View>
         </View>
       ) : null}
-      {rows.map(({ id, row, checks }, index) => (
+      {rows.map(({ id, row }, index) => (
         <View
           key={id}
           style={[
@@ -194,10 +155,10 @@ function SideBySideRows({
           ]}
         >
           <View style={[styles.cell, styles.row]}>
-            <RowCell row={row} side="a" checks={checks} />
+            <RowCell row={row} side="a" />
           </View>
           <View style={[styles.cell, styles.row]}>
-            <RowCell row={row} side="b" checks={checks} />
+            <RowCell row={row} side="b" />
           </View>
         </View>
       ))}
@@ -225,11 +186,11 @@ function SidesView({ columns, stacked }: { columns: SummarySides; stacked: boole
 }
 
 /**
- * A brief: its lead spans both answers, being about both; each row's values sit under their sides,
- * the Checks row last; the line on what both share spans the width again, quieter, under the table.
+ * A brief: its lead spans both answers, being about both; each row's values sit under their sides;
+ * the line on what both share spans the width again, quieter, under the table.
  */
 function BriefView({ brief, stacked }: { brief: SummaryBrief; stacked: boolean }) {
-  const rows = shownRows(brief.rows, brief.checks);
+  const rows = shownRows(brief.rows);
   return (
     <>
       {brief.lead ? (
@@ -331,12 +292,6 @@ const styles = StyleSheet.create((theme) => ({
     paddingTop: theme.spacing[2] + theme.spacing[0.5],
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
-  },
-  passed: {
-    color: theme.colors.statusSuccess,
-  },
-  failed: {
-    color: theme.colors.statusDanger,
   },
   // Rows of the comparison, each set off by a hairline so the two sides read across. The aspect
   // sits above its value in the same cell: beside it, a fixed label column left a narrow answer's

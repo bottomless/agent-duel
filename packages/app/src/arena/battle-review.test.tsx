@@ -305,14 +305,13 @@ describe("BattleReview", () => {
     expect(sentenceA?.parentElement).toBe(byTestId("arena-summary-column-b")?.parentElement);
   });
 
-  it("spans a brief's lead and closing line across both sides and marks each check", () => {
+  it("spans a brief's lead and closing line across both sides", () => {
     const brief = [
       "Agent A retries a failed upload; Agent B gives up after the first error.",
       "",
       "| Aspect | Agent A | Agent B |",
       "| --- | --- | --- |",
       "| Failed upload | Retries three times | Shows the error |",
-      "| Checks | Tests ✓ · Types ✓ | Tests ✗ |",
       "",
       "Both: neither tests a slow network.",
     ].join("\n");
@@ -333,16 +332,7 @@ describe("BattleReview", () => {
     expect(
       byTestId("arena-summary-note")?.closest('[data-testid="arena-summary-rows"]'),
     ).toBeNull();
-    expect(container.querySelectorAll('[data-testid="arena-summary-check-passed"]')).toHaveLength(
-      2,
-    );
-    expect(container.querySelectorAll('[data-testid="arena-summary-check-failed"]')).toHaveLength(
-      1,
-    );
-    // Only the engine's row is coloured: the judge's rows keep their text as written.
-    const rows = byTestId("arena-summary-rows");
-    expect(rows?.textContent).toContain("Retries three times");
-    expect(rows?.textContent).toContain("Tests ✓ · Types ✓");
+    expect(byTestId("arena-summary-rows")?.textContent).toContain("Retries three times");
   });
 
   it("folds only above the height a short report stays under", () => {

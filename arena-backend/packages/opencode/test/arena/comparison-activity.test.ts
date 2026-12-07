@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { activity, checkFacts, checksCell, showedOutput } from "@/arena/comparison-activity"
+import { activity, checkFacts, showedOutput } from "@/arena/comparison-activity"
 
 const history = [
   { info: { id: "msg_100", role: "assistant" }, parts: [{ type: "text", text: "earlier turn" }] },
@@ -165,13 +165,13 @@ describe("Arena comparison activity", () => {
       shell("cat > tests/test_retry.py <<'EOF'\nimport pytest\nEOF", "", 0),
     )
     expect(result.checks).toEqual([])
-    expect(checksCell(result)).toBe("No checks found in its commands")
+    expect(checkFacts(result)).toEqual([])
   })
 
   test("counts an unknown script whose output carries a test summary", () => {
     const result = turn(shell("./run-all.sh", "Ran 12 tests in 0.4s\n\nOK", 0))
     expect(result.checks.map((check) => check.kind)).toEqual(["tests"])
-    expect(checksCell(result)).toBe("Tests ✓")
+    expect(checkFacts(result)).toEqual(["tests: `./run-all.sh` passed — Ran 12 tests in 0.4s ⏎ OK"])
   })
 
   test("reads a check's result from its output before its exit code", () => {
@@ -181,7 +181,6 @@ describe("Arena comparison activity", () => {
       shell("npm run lint 2>&1 | tail -5", "lint output without a summary", 0),
       shell("npm run build; echo build=$?", "vite build\nbuild=1", 0),
     )
-    expect(checksCell(result)).toBe("Tests ✗ · Types ✓ · Lint ran · Build ✗")
     expect(checkFacts(result)).toEqual([
       "tests: `vitest run` failed — Test Files 1 failed | 3 passed ⏎ Tests 2 failed | 40 passed",
       "types: `tsc --noEmit` passed",
@@ -191,9 +190,10 @@ describe("Arena comparison activity", () => {
   })
 
   test("calls a failure known only from its exit code by that code, and a killed run stopped", () => {
-    expect(checksCell(turn(shell("cargo test", "", 101)))).toBe("Tests ✗")
     expect(checkFacts(turn(shell("cargo test", "", 101)))).toEqual(["tests: `cargo test` failed (exit 101)"])
-    expect(checksCell(turn(shell("pytest", "collected 12 items", 143)))).toBe("Tests stopped")
+    expect(checkFacts(turn(shell("pytest", "collected 12 items", 143)))).toEqual([
+      "tests: `pytest` stopped before it finished — collected 12 items",
+    ])
   })
 
   test("keeps the earlier clear result when the last run of a check left none", () => {
@@ -204,15 +204,16 @@ describe("Arena comparison activity", () => {
     expect(checkFacts(result)).toEqual([
       "tests: `vitest run 2>&1` result unclear (exit code hidden by the command) — Duration 1.2s\n    - before that: `vitest run` passed — Tests 4 passed",
     ])
-    expect(checksCell(result)).toBe("Tests ran")
   })
 
   test("settles a piped check from a line its runner prints only on success", () => {
     expect(
-      checksCell(turn(shell("npm run build 2>&1 | tail -3", "✓ 17 modules transformed.\n✓ built in 234ms", 0))),
-    ).toBe("Build ✓")
+      checkFacts(turn(shell("npm run build 2>&1 | tail -3", "✓ 17 modules transformed.\n✓ built in 234ms", 0))),
+    ).toEqual(["build: `npm run build 2>&1` passed — ✓ 17 modules transformed. ⏎ ✓ built in 234ms"])
     // A real exit code outranks it.
-    expect(checksCell(turn(shell("npm run build", "✓ built in 234ms\nerror during postbuild", 1)))).toBe("Build ✗")
+    expect(checkFacts(turn(shell("npm run build", "✓ built in 234ms\nerror during postbuild", 1)))).toEqual([
+      "build: `npm run build` failed (exit 1) — ✓ built in 234ms",
+    ])
   })
 
   test("settles a background check from its later result and supersedes a duplicate run", () => {
@@ -249,13 +250,15 @@ describe("Arena comparison activity", () => {
         "- (its final answer, below)",
       ].join("\n"),
     )
-    expect(checksCell(result)).toBe("Tests ✓")
+    expect(checkFacts(result)).toEqual(["tests: `npm test` passed — Tests: 9 passed"])
     expect(result.running).toEqual([])
   })
 
   test("says a check is still running when its result never came back", () => {
     const result = turn(shell("npx playwright test", "Command moved to the background (shell ID: sh_9)", null))
-    expect(checksCell(result)).toBe("Tests still running")
+    expect(checkFacts(result)).toEqual([
+      "tests: `playwright test` started in the background; no result in its transcript",
+    ])
     expect(result.running).toEqual(["playwright test"])
   })
 
@@ -265,35 +268,46 @@ describe("Arena comparison activity", () => {
       read("/w/generation-1-b/.run/e2e-full.log", "Running 6 tests\n  6 passed (12.1s)"),
     )
     expect(result.checks[0]?.fromFile).toBe(true)
-    expect(checksCell(result)).toBe("Tests ✓")
+    expect(checkFacts(result)).toEqual([
+      "tests: `playwright test > .run/e2e-full.log 2>&1` passed — Running 6 tests ⏎ 6 passed (12.1s)",
+    ])
   })
 
   test("names a check whose program was missing as never run", () => {
     const result = turn(shell("python3 scripts/lint.py", "python3: can't open file 'scripts/lint.py'", 2))
-    expect(checksCell(result)).toBe("Lint never ran: program missing")
     expect(checkFacts(result)).toEqual(["never ran, its program was missing: `python3 scripts/lint.py`"])
-    expect(checksCell(turn(shell("./run-tests.sh", "zsh: no such file or directory: ./run-tests.sh", 127)))).toBe(
-      "Tests never ran: program missing",
-    )
+    expect(checkFacts(turn(shell("./run-tests.sh", "zsh: no such file or directory: ./run-tests.sh", 127)))).toEqual([
+      "never ran, its program was missing: `run-tests.sh`",
+    ])
     // A missing file a later command looked for says nothing about the check, whose exit code that
     // command may have replaced.
     const stat = shell("npm run build && stat dist/x.js", "stat: dist/x.js: No such file or directory", 1)
-    expect(checksCell(turn(stat))).toBe("Build ran")
-    expect(checksCell(turn(shell("npm run build && echo built", "", 1)))).toBe("Build ✗")
+    expect(checkFacts(turn(stat))).toEqual([
+      "build: `npm run build` result unclear (exit code hidden by the command) — stat: dist/x.js: No such file or directory",
+    ])
+    expect(checkFacts(turn(shell("npm run build && echo built", "", 1)))).toEqual([
+      "build: `npm run build` failed (exit 1)",
+    ])
   })
 
   test("flags code edited after the last check, but not a doc or a probe", () => {
     const tested = shell("npx vitest run", "Tests  3 passed", 0)
-    expect(checksCell(turn(tested, edit("src/a.ts")))).toBe("Tests ✓ · no check after its last code edit")
-    expect(checkFacts(turn(tested, edit("src/a.ts"))).at(-1)).toBe("no check ran after its last code edit")
-    expect(checksCell(turn(edit("src/a.ts"), tested, edit("README.md")))).toBe("Tests ✓")
-    expect(checkFacts(turn(edit("src/a.ts"), tested)).at(-1)).toBe("a check ran after its last code edit")
+    const passed = "tests: `vitest run` passed — Tests  3 passed"
+    expect(checkFacts(turn(tested, edit("src/a.ts")))).toEqual([passed, "no check ran after its last code edit"])
+    expect(checkFacts(turn(edit("src/a.ts"), tested, edit("README.md")))).toEqual([
+      passed,
+      "a check ran after its last code edit",
+    ])
     // Breaking a test to watch it fail, then restoring it, is a probe in the same command as the check.
     const probe = shell("sed -i 's/1/2/' src/a.ts && npx vitest run; git checkout src/a.ts", "Tests  1 failed", 1)
-    expect(checksCell(turn(edit("src/a.ts"), tested, probe, tested))).toBe("Tests ✓")
-    expect(checksCell(turn(tested, shell("sed -i 's/1/2/' src/a.ts", "", 0)))).toBe(
-      "Tests ✓ · no check after its last code edit",
-    )
+    expect(checkFacts(turn(edit("src/a.ts"), tested, probe, tested))).toEqual([
+      passed,
+      "a check ran after its last code edit",
+    ])
+    expect(checkFacts(turn(tested, shell("sed -i 's/1/2/' src/a.ts", "", 0)))).toEqual([
+      passed,
+      "no check ran after its last code edit",
+    ])
   })
 
   test("reads the files of a patch, the edit tool GPT-5 models get", () => {
@@ -376,7 +390,7 @@ describe("Arena comparison activity", () => {
       "msg_200",
       new Set(),
     )
-    expect(checksCell(killed)).toBe("Tests stopped")
+    expect(checkFacts(killed)).toEqual(["tests: `npm test` stopped before it finished — Running 40 tests"])
     const foreground = turn({
       type: "tool",
       tool: "shell",
@@ -387,7 +401,9 @@ describe("Arena comparison activity", () => {
         metadata: { signal: "SIGTERM" },
       },
     })
-    expect(checksCell(foreground)).toBe("Tests stopped")
+    expect(checkFacts(foreground)).toEqual([
+      "tests: `pytest` stopped before it finished — collected 12 items ⏎ Exit code: 143 (SIGTERM)",
+    ])
     expect(foreground.log).toContain("→ killed before it finished")
   })
 
@@ -408,11 +424,13 @@ describe("Arena comparison activity", () => {
       new Set(),
     )
     expect(result.log.split("\n").at(-1)).toBe("- THE DEVELOPER ran `npm test` — Tests 1 failed")
-    expect(checksCell(result)).toBe("Tests still running")
+    expect(checkFacts(result)).toEqual(["tests: `npm test` started in the background; no result in its transcript"])
   })
 
   test("names a side that ran nothing", () => {
-    expect(checksCell(turn(text("Here is how it works.")))).toBe("Ran no commands")
+    const result = turn(text("Here is how it works."))
+    expect(result.commands).toBe(0)
+    expect(checkFacts(result)).toEqual([])
   })
 
   test("records git actions, a rebase among them", () => {
@@ -446,7 +464,9 @@ describe("Arena comparison activity", () => {
         2,
       ),
     )
-    expect(checksCell(result)).toBe("Types ✗")
+    expect(checkFacts(result)).toEqual([
+      "types: `tsc --noEmit` failed — src/a.ts(1,20): error TS2307: Cannot find module 'ajv' or its corresponding type declarations.",
+    ])
   })
 })
 
@@ -469,7 +489,6 @@ describe("Arena comparison checks that share a command", () => {
         1,
       ),
     )
-    expect(checksCell(result)).toBe("Tests ✗ · Types ✓ · Build ✓")
     expect(checkFacts(result)).toEqual([
       "tests: `npm run typecheck && npm run build && npm test` failed — Test Files  1 failed | 3 passed (4) ⏎ Tests  1 failed | 50 passed (51)",
       "types, build: `npm run typecheck && npm run build && npm test` passed — ✓ built in 1.20s",
@@ -484,7 +503,9 @@ describe("Arena comparison checks that share a command", () => {
         1,
       ),
     )
-    expect(checksCell(result)).toBe("Lint ✗")
+    expect(checkFacts(result)).toEqual([
+      "lint: `eslint . && pnpm typecheck` failed — ✖ 4 problems (4 errors, 0 warnings)",
+    ])
     const errexit = turn(
       shell(
         "bash -c 'set -e; npm run lint; npm test'",
@@ -492,7 +513,9 @@ describe("Arena comparison checks that share a command", () => {
         1,
       ),
     )
-    expect(checksCell(errexit)).toBe("Lint ✗")
+    expect(checkFacts(errexit)).toEqual([
+      "lint: `npm run lint && npm test` failed — ✖ 2 problems (2 errors, 0 warnings)",
+    ])
   })
 
   test("reads each nox session, and a type check and lint joined by ;", () => {
@@ -505,40 +528,53 @@ describe("Arena comparison checks that share a command", () => {
       "nox > * lint: failed",
       "nox > * typecheck: success",
     ].join("\n")
-    expect(checksCell(turn(shell("nox -s lint typecheck", nox, 1)))).toBe("Types ✓ · Lint ✗")
+    expect(checkFacts(turn(shell("nox -s lint typecheck", nox, 1)))).toEqual([
+      "types: `nox -s lint typecheck` passed — nox > Session typecheck was successful in 10 seconds.",
+      "lint: `nox -s lint typecheck` failed — nox > Session lint failed.",
+    ])
     const mypy =
       "src/a.py:3: error: Incompatible types\nFound 2 errors in 1 file (checked 3 source files)\nAll checks passed!"
-    expect(checksCell(turn(shell("mypy . ; ruff check .", mypy, 0)))).toBe("Types ✗ · Lint ✓")
+    expect(checkFacts(turn(shell("mypy . ; ruff check .", mypy, 0)))).toEqual([
+      "types: `mypy . && ruff check .` failed — Found 2 errors in 1 file (checked 3 source files)",
+      "lint: `mypy . && ruff check .` passed — All checks passed!",
+    ])
   })
 
   test("places a check whose announcement a pipe cut by the summary it printed", () => {
     const output = "> app@1.0.0 lint\n> eslint .\nTest Files  4 passed (4)\nTests  61 passed (61)"
-    expect(checksCell(turn(shell("npm run lint && npm test 2>&1 | tail -5", output, 0)))).toBe("Tests ✓ · Lint ✓")
+    expect(checkFacts(turn(shell("npm run lint && npm test 2>&1 | tail -5", output, 0)))).toEqual([
+      "tests, lint: `npm run lint && npm test 2>&1` passed — Test Files  4 passed (4) ⏎ Tests  61 passed (61)",
+    ])
   })
 
   test("says only that the checks ran when nothing tells their results apart", () => {
     const result = turn(
       shell("cargo build && cargo test", "error: could not compile `app` due to 2 previous errors", 101),
     )
-    expect(checksCell(result)).toBe("Tests ran · Build ran")
+    expect(checkFacts(result)).toEqual(["tests, build: `cargo build && cargo test` finished; result unclear"])
   })
 
   test("reads a check whose exit code a later command hid from what it printed", () => {
     const prettier = "Checking formatting...\nAll matched files use Prettier code style!\n M src/a.ts"
-    expect(checksCell(turn(shell("npx prettier --check . ; git status --short", prettier, 0)))).toBe("Lint ✓")
+    expect(checkFacts(turn(shell("npx prettier --check . ; git status --short", prettier, 0)))).toEqual([
+      "lint: `prettier --check .` passed — All matched files use Prettier code style! ⏎ M src/a.ts",
+    ])
     // Silence passes a syntax check, unless its output went somewhere else.
-    expect(checksCell(turn(shell("node --check a.js; node --check b.js; git diff --check", "", 0)))).toBe(
-      "Other checks ✓",
-    )
-    expect(checksCell(turn(shell("npx tsc --noEmit > /dev/null 2>&1; true", "", 0)))).toBe("Types ran")
+    expect(checkFacts(turn(shell("node --check a.js; node --check b.js; git diff --check", "", 0)))).toEqual([
+      "check: `node --check a.js && node --check b.js` passed",
+    ])
+    expect(checkFacts(turn(shell("npx tsc --noEmit > /dev/null 2>&1; true", "", 0)))).toEqual([
+      "types: `tsc --noEmit > /dev/null 2>&1` result unclear (exit code hidden by the command)",
+    ])
   })
 
   test("names the check whose program was missing, not the others in its command", () => {
     const output =
       "npm notice run app@1.0.0 build\nnpm notice run vite build\nsh: vite: command not found\nExited with code 127"
-    expect(checksCell(turn(shell("node --check a.mjs; npm run build", output, 127)))).toBe(
-      "Other checks ran · Build never ran: program missing",
-    )
+    expect(checkFacts(turn(shell("node --check a.mjs; npm run build", output, 127)))).toEqual([
+      "check: `node --check a.mjs && npm run build` finished; result unclear",
+      "never ran, its program was missing: `node --check a.mjs && npm run build`",
+    ])
   })
 })
 

@@ -980,76 +980,16 @@ const brief = [
   "Both: neither tests a slow network.",
 ].join("\n")
 
-describe("the Checks row", () => {
-  test("goes last in the judge's table, before the line on what both share", async () => {
-    const { result } = await summarize({
-      userPrompt: "Retry failed uploads",
-      baseToA: gitPatch("after-a"),
-      sideA: ran(["npx vitest run", "Tests 4 passed", 0], ["npx tsc --noEmit", "", 0]),
-      sideB: ran(["npx vitest run", "Tests 1 failed | 3 passed", 1]),
-      hidden: new Set<string>(),
-      reply: brief,
-    })
-    expect(result.output).toBe(
-      [
-        "Agent A retries a failed upload; Agent B gives up after the first error.",
-        "",
-        "| Aspect | Agent A | Agent B |",
-        "|---|---|---|",
-        "| Failed upload | Retries three times | Shows the error |",
-        "| Checks | Tests ✓ · Types ✓ | Tests ✗ |",
-        "",
-        "Both: neither tests a slow network.",
-      ].join("\n"),
-    )
+test("stores the judge's report as it wrote it, whatever checks the sides ran", async () => {
+  const { result } = await summarize({
+    userPrompt: "Retry failed uploads",
+    baseToA: gitPatch("after-a"),
+    sideA: ran(["npx vitest run", "Tests 4 passed", 0], ["npx tsc --noEmit", "", 0]),
+    sideB: ran(["npx vitest run", "Tests 1 failed | 3 passed", 1]),
+    hidden: new Set<string>(),
+    reply: brief,
   })
-
-  test("replaces a Checks row the judge wrote, and comes in a table of its own when there is none", async () => {
-    const sides = {
-      userPrompt: "Retry failed uploads",
-      baseToA: gitPatch("after-a"),
-      sideA: ran(["npx vitest run", "Tests 4 passed", 0]),
-      sideB: ran(["ls", "src", 0]),
-      hidden: new Set<string>(),
-    }
-    const written = await summarize({
-      ...sides,
-      reply: brief.replace("| Shows the error |", "| Shows the error |\n| Checks | All passed | Passed |"),
-    })
-    expect(written.result.output).toContain("| Checks | Tests ✓ | No checks found in its commands |")
-    expect(written.result.output).not.toContain("All passed")
-    const untabled = await summarize({ ...sides, reply: "Agent A retries; Agent B does not." })
-    expect(untabled.result.output).toBe(
-      "Agent A retries; Agent B does not.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Checks | Tests ✓ | No checks found in its commands |",
-    )
-  })
-
-  test("stays out of a report when neither side ran a check", async () => {
-    const { result } = await summarize({
-      userPrompt: "Retry failed uploads",
-      baseToA: gitPatch("after-a"),
-      sideA: ran(["ls", "src", 0]),
-      sideB: said("Done."),
-      hidden: new Set<string>(),
-      reply: brief,
-    })
-    expect(result.output).toBe(brief)
-  })
-
-  test("joins the table of a first turn's report once its title line is taken out", async () => {
-    const { result } = await summarize({
-      userPrompt: "Retry failed uploads",
-      baseToA: gitPatch("after-a"),
-      sideA: ran(["npx vitest run", "Tests 4 passed", 0]),
-      sideB: said("Done."),
-      hidden: new Set<string>(),
-      turnIndex: 0,
-      reply: `${brief}\n\nTitle: Retry failed uploads`,
-    })
-    expect(result.title).toBe("Retry failed uploads")
-    expect(result.output).toContain("| Checks | Tests ✓ | Ran no commands |\n\nBoth: neither tests a slow network.")
-    expect(result.output).not.toContain("Title:")
-  })
+  expect(result.output).toBe(brief)
 })
 
 test("gives the judge each side's computed facts and activity, blinded", async () => {
