@@ -147,7 +147,7 @@
                 "writeFileSync"
               ],
               // Crash diagnostics: a crash is recorded synchronously, often in a process about to exit.
-              "server/crash-reports/system-state.ts": ["statfsSync"],
+              "server/crash-reports/system-state.ts": ["statSync", "statfsSync"],
               // Startup identity: load or create the daemon keypair before accepting connections.
               "server/daemon-keypair.ts": ["existsSync", "readFileSync"],
               // Fatal exit diagnostics: synchronously flush the exit reason when the worker is about to terminate.

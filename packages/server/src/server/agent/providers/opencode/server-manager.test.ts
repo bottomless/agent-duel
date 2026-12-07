@@ -26,4 +26,11 @@ describe("engine stderr in a crash report", () => {
     expect(kept.at(-1)).toBe("line 59");
     expect(kept.at(0)).toBe("line 20");
   });
+
+  it("keeps the first line of a full tail cut on a line break", () => {
+    const first = "panic: out of memory";
+    const tail = `\n${first}\n${"y".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 2)}`;
+
+    expect(stderrTailLines(tail)).toEqual([first, "y".repeat(tail.length - first.length - 2)]);
+  });
 });

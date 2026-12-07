@@ -1,4 +1,4 @@
-import { statfsSync } from "node:fs";
+import { statSync, statfsSync } from "node:fs";
 import os from "node:os";
 
 // What the machine looked like when a crash was recorded. The logs say what the app was doing;
@@ -90,16 +90,22 @@ function describeDisks(home: string, platform: NodeJS.Platform): string | null {
     ["temp", os.tmpdir()],
     ["system", platform === "win32" ? `${process.env.SystemDrive ?? "C:"}\\` : "/"],
   ];
-  const disks = new Map<string, { free: number; total: number; roles: string[] }>();
+  // Keyed by device, since free space moves between reads and two disks can be the same size.
+  const disks = new Map<number, { free: number; total: number; roles: string[] }>();
   for (const [role, location] of roles) {
     try {
+      const device = statSync(location).dev;
+      const known = disks.get(device);
+      if (known) {
+        known.roles.push(role);
+        continue;
+      }
       const stats = statfsSync(location);
-      const free = stats.bavail * stats.bsize;
-      const total = stats.blocks * stats.bsize;
-      const key = `${total}:${free}`;
-      const disk = disks.get(key) ?? { free, total, roles: [] };
-      disk.roles.push(role);
-      disks.set(key, disk);
+      disks.set(device, {
+        free: stats.bavail * stats.bsize,
+        total: stats.blocks * stats.bsize,
+        roles: [role],
+      });
     } catch {
       // A disk that cannot be read is left out.
     }
@@ -122,17 +128,19 @@ export function describeSystemState(input: {
   readonly platform?: NodeJS.Platform;
 }): string[] {
   const platform = input.platform ?? process.platform;
+  // The process recording the crash, never the engine: the daemon records the engine's crashes.
+  const recorder = process.versions.electron ? "app" : "daemon";
   return [
     ...line(() => describeExitCode(input.exitCode, platform)),
     ...line(() => `memory: ${formatBytes(os.freemem())} free of ${formatBytes(os.totalmem())}`),
     ...line(() => describeDisks(input.home, platform)),
     ...line(
       () =>
-        `uptime: system ${formatDuration(os.uptime())}, process ${formatDuration(process.uptime())}`,
+        `uptime: system ${formatDuration(os.uptime())}, ${recorder} ${formatDuration(process.uptime())}`,
     ),
     ...line(() => {
       const usage = process.memoryUsage();
-      return `process memory: rss ${formatBytes(usage.rss)}, heap ${formatBytes(usage.heapUsed)} of ${formatBytes(usage.heapTotal)}`;
+      return `${recorder} memory: rss ${formatBytes(usage.rss)}, heap ${formatBytes(usage.heapUsed)} of ${formatBytes(usage.heapTotal)}`;
     }),
     ...line(() => `cpus: ${os.availableParallelism()}`),
     // The desktop log stamps its lines in local time and the daemon's log in UTC.

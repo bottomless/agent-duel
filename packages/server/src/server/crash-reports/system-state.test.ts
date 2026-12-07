@@ -51,9 +51,10 @@ describe("crash report system state", () => {
     expect(lines).toEqual(
       expect.arrayContaining([
         expect.stringMatching(/^memory: .+ free of .+$/),
-        expect.stringMatching(/^disk free: .+ \(.*app data.*\)/),
-        expect.stringMatching(/^uptime: system .+, process .+$/),
-        expect.stringMatching(/^process memory: rss .+, heap .+ of .+$/),
+        // The home is inside the temp folder, so both are one disk.
+        expect.stringMatching(/^disk free: [^;]+ \(app data, temp\b/),
+        expect.stringMatching(/^uptime: system .+, daemon .+$/),
+        expect.stringMatching(/^daemon memory: rss .+, heap .+ of .+$/),
         expect.stringMatching(/^cpus: \d+$/),
         expect.stringMatching(/^time zone: UTC[+-]\d{2}:\d{2}$/),
       ]),

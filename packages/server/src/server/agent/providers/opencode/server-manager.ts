@@ -62,12 +62,10 @@ export const ENGINE_STDERR_TAIL_CHARACTERS = 8_192;
 const ENGINE_STDERR_TAIL_LINES = 40;
 
 export function stderrTailLines(tail: string): string[] {
-  const lines = stripVTControlCharacters(tail)
-    .split(/\r?\n/)
-    .filter((line) => line.trim().length > 0);
-  // A tail cut at its cap starts mid-line.
+  const lines = stripVTControlCharacters(tail).split(/\r?\n/);
+  // A tail cut at its cap starts mid-line. Cut on a line break, its first piece is empty.
   if (tail.length >= ENGINE_STDERR_TAIL_CHARACTERS) lines.shift();
-  return lines.slice(-ENGINE_STDERR_TAIL_LINES);
+  return lines.filter((line) => line.trim().length > 0).slice(-ENGINE_STDERR_TAIL_LINES);
 }
 
 export const ARENA_BACKEND_ROOT_ENV = "PASEO_ARENA_BACKEND_ROOT";
