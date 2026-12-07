@@ -4,7 +4,7 @@ import { randomUUID } from "crypto"
 import { renameRetrying } from "@/util/rename-retry"
 import { checkoutIdentity, enableFallback, fallbackRoot, fallbackStatePath } from "./fallback"
 import { LOCAL_STATE_DIRNAME } from "./migration"
-import { windowsNative, type SyncRootState } from "./native"
+import { windowsNative, type RegisteredSyncRoot, type SyncRootState } from "./native"
 
 /**
  * Keeping a Windows checkout's Agent Duel state out of OneDrive.
@@ -21,8 +21,10 @@ import { windowsNative, type SyncRootState } from "./native"
  *
  * A checkout counts as synced when Windows puts it under a Cloud Files sync root
  * (`CfGetSyncRootInfoByPath`). Every OneDrive account and SharePoint library registers one, and so
- * does any other sync client built on that API, whose syncing would meet the same churn. Reading
- * OneDrive's own registry keys needed guesses: a `Business1` key outlives a setup never finished.
+ * does any other sync client built on that API, whose syncing would meet the same churn. When that
+ * call cannot answer, the roots registered for Explorer (`SyncRootManager` in the registry) are
+ * the second source. OneDrive's own registry keys are not: a `Business1` key outlives a setup never
+ * finished. When neither can answer, nothing battles in a checkout whose state may be synced.
  *
  * This module decides and records. Moving a checkout's existing state needs its chats released
  * first, which only the Arena service can do, so the service drives `migration.ts` itself.
@@ -33,6 +35,13 @@ export type EnsureOutcome =
   | { readonly kind: "fallback" }
   /** A `.agent-duel` is already in the checkout. The service moves it once the checkout is idle. */
   | { readonly kind: "needs-migration"; readonly provider: string }
+  /**
+   * Its state may be synced and cannot go to the fallback yet: Windows could not place a checkout
+   * that already holds a `.agent-duel`, or pointing it at the fallback failed. Nothing battles
+   * there until a later call settles it. `reason` completes "Agent Duel can't start a battle in
+   * this project yet:".
+   */
+  | { readonly kind: "undecided"; readonly reason: string }
 
 export type ProjectState = "fallback" | "syncing"
 
@@ -54,6 +63,8 @@ type Persisted = {
 export type OneDriveDependencies = {
   /** Undefined off Windows or without the Cloud Files API. */
   readonly syncRoot: (path: string) => Promise<SyncRootState | undefined>
+  /** The sync roots registered for Explorer; undefined, or left out, when they cannot be read. */
+  readonly registeredSyncRoots?: () => Promise<readonly RegisteredSyncRoot[] | undefined>
   /** The JSON file this module keeps its records in; none off Windows, where it never acts. */
   readonly stateFile: string | undefined
   readonly fallbackRoot: string | undefined
@@ -66,6 +77,10 @@ const EMPTY: Persisted = { version: 1, projects: {} }
 const UNKNOWN_RETRY_MS = [250, 1_000]
 /** The provider recorded for a checkout Windows could not place, which went to the fallback. */
 const UNKNOWN_PROVIDER = "unknown"
+const UNKNOWN_REASON = "Windows can't tell whether OneDrive syncs its folder"
+
+/** Thrown for a checkout that is not there: nothing battles in it, and the next call asks again. */
+class CheckoutMissing extends Error {}
 
 export class OneDriveLocalState {
   readonly #deps: OneDriveDependencies
@@ -79,8 +94,8 @@ export class OneDriveLocalState {
 
   /**
    * Settle where a checkout's state lives before Arena puts anything there. Remembered once settled,
-   * so after the first call per checkout it costs nothing. Never rejects: a checkout whose state
-   * cannot move still battles where it is, as it did before.
+   * so after the first call per checkout it costs nothing. Never rejects. A failure once the
+   * checkout may be synced is `undecided`, never `outside`: battling in place could land in OneDrive.
    */
   ensure(checkout: string): Promise<EnsureOutcome> {
     const identity = checkoutIdentity(checkout)
@@ -90,13 +105,14 @@ export class OneDriveLocalState {
     if (pending) return pending
     const work = this.#ensure(checkout)
       .then((outcome) => {
-        if (outcome.kind !== "needs-migration") this.#settled.set(identity, outcome)
+        if (outcome.kind === "outside" || outcome.kind === "fallback") this.#settled.set(identity, outcome)
         return outcome
       })
       // Not remembered: the next battle asks again.
       .catch((error: unknown): EnsureOutcome => {
         this.#log("OneDrive state check failed", { checkout, error: String(error) })
-        return { kind: "outside" }
+        if (error instanceof CheckoutMissing) return { kind: "outside" }
+        return { kind: "undecided", reason: `its .agent-duel folder couldn't be set up outside OneDrive (${error})` }
       })
       .finally(() => this.#pending.delete(identity))
     this.#pending.set(identity, work)
@@ -111,19 +127,19 @@ export class OneDriveLocalState {
   async #ensure(checkout: string): Promise<EnsureOutcome> {
     if (fallbackStatePath(checkout, this.#deps.fallbackRoot)) return { kind: "fallback" }
     if (!this.#deps.fallbackRoot) return { kind: "outside" }
-    // The real path: a junction or a subst drive can lead into a sync root. Thrown when missing, so
-    // not remembered: nothing battles in a checkout that is not there.
-    const real = await realpath(checkout)
-    const root = await this.#syncRoot(real)
+    // The real path: a junction or a subst drive can lead into a sync root.
+    const real = await realpath(checkout).catch((error: unknown) => {
+      throw new CheckoutMissing(String(error))
+    })
+    const root = await this.#placement(real)
     if (!root || root.kind === "not-synced") return { kind: "outside" }
     const present = await exists(path.join(checkout, LOCAL_STATE_DIRNAME))
     if (root.kind === "unknown") {
-      // Thrown, so not remembered: the next battle asks again. A move needs OneDrive's placeholder
-      // states to settle, which a folder outside a sync root never reports, so an existing state
-      // stays where it is.
-      if (present) throw new Error(`CfGetSyncRootInfoByPath failed: 0x${root.hresult.toString(16)}`)
-      // Nothing there yet: the fallback is safe either way, and the first battle must not land in a
-      // sync root.
+      // Neither source can say. An existing state can't stay in place, which could be OneDrive, and
+      // can't move: a move waits for OneDrive's placeholder states, which a folder outside a sync
+      // root never reports. So it waits for an answer, and nothing battles there meanwhile.
+      if (present) return { kind: "undecided", reason: UNKNOWN_REASON }
+      // Nothing there yet: the fallback is safe either way.
       this.#log("OneDrive sync state unknown, so the checkout's state goes to the fallback", {
         checkout,
         hresult: `0x${root.hresult.toString(16)}`,
@@ -139,15 +155,30 @@ export class OneDriveLocalState {
     return { kind: "fallback" }
   }
 
-  /** Windows' answer, asked again a few times while it cannot say. */
-  async #syncRoot(real: string) {
-    let root = await this.#deps.syncRoot(real)
+  /**
+   * Whether a sync root holds `real`. Windows' answer first, asked again a few times while it
+   * cannot say; then the roots registered for Explorer. `unknown` only when neither can say.
+   */
+  async #placement(real: string): Promise<SyncRootState | undefined> {
+    const ask = () => this.#deps.syncRoot(real).catch((): SyncRootState => ({ kind: "unknown", hresult: 0 }))
+    let root = await ask()
     for (const delay of this.#deps.unknownRetryMs ?? UNKNOWN_RETRY_MS) {
-      if (root?.kind !== "unknown") break
+      if (root?.kind !== "unknown") return root
       await new Promise((resolve) => setTimeout(resolve, delay))
-      root = await this.#deps.syncRoot(real)
+      root = await ask()
     }
-    return root
+    if (root?.kind !== "unknown") return root
+    const registered = await this.#deps.registeredSyncRoots?.().catch(() => undefined)
+    this.#log("OneDrive sync state unknown, so the registered sync roots answer", {
+      checkout: real,
+      hresult: `0x${root.hresult.toString(16)}`,
+      registered: registered?.map((candidate) => candidate.path),
+    })
+    if (!registered) return root
+    for (const candidate of registered) {
+      if (await within(real, candidate.path)) return { kind: "synced", provider: candidate.provider }
+    }
+    return { kind: "not-synced" }
   }
 
   /** Every synced checkout this module has looked at. */
@@ -210,11 +241,19 @@ async function exists(target: string) {
   )
 }
 
+/** Whether `target`, a real path, is `root` or below it, compared the way Windows compares paths. */
+async function within(target: string, root: string) {
+  const base = await realpath(root).catch(() => root)
+  const relative = path.win32.relative(base.toLowerCase(), target.toLowerCase())
+  return relative === "" || (relative.split(/[\\/]/)[0] !== ".." && !path.win32.isAbsolute(relative))
+}
+
 /** The module wired to this PC: Cloud Files through `bun:ffi`, and `%LOCALAPPDATA%\agent-duel`. */
 export function systemOneDriveLocalState(log?: OneDriveDependencies["log"]) {
   const root = fallbackRoot()
   return new OneDriveLocalState({
     syncRoot: async (target) => (await windowsNative())?.syncRoot(target),
+    registeredSyncRoots: async () => (await windowsNative())?.registeredSyncRoots(),
     stateFile: root && process.platform === "win32" ? path.join(path.dirname(root), "onedrive.json") : undefined,
     fallbackRoot: root,
     log,

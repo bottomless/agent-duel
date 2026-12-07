@@ -731,16 +731,21 @@ outside OneDrive. Outside, OneDrive does nothing at all.
   pool by that segment. Change the layout on both sides together. A prewarm waits for the record
   before it builds spares: the clone probe creates `<checkout>/.agent-duel`, which would then read as
   a synced state to migrate. When Windows cannot say (any other `HRESULT`), the engine asks twice
-  more, then sends a checkout with no `.agent-duel` yet to the fallback anyway, recorded with the
-  provider `unknown`: the fallback works for any checkout, and the first battle must not land in a
-  sync root. One that already holds a `.agent-duel` stays put and is asked again at the next battle,
-  since a move waits for placeholder states a folder outside a sync root never reports.
+  more, then reads the roots registered for Explorer (`SyncRootManager\<id>\UserSyncRoots` under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`), written for every root Explorer shows,
+  OneDrive's included. When neither can say, a checkout with no `.agent-duel` yet goes to the
+  fallback anyway, recorded with the provider `unknown`: the fallback works for any checkout. One
+  that already holds a `.agent-duel` can neither stay, since it may be in OneDrive, nor move, since a
+  move waits for placeholder states a folder outside a sync root never reports. Its sends are refused
+  (`LocalStateUndecidedError`) and asked again each time, and so are those of a synced checkout whose
+  state cannot be pointed at the fallback. A failed check never counts as outside a sync root.
 - **Migration.** A checkout that already holds a `.agent-duel` keeps syncing it until it is moved.
   Git fails to set up a battle's worktrees in a synced pool (`Contestant worktree does not match
 snapshot`, both first battles in testing), so a send moves the folder before its battle and waits,
   giving OneDrive 15 s to settle. A send the move cannot finish for is refused with why
   (`LocalStateMovingError`), and the move is retried every 2 min: OneDrive still syncing the folder,
-  or another chat in the checkout busy or open in the app. Warm pairs and spares are not built in a
+  or another chat in the checkout busy or open in the app. Each try asks Windows again and stops for
+  a checkout no longer under a sync root. Warm pairs and spares are not built in a
   synced state either. Once no battle is running in the checkout, the engine releases its chats and
   spares without deleting anything: their worktrees are only renamed into trashes in the folder, and
   the move takes them along. A release deletes at full speed, over a thousand items in seconds,

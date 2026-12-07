@@ -444,6 +444,17 @@ export class LocalStateMovingError extends Error {
   }
 }
 
+/**
+ * A send refused because its checkout's `.agent-duel` may be in OneDrive and cannot go to the
+ * fallback yet (`undecided` in `worktree/onedrive`). A battle in place could land in OneDrive.
+ */
+export class LocalStateUndecidedError extends Error {
+  constructor(readonly reason: string) {
+    super(`Agent Duel can't start a battle in this project yet: ${reason}. Send again in a minute.`)
+    this.name = "LocalStateUndecidedError"
+  }
+}
+
 /** An apply that wrote part of the winner into the checkout and could not take it back out. */
 class PartialApplyError extends Error {
   readonly partial: PartialApply
@@ -9403,23 +9414,27 @@ export const layer: Layer.Layer<
     const holdSyncedState = (root: string) => worktrees.keepDeletesHeld(join(root, LOCAL_STATE_DIRNAME))
 
     /**
-     * Whether the checkout's state is still in a `.agent-duel` OneDrive syncs, waiting to move.
-     * Warm pairs and spares are not built there: battles never start there, and the move would
-     * release them again.
+     * Whether the checkout's state is still in a `.agent-duel` OneDrive syncs, waiting to move, or
+     * may be. Warm pairs and spares are not built there: battles never start there, and the move
+     * would release them again.
      */
     const stateStillSynced = (root: string) =>
-      Effect.promise(() => oneDrive.ensure(root)).pipe(Effect.map((outcome) => outcome.kind === "needs-migration"))
+      Effect.promise(() => oneDrive.ensure(root)).pipe(
+        Effect.map((outcome) => outcome.kind === "needs-migration" || outcome.kind === "undecided"),
+      )
 
     /**
      * `sending` is the chat a send is about to start a battle in. Its worktrees would land in a
      * `.agent-duel` OneDrive still syncs, where git fails to set them up (`Contestant worktree does
      * not match snapshot`), so the move runs first and the send waits for it. A send the move
      * cannot finish for is refused: the battle starts only once its worktrees can go to the
-     * fallback.
+     * fallback. So is a send to a checkout whose state may be synced and cannot move yet.
      */
     const ensureLocalState = Effect.fnUntraced(function* (root: string, sending?: string) {
       const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
       if (outcome.kind !== "outside") yield* holdSyncedState(root)
+      if (outcome.kind === "undecided" && sending)
+        return yield* Effect.fail(new LocalStateUndecidedError(outcome.reason))
       if (outcome.kind === "needs-migration") {
         const moved = sending
           ? yield* moveLocalState(root, { sending, settleTimeoutMs: SEND_MOVE_SETTLE_TIMEOUT_MS }).pipe(
@@ -9509,6 +9524,10 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const files = yield* Effect.promise(() => windowsNative())
       if (!files) return { done: true, reason: "not Windows" }
+      // Asked again before every try: a checkout Windows now places outside every sync root has
+      // nothing to move, and its chats keep their worktrees.
+      if ((yield* Effect.promise(() => oneDrive.ensure(root))).kind === "outside")
+        return { done: true, reason: "not synced" }
       const present = yield* Effect.promise(() =>
         lstat(join(root, LOCAL_STATE_DIRNAME)).then(
           () => true,
