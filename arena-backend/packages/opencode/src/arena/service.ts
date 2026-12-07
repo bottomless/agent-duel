@@ -1695,6 +1695,11 @@ export const layer: Layer.Layer<
     let telemetry: ReturnType<typeof createTelemetry> | undefined
     let recorder: Recorder | undefined
     /**
+     * A turn's queued events still being written after its battle went on without them. Battle
+     * metrics read the tool count those events add, so they wait for this before reading.
+     */
+    const recorderDrains = new Map<string, Promise<void>>()
+    /**
      * Waits for a turn's queued events, at most RECORDER_DRAIN_WAIT. Neither the vote, the report
      * nor cleanup reads them, so a queue that runs behind drains in the background instead of
      * holding the battle. `drained` runs once the queue is empty, whether in time or later.
@@ -1708,6 +1713,14 @@ export const layer: Layer.Layer<
       const flushed = yield* promise(() => flushing).pipe(Effect.timeoutOption(RECORDER_DRAIN_WAIT))
       if (Option.isSome(flushed)) return drained?.()
       yield* Effect.logWarning("Arena event recorder is behind; the battle goes on while it drains", { turnID })
+      const drain = flushing.then(
+        () => undefined,
+        () => undefined,
+      )
+      recorderDrains.set(turnID, drain)
+      void drain.then(() => {
+        if (recorderDrains.get(turnID) === drain) recorderDrains.delete(turnID)
+      })
       yield* Effect.tryPromise({ try: () => flushing, catch: (cause) => cause }).pipe(
         Effect.catchCause((cause) =>
           Effect.logError("Arena event recorder failed after the battle went on", { turnID, cause }),
@@ -11349,6 +11362,9 @@ export const layer: Layer.Layer<
      * duplicates and a definition change can be replayed over history.
      */
     const recordBattleMetrics = Effect.fn("Arena.recordBattleMetrics")(function* (store: Store, turnID: string) {
+      // A vote and a discard fork this, so waiting for a lagging queue holds neither.
+      const drain = recorderDrains.get(turnID)
+      if (drain) yield* Effect.promise(() => drain)
       const turn = yield* promise(() => store.turn(turnID))
       if (!turn) return
       const chat = yield* promise(() => store.chat(turn.chatID))
