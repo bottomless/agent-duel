@@ -34,8 +34,8 @@ import { TokenText } from "./token-text";
 
 type Side = "a" | "b";
 type Tokens = Record<"base" | Side, Map<number, HighlightToken[]>>;
-/** The rows a followed summary link highlights, on its side. */
-type Marked = { side: Side; keys: ReadonlySet<string> } | null;
+/** The row of a followed summary link's line, on the link's side. */
+type Marked = { side: Side; key: string } | null;
 // Room above a linked line for the code before it, about three lines.
 const LINK_CONTEXT = 64;
 const SIDES: readonly Side[] = ["a", "b"];
@@ -169,12 +169,14 @@ function WrappedCode({
   tokens,
   dataSet,
   selectable,
+  marked,
 }: {
   row: ThreeWayRow;
   side: Side;
   tokens: Tokens;
   dataSet: ShownRow["dataSet"];
   selectable: boolean;
+  marked: boolean;
 }) {
   const cell = row[side];
   const removed = cell?.type === "remove";
@@ -185,7 +187,10 @@ function WrappedCode({
   // selects.
   return (
     <View
-      style={selectable && cell ? styles.wrappedCode : styles.wrappedCodeUnselectable}
+      style={[
+        selectable && cell ? styles.wrappedCode : styles.wrappedCodeUnselectable,
+        marked && styles.linkCode,
+      ]}
       dataSet={dataSet}
     >
       {cell && matched && cell.content !== "" ? (
@@ -219,7 +224,7 @@ function WrappedLine({
   tokens: Tokens;
   numberStyle: NumberStyle;
   selectable?: boolean;
-  /** Part of the change a summary link the reader followed is about. */
+  /** The line a summary link the reader followed is about. */
   marked?: boolean;
 }) {
   const { row, cell, oldNumber, sharedLabel, dataSet } = shown;
@@ -227,9 +232,11 @@ function WrappedLine({
   return (
     <View style={[styles.wrappedRow, tone]} accessibilityLabel={sharedLabel}>
       <View style={styles.wrappedGutterBg}>
-        <View style={[styles.gutterRow, styles.wrappedGutter, tone]}>
-          <Text style={[styles.number, numberStyle]}>{oldNumber}</Text>
-          <Text style={[styles.number, numberStyle]}>{cell?.lineNumber ?? ""}</Text>
+        <View style={[styles.gutterRow, styles.wrappedGutter, marked ? styles.linkGutter : tone]}>
+          <Text style={[styles.number, numberStyle, marked && styles.linkNumber]}>{oldNumber}</Text>
+          <Text style={[styles.number, numberStyle, marked && styles.linkNumber]}>
+            {cell?.lineNumber ?? ""}
+          </Text>
           <Text style={[styles.sign, cell?.type === "add" ? styles.addText : styles.removeText]}>
             {signFor(cell?.type)}
           </Text>
@@ -241,6 +248,7 @@ function WrappedLine({
         tokens={tokens}
         dataSet={dataSet}
         selectable={selectable}
+        marked={marked}
       />
       {/* Last, so it paints over the gutter's own background. */}
       {marked ? (
@@ -304,7 +312,7 @@ function PairedRegion({
                 tokens={tokens}
                 numberStyle={numberStyle}
                 selectable={selectSide === side}
-                marked={marked?.side === side && marked.keys.has(row.key)}
+                marked={marked?.side === side && marked.key === row.key}
               />
             </View>
           ))}
@@ -359,7 +367,7 @@ function Column({
             side={side}
             tokens={tokens}
             numberStyle={numberStyle}
-            marked={marked?.side === side && marked.keys.has(shown.row.key)}
+            marked={marked?.side === side && marked.key === shown.row.key}
           />
         ))}
       </View>
@@ -646,7 +654,7 @@ function ReadyDiff({
   );
   const located = useMemo(() => (link ? locateSummaryLink(diff.rows, link) : null), [diff, link]);
   const marked = useMemo<Marked>(
-    () => (link && located ? { side: link.side, keys: located.keys } : null),
+    () => (link && located ? { side: link.side, key: located } : null),
     [link, located],
   );
   const { blocks, truncated: previewLimited } = useMemo(() => {
@@ -659,7 +667,7 @@ function ReadyDiff({
       located !== null &&
       limited.truncated &&
       !limited.blocks.some(
-        (block) => block.kind === "rows" && block.rows.some((row) => row.key === located.key),
+        (block) => block.kind === "rows" && block.rows.some((row) => row.key === located),
       );
     return linkCut ? { blocks: all, truncated: false } : limited;
   }, [diff, full, located, revealed]);
@@ -673,7 +681,7 @@ function ReadyDiff({
     if (pendingLink === null || !link || !located || !node) return;
     const row = Array.from(
       node.querySelectorAll<HTMLElement>(`[data-comparison-side="${link.side}"] [data-row-key]`),
-    ).find((element) => element.dataset.rowKey === located.key);
+    ).find((element) => element.dataset.rowKey === located);
     if (!row) return;
     const scroller = scrollingAncestor(node);
     if (scroller) {
@@ -1051,16 +1059,20 @@ const styles = StyleSheet.create((theme) => ({
   },
   wrappedBody: { minWidth: 0, borderLeftWidth: 1, borderLeftColor: theme.colors.border },
   wrappedRow: { flexDirection: "row", flexGrow: 1, minHeight: diffRowHeight(theme) },
-  // The change a followed summary link is about: a bar down its lines' edge, neutral so it reads
-  // over an addition's tint and a removal's alike, and over neither side's colour.
+  // The line a followed summary link is about, highlighted across its row as GitHub highlights a
+  // linked line: the gutter strongest, the code over its addition's or removal's tint, and a bar
+  // down the edge. Neutral, since A's and B's colours name the sides and accent is the call to action.
   linkMark: {
     position: "absolute",
     top: 0,
     bottom: 0,
     left: 0,
-    width: 2,
+    width: 3,
     backgroundColor: theme.colors.foreground,
   },
+  linkGutter: { backgroundColor: tint(theme.colors.foreground, 22) },
+  linkNumber: { color: theme.colors.foreground },
+  linkCode: { backgroundColor: tint(theme.colors.foreground, 10) },
   wrappedGutter: {
     height: "auto",
     minHeight: diffRowHeight(theme),

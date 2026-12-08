@@ -407,13 +407,15 @@ the first side. Only a value that says it kept something gets such a link: in th
 placed a value about an agent's own rewrite on a line that agent kept, which shows none of it. A file
 missing from a cut-short patch may have changed past the cut, so it has no kept lines.
 
-A linked value ends with a file-diff icon. It opens Files changed on that file, marks the run of
-that side's changed lines around the linked line with a bar down their edge (`summary-link.ts`), and
-brings the line a third of the way down the chat unless it already shows in the top two thirds: the
-pinned decision row covers the chat's bottom. The bar is neutral, since accent is for the one
-call to action and A and B colours never colour code. A run longer than twelve lines, such as a new
-file, marks the line alone. A link to a file Files changed does not list shows no icon. Picking a
-tab ends the link, so coming back to Files changed neither scrolls nor marks again.
+A linked value ends with a file-diff icon. It opens Files changed on that file and highlights the
+linked line alone on that side, across its row, as GitHub highlights a linked line
+(`summary-link.ts`). It brings the line a third of the way down the chat unless the line already
+shows in the top two thirds: the pinned decision row covers the chat's bottom. Marking the run of
+changed lines around the line made two values about one block mark the same block, and a bar alone
+did not show over an addition's tint. The highlight is gray, since accent is for the one call to
+action and A and B colours never colour code: GitHub's yellow would read as B's amber. A link to a
+file Files changed does not list shows no icon. Picking a tab ends the link, so coming back to Files
+changed neither scrolls nor marks again.
 
 On the first turn the judge also returns a `Title:` line, which the engine removes from the report.
 A new chat shows its prompt's first line until that title arrives; any other workspace name stays

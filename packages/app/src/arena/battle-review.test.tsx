@@ -361,14 +361,13 @@ describe("BattleReview", () => {
     expect(review()?.files).toEqual(["main.py"]);
     // The diff brought it into view, so opening the file again leaves the chat where it is.
     expect(review()?.link).toMatchObject({ file: "main.py", id: 1, shown: true });
+    // Only the linked line, on its side.
     const marks = Array.from(container.querySelectorAll('[data-testid="arena-diff-link-mark"]'));
-    expect(marks.length).toBeGreaterThan(0);
-    for (const mark of marks) {
-      expect(mark.closest("[data-comparison-side]")?.getAttribute("data-comparison-side")).toBe(
-        "a",
-      );
-    }
-    expect(marks.some((mark) => mark.parentElement?.textContent?.includes("y = 20"))).toBe(true);
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.closest("[data-comparison-side]")?.getAttribute("data-comparison-side")).toBe(
+      "a",
+    );
+    expect(marks[0]?.parentElement?.textContent).toContain("y = 20");
 
     act(() => fireEvent.click(byTestId("arena-review-tab-verdict") as HTMLElement));
     act(() => fireEvent.click(byTestId("arena-review-tab-changes") as HTMLElement));
