@@ -300,7 +300,7 @@ Everything about one side sits under that side, and only what is about both span
 column opens with a hairline. The summary's lead spans the columns, being about both; each row of
 the differences table puts each side's value under that side's answer (`summary-columns.ts`), each
 row one cell with the aspect above the value: beside it, a fixed label column left a narrow answer's
-value a few words wide. The `Neither:` line spans the width again under the table, muted. A report from before the brief has a
+value a few words wide. A line the judge adds after the table spans the width again, muted. A report from before the brief has a
 sentence per side in place of the lead, each under its side. The summary stacks A's part above B's
 exactly when the answers stack, which it works out from its own width (`summaryColumnsStacked` in
 `battle-layout.ts`); a shown battle wraps its answers on a different rule and sets its own
@@ -321,14 +321,14 @@ does not parse as one shows whole, as compact Markdown with flat headings and pa
 control conventions.
 
 The judge writes a brief (`arena/comparison.ts`): a lead of at most 25 words on the difference most
-likely to change the vote, a table of one to four differences, and a `Neither:` line only for
-what the request needs that both results miss.
+likely to change the vote, then a table of one to four differences.
 About 4 in 10 voters open neither Changes nor a file before voting,
 and the report it replaced opened on a recap of work both agents did, a median of 179 words, which
 buried what decided the battle. The target is 60 to 85 words, capped at 95. In a blind grading of
 15 battles, the length each needed ran from 40 to 85 words, a median of 70; the earlier target of
-45 to 75 kept reports near 60 and left out differences the graders wanted. Labelled `Both:`, the
-closing line restated work both agents did, such as checks that pass, in 13 of 30 replayed reports.
+45 to 75 kept reports near 60 and left out differences the graders wanted. Do not add a closing
+line about both results. Labelled `Both:`, it restated work both agents did, such as checks that
+pass, in 13 of 30 replayed reports; labelled `Neither:`, 2 of the main model's 6 were false.
 Do not add a row of
 check results under the table; the owner
 turned it down. A test, type check, lint or build appears only as one of the differences, when it
