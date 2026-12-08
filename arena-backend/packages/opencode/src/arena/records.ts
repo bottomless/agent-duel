@@ -778,36 +778,6 @@ export type ArenaEventDocument = {
   readonly duplicateCount?: number
 }
 
-export type RawEventDocument = {
-  readonly _id: Identifier
-  readonly turnID: Identifier
-  readonly runID: Identifier
-  readonly rootSessionID: string
-  readonly sessionID: string
-  readonly parentSessionID?: string
-  readonly receiveSequence: number
-  readonly receivedAt: Date
-  readonly type: string
-  readonly directory?: string
-  readonly workspaceID?: string
-  readonly durableID?: string
-  readonly durableSequence?: number
-  readonly durableVersion?: number
-  readonly classification: "live" | "delta" | "sync" | "duplicate" | "arena"
-  readonly normalizedEventID?: Identifier
-  readonly payload?: Readonly<Record<string, unknown>>
-  readonly artifactID?: Identifier
-  readonly originalSize: number
-  readonly storedSize: number
-  readonly contentHash: string
-  readonly truncated: boolean
-  readonly snapshotKey?: string
-  readonly firstReceiveSequence?: number
-  readonly firstReceivedAt?: Date
-  readonly updateCount?: number
-  readonly duplicateCount?: number
-}
-
 export type SessionArchiveDocument = {
   readonly _id: Identifier
   readonly runID: Identifier

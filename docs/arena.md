@@ -78,14 +78,15 @@ pass. Unowned history is never assigned to the account that happens to sign in. 
 artifacts cannot be recovered. Backfill must not overwrite a concurrent local edit with an older copy.
 
 Research includes chats, turns, runs, generation metadata, structured events, comparisons,
-single-agent ratings, session archives, and transcript, patch and image artifacts. Raw events and
-per-call full request, response and tool-output artifacts stay local. Requests stay below 3 MiB
+single-agent ratings, session archives, and transcript, patch and image artifacts. The engine keeps
+no raw events and no per-call request, response or tool-output copies: nothing read them, and on a
+battle with many subagents saving them put the event recorder hours behind. Requests stay below 3 MiB
 and records below 2 MiB; larger documents use content-addressed chunks and a checksum manifest.
 Research readers use `resolveResearchDocument` from arena-service under the same account and source.
 Deploy the control plane's updated arena-service dependency before shipping this protocol: an old
 server refuses chunks, which the desktop retains for automatic recovery after the server upgrade.
 
-The desktop's per-call copies are scrubbed, so the hosted control plane keeps each contestant call
+The hosted control plane keeps each contestant call
 as OpenRouter received it, with the real model, routing, cache key and restored reasoning, and its
 raw response (`arena-service/src/generation-capture.ts`, `captureGenerations`). Messages, tools and
 images are stored once per account by content, because each call resends the whole history.
@@ -765,7 +766,13 @@ process's, and the send checks the pair against the checkout as it would one pre
 else, an unreadable seal included, drops the seal and leaves the pair to the refresh below. A watch
 ends with the process, so a pair a watch vouched for is never sealed. The send forks again rather
 than reuse a restored pair's forks: their port bank was reserved only in the previous process. A
-seal goes whenever its chat's warm record is written or a send takes the pair.
+seal goes whenever its chat's warm record is written or a send takes the pair. A record still pending
+at startup is cleared, a finished turn's too, since release and eviction wait while any record is
+pending (`clearInterruptedWarmPair`). A turn that has not finished keeps its record for recovery.
+Clearing an earlier turn's record keeps the seal, which describes the next pair, and the forked
+sessions that turn's runs took over (`unusedWarmSlots`). Discarding a battle clears its own refresh
+record still pending the same way (`finishDiscard`), since nothing finishes that refresh after the
+discard.
 
 To keep the refresh off a send, startup recovery takes the most recently updated chat and, when it is
 idle with a ready pair and no single-agent pass since its last battle, trusts the pair from its seal
