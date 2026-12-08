@@ -1839,10 +1839,10 @@ export const AgentSkillsImportLegacySelectionRequestSchema = z
   })
   .strict();
 
-// Plugins the user installed in Claude Code or Codex, imported into the engine's OpenCode config
-// (`packages/server/src/server/agent-plugins/`). Global plugins are decided once; project plugins are
-// decided per project, from the banner above the composer.
-export const AgentPluginSourceSchema = z.enum(["claude-code", "codex"]);
+// Plugins the user installed in Claude Code or Codex, and the user's own OpenCode setup, imported into
+// the engine's OpenCode config (`packages/server/src/server/agent-plugins/`). Global plugins are
+// decided once; project plugins are decided per project, from the banner above the composer.
+export const AgentPluginSourceSchema = z.enum(["claude-code", "codex", "opencode"]);
 export type AgentPluginSource = z.infer<typeof AgentPluginSourceSchema>;
 
 /**

@@ -2754,9 +2754,9 @@ export const es: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Habilidades, comandos y servidores MCP de los plugins que instalaste en Claude Code y Codex.",
+      "Habilidades, comandos y servidores MCP de los plugins que instalaste en Claude Code, Codex y OpenCode.",
     callout: {
-      title: "Usa tus plugins de Claude Code y Codex",
+      title: "Usa tus plugins de Claude Code, Codex y OpenCode",
       description_one: "Agent Duel encontró {{count}} plugin que puede cargar en tus chats.",
       description_other: "Agent Duel encontró {{count}} plugins que puede cargar en tus chats.",
       descriptionSkills_one:
@@ -2766,7 +2766,7 @@ export const es: TranslationResources = {
       descriptionBoth: "Agent Duel encontró plugins y habilidades que puede cargar en tus chats.",
       review: "Revisar plugins",
     },
-    added: "Añadidos desde Claude Code y Codex: {{names}}",
+    added: "Añadidos desde Claude Code, Codex y OpenCode: {{names}}",
     manage: "Gestionar",
     sheet: {
       globalTitle: "Tus plugins",
@@ -2798,6 +2798,7 @@ export const es: TranslationResources = {
     plugin: {
       repositoryClaude: "Configuración de Claude Code de este proyecto",
       repositoryCodex: "Configuración de Codex de este proyecto",
+      openCodeSetup: "Tu configuración de OpenCode",
       skills_one: "{{count}} habilidad",
       skills_other: "{{count}} habilidades",
       commands_one: "{{count}} comando",
@@ -2808,6 +2809,7 @@ export const es: TranslationResources = {
       runs: "Ejecuta {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Usuario",
       importFailed: "No se pudo importar: {{reason}}",
     },
@@ -2826,7 +2828,7 @@ export const es: TranslationResources = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "Ninguno instalado en Claude Code ni en Codex en este equipo.",
+      empty: "Ninguno instalado en Claude Code, Codex ni OpenCode en este equipo.",
       notReviewed: "Elige qué plugins carga Agent Duel en tus chats.",
       review: "Revisar",
       scan: "Volver a buscar",

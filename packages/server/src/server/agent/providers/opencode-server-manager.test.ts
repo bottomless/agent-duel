@@ -172,6 +172,35 @@ describe("OpenCodeServerManager generations", () => {
     await acquisition.release();
   });
 
+  test("keeps the user's own OpenCode variables out of the Arena engine", async () => {
+    installArenaCredentials({ mode: "byok", openRouterApiKey: "sk-or-v1-test" });
+    const { manager, runtime } = createTestManager([4106], {
+      launchKind: "arena-binary",
+      baseEnv: {
+        PATH: "/usr/bin",
+        PASEO_HOME: "/dev-home",
+        OPENCODE_ARENA: "0",
+        OPENCODE_DISABLE_CHANNEL_DB: "1",
+        OPENCODE_CONFIG_DIR: "/home/user/.config/opencode-alt",
+        OPENCODE_ARENA_BUILD_SHA: "0123456789abcdef",
+        OPENCODE_DB: "/dev-home/engine.db",
+      },
+    });
+    const acquisition = await manager.acquireCurrent();
+    const spawned = runtime.spawnCalls[0]!.options.baseEnv;
+    for (const environment of [acquisition.environment, spawned]) {
+      expect(environment).not.toHaveProperty("OPENCODE_ARENA");
+      expect(environment).not.toHaveProperty("OPENCODE_DISABLE_CHANNEL_DB");
+      expect(environment).not.toHaveProperty("OPENCODE_CONFIG_DIR");
+      expect(environment).toMatchObject({
+        PATH: "/usr/bin",
+        OPENCODE_ARENA_BUILD_SHA: "0123456789abcdef",
+        OPENCODE_DB: "/dev-home/engine.db",
+      });
+    }
+    await acquisition.release();
+  });
+
   test("can start with a replacement BYOK key after an engine startup failure", async () => {
     const { manager, runtime } = createTestManager([4106, 4107], {
       launchKind: "arena-source",

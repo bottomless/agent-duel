@@ -2638,9 +2638,10 @@ export const zhCN: TranslationResources = {
     dismiss: "关闭",
   },
   agentPlugins: {
-    description: "你在 Claude Code 和 Codex 中安装的插件提供的 skill、命令和 MCP 服务器。",
+    description:
+      "你在 Claude Code、Codex 和 OpenCode 中安装的插件提供的 skill、命令和 MCP 服务器。",
     callout: {
-      title: "使用你的 Claude Code 和 Codex 插件",
+      title: "使用你的 Claude Code、Codex 和 OpenCode 插件",
       description_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
       description_other: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
       descriptionSkills_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的技能。",
@@ -2648,7 +2649,7 @@ export const zhCN: TranslationResources = {
       descriptionBoth: "Agent Duel 找到了可在聊天中加载的插件和技能。",
       review: "查看插件",
     },
-    added: "已从 Claude Code 和 Codex 添加：{{names}}",
+    added: "已从 Claude Code、Codex 和 OpenCode 添加：{{names}}",
     manage: "管理",
     sheet: {
       globalTitle: "你的插件",
@@ -2678,6 +2679,7 @@ export const zhCN: TranslationResources = {
     plugin: {
       repositoryClaude: "此项目的 Claude Code 配置",
       repositoryCodex: "此项目的 Codex 配置",
+      openCodeSetup: "你的 OpenCode 配置",
       skills_one: "{{count}} 个 skill",
       skills_other: "{{count}} 个 skill",
       commands_one: "{{count}} 个命令",
@@ -2688,6 +2690,7 @@ export const zhCN: TranslationResources = {
       runs: "运行 {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "用户",
       importFailed: "无法导入：{{reason}}",
     },
@@ -2706,7 +2709,7 @@ export const zhCN: TranslationResources = {
     },
     settings: {
       sectionTitle: "插件",
-      empty: "这台电脑的 Claude Code 或 Codex 中未安装任何内容。",
+      empty: "这台电脑的 Claude Code、Codex 或 OpenCode 中未安装任何内容。",
       notReviewed: "选择 Agent Duel 在聊天中加载哪些插件。",
       review: "查看",
       scan: "重新扫描",

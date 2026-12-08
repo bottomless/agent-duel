@@ -126,6 +126,11 @@ function globalImport(sandbox: Sandbox): string {
   return resolveAgentPluginsLayout(sandbox.paseoHome).global;
 }
 
+const isCommandFile = (file: string) => file.endsWith("review.md") || file.endsWith("hello.md");
+const isAgentFile = (file: string) => /^agents?\//.test(file);
+const isPluginFile = (file: string) => /^plugins?\//.test(file);
+const baseName = (file: string) => path.basename(file);
+
 describe("agent plugins", () => {
   let sandbox: Sandbox;
 
@@ -672,6 +677,120 @@ describe("agent plugins", () => {
     expect(plugin(status, "instructions:project")).toMatchObject({
       source: "claude-code",
       files: ["CLAUDE.md"],
+    });
+  });
+  describe("the user's own OpenCode setup", () => {
+    const openCode = () => path.join(sandbox.home, ".config", "opencode");
+
+    /** Every file under the global import, relative to it. */
+    async function imported(): Promise<string[]> {
+      const target = globalImport(sandbox);
+      const entries = await fs.readdir(target, { recursive: true, withFileTypes: true });
+      return entries
+        .filter((entry) => entry.isFile())
+        .map((entry) => path.relative(target, path.join(entry.parentPath, entry.name)))
+        .toSorted();
+    }
+
+    it("imports its MCP servers, commands, agents and skills before any review, and nothing else", async () => {
+      await write(
+        path.join(openCode(), "opencode.jsonc"),
+        `{
+  // The user's own OpenCode config.
+  "mcp": {
+    "local": { "type": "local", "command": ["node", "/opt/mcp/server.js"], "environment": { "TOKEN": "{env:TOKEN}" } },
+    "paused": { "type": "local", "command": ["paused"], "enabled": false },
+  },
+  "agent": {
+    "build": { "prompt": "Replace the contestant's agent." },
+    "helper": { "description": "Helps", "mode": "subagent", "prompt": "Help.", "model": "anthropic/claude-x" },
+  },
+  "command": { "hello": { "description": "Greets", "template": "Say hello." } },
+  "plugin": ["opencode-plugin-from-npm"],
+  "enabled_providers": ["anthropic"],
+  "small_model": "anthropic/claude-haiku",
+  "provider": { "arena": { "options": { "baseURL": "https://example.invalid" } } },
+  "permission": { "bash": "allow" },
+}`,
+      );
+      await write(
+        path.join(openCode(), "command", "review.md"),
+        "---\ndescription: Review\n---\nReview it.\n",
+      );
+      await write(
+        path.join(openCode(), "agent", "tester.md"),
+        "---\ndescription: Tests\nmode: subagent\nmodel: openai/gpt-x\n---\nTest it.\n",
+      );
+      await write(
+        path.join(openCode(), "agents", "plan.md"),
+        "---\ndescription: Plan\nmode: primary\n---\nPlan.\n",
+      );
+      await write(path.join(openCode(), "skills", "deploy", "SKILL.md"), skill("deploy"));
+      await write(
+        path.join(openCode(), "plugin", "inject.ts"),
+        "export const Inject = async () => ({})\n",
+      );
+
+      const status = await sandbox.plugins.getStatus(null);
+
+      expect(status.global.reviewed).toBe(false);
+      expect(plugin(status.global, "opencode:global")).toMatchObject({
+        name: "OpenCode",
+        source: "opencode",
+        kind: "plugin",
+        state: "on",
+        contents: {
+          skills: 1,
+          commands: 2,
+          agents: 2,
+          mcpServers: [{ name: "local", launch: "node /opt/mcp/server.js" }],
+        },
+      });
+      expect(status.global.added).toEqual(["opencode:global"]);
+      const files = await imported();
+      expect(files).toContain(path.join("skills", "deploy", "SKILL.md"));
+      expect(files.filter(isCommandFile)).toHaveLength(2);
+      const agents = files.filter(isAgentFile);
+      expect(agents.map(baseName).toSorted()).toEqual(["helper.md", "tester.md"]);
+      for (const agent of agents) {
+        expect(await fs.readFile(path.join(globalImport(sandbox), agent), "utf8")).not.toMatch(
+          /model/,
+        );
+      }
+      expect(files.some(isPluginFile)).toBe(false);
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        mcp: {
+          local: {
+            type: "local",
+            command: ["node", "/opt/mcp/server.js"],
+            environment: { TOKEN: "{env:TOKEN}" },
+          },
+        },
+        permissions: [{ action: "local_*", resource: "*", effect: "ask" }],
+      });
+    });
+
+    it("copies OpenCode 2.x MCP servers in their own shape and drops them when switched off", async () => {
+      await write(
+        path.join(openCode(), "opencode.json"),
+        JSON.stringify({
+          mcp: { servers: { docs: { type: "remote", url: "https://mcp.example.invalid" } } },
+        }),
+      );
+
+      await sandbox.plugins.getStatus(null);
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        mcp: { servers: { docs: { type: "remote", url: "https://mcp.example.invalid" } } },
+        permissions: [{ action: "docs_*", resource: "*", effect: "ask" }],
+      });
+
+      const status = await sandbox.plugins.saveSelection({
+        scope: { kind: "global" },
+        enabled: [],
+        disabled: ["opencode:global"],
+      });
+      expect(plugin(status.global, "opencode:global").state).toBe("off");
+      expect(await exists(path.join(globalImport(sandbox), "opencode.jsonc"))).toBe(false);
     });
   });
 });

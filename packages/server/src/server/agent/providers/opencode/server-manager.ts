@@ -116,6 +116,24 @@ function hashControlToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/**
+ * The daemon's environment without the `OPENCODE_*` variables it inherited from the user's login shell. Those are
+ * for the user's own OpenCode: `OPENCODE_DISABLE_CHANNEL_DB` would point the Arena engine at stock OpenCode's
+ * database, and `OPENCODE_ARENA=0` would turn Arena off. Two kinds stay: the desktop's `OPENCODE_ARENA_*` values
+ * (the build SHA the engine checks), and `OPENCODE_DB`, the documented engine database override, which the engine's
+ * ownership guard keeps inside `PASEO_HOME`. The daemon's own values are applied on top afterwards.
+ */
+export function withoutInheritedOpenCodeEnv(
+  env: NonNullable<SpawnProcessOptions["baseEnv"]>,
+): NonNullable<SpawnProcessOptions["baseEnv"]> {
+  return Object.fromEntries(
+    Object.entries(env).filter(
+      ([key]) =>
+        !key.startsWith("OPENCODE_") || key.startsWith("OPENCODE_ARENA_") || key === "OPENCODE_DB",
+    ),
+  );
+}
+
 /** The engine's one-time stdin startup payload; `mode` tells it which credential follows. */
 function arenaStdinPayload(credentials: ArenaCredentials, controlTokenHash: string): string {
   switch (credentials.mode) {
@@ -607,6 +625,11 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     }
   }
 
+  /** An Arena engine starts without the `OPENCODE_*` variables of the user's shell. */
+  private launchBaseEnv(isArenaLaunch: boolean): SpawnProcessOptions["baseEnv"] {
+    return isArenaLaunch ? withoutInheritedOpenCodeEnv(this.baseEnv ?? process.env) : this.baseEnv;
+  }
+
   private async startServer(launchEnv?: Record<string, string>): Promise<OpenCodeServerGeneration> {
     if (this.shutdownPromise) {
       await this.shutdownPromise;
@@ -659,7 +682,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           existingConfigContent ? { OPENCODE_CONFIG_CONTENT: existingConfigContent } : {},
         );
     const environment = createProviderEnv({
-      baseEnv: this.baseEnv,
+      baseEnv: this.launchBaseEnv(isArenaLaunch),
       runtimeSettings: this.runtimeSettings,
       overlays: [launchEnv, bridgeEnv],
     });
