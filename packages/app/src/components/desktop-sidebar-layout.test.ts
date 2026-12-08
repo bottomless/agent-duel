@@ -13,7 +13,9 @@ import {
   resolveSidebarActivity,
   resolveDesktopSidebarWidth,
   resolveLeftSidebarPresentation,
+  shouldCollapseDesktopSidebar,
 } from "@/components/desktop-sidebar-layout";
+import { MIN_SIDEBAR_WIDTH } from "@/stores/panel-store";
 
 describe("desktop sidebar layout", () => {
   const geometry: WindowLayout = {
@@ -193,6 +195,14 @@ describe("desktop sidebar layout", () => {
     expect(720 - atBreakpoint).toBe(400);
 
     expect(resolveDesktopSidebarWidth({ requestedWidth: 600, viewportWidth: 1440 })).toBe(600);
+  });
+
+  it("closes the sidebar only once a drag goes well past its minimum width", () => {
+    // Just under the minimum the sidebar holds at the minimum; half of it away, it closes.
+    expect(shouldCollapseDesktopSidebar(MIN_SIDEBAR_WIDTH - 1)).toBe(false);
+    expect(shouldCollapseDesktopSidebar(MIN_SIDEBAR_WIDTH / 2)).toBe(false);
+    expect(shouldCollapseDesktopSidebar(MIN_SIDEBAR_WIDTH / 2 - 1)).toBe(true);
+    expect(shouldCollapseDesktopSidebar(-40)).toBe(true);
   });
 
   it("floats app navigation before a battle's panes stack", () => {

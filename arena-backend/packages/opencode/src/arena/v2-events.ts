@@ -49,7 +49,12 @@ function emit(event: NativeEvent, type: string, properties: Record<string, unkno
 }
 
 function sessionID(event: NativeEvent) {
-  return record(event.data) && typeof event.data.sessionID === "string" ? event.data.sessionID : undefined
+  if (!record(event.data)) return undefined
+  if (typeof event.data.sessionID === "string") return event.data.sessionID
+  // `form.created` carries its session inside the form. The engine times a question from it.
+  return record(event.data.form) && typeof event.data.form.sessionID === "string"
+    ? event.data.form.sessionID
+    : undefined
 }
 
 function record(value: unknown): value is Record<string, unknown> {

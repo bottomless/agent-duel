@@ -7,10 +7,13 @@ import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigInstructionPlugin } from "@opencode/core/config/plugin/instruction"
+import { Environment } from "@opencode/core/environment/index"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { SessionInstructions } from "@opencode/core/session/instructions"
 import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
+import { Workspace } from "@opencode/core/workspace"
 import { Document, Info } from "@opencode/schema/config"
 import { Event } from "@opencode/schema/event"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -29,10 +32,12 @@ const instructionLayer = (input: {
   config?: string
   home?: string
   locationServiceLayer: Layer.Layer<Location.Service>
-  filesystemLayer?: Layer.Layer<FSUtil.Service>
+  environmentLayer?: Layer.Layer<Environment.Service>
+  fsLayer?: Layer.Layer<FSUtil.Service>
   instructions?: string[]
   http?: HttpClient.HttpClient
   project?: boolean
+  global?: boolean
   claude?: boolean
 }) => {
   const watcher = Watcher.testLayer
@@ -43,6 +48,7 @@ const instructionLayer = (input: {
         InstructionDiscovery.node,
         Bus.node,
         Config.node,
+        Environment.node,
         FSUtil.node,
         Global.node,
         Location.node,
@@ -53,6 +59,7 @@ const instructionLayer = (input: {
         InstructionDiscovery.node.replace(
           InstructionDiscovery.configured({
             project: input.project,
+            global: input.global,
             claude: input.claude,
           }),
         ),
@@ -66,7 +73,8 @@ const instructionLayer = (input: {
         ),
         Location.node.replace(input.locationServiceLayer),
         Watcher.node.replace(watcher),
-        ...(input.filesystemLayer ? [FSUtil.node.replace(input.filesystemLayer)] : []),
+        ...(input.environmentLayer ? [Environment.node.replace(input.environmentLayer)] : []),
+        ...(input.fsLayer ? [FSUtil.node.replace(input.fsLayer)] : []),
       ],
     ),
     watcher,
@@ -81,15 +89,18 @@ const start = Effect.fnUntraced(function* (ctx = host()) {
 })
 
 const configured = (instructions: string[]) => new Document({ type: "document", info: new Info({ instructions }) })
+const configuredIn = (file: string, instructions: string[]) =>
+  new Document({ type: "document", path: AbsolutePath.make(file), info: new Info({ instructions }) })
 
-const readFailure = (tag: "NotFound" | "Unknown", code: string, file: string) =>
-  PlatformError.systemError({
-    _tag: tag,
-    module: "FileSystem",
-    method: "readFile",
-    pathOrDescriptor: file,
-    cause: Object.assign(new Error(code), { code }),
-  })
+const bytes = (value: string) => new TextEncoder().encode(value)
+
+const memoryLocalEnvironment = (readOverride?: Environment.Files["read"]) => {
+  const memory = Environment.make(Environment.localID, Environment.makeMemoryDriver(), { local: true, path })
+  return Layer.succeed(
+    Environment.Service,
+    Environment.Service.of(readOverride ? { ...memory, files: { ...memory.files, read: readOverride } } : memory),
+  )
+}
 
 const configUpdated = () => ({ id: Event.ID.create(), created: Date.now(), type: "config.updated" as const, data: {} })
 
@@ -201,6 +212,123 @@ describe("InstructionDiscovery", () => {
 })
 
 describe("ConfigInstructionPlugin.Plugin", () => {
+  it.live("follows Agent Duel's switches for the files a project's or the user's config names", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const checkout = path.join(tmp.path, "repo")
+        // A battle slot: its own root, inside the checkout whose config the upward walk also finds.
+        const slot = path.join(checkout, ".agent-duel", "worktrees", "w", "generation-1-a")
+        const checkoutRules = path.join(slot, "CONTRIBUTING.md")
+        const slotRules = path.join(slot, "STYLE.md")
+        const personalRules = path.join(global, "notes.md")
+        const explicitRules = path.join(tmp.path, "team.md")
+        const configs = {
+          checkout: path.join(checkout, "opencode.json"),
+          slot: path.join(slot, ".opencode", "opencode.json"),
+          personal: path.join(global, "opencode.json"),
+          // Outside the walk, as OPENCODE_CONFIG can name.
+          explicit: path.join(tmp.path, "elsewhere", "explicit.json"),
+        }
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            for (const file of Object.values(configs)) {
+              await fs.mkdir(path.dirname(file), { recursive: true })
+              await fs.writeFile(file, "{}")
+            }
+            await fs.writeFile(checkoutRules, "checkout rules")
+            await fs.writeFile(slotRules, "slot rules")
+            await fs.writeFile(personalRules, "personal rules")
+            await fs.writeFile(explicitRules, "team rules")
+          })
+          const config = yield* Config.Test
+          yield* config.setEntries([
+            configuredIn(configs.checkout, [checkoutRules]),
+            configuredIn(configs.slot, [slotRules]),
+            configuredIn(configs.personal, [personalRules]),
+            configuredIn(configs.explicit, [explicitRules]),
+          ])
+          yield* config.setSetup({ project: false, global: false, skills: [] })
+          const events = yield* PubSub.unbounded<ReturnType<typeof configUpdated>>()
+          const discovery = yield* start(host({ event: { subscribe: () => Stream.fromPubSub(events) } }))
+          const off = (yield* readInitial(yield* discovery.load())).text
+          expect(off).toBe(`Instructions from: ${explicitRules}\nteam rules`)
+
+          yield* config.setSetup({ project: true, global: true, skills: [] })
+          yield* triggerAndWait(PubSub.publish(events, configUpdated()).pipe(Effect.asVoid))
+          const on = (yield* readInitial(yield* discovery.load())).text
+          for (const rules of ["checkout rules", "slot rules", "personal rules", "team rules"]) {
+            expect(on).toContain(rules)
+          }
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home: tmp.path,
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location({ directory: AbsolutePath.make(slot) }, { projectDirectory: AbsolutePath.make(slot) }),
+                ),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.live("follows Agent Duel's switches for project and global files", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const home = path.join(tmp.path, "home")
+        // Under the home folder, where upstream's walk would also reach the ancestor's file.
+        const project = path.join(home, "code", "repo")
+        const ancestor = path.join(home, "code", "CLAUDE.md")
+        const claudeGlobal = path.join(home, ".claude", "CLAUDE.md")
+        const projectClaude = path.join(project, "CLAUDE.md")
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.mkdir(path.dirname(claudeGlobal), { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+            await fs.writeFile(claudeGlobal, "personal")
+            await fs.writeFile(projectClaude, "project")
+            await fs.writeFile(ancestor, "ancestor")
+          })
+          const config = yield* Config.Test
+          yield* config.setSetup({ project: true, global: false, skills: [] })
+          const events = yield* PubSub.unbounded<ReturnType<typeof configUpdated>>()
+          const discovery = yield* start(host({ event: { subscribe: () => Stream.fromPubSub(events) } }))
+          expect((yield* readInitial(yield* discovery.load())).text).toBe(
+            `Instructions from: ${projectClaude}\nproject`,
+          )
+
+          yield* config.setSetup({ project: false, global: true, skills: [] })
+          yield* triggerAndWait(PubSub.publish(events, configUpdated()).pipe(Effect.asVoid))
+          expect((yield* readInitial(yield* discovery.load())).text).toBe(
+            `Instructions from: ${claudeGlobal}\npersonal`,
+          )
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home,
+              claude: true,
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(
+                  location({ directory: AbsolutePath.make(project) }, { projectDirectory: AbsolutePath.make(project) }),
+                ),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
   it.live("loads global and upward project files and rescans them on change", () =>
     tmpdirScoped().pipe(
       Effect.flatMap((tmp) => {
@@ -643,16 +771,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       ),
   )
 
-  it.effect("isolates source failure without failing activation", () => {
-    const failingFS = Layer.effect(
-      FSUtil.Service,
-      FSUtil.Service.pipe(
-        Effect.map((fs) =>
-          FSUtil.Service.of({ ...fs, up: () => Effect.fail(new FSUtil.FileSystemError({ method: "up" })) }),
-        ),
-      ),
-    ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
-    return Effect.gen(function* () {
+  it.effect("isolates transient environment failure without failing activation", () =>
+    Effect.gen(function* () {
       const discovery = yield* start()
       expect(
         (yield* readUpdate(
@@ -663,77 +783,48 @@ describe("ConfigInstructionPlugin.Plugin", () => {
     }).pipe(
       Effect.provide(
         instructionLayer({
-          filesystemLayer: failingFS,
+          environmentLayer: memoryLocalEnvironment((filepath) =>
+            Effect.fail(new Environment.Failed({ path: filepath, cause: new Error("EIO") })),
+          ),
           locationServiceLayer: Layer.succeed(
             Location.Service,
             Location.Service.of(location({ directory: AbsolutePath.make("/repo") })),
           ),
         }),
       ),
-    )
-  })
-
-  it.effect("marks a discovered file that disappears before read as unavailable", () => {
-    const discovered = AbsolutePath.make("/repo/AGENTS.md")
-    const racingFS = Layer.effect(
-      FSUtil.Service,
-      FSUtil.Service.pipe(
-        Effect.map((fs) =>
-          FSUtil.Service.of({
-            ...fs,
-            up: () => Effect.succeed([discovered]),
-            readFileString: (file) => Effect.fail(readFailure("NotFound", "ENOENT", file)),
-          }),
-        ),
-      ),
-    ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
-    return Effect.gen(function* () {
-      const discovery = yield* start()
-      expect(
-        (yield* readUpdate(
-          yield* discovery.load(),
-          state({ "core/instructions": [{ path: discovered, content: "old" }] }),
-        )).changed,
-      ).toBe(false)
-    }).pipe(
-      Effect.provide(
-        instructionLayer({
-          filesystemLayer: racingFS,
-          locationServiceLayer: Layer.succeed(
-            Location.Service,
-            Location.Service.of(location({ directory: AbsolutePath.make("/repo") })),
-          ),
-        }),
-      ),
-    )
-  })
+    ),
+  )
 
   it.effect("skips discovered files a sandbox denies and keeps the rest available", () => {
     const denied = path.resolve("/repo/AGENTS.md")
     const readable = path.resolve("/repo/packages/AGENTS.md")
-    const sandboxedFS = Layer.effect(
-      FSUtil.Service,
-      FSUtil.Service.pipe(
-        Effect.map((fs) =>
-          FSUtil.Service.of({
-            ...fs,
-            up: () => Effect.succeed([readable, denied]),
-            readFileString: (file) =>
-              file === denied ? Effect.fail(readFailure("Unknown", "EPERM", file)) : Effect.succeed("package"),
-          }),
-        ),
-      ),
-    ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
     return Effect.gen(function* () {
       const discovery = yield* start()
       expect((yield* readInitial(yield* discovery.load())).text).toBe(`Instructions from: ${readable}\npackage`)
     }).pipe(
       Effect.provide(
         instructionLayer({
-          filesystemLayer: sandboxedFS,
+          global: false,
+          environmentLayer: memoryLocalEnvironment((filepath) => {
+            if (filepath === denied)
+              return Effect.fail(
+                new Environment.Failed({ path: filepath, cause: Object.assign(new Error("EPERM"), { code: "EPERM" }) }),
+              )
+            if (filepath === readable)
+              return Effect.succeed({
+                info: { type: "file" as const, size: 7, mtimeMs: 0 },
+                bytes: bytes("package"),
+              })
+            return Effect.fail(new Environment.NotFound({ path: filepath }))
+          }),
           locationServiceLayer: Layer.succeed(
             Location.Service,
-            Location.Service.of(location({ directory: AbsolutePath.make("/repo/packages") })),
+            Location.Service.of(
+              location(
+                { directory: AbsolutePath.make("/repo/packages") },
+                { projectDirectory: AbsolutePath.make("/repo") },
+              ),
+            ),
           ),
         }),
       ),
@@ -742,23 +833,18 @@ describe("ConfigInstructionPlugin.Plugin", () => {
 
   it.effect("canonicalizes boundaries and honors project opt-out", () =>
     Effect.gen(function* () {
-      const observed: { values: FSUtil.UpOptions[] } = { values: [] }
-      const observingFS = Layer.effect(
-        FSUtil.Service,
-        FSUtil.Service.pipe(
-          Effect.map((fs) =>
-            FSUtil.Service.of({
-              ...fs,
-              up: (options) => Effect.sync(() => (observed.values.push(options), [])),
-            }),
-          ),
+      const observed: string[] = []
+      const observingEnv = memoryLocalEnvironment((filepath) =>
+        Effect.sync(() => void observed.push(filepath)).pipe(
+          Effect.andThen(Effect.fail(new Environment.NotFound({ path: filepath }))),
         ),
-      ).pipe(Layer.provide(LayerNode.compile(FSUtil.node)))
+      )
 
       yield* start().pipe(
         Effect.provide(
           instructionLayer({
-            filesystemLayer: observingFS,
+            global: false,
+            environmentLayer: observingEnv,
             locationServiceLayer: Layer.succeed(
               Location.Service,
               Location.Service.of(
@@ -771,7 +857,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       yield* start().pipe(
         Effect.provide(
           instructionLayer({
-            filesystemLayer: observingFS,
+            global: false,
+            environmentLayer: observingEnv,
             project: false,
             locationServiceLayer: Layer.succeed(
               Location.Service,
@@ -783,7 +870,8 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       yield* start().pipe(
         Effect.provide(
           instructionLayer({
-            filesystemLayer: observingFS,
+            global: false,
+            environmentLayer: observingEnv,
             locationServiceLayer: Layer.succeed(
               Location.Service,
               Location.Service.of(
@@ -798,7 +886,196 @@ describe("ConfigInstructionPlugin.Plugin", () => {
       )
 
       const repo = path.resolve("/repo")
-      expect(observed.values).toEqual([{ targets: ["AGENTS.md", "CLAUDE.md"], start: repo, stop: repo, type: "file" }])
+      expect(observed).toEqual([path.join(repo, "AGENTS.md"), path.join(repo, "CLAUDE.md")])
     }),
+  )
+
+  it.live("loads global and configured instructions on a wrk_ workspace while skipping eager project walk", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const home = path.join(tmp.path, "home")
+        const globalFile = path.join(global, "AGENTS.md")
+        const configuredFile = path.join(tmp.path, "custom.md")
+        const remote = "https://example.test/wrk-instructions.md"
+        const workspaceID = Workspace.ID.make("wrk_remote_global_configured")
+        const reads: string[] = []
+        const base = Environment.workspace(workspaceID, Environment.makeMemoryDriver())
+        const workspaceEnv: Environment.Interface = {
+          ...base,
+          files: {
+            ...base.files,
+            read: (filepath, range) =>
+              Effect.sync(() => void reads.push(filepath)).pipe(Effect.andThen(base.files.read(filepath, range))),
+          },
+        }
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.writeFile(globalFile, "global-rules")
+            await fs.writeFile(configuredFile, "configured-rules")
+          })
+          const discovery = yield* start()
+          const watcher = yield* Watcher.Test
+          expect(yield* watcher.subscriptions()).toEqual([])
+          expect(reads).toEqual([])
+          expect((yield* readInitial(yield* discovery.load())).text).toBe(
+            [
+              `Instructions from: ${globalFile}\nglobal-rules`,
+              `Instructions from: ${configuredFile}\nconfigured-rules`,
+              `Instructions from: ${remote}\nremote-rules`,
+            ].join("\n\n"),
+          )
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              config: global,
+              home,
+              instructions: [configuredFile, remote],
+              http: respond((url) =>
+                url === remote ? new Response("remote-rules") : new Response(null, { status: 404 }),
+              ),
+              environmentLayer: Layer.succeed(Environment.Service, workspaceEnv),
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make("/workspace"), workspaceID })),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.live("preserves state on transient host stat/read failure and enforces MAX_BYTES on wrk_ workspaces", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const global = path.join(tmp.path, "global")
+        const home = path.join(tmp.path, "home")
+        const globalFile = path.join(global, "AGENTS.md")
+        const oversizedFile = path.join(tmp.path, "huge.md")
+        const configuredFile = path.join(tmp.path, "custom.md")
+        const workspaceID = Workspace.ID.make("wrk_host_errors")
+        const workspaceEnv = Environment.workspace(workspaceID, Environment.makeMemoryDriver())
+        const transient = (target: string) =>
+          PlatformError.systemError({
+            _tag: "Unknown",
+            module: "FileSystem",
+            method: "stat",
+            pathOrDescriptor: target,
+            cause: Object.assign(new Error("EIO"), { code: "EIO" }),
+          })
+        const failingFS = (failTarget: string) =>
+          Layer.effect(
+            FSUtil.Service,
+            Effect.gen(function* () {
+              const base = yield* FSUtil.Service
+              return FSUtil.Service.of({
+                ...base,
+                stat: (target) => (target === failTarget ? Effect.fail(transient(target)) : base.stat(target)),
+              })
+            }),
+          ).pipe(Layer.provide(AppNodeBuilder.build(FSUtil.node)))
+        const runWith = (options: { instructions?: string[]; failTarget?: string; global?: boolean }) =>
+          Effect.gen(function* () {
+            const discovery = yield* start()
+            return yield* discovery.load()
+          }).pipe(
+            Effect.provide(
+              instructionLayer({
+                config: global,
+                home,
+                global: options.global,
+                instructions: options.instructions,
+                environmentLayer: Layer.succeed(Environment.Service, workspaceEnv),
+                fsLayer: options.failTarget ? failingFS(options.failTarget) : undefined,
+                locationServiceLayer: Layer.succeed(
+                  Location.Service,
+                  Location.Service.of(location({ directory: AbsolutePath.make("/workspace"), workspaceID })),
+                ),
+              }),
+            ),
+            Effect.scoped,
+          )
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(global, { recursive: true })
+            await fs.writeFile(globalFile, "global-rules")
+            await fs.writeFile(configuredFile, "configured-rules")
+            await fs.writeFile(oversizedFile, "x".repeat(SessionInstructions.MAX_BYTES + 1))
+          })
+
+          // Oversized host configured file is skipped on a wrk_ workspace instead of read unboundedly.
+          expect((yield* readInitial(yield* runWith({ global: false, instructions: [oversizedFile] }))).text).toBe("")
+
+          // Transient host stat error on global AGENTS.md marks discovery unavailable, preserving prior state.
+          const globalUpdate = yield* readUpdate(
+            yield* runWith({ failTarget: globalFile }),
+            state({ "core/instructions": [{ path: globalFile, content: "old" }] }),
+          )
+          expect(globalUpdate.changed).toBe(false)
+
+          // Transient host stat error on a configured instruction marks discovery unavailable too.
+          const configuredUpdate = yield* readUpdate(
+            yield* runWith({ global: false, instructions: [configuredFile], failTarget: configuredFile }),
+            state({ "core/instructions": [{ path: configuredFile, content: "old" }] }),
+          )
+          expect(configuredUpdate.changed).toBe(false)
+        })
+      }),
+    ),
+  )
+
+  it.live("preserves state when a configured instruction hits a transient read failure on local locations", () =>
+    tmpdirScoped().pipe(
+      Effect.flatMap((tmp) => {
+        const configuredFile = path.join(tmp.path, "custom.md")
+        return Effect.gen(function* () {
+          yield* Effect.promise(() => fs.writeFile(configuredFile, "configured-rules"))
+          const discovery = yield* start()
+          const update = yield* readUpdate(
+            yield* discovery.load(),
+            state({ "core/instructions": [{ path: configuredFile, content: "old" }] }),
+          )
+          expect(update.changed).toBe(false)
+        }).pipe(
+          Effect.provide(
+            instructionLayer({
+              global: false,
+              project: false,
+              instructions: [configuredFile],
+              environmentLayer: memoryLocalEnvironment((filepath) =>
+                Effect.fail(new Environment.Failed({ path: filepath, cause: new Error("EIO") })),
+              ),
+              locationServiceLayer: Layer.succeed(
+                Location.Service,
+                Location.Service.of(location({ directory: AbsolutePath.make(tmp.path) })),
+              ),
+            }),
+          ),
+        )
+      }),
+    ),
+  )
+
+  it.effect("degrades cleanly to [] on a bare workerd location", () =>
+    Effect.gen(function* () {
+      const discovery = yield* start()
+      const watcher = yield* Watcher.Test
+      expect(yield* watcher.subscriptions()).toEqual([])
+      expect(yield* discovery.list()).toEqual([])
+      // Available empty source must not block step initialization (InitializationBlocked).
+      expect((yield* readInitial(yield* discovery.load())).text).toBe("")
+    }).pipe(
+      Effect.provide(
+        instructionLayer({
+          environmentLayer: Layer.succeed(Environment.Service, Environment.bare()),
+          locationServiceLayer: Layer.succeed(
+            Location.Service,
+            Location.Service.of(location({ directory: AbsolutePath.make("/") })),
+          ),
+        }),
+      ),
+    ),
   )
 })

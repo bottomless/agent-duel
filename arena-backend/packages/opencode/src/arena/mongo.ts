@@ -34,7 +34,6 @@ import type {
   ComparisonDocument,
   GenerationDocument,
   GenerationRetry,
-  RawEventDocument,
   BattleMetricsDocument,
   ReviewEventDocument,
   RunDocument,
@@ -48,8 +47,15 @@ import type {
   ForkLineageDocument,
 } from "./records"
 import type { PortCursor } from "./preview"
+import { workedMs } from "./user-wait"
 
 const PORT_CURSOR_ID = "contestant-ports"
+
+/** The `$min` fields that end every request in `waits` still open, at `at`. */
+function openWaitEnds(waits: RunDocument["userWaits"], at: Date): Record<string, Date> {
+  const open = Object.entries(waits ?? {}).filter(([, wait]) => !wait.endedAt)
+  return Object.fromEntries(open.map(([requestID]) => [`userWaits.${requestID}.endedAt`, at]))
+}
 
 export type ArtifactInput = Omit<
   ArtifactDocument,
@@ -202,6 +208,27 @@ export class Store {
     return result
   }
 
+  /** The run began waiting for the user on a question or permission request. */
+  async recordUserWaitAsked(runID: string, requestID: string, at: Date) {
+    return this.writeRun({ _id: runID }, { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } })
+  }
+
+  /** The user settled a question or permission request, or Core withdrew it. The first end counts. */
+  async recordUserWaitEnded(runID: string, requestID: string, at: Date) {
+    return this.writeRun(
+      { _id: runID, [`userWaits.${requestID}.askedAt`]: { $exists: true } },
+      { $min: { [`userWaits.${requestID}.endedAt`]: at }, $set: { updatedAt: at } },
+    )
+  }
+
+  /** Ends every request the run still waits on: Core withdraws an interrupted permission silently. */
+  async endUserWaits(runID: string, at: Date) {
+    const run = await this.runs.findOne({ _id: runID }, { projection: { userWaits: 1 } })
+    const settled = openWaitEnds(run?.userWaits, at)
+    if (Object.keys(settled).length === 0) return
+    await this.writeRun({ _id: runID }, { $min: settled, $set: { updatedAt: at } })
+  }
+
   readonly client: ArenaClient
   readonly db: ArenaDb
   readonly chats: ArenaCollection<ChatDocument>
@@ -210,7 +237,6 @@ export class Store {
   readonly runs: ArenaCollection<RunDocument>
   readonly generations: ArenaCollection<GenerationDocument>
   readonly events: ArenaCollection<ArenaEventDocument>
-  readonly rawEvents: ArenaCollection<RawEventDocument>
   readonly sessionArchives: ArenaCollection<SessionArchiveDocument>
   readonly artifacts: ArenaCollection<ArtifactDocument>
   readonly comparisons: ArenaCollection<ComparisonDocument>
@@ -230,7 +256,6 @@ export class Store {
     this.runs = this.db.collection<RunDocument>("runs")
     this.generations = this.db.collection<GenerationDocument>("generations")
     this.events = this.db.collection<ArenaEventDocument>("events")
-    this.rawEvents = this.db.collection<RawEventDocument>("rawEvents")
     this.sessionArchives = this.db.collection<SessionArchiveDocument>("sessionArchives")
     this.artifacts = this.db.collection<ArtifactDocument>("artifacts")
     this.comparisons = this.db.collection<ComparisonDocument>("comparisons")
@@ -301,11 +326,6 @@ export class Store {
           unique: true,
           partialFilterExpression: { sessionID: { $type: "string" }, durableSequence: { $type: "number" } },
         },
-      ),
-      this.rawEvents.createIndex({ runID: 1, receiveSequence: 1 }, { unique: true }),
-      this.rawEvents.createIndex(
-        { runID: 1, durableID: 1 },
-        { partialFilterExpression: { durableID: { $type: "string" } } },
       ),
       this.sessionArchives.createIndex({ runID: 1 }, { unique: true }),
       this.artifacts.createIndex({ runID: 1, createdAt: 1 }, { sparse: true }),
@@ -851,15 +871,24 @@ export class Store {
     return updated.finalizationTimings
   }
 
-  async claimReplyContinuation(turnID: string, sides: readonly Side[], at = new Date()) {
-    requireTransition("awaiting_vote", "running")
+  /**
+   * Reopen a settled battle for the sides that go on. A Retry also reopens a battle parked after
+   * its result could not be saved (`from: "awaiting_stop_resolution"`).
+   */
+  async claimReplyContinuation(
+    turnID: string,
+    sides: readonly Side[],
+    from: "awaiting_vote" | "awaiting_stop_resolution" = "awaiting_vote",
+    at = new Date(),
+  ) {
+    requireTransition(from, "running")
     const current = await this.turns.findOne({ _id: turnID })
     if (!current) throw new Error(`Arena turn not found: ${turnID}`)
-    if (current.state !== "awaiting_vote" || current.resolution) {
+    if (current.state !== from || current.resolution) {
       return { turn: current, claimed: false as const, comparisonID: current.comparisonID }
     }
     const updated = await this.turns.findOneAndUpdate(
-      { _id: turnID, state: "awaiting_vote", resolution: { $exists: false } },
+      { _id: turnID, state: from, resolution: { $exists: false } },
       {
         $set: {
           state: "running",
@@ -939,10 +968,11 @@ export class Store {
       if (manifest?.artifactIDs.length) await this.artifacts.deleteMany({ _id: { $in: [...manifest.artifactIDs] } })
       await this.sessionArchives.deleteOne({ _id: run.transcriptArchiveID, runID })
     }
-    // The request that ended counts toward the run's time whether it completed or failed. The
-    // new request's `startedAt` replaces its own, so this is the last moment it can be measured.
-    const ended =
-      run.startedAt && run.completedAt ? Math.max(0, run.completedAt.getTime() - run.startedAt.getTime()) : 0
+    // The request that ended counts toward the run's time whether it completed or failed, less the
+    // time it waited for the user. The new request's `startedAt` replaces its own, so this is the
+    // last moment it can be measured. A request it still waited on ended with it.
+    const ended = run.startedAt && run.completedAt ? workedMs(run.userWaits, run.startedAt, run.completedAt) : 0
+    const settled = openWaitEnds(run.userWaits, run.completedAt ?? at)
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       {
@@ -954,8 +984,10 @@ export class Store {
           startedAt: at,
           updatedAt: at,
         },
+        ...(Object.keys(settled).length > 0 ? { $min: settled } : {}),
         $unset: {
           error: "",
+          failure: "",
           errorRetryable: "",
           completedAt: "",
           terminalAssistantMessageID: "",
@@ -1195,38 +1227,6 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena event snapshot upsert failed: ${_id}`)
-    this.changed({ turnID: updated.turnID })
-    return updated
-  }
-
-  async saveRawEvent(event: RawEventDocument) {
-    if (!event.snapshotKey) return insertIdempotent(this.rawEvents, event)
-    const claimed = await insertClaimed(this.rawEvents, {
-      ...event,
-      firstReceiveSequence: event.receiveSequence,
-      firstReceivedAt: event.receivedAt,
-      updateCount: 1,
-      duplicateCount: 0,
-    })
-    if (claimed.inserted) return claimed.value
-    const duplicate = claimed.value.contentHash === event.contentHash
-    const {
-      _id,
-      firstReceiveSequence: _firstReceiveSequence,
-      firstReceivedAt: _firstReceivedAt,
-      updateCount: _updateCount,
-      duplicateCount: _duplicateCount,
-      ...latest
-    } = event
-    const updated = await this.rawEvents.findOneAndUpdate(
-      { _id },
-      {
-        $set: latest,
-        $inc: { updateCount: 1, ...(duplicate ? { duplicateCount: 1 } : {}) },
-      },
-      { returnDocument: "after" },
-    )
-    if (!updated) throw new Error(`Arena raw event snapshot upsert failed: ${_id}`)
     this.changed({ turnID: updated.turnID })
     return updated
   }

@@ -9,7 +9,7 @@ import { GlobalBus } from "@/bus/global"
 import { WorkspaceContext } from "@/control-plane/workspace-context"
 import { InstanceRef } from "@/effect/instance-ref"
 import type { Instance } from "@opencode/core/instance"
-import { Context, Effect, Layer, RcMap } from "effect"
+import { Context, Effect, Layer } from "effect"
 import { CurrentDirectory, fromLocation, type InstanceContext } from "./instance-context"
 
 export interface LoadInput {
@@ -80,9 +80,8 @@ export const layer: Layer.Layer<Service, never, LocationServiceMap.Service> = La
       return yield* load(input)
     })
 
-    // The map keys Locations by their canonical ref (LocationServiceMap.canonical); a ref built here
-    // compares unequal to it even when it prints the same, so look entries up the same way.
-    const isActive = (key: Location.Ref) => RcMap.has(locations.rcMap, LocationServiceMap.canonical(key))
+    // The map looks the ref up by its canonical form (LocationServiceMap.canonical).
+    const isActive = (key: Location.Ref) => locations.has(key)
 
     // Core runs local shell commands in the process daemon, where they outlive the Location that started them.
     // A disposed directory's work is over (a contestant's dev server, a stopped chat's command), so end them first.
@@ -121,7 +120,7 @@ export const layer: Layer.Layer<Service, never, LocationServiceMap.Service> = La
     })
 
     const disposeAll = Effect.fn("InstanceStore.disposeAll")(function* () {
-      const refs = Array.from(yield* RcMap.keys(locations.rcMap))
+      const refs = yield* locations.keys
       yield* Effect.forEach(refs, (item) => invalidate(item), {
         concurrency: "unbounded",
         discard: true,

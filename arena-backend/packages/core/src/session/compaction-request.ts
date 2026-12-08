@@ -1,6 +1,6 @@
 export * as SessionCompactionRequest from "./compaction-request.js"
 
-import { AIError, isContextOverflowFailure } from "@opencode/ai/effect"
+import { AIError, isContextOverflow } from "@opencode/ai/effect"
 
 /**
  * Agent Duel vendor patch: how to compact after a context-overflow failure. A provider policy can refuse a request
@@ -9,7 +9,7 @@ import { AIError, isContextOverflowFailure } from "@opencode/ai/effect"
  * cut down as text. Arena's engine plugin sets the mark (`opencode/src/arena/engine-runtime/request.ts`).
  */
 export const overflowReason = (failure: unknown): "overflow" | "requested" => {
-  if (!(failure instanceof AIError) || !isContextOverflowFailure(failure) || failure.reason._tag !== "InvalidRequest")
+  if (!(failure instanceof AIError) || !isContextOverflow(failure) || failure.reason._tag !== "InvalidRequest")
     return "overflow"
   const body = failure.reason.body
   if (!body) return "overflow"

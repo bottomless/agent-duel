@@ -10,6 +10,7 @@ import {
   readDaemonInstance,
   isSameDaemonInstance,
   readLocalCredentialForTarget,
+  TerminalCleanupNotConfirmedError,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
 import { releaseStoppedMarker } from "@getpaseo/server";
@@ -459,6 +460,12 @@ export async function stopCapturedDaemon(
         });
         return result.action === "not_running";
       } catch (error) {
+        // The stop runs its terminal cleanup only once the supervisor is gone, so this error means
+        // it exited. A terminal cleanup it could not confirm is no reason to keep the crash marker
+        // or abort Install & restart: the installer ends anything still running from the install
+        // folder. On a plain quit a leftover worker waits for the next daemon's cleanup, and the
+        // log line below records the error.
+        if (error instanceof TerminalCleanupNotConfirmedError) return true;
         // Still running: Windows has no other way to ask it, so it refuses without force.
         const running =
           error instanceof DaemonInstanceError && error.code === "STOP_NO_GRACEFUL_CHANNEL";

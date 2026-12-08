@@ -5,7 +5,7 @@ import {
   canDiscardBattle,
   isStoppingBattle,
   canResumeBattle,
-  canRetryRun,
+  canRetryBattle,
   canTie,
   canVote,
   identitiesRevealed,
@@ -25,9 +25,16 @@ import {
   runPaymentMessage,
 } from "@agent-duel/arena-service/request-error"
 import { arenaCredentials } from "./credentials"
+import { waitSpans } from "./user-wait"
 
 export type PublicIdentity = {
   readonly name: string
+}
+
+type PublicUserWait = {
+  readonly startedAt: Date
+  /** Absent while the run still waits. */
+  readonly endedAt?: Date
 }
 
 type PublicCopyOmission = {
@@ -90,6 +97,8 @@ export type PublicRun = {
   readonly completedAt?: Date
   readonly durationMs: number | null
   readonly priorDurationMs?: number
+  /** When the run waited for the user, oldest first; see `waitSpans`. */
+  readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   readonly finalCommit?: string
@@ -97,8 +106,6 @@ export type PublicRun = {
   readonly permanentRef?: string
   readonly selectable: boolean
   readonly applicable: boolean
-  /** The voter may retry this failed run; see `canRetryRun`. */
-  readonly canRetry: boolean
   /** The voter may accept this failed run's work anyway; see `canAcceptFailed`. */
   readonly canAcceptFailed: boolean
   readonly identity?: PublicIdentity
@@ -107,6 +114,15 @@ export type PublicRun = {
   readonly status?: unknown
   readonly permissions?: readonly unknown[]
   readonly questions?: readonly unknown[]
+}
+
+/** A settled run waits on nothing: a request Core withdrew without an event ends with the run. */
+function userWaits(run: RunDocument): PublicUserWait[] {
+  const spans = waitSpans(run.userWaits, run.runState === "pending" ? undefined : run.completedAt)
+  return spans.map((span) => ({
+    startedAt: new Date(span.start),
+    ...(span.end === null ? {} : { endedAt: new Date(span.end) }),
+  }))
 }
 
 function identity(assignment: HiddenAssignment): PublicIdentity {
@@ -405,6 +421,7 @@ export function project(snapshot: BattleSnapshot) {
             canTie: canTie(turn, snapshot.runs),
             canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
             canResumeBattle: canResumeBattle(turn, snapshot.runs),
+            canRetry: canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&
@@ -415,6 +432,8 @@ export function project(snapshot: BattleSnapshot) {
               turn.state === "application_failed" &&
               ["review", "manual", "blocked", "failed"].includes(turn.gitApplication?.state ?? ""),
             revealed,
+            ...(turn.lowDiskSpace ? { lowDiskSpace: turn.lowDiskSpace } : {}),
+            ...(turn.waitingForDiskSince ? { waitingForDiskSince: turn.waitingForDiskSince } : {}),
             // Background cleanup can update updatedAt after ordinary chat resumes.
             endedAt: turn.transitionTimestamps.complete ?? turn.transitionTimestamps.discarded,
             ...(stopping && turn.transitionTimestamps.stopping
@@ -460,7 +479,8 @@ export function project(snapshot: BattleSnapshot) {
         worktree: run.worktree,
         worktreeName: run.worktreeName ?? basename(run.worktree),
         ...(run.branchAtRun ? { branchAtRun: run.branchAtRun } : {}),
-        worktreeActive: !run.worktreeRemovedAt,
+        // A worktree whose files were released has nothing to open until a reply writes them again.
+        worktreeActive: !run.worktreeRemovedAt && !run.filesReleasedAt,
         ...(run.copyOmissions ? { copyOmissions: copyOmissions(run.copyOmissions) } : {}),
         ...(run.portAliases ? { portAliases: run.portAliases } : {}),
         ...(run.services
@@ -494,6 +514,7 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.completedAt ? { completedAt: run.completedAt } : {}),
         durationMs: run.durationMs ?? null,
         ...(run.priorDurationMs ? { priorDurationMs: run.priorDurationMs } : {}),
+        ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
@@ -501,7 +522,6 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
         applicable: run.applicability === "applicable",
-        canRetry: turn !== undefined && canRetryRun(turn, run),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

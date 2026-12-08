@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
-import { Fragment, memo, useCallback, useMemo, useState, type ReactNode } from "react";
-import { Text, View } from "react-native";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import { Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react-native";
+import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { DiffStat } from "@/components/diff-stat";
 import { Button } from "@/components/ui/button";
 import type { ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
@@ -11,8 +12,10 @@ import type { ArenaChangesRow } from "./changes-rows";
 import { divergenceStatusLabel } from "./divergence";
 import { PressHighlight } from "@/components/ui/press-highlight";
 import { useContainerWidth } from "@/hooks/use-container-width";
+import { isWeb } from "@/constants/platform";
 import { BATTLE_GUTTER } from "./battle-layout";
 import { arenaChangesCountLabel } from "./changes-rows";
+import { ArenaStickyTopProvider, useArenaStickyTop } from "./sticky-top";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedChevronRight = withUnistyles(ChevronRight);
@@ -20,10 +23,10 @@ const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMut
 
 /**
  * Rows shown before the rest wait behind "Show more". A battle that touched hundreds of files
- * otherwise grows the list past the screen and pushes both agents' messages away. The list does
- * not scroll inside itself, because the diffs it holds scroll inside themselves. An open row
- * past these, such as a default file deep in the list, shows after them on its own rather than
- * pulling in every row above it.
+ * otherwise grows the list past the screen and pushes both agents' messages away. Neither the list
+ * nor its diffs scroll inside themselves: the chat is the one scroll. An open row past these, such
+ * as a default file deep in the list, shows after them on its own rather than pulling in every row
+ * above it.
  */
 const VISIBLE_ROWS = 8;
 
@@ -38,9 +41,11 @@ const SPLIT_MIN_WIDTH = 520;
  * closes it, the way a file header toggles its diff in a code review; several
  * can be open at once, and the chevron says which state each row is in. The
  * open row is the diff's header, so the diff carries no close control of its
- * own. git's verdict and the per-side counts are words, not pills, so nothing
- * on the row reads as a tab. Hover follows docs/hover.md: a plain View tracks
- * the pointer, the PressHighlight inside it takes the press.
+ * own, and it sticks under the pane headings while its diff is in view, as a
+ * file's header does on a code review page. git's verdict and the per-side
+ * counts are words, not pills, so nothing on the row reads as a tab. Hover
+ * follows docs/hover.md: a plain View tracks the pointer, the PressHighlight
+ * inside it takes the press.
  */
 export const ArenaChangesList = memo(function ArenaChangesList({
   rows,
@@ -91,30 +96,18 @@ export const ArenaChangesList = memo(function ArenaChangesList({
           <SideTotals side="b" rows={rows} waiting={waitingFor === "b"} />
         </View>
       ) : null}
-      {visible.map((row, index) => {
-        const open = openFiles.includes(row.file);
-        const lastItem = index === visible.length - 1 && !footer;
-        return (
-          <Fragment key={row.file}>
-            {split ? (
-              <SplitChangesRow row={row} waitingFor={waitingFor} onToggle={onToggle} open={open} />
-            ) : (
-              <ChangesRow row={row} waitingFor={waitingFor} onToggle={onToggle} open={open} />
-            )}
-            {open ? (
-              <View
-                style={[
-                  split ? styles.splitDiffBand : styles.diffBand,
-                  lastItem && styles.diffBandLast,
-                ]}
-                testID={`arena-changes-diff-${row.file}`}
-              >
-                {renderDiff(row.file, split)}
-              </View>
-            ) : null}
-          </Fragment>
-        );
-      })}
+      {visible.map((row, index) => (
+        <ChangesFile
+          key={row.file}
+          row={row}
+          open={openFiles.includes(row.file)}
+          last={index === visible.length - 1 && !footer}
+          split={split}
+          waitingFor={waitingFor}
+          onToggle={onToggle}
+          renderDiff={renderDiff}
+        />
+      ))}
       {footer ? (
         <Button
           variant="ghost"
@@ -132,6 +125,79 @@ export const ArenaChangesList = memo(function ArenaChangesList({
     </View>
   );
 });
+
+// ViewStyle has no "sticky", hence the cast, as in battle-view.tsx. Every view on the web is its own
+// stacking layer, so the row only has to rise over its diff, whose header slides under it at the end.
+const stickyRowStyle = (top: number) =>
+  isWeb ? ({ position: "sticky", top, zIndex: 1 } as unknown as ViewStyle) : null;
+
+/**
+ * A file's row and, when open, its diff, in one box: the row sticks only while its own diff is in
+ * view, and the next file's row takes its place, rather than every open row piling up at the top.
+ */
+function ChangesFile({
+  row,
+  open,
+  last,
+  split,
+  waitingFor,
+  onToggle,
+  renderDiff,
+}: {
+  row: ArenaChangesRow;
+  open: boolean;
+  /** The list's last item, whose own edge closes the band. */
+  last: boolean;
+  split: boolean;
+  waitingFor: ArenaSide | undefined;
+  onToggle: (file: string) => void;
+  renderDiff: (file: string, onColumns: boolean) => ReactNode;
+}) {
+  const top = useArenaStickyTop();
+  const frameRef = useRef<View>(null);
+  const holdStreamPosition = useHoldStreamPosition();
+  const [rowHeight, setRowHeight] = useState(0);
+  const onRowLayout = useCallback(
+    (event: LayoutChangeEvent) => setRowHeight(Math.ceil(event.nativeEvent.layout.height)),
+    [],
+  );
+  // The row stays under the pointer as its diff opens or closes, even when it was stuck above a
+  // long diff: otherwise the chat follows its end, or the row jumps back to where the file starts.
+  const toggle = useCallback(
+    (file: string) => {
+      const frame = frameRef.current;
+      if (isWeb && frame instanceof HTMLElement) holdStreamPosition?.(frame);
+      onToggle(file);
+    },
+    [holdStreamPosition, onToggle],
+  );
+  const sticky = useMemo(() => (open ? stickyRowStyle(top) : null), [open, top]);
+  return (
+    <View>
+      <View
+        ref={frameRef}
+        style={[split ? styles.splitRowFrame : styles.rowFrame, sticky]}
+        onLayout={onRowLayout}
+      >
+        {split ? (
+          <SplitChangesRow row={row} waitingFor={waitingFor} onToggle={toggle} open={open} />
+        ) : (
+          <ChangesRow row={row} waitingFor={waitingFor} onToggle={toggle} open={open} />
+        )}
+      </View>
+      {open ? (
+        <View
+          style={[split ? styles.splitDiffBand : styles.diffBand, last && styles.diffBandLast]}
+          testID={`arena-changes-diff-${row.file}`}
+        >
+          <ArenaStickyTopProvider value={top + rowHeight}>
+            {renderDiff(row.file, split)}
+          </ArenaStickyTopProvider>
+        </View>
+      ) : null}
+    </View>
+  );
+}
 
 function statusStyle(status: ArenaChangesRow["status"]) {
   if (status === "identical") return styles.statusSame;
@@ -374,12 +440,22 @@ function SideStat({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // Clipped rather than hidden on the web: a hidden box scrolls, as far as sticky is concerned, so
+  // an open row would stick inside the list instead of in the chat.
   list: {
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.base,
     backgroundColor: theme.colors.surface0,
     overflow: "hidden",
+    _web: { overflow: "clip" },
+  },
+  // A stuck row is opaque, so the code scrolling under it does not show through.
+  rowFrame: {
+    backgroundColor: theme.colors.surface0,
+  },
+  splitRowFrame: {
+    backgroundColor: theme.colors.surface0,
   },
   // On the answers' columns there is no box: the columns' heads open it, hairlines part the rows.
   splitList: {},

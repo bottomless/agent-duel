@@ -6,7 +6,8 @@ import {
   canDiscardBattle,
   canReopenInterruptedBattle,
   canResumeBattle,
-  canRetryRun,
+  battleRetries,
+  canRetryBattle,
   canTie,
   canTransition,
   canVote,
@@ -20,6 +21,8 @@ import {
   isFinalState,
   isVoteReady,
   operationID,
+  retryAction,
+  runFailure,
   requireTransition,
   RESULT_NOT_SAVED_MESSAGE,
   stoppedResolution,
@@ -33,6 +36,7 @@ import {
   voteDiscardedReason,
   voteResolution,
 } from "../../src/arena/domain"
+import { contentFilterMessage } from "@agent-duel/arena-service/request-error"
 
 describe("Arena domain", () => {
   test("permits the normal battle lifecycle and idempotent retries", () => {
@@ -67,6 +71,7 @@ describe("Arena domain", () => {
     expect(canTransition("interrupted_recovery", "awaiting_stop_resolution")).toBe(true)
     expect(canTransition("finalization_failed", "awaiting_stop_resolution")).toBe(true)
     expect(canTransition("awaiting_stop_resolution", "discarding")).toBe(true)
+    expect(canTransition("awaiting_stop_resolution", "running")).toBe(true)
     expect(canTransition("creation_failed", "discarding")).toBe(true)
     expect(canTransition("finalization_failed", "discarding")).toBe(true)
     expect(canTransition("interrupted_recovery", "discarding")).toBe(true)
@@ -170,37 +175,131 @@ describe("isStopAbort", () => {
   })
 })
 
-describe("canRetryRun", () => {
-  const failed = { runState: "error", errorRetryable: true, finalizedAt: new Date() }
+describe("retryAction", () => {
+  const failed = { side: "a" as const, runState: "error", failure: "model" as const, finalizedAt: new Date() }
 
-  test("offers a retry for a committed, retryable failure while the battle is undecided", () => {
-    expect(canRetryRun({ state: "running" }, failed)).toBe(true)
-    expect(canRetryRun({ state: "awaiting_vote" }, failed)).toBe(true)
+  test("continues a committed failure of any kind but a content filter", () => {
+    expect(retryAction(failed)).toBe("continue")
+    expect(retryAction({ ...failed, failure: "external" })).toBe("continue")
+    expect(retryAction({ ...failed, failure: "background_wait" })).toBe("continue")
+    expect(retryAction({ ...failed, failure: "content_filter" })).toBeUndefined()
   })
 
-  test("refuses a failure the engine would not retry on its own", () => {
-    expect(canRetryRun({ state: "running" }, { ...failed, errorRetryable: undefined })).toBe(false)
+  test("caps only the model's own failures", () => {
+    expect(retryAction({ ...failed, modelRetries: MAX_MANUAL_RUN_RETRIES - 1 })).toBe("continue")
+    expect(retryAction({ ...failed, modelRetries: MAX_MANUAL_RUN_RETRIES })).toBeUndefined()
+    expect(retryAction({ ...failed, failure: "external", modelRetries: MAX_MANUAL_RUN_RETRIES })).toBe("continue")
   })
 
-  test("refuses a run that did not fail or has not committed its failure", () => {
-    expect(canRetryRun({ state: "running" }, { ...failed, runState: "complete" })).toBe(false)
-    expect(canRetryRun({ state: "running" }, { ...failed, finalizedAt: undefined })).toBe(false)
+  test("only saves again an answer whose model finished, and continues one whose model failed", () => {
+    const unsaved = { ...failed, failure: undefined, error: `${RESULT_NOT_SAVED_MESSAGE}\nGit timed out` }
+    expect(retryAction(unsaved)).toBe("save")
+    expect(retryAction({ ...unsaved, failure: "external" })).toBe("continue")
   })
 
-  test("refuses once the battle is decided or stopping", () => {
-    expect(canRetryRun({ state: "awaiting_vote", resolution: voteResolution("b") }, failed)).toBe(false)
-    expect(canRetryRun({ state: "stopping" }, failed)).toBe(false)
-    expect(canRetryRun({ state: "applying" }, failed)).toBe(false)
+  test("resumes a side the restart cut off", () => {
+    expect(retryAction({ side: "a", runState: "interrupted", finalizedAt: new Date() })).toBe("resume")
   })
 
-  test("refuses a run without its worktree or out of retries", () => {
-    expect(canRetryRun({ state: "running" }, { ...failed, worktreeRemovedAt: new Date() })).toBe(false)
-    expect(canRetryRun({ state: "running" }, { ...failed, manualRetries: MAX_MANUAL_RUN_RETRIES - 1 })).toBe(true)
-    expect(canRetryRun({ state: "running" }, { ...failed, manualRetries: MAX_MANUAL_RUN_RETRIES })).toBe(false)
+  test("refuses a run that did not fail, has not committed it, lost its worktree, or can never apply", () => {
+    expect(retryAction({ ...failed, runState: "complete" })).toBeUndefined()
+    expect(retryAction({ ...failed, runState: "stopped" })).toBeUndefined()
+    expect(retryAction({ ...failed, finalizedAt: undefined })).toBeUndefined()
+    expect(retryAction({ ...failed, worktreeRemovedAt: new Date() })).toBeUndefined()
+    expect(retryAction({ ...failed, applicability: "blocked" })).toBeUndefined()
   })
 
-  test("leaves an interrupted run to the battle's resume", () => {
-    expect(canRetryRun({ state: "awaiting_vote" }, { runState: "interrupted", finalizedAt: new Date() })).toBe(false)
+  test("reads what ended a run from before the failure was recorded", () => {
+    const legacy = { side: "a" as const, runState: "error", finalizedAt: new Date() }
+    expect(runFailure({ ...legacy, errorRetryable: true })).toBe("external")
+    expect(runFailure({ ...legacy, error: 'Contestant assistant error: {"name":"APIError"}' })).toBe("model")
+    expect(
+      runFailure({
+        ...legacy,
+        error:
+          'Contestant assistant error: {"name":"APIError","data":{"message":"The agent could not complete this run.","isRetryable":false,"statusCode":402}}',
+      }),
+    ).toBe("external")
+    expect(runFailure({ ...legacy, error: contentFilterMessage })).toBe("content_filter")
+    expect(
+      runFailure({
+        ...legacy,
+        error: 'Contestant assistant error: {"name":"UnknownError","data":{"message":"Provider blocked the response"}}',
+      }),
+    ).toBe("content_filter")
+    expect(
+      runFailure({
+        ...legacy,
+        error: "Error: Background child agents or commands exceeded the 5h wait time limit",
+      }),
+    ).toBe("background_wait")
+    expect(retryAction({ ...legacy, error: contentFilterMessage })).toBeUndefined()
+  })
+})
+
+describe("battleRetries", () => {
+  const failed = { runState: "error", failure: "external" as const, finalizedAt: new Date() }
+  const complete = { runState: "complete", selectable: true, finalizedAt: new Date() }
+  const interrupted = { runState: "interrupted", finalizedAt: new Date() }
+  const sides = (retries: ReturnType<typeof battleRetries>) =>
+    retries.map((retry) => [retry.run.side, retry.action])
+
+  test("retries only the failed side of a battle whose other side finished", () => {
+    const runs = [
+      { side: "a" as const, ...complete },
+      { side: "b" as const, ...failed },
+    ]
+    expect(sides(battleRetries({ state: "awaiting_vote" }, runs))).toEqual([["b", "continue"]])
+    expect(sides(battleRetries({ state: "running" }, runs))).toEqual([["b", "continue"]])
+  })
+
+  test("retries every failed and interrupted side together", () => {
+    const runs = [
+      { side: "a" as const, ...interrupted },
+      { side: "b" as const, ...failed },
+    ]
+    expect(sides(battleRetries({ state: "awaiting_vote" }, runs))).toEqual([
+      ["a", "resume"],
+      ["b", "continue"],
+    ])
+  })
+
+  test("resumes no interrupted side unless every one can", () => {
+    const runs = [
+      { side: "a" as const, ...interrupted },
+      { side: "b" as const, ...interrupted, worktreeRemovedAt: new Date() },
+    ]
+    expect(battleRetries({ state: "awaiting_vote" }, runs)).toEqual([])
+  })
+
+  test("reopens a battle parked after a failed save, but not one the voter stopped", () => {
+    const unsaved = { side: "b" as const, runState: "error", error: RESULT_NOT_SAVED_MESSAGE, finalizedAt: new Date() }
+    const runs = [{ side: "a" as const, ...complete }, unsaved]
+    const parked = { finalizing: new Date(), finalization_failed: new Date(), awaiting_stop_resolution: new Date() }
+    expect(
+      sides(battleRetries({ state: "awaiting_stop_resolution", transitionTimestamps: parked }, runs)),
+    ).toEqual([["b", "save"]])
+    expect(
+      battleRetries(
+        { state: "awaiting_stop_resolution", transitionTimestamps: { ...parked, stopping: new Date() } },
+        runs,
+      ),
+    ).toEqual([])
+    expect(
+      battleRetries({ state: "awaiting_stop_resolution", transitionTimestamps: parked }, [
+        { side: "a", runState: "stopped", finalizedAt: new Date() },
+        unsaved,
+      ]),
+    ).toEqual([])
+  })
+
+  test("offers nothing once the battle is decided or on its way out", () => {
+    const runs = [{ side: "a" as const, ...failed }]
+    expect(canRetryBattle({ state: "awaiting_vote" }, runs)).toBe(true)
+    expect(canRetryBattle({ state: "awaiting_vote", resolution: voteResolution("b") }, runs)).toBe(false)
+    expect(canRetryBattle({ state: "stopping" }, runs)).toBe(false)
+    expect(canRetryBattle({ state: "applying" }, runs)).toBe(false)
+    expect(canRetryBattle({ state: "awaiting_vote" }, [{ side: "a", ...complete }])).toBe(false)
   })
 })
 

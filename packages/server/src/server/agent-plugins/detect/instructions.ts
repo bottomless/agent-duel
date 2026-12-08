@@ -1,0 +1,106 @@
+import { promises as fs } from "node:fs";
+import path from "node:path";
+
+import type { RunGitCommand } from "../../../utils/run-git-command.js";
+
+/**
+ * Instruction files the engine reads in place, so they are switched rather than imported. Agent
+ * Duel writes the switch into the imported config dirs (`agent-duel.json`), and
+ * `config/imported-setup.ts` in the engine's core reads it. The user's own skills are switched one
+ * by one (`personal-skills.ts`).
+ */
+export const INSTRUCTIONS_IDS = {
+  project: "instructions:project",
+  global: "instructions:global",
+} as const;
+
+export interface DetectedInstructions {
+  id: (typeof INSTRUCTIONS_IDS)[keyof typeof INSTRUCTIONS_IDS];
+  /** What the engine would load, `~/`-relative or project-relative, in its order. */
+  files: string[];
+}
+
+async function isFile(target: string): Promise<boolean> {
+  return fs.stat(target).then(
+    (stat) => stat.isFile(),
+    () => false,
+  );
+}
+
+/** The first file the engine reads where a directory has both: AGENTS.md wins over CLAUDE.md. */
+async function firstPresent(candidates: readonly string[]): Promise<string | null> {
+  for (const candidate of candidates) {
+    if (await isFile(candidate)) return candidate;
+  }
+  return null;
+}
+
+/**
+ * Each subfolder's AGENTS.md, or its CLAUDE.md when it has none, that git lists or would add. The
+ * engine loads one when the agent reads a file in or below its folder. Empty outside a git repo.
+ */
+async function subfolderInstructions(
+  projectRoot: string,
+  runGit: RunGitCommand,
+): Promise<string[]> {
+  const listed = await runGit(
+    [
+      "ls-files",
+      "-z",
+      "--cached",
+      "--others",
+      "--exclude-standard",
+      "--",
+      ":(glob)**/AGENTS.md",
+      ":(glob)**/CLAUDE.md",
+    ],
+    { cwd: projectRoot },
+  ).then(
+    (result) => result.stdout.split("\0"),
+    () => [],
+  );
+  const byFolder = new Map<string, string>();
+  for (const file of listed) {
+    const folder = path.posix.dirname(file);
+    // --cached also lists a tracked file deleted from disk, which the engine cannot read.
+    if (!file || folder === "." || !(await isFile(path.join(projectRoot, file)))) continue;
+    if (path.posix.basename(file) === "AGENTS.md" || !byFolder.has(folder))
+      byFolder.set(folder, file);
+  }
+  return [...byFolder.values()].toSorted();
+}
+
+/** The project's AGENTS.md, or its CLAUDE.md when it has none, then the ones in its subfolders. */
+export async function detectProjectInstructions(
+  projectRoot: string,
+  runGit: RunGitCommand,
+): Promise<DetectedInstructions | null> {
+  const file = await firstPresent([
+    path.join(projectRoot, "AGENTS.md"),
+    path.join(projectRoot, "CLAUDE.md"),
+  ]);
+  const files = [
+    ...(file ? [path.basename(file)] : []),
+    ...(await subfolderInstructions(projectRoot, runGit)),
+  ];
+  if (files.length === 0) return null;
+  return { id: INSTRUCTIONS_IDS.project, files };
+}
+
+/** The global AGENTS.md in OpenCode's config dir, or ~/.claude/CLAUDE.md when it has none. */
+export async function detectGlobalInstructions(input: {
+  home: string;
+  configHome: string;
+}): Promise<DetectedInstructions | null> {
+  const { home, configHome } = input;
+  const file = await firstPresent([
+    path.join(configHome, "opencode", "AGENTS.md"),
+    path.join(home, ".claude", "CLAUDE.md"),
+  ]);
+  if (!file) return null;
+  // With forward slashes on Windows too, as the skills' `~/.claude/skills` and git's paths show.
+  const shown = file.startsWith(`${home}${path.sep}`)
+    ? `~/${path.relative(home, file).split(path.sep).join("/")}`
+    : file;
+  return { id: INSTRUCTIONS_IDS.global, files: [shown] };
+}

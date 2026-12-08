@@ -147,6 +147,18 @@ const ReviewItem = Schema.Union([
     choices: Schema.Array(Schema.Literals(["take", "stay"])),
   }),
   Schema.Struct({
+    kind: Schema.Literal("switched"),
+    key: Schema.Literal("@switched"),
+    fingerprint: Schema.String,
+    from: Schema.String,
+    to: Schema.String,
+    clash: Schema.optional(Schema.Array(Schema.String)),
+    agentRef: Schema.optional(Schema.String),
+    start: Schema.optional(Schema.String),
+    gone: Schema.optional(Schema.Boolean),
+    choices: Schema.Array(Schema.Literals(["move", "stay"])),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("busy"),
     key: Schema.Literal("@busy"),
     fingerprint: Schema.String,
@@ -157,7 +169,7 @@ const ReviewItem = Schema.Union([
 export const ReviewAnswer = Schema.Struct({
   key: Schema.String,
   fingerprint: Schema.String,
-  choice: Schema.Literals([...BranchAction, "take", "stay"]),
+  choice: Schema.Literals([...BranchAction, "take", "stay", "move"]),
 })
 
 const GitApplication = Schema.Struct({
@@ -277,6 +289,9 @@ const PublicRun = Schema.Struct({
   completedAt: Schema.optional(Schema.String),
   durationMs: Schema.NullOr(Schema.Number),
   priorDurationMs: Schema.optional(Schema.Number),
+  userWaits: Schema.optional(
+    Schema.Array(Schema.Struct({ startedAt: Schema.String, endedAt: Schema.optional(Schema.String) })),
+  ),
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),
@@ -284,7 +299,6 @@ const PublicRun = Schema.Struct({
   permanentRef: Schema.optional(Schema.String),
   selectable: Schema.Boolean,
   applicable: Schema.Boolean,
-  canRetry: Schema.Boolean,
   canAcceptFailed: Schema.Boolean,
   identity: Schema.optional(Identity),
   messages: Schema.optional(Schema.Array(Schema.Unknown)),
@@ -351,10 +365,13 @@ export const Snapshot = Schema.Struct({
       canTie: Schema.Boolean,
       canDiscardBattle: Schema.Boolean,
       canResumeBattle: Schema.Boolean,
+      canRetry: Schema.Boolean,
       canRetryResolution: Schema.Boolean,
       canDiscardWinner: Schema.Boolean,
       revealed: Schema.Boolean,
       stoppingAt: Schema.optional(Schema.String),
+      lowDiskSpace: Schema.optional(Schema.Struct({ freeBytes: Schema.Number, neededBytes: Schema.Number })),
+      waitingForDiskSince: Schema.optional(Schema.Unknown),
     }),
   ),
   history: Schema.Array(HistoryItem),

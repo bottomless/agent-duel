@@ -17,7 +17,7 @@ const RETRY_MESSAGES: Record<string, string> = {
 
 type ArenaRunTiming = Pick<
   ArenaRun,
-  "runState" | "startedAt" | "completedAt" | "durationMs" | "priorDurationMs"
+  "runState" | "startedAt" | "completedAt" | "durationMs" | "priorDurationMs" | "userWaits"
 >;
 
 function parseTime(value: string | undefined): number | null {
@@ -31,29 +31,64 @@ function parseTime(value: string | undefined): number | null {
  *
  * A settled run reports the engine's own duration so the number stops moving
  * the moment the run finalizes; a pending run counts from when it started.
- * Both include the requests before a follow-up or a retry, as the engine's
- * duration does.
+ * Both include the requests before a follow-up or a retry and leave out the
+ * time the run waited for the user, as the engine's duration does.
  */
 export function arenaRunElapsedMs(run: ArenaRunTiming, now: number): number | null {
   if (typeof run.durationMs === "number" && run.durationMs >= 0) return run.durationMs;
-  const startedAt = arenaRunClockStart(run);
+  const startedAt = parseTime(run.startedAt);
   if (startedAt === null) return null;
   const completedAt = parseTime(run.completedAt);
-  if (completedAt !== null) return Math.max(0, completedAt - startedAt);
-  if (run.runState !== "pending") return null;
-  return Math.max(0, now - startedAt);
+  if (completedAt === null && run.runState !== "pending") return null;
+  const end = completedAt ?? now;
+  const workedMs = end - startedAt - arenaRunWaitedMs(run, startedAt, end);
+  return Math.max(0, (run.priorDurationMs ?? 0) + workedMs);
 }
 
 /**
- * When the run's clock would have started had it worked without a break: the
- * current request's start, moved back by the time worked before it.
+ * How long the run waited for the user between `from` and `to`: for an answer
+ * or a permission, from when it asked until it was settled. The engine merges
+ * waits that overlap, and one still open runs to `to`.
  */
-export function arenaRunClockStart(
-  run: Pick<ArenaRun, "startedAt" | "priorDurationMs">,
-): number | null {
+export function arenaRunWaitedMs(
+  run: Pick<ArenaRun, "userWaits">,
+  from: number,
+  to: number,
+): number {
+  let waitedMs = 0;
+  for (const wait of run.userWaits ?? []) {
+    const start = Math.max(from, parseTime(wait.startedAt) ?? to);
+    const end = Math.min(to, parseTime(wait.endedAt) ?? to);
+    if (end > start) waitedMs += end - start;
+  }
+  return waitedMs;
+}
+
+export interface ArenaRunClock {
+  /**
+   * When the clock would have started had the run worked without a break: the
+   * current request's start, moved back by the time worked before it and on by
+   * the time this request waited for the user.
+   */
+  startedAt: number;
+  /** While the run waits for the user, when it began to; the clock holds there. */
+  heldAt: number | null;
+}
+
+/** The clock of a running contestant: it reads `(heldAt ?? now) - startedAt`. */
+export function arenaRunClock(
+  run: Pick<ArenaRun, "startedAt" | "priorDurationMs" | "userWaits">,
+): ArenaRunClock | null {
   const startedAt = parseTime(run.startedAt);
   if (startedAt === null) return null;
-  return startedAt - (run.priorDurationMs ?? 0);
+  const clockStart = startedAt - (run.priorDurationMs ?? 0);
+  const waiting = run.userWaits?.find((wait) => wait.endedAt === undefined);
+  if (!waiting) {
+    const waitedMs = arenaRunWaitedMs(run, startedAt, Number.POSITIVE_INFINITY);
+    return { startedAt: clockStart + waitedMs, heldAt: null };
+  }
+  const heldAt = Math.max(startedAt, parseTime(waiting.startedAt) ?? startedAt);
+  return { startedAt: clockStart + arenaRunWaitedMs(run, startedAt, heldAt), heldAt };
 }
 
 export function arenaRunStatusLabel(run: ArenaRun, now: number): string {

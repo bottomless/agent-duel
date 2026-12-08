@@ -21,6 +21,7 @@ import { Git } from "@/git"
 import { Image } from "@/image/image"
 import { InstanceStore } from "@/project/instance-store"
 import { Worktree } from "@/worktree"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 
 const original = process.env.OPENCODE_ARENA
 const temporaryDirectory = Effect.acquireRelease(
@@ -57,6 +58,7 @@ function layer(directory: string) {
         Layer.mock(Question, {}),
         Layer.mock(Worktree.Service, {}),
         Layer.mock(MoveSessionService, {}),
+        Layer.mock(LocationServiceMap.Service, {}),
       ),
     ),
   )

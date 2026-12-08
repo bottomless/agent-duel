@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
-import { ai, LLMClient } from "@opencode/ai/effect"
+import { ai, AI } from "@opencode/ai/effect"
 import { RequestExecutor } from "@opencode/ai/route"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
@@ -16,7 +16,7 @@ import { Session } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/core/session/message"
 import { SessionHistory } from "@opencode/core/session/history"
 import { SessionProjector } from "@opencode/core/session/projector"
-import { createLLMEventPublisher } from "@opencode/core/session/runner/publish-llm-event"
+import { createStreamEventPublisher } from "@opencode/core/session/runner/publish-stream-event"
 import { SessionMessageTable, SessionTable } from "@opencode/core/session/sql"
 import { SessionEvent } from "@opencode/core/session/event"
 import { SessionUsage } from "@opencode/core/session/usage"
@@ -30,7 +30,7 @@ import { testEffect } from "../../../core/test/lib/effect"
 const layer = Layer.mergeAll(
   AppNodeBuilder.build(LayerNode.group([Database.node, Bus.node, SessionProjector.node])),
   AISDK.locationLayer,
-  LLMClient.layer.pipe(
+  AI.layer.pipe(
     Layer.provide(
       Layer.succeed(RequestExecutor.Service, {
         execute: () => Effect.die("Unexpected network request"),
@@ -115,7 +115,7 @@ for (const [id, late] of [
           version: "test",
         })
         .run()
-      const publisher = createLLMEventPublisher(bus, {
+      const publisher = createStreamEventPublisher(bus, {
         sessionID,
         assistantMessageID,
         agent: Agent.defaultID,
@@ -124,7 +124,7 @@ for (const [id, late] of [
         started: 0,
       })
       const resolved = yield* aisdk.model(model)
-      yield* LLMClient.stream(ai.request({ model: resolved, prompt: "Wait for the child" })).pipe(
+      yield* AI.stream(ai.request({ model: resolved, prompt: "Wait for the child" })).pipe(
         Stream.runForEach((event) =>
           publisher.publish(event).pipe(
             Effect.tap(() =>

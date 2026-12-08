@@ -345,6 +345,24 @@ export function parseIgnoredRoots(output: string): string[] {
   return roots.filter((entry) => !roots.some((other) => other !== entry && entry.startsWith(`${other}/`)))
 }
 
+/** A name the operating system writes into any folder a person opens in its file manager. */
+const OS_METADATA = /(?:^|\/)(?:\.DS_Store|\._[^/]*|Thumbs\.db|desktop\.ini)$/i
+
+/**
+ * How a worktree's ignored roots differ from the roots the manifest copies. Operating-system
+ * metadata beyond the manifest does not count: Finder writes `.DS_Store` into a side's folder as
+ * soon as someone browses it, and one written while a long copy ran failed the battle. The next
+ * sync's plan bins it like any other root the checkout lacks.
+ */
+export function ignoredRootsMismatch(listed: readonly string[], manifest: CopyManifest) {
+  const wanted = new Set(manifest.entries.flatMap((entry) => (entry.state === "copied" ? [entry.relativePath] : [])))
+  const present = new Set(listed)
+  return {
+    extra: listed.filter((root) => !wanted.has(root) && !OS_METADATA.test(root)).sort(),
+    missing: [...wanted].filter((root) => !present.has(root)).sort(),
+  }
+}
+
 /** Ignored roots with directory collapsing determined by ignore rules, not public siblings. */
 export async function listIgnoredRoots(directory: string): Promise<string[]> {
   const list = (command: readonly string[]) =>
@@ -416,7 +434,7 @@ async function nestedWorktreeRoots(canonical: string, roots: readonly string[]) 
 }
 
 /** Where a root is cloned before it moves into a contestant directory; see `CloneOptions`. */
-const STAGING_DIRNAME = ".staging"
+export const STAGING_DIRNAME = ".staging"
 
 /** The trash a contestant's cleared trees go to: the one the next turn's reclaim sweeps. */
 function seedTrash(canonical: string) {

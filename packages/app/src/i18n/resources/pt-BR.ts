@@ -146,16 +146,16 @@ export const ptBR: TranslationResources = {
     tie: "Empate",
     tieBattle: "Empatar batalha",
     tieHelp: "Um empate aplica o trabalho do agente A.",
-    resume: "Retomar",
-    resumeBattle: "Retomar batalha",
+    retryBattle: "Tentar a batalha novamente",
     discard: "Descartar",
     retryResolution: "Tentar resolução novamente",
     stoppedChoose: "Batalha parada · escolha um resultado",
     stoppedFailedSide: "O agente {{side}} falhou · escolher qualquer um não contará como voto",
     stoppedBothFailed: "Os dois agentes falharam · escolher qualquer um não contará como voto",
-    closedBattle: "Agent Duel fechou durante a batalha · retome ou descarte",
+    closedBattle: "Agent Duel fechou durante a batalha · tente novamente ou descarte",
     bothFailedRetry: "Ambos os agentes falharam · tente novamente ou descarte",
     bothFailed: "Ambos os agentes falharam",
+    sideFailed: "O agente {{side}} falhou",
     finishing: "Finalizando",
     stoppingBattle: "Parando a batalha",
     failedStart: "Falha ao iniciar a batalha",
@@ -197,6 +197,12 @@ export const ptBR: TranslationResources = {
     noneRunning: "Nenhum em execução",
     letResolve: "Deixar um agente resolver",
     battlesPaused: "As batalhas estão pausadas",
+    diskFull: "O disco está cheio",
+    diskFullDetail:
+      "O Agent Duel não consegue salvar esta batalha até que o disco tenha espaço. Libere algum espaço, por exemplo com Liberar em Configurações, e ela termina sozinha.",
+    lowDisk: "Pouco espaço em disco",
+    lowDiskDetail:
+      "Esta batalha precisa de cerca de {{needed}} livres e o disco tem {{free}}. Se o disco encher, a batalha espera por espaço em vez de falhar.",
     mergeConflicts: "Alguns arquivos têm conflitos de mesclagem",
     discardWinning: "Descartar alterações vencedoras",
     winningNotApplied: "As alterações vencedoras não foram aplicadas",
@@ -213,7 +219,6 @@ export const ptBR: TranslationResources = {
     noChanges: "Sem alterações",
     retrying: "Tentando novamente…",
     retry: "Tentar novamente",
-    retryAgentFailed: "Não foi possível tentar este agente novamente. Tente de novo.",
     waitingSignIn: "Aguardando login",
     waitingNetwork: "Aguardando rede",
     continuingLimit: "Continuando após o limite de resposta",
@@ -246,9 +251,11 @@ export const ptBR: TranslationResources = {
     hiddenRating: "Modelo oculto · Avaliação obrigatória",
     queuedCommand: "Envia quando o comando atual terminar",
     queuedTool: "Envia quando a ferramenta atual terminar",
+    queuedQuestion: "Envia depois que você responder à pergunta",
     queuedReply: "Envia após a resposta atual",
     interruptCommand: "Interrompe o comando atual",
     interruptTool: "Interrompe a ferramenta atual",
+    interruptQuestion: "Retira a pergunta aberta",
     interruptReply: "Interrompe a resposta atual",
     streamDisconnected: "Atualizações da batalha desconectadas. Reconectando…",
     pending: "Pendente",
@@ -325,7 +332,8 @@ export const ptBR: TranslationResources = {
     currentAgent: "Agente atual {{side}}",
     agentWorktree: "Árvore de trabalho do agente {{side}}",
     agentWorktreeTitle: "Árvore de trabalho do agente {{side}}",
-    worktreeCopied: "Caminho da árvore de trabalho do agente {{side}} copiado",
+    worktreePathLabel: "Caminho da árvore de trabalho do agente {{side}}",
+    workingIn: "Trabalhando em",
     chooseEarly: "Escolher {{side}} antecipadamente",
     choose: "Escolher {{side}}",
     chooseEarlyTitle: "Escolher {{side}} antecipadamente?",
@@ -452,6 +460,22 @@ export const ptBR: TranslationResources = {
     winnerEndedElsewhere: "o vencedor terminou nela; em uso em {{folder}}",
     applySwitchElsewhere:
       "O vencedor terminou em {{branch}}. Se aplicar, este espaço mudará para {{branch}}, e {{folder}} ficará no commit atual sem a branch.",
+    switchedTitle:
+      "Esta batalha rodou em {{from}}, mas este espaço de trabalho agora está em {{to}}",
+    switchedNote: "este espaço de trabalho mudou para {{to}} durante a batalha",
+    switchedDetail:
+      "Se você aplicar em {{to}}, só os commits desta batalha são adicionados a {{to}}. {{from}} fica como está.",
+    switchedClashDetail:
+      "Se você aplicar em {{to}}, as mudanças desta batalha são adicionadas a {{to}} como edições, com marcadores de conflito{{files}}. {{from}} fica como está.",
+    switchedBack:
+      "Se você voltar para {{from}}, o vencedor é aplicado lá, como se você não tivesse trocado.",
+    applyToBranch: "Aplicar em {{branch}}",
+    switchBackTo: "Voltar para {{branch}}",
+    switchedGoneTitle: "Esta batalha rodou em {{from}}, mas {{from}} não existe mais",
+    switchedGoneDetail:
+      "Se você aplicar, só os commits desta batalha são adicionados a {{to}}, o branch em que este espaço de trabalho está agora.",
+    switchedGoneClashDetail:
+      "Se você aplicar, as mudanças desta batalha são adicionadas a {{to}} como edições, com marcadores de conflito{{files}}.",
     busyTitle: "Um {{operation}} está em andamento",
     busyHelp:
       "Arena aplica as alterações vencedoras quando o {{operation}} neste espaço terminar ou for abortado.",
@@ -2716,6 +2740,11 @@ export const ptBR: TranslationResources = {
       description_one: "O Agent Duel encontrou {{count}} plugin que pode carregar nos seus chats.",
       description_other:
         "O Agent Duel encontrou {{count}} plugins que pode carregar nos seus chats.",
+      descriptionSkills_one:
+        "O Agent Duel encontrou {{count}} skill que pode carregar nos seus chats.",
+      descriptionSkills_other:
+        "O Agent Duel encontrou {{count}} skills que pode carregar nos seus chats.",
+      descriptionBoth: "O Agent Duel encontrou plugins e skills que pode carregar nos seus chats.",
       review: "Revisar plugins",
     },
     added: "Adicionados do Claude Code e do Codex: {{names}}",
@@ -2737,7 +2766,15 @@ export const ptBR: TranslationResources = {
         "Skills em .claude/skills e .agents/skills deste projeto são carregadas automaticamente.",
       globalIncluded_one: "Mais {{count}} plugin global",
       globalIncluded_other: "Mais {{count}} plugins globais",
-      manageGlobal: "Gerenciar plugins globais",
+      manageGlobal: "Lista global",
+    },
+    instructions: {
+      project: "As instruções deste projeto",
+      global: "Suas próprias instruções",
+      sectionTitle: "Instruções e skills",
+      projectSectionTitle: "Instruções",
+      more: "mais {{count}}",
+      info: "Seu próprio CLAUDE.md ou AGENTS.md fica desativado até você ativá-lo, para que as batalhas comparem os modelos sem sua configuração pessoal. Cada skill em ~/.claude/skills e ~/.agents/skills carrega como um plugin depois que você revisa seus plugins.",
     },
     plugin: {
       repositoryClaude: "Configuração do Claude Code deste projeto",
@@ -2752,6 +2789,7 @@ export const ptBR: TranslationResources = {
       runs: "Executa {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromUser: "Usuário",
       importFailed: "Não foi possível importar: {{reason}}",
     },
     banner: {
@@ -2765,13 +2803,13 @@ export const ptBR: TranslationResources = {
     },
     project: {
       info: "Plugins e configuração do Claude Code e do Codex encontrados para este projeto. Os ativados são carregados nos chats e duelos deste projeto.",
-      empty: "Nenhum plugin do Claude Code ou do Codex encontrado para este projeto.",
+      empty: "Nenhum instalado no Claude Code ou no Codex para este projeto.",
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "Nenhum plugin do Claude Code ou do Codex encontrado neste computador.",
+      empty: "Nenhum instalado no Claude Code ou no Codex neste computador.",
       notReviewed: "Escolha quais plugins o Agent Duel carrega nos seus chats.",
-      review: "Revisar plugins",
+      review: "Revisar",
       scan: "Procurar novamente",
       scanning: "Procurando…",
       toggleFailed: "Não foi possível alterar {{name}}. Tente novamente.",
@@ -2994,7 +3032,7 @@ export const ptBR: TranslationResources = {
       integrations: "Integrações",
       notifications: "Notificações",
       storage: "Armazenamento",
-      agentPlugins: "Claude Code and Codex",
+      agentPlugins: "Instruções, skills e MCP",
       permissions: "Permissões",
       about: "Sobre",
     },

@@ -5,7 +5,6 @@ import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect"
 import { Config } from "@opencode/core/config"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigSkillPlugin } from "@opencode/core/config/plugin/skill"
-import { ConfigCompatibilityPlugin } from "@opencode/core/config/plugin/compatibility"
 import { SkillFile } from "@opencode/core/config/plugin/skill-file"
 import { SkillScan } from "@opencode/core/config/plugin/skill-scan"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
@@ -50,7 +49,7 @@ const startEntries = Effect.fnUntraced(function* (
   directory: string,
   home = directory,
   discovery = emptyDiscovery,
-  compatibility: { readonly claude: readonly AbsolutePath[]; readonly agents: readonly AbsolutePath[] } = {
+  compatibility: Config.Compatibility = {
     claude: [],
     agents: [],
   },
@@ -63,12 +62,10 @@ const startEntries = Effect.fnUntraced(function* (
       reload: service.reload,
     },
   })
-  yield* ConfigCompatibilityPlugin.Plugin.effect(pluginHost).pipe(
+  yield* ConfigSkillPlugin.CompatibilityPlugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
   )
-  yield* ConfigSkillPlugin.Plugin.effect(
-    pluginHost,
-  ).pipe(
+  yield* ConfigSkillPlugin.Plugin.effect(pluginHost).pipe(
     Effect.provide(Config.testLayer(entries, compatibility)),
     Effect.provideService(SkillDiscovery.Service, discovery),
     Effect.provideService(Global.Service, Global.Service.of({ ...Global.make(), home })),
@@ -132,9 +129,9 @@ describe("SkillFile.parse", () => {
     expect(parse("disable-model-invocation: yes")).toMatchObject({ skill: { autoinvoke: false } })
     expect(parse("disable-model-invocation: false")).not.toMatchObject({ skill: { autoinvoke: expect.anything() } })
     expect(parse("disable-model-invocation: maybe")).not.toMatchObject({ skill: { autoinvoke: expect.anything() } })
-    expect(
-      parse("disable-model-invocation: true\nmetadata:\n  opencode/autoinvoke: true"),
-    ).toMatchObject({ skill: { autoinvoke: true } })
+    expect(parse("disable-model-invocation: true\nmetadata:\n  opencode/autoinvoke: true")).toMatchObject({
+      skill: { autoinvoke: true },
+    })
   })
 
   test("parses root and nested skill ids and metadata flags", () => {
@@ -207,7 +204,9 @@ describe("ConfigSkillPlugin.Plugin", () => {
             { claude: [AbsolutePath.make(claude)], agents: [AbsolutePath.make(agents)] },
           )
           const watcher = yield* Watcher.Test
-          expect(yield* watcher.subscriptions()).toEqual(expected.map((item) => ({ path: item, type: "directory", ignore: SkillScan.ignore.toSorted() })))
+          expect(yield* watcher.subscriptions()).toEqual(
+            expected.map((item) => ({ path: item, type: "directory", ignore: SkillScan.ignore.toSorted() })),
+          )
         }),
       ),
     ),
@@ -280,6 +279,44 @@ describe("ConfigSkillPlugin.Plugin", () => {
 
           expect(review?.description).toBe("Worktree")
           expect(review?.path).toBe(AbsolutePath.make(path.join(worktreeSkills, "review", "SKILL.md")))
+        }),
+      ),
+    ),
+  )
+
+  it.live("loads only the user's own skills Agent Duel names, and every skill elsewhere", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const personal = AbsolutePath.make(path.join(tmp.path, "home", ".claude"))
+          const project = AbsolutePath.make(path.join(tmp.path, "repo", ".claude"))
+          yield* Effect.promise(async () => {
+            for (const [root, name] of [
+              [personal, "deploy"],
+              [personal, "draft"],
+              [project, "draft"],
+              [project, "lint"],
+            ] as const) {
+              await fs.mkdir(path.join(root, "skills", name), { recursive: true })
+              await write(path.join(root, "skills"), name, `${name} in ${path.basename(path.dirname(root))}`)
+            }
+            // Nested the way Claude Code syncs skills from claude.ai; still named by its folder.
+            await fs.mkdir(path.join(personal, "skills", "synced", "bucket", "pdf"), { recursive: true })
+            await write(path.join(personal, "skills", "synced", "bucket"), "pdf", "Synced")
+          })
+
+          const skill = yield* startEntries([], tmp.path, tmp.path, emptyDiscovery, {
+            claude: [personal, project],
+            agents: [],
+            personal: { roots: [personal], skills: ["deploy", "lint"] },
+          })
+          const loaded = (yield* skill.list()).map((item) => [item.id, item.description])
+
+          expect(loaded.toSorted()).toEqual([
+            ["deploy", "deploy in home"],
+            ["draft", "draft in repo"],
+            ["lint", "lint in repo"],
+          ])
         }),
       ),
     ),
@@ -560,7 +597,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           const service = yield* Skill.Service
           const configTest = yield* Config.Test
           let reloads = 0
-          yield* ConfigCompatibilityPlugin.Plugin.effect(
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
             host({
               skill: {
                 list: () => Effect.die("unused skill.list"),
@@ -590,10 +627,10 @@ describe("ConfigSkillPlugin.Plugin", () => {
           expect((yield* service.list()).find((item) => item.id === "review")?.description).toBe("Review once")
         }).pipe(
           Effect.provide(
-            Config.testLayer(
-              [new Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })],
-              { claude: [AbsolutePath.make(path.join(tmp.path, ".claude"))], agents: [] },
-            ),
+            Config.testLayer([new Directory({ type: "directory", path: AbsolutePath.make(tmp.path) })], {
+              claude: [AbsolutePath.make(path.join(tmp.path, ".claude"))],
+              agents: [],
+            }),
           ),
         ),
       ),

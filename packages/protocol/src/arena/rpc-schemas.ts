@@ -184,6 +184,7 @@ export type ArenaBranchAction = z.infer<typeof ArenaBranchActionSchema>;
 const ArenaAgentMoveSchema = z.enum(["created", "added", "rewrote", "deleted"]);
 const ArenaYourMoveSchema = z.enum(["untouched", "created", "added", "rewrote", "deleted"]);
 const ArenaOccupiedChoiceSchema = z.enum(["take", "stay"]);
+const ArenaSwitchedChoiceSchema = z.enum(["move", "stay"]);
 
 /**
  * One question the review asks before the winner is written. `key` names its subject -- a full
@@ -234,6 +235,20 @@ export const ArenaReviewItemSchema = z.discriminatedUnion("kind", [
     .passthrough(),
   z
     .object({
+      kind: z.literal("switched"),
+      key: z.literal("@switched"),
+      fingerprint: z.string(),
+      from: z.string(),
+      to: z.string(),
+      clash: z.array(z.string()).optional(),
+      agentRef: z.string().optional(),
+      start: z.string().optional(),
+      gone: z.boolean().optional(),
+      choices: z.array(ArenaSwitchedChoiceSchema),
+    })
+    .passthrough(),
+  z
+    .object({
       kind: z.literal("busy"),
       key: z.literal("@busy"),
       fingerprint: z.string(),
@@ -246,7 +261,7 @@ export type ArenaReviewItem = z.infer<typeof ArenaReviewItemSchema>;
 export const ArenaReviewAnswerSchema = z.object({
   key: z.string(),
   fingerprint: z.string(),
-  choice: z.union([ArenaBranchActionSchema, ArenaOccupiedChoiceSchema]),
+  choice: z.union([ArenaBranchActionSchema, ArenaOccupiedChoiceSchema, ArenaSwitchedChoiceSchema]),
 });
 export type ArenaReviewAnswer = z.infer<typeof ArenaReviewAnswerSchema>;
 
@@ -366,6 +381,11 @@ export const ArenaRunSchema = z
     durationMs: z.number().nullable(),
     // Time worked before the current request; see the engine's `RunDocument`.
     priorDurationMs: z.number().optional(),
+    // When the run waited for an answer or a permission, oldest first and never overlapping. The
+    // last has no end while the run still waits. See the engine's `waitSpans`.
+    userWaits: z
+      .array(z.object({ startedAt: z.string(), endedAt: z.string().optional() }))
+      .optional(),
     promptMessageID: z.string().optional(),
     diff: z
       .object({
@@ -380,7 +400,6 @@ export const ArenaRunSchema = z
     permanentRef: z.string().optional(),
     selectable: z.boolean(),
     applicable: z.boolean(),
-    canRetry: z.boolean(),
     // Its work can be accepted though it failed (`canAcceptFailed` in the engine's `arena/domain.ts`).
     canAcceptFailed: z.boolean().optional(),
     identity: ArenaIdentitySchema.optional(),
@@ -487,12 +506,19 @@ export const ArenaSnapshotSchema = z
       canTie: z.boolean(),
       // Discard instead of applying a result: at the vote or after a stop.
       canDiscardBattle: z.boolean(),
-      // Every side an engine restart cut off resumes together (`canResumeBattle`).
+      // An engine restart cut a side off: no vote until the battle is retried or discarded
+      // (`canResumeBattle` in the engine's `arena/domain.ts`).
       canResumeBattle: z.boolean(),
+      // Retry continues every side that can go on, together (`battleRetries`).
+      canRetry: z.boolean(),
       canRetryResolution: z.boolean(),
       canDiscardWinner: z.boolean().optional(),
       revealed: z.boolean(),
       stoppingAt: z.string().optional(),
+      // The disk was short when the battle started; it runs anyway (`ArenaDiskSpace`).
+      lowDiskSpace: z.object({ freeBytes: z.number(), neededBytes: z.number() }).optional(),
+      // Saving the battle waits for disk space; it goes on once there is room.
+      waitingForDiskSince: z.string().optional(),
     })
       .passthrough()
       .optional(),
@@ -769,15 +795,6 @@ export const ArenaRunSteerDiscardResponseSchema = z.object({
   type: z.literal("arena.run.steer.discard.response"),
   payload: ArenaSnapshotResponsePayloadSchema,
 });
-export const ArenaRunRetryRequestSchema = z.object({
-  type: z.literal("arena.run.retry.request"),
-  ...ArenaAgentRequestFields,
-  runId: z.string(),
-});
-export const ArenaRunRetryResponseSchema = z.object({
-  type: z.literal("arena.run.retry.response"),
-  payload: ArenaSnapshotResponsePayloadSchema,
-});
 /**
  * What a voter did while reviewing a battle. Every variant carries `side` at
  * most: the app does not know which model it is drawing, and this stream must
@@ -875,13 +892,13 @@ export const ArenaTurnStopResponseSchema = z.object({
   type: z.literal("arena.turn.stop.response"),
   payload: ArenaSnapshotResponsePayloadSchema,
 });
-export const ArenaTurnResumeRequestSchema = z.object({
-  type: z.literal("arena.turn.resume.request"),
+export const ArenaTurnRetryRequestSchema = z.object({
+  type: z.literal("arena.turn.retry.request"),
   ...ArenaAgentRequestFields,
   turnId: z.string(),
 });
-export const ArenaTurnResumeResponseSchema = z.object({
-  type: z.literal("arena.turn.resume.response"),
+export const ArenaTurnRetryResponseSchema = z.object({
+  type: z.literal("arena.turn.retry.response"),
   payload: ArenaSnapshotResponsePayloadSchema,
 });
 export const ArenaDiscardReasonSchema = z.enum(["both_wrong", "changed_mind", "other"]);

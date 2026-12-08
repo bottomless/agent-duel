@@ -143,7 +143,7 @@ describe("ArenaPublic", () => {
               name: "APIError",
               data: { message: ArenaResponseRecovery.COMPACTION_EMPTY, isRetryable: true },
             })}`,
-            errorRetryable: true,
+            failure: "external" as const,
             finalizedAt: now(),
           }
         : {}),
@@ -151,16 +151,22 @@ describe("ArenaPublic", () => {
     const output = project({ ...input, runs })
     expect(output.runs[0]).toMatchObject({
       error: "The agent could not summarize its context. Retry to continue.",
-      canRetry: true,
       selectable: false,
     })
-    expect(output.runs[1].canRetry).toBe(failedSides === 2)
     expect(output.runs[1].error).toBe(failedSides === 2 ? ArenaResponseRecovery.COMPACTION_EMPTY : undefined)
     expect(output.runs.every((run) => run.identity === undefined)).toBe(true)
-    expect(output.turn).toMatchObject({ canVote: false, canTie: false, canDiscardBattle: failedSides === 2 })
+    expect(output.turn).toMatchObject({
+      canRetry: true,
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: failedSides === 2,
+    })
     expect(JSON.stringify(output)).not.toMatch(/GLM|Qwen|private-assignment/)
-    const exhausted = project({ ...input, runs: runs.map((run) => ({ ...run, manualRetries: 2 })) })
-    expect(exhausted.runs.map((run) => run.canRetry)).toEqual([false, false])
+    const exhausted = project({
+      ...input,
+      runs: runs.map((run) => ({ ...run, failure: "model" as const, modelRetries: 2 })),
+    })
+    expect(exhausted.turn?.canRetry).toBe(false)
   })
 
   test.each([false, true])("explains a rejected BYOK key on both sides, revealed=%s", (revealed) => {
@@ -530,6 +536,29 @@ describe("ArenaPublic", () => {
     expect(value.runs[0]?.selectable).toBe(true)
     expect(value.runs[0]?.durationMs).toBe(125)
     expect(JSON.stringify(value)).not.toContain("private-assignment")
+  })
+
+  test("sends when a side waited for the user, its last wait open only while the side runs", () => {
+    const input = snapshot(false)
+    const run = input.runs[0]!
+    run.runState = "pending"
+    run.startedAt = new Date("2026-08-05T12:00:00.000Z")
+    run.userWaits = {
+      per_1: { askedAt: new Date("2026-08-05T12:03:00.000Z"), endedAt: new Date("2026-08-05T12:05:00.000Z") },
+      frm_1: { askedAt: new Date("2026-08-05T12:04:00.000Z"), endedAt: new Date("2026-08-05T12:06:00.000Z") },
+      frm_2: { askedAt: new Date("2026-08-05T12:10:00.000Z") },
+    }
+    expect(project(input).runs[0]?.userWaits).toEqual([
+      { startedAt: "2026-08-05T12:03:00.000Z", endedAt: "2026-08-05T12:06:00.000Z" },
+      { startedAt: "2026-08-05T12:10:00.000Z" },
+    ])
+
+    run.runState = "stopped"
+    run.completedAt = new Date("2026-08-05T12:12:00.000Z")
+    expect(project(input).runs[0]?.userWaits?.at(-1)).toEqual({
+      startedAt: "2026-08-05T12:10:00.000Z",
+      endedAt: "2026-08-05T12:12:00.000Z",
+    })
   })
 
   test("keeps a finalized empty result selectable", () => {

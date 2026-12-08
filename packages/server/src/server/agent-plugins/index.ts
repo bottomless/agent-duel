@@ -14,8 +14,15 @@ import type { RunGitCommand } from "../../utils/run-git-command.js";
 import { detectClaudePlugins, type ClaudePlugin } from "./detect/claude.js";
 import { detectCodexPlugins } from "./detect/codex.js";
 import { realpathOrNull } from "./detect/files.js";
+import {
+  detectGlobalInstructions,
+  detectProjectInstructions,
+  INSTRUCTIONS_IDS,
+  type DetectedInstructions,
+} from "./detect/instructions.js";
+import { detectPersonalSkills, skillId, type PersonalSkill } from "./detect/personal-skills.js";
 import { detectRepositorySetup, listNativeSkills } from "./detect/repository.js";
-import { buildImport, IMPORT_FORMAT, type BuildErrors } from "./import/build.js";
+import { buildImport, IMPORT_FORMAT, type BuildErrors, type ImportSetup } from "./import/build.js";
 import {
   projectImportDirectory,
   projectKey,
@@ -58,6 +65,8 @@ export class AgentPluginsProjectNotFoundError extends Error {
 interface Detected {
   claude: ClaudePlugin[];
   global: DetectedPlugin[];
+  instructions: DetectedInstructions | null;
+  skills: PersonalSkill[];
 }
 
 function toWire(plugin: DetectedPlugin, state: AgentPluginState, errors: BuildErrors): AgentPlugin {
@@ -71,14 +80,69 @@ function toWire(plugin: DetectedPlugin, state: AgentPluginState, errors: BuildEr
     contents: plugin.contents,
     state,
     importError: errors[plugin.id] ?? null,
+    files: [],
   };
 }
 
-function fingerprint(plugins: readonly DetectedPlugin[]): string {
+/**
+ * Instruction files are read in place, so the entry names its files instead of a plugin. `source`
+ * says whose convention the files follow: CLAUDE.md is Claude Code's, AGENTS.md is shared.
+ */
+function instructionsToWire(entry: DetectedInstructions, state: AgentPluginState): AgentPlugin {
+  return {
+    id: entry.id,
+    name: entry.files.join(", "),
+    source: entry.files.some((file) => file.endsWith("CLAUDE.md")) ? "claude-code" : "codex",
+    kind: "instructions",
+    description: null,
+    version: null,
+    contents: { skills: 0, commands: 0, agents: 0, mcpServers: [] },
+    state,
+    importError: null,
+    files: entry.files,
+  };
+}
+
+/** One of the user's own skills, read in place; `files` names the folder it sits in. */
+function skillToWire(skill: PersonalSkill, state: AgentPluginState): AgentPlugin {
+  return {
+    id: skillId(skill.name),
+    name: skill.name,
+    source: skill.root === ".claude" ? "claude-code" : "codex",
+    kind: "skill",
+    description: null,
+    version: null,
+    contents: { skills: 1, commands: 0, agents: 0, mcpServers: [] },
+    state,
+    importError: null,
+    files: [`~/${skill.root}/skills`],
+  };
+}
+
+function fingerprint(plugins: readonly DetectedPlugin[], setup: ImportSetup): string {
   const signatures = plugins.map((plugin) => [plugin.id, plugin.signature]);
   return createHash("sha256")
-    .update(JSON.stringify([IMPORT_FORMAT, signatures]))
+    .update(JSON.stringify([IMPORT_FORMAT, signatures, setup]))
     .digest("hex");
+}
+
+/** What a selection set `id` to, or null when it left it alone. */
+function switchedTo(
+  id: string,
+  selection: { enabled: readonly string[]; disabled: readonly string[] },
+): boolean | null {
+  if (selection.enabled.includes(id)) return true;
+  if (selection.disabled.includes(id)) return false;
+  return null;
+}
+
+/**
+ * Instruction switches travel with the plugin decisions but never reach the plugin lists. The
+ * user's own skills do: they wait for the global review and are switched off as plugins are.
+ */
+function withoutInstructions(ids: readonly string[]): string[] {
+  const instructions = new Set<string>(Object.values(INSTRUCTIONS_IDS));
+  return ids.filter((id) => !instructions.has(id));
 }
 
 /** A project is its repository's main checkout, also when the chat runs in a battle slot inside it. */
@@ -101,8 +165,11 @@ async function resolveProjectRoot(cwd: string, runGit: RunGitCommand): Promise<s
 export function createAgentPlugins(options: {
   paseoHome: string;
   home: string;
+  /** `$XDG_CONFIG_HOME`, where the engine finds the global AGENTS.md; defaults to `~/.config`. */
+  configHome?: string;
   runGit: RunGitCommand;
 }): AgentPlugins {
+  const configHome = options.configHome ?? path.join(options.home, ".config");
   const layout: AgentPluginsLayout = resolveAgentPluginsLayout(options.paseoHome);
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -116,7 +183,12 @@ export function createAgentPlugins(options: {
   async function detect(): Promise<Detected> {
     const claude = await detectClaudePlugins(options.home);
     const user = claude.filter((entry) => entry.scope.kind === "user").map((entry) => entry.plugin);
-    return { claude, global: [...user, ...(await detectCodexPlugins(options.home))] };
+    return {
+      claude,
+      global: [...user, ...(await detectCodexPlugins(options.home))],
+      instructions: await detectGlobalInstructions({ home: options.home, configHome }),
+      skills: await detectPersonalSkills(options.home),
+    };
   }
 
   async function detectProject(detected: Detected, root: string): Promise<DetectedPlugin[]> {
@@ -134,12 +206,13 @@ export function createAgentPlugins(options: {
     key: string;
     plugins: readonly DetectedPlugin[];
     target: string;
+    setup: ImportSetup;
   }): Promise<BuildErrors> {
-    const { state, key, plugins, target } = input;
-    const next = fingerprint(plugins);
+    const { state, key, plugins, target, setup } = input;
+    const next = fingerprint(plugins, setup);
     const previous = state.imports[key];
     if (previous?.fingerprint === next) return previous.errors;
-    const errors = await buildImport({ plugins, target, workRoot: layout.work });
+    const errors = await buildImport({ plugins, target, workRoot: layout.work, setup });
     state.imports[key] = { fingerprint: next, errors };
     return errors;
   }
@@ -150,22 +223,39 @@ export function createAgentPlugins(options: {
   ): Promise<AgentPluginsGlobalStatus> {
     const { reviewed } = state.global;
     const off = new Set(state.global.off);
-    const stateOf = (plugin: DetectedPlugin): AgentPluginState => {
+    // A plugin's id or one of the user's own skills' ids.
+    const stateOf = (id: string): AgentPluginState => {
       if (!reviewed) return "pending";
-      return off.has(plugin.id) ? "off" : "on";
+      return off.has(id) ? "off" : "on";
     };
-    const active = detected.global.filter((plugin) => stateOf(plugin) === "on");
+    const active = detected.global.filter((plugin) => stateOf(plugin.id) === "on");
+    const skills = detected.skills.filter((skill) => stateOf(skillId(skill.name)) === "on");
     const errors = await ensureImported({
       state,
       key: "global",
       plugins: active,
       target: layout.global,
+      setup: {
+        instructions: state.global.instructions,
+        skills: skills.map((skill) => skill.name),
+      },
     });
     const announced = new Set(state.global.announced);
+    // The user's own instruction files are off until switched on, also before the first review.
+    const instructions = detected.instructions
+      ? [instructionsToWire(detected.instructions, state.global.instructions ? "on" : "off")]
+      : [];
     return {
       reviewed,
-      plugins: detected.global.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
-      added: active.filter((plugin) => !announced.has(plugin.id)).map((plugin) => plugin.id),
+      plugins: [
+        ...detected.global.map((plugin) => toWire(plugin, stateOf(plugin.id), errors)),
+        ...instructions,
+        ...detected.skills.map((skill) => skillToWire(skill, stateOf(skillId(skill.name)))),
+      ],
+      added: [
+        ...active.map((plugin) => plugin.id),
+        ...skills.map((skill) => skillId(skill.name)),
+      ].filter((id) => !announced.has(id)),
     };
   }
 
@@ -186,10 +276,18 @@ export function createAgentPlugins(options: {
       key: projectKey(root),
       plugins: active,
       target: projectImportDirectory(layout, root),
+      // A project's own files load until the user turns them off, as before the switch existed.
+      setup: { instructions: !decisions.off.includes(INSTRUCTIONS_IDS.project) },
     });
+    const instructions = await detectProjectInstructions(root, options.runGit);
+    // Never pending: a project's instructions are almost always wanted, so nothing asks about them.
+    const instructionsState = decisions.off.includes(INSTRUCTIONS_IDS.project) ? "off" : "on";
     return {
       projectRoot: root,
-      plugins: plugins.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
+      plugins: [
+        ...plugins.map((plugin) => toWire(plugin, stateOf(plugin), errors)),
+        ...(instructions ? [instructionsToWire(instructions, instructionsState)] : []),
+      ],
       nativeSkills: await listNativeSkills(root),
     };
   }
@@ -222,11 +320,25 @@ export function createAgentPlugins(options: {
         const state = await readState(layout.state);
         const detected = await detect();
         if (scope.kind === "global") {
-          const seen = detected.global.map((plugin) => plugin.id);
+          const { global: id } = INSTRUCTIONS_IDS;
+          const instructions = switchedTo(id, { enabled, disabled });
+          const pluginsEnabled = withoutInstructions(enabled);
+          const pluginsDisabled = withoutInstructions(disabled);
+          // The instructions switch alone is not the review of the global plugins; an empty
+          // selection is, since that is how the review is dismissed.
+          const decidesPlugins =
+            instructions === null || pluginsEnabled.length > 0 || pluginsDisabled.length > 0;
+          const seen = [
+            ...detected.global.map((plugin) => plugin.id),
+            ...detected.skills.map((skill) => skillId(skill.name)),
+          ];
           state.global = {
-            reviewed: true,
-            off: updateIds(state.global.off, { add: disabled, remove: enabled }),
-            announced: updateIds(state.global.announced, { add: seen, remove: [] }),
+            reviewed: state.global.reviewed || decidesPlugins,
+            off: updateIds(state.global.off, { add: pluginsDisabled, remove: pluginsEnabled }),
+            announced: decidesPlugins
+              ? updateIds(state.global.announced, { add: seen, remove: [] })
+              : state.global.announced,
+            instructions: instructions ?? state.global.instructions,
           };
           return status({ state, detected, projectRoot: null });
         }
@@ -234,7 +346,8 @@ export function createAgentPlugins(options: {
         if (!projectRoot) throw new AgentPluginsProjectNotFoundError(scope.projectRoot);
         const decisions = state.projects[projectRoot] ?? { on: [], off: [] };
         state.projects[projectRoot] = {
-          on: updateIds(decisions.on, { add: enabled, remove: disabled }),
+          // The instructions switch is on unless it is in `off`, so `on` holds plugins only.
+          on: updateIds(decisions.on, { add: withoutInstructions(enabled), remove: disabled }),
           off: updateIds(decisions.off, { add: disabled, remove: enabled }),
         };
         return status({ state, detected, projectRoot });

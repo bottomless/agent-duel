@@ -26,7 +26,6 @@ function fixture() {
       durationMs: null,
       selectable: false,
       applicable: false,
-      canRetry: false,
       messages: [{ id: "m", sessionID: side, role: "assistant" }],
       parts: { m: [{ id: "p", messageID: "m", sessionID: side, type: "text", text: "hello" }] },
     })),

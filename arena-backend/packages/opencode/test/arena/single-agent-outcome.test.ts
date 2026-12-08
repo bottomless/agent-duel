@@ -28,6 +28,7 @@ import { Image } from "@/image/image"
 import { InstanceStore } from "@/project/instance-store"
 import { MessageID, SessionID } from "@/session/schema"
 import { Worktree } from "@/worktree"
+import { LocationServiceMap } from "@opencode/core/location-service-map"
 
 const sessionID = SessionID.make("ses_rating_outcome")
 const messageID = MessageID.make("msg_rating_prompt")
@@ -113,6 +114,7 @@ function serviceLayer(messages: readonly SessionV1.WithParts[]) {
         Layer.mock(Question, {}),
         Layer.mock(Worktree.Service, {}),
         Layer.mock(MoveSessionService, {}),
+        Layer.mock(LocationServiceMap.Service, {}),
       ),
     ),
   )

@@ -30,6 +30,7 @@ import * as PromptInput from "@opencode/schema/prompt-input"
 import { SessionEvent } from "@opencode/schema/session-event"
 import * as PermissionV1 from "@opencode/schema/v1/permission"
 import * as SessionV1 from "@opencode/schema/v1/session"
+import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -38,7 +39,7 @@ import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { shellRestartInput } from "@/arena/shell-restart"
-import { battleResumeInput } from "@/arena/resume-note"
+import { backgroundWaitInput, battleResumeInput } from "@/arena/resume-note"
 import { cancelSessionShells, knownShells, pendingShellsOf, type PendingShell } from "@/arena/engine-runtime/shell"
 import { EXTERNAL_WRITE } from "@/arena/contestant"
 import type {
@@ -156,6 +157,8 @@ export interface PromptInterface {
   readonly prompt: (input: ArenaPromptInput) => Effect.Effect<import("./schema").WithParts | undefined, Error>
   readonly loop: (input: {
     readonly interruptedBattleID?: string
+    /** When the wait limit stopped this session's background work, for a Retry after it. */
+    readonly backgroundWaitAt?: number
     readonly stoppedShellIDs?: readonly string[]
     readonly sessionID: SessionSchema.ID
   }) => Effect.Effect<import("./schema").WithParts | undefined, Error>
@@ -271,12 +274,44 @@ const incompleteStream = (failure: unknown) =>
 const normalizeError = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Error, R> =>
   effect.pipe(Effect.mapError((cause) => (cause instanceof Error ? cause : new Error(String(cause)))))
 
-const preserveToolContent = (current: readonly import("@opencode/schema/tool").Tool.Content[], output: string) => {
+/**
+ * Writes a projected tool output back over the text items it was joined from (`textFromContent` in
+ * `projection.ts`), keeping non-text content. A background shell's result is two text items, and a
+ * contestant fork writes every part back: putting the joined output in the first item sent the
+ * second item's text twice, glued to the end of the first.
+ */
+const preserveToolContent = (current: readonly Tool.Content[], output: string) => {
   if (output.length === 0) return current
-  const index = current.findIndex((item) => item.type === "text")
-  if (index === -1) return [...current, { type: "text" as const, text: output }]
-  return current.map((item, itemIndex) =>
-    itemIndex === index && item.type === "text" ? { ...item, text: output } : item,
+  const texts = current.flatMap((item) => (item.type === "text" ? [item.text] : []))
+  if (texts.length === 0) return [...current, { type: "text" as const, text: output }]
+  const split = splitToolText(texts, output)
+  if (!split) return current
+  let position = 0
+  return current.flatMap((item): Tool.Content[] => {
+    if (item.type !== "text") return [item]
+    const text = split[position++]
+    return text === undefined ? [] : [{ ...item, text }]
+  })
+}
+
+/**
+ * Splits `output` back into the texts it was joined from, or `undefined` when nothing changed. A
+ * text that `output` still ends or starts with is kept; what lies between goes to the first changed
+ * item. Endings are matched first so that text added at a boundary stays with the item before it: a
+ * path or port that ends one item grows at its end. Text alone cannot place the boundary between two
+ * changed items, so they become one.
+ */
+const splitToolText = (texts: readonly string[], output: string): (string | undefined)[] | undefined => {
+  if (output === texts.join("")) return undefined
+  let last = texts.length - 1
+  let end = output.length
+  while (last > 0 && output.endsWith(texts[last], end)) end -= texts[last--].length
+  let first = 0
+  let start = 0
+  while (first < last && start + texts[first].length <= end && output.startsWith(texts[first], start))
+    start += texts[first++].length
+  return texts.map((text, index) =>
+    index < first || index > last ? text : index === first ? output.slice(start, end) : undefined,
   )
 }
 
@@ -833,6 +868,7 @@ const promptLayer: Layer.Layer<
     ) {
       const notes = [
         ...(input.interruptedBattleID ? [battleResumeInput(input.sessionID, input.interruptedBattleID)] : []),
+        ...(input.backgroundWaitAt === undefined ? [] : [backgroundWaitInput(input.sessionID, input.backgroundWaitAt)]),
         shellRestartInput(input.sessionID, input.stoppedShellIDs),
       ]
       for (const note of notes) {

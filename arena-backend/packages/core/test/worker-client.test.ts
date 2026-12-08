@@ -1,5 +1,6 @@
 import { describe, expect } from "bun:test"
 import { randomBytes } from "node:crypto"
+import { posix, win32 } from "node:path"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Queue, Result, Schema, Scope, Sink, Stream } from "effect"
 import { ChildProcess, ChildProcessSpawner } from "effect/process"
 import { TestClock } from "effect/testing"
@@ -8,7 +9,7 @@ import { KV } from "@opencode/core/kv"
 import { Frames } from "@opencode/core/machine/frames"
 import { Identity } from "@opencode/core/machine/identity"
 import { Link } from "@opencode/core/machine/link"
-import { FromWorker, ToWorker } from "@opencode/core/machine/wire"
+import { FromWorker, type Hello, Instance, ToWorker } from "@opencode/core/machine/wire"
 import { WorkerClient } from "@opencode/core/machine/worker-client"
 import { Workspace } from "@opencode/core/workspace"
 import { makeWorker } from "./fixture/machine-worker"
@@ -62,6 +63,35 @@ const makeCarrierPair = Effect.gen(function* () {
   }
 })
 
+describe("WorkerClient.fromConnection", () => {
+  it.effect("gives a Windows worker Windows path rules and its shell, and any other worker a POSIX sh", () =>
+    Effect.gen(function* () {
+      const serve = (system: Pick<Hello, "os" | "home" | "shell">) =>
+        WorkerClient.fromConnection(Environment.ID.make("box"), {
+          hello: {
+            type: "hello",
+            protocol: 3,
+            arch: "x64",
+            instance: Instance.make(crypto.randomUUID()),
+            processes: [],
+            ...system,
+          },
+          send: () => {},
+          messages: Stream.never,
+        })
+
+      const windows = yield* serve({ os: "win32", home: "C:\\Users\\worker", shell: "pwsh" })
+      expect(windows.options.path).toBe(win32)
+      expect(windows.options.shell).toBe("pwsh")
+      expect(yield* windows.options.home!).toBe("C:\\Users\\worker")
+
+      const linux = yield* serve({ os: "linux", home: "/home/worker" })
+      expect(linux.options.path).toBe(posix)
+      expect(linux.options.shell).toBe("sh")
+    }),
+  )
+})
+
 describe("EnvironmentDriver.lazy", () => {
   it.effect("acquires and releases per operation and blocks remote drivers from claiming local", () =>
     Effect.gen(function* () {
@@ -89,6 +119,7 @@ describe("EnvironmentDriver.lazy", () => {
       expect(env.local).toBe(false)
       expect(env.shell).toBe("sh")
       expect(yield* env.home!).toBe("/home/sandbox")
+      expect(events).toEqual([])
 
       yield* env.files.write("/hello.txt", text("world"))
       expect(utf8.decode((yield* env.files.read("/hello.txt")).bytes)).toBe("world")
@@ -215,6 +246,19 @@ describe("WorkerClient.dial", () => {
       yield* run.exit(0)
       expect(yield* Stream.mkString(Stream.decodeText(proc.all))).toBe("from pull\n")
       expect(yield* proc.exitCode).toBe(ChildProcessSpawner.ExitCode(0))
+
+      const fileProc = yield* env.spawnToFile!({
+        command: "/bin/echo",
+        args: ["to file"],
+        cwd: "/project",
+        env: {},
+        outputFile: "/project/cmd.out",
+      }).pipe(Scope.provide(driverScope))
+      expect(fileProc).toBeDefined()
+      yield* worker.runs[1]!.print("to file\n")
+      yield* worker.runs[1]!.exit(0)
+      expect(yield* fileProc!.exit).toEqual({ code: 0, bytes: 8, lines: 1 })
+      expect(utf8.decode((yield* env.files.read("/project/cmd.out")).bytes)).toBe("to file\n")
 
       yield* Scope.close(driverScope, Exit.void)
       expect((yield* env.files.stat("/project/app.ts").pipe(Effect.flip))._tag).toBe("Environment.Failed")
@@ -509,6 +553,16 @@ describe("WorkerClient.fromWebSocket", () => {
       expect(yield* overCarrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
       expect(over.a.lastCloseCode).toBe(4008)
       expect(over.a.listenerCount()).toBe(0)
+
+      // Frames shorter than Noise's 16-byte tag (including 0-byte frames) close with 4008 and cannot grow the queue.
+      for (const length of [0, 15]) {
+        const under = makeMockWebSocketPair(1)
+        const underCarrier = yield* WorkerClient.fromWebSocket(under.a)
+        under.a.deliverRaw(new Uint8Array(length))
+        expect(yield* underCarrier.receive.pipe(Effect.flip)).toEqual(new Link.Closed())
+        expect(under.a.lastCloseCode).toBe(4008)
+        expect(under.a.listenerCount()).toBe(0)
+      }
 
       // Closing while still CONNECTING fails with Link.Closed and immediately detaches listeners.
       const dying = makeMockWebSocketPair(0)

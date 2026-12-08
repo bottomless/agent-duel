@@ -5,6 +5,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { PanelLeft } from "lucide-react-native";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
+import { useDesktopPanelPresentation } from "@/components/use-desktop-panel-presentation";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
@@ -56,7 +57,10 @@ function SidebarMenuToggleButton({
   resolvedStyle: StyleProp<ViewStyle>;
 }) {
   const { t } = useTranslation();
-  const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: isMobile }));
+  // A wide window floats the list too when docking it would squeeze a battle's panes, and a floating
+  // list keeps its open state where the compact drawer does (docs/design.md), not the docked one.
+  const floats = useDesktopPanelPresentation().agentList === "overlay";
+  const isOpen = usePanelStore((state) => selectIsAgentListOpen(state, { isCompact: floats }));
   const toggleAgentListForLayout = usePanelStore((state) => state.toggleAgentListForLayout);
   const toggleShortcutKeys = useMemo(
     () => (getShortcutOs() === "mac" ? ["mod", "B"] : ["mod", "."]),
@@ -64,8 +68,8 @@ function SidebarMenuToggleButton({
   );
 
   const handlePress = useCallback(() => {
-    toggleAgentListForLayout({ isCompact: isMobile });
-  }, [toggleAgentListForLayout, isMobile]);
+    toggleAgentListForLayout({ isCompact: floats });
+  }, [toggleAgentListForLayout, floats]);
 
   const accessibilityState = useMemo(() => ({ expanded: isOpen }), [isOpen]);
 

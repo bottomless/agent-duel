@@ -6,14 +6,15 @@ import { SettingsCard, SettingsRow, SettingsSection } from "@/components/setting
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
-import { pluginLabel } from "./describe";
+import { isPlugin, pluginLabel, waitsForReview } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { PluginRow } from "./review-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
 
 /**
- * Settings → Plugins: the global plugins, managed here after the first review. Project plugins are
- * managed in each project's settings.
+ * Settings → Instructions, skills and MCP: the user's own instruction files, switched any time,
+ * and the global plugins, managed here after the first review. Project plugins are managed in
+ * each project's settings.
  */
 export function AgentPluginsSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
@@ -51,58 +52,87 @@ export function AgentPluginsSection({ serverId }: { serverId: string }) {
     [isFetching, scan, t],
   );
 
+  const instructions = status?.global.plugins.filter((plugin) => !isPlugin(plugin)) ?? [];
+  const plugins = status?.global.plugins.filter(isPlugin) ?? [];
+  const hasInstructions = instructions.length > 0;
+
   return (
-    <SettingsSection
-      title={t("agentPlugins.settings.sectionTitle")}
-      info={t("agentPlugins.description")}
-      trailing={scanButton}
-      testID="agent-plugins-settings"
-    >
-      {/* A failed Scan again keeps the last list, so its error shows above it. */}
-      {error ? (
-        <Alert
-          variant="error"
-          title={t("agentPlugins.settings.loadFailed")}
-          description={error.message}
+    <>
+      {/* The user's own instruction files and skills are read in place, not imported, so they get
+          their own heading rather than sitting in the plugin list. Scan again rescans both. */}
+      {hasInstructions ? (
+        <SettingsSection
+          title={t("agentPlugins.instructions.sectionTitle")}
+          info={t("agentPlugins.instructions.info")}
+          trailing={scanButton}
+          testID="agent-plugins-instructions"
         >
-          <Button variant="outline" onPress={scan}>
-            {t("agentPlugins.settings.retry")}
-          </Button>
-        </Alert>
-      ) : null}
-      {status && !status.global.reviewed && status.global.plugins.length > 0 ? (
-        <Alert variant="info" title={t("agentPlugins.settings.notReviewed")}>
-          <Button variant="outline" onPress={openReview} testID="agent-plugins-settings-review">
-            {t("agentPlugins.settings.review")}
-          </Button>
-        </Alert>
-      ) : null}
-      {status ? (
-        <SettingsCard testID="agent-plugins-settings-list">
-          {status.global.plugins.length === 0 ? (
-            <SettingsRow label={t("agentPlugins.settings.empty")} />
-          ) : (
-            status.global.plugins.map((plugin) => (
+          <SettingsCard>
+            {instructions.map((entry) => (
               <SettingsPluginRow
-                key={plugin.id}
-                plugin={plugin}
-                // Before the first review every plugin is pending; the sheet decides them together.
-                disabled={isSaving || !status.global.reviewed}
+                key={entry.id}
+                plugin={entry}
+                // Instruction files are never pending, so they switch before the review. The user's
+                // own skills are pending until then, like plugins, and the sheet decides them.
+                disabled={isSaving || entry.state === "pending"}
                 onToggle={toggle}
               />
-            ))
-          )}
-        </SettingsCard>
+            ))}
+          </SettingsCard>
+        </SettingsSection>
       ) : null}
-      {toggleError ? (
-        <View>
-          <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-            {toggleError}
-          </Text>
-        </View>
-      ) : null}
-      <GlobalPluginsSheet controller={controller} visible={reviewing} onClose={closeReview} />
-    </SettingsSection>
+      <SettingsSection
+        title={t("agentPlugins.settings.sectionTitle")}
+        info={t("agentPlugins.description")}
+        trailing={hasInstructions ? undefined : scanButton}
+        testID="agent-plugins-settings"
+      >
+        {/* A failed Scan again keeps the last list, so its error shows above it. */}
+        {error ? (
+          <Alert
+            variant="error"
+            title={t("agentPlugins.settings.loadFailed")}
+            description={error.message}
+          >
+            <Button variant="outline" onPress={scan}>
+              {t("agentPlugins.settings.retry")}
+            </Button>
+          </Alert>
+        ) : null}
+        {status && !status.global.reviewed && status.global.plugins.some(waitsForReview) ? (
+          <Alert variant="info" title={t("agentPlugins.settings.notReviewed")}>
+            <Button variant="outline" onPress={openReview} testID="agent-plugins-settings-review">
+              {t("agentPlugins.settings.review")}
+            </Button>
+          </Alert>
+        ) : null}
+        {status ? (
+          <SettingsCard testID="agent-plugins-settings-list">
+            {plugins.length === 0 ? (
+              <SettingsRow label={t("agentPlugins.settings.empty")} />
+            ) : (
+              plugins.map((plugin) => (
+                <SettingsPluginRow
+                  key={plugin.id}
+                  plugin={plugin}
+                  // Before the first review every plugin is pending; the sheet decides them together.
+                  disabled={isSaving || !status.global.reviewed}
+                  onToggle={toggle}
+                />
+              ))
+            )}
+          </SettingsCard>
+        ) : null}
+        {toggleError ? (
+          <View>
+            <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+              {toggleError}
+            </Text>
+          </View>
+        ) : null}
+        <GlobalPluginsSheet controller={controller} visible={reviewing} onClose={closeReview} />
+      </SettingsSection>
+    </>
   );
 }
 

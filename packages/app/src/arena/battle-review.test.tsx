@@ -370,10 +370,13 @@ describe("BattleReview", () => {
     expect(byTestId("arena-changes-diff-src/f0.py")).not.toBeNull();
     expect(byTestId("arena-changes-diff-src/f1.py")).toBeNull();
     expect(byTestId("arena-changes-diff-src/f2.py")).not.toBeNull();
-    // The diff sits between its own row and the next one, not under the list.
+    // The diff sits between its own row and the next one, not under the list, in one box with its
+    // row so the row sticks only while its own diff is in view.
     const band = byTestId("arena-changes-diff-src/f0.py") as HTMLElement;
-    expect(band.previousElementSibling?.contains(row("src/f0.py"))).toBe(true);
-    expect(band.nextElementSibling?.contains(row("src/f1.py"))).toBe(true);
+    expect(band.parentElement?.contains(row("src/f0.py"))).toBe(true);
+    expect(band.parentElement?.contains(row("src/f1.py"))).toBe(false);
+    expect(row("src/f0.py").compareDocumentPosition(band)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(band.compareDocumentPosition(row("src/f1.py"))).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     expect(useArenaReviewStore.getState().byTurn["turn-1"]?.files).toEqual([
       "src/f0.py",
       "src/f2.py",

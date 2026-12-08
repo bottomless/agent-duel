@@ -70,7 +70,6 @@ const FOLLOWED_UP_RUN = {
   priorDurationMs: 45_000,
   selectable: true,
   applicable: true,
-  canRetry: false,
   startedAt: new Date(at(100)).toISOString(),
   promptMessageID: "prompt",
   messages: [

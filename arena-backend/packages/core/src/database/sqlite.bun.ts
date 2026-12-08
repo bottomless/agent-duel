@@ -3,11 +3,6 @@ import { SqliteClient } from "@effect/sql-sqlite-bun"
 import { Effect, Layer } from "effect"
 import type { SqlClient } from "effect/sql"
 
-export const supportsTuningPragmas = true
-
-// Foreign keys default OFF and can be toggled per connection.
-export const supportsForeignKeyToggle = true
-
 // Agent Duel vendor patch. When several processes open a new database at once on Windows, the switch
 // to WAL can fail with SQLITE_IOERR_TRUNCATE while another process has the -shm file open, and the
 // client retries only SQLITE_BUSY and SQLITE_LOCKED. WAL mode is stored in the file, so switch it here

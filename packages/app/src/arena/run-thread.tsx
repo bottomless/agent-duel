@@ -849,8 +849,8 @@ export function ArenaRunThread({
   run,
   applied = false,
   stoppedByEarlyPick = false,
+  leading,
   queuedSteers,
-  retry,
   respondingQuestionId = null,
   respondingPermissionId = null,
   onQuestionResponse,
@@ -861,10 +861,10 @@ export function ArenaRunThread({
   applied?: boolean;
   /** This side was cancelled by an early pick of the other, so its end is not a failure. */
   stoppedByEarlyPick?: boolean;
+  /** The thread's first line, above everything the run has done. */
+  leading?: ReactNode;
   /** Steers the model has not received yet; they show after everything the run has done. */
   queuedSteers?: ReactNode;
-  /** Retry for a failed run, under its error. */
-  retry?: ReactNode;
   respondingQuestionId?: string | null;
   respondingPermissionId?: string | null;
   onQuestionResponse?: (question: ArenaPendingQuestion, response: AgentPermissionResponse) => void;
@@ -923,6 +923,7 @@ export function ArenaRunThread({
 
   return (
     <View style={styles.thread}>
+      {leading}
       {run.activityOmitted ? (
         <Text style={styles.muted} testID="arena-run-activity-omitted">
           {t("arena.earlierTooLarge")}
@@ -942,7 +943,6 @@ export function ArenaRunThread({
         </Text>
       ) : null}
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
-      {retry}
     </View>
   );
 }

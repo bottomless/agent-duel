@@ -24,5 +24,6 @@ export const ROW_HEIGHT = 20;
 // every line differs.
 export const MAX_RENDERED_ROWS = 400;
 
-// Both comparison and full-width inspection scroll inside the battle card.
+// The height budget for choosing a combined layout (`divergence-shape.ts`). The battle's diffs
+// have no height cap: they scroll with the chat.
 export const CARD_DIFF_MAX_HEIGHT = 560;

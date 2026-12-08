@@ -20,6 +20,7 @@ import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { randomUUID } from "node:crypto";
 import { basename, resolve } from "node:path";
 import { stat } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import {
   AGENT_LIFECYCLE_STATUSES,
   type AgentLifecycleStatus,
@@ -723,6 +724,26 @@ function isTurnTerminalEvent(event: AgentStreamEvent): boolean {
     event.type === "turn_completed" ||
     event.type === "turn_failed" ||
     event.type === "turn_canceled"
+  );
+}
+
+/**
+ * A model or thinking event that reports what the agent already runs, like a provider's echo of
+ * the same pick made again. It is not activity.
+ */
+function reportsCurrentSelection(agent: ManagedAgent, event: AgentStreamEvent): boolean {
+  const current = agent.runtimeInfo;
+  if (!current) return false;
+  if (event.type === "thinking_option_changed") {
+    return event.thinkingOptionId === (current.thinkingOptionId ?? null);
+  }
+  if (event.type !== "model_changed") return false;
+  const reported = event.runtimeInfo;
+  return (
+    reported.sessionId === current.sessionId &&
+    (reported.model ?? null) === (current.model ?? null) &&
+    (reported.thinkingOptionId ?? null) === (current.thinkingOptionId ?? null) &&
+    (reported.modeId ?? null) === (current.modeId ?? null)
   );
 }
 
@@ -2623,6 +2644,7 @@ export class AgentManager {
   async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = await this.ensureInteractiveSessionUnlocked(agentId);
+      const previous = this.modelSelection(agent);
       const normalizedModelId =
         typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
 
@@ -2638,7 +2660,7 @@ export class AgentManager {
         agent.runtimeInfo = { ...agent.runtimeInfo, model: effectiveModelId };
       }
       this.refreshSessionPersistence(agent);
-      this.touchUpdatedAt(agent);
+      this.touchIfModelSelectionChanged(agent, previous);
       this.emitState(agent);
     });
   }
@@ -2649,6 +2671,7 @@ export class AgentManager {
   ): Promise<AgentProviderNotice | null> {
     return this.runLifecycleMutation(agentId, async () => {
       const agent = await this.ensureInteractiveSessionUnlocked(agentId);
+      const previous = this.modelSelection(agent);
       const normalizedThinkingOptionId =
         typeof thinkingOptionId === "string" && thinkingOptionId.trim().length > 0
           ? thinkingOptionId
@@ -2673,10 +2696,27 @@ export class AgentManager {
           thinkingOptionId: effectiveThinkingOptionId,
         };
       }
-      this.touchUpdatedAt(agent);
+      this.touchIfModelSelectionChanged(agent, previous);
       this.emitState(agent);
       return notice;
     });
+  }
+
+  /** The model and thinking option an agent runs with. Setting either one can change both. */
+  private modelSelection(agent: ManagedAgent): [string | undefined, string | undefined] {
+    return [agent.config.model, agent.config.thinkingOptionId];
+  }
+
+  /**
+   * Setting the model or thinking option an agent already has is not activity. With Battle off,
+   * opening a chat sets its size again, and the sidebar, sorted by latest activity, put every
+   * opened chat on top.
+   */
+  private touchIfModelSelectionChanged(
+    agent: ManagedAgent,
+    previous: readonly [string | undefined, string | undefined],
+  ): void {
+    if (!isDeepStrictEqual(this.modelSelection(agent), previous)) this.touchUpdatedAt(agent);
   }
 
   /**
@@ -5180,6 +5220,7 @@ export class AgentManager {
     // Read after the provider has finished and live buffers have flushed. Arena grafts
     // normally append; edits, rewinds and differently coalesced history still need a reset.
     const rows = preserveArenaPrefix ? this.timelineStore.getRows(agent.id) : [];
+    const previous = this.timelineItems(agent.id);
     const appendOnly =
       preserveArenaPrefix &&
       !this.hasInFlightRun(agent.id) &&
@@ -5218,8 +5259,26 @@ export class AgentManager {
         });
       }
     }
-    this.touchUpdatedAt(agent);
+    this.touchIfTimelineChanged(agent, previous);
     this.emitState(agent);
+  }
+
+  /** The items an agent's timeline holds, or none before it has a timeline. */
+  private timelineItems(agentId: string): AgentTimelineItem[] {
+    return this.timelineStore.has(agentId)
+      ? this.timelineStore.getRows(agentId).map((row) => row.item)
+      : [];
+  }
+
+  /**
+   * Reloading the history a chat already holds is not activity. Opening an Arena chat loads its
+   * winner again, and the sidebar, sorted by latest activity, put every opened chat on top.
+   */
+  private touchIfTimelineChanged(
+    agent: ManagedAgent,
+    previous: readonly AgentTimelineItem[],
+  ): void {
+    if (!isDeepStrictEqual(this.timelineItems(agent.id), previous)) this.touchUpdatedAt(agent);
   }
 
   private async primeTimelineFromLegacyProviderHistory(
@@ -5362,9 +5421,9 @@ export class AgentManager {
       return false;
     }
 
-    // Only update timestamp for live events, not history replay
+    // Only update timestamp for live events, not history replay, nor an echo that changes nothing
     if (!options?.fromHistory) {
-      this.touchUpdatedAt(agent);
+      if (!reportsCurrentSelection(agent, event)) this.touchUpdatedAt(agent);
       if (this.agentStreamCoalescer.handle(agent.id, event)) {
         this.traceCoalescerBuffered(agent, event, eventTurnId);
         return false;

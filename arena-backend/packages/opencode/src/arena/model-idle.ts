@@ -1,4 +1,14 @@
-export const MODEL_IDLE_TIMEOUT_MS = 150_000
+/**
+ * How long a contestant's model response may go without a parsed event. Gemini writes a large tool
+ * call in one piece and sends only keep-alives meanwhile: at 150 s, 436 calls in 14 days were cut
+ * that would have finished, and nothing on the wire told them from the 28 that would not. Google
+ * ends a dead Gemini call itself after about 310 s of silence, with a free 502 the engine retries,
+ * and no slow call stayed silent longer, so the limit sits just above that.
+ */
+export const MODEL_IDLE_TIMEOUT_MS = 330_000
+
+/** How long a contestant's model request may wait for response headers. */
+export const MODEL_HEADER_TIMEOUT_MS = 150_000
 
 export class ModelIdleError extends Error {
   constructor(ms: number) {

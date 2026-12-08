@@ -143,6 +143,32 @@ describe("discoverRecentProjects", () => {
     expect(await discoverRecentProjects(environment({ ignoredRoots: [scratch] }))).toEqual([]);
   });
 
+  it("never offers a battle side, and counts a chat's worktree toward its project", async () => {
+    const desk = repository("desk");
+    // A battle side keeps its own git folder next to it, so git reports it as its own repository.
+    const battle = path.join(desk, ".agent-duel", "worktrees", "6f00896a16", "generation-1-b");
+    mkdirSync(battle, { recursive: true });
+    execFileSync("git", ["init", "-q", `--separate-git-dir=${battle}.git`], { cwd: battle });
+    // A "New worktree" chat is a linked worktree of the project.
+    const chat = path.join(desk, ".agent-duel", "worktrees", "special-yak");
+    execFileSync("git", ["worktree", "add", "-q", "--detach", chat], { cwd: desk });
+    const storage = path.join(home, ".config", "Code", "User", "workspaceStorage");
+    write(
+      path.join(storage, "a", "workspace.json"),
+      JSON.stringify({ folder: pathToFileURL(battle).href }),
+      new Date("2026-11-20T10:00:00Z"),
+    );
+    write(
+      path.join(storage, "b", "workspace.json"),
+      JSON.stringify({ folder: pathToFileURL(chat).href }),
+      new Date("2026-11-19T10:00:00Z"),
+    );
+
+    expect(await discoverRecentProjects(environment())).toEqual([
+      { path: desk, name: "desk", sources: ["vscode"], lastUsedAt: "2026-11-19T10:00:00.000Z" },
+    ]);
+  });
+
   it("reads Codex sessions that Codex stored compressed", async () => {
     const duel = repository("duel");
     const coffee = repository("coffee");

@@ -1,4 +1,13 @@
-import type { BattleState, DiscardReason, DiscardStage, Resolution, Side, Vote, VoteDiscardedReason } from "./domain"
+import type {
+  BattleState,
+  DiscardReason,
+  DiscardStage,
+  Resolution,
+  RunFailure,
+  Side,
+  Vote,
+  VoteDiscardedReason,
+} from "./domain"
 import type { ArenaActiveOperation, ArenaOperationProgress } from "./operation-tracker"
 import type { RefChange, RefOutcome } from "./ref-types"
 import type { GenerationMetrics, UsageTotals } from "@agent-duel/arena-service/metrics"
@@ -422,6 +431,13 @@ export type TurnDocument = {
    * from `transitionTimestamps` because the battle is still `running` then.
    */
   firstResultAt?: Date
+  /**
+   * The disk had less free than this battle's estimated writes plus headroom when it started, after
+   * other chats' worktrees on it were released (`ArenaDiskSpace`). The battle runs anyway.
+   */
+  lowDiskSpace?: { readonly freeBytes: number; readonly neededBytes: number }
+  /** Since when saving this battle has waited for disk space; null once the save went through. */
+  waitingForDiskSince?: Date | null
   comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
   comparisonID?: Identifier
   failureReason?: string
@@ -519,6 +535,20 @@ export type TurnDocument = {
   updatedAt: Date
 }
 
+/** Where an instruction file or skill a contestant loaded came from (`arena/loaded-setup.ts`). */
+export type LoadedSetupScope = "project" | "personal" | "imported" | "other"
+
+/**
+ * The instruction files a contestant's prompt carried, with a hash of each file's text and never the
+ * text itself, and every skill its worktree offered before the agent's own permissions narrowed it.
+ */
+export type LoadedSetup = {
+  readonly instructions:
+    | ReadonlyArray<{ readonly scope: LoadedSetupScope; readonly path: string; readonly sha256: string }>
+    | "unavailable"
+  readonly skills: ReadonlyArray<{ readonly name: string; readonly scope: LoadedSetupScope }>
+}
+
 export type RunDocument = {
   readonly _id: Identifier
   readonly turnID: Identifier
@@ -557,8 +587,8 @@ export type RunDocument = {
   archivedAt?: Date
   /**
    * Time worked across every request of the run: the first, each follow-up to it once it had
-   * finished, and each retry, failed attempts included. The wait before a follow-up is not
-   * counted. Null until the run completes.
+   * finished, and each retry, failed attempts included. Neither the wait before a follow-up nor
+   * the time the run waited for the user (`userWaits`) is counted. Null until the run completes.
    */
   durationMs: number | null
   /**
@@ -566,20 +596,38 @@ export type RunDocument = {
    * to its own request, so the time before it is kept here.
    */
   priorDurationMs?: number
+  /**
+   * Every question and permission request of the run, by request ID: when it was asked and when it
+   * was settled. Core keeps no time for a pending request, so the engine records both from its
+   * events (`Recorder`), and settles a request Core withdraws without one at Send now and at the
+   * end of the run. See `waitSpans`.
+   */
+  userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
   error?: string
-  /** The error is a failed model request the engine itself would retry, so the voter may retry it. */
+  /**
+   * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
+   * failure replaces `error` afterwards, so a run whose model had finished has none.
+   */
+  failure?: RunFailure
+  /** What older engines recorded in place of `failure`: Core would have retried the request. */
   errorRetryable?: boolean
   /** How many times the voter retried this run after it failed. */
   manualRetries?: number
+  /** How many of those retried a failure the model caused, which `MAX_MANUAL_RUN_RETRIES` caps. */
+  modelRetries?: number
   retries: ReadonlyArray<GenerationRetry>
   /**
    * What this run's telemetry records; absent on runs from before it was versioned. 1: one request ID
    * spans a request's retries, and each generation records its request kind. Older runs gave every
    * attempt its own ID and recorded no kind, so their retry count and first-token time are unknown.
+   * 2: the run records its waits for the user (`userWaits`), which `durationMs` leaves out. Older
+   * runs counted them as worked.
    */
   telemetryVersion?: number
   resolvedProviders?: string[]
+  /** What the side's last prompt loaded of the project's and the user's own setup. */
+  loadedSetup?: LoadedSetup
   permissionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
   autoAccept?: boolean
   questionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
@@ -600,6 +648,8 @@ export type RunDocument = {
   finalIndexTree?: string
   fullyCommitted?: boolean
   baseIsAncestor?: boolean
+  /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
+  changesFrom?: string
   applicability?: "unknown" | "applicable" | "non_descendant" | "blocked"
   permanentRef?: string
   refVerifiedAt?: Date
@@ -615,9 +665,22 @@ export type RunDocument = {
   selectable?: boolean
   finalizedAt?: Date
   worktreeRemovedAt?: Date
+  /**
+   * When the worktree's files were deleted while its battle waited for a vote (`ArenaUnvotedRelease`).
+   * Its `.git` link and host stay, so the worktree is still this run's; a reply, retry or resume
+   * writes the files again from the recorded result and sets this back to null.
+   */
+  filesReleasedAt?: Date | null
   projectRegistrationRemovedAt?: Date
   readonly createdAt: Date
   updatedAt: Date
+}
+
+/** One question or permission request: the run waited for the user from `askedAt` to `endedAt`. */
+export type UserWait = {
+  readonly askedAt: Date
+  /** Absent while the request is open. */
+  readonly endedAt?: Date
 }
 
 export type GenerationRetry = {
@@ -710,36 +773,6 @@ export type ArenaEventDocument = {
   readonly snapshotKey?: string
   readonly contentHash?: string
   readonly firstSequence?: number
-  readonly firstReceivedAt?: Date
-  readonly updateCount?: number
-  readonly duplicateCount?: number
-}
-
-export type RawEventDocument = {
-  readonly _id: Identifier
-  readonly turnID: Identifier
-  readonly runID: Identifier
-  readonly rootSessionID: string
-  readonly sessionID: string
-  readonly parentSessionID?: string
-  readonly receiveSequence: number
-  readonly receivedAt: Date
-  readonly type: string
-  readonly directory?: string
-  readonly workspaceID?: string
-  readonly durableID?: string
-  readonly durableSequence?: number
-  readonly durableVersion?: number
-  readonly classification: "live" | "delta" | "sync" | "duplicate" | "arena"
-  readonly normalizedEventID?: Identifier
-  readonly payload?: Readonly<Record<string, unknown>>
-  readonly artifactID?: Identifier
-  readonly originalSize: number
-  readonly storedSize: number
-  readonly contentHash: string
-  readonly truncated: boolean
-  readonly snapshotKey?: string
-  readonly firstReceiveSequence?: number
   readonly firstReceivedAt?: Date
   readonly updateCount?: number
   readonly duplicateCount?: number
@@ -915,10 +948,10 @@ export type ReviewEventInput = {
 export const reviewFlushLimit = 500
 
 /** Bump when a derived field changes meaning, then recompute the whole table. */
-export const battleMetricsSchemaVersion = 10
+export const battleMetricsSchemaVersion = 11
 
 /** The current `RunDocument.telemetryVersion`; see there. */
-export const runTelemetryVersion = 1
+export const runTelemetryVersion = 2
 
 export type ReviewEffort = {
   /**
@@ -1007,7 +1040,11 @@ export type BattleSideMetrics = {
   readonly finishReason?: string
   readonly runState: RunDocument["runState"]
   readonly runErrored: boolean
-  /** Time worked across the run's requests, follow-ups and retries included; see `RunDocument`. */
+  /**
+   * Time worked across the run's requests, follow-ups and retries included, without the time it
+   * waited for the user; see `RunDocument`. Absent on runs before `RunDocument.telemetryVersion` 2,
+   * whose duration counted those waits as worked. A row of schemaVersion 10 or older counts them.
+   */
   readonly durationMs?: number
   /** Offset from the turn's start, so the sequence the voter saw can be rebuilt. */
   readonly completedAtMs?: number
