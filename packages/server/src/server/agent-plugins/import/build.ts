@@ -9,14 +9,17 @@ import {
   readJsonObject,
 } from "../detect/files.js";
 import {
-  OPENCODE_FOLDERS,
+  openCodeAgents,
+  openCodeCommands,
+  openCodeInline,
   openCodeMcp,
+  openCodeSkills,
   readOpenCodeConfig,
   type OpenCodeMcp,
 } from "../detect/opencode.js";
 import {
   IMPORT_FEATURES,
-  isEngineAgent,
+  isEngineAgentFile,
   type DetectedPlugin,
   type PluginImporter,
 } from "../plugin.js";
@@ -85,43 +88,22 @@ async function writeMcp(rulesyncDir: string, servers: Record<string, unknown>): 
   );
 }
 
+/**
+ * The user's OpenCode setup, kept as OpenCode reads it: `dir` holds `skills/<name>/SKILL.md`,
+ * `commands/` and `subagents/` files; inline config entries and MCP servers are kept as written.
+ */
+interface OpenCodeLayer {
+  dir: string;
+  command: Record<string, unknown>;
+  agent: Record<string, unknown>;
+  mcp: OpenCodeMcp;
+}
+
 /** A plugin's files in rulesync's format, and why any of its features did not convert. */
 interface Staged {
   dir: string;
   failures: string[];
-  /** OpenCode MCP servers, copied as the user wrote them rather than through rulesync. */
-  openCodeMcp?: OpenCodeMcp;
-}
-
-/** Runs rulesync's import of each feature on its own, keeping the reasons the ones it refused give. */
-async function importFeatures(input: {
-  target: string;
-  features: readonly string[];
-  outputRoot: string;
-  stage: string;
-}): Promise<string[]> {
-  const failures: string[] = [];
-  for (const feature of input.features) {
-    try {
-      await runRulesync(
-        [
-          "import",
-          "--targets",
-          input.target,
-          "--features",
-          feature,
-          "--output-root",
-          input.outputRoot,
-        ],
-        input.stage,
-      );
-    } catch (error) {
-      if (!(error instanceof RulesyncError)) throw error;
-      // rulesync names files by absolute path; the plugin's own layout is what the user can act on.
-      failures.push(error.reason.replaceAll(`${input.outputRoot}${path.sep}`, ""));
-    }
-  }
-  return failures;
+  openCode?: OpenCodeLayer;
 }
 
 /**
@@ -141,12 +123,27 @@ async function stageRulesync(
     }
   }
   const outputRoot = isPlugin ? importer.root : stage;
-  const failures = await importFeatures({
-    target: importer.target,
-    features: importer.features,
-    outputRoot,
-    stage,
-  });
+  const failures: string[] = [];
+  for (const feature of importer.features) {
+    try {
+      await runRulesync(
+        [
+          "import",
+          "--targets",
+          importer.target,
+          "--features",
+          feature,
+          "--output-root",
+          outputRoot,
+        ],
+        stage,
+      );
+    } catch (error) {
+      if (!(error instanceof RulesyncError)) throw error;
+      // rulesync names files by absolute path; the plugin's own layout is what the user can act on.
+      failures.push(error.reason.replaceAll(`${outputRoot}${path.sep}`, ""));
+    }
+  }
   const rulesyncDir = path.join(stage, RULESYNC_DIR);
   if (isPlugin) {
     const servers = mcpServersOf(await readJsonObject(path.join(rulesyncDir, MCP_FILE)));
@@ -173,43 +170,44 @@ async function stageCodexPlugin(
 }
 
 /**
- * The user's own OpenCode setup. Its folders and inline commands and agents go through rulesync as
- * a project's would; nothing else of its config is staged, so plugins, providers, policies,
+ * The user's own OpenCode setup, copied as OpenCode reads it and kept out of rulesync, whose
+ * OpenCode import refuses skills without a `name` or `description`, skills in nested folders, and
+ * agents in subfolders. Nothing else of its config is staged, so plugins, providers, policies,
  * `small_model` and permissions stay out. Agents lose their `model`, which names the user's own
- * provider. MCP servers skip rulesync, which reads only OpenCode 1.x's shape.
+ * provider.
  */
 async function stageOpenCode(
   importer: Extract<PluginImporter, { kind: "opencode" }>,
   stage: string,
 ): Promise<Staged> {
-  for (const [feature, folders] of Object.entries(OPENCODE_FOLDERS)) {
-    for (const folder of folders) {
-      const source = path.join(importer.root, folder);
-      if (await exists(source))
-        await copy(
-          source,
-          path.join(stage, ".opencode", feature === "subagents" ? "agents" : feature),
-        );
-    }
+  const dir = path.join(stage, "opencode");
+  for (const skill of await openCodeSkills(importer.root)) {
+    const destination = path.join(dir, "skills", skill.name);
+    // A Markdown file directly in the skills folder is a skill too; the engine names both the same.
+    if (path.basename(skill.file) === "SKILL.md") await copy(path.dirname(skill.file), destination);
+    else await copy(skill.file, path.join(destination, "SKILL.md"));
   }
-  const config = (await readOpenCodeConfig(importer.root))?.config ?? null;
-  const inline: Record<string, unknown> = {};
-  for (const key of ["command", "agent"]) {
-    if (config && isRecord(config[key])) inline[key] = config[key];
+  for (const command of await openCodeCommands(importer.root)) {
+    await copy(command.file, path.join(dir, "commands", `${command.name}.md`));
   }
-  await fs.writeFile(path.join(stage, "opencode.json"), `${JSON.stringify(inline, null, 2)}\n`);
-  const failures = await importFeatures({
-    target: "opencode",
-    features: importer.features.filter((feature) => feature !== "mcp"),
-    outputRoot: stage,
-    stage,
-  });
-  const rulesyncDir = path.join(stage, RULESYNC_DIR);
-  for (const file of await listFiles(path.join(rulesyncDir, "subagents"), [".md"])) {
-    const agent = path.join(rulesyncDir, "subagents", file);
-    await fs.writeFile(agent, withoutModel(await fs.readFile(agent, "utf8")));
+  for (const agent of await openCodeAgents(importer.root)) {
+    const destination = path.join(dir, "subagents", `${agent.name}.md`);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.writeFile(destination, withoutModel(await fs.readFile(agent.file, "utf8")));
   }
-  return { dir: rulesyncDir, failures, openCodeMcp: openCodeMcp(config) };
+  const config = await readOpenCodeConfig(importer.root);
+  const agent = Object.fromEntries(
+    Object.entries(openCodeInline(config, "agent")).map(([name, value]) => {
+      if (!isRecord(value)) return [name, value];
+      const { model: _model, ...rest } = value;
+      return [name, rest];
+    }),
+  );
+  return {
+    dir: path.join(stage, RULESYNC_DIR),
+    failures: [],
+    openCode: { dir, command: openCodeInline(config, "command"), agent, mcp: openCodeMcp(config) },
+  };
 }
 
 /** Drops `model` lines from a Markdown file's frontmatter, at any depth. */
@@ -237,55 +235,120 @@ function stagePlugin(plugin: DetectedPlugin, directory: string): Promise<Staged>
 interface Merged {
   dir: string;
   servers: Record<string, unknown>;
-  openCode: OpenCodeMcp;
+  openCode: OpenCodeLayer;
 }
 
 function hasServer(merged: Merged, name: string): boolean {
-  return name in merged.servers || name in merged.openCode.legacy || name in merged.openCode.native;
+  return (
+    name in merged.servers ||
+    name in merged.openCode.mcp.legacy ||
+    name in merged.openCode.mcp.native
+  );
+}
+
+type FileFeature = "skills" | "commands" | "subagents";
+
+/** Whether a plugin merged earlier has a skill folder, or a command or agent file, at `entry`. */
+async function claimed(merged: Merged, feature: FileFeature, entry: string): Promise<boolean> {
+  if (await exists(path.join(merged.dir, feature, entry))) return true;
+  if (await exists(path.join(merged.openCode.dir, feature, entry))) return true;
+  if (feature === "skills") return false;
+  const name = entry.replace(/\.md$/, "").split(path.sep).join("/");
+  return name in merged.openCode[feature === "commands" ? "command" : "agent"];
+}
+
+/** Copies skills, commands and agents from `from` into `into`, leaving out names already claimed. */
+async function mergeFiles(from: string, into: string, merged: Merged): Promise<void> {
+  for (const name of await listSkillNames(path.join(from, "skills"))) {
+    if (!(await claimed(merged, "skills", name)))
+      await copy(path.join(from, "skills", name), path.join(into, "skills", name));
+  }
+  for (const feature of ["commands", "subagents"] as const) {
+    for (const file of await listFiles(path.join(from, feature), [".md"])) {
+      if (feature === "subagents" && isEngineAgentFile(file)) continue;
+      if (!(await claimed(merged, feature, file)))
+        await copy(path.join(from, feature, file), path.join(into, feature, file));
+    }
+  }
 }
 
 /** The first plugin to claim a skill, command, agent or server name keeps it. */
 async function merge(staged: Staged, merged: Merged): Promise<void> {
-  const rulesyncDir = staged.dir;
-  for (const name of await listSkillNames(path.join(rulesyncDir, "skills"))) {
-    const destination = path.join(merged.dir, "skills", name);
-    if (!(await exists(destination)))
-      await copy(path.join(rulesyncDir, "skills", name), destination);
-  }
-  for (const feature of ["commands", "subagents"]) {
-    for (const file of await listFiles(path.join(rulesyncDir, feature), [".md"])) {
-      if (feature === "subagents" && isEngineAgent(path.basename(file, ".md"))) continue;
-      const destination = path.join(merged.dir, feature, file);
-      if (!(await exists(destination)))
-        await copy(path.join(rulesyncDir, feature, file), destination);
-    }
-  }
-  const servers = mcpServersOf(await readJsonObject(path.join(rulesyncDir, MCP_FILE)));
+  await mergeFiles(staged.dir, merged.dir, merged);
+  const servers = mcpServersOf(await readJsonObject(path.join(staged.dir, MCP_FILE)));
   for (const [name, config] of Object.entries(servers)) {
     if (!hasServer(merged, name)) merged.servers[name] = config;
   }
+  const layer = staged.openCode;
+  if (!layer) return;
+  await mergeFiles(layer.dir, merged.openCode.dir, merged);
+  for (const key of ["command", "agent"] as const) {
+    for (const [name, value] of Object.entries(layer[key])) {
+      const feature = key === "command" ? "commands" : "subagents";
+      if (!(await claimed(merged, feature, `${name}.md`))) merged.openCode[key][name] = value;
+    }
+  }
   for (const shape of ["legacy", "native"] as const) {
-    for (const [name, config] of Object.entries(staged.openCodeMcp?.[shape] ?? {})) {
-      if (!hasServer(merged, name)) merged.openCode[shape][name] = config;
+    for (const [name, config] of Object.entries(layer.mcp[shape])) {
+      if (!hasServer(merged, name)) merged.openCode.mcp[shape][name] = config;
     }
   }
 }
 
 function openCodeServerNames(merged: Merged): string[] {
-  return [...Object.keys(merged.openCode.legacy), ...Object.keys(merged.openCode.native)];
+  return [...Object.keys(merged.openCode.mcp.legacy), ...Object.keys(merged.openCode.mcp.native)];
 }
 
-/** Adds the user's OpenCode MCP servers to the generated config, in the shape they were written in. */
-async function addOpenCodeMcp(configFile: string, mcp: OpenCodeMcp): Promise<void> {
-  if (Object.keys(mcp.legacy).length === 0 && Object.keys(mcp.native).length === 0) return;
+async function hasOpenCodeSetup(merged: Merged): Promise<boolean> {
+  const { dir, command, agent } = merged.openCode;
+  return (
+    (await listFiles(dir, [".md"])).length > 0 ||
+    Object.keys(command).length > 0 ||
+    Object.keys(agent).length > 0 ||
+    openCodeServerNames(merged).length > 0
+  );
+}
+
+const OPENCODE_OUTPUT_FOLDERS: Record<FileFeature, string> = {
+  skills: "skills",
+  commands: "commands",
+  subagents: "agents",
+};
+
+function withEntries(
+  value: unknown,
+  entries: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (Object.keys(entries).length === 0) return isRecord(value) ? value : undefined;
+  return { ...(isRecord(value) ? value : {}), ...entries };
+}
+
+/** Adds the user's OpenCode setup to the generated config directory, as they wrote it. */
+async function addOpenCodeSetup(output: string, layer: OpenCodeLayer): Promise<void> {
+  for (const [feature, folder] of Object.entries(OPENCODE_OUTPUT_FOLDERS)) {
+    const source = path.join(layer.dir, feature);
+    if (await exists(source)) await copy(source, path.join(output, ".opencode", folder));
+  }
+  const { mcp } = layer;
+  const hasMcp = Object.keys(mcp.legacy).length > 0 || Object.keys(mcp.native).length > 0;
+  const hasInline = Object.keys(layer.command).length > 0 || Object.keys(layer.agent).length > 0;
+  if (!hasMcp && !hasInline) return;
+  const configFile = path.join(output, "opencode.jsonc");
   const config = (await readJsonObject(configFile)) ?? {};
-  const block = isRecord(config.mcp) ? config.mcp : {};
-  const servers = isRecord(block.servers) ? block.servers : {};
-  config.mcp = {
-    ...block,
-    ...mcp.legacy,
-    ...(Object.keys(mcp.native).length > 0 ? { servers: { ...servers, ...mcp.native } } : {}),
-  };
+  const command = withEntries(config.command, layer.command);
+  const agent = withEntries(config.agent, layer.agent);
+  if (command) config.command = command;
+  if (agent) config.agent = agent;
+  if (hasMcp) {
+    const block = isRecord(config.mcp) ? config.mcp : {};
+    config.mcp = {
+      ...block,
+      ...mcp.legacy,
+      ...(Object.keys(mcp.native).length > 0
+        ? { servers: { ...(isRecord(block.servers) ? block.servers : {}), ...mcp.native } }
+        : {}),
+    };
+  }
   await fs.writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`);
 }
 
@@ -388,7 +451,12 @@ export async function buildImport(input: {
     const merged: Merged = {
       dir: path.join(work, "merged", RULESYNC_DIR),
       servers: {},
-      openCode: { legacy: {}, native: {} },
+      openCode: {
+        dir: path.join(work, "merged", "opencode"),
+        command: {},
+        agent: {},
+        mcp: { legacy: {}, native: {} },
+      },
     };
     await fs.mkdir(merged.dir, { recursive: true });
     const imported: DetectedPlugin[] = [];
@@ -402,7 +470,7 @@ export async function buildImport(input: {
     }
     if (Object.keys(merged.servers).length > 0) await writeMcp(merged.dir, merged.servers);
     const features = await presentMergedFeatures(merged);
-    if (features.length === 0 && openCodeServerNames(merged).length === 0) {
+    if (features.length === 0 && !(await hasOpenCodeSetup(merged))) {
       await replaceContents(input.target, null, input.setup);
       return errors;
     }
@@ -430,7 +498,7 @@ export async function buildImport(input: {
       return { ...errors, ...failed };
     }
     const config = path.join(output, "opencode.jsonc");
-    await addOpenCodeMcp(config, merged.openCode);
+    await addOpenCodeSetup(output, merged.openCode);
     await askBeforeMcpCalls(config, [
       ...Object.keys(merged.servers),
       ...openCodeServerNames(merged),

@@ -20,7 +20,7 @@ import {
   INSTRUCTIONS_IDS,
   type DetectedInstructions,
 } from "./detect/instructions.js";
-import { detectOpenCodeSetup, OPENCODE_SETUP_ID } from "./detect/opencode.js";
+import { detectOpenCodeSetup, OPENCODE_SETUP_ID, openCodeConfigDir } from "./detect/opencode.js";
 import { detectPersonalSkills, skillId, type PersonalSkill } from "./detect/personal-skills.js";
 import { detectRepositorySetup, listNativeSkills } from "./detect/repository.js";
 import { buildImport, IMPORT_FORMAT, type BuildErrors, type ImportSetup } from "./import/build.js";
@@ -166,11 +166,16 @@ async function resolveProjectRoot(cwd: string, runGit: RunGitCommand): Promise<s
 export function createAgentPlugins(options: {
   paseoHome: string;
   home: string;
-  /** `$XDG_CONFIG_HOME`, where the engine finds the global AGENTS.md; defaults to `~/.config`. */
+  /** `$XDG_CONFIG_HOME`, which holds OpenCode's config directory; defaults to `~/.config`. */
   configHome?: string;
+  /** `$OPENCODE_CONFIG_DIR`, which the engine reads in place of `$XDG_CONFIG_HOME/opencode`. */
+  openCodeConfigDir?: string;
   runGit: RunGitCommand;
 }): AgentPlugins {
-  const configHome = options.configHome ?? path.join(options.home, ".config");
+  const openCodeRoot = openCodeConfigDir({
+    configHome: options.configHome ?? path.join(options.home, ".config"),
+    configDir: options.openCodeConfigDir,
+  });
   const layout: AgentPluginsLayout = resolveAgentPluginsLayout(options.paseoHome);
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -184,7 +189,7 @@ export function createAgentPlugins(options: {
   async function detect(): Promise<Detected> {
     const claude = await detectClaudePlugins(options.home);
     const user = claude.filter((entry) => entry.scope.kind === "user").map((entry) => entry.plugin);
-    const openCode = await detectOpenCodeSetup(configHome);
+    const openCode = await detectOpenCodeSetup(openCodeRoot);
     return {
       claude,
       global: [
@@ -192,7 +197,7 @@ export function createAgentPlugins(options: {
         ...(await detectCodexPlugins(options.home)),
         ...(openCode ? [openCode] : []),
       ],
-      instructions: await detectGlobalInstructions({ home: options.home, configHome }),
+      instructions: await detectGlobalInstructions({ home: options.home, openCodeRoot }),
       skills: await detectPersonalSkills(options.home),
     };
   }

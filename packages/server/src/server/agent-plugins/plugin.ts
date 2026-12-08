@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type {
   AgentPluginContents,
   AgentPluginKind,
@@ -32,6 +34,16 @@ export function isEngineAgent(name: string): boolean {
   return ENGINE_AGENTS.has(name.toLowerCase());
 }
 
+/** `isEngineAgent` for an agent file, by its path below the agents folder. */
+export function isEngineAgentFile(relative: string): boolean {
+  return isEngineAgent(
+    relative
+      .replace(/\.(md|toml)$/, "")
+      .split(path.sep)
+      .join("/"),
+  );
+}
+
 export type PluginImporter =
   | {
       kind: "rulesync";
@@ -46,11 +58,11 @@ export type PluginImporter =
       mcpServers: Record<string, unknown>;
     }
   | {
-      // The user's own OpenCode config directory (`~/.config/opencode`), which the engine no longer
-      // reads itself. Only the features below are staged for rulesync; plugins and settings stay out.
+      // The user's own OpenCode config directory, which the engine no longer reads itself. Its
+      // commands, agents, skills and MCP servers are copied as OpenCode reads them; rulesync's
+      // OpenCode import refuses layouts OpenCode accepts. Plugins and settings stay out.
       kind: "opencode";
       root: string;
-      features: ImportFeature[];
     };
 
 /** A plugin found on disk, before the user's decision about it is applied. */

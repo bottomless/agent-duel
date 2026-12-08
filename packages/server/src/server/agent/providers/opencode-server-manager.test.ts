@@ -191,13 +191,31 @@ describe("OpenCodeServerManager generations", () => {
     for (const environment of [acquisition.environment, spawned]) {
       expect(environment).not.toHaveProperty("OPENCODE_ARENA");
       expect(environment).not.toHaveProperty("OPENCODE_DISABLE_CHANNEL_DB");
-      expect(environment).not.toHaveProperty("OPENCODE_CONFIG_DIR");
       expect(environment).toMatchObject({
         PATH: "/usr/bin",
         OPENCODE_ARENA_BUILD_SHA: "0123456789abcdef",
+        OPENCODE_CONFIG_DIR: "/home/user/.config/opencode-alt",
         OPENCODE_DB: "/dev-home/engine.db",
       });
     }
+    await acquisition.release();
+  });
+
+  // A relative name resolves in OpenCode's data folder, where stock OpenCode keeps `opencode.db`, and the engine's
+  // ownership guard accepts that folder for the default home.
+  test.each([
+    "opencode.db",
+    "/home/user/.local/share/opencode/opencode.db",
+    "/dev-home-other/engine.db",
+  ])("keeps the user's OpenCode database %s from the Arena engine", async (database) => {
+    installArenaCredentials({ mode: "byok", openRouterApiKey: "sk-or-v1-test" });
+    const { manager, runtime } = createTestManager([4108], {
+      launchKind: "arena-binary",
+      baseEnv: { PATH: "/usr/bin", PASEO_HOME: "/dev-home", OPENCODE_DB: database },
+    });
+    const acquisition = await manager.acquireCurrent();
+    expect(acquisition.environment).not.toHaveProperty("OPENCODE_DB");
+    expect(runtime.spawnCalls[0]!.options.baseEnv).not.toHaveProperty("OPENCODE_DB");
     await acquisition.release();
   });
 

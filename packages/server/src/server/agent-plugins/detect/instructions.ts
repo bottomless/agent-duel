@@ -90,11 +90,12 @@ export async function detectProjectInstructions(
 /** The global AGENTS.md in OpenCode's config dir, or ~/.claude/CLAUDE.md when it has none. */
 export async function detectGlobalInstructions(input: {
   home: string;
-  configHome: string;
+  /** OpenCode's config directory (`openCodeConfigDir`). */
+  openCodeRoot: string;
 }): Promise<DetectedInstructions | null> {
-  const { home, configHome } = input;
+  const { home, openCodeRoot } = input;
   const file = await firstPresent([
-    path.join(configHome, "opencode", "AGENTS.md"),
+    path.join(openCodeRoot, "AGENTS.md"),
     path.join(home, ".claude", "CLAUDE.md"),
   ]);
   if (!file) return null;

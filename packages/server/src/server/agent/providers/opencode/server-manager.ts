@@ -116,22 +116,33 @@ function hashControlToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
+function isInside(directory: string, target: string): boolean {
+  const relative = path.relative(directory, target);
+  return relative !== "" && relative.split(path.sep)[0] !== ".." && !path.isAbsolute(relative);
+}
+
 /**
  * The daemon's environment without the `OPENCODE_*` variables it inherited from the user's login shell. Those are
- * for the user's own OpenCode: `OPENCODE_DISABLE_CHANNEL_DB` would point the Arena engine at stock OpenCode's
- * database, and `OPENCODE_ARENA=0` would turn Arena off. Two kinds stay: the desktop's `OPENCODE_ARENA_*` values
- * (the build SHA the engine checks), and `OPENCODE_DB`, the documented engine database override, which the engine's
- * ownership guard keeps inside `PASEO_HOME`. The daemon's own values are applied on top afterwards.
+ * for the user's own OpenCode: `OPENCODE_DISABLE_CHANNEL_DB` or a relative `OPENCODE_DB` would point the Arena engine
+ * at stock OpenCode's database, which the engine's ownership guard accepts for the default home, and
+ * `OPENCODE_ARENA=0` would turn Arena off. These stay:
+ * - the desktop's `OPENCODE_ARENA_*` values (the build SHA the engine checks);
+ * - `OPENCODE_CONFIG_DIR`, where the user keeps their OpenCode setup. The engine skips its config
+ *   (`userConfig: false`) but reads the global AGENTS.md there, and the plugin import reads the rest;
+ * - `OPENCODE_DB` naming `:memory:` or a database inside `PASEO_HOME`, the documented engine database override.
+ * The daemon's own values are applied on top afterwards.
  */
 export function withoutInheritedOpenCodeEnv(
   env: NonNullable<SpawnProcessOptions["baseEnv"]>,
 ): NonNullable<SpawnProcessOptions["baseEnv"]> {
-  return Object.fromEntries(
-    Object.entries(env).filter(
-      ([key]) =>
-        !key.startsWith("OPENCODE_") || key.startsWith("OPENCODE_ARENA_") || key === "OPENCODE_DB",
-    ),
-  );
+  const home = resolvePaseoHome(env);
+  const keep = (key: string, value: string | undefined): boolean => {
+    if (!key.startsWith("OPENCODE_")) return true;
+    if (key.startsWith("OPENCODE_ARENA_") || key === "OPENCODE_CONFIG_DIR") return true;
+    if (key !== "OPENCODE_DB" || value === undefined) return false;
+    return value === ":memory:" || (path.isAbsolute(value) && isInside(home, value));
+  };
+  return Object.fromEntries(Object.entries(env).filter(([key, value]) => keep(key, value)));
 }
 
 /** The engine's one-time stdin startup payload; `mode` tells it which credential follows. */

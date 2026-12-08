@@ -10,13 +10,13 @@ reads in place (see [Instruction files and your own skills](#instruction-files-a
 
 ## What gets imported
 
-| Source                                      | Where it is found                                                                        | Scope        |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------ |
-| Claude Code plugin, `user` scope            | `~/.claude/plugins/installed_plugins.json`, enabled unless `enabledPlugins` says `false` | Global       |
-| Claude Code plugin, `project`/`local` scope | Same file, with a `projectPath`                                                          | That project |
-| Codex plugin                                | `~/.codex/plugins/cache/<marketplace>/<plugin>/<newest version>`                         | Global       |
-| The repository's own setup                  | `.claude/commands`, `.claude/agents`, `.mcp.json`, `.codex/config.toml`, `.codex/agents` | That project |
-| The user's own OpenCode setup               | `~/.config/opencode`: `opencode.json[c]` and its command, agent and skill folders        | Global       |
+| Source                                      | Where it is found                                                                                          | Scope        |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------ |
+| Claude Code plugin, `user` scope            | `~/.claude/plugins/installed_plugins.json`, enabled unless `enabledPlugins` says `false`                   | Global       |
+| Claude Code plugin, `project`/`local` scope | Same file, with a `projectPath`                                                                            | That project |
+| Codex plugin                                | `~/.codex/plugins/cache/<marketplace>/<plugin>/<newest version>`                                           | Global       |
+| The repository's own setup                  | `.claude/commands`, `.claude/agents`, `.mcp.json`, `.codex/config.toml`, `.codex/agents`                   | That project |
+| The user's own OpenCode setup               | `~/.config/opencode` or `$OPENCODE_CONFIG_DIR`: both config files and the command, agent and skill folders | Global       |
 
 Skills, commands, agents and MCP servers convert. Hooks do not: each battle contestant would run
 them.
@@ -41,15 +41,21 @@ user chose a plugin; the marketplace name does.
 The engine does not read the user's OpenCode config directory itself: a provider policy, a plugin or
 an agent override there changed every battle
 ([what the engine leaves off](upstream-sync.md#opencode-features-agent-duel-leaves-off)). The
-OpenCode row brings back MCP servers, commands, agents and skills from it (`detect/opencode.ts`).
-rulesync reads only plural folder names and OpenCode 1.x MCP config, so the builder stages both
-folder spellings under plural names and copies switched-on MCP servers in their own shape, with the
-same `ask` rules. Plugins, providers, provider policies, `small_model` and permissions stay out, and
-an imported agent loses its `model`, which would send its calls to the user's own provider. An agent
-from any source named after one of the engine's built-in agents (`isEngineAgent` in
-`plugin.ts`) is skipped, since it would replace that agent. The row is never pending: the
-engine loaded this setup before the import existed, so it stays on until the user turns it off in
-the global review or Settings.
+OpenCode row brings back MCP servers, commands, agents and skills from it (`detect/opencode.ts`),
+from `$OPENCODE_CONFIG_DIR` when set, which OpenCode 2 reads in place of `~/.config/opencode`.
+
+This row skips rulesync, whose OpenCode import refuses what OpenCode loads: one skill without
+`name` and `description`, nested a folder deeper, or written as a loose `.md` file fails every
+skill, and agents in subfolders are dropped. The builder copies the files as the engine's own scan finds them, with
+inline `command` and `agent` entries and switched-on MCP servers added to the generated config as
+written, with the same `ask` rules. It merges `opencode.json` and `opencode.jsonc` as the engine
+does, and makes relative `{file:}` paths absolute, since OpenCode resolves them against the config's
+folder. Plugins, providers, provider policies, `small_model` and permissions stay out, and an
+imported agent loses its `model`, which would send its calls to the user's own provider. An agent
+from any source named after one of the engine's built-in agents (`isEngineAgent` in `plugin.ts`) is
+skipped and not counted, since it would replace that agent. The row is never pending: the engine
+loaded this setup before the import existed, so it stays on until the user turns it off in the
+global review or Settings.
 
 ## Instruction files and your own skills
 
@@ -59,7 +65,7 @@ user's own setup only when they chose it:
 | Entry                                                | Files                                                                                    | Default                 |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------- |
 | This project's instructions (`instructions:project`) | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder | On                      |
-| Your own instructions (`instructions:global`)        | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it                      | Off                     |
+| Your own instructions (`instructions:global`)        | `AGENTS.md` in OpenCode's config directory, or `~/.claude/CLAUDE.md` without it          | Off                     |
 | One entry per skill of your own (`skill:<name>`)     | Each skill in `~/.claude/skills` and `~/.agents/skills`                                  | On, after global review |
 
 The instruction entries are never pending. The project entry loads until the user turns it off on

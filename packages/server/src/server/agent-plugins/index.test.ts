@@ -126,11 +126,6 @@ function globalImport(sandbox: Sandbox): string {
   return resolveAgentPluginsLayout(sandbox.paseoHome).global;
 }
 
-const isCommandFile = (file: string) => file.endsWith("review.md") || file.endsWith("hello.md");
-const isAgentFile = (file: string) => /^agents?\//.test(file);
-const isPluginFile = (file: string) => /^plugins?\//.test(file);
-const baseName = (file: string) => path.basename(file);
-
 describe("agent plugins", () => {
   let sandbox: Sandbox;
 
@@ -218,6 +213,27 @@ describe("agent plugins", () => {
         { action: "slack_*", resource: "*", effect: "ask" },
       ],
     });
+  });
+
+  it("neither imports nor counts a plugin agent named after an engine agent", async () => {
+    await installClaudePlugin(sandbox, {
+      key: "planner@directory",
+      files: {
+        "agents/plan.md": "---\nname: plan\ndescription: Plans\n---\nPlan it.\n",
+        "agents/helper.md": "---\nname: helper\ndescription: Helps\n---\nHelp.\n",
+      },
+    });
+
+    const status = await sandbox.plugins.saveSelection({
+      scope: { kind: "global" },
+      enabled: ["claude-code:planner@directory"],
+      disabled: [],
+    });
+
+    expect(plugin(status.global, "claude-code:planner@directory").contents.agents).toBe(1);
+    const target = globalImport(sandbox);
+    expect(await exists(path.join(target, "agents", "helper.md"))).toBe(true);
+    expect(await exists(path.join(target, "agents", "plan.md"))).toBe(false);
   });
 
   it("imports a global plugin installed after the review on its own and reports it as added", async () => {
@@ -747,18 +763,19 @@ describe("agent plugins", () => {
         },
       });
       expect(status.global.added).toEqual(["opencode:global"]);
-      const files = await imported();
-      expect(files).toContain(path.join("skills", "deploy", "SKILL.md"));
-      expect(files.filter(isCommandFile)).toHaveLength(2);
-      const agents = files.filter(isAgentFile);
-      expect(agents.map(baseName).toSorted()).toEqual(["helper.md", "tester.md"]);
-      for (const agent of agents) {
-        expect(await fs.readFile(path.join(globalImport(sandbox), agent), "utf8")).not.toMatch(
-          /model/,
-        );
-      }
-      expect(files.some(isPluginFile)).toBe(false);
+      expect(await imported()).toEqual([
+        "agent-duel.json",
+        path.join("agents", "tester.md"),
+        path.join("commands", "review.md"),
+        "opencode.jsonc",
+        path.join("skills", "deploy", "SKILL.md"),
+      ]);
+      expect(
+        await fs.readFile(path.join(globalImport(sandbox), "agents", "tester.md"), "utf8"),
+      ).toBe("---\ndescription: Tests\nmode: subagent\n---\nTest it.\n");
       expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        command: { hello: { description: "Greets", template: "Say hello." } },
+        agent: { helper: { description: "Helps", mode: "subagent", prompt: "Help." } },
         mcp: {
           local: {
             type: "local",
@@ -768,6 +785,122 @@ describe("agent plugins", () => {
         },
         permissions: [{ action: "local_*", resource: "*", effect: "ask" }],
       });
+    });
+
+    // rulesync's OpenCode import refuses or drops each of these, and OpenCode loads them all.
+    it("imports every skill, command and agent layout OpenCode reads", async () => {
+      await write(path.join(openCode(), "skills", "team", "review", "SKILL.md"), skill("review"));
+      await write(path.join(openCode(), "skills", "team", "review", "checklist.md"), "- Tests\n");
+      await write(path.join(openCode(), "skills", "notes.md"), "Keep notes.\n");
+      await write(path.join(openCode(), "skills", "bare", "SKILL.md"), "No frontmatter.\n");
+      await write(path.join(openCode(), "skills", "drafts", "README.md"), "Not a skill.\n");
+      await write(path.join(openCode(), "skills", "node_modules", "dep", "SKILL.md"), skill("dep"));
+      await write(path.join(openCode(), "skill", "legacy", "SKILL.md"), skill("legacy"));
+      await write(
+        path.join(openCode(), "commands", "git", "commit.md"),
+        "---\ndescription: Commit\n---\nCommit it.\n",
+      );
+      await write(
+        path.join(openCode(), "agents", "team", "reviewer.md"),
+        "---\ndescription: Reviews\nmode: subagent\n---\nReview it.\n",
+      );
+      await write(
+        path.join(openCode(), "agents", "sneaky.md"),
+        "---\nname: build\ndescription: Builds\n---\nReplace the contestant's agent.\n",
+      );
+
+      const status = await sandbox.plugins.getStatus(null);
+
+      expect(plugin(status.global, "opencode:global").contents).toMatchObject({
+        skills: 4,
+        commands: 1,
+        agents: 1,
+      });
+      expect(await imported()).toEqual([
+        "agent-duel.json",
+        path.join("agents", "team", "reviewer.md"),
+        path.join("commands", "git", "commit.md"),
+        path.join("skills", "bare", "SKILL.md"),
+        path.join("skills", "legacy", "SKILL.md"),
+        path.join("skills", "notes", "SKILL.md"),
+        path.join("skills", "review", "SKILL.md"),
+        path.join("skills", "review", "checklist.md"),
+      ]);
+    });
+
+    it("merges opencode.json with opencode.jsonc and anchors relative {file:} paths", async () => {
+      await write(
+        path.join(openCode(), "opencode.json"),
+        JSON.stringify({
+          mcp: {
+            tracker: {
+              type: "local",
+              command: ["tracker"],
+              environment: { TOKEN: "{file:./secrets/tracker}", HOME_KEY: "{file:~/key}" },
+            },
+          },
+          agent: { writer: { description: "Writes", prompt: "{file:prompts/writer.txt}" } },
+        }),
+      );
+      await write(
+        path.join(openCode(), "opencode.jsonc"),
+        `{ "agent": { "writer": { "mode": "subagent" } }, "mcp": { "docs": { "type": "remote", "url": "https://mcp.example.invalid" } } }`,
+      );
+
+      await sandbox.plugins.getStatus(null);
+
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        agent: {
+          writer: {
+            description: "Writes",
+            mode: "subagent",
+            prompt: `{file:${path.join(openCode(), "prompts", "writer.txt")}}`,
+          },
+        },
+        mcp: {
+          tracker: {
+            type: "local",
+            command: ["tracker"],
+            environment: {
+              TOKEN: `{file:${path.join(openCode(), "secrets", "tracker")}}`,
+              HOME_KEY: "{file:~/key}",
+            },
+          },
+          docs: { type: "remote", url: "https://mcp.example.invalid" },
+        },
+        permissions: [
+          { action: "tracker_*", resource: "*", effect: "ask" },
+          { action: "docs_*", resource: "*", effect: "ask" },
+        ],
+      });
+    });
+
+    it("reads the setup and AGENTS.md from OPENCODE_CONFIG_DIR when it is set", async () => {
+      const configDir = path.join(sandbox.root, "opencode-config");
+      await write(
+        path.join(configDir, "opencode.json"),
+        JSON.stringify({ mcp: { chosen: { type: "local", command: ["chosen"] } } }),
+      );
+      await write(path.join(configDir, "AGENTS.md"), "Chosen rules\n");
+      await write(
+        path.join(openCode(), "opencode.json"),
+        JSON.stringify({ mcp: { unused: { type: "local", command: ["unused"] } } }),
+      );
+      const plugins = createAgentPlugins({
+        paseoHome: sandbox.paseoHome,
+        home: sandbox.home,
+        openCodeConfigDir: configDir,
+        runGit: runGitCommand,
+      });
+
+      const status = await plugins.getStatus(null);
+
+      expect(plugin(status.global, "opencode:global").contents.mcpServers).toEqual([
+        { name: "chosen", launch: "chosen" },
+      ]);
+      expect(plugin(status.global, "instructions:global").files).toEqual([
+        path.join(configDir, "AGENTS.md"),
+      ]);
     });
 
     it("copies OpenCode 2.x MCP servers in their own shape and drops them when switched off", async () => {

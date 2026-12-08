@@ -501,6 +501,9 @@ const noWellKnown = WellKnown.node.replace(
   ),
 )
 
+/** What the engine replaces in OpenCode's standard route graph. */
+export const engineReplacements = [noWellKnown]
+
 async function buildRuntime(options: ServerOptions): Promise<Runtime> {
   // Read when each Location's flags are built, so set it before the route graph exists.
   process.env.OPENCODE_FLAGS = engineFlags
@@ -509,7 +512,7 @@ async function buildRuntime(options: ServerOptions): Promise<Runtime> {
     const routes = createRoutes(
       routeOptions(options),
       () => [],
-      [noWellKnown],
+      engineReplacements,
       Layer.merge(arenaRouteLayer, fenceLegacyEnginesLayer),
     )
     // The V2 route graph does not use the legacy app runtimes that installed Observability.

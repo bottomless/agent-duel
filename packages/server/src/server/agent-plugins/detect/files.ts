@@ -76,7 +76,7 @@ export async function realpathOrNull(target: string): Promise<string | null> {
   }
 }
 
-async function listDirectory(dir: string): Promise<import("node:fs").Dirent[]> {
+export async function listDirectory(dir: string): Promise<import("node:fs").Dirent[]> {
   try {
     return await fs.readdir(dir, { withFileTypes: true });
   } catch (error) {
