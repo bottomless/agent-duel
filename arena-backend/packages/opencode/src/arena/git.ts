@@ -6182,10 +6182,17 @@ function byPath(left: string, right: string) {
 // answer an HTTP request, which the engine's server drops after 60 s without a reply (`idleTimeout`
 // in src/server/server.ts), so they fail first with a clear error; the summary runs in the background
 // and gets longer. In `Effect.fn` order them deadline, slot, wait: later ones wrap earlier ones.
-const comparisonDeadline = Effect.timeoutOrElse({
-  duration: "15 seconds",
-  orElse: () => Effect.fail(new OperationError("compare", "Battle comparison exceeded the 15 second time limit")),
-})
+// The summary's own Git gets 30 s, the rest 15 s: on slow Windows disks its file list and three
+// patches took longer than 15 s, and the summary failed. No more than 30 s, because the Changes list
+// queues behind it within its 55 s.
+const workDeadline = (seconds: number) =>
+  Effect.timeoutOrElse({
+    duration: `${seconds} seconds` as const,
+    orElse: () =>
+      Effect.fail(new OperationError("compare", `Battle comparison exceeded the ${seconds} second time limit`)),
+  })
+
+const comparisonDeadline = workDeadline(15)
 
 const comparisonWaitDeadline = (duration: `${number} seconds`) =>
   Effect.timeoutOrElse({
@@ -6253,7 +6260,7 @@ export const compare = Effect.fn("ArenaGit.compare")(
       })),
     } satisfies ComparisonEvidence
   },
-  comparisonDeadline,
+  workDeadline(30),
   comparisonSlot.withPermits(1),
   comparisonWaitDeadline("90 seconds"),
 )

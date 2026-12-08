@@ -6150,7 +6150,10 @@ export const layer: Layer.Layer<
       a: ComparisonSide,
       b: ComparisonSide,
       canonical: string,
+      /** Completed once the summary's Git step ends, whether it succeeded or not. */
+      compared?: Deferred.Deferred<void>,
     ) {
+      const gitDone = compared ? Deferred.succeed(compared, undefined) : Effect.void
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       const finished = (side: Side) => runs.find((run) => run._id === turn.runIDs[side])?.runState === "complete"
       // A failed side leaves nothing to weigh the other side against, so only a battle both sides
@@ -6163,7 +6166,7 @@ export const layer: Layer.Layer<
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
         }
-        const trees = yield* withGit(comparisonTrees(commits)).pipe(Effect.mapError(error))
+        const trees = yield* withGit(comparisonTrees(commits)).pipe(Effect.ensuring(gitDone), Effect.mapError(error))
         const skipped = yield* promise(() =>
           skipComparison({
             turnID: turn._id,
@@ -6202,7 +6205,7 @@ export const layer: Layer.Layer<
           ...(aFrom ? { aFrom } : {}),
           ...(bFrom ? { bFrom } : {}),
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.ensuring(gitDone), Effect.mapError(error))
       const patchArtifacts = [
         { id: `${turn._id}|comparison-base-to-a`, patch: evidence.baseToA },
         { id: `${turn._id}|comparison-base-to-b`, patch: evidence.baseToB },
@@ -6344,9 +6347,11 @@ export const layer: Layer.Layer<
         ),
         Effect.forkIn(scope),
       )
-      yield* forkSpareSlot(store, turn, canonical)
-      yield* forkProjectSpares(store, turn)
-      yield* startUtility(store, turn, inputs[0], inputs[1], canonical).pipe(
+      // The next battle's worktrees are copied once the summary's Git step is done: on a slow
+      // Windows disk, copying them alongside it held that step past its limit.
+      const compared = yield* Deferred.make<void>()
+      yield* startUtility(store, turn, inputs[0], inputs[1], canonical, compared).pipe(
+        Effect.ensuring(Deferred.succeed(compared, undefined)),
         Effect.catchCause((cause) =>
           promise(() =>
             store.updateTurn(turn._id, {
@@ -6357,6 +6362,8 @@ export const layer: Layer.Layer<
         ),
         Effect.forkIn(scope),
       )
+      yield* forkSpareSlot(store, turn, canonical, Deferred.await(compared))
+      yield* forkProjectSpares(store, turn, Deferred.await(compared))
     })
 
     /**
@@ -9243,10 +9250,17 @@ export const layer: Layer.Layer<
       return undefined
     })
 
-    const forkSpareSlot = Effect.fnUntraced(function* (store: Store, turn: TurnDocument, canonical: string) {
+    /** Build the chat's spare in the background once `after` completes; it counts as underway from now. */
+    const forkSpareSlot = Effect.fnUntraced(function* (
+      store: Store,
+      turn: TurnDocument,
+      canonical: string,
+      after: Effect.Effect<void> = Effect.void,
+    ) {
       if (spareCreations.has(turn.chatID)) return
       const name = `${chatSlug(turn.chatID)}/${spareName(randomBytes(4).toString("hex"))}`
-      const fiber = yield* ensureSpareSlot(store, turn, name).pipe(
+      const fiber = yield* after.pipe(
+        Effect.andThen(ensureSpareSlot(store, turn, name)),
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena spare worktree creation failed", { chatID: turn.chatID, cause }),
         ),
@@ -9374,17 +9388,25 @@ export const layer: Layer.Layer<
       yield* Fiber.await(build.fiber).pipe(Effect.timeoutOption(Duration.millis(PROJECT_PREWARM_WAIT_MS)))
     })
 
-    const forkProjectSpares = Effect.fnUntraced(function* (store: Store, turn: TurnDocument) {
+    const forkProjectSpares = Effect.fnUntraced(function* (
+      store: Store,
+      turn: TurnDocument,
+      after: Effect.Effect<void> = Effect.void,
+    ) {
       if (!projectSparesEnabled()) return
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return
       yield* forkProjectSpareBuild(
         store,
         chat,
-        Effect.gen(function* () {
-          const target = yield* spareTargetForTurn(store, chat, turn)
-          if (target) yield* ensureProjectSpares(store, chat, target, 1)
-        }),
+        after.pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const target = yield* spareTargetForTurn(store, chat, turn)
+              if (target) yield* ensureProjectSpares(store, chat, target, 1)
+            }),
+          ),
+        ),
       )
     })
 

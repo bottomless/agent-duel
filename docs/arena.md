@@ -978,7 +978,9 @@ ignored root into both. With a copy-on-write clone that is cheap; Windows has no
 project took 8.7 s per side. There a repository also keeps a spare pair for its next new chat in
 `.agent-duel/worktrees/_spares/` (`ensureProjectSpares`): a battle reaching its vote builds it in
 the background when it is short, synced to that battle's base, and a new chat's first send adopts
-it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). A project gets its
+it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). This pair and a first
+battle's spare start building only once the difference summary's Git step is done: on a slow Windows
+disk, copying alongside it held that step past its time limit and the summary failed. A project gets its
 pair before its first battle too: adding it makes the daemon call `/arena/projects/prewarm`, and the
 engine builds both spares at once from the checkout's index (`prewarmProject`). The app opens a chat
 only when its first prompt is sent, so this is the earliest moment the engine can start. A first
