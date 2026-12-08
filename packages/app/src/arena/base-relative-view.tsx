@@ -29,10 +29,15 @@ import {
 import { ExpandBand } from "./three-way-file-diff";
 import { BATTLE_GUTTER } from "./battle-layout";
 import { useArenaStickyTop } from "./sticky-top";
+import { locateSummaryLink, type ArenaReviewLink } from "./summary-link";
 import { TokenText } from "./token-text";
 
 type Side = "a" | "b";
 type Tokens = Record<"base" | Side, Map<number, HighlightToken[]>>;
+/** The rows a followed summary link highlights, on its side. */
+type Marked = { side: Side; keys: ReadonlySet<string> } | null;
+// Room above a linked line for the code before it, about three lines.
+const LINK_CONTEXT = 64;
 const SIDES: readonly Side[] = ["a", "b"];
 const HEADER_DATA = { diffHeader: "true" };
 const labelFor = (side: Side) => i18n.t("arena.agentSide", { side: side.toUpperCase() });
@@ -207,12 +212,15 @@ function WrappedLine({
   tokens,
   numberStyle,
   selectable = true,
+  marked = false,
 }: {
   shown: ShownRow;
   side: Side;
   tokens: Tokens;
   numberStyle: NumberStyle;
   selectable?: boolean;
+  /** Part of the change a summary link the reader followed is about. */
+  marked?: boolean;
 }) {
   const { row, cell, oldNumber, sharedLabel, dataSet } = shown;
   const tone = toneFor(cell?.type);
@@ -234,6 +242,10 @@ function WrappedLine({
         dataSet={dataSet}
         selectable={selectable}
       />
+      {/* Last, so it paints over the gutter's own background. */}
+      {marked ? (
+        <View style={styles.linkMark} pointerEvents="none" testID="arena-diff-link-mark" />
+      ) : null}
     </View>
   );
 }
@@ -254,6 +266,7 @@ function PairedRegion({
   showStatus,
   gutter,
   selectSide,
+  marked,
 }: {
   rows: ThreeWayRow[];
   sides: readonly Side[];
@@ -265,6 +278,7 @@ function PairedRegion({
   gutter: boolean;
   /** The column the reader last pressed in, A until they press. */
   selectSide: Side;
+  marked: Marked;
 }) {
   const { t } = useTranslation();
   const pairStyle = gutter ? styles.pairGutter : styles.pair;
@@ -290,6 +304,7 @@ function PairedRegion({
                 tokens={tokens}
                 numberStyle={numberStyle}
                 selectable={selectSide === side}
+                marked={marked?.side === side && marked.keys.has(row.key)}
               />
             </View>
           ))}
@@ -307,6 +322,7 @@ function Column({
   numberWidth,
   stacked,
   showStatus,
+  marked,
 }: {
   rows: ThreeWayRow[];
   side: Side;
@@ -315,6 +331,7 @@ function Column({
   numberWidth: number;
   stacked: boolean;
   showStatus: boolean;
+  marked: Marked;
 }) {
   const { t } = useTranslation();
   const changed = sideChanged(rows, side);
@@ -342,6 +359,7 @@ function Column({
             side={side}
             tokens={tokens}
             numberStyle={numberStyle}
+            marked={marked?.side === side && marked.keys.has(shown.row.key)}
           />
         ))}
       </View>
@@ -473,6 +491,8 @@ function ReadyDiff({
   waitingFor,
   embedded,
   onColumns,
+  link,
+  onLinkShown,
 }: {
   file: ArenaThreeWayFile;
   diff: ThreeWayWindowedDiff;
@@ -482,6 +502,8 @@ function ReadyDiff({
   waitingFor: Side | undefined;
   embedded: boolean;
   onColumns: boolean;
+  link: ArenaReviewLink | undefined;
+  onLinkShown: ((id: number) => void) | undefined;
 }) {
   const { t } = useTranslation();
   const viewportRef = useRef<View>(null);
@@ -622,10 +644,63 @@ function ReadyDiff({
     (event: LayoutChangeEvent) => setHeaderHeight(event.nativeEvent.layout.height),
     [],
   );
+  const located = useMemo(() => (link ? locateSummaryLink(diff.rows, link) : null), [diff, link]);
+  const marked = useMemo<Marked>(
+    () => (link && located ? { side: link.side, keys: located.keys } : null),
+    [link, located],
+  );
   const { blocks, truncated: previewLimited } = useMemo(() => {
     const all = buildThreeWayBlocks(diff.rows, revealed, "both", 3, diff.breaks);
-    return full ? { blocks: all, truncated: false } : limitThreeWayBlocks(all, MAX_RENDERED_ROWS);
-  }, [diff, full, revealed]);
+    if (full) return { blocks: all, truncated: false };
+    const limited = limitThreeWayBlocks(all, MAX_RENDERED_ROWS);
+    // A link to a line past the preview shows the whole file, so the line is there to bring into
+    // view.
+    const linkCut =
+      located !== null &&
+      limited.truncated &&
+      !limited.blocks.some(
+        (block) => block.kind === "rows" && block.rows.some((row) => row.key === located.key),
+      );
+    return linkCut ? { blocks: all, truncated: false } : limited;
+  }, [diff, full, located, revealed]);
+  // A link the reader just followed comes into view a third of the way down the chat, below what
+  // sticks over the diff, unless all of its line already shows in the top two thirds: the decision
+  // row is pinned over the chat's bottom and would hide a line there. The chat then holds it in place
+  // rather than following its end. Once shown, opening the file again leaves the chat alone.
+  const pendingLink = link && !link.shown && located ? link.id : null;
+  useLayoutEffect(() => {
+    const node = viewport();
+    if (pendingLink === null || !link || !located || !node) return;
+    const row = Array.from(
+      node.querySelectorAll<HTMLElement>(`[data-comparison-side="${link.side}"] [data-row-key]`),
+    ).find((element) => element.dataset.rowKey === located.key);
+    if (!row) return;
+    const scroller = scrollingAncestor(node);
+    if (scroller) {
+      const view =
+        scroller === document.scrollingElement
+          ? { top: 0, bottom: window.innerHeight }
+          : scroller.getBoundingClientRect();
+      const box = row.getBoundingClientRect();
+      const covered = view.top + stickyTop + headerHeight;
+      const height = view.bottom - view.top;
+      if (box.top < covered || box.bottom > view.top + (height * 2) / 3) {
+        const target = Math.max(covered + LINK_CONTEXT, view.top + height / 3);
+        scroller.scrollTop += box.top - target;
+      }
+    }
+    holdStreamPosition?.(row);
+    onLinkShown?.(pendingLink);
+  }, [
+    headerHeight,
+    holdStreamPosition,
+    link,
+    located,
+    onLinkShown,
+    pendingLink,
+    stickyTop,
+    viewport,
+  ]);
   const tokens = useMemo<Tokens>(
     () => ({
       base: sideTokens(file.base, file.file),
@@ -688,6 +763,7 @@ function ReadyDiff({
             showStatus={showStatus}
             gutter={columns}
             selectSide={selectSide}
+            marked={marked}
           />
         ) : null}
         {paired
@@ -724,6 +800,7 @@ function ReadyDiff({
                     numberWidth={numberWidth}
                     stacked={options.stackedRows}
                     showStatus={showStatus}
+                    marked={marked}
                   />
                 </View>
               ),
@@ -816,6 +893,8 @@ export function BaseRelativeFileView({
   waitingFor,
   embedded = false,
   onColumns = false,
+  link,
+  onLinkShown,
 }: {
   file: ArenaThreeWayFile;
   layout: ArenaDiffLayout;
@@ -825,6 +904,9 @@ export function BaseRelativeFileView({
   embedded?: boolean;
   /** Under a row on the battle's answers' columns (`SplitChangesRow`). */
   onColumns?: boolean;
+  /** A summary value's link into this file: its change is highlighted and brought into view. */
+  link?: ArenaReviewLink;
+  onLinkShown?: (id: number) => void;
 }) {
   const { t } = useTranslation();
   const comparison = useMemo<BaseRelativeDiff>(() => buildBaseRelativeDiff(file, t), [file, t]);
@@ -843,6 +925,8 @@ export function BaseRelativeFileView({
       waitingFor={waitingFor}
       embedded={embedded}
       onColumns={onColumns}
+      link={link}
+      onLinkShown={onLinkShown}
     />
   );
 }
@@ -967,6 +1051,16 @@ const styles = StyleSheet.create((theme) => ({
   },
   wrappedBody: { minWidth: 0, borderLeftWidth: 1, borderLeftColor: theme.colors.border },
   wrappedRow: { flexDirection: "row", flexGrow: 1, minHeight: diffRowHeight(theme) },
+  // The change a followed summary link is about: a bar down its lines' edge, neutral so it reads
+  // over an addition's tint and a removal's alike, and over neither side's colour.
+  linkMark: {
+    position: "absolute",
+    top: 0,
+    bottom: 0,
+    left: 0,
+    width: 2,
+    backgroundColor: theme.colors.foreground,
+  },
   wrappedGutter: {
     height: "auto",
     minHeight: diffRowHeight(theme),

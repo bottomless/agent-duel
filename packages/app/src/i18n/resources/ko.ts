@@ -374,6 +374,7 @@ export const ko: TranslationResources = {
     startingPreview: "{{agent}} 미리 보기 시작 중",
     showDiff: "{{file}}의 차이 보기",
     hideDiff: "{{file}}의 차이 숨기기",
+    showChange: "{{file}}의 변경 보기",
     expandTransition: "환경 전환 세부 정보 펼치기",
     collapseTransition: "환경 전환 세부 정보 접기",
     choseModel: "{{model}} 선택 (에이전트 {{side}})",

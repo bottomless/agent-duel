@@ -537,6 +537,9 @@ export function project(snapshot: BattleSnapshot) {
           comparison: {
             state: snapshot.comparison.state,
             ...(snapshot.comparison.output ? { output: snapshot.comparison.output } : {}),
+            ...(snapshot.comparison.output && snapshot.comparison.links?.length
+              ? { links: snapshot.comparison.links }
+              : {}),
             ...(snapshot.comparison.title ? { title: snapshot.comparison.title } : {}),
             truncated: snapshot.comparison.truncated,
             omittedArtifacts: snapshot.comparison.omittedArtifacts,

@@ -3,13 +3,14 @@ import type { ComparisonDocument, UsageTotals } from "./records"
 import { backend } from "./runtime"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
 import { prepareEvidence, type ComparisonFileFact } from "./comparison-evidence"
+import { linkReport } from "./comparison-links"
 import { activity, BROUGHT_IN, checkFacts, type Activity } from "./comparison-activity"
 
 // The service falls back to the next utility model when the first fails, so the record names the
 // first choice here and the model that answered in `resolvedModel`.
 export const model = utilityModels[0].id
 export const provider = utilityModels[0].provider
-export const promptVersion = "arena-comparison-v17"
+export const promptVersion = "arena-comparison-v18"
 
 // The caps add up to one budget. Qwen on Cerebras lists a 65,536-token window; it accepted a
 // 51,909-token prompt, and OpenRouter refused one of about 62,000 for its length. Summaries run
@@ -132,22 +133,25 @@ const RULES = [
 ]
 
 const NEVER =
-  "Never: use counts of lines, tests or files as a measure of quality; name files, types or modules unless the user sees that name; write 'not shown' or 'unknown'; call a difference the only one; use ranking words such as better, cleaner, thorough or robust; call two things the same unless the A/B difference shows no change there; describe work both did the same way; mention time or speed."
+  "Never: use counts of lines, tests or files as a measure of quality; name files, types or modules in the lead or the table unless the user sees that name; write 'not shown' or 'unknown'; call a difference the only one; use ranking words such as better, cleaner, thorough or robust; call two things the same unless the A/B difference shows no change there; describe work both did the same way; mention time or speed."
 
 // The report comes last, after as much as 150,000 characters of evidence, so the rules it depends
 // on most are said once more at its end. The shape has no placeholder line for the lead: models
-// copied a `<lead sentence>` line into the report, and the app shows the lead as plain text. It
-// ends at the table, since a closing line on both results was the brief's least accurate part
-// (docs/arena.md).
+// copied a `<lead sentence>` line into the report, and the app shows the lead as plain text.
+// Nothing the developer reads follows the table, since a closing line on both results was the
+// brief's least accurate part (docs/arena.md). The Where lines after it are for the app: they say
+// which changed line each value is about, and leave the report the card shows (`comparison-links.ts`).
 function reportInstructions(namesChat: boolean) {
   return [
     "## Your report",
     "The developer reads this for about 20 seconds, then chooses. Make the difference between the two results obvious. Write in the language of the user's request.",
-    "Use exactly this shape and nothing else: first the lead sentence itself on its own line, with no label, then a blank line, then the table.",
+    "Use exactly this shape and nothing else: first the lead sentence itself on its own line, with no label, then a blank line, then the table, then a blank line and the Where lines.",
     "",
     "| Aspect | Agent A | Agent B |",
     "|---|---|---|",
     "| <aspect> | <fact about A's result> | <fact about B's result> |",
+    "",
+    "Where <row number><A or B>: `<file>` `<changed line>`",
     ...(namesChat ? ["", "Title: <name of the task>"] : []),
     "",
     "The lead is one sentence of at most 25 words about both agents: the difference most likely to change the developer's choice. If the results do the same thing, start with 'Both' and say so, then name the one difference that remains.",
@@ -159,6 +163,7 @@ function reportInstructions(namesChat: boolean) {
     "4. Risk to what already exists: changed existing behavior, removed tests, shared code, data, schemas.",
     "5. Work or actions nobody asked for: extra features, new dependencies, commits, pushes, pull requests, stray files.",
     "Mention a test, type check, lint or build only when it decides between the results, such as one agent's failing or still running, or one agent checking its final code while the other ran nothing, and then in the computed facts' own terms.",
+    "Then one Where line for each cell about that agent's code or files, including how its code behaves: 'Where 2B' is row 2's Agent B cell. Give the file's path as the patch names it, then the one added or removed line of that agent's base patch in that file that most directly makes the fact true, copied exactly, without its + or -. Write no Where line for a 'no change' cell or for what an agent said or ran rather than its code. Only the app reads the Where lines, so they may name files and their words do not count.",
     ...(namesChat
       ? [
           "The Title line names the task in the user prompt in sentence case and at most six words: the task, not either agent's result.",
@@ -707,8 +712,14 @@ export async function generate(input: Input) {
     }
     const parsed = JSON.parse(raw) as unknown
     const content = output(parsed)
-    const report = content && namesChat ? splitTitle(content) : { output: content }
-    if (!report.output) throw new Error("Utility response did not contain comparison text")
+    const named = content && namesChat ? splitTitle(content) : { output: content }
+    const linked = named.output ? linkReport(named.output, input) : undefined
+    if (!linked?.output) throw new Error("Utility response did not contain comparison text")
+    const report = {
+      ...named,
+      output: linked.output,
+      ...(linked.links.length > 0 ? { links: linked.links } : {}),
+    }
     const rawUsage =
       typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
         ? (parsed as Record<string, unknown>).usage

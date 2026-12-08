@@ -335,6 +335,47 @@ describe("BattleReview", () => {
     expect(byTestId("arena-summary-rows")?.textContent).toContain("Retries three times");
   });
 
+  it("opens the change a summary value links to, marked on that side, until a tab is picked", () => {
+    const brief = [
+      "Agent A sets y to 20; Agent B sets it to 200.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "| --- | --- | --- |",
+      "| New y | `y = 20` | `y = 200` |",
+    ].join("\n");
+    // B's link names a file Files changed does not list, so it leads nowhere and shows no icon.
+    const links = [
+      { row: 0, side: "a", file: "main.py", change: "add", line: 2, text: "y = 20" },
+      { row: 0, side: "b", file: "gone.py", change: "add", line: 2, text: "y = 200" },
+    ];
+    render({
+      summaryAvailable: true,
+      comparison: { state: "completed", output: brief, links } as never,
+    });
+    expect(byTestId("arena-summary-link-0-b")).toBeNull();
+    expect(byTestId("arena-inline-diff")).toBeNull();
+
+    act(() => fireEvent.click(byTestId("arena-summary-link-0-a") as HTMLElement));
+    const review = () => useArenaReviewStore.getState().byTurn["turn-1"];
+    expect(review()?.tab).toBe("changes");
+    expect(review()?.files).toEqual(["main.py"]);
+    // The diff brought it into view, so opening the file again leaves the chat where it is.
+    expect(review()?.link).toMatchObject({ file: "main.py", id: 1, shown: true });
+    const marks = Array.from(container.querySelectorAll('[data-testid="arena-diff-link-mark"]'));
+    expect(marks.length).toBeGreaterThan(0);
+    for (const mark of marks) {
+      expect(mark.closest("[data-comparison-side]")?.getAttribute("data-comparison-side")).toBe(
+        "a",
+      );
+    }
+    expect(marks.some((mark) => mark.parentElement?.textContent?.includes("y = 20"))).toBe(true);
+
+    act(() => fireEvent.click(byTestId("arena-review-tab-verdict") as HTMLElement));
+    act(() => fireEvent.click(byTestId("arena-review-tab-changes") as HTMLElement));
+    expect(review()?.link).toBeUndefined();
+    expect(container.querySelector('[data-testid="arena-diff-link-mark"]')).toBeNull();
+  });
+
   it("folds only above the height a short report stays under", () => {
     expect(verdictFolds(null)).toBe(false);
     expect(verdictFolds(0)).toBe(false);

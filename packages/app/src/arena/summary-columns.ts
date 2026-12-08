@@ -4,7 +4,8 @@
  * both agents, then a table with the columns Aspect, Agent A, Agent B (`arena/comparison.ts`).
  * Earlier reports open with each agent's sentences under "What each agent did" and put the table
  * under "Where they differ". Nothing enforces either shape, so anything that does not split cleanly
- * returns null and the report is shown whole.
+ * returns null and the report is shown whole. The engine counts a brief's rows the same way to link
+ * each value to its change (`arena/comparison-links.ts`), so change both together.
  */
 export interface SummaryRow {
   aspect: string;

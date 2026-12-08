@@ -385,6 +385,28 @@ that spends latency on prose the voter must then unfold. Identical file results 
 the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
 only Changes.
 
+Each value about an agent's code links to the change it describes. After the table the judge writes
+one `Where` line per such value, a file and one line copied from that agent's base patch; the engine
+takes them off the report and keeps a link only when the line is one of that side's added or removed
+lines (`linkReport` in `arena/comparison-links.ts`). Do not take a model's place on its word: the
+patch is the only check that the file and line exist. Links count rows as `summary-columns.ts` does,
+so a link names the row the app shows. Without a usable Where line, code the value quotes stands in
+when one file of that side changed it, or several files the same line, which opens in the first;
+quoted plain words count only inside a string, since a comment can say them too. A named file must
+hold the code unless another file holds it as a whole line: a bare name could be anywhere. Never link
+an import, which opens the top of a file and shows nothing. In a replay of 15 battles, none of the
+links that landed on an import was right. In the same replay the main model linked 34 of 41 rows, and
+a blind check put 43 of its 51 links on the change their value describes; most of the rest opened
+the right change on a less telling line, such as the first line of the block.
+
+A linked value ends with a file-diff icon. It opens Files changed on that file, marks the run of
+that side's changed lines around the linked line with a bar down their edge (`summary-link.ts`), and
+brings the line a third of the way down the chat unless it already shows in the top two thirds: the
+pinned decision row covers the chat's bottom. The bar is neutral, since accent is for the one
+call to action and A and B colours never colour code. A run longer than twelve lines, such as a new
+file, marks the line alone. A link to a file Files changed does not list shows no icon. Picking a
+tab ends the link, so coming back to Files changed neither scrolls nor marks again.
+
 On the first turn the judge also returns a `Title:` line, which the engine removes from the report.
 A new chat shows its prompt's first line until that title arrives; any other workspace name stays
 (`arena-workspace-auto-name.ts`). Equal trees or a failed side request only the title. An early

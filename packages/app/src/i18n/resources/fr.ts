@@ -388,6 +388,7 @@ export const fr: TranslationResources = {
     startingPreview: "Démarrage de l’aperçu de {{agent}}",
     showDiff: "Afficher les différences de {{file}}",
     hideDiff: "Masquer les différences de {{file}}",
+    showChange: "Afficher la modification dans {{file}}",
     expandTransition: "Développer les détails de transition d’environnement",
     collapseTransition: "Réduire les détails de transition d’environnement",
     choseModel: "{{model}} choisi (agent {{side}})",

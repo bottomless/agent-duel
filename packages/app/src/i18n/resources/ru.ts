@@ -374,6 +374,7 @@ export const ru: TranslationResources = {
     startingPreview: "Запуск предпросмотра {{agent}}",
     showDiff: "Показать изменения {{file}}",
     hideDiff: "Скрыть изменения {{file}}",
+    showChange: "Показать изменение в {{file}}",
     expandTransition: "Развернуть сведения о переходе окружения",
     collapseTransition: "Свернуть сведения о переходе окружения",
     choseModel: "Выбран {{model}} (агент {{side}})",

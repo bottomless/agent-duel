@@ -313,6 +313,16 @@ const PublicRun = Schema.Struct({
   inspection: Schema.optional(Inspection),
 })
 
+// A brief's value and the changed line it is about (`comparison-links.ts`).
+const ComparisonLink = Schema.Struct({
+  row: Schema.Number,
+  side: Schema.Literals(Side),
+  file: Schema.String,
+  change: Schema.Literals(["add", "remove"]),
+  line: Schema.Number,
+  text: Schema.String,
+})
+
 export const Snapshot = Schema.Struct({
   chat: Schema.Struct({
     id: Schema.String,
@@ -384,6 +394,7 @@ export const Snapshot = Schema.Struct({
     Schema.Struct({
       state: Schema.Literals(["pending", "running", "complete", "failed"]),
       output: Schema.optional(Schema.String),
+      links: Schema.optional(Schema.Array(ComparisonLink)),
       title: Schema.optional(Schema.String),
       truncated: Schema.Boolean,
       omittedArtifacts: Schema.Array(Schema.String),

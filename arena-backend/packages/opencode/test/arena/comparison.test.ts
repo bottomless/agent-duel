@@ -884,7 +884,7 @@ test("complete computed JSON evidence makes one call without a missing-evidence 
     },
   })
   expect(calls).toBe(1)
-  expect(result.promptVersion).toBe("arena-comparison-v17")
+  expect(result.promptVersion).toBe("arena-comparison-v18")
   expect(result.truncated).toBe(false)
   expect(result.omittedArtifacts).toEqual([])
   expect(result.utilityInputManifest.every((item) => !item.truncated)).toBe(true)
@@ -988,6 +988,36 @@ test("stores the judge's report as it wrote it, whatever checks the sides ran", 
     reply: brief,
   })
   expect(result.output).toBe(brief)
+  expect(result.links).toBeUndefined()
+})
+
+test("links the brief's values to the lines the judge names, and keeps those lines off the card", async () => {
+  const { result, prompt } = await summarize({
+    userPrompt: "Retry failed uploads",
+    turnIndex: 0,
+    baseToA: gitPatch("retry(send, 3)"),
+    baseToB: gitPatch("showError()"),
+    sideA: said("Done."),
+    sideB: said("Done."),
+    hidden: new Set<string>(),
+    reply: [
+      brief,
+      "",
+      "Where 1A: `code.ts` `retry(send, 3)`",
+      "Where 1B: `code.ts` `showError()`",
+      "",
+      "Title: Retry failed uploads",
+    ].join("\n"),
+  })
+  expect(prompt).toContain("| <aspect> | <fact about A's result> | <fact about B's result> |\n\nWhere <row number>")
+  expect(result).toMatchObject({
+    output: brief,
+    title: "Retry failed uploads",
+    links: [
+      { row: 0, side: "a", file: "code.ts", change: "add", line: 1, text: "retry(send, 3)" },
+      { row: 0, side: "b", file: "code.ts", change: "add", line: 1, text: "showError()" },
+    ],
+  })
 })
 
 test("gives the judge each side's computed facts and activity, blinded", async () => {

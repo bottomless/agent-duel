@@ -15,6 +15,7 @@ import type {
   ArenaComparisonDiff,
   ArenaSide,
   ArenaSnapshot,
+  ArenaSummaryLink,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
@@ -35,6 +36,7 @@ import { VerdictBody, VerdictFold } from "./verdict-body";
 import { ArenaSegmentedSwitch } from "./segmented-switch";
 import { parseSummaryColumns } from "./summary-columns";
 import { SummaryColumnsView } from "./summary-columns-view";
+import type { ArenaReviewLink } from "./summary-link";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -44,6 +46,8 @@ function Verdict({
   pending,
   output,
   comparison,
+  links,
+  onOpenLink,
   failed,
   retrying,
   onRetry,
@@ -52,6 +56,9 @@ function Verdict({
   pending: boolean;
   output: string | null;
   comparison: ArenaSnapshot["comparison"];
+  /** The brief's values tied to a changed line of a file Files changed lists. */
+  links: readonly ArenaSummaryLink[] | undefined;
+  onOpenLink: (link: ArenaSummaryLink) => void;
   failed: boolean;
   retrying: boolean;
   onRetry: () => void;
@@ -71,7 +78,7 @@ function Verdict({
           <SummaryOmissionNotice comparison={comparison} />
           {columns ? (
             <VerdictFold turnId={turnId}>
-              <SummaryColumnsView columns={columns} />
+              <SummaryColumnsView columns={columns} links={links} onOpenLink={onOpenLink} />
             </VerdictFold>
           ) : (
             <VerdictBody turnId={turnId} output={output} />
@@ -114,6 +121,8 @@ function ChangesTab({
   openFiles,
   layout,
   waitingFor,
+  link,
+  onLinkShown,
   onToggleFile,
   onRetry,
   retrying,
@@ -128,6 +137,9 @@ function ChangesTab({
   layout: ArenaDiffLayout;
   /** The side still working while the other's result is shown. */
   waitingFor: ArenaSide | null;
+  /** The summary value's link the reader followed, which its file's diff highlights. */
+  link: ArenaReviewLink | undefined;
+  onLinkShown: (id: number) => void;
   onToggleFile: (file: string) => void;
   onRetry: () => void;
   retrying: boolean;
@@ -146,9 +158,11 @@ function ChangesTab({
         revision={revision}
         embedded
         onColumns={onColumns}
+        link={link?.file === file ? link : undefined}
+        onLinkShown={onLinkShown}
       />
     ),
-    [agentId, layout, revision, serverId, turnId, waitingFor],
+    [agentId, layout, link, onLinkShown, revision, serverId, turnId, waitingFor],
   );
   if (diff === undefined && !error) {
     return (
@@ -361,6 +375,8 @@ export function BattleReview({
   const setShownFile = useArenaReviewStore((state) => state.setShownFile);
   const openStoreFile = useArenaReviewStore((state) => state.openFile);
   const setShownTab = useArenaReviewStore((state) => state.setShownTab);
+  const openStoreLink = useArenaReviewStore((state) => state.openLink);
+  const markLinkShown = useArenaReviewStore((state) => state.markLinkShown);
   // The summary tab exists while one side works, so the voter knows the summary is coming.
   const tabs = summaryAvailable || waitingFor !== null;
   // The summary is the first tab whenever there is one; a reader's pick stands.
@@ -408,6 +424,34 @@ export function BattleReview({
     },
     [openFiles, openStoreFile, rows, setStoreFiles, turnId],
   );
+  // A link opens a file Files changed lists, or it would lead nowhere.
+  const links = useMemo(
+    () => comparison?.links?.filter((link) => rows.some((row) => row.file === link.file)),
+    [comparison?.links, rows],
+  );
+  // A value's link shows its change in Files changed. The files the reader opened stay open; until
+  // they open one, the linked file opens alone rather than below the card's default.
+  const openLink = useCallback(
+    (link: ArenaSummaryLink) => {
+      const frame = frameRef.current;
+      if (isWeb && frame instanceof HTMLElement) holdStreamPosition?.(frame);
+      let files: readonly string[] = [link.file];
+      if (chosen.files !== undefined && openFiles.length > 0) {
+        files = openFiles.includes(link.file) ? openFiles : [...openFiles, link.file];
+      }
+      openStoreLink(turnId, link, files);
+      openStoreFile(
+        turnId,
+        link.file,
+        rows.findIndex((row) => row.file === link.file),
+      );
+    },
+    [chosen.files, holdStreamPosition, openFiles, openStoreFile, openStoreLink, rows, turnId],
+  );
+  const onLinkShown = useCallback(
+    (id: number) => markLinkShown(turnId, id),
+    [markLinkShown, turnId],
+  );
   const { onLayout, width } = useContainerWidth();
   const measured = width > 0 ? width : null;
   const layout = useArenaDiffLayout(agentId, measured);
@@ -449,6 +493,8 @@ export function BattleReview({
         pending={summaryPending}
         output={comparison?.output ?? null}
         comparison={comparison}
+        links={links}
+        onOpenLink={openLink}
         failed={summaryFailed}
         retrying={retrying}
         onRetry={onRetry}
@@ -466,6 +512,8 @@ export function BattleReview({
         openFiles={openFiles}
         layout={layout}
         waitingFor={waitingFor}
+        link={chosen.link}
+        onLinkShown={onLinkShown}
         onToggleFile={onToggleFile}
         onRetry={onRetryDiff}
         retrying={retryingDiff}

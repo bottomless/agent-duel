@@ -831,6 +831,22 @@ export type ArtifactDocument = {
   readonly createdAt: Date
 }
 
+/**
+ * One value of the brief's table and the line it is about: an added or removed line in that side's
+ * base patch, never anywhere else (`comparison-links.ts`).
+ */
+export type ComparisonLink = {
+  /** The table row, from 0, in the order the app shows the rows. */
+  readonly row: number
+  readonly side: Side
+  readonly file: string
+  readonly change: "add" | "remove"
+  /** An added line's number in that side's file; a removed line's in the base. */
+  readonly line: number
+  /** The line as the patch has it, so the app can still find it where its own diff numbers lines otherwise. */
+  readonly text: string
+}
+
 export type ComparisonDocument = {
   readonly _id: Identifier
   readonly turnID: Identifier
@@ -855,6 +871,8 @@ export type ComparisonDocument = {
   /** Set when no report was written because a side failed; the record then only names the chat. */
   readonly skipReason?: "failed_side"
   output?: string
+  /** The changed lines the brief's values are about, which the app opens from the summary. */
+  links?: ReadonlyArray<ComparisonLink>
   /** The chat's name, which only the first turn's comparison writes. */
   title?: string
   usage?: UsageTotals

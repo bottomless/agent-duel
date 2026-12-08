@@ -368,6 +368,7 @@ export const zhCN: TranslationResources = {
     startingPreview: "正在启动 {{agent}} 预览",
     showDiff: "显示 {{file}} 的差异",
     hideDiff: "隐藏 {{file}} 的差异",
+    showChange: "显示 {{file}} 中的更改",
     expandTransition: "展开环境转换详情",
     collapseTransition: "收起环境转换详情",
     choseModel: "已选择 {{model}}（智能体 {{side}}）",

@@ -381,6 +381,7 @@ export const ptBR: TranslationResources = {
     startingPreview: "Iniciando prévia de {{agent}}",
     showDiff: "Mostrar diff de {{file}}",
     hideDiff: "Ocultar diff de {{file}}",
+    showChange: "Mostrar a alteração em {{file}}",
     expandTransition: "Expandir detalhes da transição de ambiente",
     collapseTransition: "Recolher detalhes da transição de ambiente",
     choseModel: "Escolhido {{model}} (agente {{side}})",
