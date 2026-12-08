@@ -37,6 +37,7 @@ vi.mock("./file-diff-query", async () =>
   (await import("./review-fixtures.test-helpers")).fileDiffQueryStandIn(),
 );
 
+import { HoldStreamPositionProvider, type HoldStreamPosition } from "@/agent-stream/hold-position";
 import { BattleReview } from "./battle-review";
 import { useArenaReviewStore } from "./review-state";
 import { useArenaDiffLayoutStore } from "./diff-layout";
@@ -105,27 +106,36 @@ function render(input: {
   onOpenInPanel?: (file: string | null) => void;
   diff?: ReturnType<typeof shortConflict>;
   comparison?: typeof COMPARISON;
+  /** The chat's position hold, as its transcript provides it. */
+  hold?: HoldStreamPosition;
 }) {
   const diff = input.diff ?? shortConflict();
+  const review = (
+    <BattleReview
+      serverId="server-1"
+      agentId="agent-1"
+      turnId="turn-1"
+      summaryAvailable={input.summaryAvailable}
+      summaryPending={false}
+      summaryFailed={false}
+      waitingFor={input.waitingFor ?? null}
+      comparison={input.comparison ?? COMPARISON}
+      retrying={false}
+      onRetry={NOOP}
+      onRetryDiff={NOOP}
+      retryingDiff={false}
+      diff={diff}
+      diffError={null}
+      rows={arenaChangesRows(diff)}
+    />
+  );
   act(() => {
     root.render(
-      <BattleReview
-        serverId="server-1"
-        agentId="agent-1"
-        turnId="turn-1"
-        summaryAvailable={input.summaryAvailable}
-        summaryPending={false}
-        summaryFailed={false}
-        waitingFor={input.waitingFor ?? null}
-        comparison={input.comparison ?? COMPARISON}
-        retrying={false}
-        onRetry={NOOP}
-        onRetryDiff={NOOP}
-        retryingDiff={false}
-        diff={diff}
-        diffError={null}
-        rows={arenaChangesRows(diff)}
-      />,
+      input.hold ? (
+        <HoldStreamPositionProvider value={input.hold}>{review}</HoldStreamPositionProvider>
+      ) : (
+        review
+      ),
     );
   });
 }
@@ -251,6 +261,22 @@ describe("BattleReview", () => {
     });
     expect(byTestId("arena-verdict-more")).toBeNull();
     expect(container.textContent).toContain("The judge's report");
+  });
+
+  it("holds the summary where it is as it unfolds, so the rest opens below it", () => {
+    let foldedWhenHeld: boolean | null = null;
+    const hold = vi.fn<HoldStreamPosition>(() => {
+      foldedWhenHeld = byTestId("arena-verdict-more") !== null;
+    });
+    render({ summaryAvailable: true, hold });
+    layoutProse(900);
+    act(() => {
+      fireEvent.click(byTestId("arena-verdict-more") as HTMLElement);
+    });
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(hold).toHaveBeenCalledWith(byTestId("arena-verdict-body"));
+    expect(foldedWhenHeld).toBe(true);
+    expect(byTestId("arena-verdict-more")).toBeNull();
   });
 
   it("folds a long report laid out on the answers' columns the same way", () => {

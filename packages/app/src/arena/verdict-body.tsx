@@ -1,7 +1,8 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
@@ -51,7 +52,15 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   const setVerdictFolded = useArenaReviewStore((state) => state.setVerdictFolded);
   const full = useArenaReviewState(turnId).verdictExpanded === true;
   const [proseHeight, setProseHeight] = useState<number | null>(null);
-  const showAll = useCallback(() => setVerdictExpanded(turnId, true), [setVerdictExpanded, turnId]);
+  // The summary holds its place as it unfolds. With the chat at its end, the extra height would
+  // push the text up instead, and the summary's bottom edge would move down by only the button.
+  const bodyRef = useRef<View>(null);
+  const holdStreamPosition = useHoldStreamPosition();
+  const showAll = useCallback(() => {
+    const body = bodyRef.current;
+    if (isWeb && body instanceof HTMLElement) holdStreamPosition?.(body);
+    setVerdictExpanded(turnId, true);
+  }, [holdStreamPosition, setVerdictExpanded, turnId]);
   const onProseLayout = useCallback((event: LayoutChangeEvent) => {
     setProseHeight(event.nativeEvent.layout.height);
   }, []);
@@ -66,7 +75,7 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   // long report never shows tall for a frame before it folds.
   const capped = !full && (proseHeight === null || folded);
   return (
-    <View style={styles.body} testID="arena-verdict-body">
+    <View ref={bodyRef} collapsable={false} style={styles.body} testID="arena-verdict-body">
       <View style={capped ? styles.folded : null}>
         {/* The prose keeps its natural height and the fold clips it; a bare
             max-height would let flex shrink every block until they overlap. */}

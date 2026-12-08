@@ -298,7 +298,7 @@ review page. A capped box inside the chat made two scrolls to manage. Instead th
 sticks under the pane headings while its diff is in view, and the diff's header with Expand and
 Back sticks under the row (`sticky-top.ts`). Nothing between them and the chat may clip with
 `overflow: hidden`, which stops sticking; use `clip`. Anything that changes the review's height
-(a row, a tab, the layout, Expand and Back, unfolded lines) holds its place first
+(a row, a tab, the layout, Expand and Back, unfolded lines, `Show full summary`) holds its place first
 (`useHoldStreamPosition`): at the chat's end the chat follows its output, which now means the bottom
 of a long diff. Review telemetry's scroll depth measures each open diff against the chat's height,
 and counts only scrolls that follow the reader's input, since the chat also scrolls on its own. The
