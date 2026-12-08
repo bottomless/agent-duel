@@ -42,6 +42,7 @@ describe("keptEntries", () => {
       "worktrees/_spares/spare-1/a.ts",
       "worktrees/.trash/old/a.ts",
       "worktrees/.staging/s/a.ts",
+      "worktrees/.owners/0123456789abcdef",
       "worktrees/abcd1234/a.ts",
     ])
     expect((await keptEntries(tmp.path)).sort()).toEqual(["notes.txt", "worktrees/abcd1234"])
@@ -49,6 +50,7 @@ describe("keptEntries", () => {
       [
         ".eslintrc.json",
         "clone-probe-1",
+        path.join("worktrees", ".owners"),
         path.join("worktrees", ".staging"),
         path.join("worktrees", ".trash"),
         path.join("worktrees", "0123456789abcdef"),

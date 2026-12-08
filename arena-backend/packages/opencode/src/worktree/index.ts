@@ -311,6 +311,11 @@ export interface Interface {
    * the mass-delete prompt before the move resumed.
    */
   readonly keepDeletesHeld: (directory: string) => Effect.Effect<void>
+  /**
+   * End `keepDeletesHeld` for `directory`, once Windows places its checkout outside every sync
+   * root: held there, every tree it discards waits in a trash nothing sweeps.
+   */
+  readonly releaseDeletesHeld: (directory: string) => Effect.Effect<void>
   readonly create: (input?: CreateInput) => Effect.Effect<Info, Error>
   readonly list: () => Effect.Effect<(Omit<Info, "branch"> & { branch?: string })[], Error>
   readonly remove: (input: RemoveInput) => Effect.Effect<boolean, Error>
@@ -1033,6 +1038,7 @@ export const layer: Layer.Layer<
       return false
     }
     const keepDeletesHeld = (directory: string) => Effect.sync(() => void keptHeld.add(heldKey(directory)))
+    const releaseDeletesHeld = (directory: string) => Effect.sync(() => void keptHeld.delete(heldKey(directory)))
 
     const holdingDeletes =
       (directory: string) =>
@@ -2066,6 +2072,7 @@ export const layer: Layer.Layer<
       drainTrash: drainTrashAt,
       holdingDeletes,
       keepDeletesHeld,
+      releaseDeletesHeld,
       createFromInfo: (info, command) => inCurrentDirectory(createFromInfo(info, command)),
       createFromInfoAt: (info, ref, command, options) =>
         inCurrentDirectory(createFromInfoAt(info, ref, command, options)),

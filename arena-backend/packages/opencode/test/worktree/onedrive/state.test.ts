@@ -40,7 +40,7 @@ describe("OneDriveLocalState", () => {
     const pc = await machine(tmp.path)
     const checkout = path.join(tmp.path, "elsewhere")
     await mkdir(checkout)
-    expect(await pc.state.ensure(checkout)).toEqual({ kind: "outside" })
+    expect(await pc.state.ensure(checkout)).toEqual({ kind: "outside", notSynced: true })
     expect(fallbackStatePath(checkout, pc.fallbackRoot)).toBeUndefined()
     expect(await pc.state.projects()).toEqual([])
   })
@@ -79,7 +79,7 @@ describe("OneDriveLocalState", () => {
     expect(pc.asked).toEqual([target])
   })
 
-  test("leaves the checkout alone without the Cloud Files API", async () => {
+  test("leaves the checkout alone off Windows", async () => {
     await using tmp = await tempDirectory()
     const checkout = path.join(tmp.path, "OneDrive", "app")
     await mkdir(checkout, { recursive: true })
@@ -154,7 +154,18 @@ describe("OneDriveLocalState", () => {
       { path: `${oneDrive} - Contoso`, provider: "OneDrive" },
     ])
     await mkdir(path.join(pc.checkout, ".agent-duel"))
-    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "outside" })
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "outside", notSynced: true })
+    expect(await pc.state.projects()).toEqual([])
+  })
+
+  test("forgets a recorded checkout once Windows places it outside every sync root", async () => {
+    await using tmp = await tempDirectory()
+    const pc = await unsure(tmp.path, [{ kind: "synced", provider: "OneDrive - Personal" }])
+    await mkdir(path.join(pc.checkout, ".agent-duel"))
+    expect((await pc.state.ensure(pc.checkout)).kind).toBe("needs-migration")
+    expect((await pc.state.projects())[0]?.state).toBe("syncing")
+    // OneDrive unlinked before the move: the record would hold deletes there at every start.
+    expect(await pc.state.ensure(pc.checkout)).toEqual({ kind: "outside", notSynced: true })
     expect(await pc.state.projects()).toEqual([])
   })
 

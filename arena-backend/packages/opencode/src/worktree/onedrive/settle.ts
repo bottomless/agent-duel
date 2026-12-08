@@ -18,6 +18,9 @@ export const realPoll: Poll = {
  * or deleted there brings them back, empty, under the old name (seen 2026-12-02). A deleted folder
  * leaves nothing to look at and does not take its parent out of sync, so the quiet time is what
  * covers deletes. Folders only: a battle's worktrees hold too many files to read on every poll.
+ *
+ * A walk stops at the first folder not in sync, and the next waits at least as long as the last
+ * walk took: a `.agent-duel` with a few chats' `node_modules` holds tens of thousands of folders.
  */
 export async function waitForTreeSettled(
   root: string,
@@ -34,25 +37,27 @@ export async function waitForTreeSettled(
   const quietMs = options.quietMs ?? 5_000
   let quietSince: number | undefined
   for (;;) {
-    const folders = await foldersIn(root)
+    const started = poll.now()
+    const inSync = await treeInSync(root, placeholder)
     const now = poll.now()
-    if (folders.every((folder) => placeholder(folder)?.inSync === 1)) {
+    if (inSync) {
       quietSince ??= now
       if (now - quietSince >= quietMs) return true
     } else quietSince = undefined
     if (now >= deadline) return false
-    await poll.sleep(options.pollMs ?? 1_000)
+    await poll.sleep(Math.max(options.pollMs ?? 1_000, now - started))
   }
 }
 
-/** `root` and every folder below it. Links are not followed. */
-async function foldersIn(root: string) {
-  const found = [root]
-  for (let index = 0; index < found.length; index++) {
-    const directory = found[index]!
+/** Whether `root` and every folder below it are in sync. Links are not followed. */
+async function treeInSync(root: string, placeholder: (path: string) => PlaceholderState | undefined) {
+  const pending = [root]
+  for (let index = 0; index < pending.length; index++) {
+    const directory = pending[index]!
+    if (placeholder(directory)?.inSync !== 1) return false
     for (const entry of await readdir(directory, { withFileTypes: true }).catch(() => [])) {
-      if (entry.isDirectory() && !entry.isSymbolicLink()) found.push(path.join(directory, entry.name))
+      if (entry.isDirectory() && !entry.isSymbolicLink()) pending.push(path.join(directory, entry.name))
     }
   }
-  return found
+  return true
 }

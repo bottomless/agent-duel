@@ -30,8 +30,11 @@ import { windowsNative, type RegisteredSyncRoot, type SyncRootState } from "./na
  * first, which only the Arena service can do, so the service drives `migration.ts` itself.
  */
 export type EnsureOutcome =
-  /** Not under a sync root, or not on Windows: nothing to do. */
-  | { readonly kind: "outside" }
+  /**
+   * Not under a sync root, not on Windows, or not there: nothing to do. `notSynced` when Windows
+   * placed it outside every sync root, which also drops a record an earlier answer left.
+   */
+  | { readonly kind: "outside"; readonly notSynced?: true }
   | { readonly kind: "fallback" }
   /** A `.agent-duel` is already in the checkout. The service moves it once the checkout is idle. */
   | { readonly kind: "needs-migration"; readonly provider: string }
@@ -61,7 +64,7 @@ type Persisted = {
 }
 
 export type OneDriveDependencies = {
-  /** Undefined off Windows or without the Cloud Files API. */
+  /** Undefined off Windows; `unknown` on a Windows that cannot say. */
   readonly syncRoot: (path: string) => Promise<SyncRootState | undefined>
   /** The sync roots registered for Explorer; undefined, or left out, when they cannot be read. */
   readonly registeredSyncRoots?: () => Promise<readonly RegisteredSyncRoot[] | undefined>
@@ -127,12 +130,20 @@ export class OneDriveLocalState {
   async #ensure(checkout: string): Promise<EnsureOutcome> {
     if (fallbackStatePath(checkout, this.#deps.fallbackRoot)) return { kind: "fallback" }
     if (!this.#deps.fallbackRoot) return { kind: "outside" }
-    // The real path: a junction or a subst drive can lead into a sync root.
-    const real = await realpath(checkout).catch((error: unknown) => {
-      throw new CheckoutMissing(String(error))
+    // The real path: a junction or a subst drive can lead into a sync root. Only a checkout that is
+    // not there counts as missing; any other failure leaves its place unknown.
+    const real = await realpath(checkout).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") throw new CheckoutMissing(String(error))
+      throw error
     })
     const root = await this.#placement(real)
-    if (!root || root.kind === "not-synced") return { kind: "outside" }
+    if (!root) return { kind: "outside" }
+    if (root.kind === "not-synced") {
+      // A checkout recorded while synced and no longer is: OneDrive unlinked, or the folder left
+      // its sync. Its record would hold deletes in its `.agent-duel` at every start.
+      await this.#forgetProject(checkout)
+      return { kind: "outside", notSynced: true }
+    }
     const present = await exists(path.join(checkout, LOCAL_STATE_DIRNAME))
     if (root.kind === "unknown") {
       // Neither source can say. An existing state can't stay in place, which could be OneDrive, and
@@ -191,15 +202,21 @@ export class OneDriveLocalState {
   }
 
   async #recordProject(checkout: string, provider: string, state: ProjectState) {
-    // Windows paths are case-insensitive and take either separator.
-    const key = path.win32
-      .resolve(checkout)
-      .replace(/[\\/]+$/, "")
-      .toLowerCase()
+    const key = recordKey(checkout)
     await this.#update((current) => ({
       ...current,
       projects: { ...current.projects, [key]: { checkout, provider, state } },
     }))
+  }
+
+  /** Drop the checkout's record, if it has one; no write otherwise. */
+  async #forgetProject(checkout: string) {
+    const key = recordKey(checkout)
+    if (!(key in (await this.#read()).projects)) return
+    await this.#update((current) => {
+      const { [key]: _, ...projects } = current.projects
+      return { ...current, projects }
+    })
   }
 
   async #read(): Promise<Persisted> {
@@ -234,6 +251,14 @@ export class OneDriveLocalState {
   }
 }
 
+/** A record's key: Windows paths are case-insensitive and take either separator. */
+function recordKey(checkout: string) {
+  return path.win32
+    .resolve(checkout)
+    .replace(/[\\/]+$/, "")
+    .toLowerCase()
+}
+
 async function exists(target: string) {
   return stat(target).then(
     () => true,
@@ -252,7 +277,12 @@ async function within(target: string, root: string) {
 export function systemOneDriveLocalState(log?: OneDriveDependencies["log"]) {
   const root = fallbackRoot()
   return new OneDriveLocalState({
-    syncRoot: async (target) => (await windowsNative())?.syncRoot(target),
+    syncRoot: async (target) => {
+      if (process.platform !== "win32") return undefined
+      // Bindings that did not load, or a Windows without the Cloud Files API, cannot say. That is
+      // unknown, never outside: the registered sync roots answer next.
+      return (await windowsNative())?.syncRoot(target) ?? { kind: "unknown", hresult: 0 }
+    },
     registeredSyncRoots: async () => (await windowsNative())?.registeredSyncRoots(),
     stateFile: root && process.platform === "win32" ? path.join(path.dirname(root), "onedrive.json") : undefined,
     fallbackRoot: root,

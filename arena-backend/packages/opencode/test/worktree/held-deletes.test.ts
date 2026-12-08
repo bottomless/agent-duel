@@ -92,4 +92,23 @@ describe("Worktree.holdingDeletes", () => {
 
     expect(readdirSync(path.join(chat, ".trash"))).toEqual(["generation-1-a-dead"])
   })
+
+  test("sweeps again once the checkout is no longer synced and the hold is released", async () => {
+    const { state, chat } = chatWithTrash()
+
+    const during = await run(
+      Effect.gen(function* () {
+        const svc = yield* Worktree.Service
+        yield* svc.keepDeletesHeld(state)
+        yield* svc.drainTrash(chat)
+        const during = readdirSync(path.join(chat, ".trash"))
+        yield* svc.releaseDeletesHeld(process.platform === "win32" ? state.toUpperCase() : state)
+        yield* svc.drainTrash(chat)
+        return during
+      }),
+    )
+
+    expect(during).toEqual(["generation-1-a-dead"])
+    expect(readdirSync(path.join(chat, ".trash"))).toEqual([])
+  })
 })

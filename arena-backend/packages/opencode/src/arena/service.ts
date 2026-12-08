@@ -69,6 +69,7 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
+import * as LocalStateMove from "./local-state-move"
 import {
   checkoutStatePath,
   LOCAL_STATE_DIRNAME,
@@ -428,17 +429,14 @@ export class ArenaSideClosingError extends Error {
 /**
  * A send refused because its checkout's `.agent-duel` is still in OneDrive and could not move out
  * first. Battling there fails to set up worktrees and churns the folder OneDrive syncs. `reason` is
- * why the move was postponed (`moveToFallback`, `releaseCheckoutState`).
+ * why the move was postponed (`moveToFallback`, `releaseCheckoutState`), for the log; `detail`
+ * tells the person what frees it (`local-state-move.ts`).
  */
 export class LocalStateMovingError extends Error {
-  constructor(readonly reason: string) {
-    const detail = reason.startsWith("OneDrive is still syncing")
-      ? "OneDrive is still syncing that folder. Send again in a minute or two."
-      : reason === "the app shows a chat"
-        ? "Another chat in this project is open. Close it and send again."
-        : reason.startsWith("a chat is") || reason.startsWith("a send") || reason === "an agent is working"
-          ? "Another chat in this project is still working. Send again once it finishes."
-          : "The move failed, and Agent Duel tries it again every few minutes. Send again later."
+  constructor(
+    readonly reason: string,
+    detail = LocalStateMove.postponedDetail(reason),
+  ) {
     super(`Agent Duel can't start a battle until it moves this project's .agent-duel folder out of OneDrive. ${detail}`)
     this.name = "LocalStateMovingError"
   }
@@ -967,10 +965,12 @@ const PROJECT_PREWARM_WAIT_MS = 30_000
 const LOCAL_STATE_MOVE_RETRY_MS = 2 * 60_000
 /**
  * The longest a send waits for OneDrive to finish syncing a `.agent-duel` it is about to move; the
- * rename after it takes moments. Past it the battle runs in the synced folder and the move is tried
- * again later.
+ * rename after it takes moments. Past it the send is refused (`LocalStateMovingError`) and the move
+ * is tried again every `LOCAL_STATE_MOVE_RETRY_MS`.
  */
 const SEND_MOVE_SETTLE_TIMEOUT_MS = 15_000
+/** A try at moving a checkout's `.agent-duel`: `reason` for the log, `detail` for a refused send. */
+type LocalStateMoveResult = { readonly done: boolean; readonly reason: string; readonly detail?: string }
 
 /**
  * Whether a repository keeps a spare pair for its next new chat (`ensureProjectSpares`). On by
@@ -8702,7 +8702,8 @@ export const layer: Layer.Layer<
           if (warmRecordsOf(chat, turns).some((record) => record.state === "pending")) {
             return kept("its worktrees are being prepared")
           }
-          if (chat.retainedWinner) {
+          // A send takes over the chat's retained winner whatever it holds (`consumeRetainedWinner`).
+          if (chat.retainedWinner && !sending) {
             const retained = yield* promise(() => store.run(chat.retainedWinner!.runID))
             const present = retained && !retained.worktreeRemovedAt
             if (!retained || (present && !(yield* retainedRunMatchesResult(retained)))) {
@@ -9414,6 +9415,13 @@ export const layer: Layer.Layer<
     const holdSyncedState = (root: string) => worktrees.keepDeletesHeld(join(root, LOCAL_STATE_DIRNAME))
 
     /**
+     * A checkout Windows now places outside every sync root, its record gone: deletes held there
+     * since startup would leave every tree it discards in a trash nothing sweeps.
+     */
+    const releaseUnsyncedState = (root: string, outcome: { readonly notSynced?: true }) =>
+      outcome.notSynced ? worktrees.releaseDeletesHeld(join(root, LOCAL_STATE_DIRNAME)) : Effect.void
+
+    /**
      * Whether the checkout's state is still in a `.agent-duel` OneDrive syncs, waiting to move, or
      * may be. Warm pairs and spares are not built there: battles never start there, and the move
      * would release them again.
@@ -9432,18 +9440,21 @@ export const layer: Layer.Layer<
      */
     const ensureLocalState = Effect.fnUntraced(function* (root: string, sending?: string) {
       const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
-      if (outcome.kind !== "outside") yield* holdSyncedState(root)
+      if (outcome.kind === "outside") yield* releaseUnsyncedState(root, outcome)
+      else yield* holdSyncedState(root)
       if (outcome.kind === "undecided" && sending)
         return yield* Effect.fail(new LocalStateUndecidedError(outcome.reason))
       if (outcome.kind === "needs-migration") {
-        const moved = sending
+        const moved: LocalStateMoveResult | undefined = sending
           ? yield* moveLocalState(root, { sending, settleTimeoutMs: SEND_MOVE_SETTLE_TIMEOUT_MS }).pipe(
-              Effect.catchCause((cause) => Effect.succeed({ done: false, reason: Cause.pretty(cause) })),
+              Effect.catchCause((cause) =>
+                Effect.succeed<LocalStateMoveResult>({ done: false, reason: Cause.pretty(cause) }),
+              ),
               Effect.tap((result) => Effect.logInfo("Arena OneDrive state move before a send", { root, ...result })),
             )
           : undefined
         if (!moved?.done) yield* scheduleLocalStateMove(root)
-        if (moved && !moved.done) return yield* Effect.fail(new LocalStateMovingError(moved.reason ?? ""))
+        if (moved && !moved.done) return yield* Effect.fail(new LocalStateMovingError(moved.reason, moved.detail))
       }
       if (outcome.kind === "fallback") yield* moveFallbackLeftovers(root)
       return outcome
@@ -9472,6 +9483,8 @@ export const layer: Layer.Layer<
      * so a busy chat leaves the others warm. The app shows the `sending` chat because the user is
      * sending to it; its battle builds what it needs again, so that alone does not hold it.
      * Runs with the checkout's deletes held, so what it gives up waits in trashes for the move.
+     * A chat that holds it is named in `detail`, with what frees it: a battle waiting for a vote
+     * holds the move until the vote.
      */
     const releaseCheckoutState = Effect.fnUntraced(function* (store: Store, root: string, sending?: string) {
       const identity = directoryIdentity(root)
@@ -9479,18 +9492,45 @@ export const layer: Layer.Layer<
         (chat) =>
           chat.status !== "archived" && !chat.checkoutEvicted && directoryIdentity(chat.repository.root) === identity,
       )
-      for (const chat of chats) {
-        if (chat.status === "failed") continue
-        if (chat.status !== "ready" || chat.activeTurnID) return { released: false, reason: `a chat is ${chat.status}` }
+      const held = (chat: ChatDocument, reason: string, detail: (label: string) => string) =>
+        chatLabelOf(store, chat).pipe(
+          Effect.map((label) => ({ released: false, reason, detail: detail(label) }) as const),
+        )
+      for (const candidate of chats) {
+        if (candidate.status === "failed") continue
+        // A chat blocked once its checkout looked unavailable stays so until looked at again; the
+        // checkout is here, being moved.
+        const chat =
+          candidate.status === "blocked" ? yield* reconcileCanonicalAvailability(store, candidate) : candidate
+        if (chat.status === "blocked") {
+          return yield* held(chat, "a chat is blocked", (label) =>
+            LocalStateMove.blockedDetail(label, chat.blockedReason),
+          )
+        }
+        if (chat.status !== "ready" || chat.activeTurnID) {
+          const turn = chat.activeTurnID ? yield* promise(() => store.turn(chat.activeTurnID!)) : undefined
+          return yield* held(chat, `a chat is ${chat.status}${turn ? ` (${turn.state})` : ""}`, (label) =>
+            LocalStateMove.battleDetail(label, turn?.state),
+          )
+        }
         if (chat._id !== sending && watchedChats.has(chat._id))
-          return { released: false, reason: "the app shows a chat" }
-        if (waitingStarts.has(chat._id)) return { released: false, reason: "a send is waiting" }
-        if (activeNormalTurns.active(chat.canonicalSessionID)) return { released: false, reason: "an agent is working" }
+          return yield* held(chat, "the app shows a chat", (label) =>
+            LocalStateMove.keptDetail(label, "the app shows the chat"),
+          )
+        if (waitingStarts.has(chat._id))
+          return yield* held(chat, "a send is waiting", (label) =>
+            LocalStateMove.keptDetail(label, "a send to the chat is waiting"),
+          )
+        if (activeNormalTurns.active(chat.canonicalSessionID))
+          return yield* held(chat, "an agent is working", (label) =>
+            LocalStateMove.keptDetail(label, "the chat's agent is working"),
+          )
       }
       for (const chat of chats) {
         if (chat.status === "failed") continue
         const outcome = yield* releaseChatEnvironments(store, chat._id, true, chat._id === sending, true)
-        if (outcome.kind === "kept") return { released: false, reason: outcome.reason }
+        if (outcome.kind === "kept")
+          return yield* held(chat, outcome.reason, (label) => LocalStateMove.keptDetail(label, outcome.reason))
       }
       const spares = projectSpareState(store)
       const build = spares.builds.get(identity)
@@ -9499,8 +9539,17 @@ export const layer: Layer.Layer<
       for (const directory of spares.ready.get(identity) ?? []) yield* retireSlot(owner, directory).pipe(Effect.ignore)
       spares.ready.delete(identity)
       spares.cleared.delete(identity)
-      return { released: true, reason: undefined }
+      return { released: true } as const
     })
+
+    /** A chat as a refusal names it: by its latest battle's prompt (`LocalStateMove.chatLabel`). */
+    const chatLabelOf = (store: Store, chat: ChatDocument) =>
+      promise(() => store.turnsForChat(chat._id)).pipe(
+        Effect.map((turns) =>
+          LocalStateMove.chatLabel(turns.toSorted((a, b) => b.turnIndex - a.turnIndex)[0]?.userPrompt),
+        ),
+        Effect.catchCause(() => Effect.succeed(LocalStateMove.chatLabel(undefined))),
+      )
 
     /**
      * Move a checkout's `.agent-duel` out of OneDrive's sync, to the fallback (`moveToFallback`).
@@ -9520,14 +9569,17 @@ export const layer: Layer.Layer<
     const moveLocalStateUnlocked = Effect.fnUntraced(function* (
       root: string,
       options: { sending?: string; settleTimeoutMs?: number },
-    ) {
+    ): Effect.fn.Return<LocalStateMoveResult, Error> {
       const store = yield* available()
       const files = yield* Effect.promise(() => windowsNative())
       if (!files) return { done: true, reason: "not Windows" }
       // Asked again before every try: a checkout Windows now places outside every sync root has
       // nothing to move, and its chats keep their worktrees.
-      if ((yield* Effect.promise(() => oneDrive.ensure(root))).kind === "outside")
+      const outcome = yield* Effect.promise(() => oneDrive.ensure(root))
+      if (outcome.kind === "outside") {
+        yield* releaseUnsyncedState(root, outcome)
         return { done: true, reason: "not synced" }
+      }
       const present = yield* Effect.promise(() =>
         lstat(join(root, LOCAL_STATE_DIRNAME)).then(
           () => true,
@@ -9547,7 +9599,8 @@ export const layer: Layer.Layer<
           // nothing uses: its chats' worktrees are in the fallback and stay.
           if (!fallbackStatePath(root)) {
             const released = yield* releaseCheckoutState(store, root, options.sending)
-            if (!released.released) return { kind: "postponed", reason: released.reason } as const
+            if (!released.released)
+              return { kind: "postponed", reason: released.reason, detail: released.detail } as const
           }
           const commonGitDir = yield* canonicalCommonDir({
             _id: `project:${directoryIdentity(root)}`,
@@ -9561,7 +9614,8 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      if (moved.kind === "postponed") return { done: false, reason: moved.reason }
+      if (moved.kind === "postponed")
+        return { done: false, reason: moved.reason, ...("detail" in moved ? { detail: moved.detail } : {}) }
       const provider = (yield* Effect.promise(() => oneDrive.projects())).find(
         (project) => directoryIdentity(project.checkout) === directoryIdentity(root),
       )?.provider

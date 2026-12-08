@@ -21,8 +21,13 @@ export const OLD_COPY_PREFIX = OLD_LOCAL_STATE_PREFIX
  */
 export const OLD_COPY_EXCLUDE = `/${OLD_LOCAL_STATE_PREFIX}[0-9]*/`
 
-/** What lives directly under `.agent-duel/worktrees` and can be built again. */
-const REBUILDABLE_POOL_ENTRY = /^(?:[0-9a-f]{16}|_spares|\.trash|\.staging)$/
+/**
+ * What lives directly under `.agent-duel/worktrees` and can be built again: chats' pools, spares,
+ * trashes, staged clones, and the pools' owner markers (`POOL_OWNERS_DIRNAME` in
+ * `arena/orphan-pools.ts`). An entry missing here counts as the user's: a move leaves it in OneDrive
+ * and the orphan sweep never deletes its fallback.
+ */
+const REBUILDABLE_POOL_ENTRY = /^(?:[0-9a-f]{16}|_spares|\.trash|\.staging|\.owners)$/
 /** What lives directly under `.agent-duel` and can be built again. */
 const REBUILDABLE_STATE_ENTRY = /^(?:worktrees|\.eslintrc\.json|clone-probe-.*)$/
 

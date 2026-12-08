@@ -738,14 +738,24 @@ outside OneDrive. Outside, OneDrive does nothing at all.
   that already holds a `.agent-duel` can neither stay, since it may be in OneDrive, nor move, since a
   move waits for placeholder states a folder outside a sync root never reports. Its sends are refused
   (`LocalStateUndecidedError`) and asked again each time, and so are those of a synced checkout whose
-  state cannot be pointed at the fallback. A failed check never counts as outside a sync root.
+  state cannot be pointed at the fallback. A failed check never counts as outside a sync root:
+  bindings that did not load, and a `realpath` failure other than a missing checkout, are unknown.
+  A recorded checkout Windows later places outside every sync root (OneDrive unlinked) loses its
+  record and its held deletes, or every tree it discarded would wait in a trash nothing sweeps.
 - **Migration.** A checkout that already holds a `.agent-duel` keeps syncing it until it is moved.
   Git fails to set up a battle's worktrees in a synced pool (`Contestant worktree does not match
 snapshot`, both first battles in testing), so a send moves the folder before its battle and waits,
-  giving OneDrive 15 s to settle. A send the move cannot finish for is refused with why
-  (`LocalStateMovingError`), and the move is retried every 2 min: OneDrive still syncing the folder,
-  or another chat in the checkout busy or open in the app. Each try asks Windows again and stops for
-  a checkout no longer under a sync root. Warm pairs and spares are not built in a
+  giving OneDrive 15 s to settle. A send the move cannot finish for is refused, and the move is
+  retried every 2 min: OneDrive still syncing the folder, or another chat in the checkout busy or
+  open in the app. The rename takes every chat's pool along, so a battle waiting for its vote holds
+  the move until the vote. The refusal (`LocalStateMovingError`) names the chat that holds it and
+  what frees it (`src/arena/local-state-move.ts`): "still working" left people waiting on a
+  battle that waited for them. It names the chat by its latest battle's prompt: the sidebar's title
+  lives in the daemon, which may retitle a chat after its first prompt, and the engine's canonical
+  sessions have no title. A chat blocked once its checkout looked unavailable is looked at
+  again first, and the sending chat's own retained winner does not hold the move, since the send
+  takes it over anyway. Each try asks Windows again and stops for a checkout no longer under a sync
+  root. Warm pairs and spares are not built in a
   synced state either. Once no battle is running in the checkout, the engine releases its chats and
   spares without deleting anything: their worktrees are only renamed into trashes in the folder, and
   the move takes them along. A release deletes at full speed, over a thousand items in seconds,
@@ -755,9 +765,14 @@ snapshot`, both first battles in testing), so a send moves the folder before its
   trashes behind, and the next start's sweep deleted them. A release or archive there waits its
   10 s for an empty trash and goes on. The engine then waits until every folder in the tree has read
   in sync for 5 s: renamed while OneDrive still works through recent deletes, folders come back
-  empty under the old name. It then writes the record and renames the folder to
+  empty under the old name. A walk stops at the first folder out of sync and the next waits as long
+  as it took, since a pool with `node_modules` holds tens of thousands of folders. It then writes
+  the record and renames the folder to
   `.agent-duel-old-<ms>`. When the folder holds the user's own New worktree worktrees, those stay
-  where they are and only Arena's rebuildable pool is moved aside, one entry at a time. A listing
+  where they are and only Arena's rebuildable pool is moved aside, one entry at a time. Anything
+  under `worktrees` that `REBUILDABLE_POOL_ENTRY` (`worktree/onedrive/migration.ts`) does not name
+  counts as the user's: the pools' `.owners` markers, missing from it, stayed in OneDrive after every
+  move and kept the orphan sweep from deleting a fallback. Add each new entry Arena writes there. A listing
   that fails postpones the move, and the orphan sweep below skips the folder: read as empty, an
   unreadable `worktrees` sent the user's New worktrees, uncommitted work and all, into the old
   copy. A move cut short leaves the rest syncing, so a fallback checkout whose `.agent-duel` still
