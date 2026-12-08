@@ -359,10 +359,13 @@ does not parse as one shows whole, as compact Markdown with flat headings and pa
 control conventions.
 
 The judge writes a brief (`arena/comparison.ts`): a lead of at most 25 words on the difference most
-likely to change the vote, a table of one to three differences, and a `Both:` line only for a
+likely to change the vote, a table of one to four differences, and a `Both:` line only for a
 problem both results share. About 4 in 10 voters open neither Changes nor a file before voting,
 and the report it replaced opened on a recap of work both agents did, a median of 179 words, which
-buried what decided the battle. Do not add a row of check results under the table; the owner
+buried what decided the battle. The target is 60 to 85 words, capped at 95. In a blind grading of
+15 battles, the length each needed ran from 40 to 85 words, a median of 70; the earlier target of
+45 to 75 kept reports near 60 and left out differences the graders wanted. Do not add a row of
+check results under the table; the owner
 turned it down. A test, type check, lint or build appears only as one of the differences, when it
 decides between the results. The judge gets each kind of check's last result as a computed fact
 (`checkFacts` in `arena/comparison-activity.ts`), because most of its errors were about what the
