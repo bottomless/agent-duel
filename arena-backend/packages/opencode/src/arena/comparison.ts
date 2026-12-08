@@ -136,7 +136,9 @@ const NEVER =
 
 // The report comes last, after as much as 150,000 characters of evidence, so the rules it depends
 // on most are said once more at its end. The shape has no placeholder line for the lead: models
-// copied a `<lead sentence>` line into the report, and the app shows the lead as plain text.
+// copied a `<lead sentence>` line into the report, and the app shows the lead as plain text. It
+// ends at the table, since a closing line on both results was the brief's least accurate part
+// (docs/arena.md).
 function reportInstructions(namesChat: boolean) {
   return [
     "## Your report",
@@ -146,8 +148,6 @@ function reportInstructions(namesChat: boolean) {
     "| Aspect | Agent A | Agent B |",
     "|---|---|---|",
     "| <aspect> | <fact about A's result> | <fact about B's result> |",
-    "",
-    "Neither: <what the request needs that both results miss>",
     ...(namesChat ? ["", "Title: <name of the task>"] : []),
     "",
     "The lead is one sentence of at most 25 words about both agents: the difference most likely to change the developer's choice. If the results do the same thing, start with 'Both' and say so, then name the one difference that remains.",
@@ -159,7 +159,6 @@ function reportInstructions(namesChat: boolean) {
     "4. Risk to what already exists: changed existing behavior, removed tests, shared code, data, schemas.",
     "5. Work or actions nobody asked for: extra features, new dependencies, commits, pushes, pull requests, stray files.",
     "Mention a test, type check, lint or build only when it decides between the results, such as one agent's failing or still running, or one agent checking its final code while the other ran nothing, and then in the computed facts' own terms.",
-    "Add the Neither line only for something the request needs that both results miss, such as a part neither delivered or a case neither handles. Leave it out when there is none or the lead already says it.",
     ...(namesChat
       ? [
           "The Title line names the task in the user prompt in sentence case and at most six words: the task, not either agent's result.",

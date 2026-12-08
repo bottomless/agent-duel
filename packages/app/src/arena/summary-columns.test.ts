@@ -43,9 +43,7 @@ const brief = `Agent A's import skips a row with a bad date and says which; Agen
 | Aspect | Agent A | Agent B |
 |---|---|---|
 | Bad date in a row | Skips it, prints "row 4: bad date" | Stops the import with a stack trace |
-| \`--dry-run\` | Prints the rows it would write | No change |
-
-Neither: handles an empty file.`;
+| \`--dry-run\` | Prints the rows it would write | No change |`;
 
 function sides(report: string): SummarySides {
   const columns = parseSummaryColumns(report);
@@ -55,7 +53,7 @@ function sides(report: string): SummarySides {
 }
 
 describe("parseSummaryColumns: brief", () => {
-  it("splits a brief into its lead, rows and closing line", () => {
+  it("splits a brief into its lead and rows", () => {
     expect(parseSummaryColumns(brief)).toEqual({
       kind: "brief",
       lead: "Agent A's import skips a row with a bad date and says which; Agent B's stops at the first one.",
@@ -67,7 +65,14 @@ describe("parseSummaryColumns: brief", () => {
         },
         { aspect: "`--dry-run`", a: "Prints the rows it would write", b: "No change" },
       ],
-      note: "Neither: handles an empty file.",
+      note: null,
+    });
+  });
+
+  it("keeps a line the judge adds after the table", () => {
+    expect(parseSummaryColumns(`${brief}\n\nNeither handles an empty file.`)).toMatchObject({
+      kind: "brief",
+      note: "Neither handles an empty file.",
     });
   });
 
