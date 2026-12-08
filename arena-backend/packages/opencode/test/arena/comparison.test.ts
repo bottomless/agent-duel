@@ -977,7 +977,7 @@ const brief = [
   "|---|---|---|",
   "| Failed upload | Retries three times | Shows the error |",
   "",
-  "Both: neither tests a slow network.",
+  "Neither: tests a slow network.",
 ].join("\n")
 
 test("stores the judge's report as it wrote it, whatever checks the sides ran", async () => {

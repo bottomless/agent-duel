@@ -313,7 +313,7 @@ describe("BattleReview", () => {
       "| --- | --- | --- |",
       "| Failed upload | Retries three times | Shows the error |",
       "",
-      "Both: neither tests a slow network.",
+      "Neither: tests a slow network.",
     ].join("\n");
     render({
       summaryAvailable: true,
@@ -328,7 +328,7 @@ describe("BattleReview", () => {
         "Agent A retries a failed upload; Agent B gives up after the first error.",
     );
     expect(lead?.closest('[data-testid="arena-summary-rows"]')).toBeNull();
-    expect(byTestId("arena-summary-note")?.textContent).toBe("Both: neither tests a slow network.");
+    expect(byTestId("arena-summary-note")?.textContent).toBe("Neither: tests a slow network.");
     expect(
       byTestId("arena-summary-note")?.closest('[data-testid="arena-summary-rows"]'),
     ).toBeNull();
