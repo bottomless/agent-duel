@@ -3,6 +3,8 @@ import { z } from "zod";
 export const ArenaSideSchema = z.enum(["a", "b"]);
 export const ArenaReplyTargetSchema = z.enum(["a", "b", "both"]);
 export const ArenaVoteSchema = z.enum(["a", "b", "tie"]);
+/** Opaque to the app, daemon and engine; the control plane reads it at the reveal. */
+export const ArenaVoteTokenSchema = z.string().min(1).max(16_384);
 export const ArenaBattleStateSchema = z.enum([
   "creating",
   "worktrees_ready",
@@ -678,6 +680,7 @@ export const ArenaSingleAgentVoteRequestSchema = z.object({
   ...ArenaAgentRequestFields,
   ratingId: z.string().optional(),
   vote: z.enum(["up", "down"]),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaSingleAgentVoteResponseSchema = z.object({
   type: z.literal("arena.single_agent.vote.response"),
@@ -709,6 +712,23 @@ export const ArenaByokStatusGetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     ...ArenaByokStatusSchema.shape,
+  }),
+});
+/**
+ * The page the control plane serves over a vote button for one battle turn or single-agent rating. A
+ * daemon without a control plane, or one that could not reach it, answers null.
+ */
+export const ArenaHostedButtonGetRequestSchema = z.object({
+  type: z.literal("arena.hosted_button.get.request"),
+  requestId: z.string(),
+  kind: z.enum(["battle", "single"]),
+  scopeId: z.string().min(1),
+});
+export const ArenaHostedButtonGetResponseSchema = z.object({
+  type: z.literal("arena.hosted_button.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    url: z.string().url().nullable(),
   }),
 });
 export const ArenaByokKeySetResultSchema = z.object({ configured: z.boolean() });
@@ -879,6 +899,7 @@ export const ArenaTurnVoteRequestSchema = z.object({
   turnId: z.string(),
   vote: ArenaVoteSchema,
   acceptFailed: z.boolean().optional(),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnVoteResponseSchema = z.object({
   type: z.literal("arena.turn.vote.response"),
@@ -910,6 +931,7 @@ export const ArenaTurnResolveStopRequestSchema = z.object({
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.response"),

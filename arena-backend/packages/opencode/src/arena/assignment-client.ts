@@ -189,22 +189,38 @@ type ResolvedAssignments<D extends AssignmentDecision> = {
   readonly assignments: readonly RevealedAssignment[]
 }
 
+/** A vote as the reveal receives it: the app's token, opaque to the engine, null when it sent none. */
+export type CastVote = { readonly token: string | null }
+
+export function submittedVote(token: string | undefined): CastVote {
+  return { token: token ?? null }
+}
+
 export function resolveAssignments(
   kind: "battle",
   scopeID: string,
   decision: BattleAssignmentDecision,
+  vote?: CastVote,
 ): Promise<ResolvedAssignments<BattleAssignmentDecision>>
 export function resolveAssignments(
   kind: "single",
   scopeID: string,
   decision: SingleAssignmentDecision,
+  vote: CastVote,
 ): Promise<ResolvedAssignments<SingleAssignmentDecision>>
 export async function resolveAssignments(
   kind: "battle" | "single",
   scopeID: string,
   decision: AssignmentDecision,
+  vote?: CastVote,
 ): Promise<ResolvedAssignments<AssignmentDecision>> {
-  const payload = await request({ action: "resolve", kind, scopeID, decision })
+  const payload = await request({
+    action: "resolve",
+    kind,
+    scopeID,
+    decision,
+    ...(vote ? { token: vote.token } : {}),
+  })
   if (!isAssignmentDecision(kind, payload.decision)) {
     throw new Error("Arena resolved assignment decision is invalid")
   }

@@ -364,6 +364,7 @@ import { discoverRecentProjects } from "./recent-projects.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
+import { requestHostedButtonUrl } from "./arena/hosted-button.js";
 
 function createArenaPreviewRouteManagerIfAvailable(
   serviceProxy: ServiceProxySubsystem | null,
@@ -3384,9 +3385,24 @@ export class Session {
       }
       case "arena.byok.key.set.request":
         return this.handleArenaByokKeySet(msg);
+      case "arena.hosted_button.get.request":
+        return this.handleArenaHostedButton(msg);
       default:
         return undefined;
     }
+  }
+
+  private async handleArenaHostedButton(
+    msg: Extract<SessionInboundMessage, { type: "arena.hosted_button.get.request" }>,
+  ): Promise<void> {
+    const url = await requestHostedButtonUrl(
+      { kind: msg.kind, scopeId: msg.scopeId },
+      { logger: this.sessionLogger },
+    );
+    this.emit({
+      type: "arena.hosted_button.get.response",
+      payload: { requestId: msg.requestId, url },
+    });
   }
 
   private dispatchArenaMessage(
@@ -6088,7 +6104,13 @@ export class Session {
           return;
         }
         case "arena.turn.vote.request": {
-          const result = await arena.vote(msg.turnId, msg.vote, this.clientId, msg.acceptFailed);
+          const result = await arena.vote(
+            msg.turnId,
+            msg.vote,
+            this.clientId,
+            msg.acceptFailed,
+            msg.token,
+          );
           this.syncArenaPreviewRoutes(result);
           this.emit({
             type: "arena.turn.vote.response",
@@ -6121,7 +6143,12 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(msg.turnId, msg.resolution, msg.discardReason);
+          const result = await arena.resolveStop(
+            msg.turnId,
+            msg.resolution,
+            msg.discardReason,
+            msg.token,
+          );
           this.syncArenaPreviewRoutes(result);
           await this.agentManager.hydrateArenaWinner(msg.agentId, result);
           this.emit({
@@ -6235,7 +6262,7 @@ export class Session {
     if (!msg.ratingId) {
       throw new Error("Update Agent Duel before revealing a single-agent pass");
     }
-    const result = await arena.singleAgentVote(msg.ratingId, msg.vote, this.clientId);
+    const result = await arena.singleAgentVote(msg.ratingId, msg.vote, this.clientId, msg.token);
     this.emit({
       type: "arena.single_agent.vote.response",
       payload: { requestId: msg.requestId, snapshot: result },

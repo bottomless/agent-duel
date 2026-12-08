@@ -842,6 +842,7 @@ export interface AgentSession {
       ratingId: string,
       vote: "up" | "down",
       participantId: string,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     archive(options?: { onlyIfEmpty: true }): Promise<ArenaSnapshot | null>;
     snapshot(chatId: string): Promise<ArenaSnapshot>;
@@ -867,6 +868,7 @@ export interface AgentSession {
       vote: ArenaVote,
       participantId: string,
       acceptFailed?: boolean,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the
@@ -884,6 +886,7 @@ export interface AgentSession {
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
       discardReason?: ArenaDiscardReason,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;
     retryResolution(

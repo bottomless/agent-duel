@@ -40,6 +40,7 @@ import {
   type ArenaDecisionPhase,
 } from "./decision-state";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
+import { useHostedButtonHovered, HostedButton } from "./hosted-button";
 
 function sideChoiceLabelKey(kind: "vote" | "accept"): string {
   return kind === "accept" ? "arena.acceptSide" : "arena.choose";
@@ -395,6 +396,7 @@ export function ArenaRunningPillButton({
   accessibilityLabel?: string;
 }) {
   const [hovered, setHovered] = useState(false);
+  const hostedHovered = useHostedButtonHovered();
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   return (
@@ -410,7 +412,7 @@ export function ArenaRunningPillButton({
         style={[
           styles.sideChoice,
           styles.runningChoice,
-          hovered && !disabled ? runningHoverStyle(hoverSide) : null,
+          (hovered || hostedHovered) && !disabled ? runningHoverStyle(hoverSide) : null,
         ]}
         loading={loading}
         disabled={disabled}
@@ -427,36 +429,58 @@ export function ArenaRunningPillButton({
 export function VoteDecision({
   actions,
   disabled,
+  hostedUrl,
 }: {
   actions: ArenaBattleActions;
   disabled?: boolean;
+  hostedUrl: string | null;
 }) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
-  const tie = useCallback(() => {
-    void actions.tie();
-  }, [actions]);
+  const tie = useCallback(
+    (token?: string) => {
+      void actions.tie(token);
+    },
+    [actions],
+  );
+  const handleTie = useCallback(() => tie(), [tie]);
   // A tie keeps Agent A's work, which nothing on the button says; the tooltip says it before the
-  // vote. Hover rides a plain View (docs/hover.md): Button keeps its own hover handlers.
+  // vote. The hosted button's host is the trigger: the page covering the button reports the hover
+  // and focus that would otherwise never reach it, and takes the ghost button's hover colour too.
+  const [hovered, setHovered] = useState(false);
+  const handleHoverIn = useCallback(() => setHovered(true), []);
+  const handleHoverOut = useCallback(() => setHovered(false), []);
   return (
     <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
-        <View>
+        <HostedButton
+          url={hostedUrl}
+          choice="tie"
+          label={t("arena.tieBattle")}
+          hint={t("arena.tieHelp")}
+          disabled={pending || disabled}
+          onVote={tie}
+          onHoverIn={handleHoverIn}
+          onHoverOut={handleHoverOut}
+        >
           <Button
             variant="ghost"
             size="sm"
             style={styles.pillChoice}
-            textStyle={styles.choiceText}
+            textStyle={[
+              styles.choiceText,
+              hovered && !(pending || disabled) ? styles.choiceTextHovered : null,
+            ]}
             loading={pendingAction?.kind === "vote" && pendingAction.vote === "tie"}
             disabled={pending || disabled}
-            onPress={tie}
+            onPress={handleTie}
             accessibilityLabel={t("arena.tieBattle")}
             accessibilityHint={t("arena.tieHelp")}
             testID="arena-choose-tie"
           >
             {t("arena.tie")}
           </Button>
-        </View>
+        </HostedButton>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID="arena-tie-tooltip">
         <Text style={styles.tooltipText}>{t("arena.tieHelp")}</Text>
@@ -977,6 +1001,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceText: {
     fontWeight: theme.fontWeight.semibold,
+  },
+  choiceTextHovered: {
+    color: theme.colors.foreground,
   },
   sideA: {
     backgroundColor: sideSolid(theme, theme.colors.statusDotRunning),

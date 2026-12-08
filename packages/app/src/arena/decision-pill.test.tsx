@@ -2,11 +2,26 @@
  * @vitest-environment jsdom
  */
 import React from "react";
-import { cleanup, fireEvent, render, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
 vi.stubGlobal("React", React);
+
+const testMocks = vi.hoisted(() => ({
+  hostedUrl: null as string | null,
+  actions: {
+    pending: false,
+    pendingAction: undefined,
+    choose: vi.fn(),
+    pickEarly: vi.fn(),
+    tie: vi.fn(),
+    stop: vi.fn(),
+    resolveStop: vi.fn(),
+    acceptStoppedFailed: vi.fn(),
+    retry: vi.fn(),
+  },
+}));
 
 // The decision bar these buttons come from also lays out the composer slot; the pill uses none of it.
 vi.mock("react-native-safe-area-context", () => ({
@@ -15,16 +30,13 @@ vi.mock("react-native-safe-area-context", () => ({
 
 // The pill only reads `pending` and the callbacks; the mutations themselves are the daemon's.
 vi.mock("./use-battle-actions", () => ({
-  useArenaBattleActions: () => ({
-    pending: false,
-    pendingAction: undefined,
-    choose: vi.fn(),
-    pickEarly: vi.fn(),
-    tie: vi.fn(),
-    stop: vi.fn(),
-    resolveStop: vi.fn(),
-    retry: vi.fn(),
-  }),
+  useArenaBattleActions: () => testMocks.actions,
+}));
+
+// No daemon serves a hosted button unless a test sets one, so every button takes its own click.
+vi.mock("./hosted-button", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./hosted-button")>()),
+  useHostedButtonUrl: () => testMocks.hostedUrl,
 }));
 
 import {
@@ -105,7 +117,10 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
 }
 
 describe("ArenaDecisionPill", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
   it("offers Retry and Discard, on the failure line, when both agents failed with no saved work", () => {
     const view = render(
@@ -290,6 +305,77 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-choose-tie")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
     expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
+  });
+
+  it("votes for a side without a token when the app's own button takes the click", async () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote([run({ id: "run-a", side: "a" }), run({ id: "run-b", side: "b" })], {
+          canTie: false,
+          canDiscardBattle: false,
+        })}
+        onHeightChange={noop}
+      />,
+    );
+
+    fireEvent.click(view.getByTestId("arena-choose-a"));
+
+    await waitFor(() => {
+      expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
+    });
+  });
+
+  describe("after a stop", () => {
+    const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
+    const stopped = (a: ArenaRun) =>
+      awaitingVote([a, run({ id: "run-b", side: "b", runState: "stopped" })], {
+        state: "awaiting_stop_resolution",
+        canTie: false,
+        canDiscardBattle: true,
+      });
+    const pill = (a: ArenaRun) => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={stopped(a)}
+        onHeightChange={noop}
+      />
+    );
+
+    afterEach(() => {
+      testMocks.hostedUrl = null;
+    });
+
+    function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
+      const frames = [...view.container.querySelectorAll("iframe")];
+      const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
+      if (!frame) throw new Error(`Side ${side} has no hosted button`);
+      const data = { channel: "agent-duel-hosted-button", type: "submit", token };
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
+    }
+
+    it("keeps a side without a token when the app's own button takes the click", () => {
+      const view = render(pill(run({ runState: "stopped" })));
+      fireEvent.click(view.getByTestId("arena-stopped-choose-a"));
+      expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_a", undefined);
+    });
+
+    it("keeps a side with the hosted button's token, as at the vote", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill(run({ runState: "stopped" })));
+      submit(view, "b", "token-b");
+      expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_b", "token-b");
+    });
+
+    it("accepts a failed side with the hosted button's token", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill({ ...failed("a"), applicable: true }));
+      submit(view, "a", "token-a");
+      expect(testMocks.actions.acceptStoppedFailed).toHaveBeenCalledExactlyOnceWith("a", "token-a");
+      expect(testMocks.actions.resolveStop).not.toHaveBeenCalled();
+    });
   });
 
   const interrupted = (side: "a" | "b") =>

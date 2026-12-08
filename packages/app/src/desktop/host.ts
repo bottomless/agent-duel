@@ -184,6 +184,10 @@ export interface DesktopHostBridge {
   notification?: DesktopNotificationBridge;
   accounts?: DesktopAccountsBridge;
   byok?: DesktopByokBridge;
+  /** A desktop build's optional native module. `call` answers null where the build has none. */
+  extension?: {
+    call(request: string): Promise<string | null>;
+  };
   opener?: DesktopOpenerBridge;
   editor?: DesktopEditorBridge;
   webUtils?: DesktopWebUtilsBridge;

@@ -13,6 +13,19 @@ export type Caller = {
   readonly name?: string | null
 }
 
+/** A decision as the reveal received it. */
+export type ResolveDetails = {
+  readonly callerID: string
+  readonly kind: "battle" | "single"
+  readonly scopeID: string
+  readonly decision: string
+  /** Opaque to this package; null when the client sent none. */
+  readonly token: string | null
+}
+
+/** Fields a deployment stores with a decision. The reveal never returns them. */
+export type ResolveExtension = (details: ResolveDetails) => Promise<Record<string, unknown>>
+
 export type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>
 
 export type ArenaContext = {
@@ -38,6 +51,7 @@ export type ArenaContext = {
   readonly mediaStore?: MediaStore
   /** How much each account may upload to `mediaStore` per window (`media-limit.ts`). */
   readonly mediaUploadLimit?: MediaUploadLimit
+  readonly extendResolve?: ResolveExtension
 }
 
 type Failure = (message: string, status: number) => Response

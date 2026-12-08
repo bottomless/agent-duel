@@ -218,7 +218,12 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
 }
 
 export type ArenaTurnAction =
-  | { kind: "single_agent_vote"; ratingId: string; vote: "up" | "down" }
+  | {
+      kind: "single_agent_vote";
+      ratingId: string;
+      vote: "up" | "down";
+      token?: string;
+    }
   | {
       kind: "reply";
       turnId: string;
@@ -229,13 +234,20 @@ export type ArenaTurnAction =
   | { kind: "interrupt_steer"; runId: string; messageId: string }
   | { kind: "discard_steer"; runId: string; messageIds: string[] }
   | { kind: "retry_battle"; turnId: string }
-  | { kind: "vote"; turnId: string; vote: ArenaVote; acceptFailed?: boolean }
+  | {
+      kind: "vote";
+      turnId: string;
+      vote: ArenaVote;
+      acceptFailed?: boolean;
+      token?: string;
+    }
   | { kind: "stop"; turnId: string }
   | {
       kind: "resolve_stop";
       turnId: string;
       resolution: "discard" | "apply_a" | "apply_b";
       discardReason?: ArenaDiscardReason;
+      token?: string;
     }
   | { kind: "retry_comparison"; turnId: string }
   | {
@@ -308,7 +320,7 @@ export function useArenaTurnMutation(serverId: string, agentId: string) {
 async function runArenaTurnAction(client: DaemonClient, agentId: string, action: ArenaTurnAction) {
   switch (action.kind) {
     case "single_agent_vote":
-      return client.arenaSingleAgentVote(agentId, action.ratingId, action.vote);
+      return client.arenaSingleAgentVote(agentId, action.ratingId, action.vote, action.token);
     case "reply":
       return client.arenaReply(
         agentId,
@@ -324,7 +336,13 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
     case "retry_battle":
       return client.arenaRetryBattle(agentId, action.turnId);
     case "vote":
-      return client.arenaVote(agentId, action.turnId, action.vote, action.acceptFailed);
+      return client.arenaVote(
+        agentId,
+        action.turnId,
+        action.vote,
+        action.acceptFailed,
+        action.token,
+      );
     case "stop":
       return client.arenaStop(agentId, action.turnId);
     case "resolve_stop":
@@ -333,6 +351,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.turnId,
         action.resolution,
         action.discardReason,
+        action.token,
       );
     case "retry_comparison":
       return client.arenaRetryComparison(agentId, action.turnId);
