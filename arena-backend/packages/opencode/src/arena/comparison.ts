@@ -135,14 +135,13 @@ const NEVER =
   "Never: use counts of lines, tests or files as a measure of quality; name files, types or modules unless the user sees that name; write 'not shown' or 'unknown'; call a difference the only one; use ranking words such as better, cleaner, thorough or robust; call two things the same unless the A/B difference shows no change there; describe work both did the same way; mention time or speed."
 
 // The report comes last, after as much as 150,000 characters of evidence, so the rules it depends
-// on most are said once more at its end.
+// on most are said once more at its end. The shape has no placeholder line for the lead: models
+// copied a `<lead sentence>` line into the report, and the app shows the lead as plain text.
 function reportInstructions(namesChat: boolean) {
   return [
     "## Your report",
     "The developer reads this for about 20 seconds, then chooses. Make the difference between the two results obvious. Write in the language of the user's request.",
-    "Use exactly this shape and nothing else:",
-    "",
-    "<lead sentence>",
+    "Use exactly this shape and nothing else: first the lead sentence itself on its own line, with no label, then a blank line, then the table.",
     "",
     "| Aspect | Agent A | Agent B |",
     "|---|---|---|",
