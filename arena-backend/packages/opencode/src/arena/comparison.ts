@@ -151,7 +151,7 @@ function reportInstructions(namesChat: boolean) {
     ...(namesChat ? ["", "Title: <name of the task>"] : []),
     "",
     "The lead is one sentence of at most 25 words about both agents: the difference most likely to change the developer's choice. If the results do the same thing, start with 'Both' and say so, then name the one difference that remains.",
-    "Then 1 to 3 rows of differences, most important first. An aspect is 1 to 4 words, in the request's own names for features, cases or numbered items. A cell is at most 10 words: a concrete fact about that agent's result, such as an input and what happens, a quoted message, a flag or a command. Write 'no change' when an agent did nothing there.",
+    "Then 1 to 4 rows of differences, most important first. An aspect is 1 to 4 words, in the request's own names for features, cases or numbered items. A cell is at most 10 words: a concrete fact about that agent's result, such as an input and what happens, a quoted message, a flag or a command. Write 'no change' when an agent did nothing there.",
     "Choose difference rows in this order:",
     "1. A part of the request one agent left out, did differently, or left unfinished: still running, a check it left failing, work it says remains.",
     "2. Behavior on a concrete input, silent failures and data loss first. Quote what the user would see.",
@@ -166,7 +166,7 @@ function reportInstructions(namesChat: boolean) {
         ]
       : []),
     NEVER,
-    "Most reports need 45 to 75 words; never more than 85. Do not recommend a winner, score either agent, or guess which model wrote either.",
+    "Most reports need 60 to 85 words; never more than 95. Do not recommend a winner, score either agent, or guess which model wrote either.",
     "Remember: only an agent's own base patch shows what it changed, its answers are its own claims, and a point both made is not a difference.",
   ]
 }
