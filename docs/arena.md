@@ -392,12 +392,20 @@ lines (`linkReport` in `arena/comparison-links.ts`). Do not take a model's place
 patch is the only check that the file and line exist. Links count rows as `summary-columns.ts` does,
 so a link names the row the app shows. Without a usable Where line, code the value quotes stands in
 when one file of that side changed it, or several files the same line, which opens in the first;
-quoted plain words count only inside a string, since a comment can say them too. A named file must
-hold the code unless another file holds it as a whole line: a bare name could be anywhere. Never link
-an import, which opens the top of a file and shows nothing. In a replay of 15 battles, none of the
-links that landed on an import was right. In the same replay the main model linked 34 of 41 rows, and
-a blind check put 43 of its 51 links on the change their value describes; most of the rest opened
-the right change on a less telling line, such as the first line of the block.
+spread over files otherwise, the lines that name the row's aspect decide. Quoted plain words count
+only inside a string, since a comment can say them too. A named file must hold the code unless
+another file holds it as a whole line: a bare name could be anywhere. Never link an import, which
+opens the top of a file and shows nothing. In a replay of 15 battles, none of the links that landed
+on an import was right. In the same replay the main model linked 34 of 41 rows, and a blind check
+put 43 of its 51 links on the change their value describes; most of the rest opened the right change
+on a less telling line, such as the first line of the block.
+
+A value about code its agent kept where the other changed it, such as "Kept amber `#e8944a`", links
+to the line the other side's patch removes: that agent's column shows it unchanged beside the
+change. Without this, a battle where one side changed a palette and the other kept it linked only
+the first side. Only a value that says it kept something gets such a link: in the replay, the judge
+placed a value about an agent's own rewrite on a line that agent kept, which shows none of it. A file
+missing from a cut-short patch may have changed past the cut, so it has no kept lines.
 
 A linked value ends with a file-diff icon. It opens Files changed on that file, marks the run of
 that side's changed lines around the linked line with a bar down their edge (`summary-link.ts`), and

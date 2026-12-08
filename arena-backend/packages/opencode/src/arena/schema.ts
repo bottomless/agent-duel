@@ -313,12 +313,12 @@ const PublicRun = Schema.Struct({
   inspection: Schema.optional(Inspection),
 })
 
-// A brief's value and the changed line it is about (`comparison-links.ts`).
+// A brief's value and the line it is about (`comparison-links.ts`).
 const ComparisonLink = Schema.Struct({
   row: Schema.Number,
   side: Schema.Literals(Side),
   file: Schema.String,
-  change: Schema.Literals(["add", "remove"]),
+  change: Schema.Literals(["add", "remove", "keep"]),
   line: Schema.Number,
   text: Schema.String,
 })

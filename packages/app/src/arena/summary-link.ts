@@ -30,29 +30,34 @@ function changedOn(row: ThreeWayRow, side: ArenaSide) {
 /**
  * The linked line among a file's rows: by its number, else by its text, for a line the patch
  * numbered from another start than the file's view. Highlighted is the run of that side's changed
- * lines around it, which a line of the other side's alone does not break.
+ * lines around it, which a line of the other side's alone does not break. A line the side kept is
+ * its unchanged line beside the other side's removal of it, and is highlighted alone.
  */
 export function locateSummaryLink(
   rows: readonly ThreeWayRow[],
   link: Pick<ArenaSummaryLink, "side" | "change" | "line" | "text">,
 ): LocatedLink | null {
   const { side, change } = link;
+  const other: ArenaSide = side === "a" ? "b" : "a";
+  const matches = (row: ThreeWayRow) =>
+    change === "keep"
+      ? row[side]?.type === "context" && row[other]?.type === "remove"
+      : row[side]?.type === change;
   const number = (row: ThreeWayRow) =>
-    change === "remove" ? row.base?.lineNumber : row[side]?.lineNumber;
-  const candidates = rows
-    .map((row, index) => ({ row, index }))
-    .filter(({ row }) => row[side]?.type === change);
+    change === "add" ? row[side]?.lineNumber : row.base?.lineNumber;
+  const candidates = rows.map((row, index) => ({ row, index })).filter(({ row }) => matches(row));
   const wanted = link.text.trim();
   const found =
     candidates.find(({ row }) => number(row) === link.line) ??
     candidates
       .filter(({ row }) => wanted !== "" && row[side]!.content.trim().startsWith(wanted))
       .sort(
-        (one, other) =>
+        (one, another) =>
           Math.abs((number(one.row) ?? 0) - link.line) -
-          Math.abs((number(other.row) ?? 0) - link.line),
+          Math.abs((number(another.row) ?? 0) - link.line),
       )[0];
   if (!found) return null;
+  if (change === "keep") return { key: found.row.key, keys: new Set([found.row.key]) };
   let start = found.index;
   while (start > 0 && rows[start - 1]![side]?.type !== "context") start -= 1;
   let end = found.index;

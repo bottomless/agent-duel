@@ -88,6 +88,63 @@ describe("locateSummaryLink", () => {
     ).toBeNull();
   });
 
+  it("finds a line the side kept beside the other side's removal of it, and highlights it alone", () => {
+    // A changed the accent and the glow; B changed only the text colour.
+    const themeRows = rowsOf(
+      lines(
+        ":root {",
+        "  --accent: #e8944a;",
+        "  --text: #f6ead8;",
+        "}",
+        ".glow { opacity: .16; }",
+      ),
+      lines(
+        ":root {",
+        "  --accent: #f2f2f2;",
+        "  --text: #f6ead8;",
+        "}",
+        ".glow { opacity: .09; }",
+      ),
+      lines(
+        ":root {",
+        "  --accent: #e8944a;",
+        "  --text: #fff4e6;",
+        "}",
+        ".glow { opacity: .16; }",
+      ),
+    );
+    const kept = locateSummaryLink(themeRows, {
+      side: "b",
+      change: "keep",
+      line: 2,
+      text: "  --accent: #e8944a;",
+    });
+    const row = themeRows.find((candidate) => candidate.key === kept?.key);
+    expect([row?.a?.type, row?.b?.type, row?.b?.content]).toEqual([
+      "remove",
+      "context",
+      "  --accent: #e8944a;",
+    ]);
+    expect(kept?.keys).toEqual(new Set([kept?.key]));
+    // By its text, when the number is off.
+    const moved = locateSummaryLink(themeRows, {
+      side: "b",
+      change: "keep",
+      line: 40,
+      text: ".glow { opacity: .16; }",
+    });
+    expect(themeRows.find((candidate) => candidate.key === moved?.key)?.base?.lineNumber).toBe(5);
+    // B changed its text colour, so it kept nothing there.
+    expect(
+      locateSummaryLink(themeRows, {
+        side: "b",
+        change: "keep",
+        line: 3,
+        text: "  --text: #f6ead8;",
+      }),
+    ).toBeNull();
+  });
+
   it("highlights only the line in a long run, such as a new file", () => {
     const longRows = rowsOf(
       "",

@@ -417,13 +417,14 @@ export const ArenaRunSchema = z
   })
   .passthrough();
 
-// One value of the difference summary's table and the changed line it is about: an added line
-// numbered in that side's file, a removed one in the base (`arena/comparison-links.ts` in the engine).
+// One value of the difference summary's table and the line it is about: an added line numbered in
+// that side's file; a removed one, or one the side kept where the other removed it, numbered in the
+// base (`arena/comparison-links.ts` in the engine).
 export const ArenaSummaryLinkSchema = z.object({
   row: z.number(),
   side: ArenaSideSchema,
   file: z.string(),
-  change: z.enum(["add", "remove"]),
+  change: z.enum(["add", "remove", "keep"]),
   line: z.number(),
   text: z.string(),
 });

@@ -272,6 +272,107 @@ describe("linkReport", () => {
     ])
   })
 
+  // Base: `:root {`, `  --accent: #e8944a;`, `  --text: #f6ead8;`, `}`, `.glow { background: rgba(232, 148, 74, .16); }`.
+  const silver = patch(
+    "index.html",
+    [
+      "@@ -1,5 +1,5 @@",
+      " :root {",
+      "-  --accent: #e8944a;",
+      "+  --accent: #f2f2f2;",
+      "   --text: #f6ead8;",
+      " }",
+      "-.glow { background: rgba(232, 148, 74, .16); }",
+      "+.glow { background: rgba(255, 255, 255, .09); }",
+      "",
+    ].join("\n"),
+  )
+  const cream = patch(
+    "index.html",
+    [
+      "@@ -1,4 +1,4 @@",
+      " :root {",
+      "   --accent: #e8944a;",
+      "-  --text: #f6ead8;",
+      "+  --text: #fff4e6;",
+      " }",
+      "",
+    ].join("\n"),
+  )
+
+  test("links a value about code its side kept to that line, beside the other side's change", () => {
+    const report = [
+      "A went silver; B kept the amber.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "|---|---|---|",
+      "| Accent | Silver `#f2f2f2` | Kept amber `#e8944a` |",
+      "| Glow | White glow | Still the amber glow |",
+      "",
+      "Where 2B: `index.html` `.glow { background: rgba(232, 148, 74, .16); }`",
+    ].join("\n")
+    const { links } = linkReport(report, { ...patches, baseToA: silver, baseToB: cream })
+    expect(links.map((link) => [link.row, link.side, link.change, link.line, link.text])).toEqual([
+      [0, "a", "add", 2, "  --accent: #f2f2f2;"],
+      [0, "b", "keep", 2, "  --accent: #e8944a;"],
+      [1, "b", "keep", 5, ".glow { background: rgba(232, 148, 74, .16); }"],
+    ])
+  })
+
+  test("takes a line its side kept only for a value that says so, and only where its patch is whole", () => {
+    const report = (value: string, where = "") =>
+      [
+        "A went silver.",
+        "",
+        "| Aspect | Agent A | Agent B |",
+        "|---|---|---|",
+        `| Accent | no change | ${value} |`,
+        "",
+        where,
+      ]
+        .join("\n")
+        .trim()
+    const kept = { ...patches, baseToA: silver, baseToB: cream }
+    expect(linkReport(report("Rewrote the accent", "Where 1B: `index.html` `--accent: #e8944a;`"), kept).links).toEqual(
+      [],
+    )
+    // B removed the cream it claims to keep, so the value opens that change.
+    expect(linkReport(report("Kept cream `#f6ead8`"), kept).links.map((link) => link.change)).toEqual(["remove"])
+    const cut = patch("src/strings.ts", ["@@ -1 +1 @@", '-export const failed = "Error"', ""].join("\n"))
+    expect(linkReport(report("Kept amber `#e8944a`"), { ...kept, baseToB: cut, baseToBTruncated: true }).links).toEqual(
+      [],
+    )
+  })
+
+  test("takes the lines that name the row's aspect when the code a value quotes is spread over files", () => {
+    const page = (file: string, end: string) =>
+      patch(
+        file,
+        [
+          "@@ -1,3 +1,3 @@",
+          " :root {",
+          "-  --accent: #e8944a;",
+          `-  --grad: linear-gradient(#e8944a, ${end});`,
+          "+  --accent: #f2f2f2;",
+          `+  --grad: linear-gradient(#f2f2f2, ${end});`,
+          "",
+        ].join("\n"),
+      )
+    const report = [
+      "A went silver.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "|---|---|---|",
+      "| Accent colors | Silver `#f2f2f2` | no change |",
+      "| Shading | Silver `#f2f2f2` | no change |",
+    ].join("\n")
+    const { links } = linkReport(report, {
+      ...patches,
+      baseToA: [page("index.html", "#ffffff"), page("subscription.html", "#eeeeee")].join(""),
+    })
+    expect(links.map((link) => [link.row, link.file, link.line])).toEqual([[0, "index.html", 2]])
+  })
+
   test("takes no quoted words from inside a value's code", () => {
     const meta = patch(
       "index.html",

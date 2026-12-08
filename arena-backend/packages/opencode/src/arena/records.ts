@@ -833,15 +833,15 @@ export type ArtifactDocument = {
 
 /**
  * One value of the brief's table and the line it is about: an added or removed line in that side's
- * base patch, never anywhere else (`comparison-links.ts`).
+ * base patch, or a line it kept where the other side's patch removes it (`comparison-links.ts`).
  */
 export type ComparisonLink = {
   /** The table row, from 0, in the order the app shows the rows. */
   readonly row: number
   readonly side: Side
   readonly file: string
-  readonly change: "add" | "remove"
-  /** An added line's number in that side's file; a removed line's in the base. */
+  readonly change: "add" | "remove" | "keep"
+  /** An added line's number in that side's file; a removed or kept line's in the base. */
   readonly line: number
   /** The line as the patch has it, so the app can still find it where its own diff numbers lines otherwise. */
   readonly text: string

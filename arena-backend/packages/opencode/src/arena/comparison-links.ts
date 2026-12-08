@@ -8,10 +8,10 @@ import type { ComparisonLink } from "./records"
  * The judge names the place after the table, in lines only the app reads: "Where 2B: `src/upload.ts`
  * `retries: 3,`" gives the file and one added or removed line of B's base patch for row 2's B value.
  * Those lines leave the report the card shows. A place becomes a link only when its line is one of
- * that side's changed lines, so a link never opens code the patch does not show: a model's line
- * numbers cannot be checked, a copied line can. A value the judge gave no usable place for can
- * still link through the code it quotes, when one file of that side's patch changed that code, or
- * several files the same line. An import is never a place: it says only that a file uses a name.
+ * that side's changed lines, or a line it kept that the other side's patch removes, so a link never
+ * opens code the diff does not show: a model's line numbers cannot be checked, a copied line can. A
+ * value the judge gave no usable place for can still link through the code it quotes, when that
+ * code is one edit. An import is never a place: it says only that a file uses a name.
  */
 
 interface SidePatches {
@@ -23,7 +23,7 @@ interface SidePatches {
 
 interface ChangedLine {
   readonly file: string
-  readonly change: "add" | "remove"
+  readonly change: "add" | "remove" | "keep"
   readonly line: number
   readonly text: string
   /** Which of the file's hunks holds the line. */
@@ -47,28 +47,50 @@ const SEPARATOR = /^\|[\s:|-]+\|?$/
 // The line goes to the app with the link; a minified one is cut.
 const MAX_TEXT = 300
 
+// A value that says the side kept something rather than changed it.
+const KEPT = /\b(?:kept|keeps|keep|left|leaves|unchanged|untouched|still|retains?|retained)\b/i
+
 export function linkReport(report: string, patches: SidePatches): { output: string; links: ComparisonLink[] } {
   const { output, places } = takePlaces(report)
   const rows = briefRows(output)
   if (!rows) return { output, links: [] }
-  const changed: Record<Side, ChangedLine[]> = {
+  const patched: Record<Side, SideLines> = {
     a: changedLines(patches.baseToA, patches.baseToATruncated),
     b: changedLines(patches.baseToB, patches.baseToBTruncated),
+  }
+  const lines: Record<Side, { changed: ChangedLine[]; kept: ChangedLine[] }> = {
+    a: { changed: patched.a.lines, kept: keptLines(patched.a, patched.b) },
+    b: { changed: patched.b.lines, kept: keptLines(patched.b, patched.a) },
   }
   const links: ComparisonLink[] = []
   rows.forEach((row, index) => {
     for (const side of ["a", "b"] as const) {
       if (/^no change\b/i.test(row[side])) continue
-      const found =
-        places
-          .filter((place) => place.row === index && place.side === side)
-          .map((place) => locate(changed[side], place.file, place.code))
-          .find((line) => line !== undefined) ??
-        quotedCode(row[side])
+      const { changed, kept } = lines[side]
+      const named = places.filter((place) => place.row === index && place.side === side)
+      const quoted = quotedCode(row[side])
+      const where = (candidates: readonly ChangedLine[], byFileAlone: boolean) => () =>
+        named
+          .map((place) => locate(candidates, place.file, place.code, { byFileAlone }))
+          .find((line) => line !== undefined)
+      const quotes = (candidates: readonly ChangedLine[]) => () =>
+        quoted
           .map(({ code, words }) =>
-            locate(words ? changed[side].filter((line) => inString(line.text, code)) : changed[side], "", code),
+            locate(words ? candidates.filter((line) => inString(line.text, code)) : candidates, "", code, {
+              aspect: row.aspect,
+            }),
           )
           .find((line) => line !== undefined)
+      // A value about code the side kept, such as "Kept amber `#e8944a`", has its line where the
+      // other side changed that code, so the reader sees what it kept beside the change. Only such a
+      // value: "Rewrote the error text" is about the side's own change even where the judge's place
+      // is a line it kept. The judge's place comes first, then code the value quotes.
+      const keeps = KEPT.test(row[side].replace(/`[^`]*`/g, " "))
+      const found = (
+        keeps
+          ? [where(changed, true), where(kept, false), quotes(kept), quotes(changed)]
+          : [where(changed, true), quotes(changed)]
+      ).reduce<ChangedLine | undefined>((line, next) => line ?? next(), undefined)
       if (!found) continue
       links.push({
         row: index,
@@ -138,7 +160,7 @@ function unquote(code: string) {
  * The table's rows as the app reads them (`packages/app/src/arena/summary-columns.ts`), so a link's
  * row is the row the app shows. Undefined when there is no table of three columns.
  */
-function briefRows(report: string): Array<Record<Side, string>> | undefined {
+function briefRows(report: string): Array<Record<Side | "aspect", string>> | undefined {
   const lines = report.split("\n").map((line) => line.trim())
   const first = lines.findIndex((line) => line.startsWith("|"))
   if (first === -1) return undefined
@@ -146,12 +168,12 @@ function briefRows(report: string): Array<Record<Side, string>> | undefined {
   while (end < lines.length && lines[end]!.startsWith("|")) end += 1
   const [header, ...body] = lines.slice(first, end)
   if (cells(header!).length !== 3) return undefined
-  const rows: Array<Record<Side, string>> = []
+  const rows: Array<Record<Side | "aspect", string>> = []
   for (const line of body) {
     if (SEPARATOR.test(line)) continue
     const row = cells(line)
     if (row.length !== 3) return undefined
-    rows.push({ a: row[1]!, b: row[2]! })
+    rows.push({ aspect: row[0]!, a: row[1]!, b: row[2]! })
   }
   return rows
 }
@@ -188,15 +210,33 @@ const IMPORT =
 
 const opens = (text: string) => (text.match(/[{(]/g)?.length ?? 0) > (text.match(/[})]/g)?.length ?? 0)
 
+interface SideLines {
+  /** Its added and removed lines, imports aside. */
+  readonly lines: ChangedLine[]
+  /** Every base line it removed, imports included, by file. */
+  readonly removed: ReadonlyMap<string, ReadonlySet<number>>
+  /** Files its patch cannot show, so nothing is known of what it kept there. */
+  readonly unavailable: ReadonlySet<string>
+  /** Cut short, so a file it does not name may still have changed past the cut. */
+  readonly truncated: boolean
+}
+
 /**
  * Every added and removed line of a side's base patch, numbered as its file or the base has it,
  * except imports. An import that leaves a brace open runs on to the line that closes it, on the
  * hunk's old and new text alike.
  */
-function changedLines(patch: string, truncated: boolean) {
+function changedLines(patch: string, truncated: boolean): SideLines {
   const lines: ChangedLine[] = []
+  const removedByFile = new Map<string, Set<number>>()
+  const unavailable = new Set<string>()
   for (const file of filePatches(patch, truncated)) {
-    if (file.unavailable) continue
+    if (file.unavailable) {
+      unavailable.add(file.name)
+      continue
+    }
+    const gone = new Set<number>()
+    removedByFile.set(file.name, gone)
     file.hunks.forEach((hunk, index) => {
       let removed = hunk.oldStart
       let added = hunk.newStart
@@ -229,11 +269,28 @@ function changedLines(patch: string, truncated: boolean) {
         }
         const change = changes[0]
         const line = change === "add" ? added++ : removed++
+        if (change === "remove") gone.add(line)
         if (!isImport) lines.push({ file: file.name, change, line, text, hunk: index })
       }
     })
   }
-  return lines
+  return { lines, removed: removedByFile, unavailable, truncated }
+}
+
+/**
+ * The lines a side kept that the other side removed, numbered in the base: the diff shows each one
+ * in the side's column beside the other's change. Not where the side's own patch cannot be read.
+ */
+function keptLines(own: SideLines, other: SideLines): ChangedLine[] {
+  const kept = (file: string, line: number) => {
+    const removed = own.removed.get(file)
+    // A file the patch does not name is one the side left alone, unless the patch was cut short.
+    if (!removed) return !own.truncated && !own.unavailable.has(file)
+    return !removed.has(line)
+  }
+  return other.lines
+    .filter((line) => line.change === "remove" && kept(line.file, line.line))
+    .map((line) => ({ ...line, change: "keep" as const }))
 }
 
 /**
@@ -265,11 +322,16 @@ const squash = (text: string) => text.replace(/[‘’ʼ]/g, "'").replace(/[“�
 const bare = (text: string) => squash(text).replace(/ /g, "")
 
 /**
- * The changed line a place names. Its code must be in a changed line: in the named file, or in a
- * single file when the name matches none. Code that matches nothing is not trusted, file and all. A
- * file named without code is a place only when the side changed it in one spot.
+ * The line a place names. Its code must be in one of the lines: in the named file, or in another
+ * file as that file's whole line. Code that matches nothing is not trusted, file and all. A file
+ * named without code is a place only when the side changed it in one spot (`byFileAlone`).
  */
-function locate(lines: readonly ChangedLine[], file: string, code: string): ChangedLine | undefined {
+function locate(
+  lines: readonly ChangedLine[],
+  file: string,
+  code: string,
+  options: { readonly byFileAlone?: boolean; readonly aspect?: string } = {},
+): ChangedLine | undefined {
   const named = file ? namedFile(file, lines) : undefined
   // Spaced first, since a code's spaces can tell two lines apart.
   const tests = [squash, bare].flatMap((normal) =>
@@ -283,21 +345,42 @@ function locate(lines: readonly ChangedLine[], file: string, code: string): Chan
     const inNamed = found.find((line) => line.file === named)
     if (inNamed) return inNamed
     // Code the named file does not hold, or a file the side did not change, comes from another file
-    // only as that file's whole line: a name alone could be in any file. Code a value quotes names
-    // no file, so any one file may hold it, or several the same line: one edit made in each file,
-    // which opens in the first.
-    const elsewhere = file ? found.filter((line) => normal(line.text) === value) : found
-    const first = elsewhere[0]
-    if (
-      first &&
-      (elsewhere.every((line) => line.file === first.file) ||
-        elsewhere.every((line) => normal(line.text) === normal(first.text)))
-    )
-      return first
+    // only as that file's whole line: a name alone could be in any file.
+    if (file) {
+      const whole = found.find((line) => normal(line.text) === value)
+      if (whole) return whole
+      continue
+    }
+    // Code a value quotes names no file, so any one file may hold it, or several the same line: one
+    // edit made in each file, which opens in the first. Spread over files otherwise, it is the lines
+    // that name the row's aspect, if they are one place: "Accent colors" picks `--accent: #e8944a;`
+    // in each file over the gradients that also use the colour.
+    const edit = onePlace(found, normal) ?? onePlace(naming(found, options.aspect ?? ""), normal)
+    if (edit) return edit
   }
-  if (tests.length > 0 || !named) return undefined
+  if (tests.length > 0 || !named || options.byFileAlone !== true) return undefined
   const inFile = lines.filter((line) => line.file === named)
   return inFile.length > 0 && inFile.every((line) => line.hunk === inFile[0]!.hunk) ? inFile[0] : undefined
+}
+
+/** The first of lines that are in one file, or are one line made the same in each file. */
+function onePlace(lines: readonly ChangedLine[], normal: (text: string) => string) {
+  const first = lines[0]
+  if (!first) return undefined
+  return lines.every((line) => line.file === first.file) ||
+    lines.every((line) => normal(line.text) === normal(first.text))
+    ? first
+    : undefined
+}
+
+/** The lines that hold a word of the aspect, singular or plural: "Accent colors" holds `--accent`. */
+function naming(lines: readonly ChangedLine[], aspect: string) {
+  const stems = (aspect.toLowerCase().match(/[\p{L}\p{N}]{4,}/gu) ?? []).map((word) => word.replace(/e?s$/, ""))
+  if (stems.length === 0) return []
+  return lines.filter((line) => {
+    const text = line.text.toLowerCase()
+    return stems.some((stem) => text.includes(stem))
+  })
 }
 
 /**
