@@ -141,25 +141,27 @@ frozen copy are only read, and the request runs in the collector's worker after 
 started, never in the freeze a side waits for.
 
 - The initial model message lists eligible ignored directories. DeepSeek requests directory
-  listings and text from the frozen Git tree and staged copy. A project can supply its own build
-  script without a recognized package manager. The reader applies snapshot exclusions and never
+  listings and text from the intersection of the frozen tree and the battle’s original commit. File bytes are eligible only when their Git blob matches. A project can supply its own build
+  script without a recognized package manager. Ignored and uncommitted file contents stay off the model request. The reader applies snapshot exclusions and never
   follows symlinks. External reads live in a separate artifact.
 - The signed-in control plane owns the model key and checks battle ownership on each round.
   Replaying cached tool requests against a follow-up lets the collector detect changes in the
   files DeepSeek inspected. Only matching observations reuse the next answer.
 - Tracked content, nested repositories, incomplete historical directories and checkpoints are
   protected. Each omission needs a category, inspected files retained for replay, and a shell
-  fragment. If inspection or shell validation fails, the desktop keeps the affected data.
+  fragment with a producer for that directory. A nested npm workspace also needs lockfile evidence
+  for a physical install under its own directory. Location-dependent virtual environments and
+  partially captured directories stay in the archive.
 - The archive's `classification` lists each omitted root with its entry counts, the files it was
-  judged from, and its selected setup operation in `restoration.script`. `restoration.verified` is always false: nothing was regenerated
-  or compared. `exactReproduction` is `unavailable` when no lockfile was cited.
+  judged from, and its setup script. Version 3 stores a SHA-256 digest of the frozen directory.
+  Replay checks paths, file contents, executable bits and symlink targets after setup finishes.
 
 The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
 current frozen tree with an earlier retained starting tree or the applied winner. A user edit
 between prompts belongs to the new starting tree. The worker can send a verified difference,
 reuse Git history already captured, and reference unchanged ignored or external file contents.
-For ignored and external files, a desktop can look up retained content by SHA-256 across the
-same account, even after its local cache is cleared. The lookup sends hashes of eligible files. A match lets the worker package
+For ignored and external files, a desktop can look up retained content by SHA-256 within the
+same desktop source, project and chat, even after its local cache is cleared. The lookup sends hashes of eligible files. A match lets the worker package
 only the missing file contents. When a verified local Git checkpoint matches a retained donor,
 the worker can reuse its history or pack only the new objects reachable from the frozen refs.
 If a donor disappears before upload, the worker rebuilds a standalone capture from its frozen source.

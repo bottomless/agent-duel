@@ -1,3 +1,4 @@
+import { restoreCommandValid } from "./restore-validation"
 import { createHash } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
@@ -8,6 +9,7 @@ import * as zlib from "node:zlib"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
 import {
   buildInventory,
+  BaseTreeDirectories,
   ClassificationDeferred,
   CLASSIFIER_MODEL,
   CLASSIFIER_OMISSION_REASON,
@@ -112,6 +114,7 @@ export interface FrozenRecord {
   readonly format: "agent-duel-frozen-inputs"
   readonly formatVersion: 1
   readonly frozenAt: string
+  readonly committedHead?: string | undefined
   /** The staged roots that were frozen, by their path in the project, and how each was copied. */
   readonly roots: readonly { readonly path: string; readonly type: "file" | "directory" | "symlink"; readonly method: string }[]
   /** Roots the contestants were staged with that the freeze left out, and why. */
@@ -220,6 +223,8 @@ export interface StagedInputs {
 export interface InputsClassifier {
   /** Where the pinned base tree's objects are read from. */
   readonly repository: SnapshotRepository
+  /** Original admission commit for a frozen record written before committedHead was stored. */
+  readonly recoverCommittedHead?: () => Promise<string | undefined>
   /** Sends the inventory to the control plane and returns its answer. Rejects when none came. */
   readonly request: (inventory: Inventory) => Promise<unknown>
   readonly maxCandidates?: number | undefined
@@ -376,6 +381,28 @@ async function scanRoot(input: {
   }
   await visit(input.root)
   return { entries, omitted, files, bytes, refused }
+}
+
+/** V3 restore fingerprint. Both readers use unsigned UTF-8 path order and the same
+ * NUL-framed row; paths and link targets are never serialized into the recipe. */
+async function omittedTreeDigest(root: string, entries: readonly ScannedEntry[]) {
+  const rows = entries.filter(entry => entry.path !== root).sort((a,b) => byBytes(a.path,b.path))
+  const tree = createHash("sha256")
+  for (const entry of rows) {
+    let kind = "d"
+    let payload = ""
+    if (entry.kind === "file") {
+      kind = (Number.parseInt(entry.mode,8) & 0o111) ? "x" : "f"
+      const hash = createHash("sha256")
+      for await (const chunk of createReadStream(entry.absolute)) hash.update(chunk)
+      payload = hash.digest("hex")
+    } else if (entry.kind === "symlink") {
+      kind = "l"
+      payload = createHash("sha256").update(entry.link!).digest("hex")
+    }
+    tree.update(kind+"\0"+entry.path.slice(root.length+1)+"\0"+payload+"\n")
+  }
+  return tree.digest("hex")
 }
 
 export function metaEntry(name: string, value: unknown) {
@@ -579,7 +606,7 @@ export async function* readArchive(file: string): AsyncGenerator<ArchiveEntry> {
   }
 }
 
-async function readFrozenRecord(source: string) {
+export async function readFrozenRecord(source: string) {
   const text = await readFile(path.join(source, FROZEN_RECORD_NAME), "utf8").catch(() => undefined)
   if (text === undefined) return undefined
   try {
@@ -649,7 +676,7 @@ export async function exportInputsArchive(input: {
     fitting.push({ root, scanned })
   }
   const partial = new Set<string>()
-  if (record.recovery) {
+  {
     for (const omission of record.omitted) {
       if (!safeRelativePath(omission.path)) continue
       for (let directory = omission.path; directory !== "." && !partial.has(directory); directory = path.posix.dirname(directory)) {
@@ -657,7 +684,7 @@ export async function exportInputsArchive(input: {
       }
     }
   }
-  const classified = await classifyRoots(input, fitting, denied, partial, limits.maxFiles)
+  const classified = await classifyRoots(input, fitting, denied, partial, record.committedHead)
   const left = new Map(classified.decision.omit.map((omission) => [omission.path, omission]))
   // A cited manifest or lockfile that is itself an ignored file is taken first, so the budget
   // cannot drop the evidence an omission stands on.
@@ -684,7 +711,7 @@ export async function exportInputsArchive(input: {
         directories,
         symlinks,
         bytes: scanned.bytes,
-        restoration: restorationOf(omission),
+        restoration: {...restorationOf(omission),treeSha256: await omittedTreeDigest(root.path,scanned.entries)},
       })
       omittedFiles += scanned.files
       omittedBytes += scanned.bytes
@@ -739,7 +766,7 @@ export async function exportInputsArchive(input: {
     notStaged: record.notStaged.slice(0, MAX_LISTED_OMISSIONS),
     notStagedTotal: record.notStaged.length,
     classification: {
-      recipeVersion: 2,
+      recipeVersion: 3,
       ...summary,
       // Roots that were never offered to the classifier, and offered roots that stayed, with the reason.
       protected: (classified.local?.protected ?? []).slice(0, MAX_LISTED_OMISSIONS),
@@ -866,7 +893,7 @@ async function classifyRoots(
   }[],
   denied: (path: string) => string | undefined,
   partial: ReadonlySet<string>,
-  maxFiles: number,
+  committedHead: string | undefined,
 ): Promise<{ readonly status: Decision["status"] | "not_requested"; readonly decision: Decision; readonly local?: LocalInventory }> {
   const none = (status: Decision["status"] | "not_requested", reason?: string) => ({
     status,
@@ -881,6 +908,10 @@ async function classifyRoots(
         path: root.path,
         type: root.type,
         partialRecovery: partial.has(root.path),
+        incomplete: scanned.omitted.length > 0,
+        // Real virtualenvs embed their creation path in pyvenv.cfg and entry-point
+        // shebangs. Reinstalling them in another directory cannot reproduce those bytes.
+        locationDependentVenv: scanned.entries.some(entry => entry.path === root.path + "/pyvenv.cfg"),
         holdsRepository: scanned.omitted.some((omission) => omission.reason === "git_admin"),
         holdsNotebookCheckpoints: scanned.entries.some(
           (entry) => entry.kind === "directory" && path.posix.basename(entry.path).toLowerCase() === ".ipynb_checkpoints",
@@ -895,11 +926,7 @@ async function classifyRoots(
   } catch {
     return none("unavailable", "inventory_failed")
   }
-  const stagedFiles = new Set(
-    fitting.filter(({ root, scanned }) => root.type === "file" && scanned.entries.length === 1).slice(0, maxFiles).map(({ root }) => root.path),
-  )
-  const capturedMarker = (marker: { readonly path: string }, source: "base_tree" | "staged_inputs") =>
-    !denied(marker.path) && (source === "base_tree" || stagedFiles.has(marker.path))
+  const capturedMarker = (marker: {readonly path:string},source:"base_tree"|"staged_inputs") => source === "base_tree" && !denied(marker.path)
   if (local.inventory.candidates.length === 0) {
     const decision = decide({ local, capturedMarker })
     return { status: decision.status, decision, local }
@@ -908,8 +935,7 @@ async function classifyRoots(
   try {
     const inspected = await inspectAndClassify({
       source:input.source, initial:local, request:classifier.request, repository:classifier.repository,
-      baseTree:input.baseTree, denied, staged:fitting.flatMap(item => item.scanned.entries),
-      stagedBase:path.join(input.source,FROZEN_TREE_DIRNAME), retained:stagedFiles,
+      baseTree:input.baseTree, denied, committedHead: committedHead ?? await classifier.recoverCommittedHead?.(),
     })
     local = inspected.local
     answer = inspected
@@ -921,14 +947,19 @@ async function classifyRoots(
   // Parse the model's shell without executing it. An invalid fragment cannot justify an omission.
   const omit: typeof decision.omit[number][] = []
   const kept = [...decision.kept]
-  for (const entry of decision.omit) {
-    let valid = false
-    try {
-      const child = Bun.spawn(["sh","-n"],{stdin:Buffer.from(entry.script),stdout:"ignore",stderr:"ignore",env:{PATH:"/usr/bin:/bin"}})
-      valid = await child.exited === 0
-    } catch { /* A platform without a POSIX parser keeps the original bytes. */ }
-    if (valid) omit.push(entry)
-    else kept.push({path:entry.path,reason:"invalid_restore_script"})
+  const tree = new BaseTreeDirectories(classifier.repository,input.baseTree)
+  try {
+    for (const entry of decision.omit) {
+      let valid = false
+      try {
+        const child = Bun.spawn(["sh","-n"],{stdin:Buffer.from(entry.script),stdout:"ignore",stderr:"ignore",env:{PATH:"/usr/bin:/bin"}})
+        valid = await child.exited === 0 && await restoreCommandValid(entry,local.nodeLocks?.get(entry.path) ?? [], async file => (await tree.text(file))?.bytes?.toString("utf8"), dir => tree.list(dir))
+      } catch { /* A platform without a POSIX parser keeps the original bytes. */ }
+      if (valid) omit.push(entry)
+      else kept.push({path:entry.path,reason:"invalid_restore_script"})
+    }
+  } finally {
+    await tree.close()
   }
   return {status:decision.status, decision:{...decision,omit,kept},local}
 }

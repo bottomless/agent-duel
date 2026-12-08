@@ -1,9 +1,11 @@
+import { minimatch } from "minimatch"
+import { nodeLocks } from "./restore-validation"
 import { frozenInspection, type Observation } from "./inspection"
 import { createHash } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { z } from "zod"
-import { entryKind, objectFormatOf, ObjectReader, parseTree, type EntryKind, type SnapshotRepository } from "./git-objects"
+import { entryKind, gitText, objectFormatOf, ObjectReader, parseTree, type EntryKind, type SnapshotRepository } from "./git-objects"
 
 /**
  * Only frozen ignored directories are eligible for omission. Decisions use the pinned
@@ -13,7 +15,7 @@ import { entryKind, objectFormatOf, ObjectReader, parseTree, type EntryKind, typ
 export const CLASSIFIER_MODEL = "deepseek/deepseek-v4.1-flash-1017"
 export const CLASSIFICATION_RECORD_NAME = "classification.json"
 export const CLASSIFIER_OMISSION_REASON = "regenerable_by_classifier"
-export const INVENTORY_VERSION = 1
+export const INVENTORY_VERSION = 2
 
 /** The categories an omission may carry. Anything else keeps the root. */
 export const OMITTABLE_CATEGORIES = ["dependencies", "virtual_environment", "build_output", "cache"] as const
@@ -63,6 +65,8 @@ export interface ScannedRoot {
   readonly type: "file" | "directory" | "symlink"
   /** True when the scan found a Git directory inside the root. */
   readonly holdsRepository: boolean
+  readonly incomplete?: boolean
+  readonly locationDependentVenv?: boolean
   readonly partialRecovery: boolean
   /** True when the scan found a notebook recovery directory (`.ipynb_checkpoints`) inside the root. */
   readonly holdsNotebookCheckpoints: boolean
@@ -72,6 +76,7 @@ export interface LocalInventory {
   readonly inventory: Inventory
   readonly digest: string
   /** Where each offered marker is captured: the base archive, or a file root of this archive. */
+  readonly nodeLocks?: ReadonlyMap<string,readonly string[]>
   readonly markerSource: ReadonlyMap<string, "base_tree" | "staged_inputs">
   /** Directory roots that were not offered, and why. They are always kept. */
   readonly protected: readonly { readonly path: string; readonly reason: string }[]
@@ -80,7 +85,7 @@ export interface LocalInventory {
 /** Field order is fixed here and on the control plane, which computes the same digest. */
 export function inventoryDigest(inventory: Inventory) {
   const canonical = JSON.stringify({
-    version: inventory.version, recipeVersion: 3,
+    version: inventory.version, recipeVersion: 4,
     candidates: inventory.candidates.map(({id,path,markers}) => ({id,path,markers})),
     markers: inventory.markers.map(({id,path,kind}) => ({id,path,kind})),
     rounds: (inventory.rounds ?? []).map(round => round.map(({op,path,result}) => ({op,path,result}))),
@@ -96,7 +101,7 @@ interface TreeChild {
 }
 
 /** Reads the directories of the pinned base tree that sit above a candidate, each once. */
-class BaseTreeDirectories {
+export class BaseTreeDirectories {
   private readonly reader: ObjectReader
   private readonly listed = new Map<string, readonly TreeChild[] | undefined>()
   private reads = 0
@@ -132,11 +137,11 @@ class BaseTreeDirectories {
     return children
   }
 
-  async text(relative: string) {
+  async text(relative: string, maxBytes = 128 * 1024) {
     const entry = (await this.list(parentOf(relative)))?.find(child => child.name === path.posix.basename(relative))
     if (entry?.kind !== "file") return undefined
     const {size} = await this.reader.info(entry.oid)
-    return {size,oid:entry.oid,...(size <= 128*1024 ? {bytes:await this.reader.read(entry.oid,"blob")} : {})}
+    return {size,oid:entry.oid,...(size <= maxBytes ? {bytes:await this.reader.read(entry.oid,"blob")} : {})}
   }
 
   close() {
@@ -169,7 +174,38 @@ export async function buildInventory(input: {
   const maxCandidates = Math.min(input.maxCandidates ?? DEFAULT_MAX_CANDIDATES, DEFAULT_MAX_CANDIDATES)
   const tree = new BaseTreeDirectories(input.repository, input.baseTree)
   const protectedRoots: { path: string; reason: string }[] = []
+  const locks = new Map<string,string[]>()
   const offered: InventoryCandidate[] = []
+  // npm records the *physical* nested installs in its lock. Workspace membership alone
+  // is insufficient because npm can hoist all of a member's dependencies to the root.
+  const workspaceLocks = new Map<string,{patterns:string[]; nested:Set<string>} | undefined>()
+  async function ownsNestedModules(dir:string, owner:string, file:string) {
+    if (!["package-lock.json","npm-shrinkwrap.json"].includes(path.posix.basename(file))) return false
+    if (!workspaceLocks.has(file)) {
+      const text = (await tree.text(file, 16 * 1024 * 1024))?.bytes
+      const manifest = (await tree.text(path.posix.join(dir,"package.json")))?.bytes
+      let workspace: {patterns:string[]; nested:Set<string>} | undefined
+      if (text && manifest) {
+        try {
+          const lock = JSON.parse(text.toString("utf8"))
+          const declared = JSON.parse(manifest.toString("utf8")).workspaces
+          const patterns = Array.isArray(declared) ? declared : declared?.packages
+          if (Array.isArray(patterns) && patterns.every(p => typeof p === "string" && !p.startsWith("!"))) {
+            const nested = new Set<string>()
+            for (const name of Object.keys(lock.packages ?? {})) {
+              const separator = name.indexOf("/node_modules/")
+              if (separator > 0) nested.add(name.slice(0,separator))
+            }
+            workspace = {patterns, nested}
+          }
+        } catch { /* An ambiguous lock keeps the nested dependencies. */ }
+      }
+      workspaceLocks.set(file,workspace)
+    }
+    const relative = path.posix.relative(dir,owner)
+    const workspace = workspaceLocks.get(file)
+    return workspace?.nested.has(relative) && workspace.patterns.some(p => minimatch(relative,p,{nonegate:true}))
+  }
   try {
     const directories = input.roots
       .filter((root) => root.type === "directory")
@@ -188,6 +224,10 @@ export async function buildInventory(input: {
         protect("nested_repository")
         continue
       }
+      if (root.incomplete || root.locationDependentVenv) {
+        protect(root.incomplete ? "incomplete_frozen_directory" : "location_dependent_venv")
+        continue
+      }
       if (checkpointPath(root.path) || root.holdsNotebookCheckpoints) {
         protect("checkpoint_data")
         continue
@@ -203,6 +243,25 @@ export async function buildInventory(input: {
         protect("candidate_limit")
         continue
       }
+      if (name === "node_modules" && !input.denied(path.posix.join(parentOf(root.path),"package.json")) && siblings?.some(file => file.name === "package.json" && file.kind === "file")) {
+        const owner = parentOf(root.path)
+        for (let dir = owner; ; dir = parentOf(dir)) {
+          const children = await tree.list(dir)
+          const files = nodeLocks.filter(lock => children?.some(e => e.name === lock && e.kind === "file"))
+          if (files.length) {
+            const shrinkwrap = files.includes("npm-shrinkwrap.json")
+            const applicable: string[] = []
+            for (const lock of files) {
+              if (shrinkwrap && lock === "package-lock.json") continue
+              const file = path.posix.join(dir,lock)
+              if (dir === owner || await ownsNestedModules(dir, owner, file)) applicable.push(file)
+            }
+            locks.set(root.path,applicable)
+            break
+          }
+          if (!dir) break
+        }
+      }
       offered.push({ id: `c${offered.length + 1}`, path: root.path, markers: [] })
     }
   } finally {
@@ -212,7 +271,7 @@ export async function buildInventory(input: {
   return {
     inventory,
     digest: inventoryDigest(inventory),
-    markerSource: new Map(),
+    nodeLocks: locks, markerSource: new Map(),
     protected: protectedRoots,
   }
 }
@@ -327,12 +386,14 @@ export async function inspectAndClassify(input: {
   repository: SnapshotRepository
   baseTree: string
   denied: (relative: string) => string | undefined
-  staged: Parameters<typeof frozenInspection>[0]["staged"]
-  stagedBase: string
-  retained: ReadonlySet<string>
+  committedHead: string | undefined
 }) {
+  if (!input.committedHead || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(input.committedHead))
+    return {local:input.initial, failure:"missing_committed_head"}
+  const committedTree = await gitText(input.repository,"resolve inspection tree",["rev-parse","--verify",input.committedHead+"^{tree}"])
+  const committed = new BaseTreeDirectories(input.repository, committedTree)
   const tree = new BaseTreeDirectories(input.repository, input.baseTree)
-  const inspect = frozenInspection({tree, denied:input.denied, staged:input.staged, stagedBase:input.stagedBase})
+  const inspect = frozenInspection({tree, committed, denied:input.denied})
   let local = input.initial
   try {
     for (let round = 0; round <= MAX_INSPECTION_ROUNDS; round++) {
@@ -346,7 +407,7 @@ export async function inspectAndClassify(input: {
       for (const query of response.queries) {
         const read = await inspect(query)
         observations.push({op:query.op,path:query.path,result:read.result})
-        if (!read.source || (read.source === "staged_inputs" && !input.retained.has(query.path)) || markers.some(m => m.path === query.path)) continue
+        if (!read.source || markers.some(m => m.path === query.path)) continue
         const id = `m${markers.length + 1}`
         const name = path.posix.basename(query.path)
         const kind = /^(?:.+\.lockb?|.+-lock\.(?:json|ya?ml)|npm-shrinkwrap\.json|go\.sum|packages\.lock\.json|package\.resolved)$/i.test(name) ? "lockfile"
@@ -363,7 +424,7 @@ export async function inspectAndClassify(input: {
     }
     return {local, failure:"inspection_limit"}
   } finally {
-    await tree.close()
+    await Promise.all([tree.close(),committed.close()])
   }
 }
 
@@ -466,21 +527,16 @@ export function decide(input: {
 
 /** What an omission can and cannot promise a reader who wants the root back. */
 export function restorationOf(omission: ClassifiedOmission) {
-  const pinned = omission.evidence.some((marker) => marker.kind === "lockfile")
   return {
     /** Never true here: naming a root as regenerable is not a regeneration that was run and compared. */
     verified: false,
     inputs: omission.evidence,
     script: omission.script,
-    exactReproduction: pinned ? "not_verified" : "unavailable",
+    exactReproduction: "not_verified",
     limitations: [
       `identified by ${CLASSIFIER_MODEL} by inspecting the frozen workspace`,
-      "nothing was regenerated or compared with the omitted bytes, and no digest of them is kept",
-      "the omitted bytes are in no capture of this battle",
-      "toolchain versions, registries, network state, install scripts and local edits inside the root are not captured",
-      pinned
-        ? "a cited lockfile pins declared versions; identical bytes are not verified"
-        : "no lockfile was cited, so versions are not pinned and exact reproduction is unavailable",
+      "nothing was regenerated at capture; setup compares the recreated tree with the frozen tree digest",
+      "toolchain versions, registries, network state, install scripts and local edits can affect reproduction",
     ],
   }
 }

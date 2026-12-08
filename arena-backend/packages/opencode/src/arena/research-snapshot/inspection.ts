@@ -1,7 +1,4 @@
-import { constants } from "node:fs"
-import { open, realpath } from "node:fs/promises"
 import path from "node:path"
-import type { ScannedEntry } from "./inputs-archive"
 
 export interface InspectionQuery {
   op: "list" | "read"
@@ -12,17 +9,15 @@ export interface Observation extends InspectionQuery {
 }
 
 interface FrozenTree {
-  list(directory: string): Promise<readonly { name: string; kind: string }[] | undefined>
+  list(directory: string): Promise<readonly { name: string; kind: string; oid: string }[] | undefined>
   text(relative: string): Promise<{ size: number; oid: string; bytes?: Buffer } | undefined>
 }
 
 export function frozenInspection(input: {
   tree: FrozenTree
-  staged: readonly ScannedEntry[]
-  stagedBase: string
+  committed: FrozenTree
   denied: (relative: string) => string | undefined
 }) {
-  const entries = new Map(input.staged.map((e) => [e.path, e]))
   const unavailable = { result: "unavailable" }
   function allowed(relative: string) {
     if (Buffer.byteLength(relative) > 240 || /[\\:\x00-\x1f\x7f�]/.test(relative)) return false
@@ -34,23 +29,22 @@ export function frozenInspection(input: {
     }
     return true
   }
-  return async (q: InspectionQuery): Promise<{ result: string; source?: "base_tree" | "staged_inputs" }> => {
+  return async (q: InspectionQuery): Promise<{ result: string; source?: "base_tree" }> => {
     if (!(q.op === "list" && q.path === ".") && !allowed(q.path)) return unavailable
     if (q.op === "list") {
       const dir = q.path === "." ? "" : q.path
       const relative = (name: string) => (dir ? dir + "/" + name : name)
       const names = new Map<string, string>()
       const children = await input.tree.list(dir)
-      for (const item of children ?? []) {
-        if (allowed(relative(item.name))) names.set(item.name, item.kind === "tree" ? "directory" : item.kind)
+      const committed = await input.committed.list(dir)
+      if (!children || !committed) return unavailable
+      const tracked = new Map(committed.map((entry) => [entry.name, entry]))
+      for (const item of children) {
+        const original = tracked.get(item.name)
+        if (original?.kind !== item.kind || !allowed(relative(item.name))) continue
+        if (item.kind === "tree" || original.oid === item.oid)
+          names.set(item.name, item.kind === "tree" ? "directory" : item.kind)
       }
-      const prefix = dir ? dir + "/" : ""
-      for (const e of entries.values()) {
-        if (!e.path.startsWith(prefix)) continue
-        const [name, ...rest] = e.path.slice(prefix.length).split("/")
-        if (name && !names.has(name) && allowed(relative(name))) names.set(name, rest.length ? "directory" : e.kind)
-      }
-      if (!children && !names.size && entries.get(dir)?.kind !== "directory") return unavailable
       const listing = [...names].sort(([a], [b]) => Buffer.compare(Buffer.from(a), Buffer.from(b)))
       let length = 0
       const shown = []
@@ -61,31 +55,20 @@ export function frozenInspection(input: {
       }
       return { result: JSON.stringify({ entries: shown, truncated: shown.length < listing.length }) }
     }
+    const directory = path.posix.dirname(q.path)
+    const parent = directory === "." ? "" : directory
+    const name = path.posix.basename(q.path)
+    const frozen = (await input.tree.list(parent))?.find((entry) => entry.name === name)
+    const tracked = (await input.committed.list(parent))?.find((entry) => entry.name === name)
+    if (frozen?.kind !== "file" || tracked?.kind !== "file" || tracked.oid !== frozen.oid) return unavailable
     const blob = await input.tree.text(q.path)
-    if (blob && !blob.bytes)
+    if (!blob) return unavailable
+    if (!blob.bytes)
       return {
         result: JSON.stringify({ size: blob.size, gitBlob: blob.oid, preview: "file too large" }),
         source: "base_tree",
       }
-    let body = blob?.bytes
-    let source: "base_tree" | "staged_inputs" = "base_tree"
-    if (!body) {
-      const e = entries.get(q.path)
-      if (e?.kind !== "file" || e.size > 128 * 1024) return unavailable
-      const root = await realpath(input.stagedBase)
-      if ((await realpath(e.absolute)) !== path.join(root, q.path)) return unavailable
-      const handle = await open(e.absolute, constants.O_RDONLY | constants.O_NOFOLLOW)
-      try {
-        const stat = await handle.stat()
-        if (!stat.isFile() || stat.size !== e.size) return unavailable
-        body = Buffer.alloc(Math.min(stat.size, 3501))
-        const { bytesRead } = await handle.read(body)
-        body = body.subarray(0, bytesRead)
-      } finally {
-        await handle.close()
-      }
-      source = "staged_inputs"
-    }
+    const body = blob.bytes
     const preview = body.subarray(0, 3500)
     const text = preview.toString("utf8")
     if (/[\x00-\x08\x0b\x0c\x0e-\x1f�]/.test(text)) return unavailable
@@ -95,7 +78,7 @@ export function frozenInspection(input: {
         truncated: body.length > preview.length,
         ...(blob && body.length > preview.length ? { gitBlob: blob.oid } : {}),
       }),
-      source,
+      source: "base_tree",
     }
   }
 }

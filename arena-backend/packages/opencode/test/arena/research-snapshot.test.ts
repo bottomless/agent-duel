@@ -6,6 +6,8 @@ import { zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
+import { CLASSIFIER_MODEL, inventoryDigest, type Inventory } from "../../src/arena/research-snapshot/classification"
+import { inputsSource, FROZEN_RECORD_NAME, FROZEN_TREE_DIRNAME } from "../../src/arena/research-snapshot/inputs-archive"
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { SnapshotTransfer, allowedUploadURL } from "../../src/arena/research-snapshot/transfer"
 import { baseJobID, sideJobID } from "../../src/arena/research-snapshot/jobs"
@@ -468,6 +470,88 @@ describe("research snapshot jobs", () => {
 })
 
 describe("research snapshot collector", () => {
+  test.each(["original parent", "unrelated commit", "missing head"])("upgrades legacy staged inputs with %s", async (scenario) => {
+    const fixture = await fixtureRepository()
+    await using _dir = fixture.dir
+    await using home = await tmpdir()
+    let now = Date.now()
+    const directory = path.join(home.path, "snapshots")
+    const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0, now: () => now }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const published = { mode: "100644", type: "blob" as const, oid: blob(fixture.root, "published contents"), name: "build.txt" }
+    const committed = mktree(fixture.root, [published])
+    const parent = git(fixture.root, ["commit-tree", committed, "-m", "recorded head"])
+    const tree = mktree(fixture.root, [published, { ...published, oid: blob(fixture.root, "uncommitted canary"), name: "local.txt" }])
+    const anchor = git(fixture.root, ["commit-tree", tree, "-p", parent, "-m", "Arena base snapshot"])
+    const unrelated = git(fixture.root, ["commit-tree", tree, "-m", "other checkout"])
+    await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: anchor,
+      baseSnapshot: { tree, permanentRef: "refs/battles/t/base",
+        ...(scenario === "missing head" ? {} : { canonicalHead: scenario === "original parent" ? parent : unrelated }) } } as never)
+    jobs.update(baseJobID("t"), 1, { state: "done" })
+    jobs.admitFrozen("inputs", "t")
+    const source = inputsSource(directory, "t")
+    const file = path.join(source, FROZEN_TREE_DIRNAME, "build", "original")
+    await mkdir(path.dirname(file), { recursive: true })
+    await writeFile(file, "irreplaceable bytes")
+    await writeFile(path.join(source, FROZEN_RECORD_NAME), JSON.stringify({ format: "agent-duel-frozen-inputs", formatVersion: 1,
+      frozenAt: new Date(now).toISOString(), roots: [{ path: "build", type: "directory", method: "copy" }], omitted: [], notStaged: [] }))
+    await mkdir(path.join(directory, "staging"))
+    const legacy = path.join(directory, "staging", "old.tar.zst")
+    await writeFile(legacy, "old archive")
+    jobs.update("inputs:t", 1, { state: "uploading", stagedPath: legacy, captureID: "old-attempt", stagedMeta: "{}" })
+    const inventories: Inventory[] = []
+    const actions: string[] = []
+    let attempts = 0
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "test", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      actions.push(body.action)
+      if (body.action === "policy") return Response.json({ enabled: true, formatVersions: { archive: 1, patch: 1, inputs: 1 }, limits,
+        classification: { model: CLASSIFIER_MODEL, maxCandidates: 12, maxMarkers: 12 } })
+      if (body.action === "abort" || body.action === "skip") return Response.json({ status: body.action })
+      if (body.action === "classify") {
+        inventories.push(body.inventory)
+        const identity = { model: CLASSIFIER_MODEL, inventoryDigest: inventoryDigest(body.inventory) }
+        return Response.json(body.inventory.rounds ? { ...identity, status: "classified", decisions: [] } : {
+          ...identity, status: "inspect", queries: [{ op: "read", path: "local.txt" }, { op: "read", path: "build.txt" }] })
+      }
+      if (body.action !== "begin") throw new Error("Unexpected action: " + body.action)
+      attempts++
+      if (scenario === "original parent" && attempts === 2)
+        return Response.json({ status: "ready", captureID: "fixture-capture", parts: [], partBytes: 1024 })
+      return Response.json({ code: "battle_budget_exceeded" }, { status: 413 })
+    } })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, now: () => now, warn() {} })
+    try {
+      await collector.flush()
+      expect(actions).toContain("abort")
+      expect(attempts).toBe(1)
+      expect(jobs.get("inputs:t")).toMatchObject({ state: "pending", reason: "legacy_input_size_retry" })
+      expect(await readFile(file, "utf8")).toBe("irreplaceable bytes")
+      if (scenario === "original parent") {
+        const observations = inventories.at(-1)?.rounds?.[0]
+        expect(observations?.[0]?.result).toBe("unavailable")
+        expect(observations?.[1]?.result).toContain("published contents")
+        expect(JSON.stringify(inventories)).not.toContain("uncommitted canary")
+      } else expect(inventories).toEqual([])
+      now = jobs.get("inputs:t")!.nextAttempt
+      await collector.flush()
+      expect(attempts).toBe(2)
+      if (scenario === "original parent") expect(jobs.get("inputs:t")?.state).toBe("done")
+      else {
+        expect(jobs.get("inputs:t")).toMatchObject({ state: "skipped", reason: "battle_budget_exceeded" })
+        expect(await readFile(file, "utf8")).toBe("irreplaceable bytes")
+        now += 8 * 24 * 60 * 60_000
+        await collector.flush()
+      }
+      expect(await Bun.file(file).exists()).toBe(false)
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
   test.each([false, true])("resumes a delta whose donor expired (lazy checkpoint: %s)", async (lazy) => {
     const fixture = await fixtureRepository()
     await using _dir = fixture.dir

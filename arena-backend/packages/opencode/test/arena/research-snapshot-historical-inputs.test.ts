@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { mkdtemp, mkdir, readFile, realpath, rm, stat, symlink, utimes, writeFile } from "node:fs/promises"
 import path from "node:path"
 import os from "node:os"
 import { createHash } from "node:crypto"
@@ -45,6 +45,7 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
       await mkdir(path.dirname(file), { recursive: true })
       await writeFile(file, body)
     }
+    await utimes(path.join(worktree, "cache", "data.csv"), new Date(10_000), new Date(10_000))
     await symlink(inputs, path.join(worktree, "cache", "jump"))
     await gitText({ root }, "init", ["init", "--quiet"])
     const tree = await gitText({ root }, "tree", ["write-tree"])
@@ -136,7 +137,7 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
       chatID: "c",
       projectID: "p",
       repository: { root },
-      turn: { createdAt: 1, voteAt: 2 },
+      turn: { createdAt: new Date(5_000), voteAt: new Date(20_000) },
       documents: { row: () => undefined, artifact: async (id) => artifacts.get(id), worktreeOwned: (id) => id === "a" },
       sides: (["a", "b"] as const).map((side) => ({
         side,
@@ -157,6 +158,9 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
     for (const name of ["cache/nested/.env.example", "cache/private.txt", "cache/jump/test.csv"])
       expect(await stat(path.join(staged, name)).catch(() => null)).toBeNull()
     const record = JSON.parse(await readFile(path.join(base, FROZEN_RECORD_NAME), "utf8"))
+    expect(record.recovery.files.find((f: { path: string }) => f.path === "cache/data.csv")).toMatchObject({
+      source: "worktree-a", verification: "unverified", modifiedSinceBattleStart: true, modifiedAfterBattle: false,
+    })
     const index = JSON.parse(await readFile(path.join(base, "frozen-hashes.json"), "utf8"))
     const largeFile = await stat(path.join(staged, "cache", "large"), { bigint: true })
     expect(index["cache/large"]).toEqual({

@@ -29,6 +29,10 @@ export type JobState =
   | "expired"
   | "failed"
 
+export function sizeSkippedInputs(kind: string, reason: string | null) {
+  return kind === "inputs" && (reason === "archive_too_large" || reason === "battle_budget_exceeded")
+}
+
 export const TERMINAL_STATES: readonly JobState[] = ["done", "skipped", "cancelled", "expired", "failed"]
 
 export interface SnapshotJob {
@@ -477,15 +481,19 @@ export class SnapshotJobs {
    */
   sources() {
     const rows = this.database
-      .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, [string]>(
-        `SELECT turn_id AS turnID, kind, side, state, updated_at AS updatedAt FROM arena_snapshot_jobs
+      .query<{ turnID: string; kind: string; side: string | null; state: JobState; reason: string | null; admittedAt: number; updatedAt: number }, [string]>(
+        `SELECT turn_id AS turnID, kind, side, state, reason, admitted_at AS admittedAt, updated_at AS updatedAt FROM arena_snapshot_jobs
         WHERE partition = ? AND kind IN ('inputs', 'repo', 'reads')`,
       )
       .all(this.scope.partition)
     return new Map(
       rows.map((row) => [
         `${turnKey(row.turnID)}/${row.kind === "reads" ? `reads-${row.side}` : row.kind}`,
-        { active: !TERMINAL_STATES.includes(row.state), updatedAt: row.updatedAt },
+        {
+          active: !TERMINAL_STATES.includes(row.state),
+          updatedAt: row.updatedAt,
+          keepFromAdmission: row.state === "skipped" && sizeSkippedInputs(row.kind, row.reason) ? row.admittedAt : undefined,
+        },
       ]),
     )
   }
@@ -495,7 +503,8 @@ export class SnapshotJobs {
     this.database
       .query(
         `UPDATE arena_snapshot_jobs SET state = CASE WHEN capture_id IS NULL THEN 'cancelled' ELSE 'cancelling' END,
-        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping')`,
+        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND (state IN ('pending', 'staged', 'uploading', 'skipping')
+          OR (kind = 'inputs' AND state = 'skipped' AND reason IN ('archive_too_large', 'battle_budget_exceeded')))`,
       )
       .run(reason, now, now, turnID, this.scope.partition)
   }
@@ -512,6 +521,17 @@ export class SnapshotJobs {
     return this.database
       .query<SnapshotJob, [string, string]>(`SELECT ${columns} FROM arena_snapshot_jobs WHERE turn_id = ? AND partition = ? ORDER BY job_id`)
       .all(turnID, this.scope.partition)
+  }
+
+  /** An old frozen header may need the original checkout commit recorded on the same admitted turn. */
+  recordedCommittedHead(job: SnapshotJob): string | undefined {
+    if (!this.ownsHistoricalTurn(job)) return undefined
+    const row = this.database.query<{ head: unknown }, [string, string, string]>(
+      `SELECT json_extract(document, '$.baseSnapshot.canonicalHead') AS head FROM arena_documents
+      WHERE collection = 'turns' AND id = ? AND json_extract(document, '$.frozenBaseSHA') = ?
+      AND json_extract(document, '$.baseSnapshot.tree') = ?`,
+    ).get(job.turnID, job.anchorCommit, job.baseTree)
+    return typeof row?.head === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.head) ? row.head : undefined
   }
 
   /** A battle can be deleted or reassigned while this partition is closed. */

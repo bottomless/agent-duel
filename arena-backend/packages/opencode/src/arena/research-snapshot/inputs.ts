@@ -373,6 +373,7 @@ export class SnapshotInputs {
         format: "agent-duel-frozen-inputs",
         formatVersion: 1,
         frozenAt: this.now(),
+        committedHead: input.head,
         roots,
         omitted,
         notStaged,
