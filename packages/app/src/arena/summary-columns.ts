@@ -1,10 +1,11 @@
 /**
  * The comparison report split along the battle's two columns, so each side's part sits under that
  * side's answer. Since `arena-comparison-v17` the judge writes a brief: one lead sentence about
- * both agents, a table with the columns Aspect, Agent A, Agent B, and a line on a problem both
- * share (`arena/comparison.ts`). Earlier reports open with each agent's sentences under "What each
- * agent did" and put the table under "Where they differ". Nothing enforces either shape, so anything
- * that does not split cleanly returns null and the report is shown whole.
+ * both agents, a table with the columns Aspect, Agent A, Agent B, and a line on what the request
+ * needs that both results miss (`arena/comparison.ts`). Earlier reports open with each agent's
+ * sentences under "What each agent did" and put the table under "Where they differ". Nothing
+ * enforces either shape, so anything that does not split cleanly returns null and the report is
+ * shown whole.
  */
 export interface SummaryRow {
   aspect: string;
@@ -18,7 +19,7 @@ export interface SummaryBrief {
   /** The difference most likely to change the choice, written about both agents. */
   lead: string | null;
   rows: SummaryRow[];
-  /** What follows the table: a problem both results share ("Both: …"). */
+  /** What follows the table: what the request needs that both results miss ("Neither: …"). */
   note: string | null;
 }
 

@@ -45,7 +45,7 @@ const brief = `Agent A's import skips a row with a bad date and says which; Agen
 | Bad date in a row | Skips it, prints "row 4: bad date" | Stops the import with a stack trace |
 | \`--dry-run\` | Prints the rows it would write | No change |
 
-Both: neither handles an empty file.`;
+Neither: handles an empty file.`;
 
 function sides(report: string): SummarySides {
   const columns = parseSummaryColumns(report);
@@ -67,7 +67,7 @@ describe("parseSummaryColumns: brief", () => {
         },
         { aspect: "`--dry-run`", a: "Prints the rows it would write", b: "No change" },
       ],
-      note: "Both: neither handles an empty file.",
+      note: "Neither: handles an empty file.",
     });
   });
 
