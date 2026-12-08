@@ -145,15 +145,17 @@ function readMacMemory(): MemorySample | null {
   }
 }
 
-function describeMemory(platform: NodeJS.Platform): string | null {
+function describeMemory(platform: NodeJS.Platform): string {
   const total = os.totalmem();
   if (platform !== "darwin")
     return `memory: ${formatBytes(os.freemem())} free of ${formatBytes(total)}`;
   const sample = readMacMemory();
   const memory = sample && describeMacMemory(sample.sysctl, total);
-  if (!sample || !memory) return null;
+  if (!sample || !memory) return `memory: ${formatBytes(total)} total, pressure not read`;
   const age = (Date.now() - sample.at) / 1000;
-  if (age < 1) return `memory: ${memory}`;
+  if (age >= 0 && age < 1) return `memory: ${memory}`;
+  // A clock set back since the sample leaves its age unknown.
+  if (age < 0) return `memory earlier: ${memory}`;
   return `memory ${formatDuration(age)} before: ${memory}`;
 }
 

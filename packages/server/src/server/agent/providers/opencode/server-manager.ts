@@ -5,6 +5,7 @@ import { stat } from "node:fs/promises";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
+import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import type { Logger } from "pino";
@@ -70,11 +71,41 @@ const ENGINE_STDERR_TAIL_LINES = 40;
  */
 export const ENGINE_EXIT_REPORT_DELAY_MS = 2_000;
 
-/** The engine's last stderr lines. `cut` says the tail lost its start to the cap. */
-export function stderrTailLines(tail: string, cut: boolean): string[] {
+/** The end of the engine's stderr. `startsMidLine` says the cap cut its first line. */
+interface StderrTail {
+  readonly text: string;
+  readonly startsMidLine: boolean;
+}
+
+/**
+ * Passes a stream's output on as UTF-8 text decoded as one stream: a chunk can end inside a
+ * multi-byte character, and a stream can end inside one.
+ */
+function onDecodedText(stream: Readable | null, onText: (text: string) => void): void {
+  if (!stream) return;
+  const decoder = new StringDecoder("utf8");
+  const pass = (text: string) => {
+    if (text.length > 0) onText(text);
+  };
+  stream.on("data", (data: Buffer) => pass(decoder.write(data)));
+  stream.on("end", () => pass(decoder.end()));
+}
+
+function appendStderrTail(tail: StderrTail, output: string): StderrTail {
+  const text = tail.text + output;
+  const cut = text.length - ENGINE_STDERR_TAIL_CHARACTERS;
+  if (cut <= 0) return { text, startsMidLine: tail.startsMidLine };
+  // The kept tail starts a line only when the character cut just before it ended one.
+  return { text: text.slice(cut), startsMidLine: text[cut - 1] !== "\n" };
+}
+
+/**
+ * The engine's last stderr lines. `startsMidLine` says the cap cut the tail's first line, so that
+ * piece is left out.
+ */
+export function stderrTailLines(tail: string, startsMidLine: boolean): string[] {
   const lines = stripVTControlCharacters(tail).split(/\r?\n/);
-  // A cut tail starts mid-line. Cut on a line break, its first piece is empty.
-  if (cut) lines.shift();
+  if (startsMidLine) lines.shift();
   return lines.filter((line) => line.trim().length > 0).slice(-ENGINE_STDERR_TAIL_LINES);
 }
 
@@ -693,10 +724,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     let stderrBuffer = "";
     // The end of stderr, where a crashing engine writes its last words; `stderrBuffer` keeps the
     // start for startup errors.
-    let stderrTail = "";
-    let stderrCut = false;
-    // A chunk can end inside a multi-byte character, so stderr decodes as one stream.
-    const stderrDecoder = new StringDecoder("utf8");
+    let stderrTail: StderrTail = { text: "", startsMidLine: false };
     let stdoutBuffer = "";
     let upgradeDetected = false;
     let backgroundImport = false;
@@ -812,13 +840,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         }
       });
 
-      serverProcess.stderr?.on("data", (data: Buffer) => {
-        const output = stderrDecoder.write(data);
-        if (output.length === 0) return;
+      onDecodedText(serverProcess.stderr, (output) => {
         stderrBuffer = appendCapped(stderrBuffer, output);
-        const tail = stderrTail + output;
-        stderrCut ||= tail.length > ENGINE_STDERR_TAIL_CHARACTERS;
-        stderrTail = tail.slice(-ENGINE_STDERR_TAIL_CHARACTERS);
+        stderrTail = appendStderrTail(stderrTail, output);
         this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
       });
 
@@ -859,7 +883,12 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
             // Its last stderr leads, since the daemon log's tail may have moved past it; what it
             // was doing is in its own log.
             reportCrash(crash, {
-              sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail, stderrCut) }],
+              sections: [
+                {
+                  title: "engine stderr",
+                  lines: stderrTailLines(stderrTail.text, stderrTail.startsMidLine),
+                },
+              ],
               logPaths: [resolveEngineLogPath()],
             });
           }, ENGINE_EXIT_REPORT_DELAY_MS).unref();

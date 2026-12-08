@@ -124,6 +124,10 @@ describe("crash report system state", () => {
     vi.mocked(execFileSync).mockImplementation(() => {
       throw new Error("spawn EAGAIN");
     });
+    // Before the first sample, the total is all there is.
+    expect(describeSystemState({ home, platform: "darwin" })).toContainEqual(
+      expect.stringMatching(/^memory: [\d.]+ GiB total, pressure not read$/),
+    );
     startSystemStateSampling();
     await vi.waitFor(() =>
       expect(describeSystemState({ home, platform: "darwin" })).toContainEqual(
@@ -134,6 +138,12 @@ describe("crash report system state", () => {
     vi.useFakeTimers({ now: Date.now() + 90_000, toFake: ["Date"] });
     expect(describeSystemState({ home, platform: "darwin" })).toContainEqual(
       expect.stringMatching(/^memory 1m 30s before: pressure /),
+    );
+
+    // A clock set back since the sample cannot say how old it is.
+    vi.setSystemTime(Date.now() - 180_000);
+    expect(describeSystemState({ home, platform: "darwin" })).toContainEqual(
+      expect.stringMatching(/^memory earlier: pressure /),
     );
   });
 

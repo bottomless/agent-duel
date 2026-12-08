@@ -40,7 +40,16 @@ const WAIT_STATUS_REASONS: ReadonlySet<string> = new Set([
   "abnormal-exit",
   "killed",
   "oom",
+  "memory-eviction",
 ]);
+
+/**
+ * Whether another process ended the child, such as Activity Monitor or the system reclaiming
+ * memory. Such a report waits for the user's approval before it is sent.
+ */
+function endedFromOutside(reason: string): boolean {
+  return reason === "killed" || reason === "memory-eviction";
+}
 
 /**
  * How a child process ended. Electron gives waitpid's status on macOS and Linux, so a process
@@ -128,8 +137,7 @@ export function startCrashReporting(): void {
       kind: "exit",
       message: `A window's renderer process ended: ${details.reason}`,
       ...childExit(details.reason, details.exitCode),
-      // `killed`: another process ended it, such as macOS reclaiming memory or Activity Monitor.
-      external: details.reason === "killed",
+      external: endedFromOutside(details.reason),
     });
   });
   app.on("child-process-gone", (_event, details) => {
@@ -165,7 +173,7 @@ export function startCrashReporting(): void {
       kind: "exit",
       message: `${ended}${when}`,
       ...exit,
-      external: details.reason === "killed",
+      external: endedFromOutside(details.reason),
     });
   });
 }

@@ -258,6 +258,17 @@ test("on macOS a child process's exit reads as the signal or the code in Electro
       }),
     );
 
+    // A process the system evicted for memory is ended from outside, by SIGKILL.
+    childGone(
+      {},
+      { type: "Utility", reason: "memory-eviction", exitCode: 9, name: "Audio Service" },
+    );
+    expect(mocks.record).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        crash: expect.objectContaining({ exitCode: null, signal: "SIGKILL", external: true }),
+      }),
+    );
+
     // A process that never started carries Chromium's launch result, not a wait status.
     childGone({}, { type: "GPU", reason: "launch-failed", exitCode: 1003 });
     expect(mocks.record).toHaveBeenLastCalledWith(

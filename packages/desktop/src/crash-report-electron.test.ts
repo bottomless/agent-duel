@@ -11,7 +11,10 @@ vi.mock("electron", () => ({
   app: {
     getAppMetrics: () => mocks.metrics,
     getGPUFeatureStatus: () => mocks.features,
-    getGPUInfo: () => Promise.resolve(mocks.gpuInfo),
+    getGPUInfo: () =>
+      mocks.gpuInfo instanceof Error
+        ? Promise.reject(mocks.gpuInfo)
+        : Promise.resolve(mocks.gpuInfo),
     on: mocks.on,
   },
 }));
@@ -89,7 +92,7 @@ test("a crash report carries Electron's processes, the sample before the crash, 
     "processes now: Browser 200 MiB (peak 400 MiB, private 200 MiB)",
     "processes 23s before: GPU 900 MiB (peak 1800 MiB, private 900 MiB); Tab x2 400 MiB (peak 800 MiB, private 400 MiB); Browser 200 MiB (peak 400 MiB, private 200 MiB); Network Service 40 MiB (peak 80 MiB, private 40 MiB)",
     "gpu: 0x10de:0x2484, driver 31.0.15.5222 (active)",
-    "gpu features degraded: gpu_compositing disabled_software, webgl enabled_readback, webgpu unavailable_off",
+    "gpu features: software compositing (gpu_compositing disabled_software); not accelerated: webgl enabled_readback, webgpu unavailable_off",
   ]);
 });
 
@@ -103,18 +106,72 @@ test("a report written before the GPU reports does not read Chromium's software 
   mocks.on.mockClear();
 
   fresh.startElectronStateSampling();
+  // A report written before even the basic info arrives says so.
+  expect(fresh.describeElectronState().lines).toContain("gpu: not reported yet");
   await vi.waitFor(() =>
     expect(fresh.describeElectronState().lines).toContain("gpu: 0x10de:0x2484 (active)"),
   );
 
   const early = fresh.describeElectronState().lines;
   expect(early).toContain("gpu features: not reported yet");
-  expect(early).not.toContainEqual(expect.stringMatching(/^gpu features (off|degraded)/));
+  expect(early).not.toContainEqual(expect.stringMatching(/^gpu features: (software|hardware)/));
 
   // A GPU that falls back to software after it reports is described as it is.
   gpuInfoUpdate()();
   expect(fresh.describeElectronState().lines).toContain(
-    "gpu features degraded: gpu_compositing disabled_software, rasterization disabled_software",
+    "gpu features: software compositing (gpu_compositing disabled_software); not accelerated: rasterization disabled_software",
+  );
+});
+
+test("a healthy Linux GPU that decodes video in software and has no WebGPU is still accelerated", async () => {
+  vi.resetModules();
+  const fresh = await import("./crash-report-electron.js");
+  mocks.gpuInfo = { gpuDevice: [{ active: true, vendorId: 0x8086, deviceId: 0x46a6 }] };
+  mocks.features = {
+    gpu_compositing: "enabled",
+    rasterization: "enabled",
+    video_decode: "disabled_software",
+    webgpu: "unavailable_off",
+    webnn: "disabled_off",
+  };
+  mocks.metrics = [metric("Browser", 200)];
+  mocks.on.mockClear();
+
+  fresh.startElectronStateSampling();
+  gpuInfoUpdate()();
+
+  expect(fresh.describeElectronState().lines).toContain(
+    "gpu features: hardware accelerated; not accelerated: video_decode disabled_software, webgpu unavailable_off",
+  );
+});
+
+test("a GPU switched off by a flag is described by Chromium's reason", async () => {
+  vi.resetModules();
+  const fresh = await import("./crash-report-electron.js");
+  // What Electron 44 gives with `--disable-gpu` on a Mac.
+  mocks.gpuInfo = new Error(
+    "GPU access not allowed. Reason: GPU access is disabled through commandline switch --disable-gpu and --disable-software-rasterizer.",
+  );
+  mocks.features = {
+    "2d_canvas": "disabled_software",
+    gpu_compositing: "disabled_software",
+    rasterization: "disabled_software",
+    video_decode: "disabled_software",
+    webgl: "disabled_off",
+  };
+  mocks.metrics = [metric("Browser", 200)];
+  mocks.on.mockClear();
+
+  fresh.startElectronStateSampling();
+  gpuInfoUpdate()();
+
+  await vi.waitFor(() =>
+    expect(fresh.describeElectronState().lines).toEqual(
+      expect.arrayContaining([
+        "gpu: not read: GPU access not allowed. Reason: GPU access is disabled through commandline switch --disable-gpu and --disable-software-rasterizer.",
+        "gpu features: software compositing (gpu_compositing disabled_software); not accelerated: 2d_canvas disabled_software, rasterization disabled_software, video_decode disabled_software",
+      ]),
+    ),
   );
 });
 

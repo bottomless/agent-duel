@@ -959,7 +959,9 @@ describe("OpenCodeServerManager generations", () => {
     // 1. A daemon ended a moment later must not have recorded it by then.
     const exitedAt = Date.now();
     child.exitNormally(1);
-    child.stderr.emit("data", Buffer.from("written as it ended\n"));
+    // Its last write ends inside a two-byte character, which the decoder holds until stderr ends.
+    child.stderr.emit("data", Buffer.from("written as it ended: ı").subarray(0, -1));
+    child.stderr.emit("end");
     await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS - 1);
     expect(crashReports.reportCrash).not.toHaveBeenCalled();
 
@@ -976,7 +978,7 @@ describe("OpenCodeServerManager generations", () => {
         occurredAt: exitedAt,
       },
       {
-        sections: [{ title: "engine stderr", lines: ["written as it ended"] }],
+        sections: [{ title: "engine stderr", lines: ["written as it ended: �"] }],
         logPaths: [resolveEngineLogPath()],
       },
     );
@@ -993,7 +995,7 @@ describe("OpenCodeServerManager generations", () => {
     expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
   });
 
-  test("an engine crash carries its stderr whole: split characters and an uncut first line", async () => {
+  test("an engine crash carries its stderr whole: split characters and a line the cap cut before", async () => {
     vi.useFakeTimers();
     const { manager, runtime } = createTestManager([4497], { autoAnnounce: false });
     const pending = manager.acquireCurrent();
@@ -1002,15 +1004,17 @@ describe("OpenCodeServerManager generations", () => {
     child.announceListening();
     const acquired = await pending;
 
-    // Exactly as long as the tail's cap, so nothing was cut. The second line's "ı" is two bytes,
-    // and the first chunk ends between them.
+    // The last two lines are exactly as long as the tail's cap, so the cap drops the line before
+    // them whole and keeps the first of them. The second line's "ı" is two bytes, and a chunk ends
+    // between them.
     const first = "panic: out of memory";
     const second = `at C:\\Users\\Kullanıcı\\${"z".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 23)}`;
-    const stderr = Buffer.from(`${first}\n${second}`);
-    expect(stderr.toString()).toHaveLength(ENGINE_STDERR_TAIL_CHARACTERS);
-    const split = stderr.indexOf("ı") + 1;
-    child.stderr.emit("data", stderr.subarray(0, split));
-    child.stderr.emit("data", stderr.subarray(split));
+    const kept = Buffer.from(`${first}\n${second}`);
+    expect(kept.toString()).toHaveLength(ENGINE_STDERR_TAIL_CHARACTERS);
+    child.stderr.emit("data", Buffer.from("starting\n"));
+    const split = kept.indexOf("ı") + 1;
+    child.stderr.emit("data", kept.subarray(0, split));
+    child.stderr.emit("data", kept.subarray(split));
     child.exitNormally(1);
     await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
 

@@ -25,7 +25,7 @@ const gpuInfoSchema = z.object({
 });
 type GpuDevice = NonNullable<z.infer<typeof gpuInfoSchema>["gpuDevice"]>[number];
 
-let gpuLines: string[] = [];
+let gpuLines: string[] = ["gpu: not reported yet"];
 // Until the GPU process reports, Chromium's feature status reads as software rendering, so a
 // report written that early would blame a GPU that is fine. Basic GPU info does not wait for that
 // report: on an M4 it arrived 1 ms after ready, and the GPU process reported 29 ms later.
@@ -86,22 +86,31 @@ function describeCommit(): string | null {
   return `${label}: ${kilobytes(memory.swapFree)} free of ${kilobytes(memory.swapTotal)}`;
 }
 
-// A GPU in trouble shows as features drawn in software, unavailable, or accelerated at reduced
-// performance (`enabled_readback`). Chromium keeps others off on a healthy machine (`disabled_off`,
-// `disabled_off_ok`), so those are left out.
-function isGpuDegraded(status: string): boolean {
+// Features drawn in software, unavailable, or read back to the CPU (`enabled_readback`). Chromium
+// keeps some off on every machine (`disabled_off`, `disabled_off_ok`), so those are left out.
+function isNotAccelerated(status: string): boolean {
   return (
     status.includes("software") || status.startsWith("unavailable") || status.endsWith("readback")
   );
 }
 
+// GPU compositing says whether the GPU draws the app. A feature that is not accelerated says little
+// by itself: a healthy Linux machine often decodes video in software and has no WebGPU.
 function describeGpuFeatures(): string {
-  const degraded = Object.entries(app.getGPUFeatureStatus())
-    .filter(([, status]) => typeof status === "string" && isGpuDegraded(status))
+  const features = app.getGPUFeatureStatus();
+  const compositing = features.gpu_compositing;
+  const notAccelerated = Object.entries(features)
+    .filter(
+      ([feature, status]) =>
+        feature !== "gpu_compositing" && typeof status === "string" && isNotAccelerated(status),
+    )
     .map(([feature, status]) => `${feature} ${status}`);
-  return degraded.length > 0
-    ? `gpu features degraded: ${degraded.join(", ")}`
-    : "gpu features: hardware accelerated";
+  const drawing = compositing.startsWith("enabled")
+    ? "hardware accelerated"
+    : `software compositing (gpu_compositing ${compositing})`;
+  return notAccelerated.length > 0
+    ? `gpu features: ${drawing}; not accelerated: ${notAccelerated.join(", ")}`
+    : `gpu features: ${drawing}`;
 }
 
 function gpuHasReported(): boolean {
@@ -132,10 +141,15 @@ export function startElectronStateSampling(): void {
     void app
       .getGPUInfo("basic")
       .then((info) => {
-        gpuLines = describeGpuDevices(info);
+        const lines = describeGpuDevices(info);
+        gpuLines = lines.length > 0 ? lines : ["gpu: no device reported"];
         return undefined;
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // Chromium says why, such as GPU access switched off by `--disable-gpu`.
+        const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
+        gpuLines = [`gpu: not read: ${reason}`];
+      });
     app.on("gpu-info-update", () => {
       gpuReported = true;
     });
