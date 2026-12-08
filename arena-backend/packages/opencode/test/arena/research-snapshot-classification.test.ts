@@ -5,6 +5,7 @@ import path from "node:path"
 import { zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import {
+  buildInventory,
   checkpointPath,
   ClassificationDeferred,
   CLASSIFICATION_RECORD_NAME,
@@ -14,6 +15,7 @@ import {
   type Inventory,
   type LocalInventory,
 } from "../../src/arena/research-snapshot/classification"
+import { restoreCommandValid } from "../../src/arena/research-snapshot/restore-validation"
 import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
 import { exportInputsArchive, FROZEN_RECORD_NAME, inputsSource, INPUTS_META_NAME, type InputsClassifier } from "../../src/arena/research-snapshot/inputs-archive"
@@ -330,13 +332,16 @@ describe("staged inputs classification", () => {
         script: "npm ci", inputs: [{ path: "package-lock.json", kind: "lockfile", source: "base_tree" },{path:"package.json",kind:"manifest",source:"base_tree"}],
       },
     })
-    // No lockfile was cited for the virtual environment, so the archive says exact reproduction is unavailable.
+    expect(classification.recipeVersion).toBe(3)
     expect(omitted["services/api/.venv"].restoration).toMatchObject({
       verified: false,
-      exactReproduction: "unavailable",
+      exactReproduction: "not_verified",
       inputs: [{ path: "services/api/requirements.txt", kind: "manifest", source: "base_tree" }],
     })
-    expect(omitted["services/api/.venv"].restoration.limitations.join(" ")).toContain("exact reproduction is unavailable")
+    // The only child is dist/bundle.js. This encodes the shared v3 wire contract independently.
+    expect(omitted.dist.restoration.treeSha256).toBe(sha256(Buffer.concat([
+      Buffer.from("f\0bundle.js\0"),Buffer.from(sha256(Buffer.from("bundle()\n"))+"\n"),
+    ])))
     expect(omitted.node_modules.restoration.limitations.join(" ")).toContain("nothing was regenerated")
     const reasons = Object.fromEntries(result.meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
     expect(reasons).toMatchObject({ node_modules: "regenerable_by_classifier", dist: "regenerable_by_classifier", "mixed/.git": "git_admin" })
@@ -352,15 +357,21 @@ describe("staged inputs classification", () => {
     expect(after.frozen.some((line) => line.includes("ignored/node_modules/left-pad/index.js"))).toBe(true)
   })
 
-  test("inspection reads the pinned tree and frozen staged files, filters denied paths, and refuses links and traversal", async () => {
+  test("inspection reads unchanged committed blobs only, filters denied paths, and refuses links and traversal", async () => {
     const fixture = await project()
     const frozen = await freeze(fixture)
+    await write(path.join(fixture.root,"private-new.txt"),"untracked-private-canary")
+    await write(path.join(fixture.root,"readme.md"),"not in the admission commit")
+    await write(path.join(fixture.root,"services/api/app.py"),"private-uncommitted-canary")
+    git(fixture.root,["add","-A"])
+    fixture.baseTree = git(fixture.root,["write-tree"])
     await write(path.join(fixture.root,"src/index.js"),"changed after battle")
     await write(path.join(fixture.staged,"local-data/customers.csv"),"changed after battle")
     const batches = [
       [{op:"list",path:"."},{op:"read",path:"src/index.js"},{op:"read",path:"local-data/customers.csv"},{op:"read",path:"package.json"}],
       [{op:"read",path:"node_modules/entry"},{op:"read",path:"../outside"},{op:"list",path:".git"},{op:"read",path:"/etc/passwd"}],
     ]
+    batches.push(["private-new.txt","services/api/app.py","readme.md"].map(path=>({op:"read",path})))
     const plane=controlPlane(fixture,inventory=>{
       const queries=batches[inventory.rounds?.length ?? 0]
       return queries ? {status:"inspect",model:CLASSIFIER_MODEL,inventoryDigest:inventoryDigest(inventory),queries} : classified({})(inventory)
@@ -369,12 +380,74 @@ describe("staged inputs classification", () => {
     const final=(plane.requests.at(-1)!.inventory as Inventory)
     const [first,second]=final.rounds!
     expect(first![0]!.result).not.toContain("package.json")
+    expect(first![0]!.result).not.toContain("private-new.txt")
+    expect(final.rounds![2]!.every(q=>q.result==="unavailable")).toBe(true)
+    expect(JSON.stringify(plane.requests)).not.toContain("private-canary")
     expect(first![1]!.result).toContain("console.log(1)")
-    expect(first![2]!.result).toContain("Ada")
+    expect(first![2]!.result).toBe("unavailable")
     expect(first![3]!.result).toBe("unavailable")
     expect(second!.every(q=>q.result==="unavailable")).toBe(true)
     expect(final.markers.map(m=>m.path)).toEqual(["src/index.js"])
     expect(result.meta.classification.omittedRoots).toBe(0)
+  })
+
+  test("retains cleanup-only caches and builds, and requires the applicable frozen install for node_modules", async () => {
+    const fixture = await project()
+    for (const [index, recipe] of ["rm -rf node_modules", "npm install", "npm ci"].entries()) {
+      const source = await freeze(fixture, "bad-setup-"+index)
+      const plan = {
+        ...NAMED,
+        dist: {...NAMED.dist!,script:"cd . && /bin/rm -rf dist"},
+        "local-data": {decision:"omit" as const,category:"cache",script:"rm -rf local-data",evidence:["package.json"]},
+        node_modules:{...NAMED.node_modules!,script:recipe,evidence:index===2 ? ["package.json"] : ["package.json","package-lock.json"]},
+      }
+      const plane = controlPlane(fixture,inspectThen(classified(plan)))
+      const result = await packaged(fixture,source,"rejected-"+index,plane.classifier)
+      for (const folder of ["local-data","dist","node_modules"]) {
+        expect(result.meta.classification.kept).toContainEqual({path:folder,reason:"invalid_restore_script"})
+        expect(result.entries.some(e=>e.path.startsWith("ignored/"+folder+"/"))).toBe(true)
+      }
+    }
+  })
+
+  test("keeps unrelated builds, install-only venvs, and unsupported cache producers", async () => {
+    const fixture = await project()
+    const source = await freeze(fixture)
+    const plane = controlPlane(fixture, inspectThen(classified({
+      dist: {...NAMED.dist!,script:"npm ci"},
+      "services/api/.venv": {...NAMED["services/api/.venv"]!,script:"cd services/api && python3 -m venv .venv"},
+      "local-data": {decision:"omit",category:"cache",script:"npm run build",evidence:["package.json"]},
+    })))
+    const result = await packaged(fixture,source,"target-specific",plane.classifier)
+    for (const folder of ["dist","services/api/.venv","local-data"])
+      expect(result.meta.classification.kept).toContainEqual({path:folder,reason:"invalid_restore_script"})
+    expect(result.meta.classification.omitted).toEqual([])
+  })
+
+  test("verifies cited custom script and rejects an unrelated or empty-directory producer", async () => {
+    const entry = {path:"cards",category:"build_output" as const,script:"sh tools/assemble.sh --cards",
+      evidence:[{path:"tools/assemble.sh",kind:"file" as const,source:"base_tree" as const}]}
+    const valid = (body:string) => restoreCommandValid(entry,[],async file => file === "tools/assemble.sh" ? body : undefined,async () => [])
+    expect(await valid("mkdir -p cards\ncp source.txt cards/card.txt")).toBe(true)
+    for (const script of ["mkdir -p cards","install -d cards","printf ok > unrelated","tsc --noEmit --outDir cards"])
+      expect(await valid(script)).toBe(false)
+  })
+
+  test("an ancestor npm lock owns only workspace packages with a physical nested install", async () => {
+    const fixture = await project()
+    const names = ["packages/installed","packages/hoisted","standalone"]
+    for (const name of names) await write(path.join(fixture.root,name,"package.json"),'{"name":"fixture-child"}')
+    await write(path.join(fixture.root,"package.json"),'{"workspaces":["packages/*"]}')
+    await write(path.join(fixture.root,"package-lock.json"),JSON.stringify({packages:{
+      "packages/installed":{}, "packages/installed/node_modules/local":{},
+      "packages/hoisted":{}, "standalone/node_modules/local":{},
+    }}))
+    git(fixture.root,["add","-A"])
+    const local = await buildInventory({repository:{root:fixture.root},baseTree:git(fixture.root,["write-tree"]),denied:()=>undefined,
+      roots:names.map(name=>({path:name+"/node_modules",type:"directory",partialRecovery:false,holdsRepository:false,holdsNotebookCheckpoints:false}))})
+    expect(local.nodeLocks?.get("packages/installed/node_modules")).toEqual(["package-lock.json"])
+    expect(local.nodeLocks?.get("packages/hoisted/node_modules")).toEqual([])
+    expect(local.nodeLocks?.get("standalone/node_modules")).toEqual([])
   })
 
   test("keeps every root, with the same archive contents, when the classifier fails or answers badly", async () => {
@@ -528,7 +601,8 @@ describe("staged inputs classification", () => {
     expect(captured.some((file) => file.endsWith("src/index.js"))).toBe(true)
     expect(captured.some((file) => deniedPaths.some((name) => file.endsWith(name)))).toBe(false)
     const result = await packaged(fixture, frozen, "excluded-markers", plane.classifier, deniedPaths)
-    expect(plane.requests).toHaveLength(2)
+    expect(plane.requests).toHaveLength(0)
+    expect(result.meta.classification.protected).toContainEqual({path:"node_modules",reason:"incomplete_frozen_directory"})
     expect(result.meta.classification.omittedRoots).toBe(0)
     expect(result.entries.some((entry) => entry.path.endsWith("/node_modules/left-pad/index.js"))).toBe(true)
   })
@@ -621,7 +695,7 @@ describe("staged inputs classification", () => {
 
     // The second guard, on the answer itself: had such a root been offered, a valid `omit` for it is still refused.
     const inventory: Inventory = {
-      version: 1,
+      version: 2,
       candidates: [
         { id: "c1", path: "node_modules", markers: ["m1","m2"] },
         { id: "c2", path: "tmp/checkpoints", markers: ["m1"] },

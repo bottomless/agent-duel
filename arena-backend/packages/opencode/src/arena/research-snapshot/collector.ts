@@ -11,12 +11,13 @@ import {
   type InputsClassifier,
   exportReadsArchive,
   inputsSource,
+  readFrozenRecord,
   READS_LOG_NAME,
   readsSource,
   repoSource,
   sourcesDirectory,
 } from "./inputs-archive"
-import { baseJobID, type SnapshotJob, type SnapshotJobs } from "./jobs"
+import { baseJobID, sizeSkippedInputs, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { rememberHistoryProjection } from "./history-checkpoint"
 import { makeGitDelta, makePinnedRepoDelta, rememberGit } from "./incremental-git"
 import { CONTENT_INDEX_PAGE_SIZE, knownSupplementalObjects, supplementalEncoder, rememberInputs, uploadedContentHashes } from "./incremental-inputs"
@@ -31,6 +32,7 @@ const MAX_EXPORT_RETRY_MS = 15 * 60_000
 const BASE_WAIT_MS = 15_000
 const POLICY_TTL_MS = 5 * 60_000
 const IDLE_CHECK_MS = 5 * 60_000
+const LEGACY_SIZE_RETRY_MS = 60 * 60_000
 const SOURCE_SWEEP_MS = 60 * 60_000
 
 export interface CollectorWarning {
@@ -222,8 +224,8 @@ export class SnapshotCollector {
   }
 
   /**
-   * Removes the local copies no job needs any more, at most once an hour. A finished `inputs` or
-   * `repo` job has no further use for its frozen copy. A side's `reads` record stays for the local expiry,
+   * Removes settled sources at most once an hour. A size-skipped inputs job retains the frozen
+   * bytes until its original local retention deadline. A side's reads stay for the local expiry,
    * because a reply can finalize the side again and package the record again; so does a directory
    * with no job in this partition, which belongs to a side still running, an interrupted freeze,
    * or another account.
@@ -247,7 +249,10 @@ export class SnapshotCollector {
         )
         const idleSince = Math.max(job?.updatedAt ?? 0, ...written) || now
         if (this.options.jobs.preparingHistoricalSources.has(turn)) continue
-        if (now - idleSince >= (job && !name.startsWith("reads-") ? 0 : localExpiryMs)) {
+        const expiresAt = job?.keepFromAdmission !== undefined
+          ? job.keepFromAdmission + localExpiryMs
+          : idleSince + (job && !name.startsWith("reads-") ? 0 : localExpiryMs)
+        if (now >= expiresAt) {
           await rm(source, { recursive: true, force: true }).catch(() => undefined)
         }
       }
@@ -304,15 +309,36 @@ export class SnapshotCollector {
     this.options.warn({ jobID: job.jobID, state: job.state, reason: "retry", status, retryAt })
   }
 
-  private skip(job: SnapshotJob, reason: string, detail: string) {
-    this.options.jobs.update(job.jobID, job.epoch, {
+  private async skip(job: SnapshotJob, reason: string, detail: string) {
+    const sizeLimited = sizeSkippedInputs(job.kind, reason)
+    if (sizeLimited && job.reason !== "legacy_input_size_retry") {
+      const record = await readFrozenRecord(inputsSource(this.options.directory, job.turnID))
+      const localExpiry = readSnapshotSettings(path.join(this.options.directory, "pilot.json"))?.localExpiryMs ?? DEFAULT_LOCAL_EXPIRY_MS
+      const nextAttempt = this.now() + LEGACY_SIZE_RETRY_MS
+      if (record && !record.committedHead && nextAttempt < job.admittedAt + localExpiry) {
+        // A retry can pick up new donors, freed budget or a recovered admission commit.
+        if (job.captureID) {
+          try {
+            await this.options.transfer.abort(job.captureID)
+          } catch (error) {
+            if (!(error instanceof SnapshotTransferError && error.status === 404)) return this.retry(job, error)
+          }
+        }
+        if (this.options.jobs.update(job.jobID, job.epoch, {
+          state: "pending", reason: "legacy_input_size_retry", detail: detail.slice(0, 512), nextAttempt,
+          stagedPath: null, stagedMeta: null, stagedBytes: null, stagedSha256: null, captureID: null, parts: null,
+        })) await this.removeStaged(job.stagedPath)
+        return
+      }
+    }
+    if (!this.options.jobs.update(job.jobID, job.epoch, {
       state: "skipping",
       reason,
       detail: detail.slice(0, 512),
       nextAttempt: this.now(),
-    })
-    void this.removeStaged(job.stagedPath)
-    void this.releaseSource(job)
+    })) return
+    await this.removeStaged(job.stagedPath)
+    if (!sizeLimited) await this.releaseSource(job)
   }
 
   private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
@@ -340,7 +366,7 @@ export class SnapshotCollector {
       if (!limits) return this.cancel(job, "collection_disabled")
       // Re-stage previously packaged inputs when the classifier or its advertised inventory limits change.
       const projection = job.kind === "inputs"
-        ? ["inspected-script-v5", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
+        ? ["inspected-script-v7", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
         : ["projected-v1"]
       const policyDigest = createHash("sha256").update(JSON.stringify([...projection, ...[...limits.deniedPaths].sort()])).digest("hex")
       const staged = stagedMetadata(job)
@@ -612,6 +638,17 @@ export class SnapshotCollector {
     if (offered?.model !== CLASSIFIER_MODEL) return undefined
     return {
       repository: repository(job),
+      recoverCommittedHead: async () => {
+        const head = this.options.jobs.recordedCommittedHead(job)
+        if (!head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(job.anchorCommit)) return undefined
+        // A clean admission used HEAD directly. A dirty admission wrapped the working tree
+        // in a one-parent commit. Never inspect the wrapper itself as committed evidence.
+        const anchor = await gitText(repository(job), "verify original commit", [
+          "log", "-1", "--no-show-signature", "--format=%T%n%P", job.anchorCommit, "--",
+        ]).catch(() => undefined)
+        const [tree, parents] = anchor?.split("\n") ?? []
+        return tree === job.baseTree && (head === job.anchorCommit || parents === head) ? head : undefined
+      },
       maxCandidates: offered.maxCandidates,
       maxMarkers: offered.maxMarkers,
       request: async (inventory) => {
@@ -821,7 +858,7 @@ export class SnapshotCollector {
   }
 
   private async markDone(job: SnapshotJob) {
-    if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
+    if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, reason: null, detail: null })) {
       await this.removeStaged(job.stagedPath)
       await this.releaseSource(job)
       this.options.jobs.update(job.jobID, job.epoch, { stagedPath: null })

@@ -30,7 +30,7 @@ import type { IncrementalCandidate } from "./transfer"
  * Incremental transport for the staged inputs and the external reads. The logical artifact stays
  * format 1 (`inputs-archive.ts`); this module only decides how its bytes travel. A delta holds the
  * artifact's metadata and layout in full and, of its file contents, only the ones no earlier object
- * of the same account already holds. The control plane rebuilds the format 1 archive from the delta
+ * in the same account, desktop source, project and chat already holds. The control plane rebuilds the format 1 archive from the delta
  * and the objects it names.
  *
  * Inputs delta, format 1: the same container as the artifacts (pax tar, zstd). Its entries, in order:

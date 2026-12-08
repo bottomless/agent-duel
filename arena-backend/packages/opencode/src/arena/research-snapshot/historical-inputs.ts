@@ -702,6 +702,7 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                                 sizeAndMtimeMatch: original.size === facts.size && original.mtimeMs === facts.mtimeMs,
                               }
                             : {}),
+                          ...(battleStartedMs !== undefined ? { modifiedSinceBattleStart: facts.mtimeMs > battleStartedMs } : {}),
                           ...(battleEndedMs !== undefined
                             ? { modifiedAfterBattle: facts.mtimeMs > battleEndedMs }
                             : {}),
@@ -735,6 +736,7 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     format: "agent-duel-frozen-inputs",
                     formatVersion: 1,
                     frozenAt: collectedAt,
+                    committedHead: obj(request.turn.baseSnapshot) ? text(request.turn.baseSnapshot.canonicalHead) : undefined,
                     roots: heldRoots,
                     omitted,
                     notStaged: [],
@@ -830,6 +832,7 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     ...event.recovery,
                     ...facts,
                     source: file.root.kind + "_current",
+                    ...(battleStartedMs !== undefined ? { modifiedSinceBattleStart: facts.mtimeMs > battleStartedMs } : {}),
                     ...(battleEndedMs !== undefined ? { modifiedAfterBattle: facts.mtimeMs > battleEndedMs } : {}),
                   },
                 })
