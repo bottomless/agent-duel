@@ -22,7 +22,7 @@ describe("ArenaTelemetry", () => {
     expect(sanitizeStoredResponse(stored, "gen_first")).toBe(stored)
     expect(sanitizeStoredResponse(raw, "gen_second")).not.toBe(stored)
   })
-  test("stores generation artifacts without model-fingerprinting metadata", async () => {
+  test("records a generation without model-fingerprinting metadata or a response copy", async () => {
     let generation: GenerationDocument | undefined
     let runUsage: GenerationDocument["usage"]
     const artifacts: Array<{ id: string; data: string }> = []
@@ -81,7 +81,7 @@ describe("ArenaTelemetry", () => {
     )
     await telemetry.complete?.(metadata, new Date())
 
-    expect(artifacts.map((item) => item.id)).toEqual([`${metadata.generationID}|response`])
+    expect(artifacts).toEqual([])
     expect(generation).toMatchObject({
       classification: "root",
       requestID: metadata.requestID,
@@ -96,15 +96,8 @@ describe("ArenaTelemetry", () => {
     expect(generation).not.toHaveProperty("finishReason")
     expect(generation).not.toHaveProperty("usage")
     expect(generation).not.toHaveProperty("requestArtifactID")
+    expect(generation).not.toHaveProperty("responseArtifactID")
     expect(generation?.payloadHashes).not.toHaveProperty("request")
-    expect(artifacts[0]?.data).toContain("domain-value")
-    expect(artifacts[0]?.data).not.toContain("hidden")
-    expect(artifacts[0]?.data).not.toContain("native_finish_reason")
-    expect(artifacts[0]?.data).not.toContain("anthropic-claude-v1")
-    expect(artifacts[0]?.data).not.toContain("prompt_tokens")
-    expect(artifacts[0]?.data).not.toContain("call-7529b035-5fd4-43dc-a17a-59c78f463f27-0")
-    expect(artifacts[0]?.data).not.toContain("call_0123456789abcdef01234567")
-    expect(artifacts[0]?.data).toContain("call_arena_")
     expect(generation?.firstTokenAt).toBeInstanceOf(Date)
 
     await telemetry.reveal?.({
@@ -331,7 +324,7 @@ describe("ArenaTelemetry", () => {
     expect([...generations.values()].map((generation) => generation.usage)).toEqual([undefined, undefined])
   })
 
-  test("persists partial upstream output when a generation is interrupted", async () => {
+  test("records partial upstream output when a generation is interrupted", async () => {
     let generation: GenerationDocument | undefined
     const artifacts: Array<{ id: string; data: string }> = []
     const arena = store({
@@ -377,13 +370,12 @@ describe("ArenaTelemetry", () => {
     telemetry.rawChunk?.(metadata, partial)
     await telemetry.error?.(metadata, new Error("stopped by user"), new Date())
 
-    expect(artifacts).toHaveLength(1)
-    expect(artifacts[0]).toEqual({ id: `${metadata.generationID}|response`, data: partial })
+    expect(artifacts).toEqual([])
+    expect(generation).not.toHaveProperty("responseArtifactID")
     expect(generation).toMatchObject({
       classification: "compaction",
       providerGenerationID: "partial-id",
       error: "Arena contestant request failed",
-      responseArtifactID: `${metadata.generationID}|response`,
       payloadHashes: {
         response: createHash("sha256").update(partial).digest("hex"),
       },
@@ -795,7 +787,6 @@ describe("ArenaTelemetry", () => {
       usage: { promptTokens: 12, completionTokens: 4, totalTokens: 16, attempts: 1 },
     })
     expect(runUsage).toMatchObject({ promptTokens: 12, completionTokens: 4, totalTokens: 16 })
-    expect(artifacts.join("")).not.toContain("prompt_tokens")
-    expect(artifacts.join("")).not.toContain("Hidden Provider")
+    expect(artifacts).toEqual([])
   })
 })

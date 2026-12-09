@@ -25,7 +25,6 @@ import type {
   ComparisonDocument,
   GenerationDocument,
   PortCursorDocument,
-  RawEventDocument,
   ReviewEventDocument,
   RunDocument,
   SessionArchiveDocument,
@@ -256,7 +255,6 @@ function memoryStore() {
   const runs = collection<RunDocument>()
   const generations = collection<GenerationDocument>()
   const events = collection<ArenaEventDocument>()
-  const rawEvents = collection<RawEventDocument>()
   const sessionArchives = collection<SessionArchiveDocument>()
   const singleAgentRatings = collection<SingleAgentRatingDocument>()
   const artifacts = collection<ArtifactDocument>()
@@ -272,7 +270,6 @@ function memoryStore() {
       runs,
       generations,
       events,
-      rawEvents,
       sessionArchives,
       singleAgentRatings,
       artifacts,
@@ -293,7 +290,6 @@ function memoryStore() {
     runs,
     generations,
     events,
-    rawEvents,
     sessionArchives,
     singleAgentRatings,
     artifacts,
@@ -3868,9 +3864,7 @@ describe("Arena service vertical slice", () => {
       const failed = await settledWith((run) => run.runState === "error" && !!run.finalizedAt)
       expect(failed.failure).toBe("external")
 
-      await json<PublicSnapshot>(
-        await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
-      )
+      await json<PublicSnapshot>(await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
       await settledWith(
         (run) => run._id === failed._id && run.manualRetries === 1 && run.runState === "error" && !!run.finalizedAt,
       )
@@ -4055,9 +4049,7 @@ describe("Arena service vertical slice", () => {
       retryDuringDiscard = async () => {
         // The other window's request carries on resetting and restarting the run while the discard
         // continues, so the discard's stop can land before the retried prompt starts.
-        retried = Promise.resolve(
-          request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
-        )
+        retried = Promise.resolve(request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
         claimed = (await waitForTurn(memory.store, turnID, "running", 10_000)).state
       }
 
@@ -4277,9 +4269,7 @@ describe("Arena service vertical slice", () => {
       if (!failed) throw new Error("Arena did not create contestant A")
       let claimed: TurnDocument["state"] | undefined
       retryDuringDiscard = async () => {
-        await json<PublicSnapshot>(
-          await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }),
-        )
+        await json<PublicSnapshot>(await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
         claimed = (await memory.store.turn(turnID))?.state
       }
 
@@ -7314,7 +7304,6 @@ describe("Arena service vertical slice", () => {
       const runs = await store.runs.find().toArray()
       const generations = await store.generations.find().toArray()
       const events = await store.events.find().toArray()
-      const rawEvents = await store.rawEvents.find().toArray()
       const sessionArchives = await store.sessionArchives.find().toArray()
       const artifacts = await store.artifacts.find().toArray()
       const comparisons = await store.comparisons.find().toArray()
@@ -7322,22 +7311,12 @@ describe("Arena service vertical slice", () => {
       expect(runs).toHaveLength(4)
       expect(generations.length).toBeGreaterThanOrEqual(6)
       expect(events.length).toBeGreaterThan(0)
-      expect(rawEvents.length).toBeGreaterThanOrEqual(events.length)
       expect(events.some((event) => event.coalesced)).toBe(true)
       expect(sessionArchives).toHaveLength(4)
       expect(artifacts.some((artifact) => artifact.kind === "transcript")).toBe(true)
       expect(artifacts.some((artifact) => artifact.kind === "generation_request")).toBe(true)
-      const toolOutputs = artifacts.filter((artifact) => artifact.kind === "tool_output")
-      expect(toolOutputs).toHaveLength(1)
-      const toolOutput = toolOutputs[0]!
-      const fullOutput = `${TOOL_OUTPUT_BODY}\n`
-      expect(toolOutput.originalSize).toBe(Buffer.byteLength(fullOutput))
-      expect(toolOutput.originalSize).toBeGreaterThan(TOOL_OUTPUT_DISPLAY_CAP)
-      expect(toolOutput.storedSize).toBe(toolOutput.originalSize)
-      expect(toolOutput.data.toString()).toBe(fullOutput)
-      expect(toolOutput.contentHash).toBe(createHash("sha256").update(fullOutput).digest("hex"))
-      expect(toolOutput.truncated).toBe(false)
-      expect(toolOutput.truncationReason).toBeUndefined()
+      // A truncated tool output is not copied: the transcript keeps what the agent saw.
+      expect(artifacts.some((artifact) => artifact.kind === "tool_output")).toBe(false)
       expect(comparisons.length).toBeGreaterThanOrEqual(1)
       expect(router.calls.size).toBeGreaterThanOrEqual(2)
     } finally {

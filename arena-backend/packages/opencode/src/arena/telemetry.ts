@@ -26,8 +26,6 @@ type PendingMetrics = GenerationMetrics & {
   readonly runID: string
 }
 
-const encoder = new TextEncoder()
-
 function hash(input: string) {
   return createHash("sha256").update(input).digest("hex")
 }
@@ -106,8 +104,8 @@ function sanitizeStoredValue(value: unknown): unknown {
 }
 
 /**
- * Keep the response usable in memory while removing side-channel metadata from
- * the local research copy. Tool arguments remain strings and are not rewritten.
+ * The response without side-channel metadata, for its recorded hash and provider ID. Tool
+ * arguments remain strings and are not rewritten.
  */
 export function sanitizeStoredResponse(raw: string, generationID: string) {
   const lines = raw.split(/(\r?\n)/)
@@ -416,21 +414,9 @@ export function create(store: Store): Telemetry {
       active.delete(metadata)
       const raw = generation.chunks.join("")
       const response = sanitizeStoredResponse(raw, generation.id)
-      const responseArtifactID = `${generation.id}|response`
-      await store.storeArtifact({
-        _id: responseArtifactID,
-        runID: metadata.assignment.runID,
-        kind: "generation_response",
-        mimeType: "application/octet-stream",
-        encoding: "utf8",
-        compression: "none",
-        data: encoder.encode(response),
-        createdAt: completedAt,
-      })
       await store.updateGeneration(generation.id, {
         completedAt,
         ...(generation.firstChunkAt ? { firstTokenAt: generation.firstChunkAt } : {}),
-        responseArtifactID,
         providerGenerationID: providerGenerationID(response),
         payloadHashes: { response: hash(response) },
       })
@@ -463,23 +449,9 @@ export function create(store: Store): Telemetry {
       const raw = generation.chunks.join("")
       const response = sanitizeStoredResponse(raw, generation.id)
       const hasResponse = generation.responseAt !== undefined || response.length > 0
-      const responseArtifactID = `${generation.id}|response`
-      if (hasResponse) {
-        await store.storeArtifact({
-          _id: responseArtifactID,
-          runID: metadata.assignment.runID,
-          kind: "generation_response",
-          mimeType: "application/octet-stream",
-          encoding: "utf8",
-          compression: "none",
-          data: encoder.encode(response),
-          createdAt: at,
-        })
-      }
       await store.updateGeneration(generation.id, {
         completedAt: at,
         ...(generation.firstChunkAt && !refused ? { firstTokenAt: generation.firstChunkAt } : {}),
-        ...(hasResponse ? { responseArtifactID } : {}),
         ...(response ? { providerGenerationID: providerGenerationID(response) } : {}),
         ...(hasResponse ? { payloadHashes: { response: hash(response) } } : {}),
         error: "Arena contestant request failed",

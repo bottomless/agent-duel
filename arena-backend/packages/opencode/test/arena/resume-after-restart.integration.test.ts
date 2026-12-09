@@ -47,8 +47,8 @@ async function callIndexes(store: Store, runID: string) {
   return (await store.generationsForRuns([runID])).map((generation) => generation.callIndex).toSorted((a, b) => a - b)
 }
 
-async function rawEventCount(store: Store, runID: string) {
-  return (await store.rawEvents.find({ runID }).toArray()).length
+async function eventCount(store: Store, runID: string) {
+  return (await store.events.find({ runID }).toArray()).length
 }
 
 // The time one request of the run took, from the start and end the run record holds for it.
@@ -75,7 +75,7 @@ async function recorded(store: Store, runs: readonly RunDocument[]) {
         async (run) =>
           [
             run._id,
-            { callIndexes: await callIndexes(store, run._id), rawEvents: await rawEventCount(store, run._id) },
+            { callIndexes: await callIndexes(store, run._id), events: await eventCount(store, run._id) },
           ] as const,
       ),
     ),
@@ -168,7 +168,7 @@ describe("Arena after an engine restart", () => {
         expect(previous.callIndexes.length).toBeGreaterThan(0)
         expect(await callIndexes(store, run._id)).toEqual([...previous.callIndexes, previous.callIndexes.length])
         // The recorder took the resumed session's events.
-        expect(await rawEventCount(store, run._id)).toBeGreaterThan(previous.rawEvents)
+        expect(await eventCount(store, run._id)).toBeGreaterThan(previous.events)
         // The run's time is both requests, not only the follow-up's.
         const first = firstRuns.find((candidate) => candidate._id === run._id)!
         expect(run.priorDurationMs).toBe(requestMs(first))
@@ -378,7 +378,7 @@ describe("Arena after an engine restart", () => {
       const previous = before.get(failed._id)!
       expect(previous.callIndexes.length).toBeGreaterThan(0)
       expect(await callIndexes(store, failed._id)).toEqual([...previous.callIndexes, previous.callIndexes.length])
-      expect(await rawEventCount(store, failed._id)).toBeGreaterThan(previous.rawEvents)
+      expect(await eventCount(store, failed._id)).toBeGreaterThan(previous.events)
       // The failed attempt counts toward the run's time, as the retry that follows it does.
       const recovered = continued.find((run) => run._id === failed._id)!
       expect(recovered.priorDurationMs).toBe(requestMs(failed))

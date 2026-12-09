@@ -12,7 +12,6 @@ import type {
   ComparisonDocument,
   CheckoutEvictionDocument,
   GenerationDocument,
-  RawEventDocument,
   PortCursorDocument,
   ForkLineageDocument,
   RunDocument,
@@ -236,7 +235,6 @@ export function memoryStore() {
   const runs = collection<RunDocument>()
   const generations = collection<GenerationDocument>()
   const events = collection<ArenaEventDocument>()
-  const rawEvents = collection<RawEventDocument>()
   const sessionArchives = collection<SessionArchiveDocument>()
   const singleAgentRatings = collection<SingleAgentRatingDocument>()
   const artifacts = collection<ArtifactDocument>()
@@ -255,7 +253,6 @@ export function memoryStore() {
       runs,
       generations,
       events,
-      rawEvents,
       sessionArchives,
       singleAgentRatings,
       artifacts,
@@ -277,7 +274,6 @@ export function memoryStore() {
     runs,
     generations,
     events,
-    rawEvents,
     sessionArchives,
     singleAgentRatings,
     artifacts,

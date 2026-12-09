@@ -34,7 +34,6 @@ import type {
   ComparisonDocument,
   GenerationDocument,
   GenerationRetry,
-  RawEventDocument,
   BattleMetricsDocument,
   ReviewEventDocument,
   RunDocument,
@@ -256,7 +255,6 @@ export class Store {
   readonly runs: ArenaCollection<RunDocument>
   readonly generations: ArenaCollection<GenerationDocument>
   readonly events: ArenaCollection<ArenaEventDocument>
-  readonly rawEvents: ArenaCollection<RawEventDocument>
   readonly sessionArchives: ArenaCollection<SessionArchiveDocument>
   readonly artifacts: ArenaCollection<ArtifactDocument>
   readonly comparisons: ArenaCollection<ComparisonDocument>
@@ -281,7 +279,6 @@ export class Store {
     this.runs = this.db.collection<RunDocument>("runs")
     this.generations = this.db.collection<GenerationDocument>("generations")
     this.events = this.db.collection<ArenaEventDocument>("events")
-    this.rawEvents = this.db.collection<RawEventDocument>("rawEvents")
     this.sessionArchives = this.db.collection<SessionArchiveDocument>("sessionArchives")
     this.artifacts = onDelete(this.db.collection<ArtifactDocument>("artifacts"), () => {
       this.artifactDeletions++
@@ -355,11 +352,6 @@ export class Store {
           unique: true,
           partialFilterExpression: { sessionID: { $type: "string" }, durableSequence: { $type: "number" } },
         },
-      ),
-      this.rawEvents.createIndex({ runID: 1, receiveSequence: 1 }, { unique: true }),
-      this.rawEvents.createIndex(
-        { runID: 1, durableID: 1 },
-        { partialFilterExpression: { durableID: { $type: "string" } } },
       ),
       this.sessionArchives.createIndex({ runID: 1 }, { unique: true }),
       this.artifacts.createIndex({ runID: 1, createdAt: 1 }, { sparse: true }),
@@ -1265,38 +1257,6 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena event snapshot upsert failed: ${_id}`)
-    this.changed({ chatID, turnID: updated.turnID })
-    return updated
-  }
-
-  async saveRawEvent(event: RawEventDocument, chatID?: string) {
-    if (!event.snapshotKey) return insertIdempotent(this.rawEvents, event)
-    const claimed = await insertClaimed(this.rawEvents, {
-      ...event,
-      firstReceiveSequence: event.receiveSequence,
-      firstReceivedAt: event.receivedAt,
-      updateCount: 1,
-      duplicateCount: 0,
-    })
-    if (claimed.inserted) return claimed.value
-    const duplicate = claimed.value.contentHash === event.contentHash
-    const {
-      _id,
-      firstReceiveSequence: _firstReceiveSequence,
-      firstReceivedAt: _firstReceivedAt,
-      updateCount: _updateCount,
-      duplicateCount: _duplicateCount,
-      ...latest
-    } = event
-    const updated = await this.rawEvents.findOneAndUpdate(
-      { _id },
-      {
-        $set: latest,
-        $inc: { updateCount: 1, ...(duplicate ? { duplicateCount: 1 } : {}) },
-      },
-      { returnDocument: "after" },
-    )
-    if (!updated) throw new Error(`Arena raw event snapshot upsert failed: ${_id}`)
     this.changed({ chatID, turnID: updated.turnID })
     return updated
   }

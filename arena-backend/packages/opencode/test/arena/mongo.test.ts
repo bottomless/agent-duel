@@ -2,13 +2,7 @@ import { describe, expect, test } from "bun:test"
 import { MongoServerError } from "mongodb"
 import { earlyResolution, stoppedResolution, voteResolution } from "@/arena/domain"
 import { Store } from "@/arena/mongo"
-import type {
-  ArenaEventDocument,
-  ChatDocument,
-  RawEventDocument,
-  SingleAgentRatingDocument,
-  TurnDocument,
-} from "@/arena/records"
+import type { ArenaEventDocument, ChatDocument, SingleAgentRatingDocument, TurnDocument } from "@/arena/records"
 
 const now = new Date("2026-08-05T12:00:00.000Z")
 const assignment = {
@@ -203,8 +197,7 @@ describe("ArenaMongo claims", () => {
 
   test("upserts part snapshots while preserving first observation and duplicate counts", async () => {
     const events = snapshotCollection<ArenaEventDocument>()
-    const rawEvents = snapshotCollection<RawEventDocument>()
-    const arena = store({ events: events.collection, rawEvents: rawEvents.collection })
+    const arena = store({ events: events.collection })
     const receivedAt = new Date("2026-08-14T10:00:00.000Z")
     const event = (sequence: number, contentHash: string): ArenaEventDocument => ({
       _id: "event-snapshot",
@@ -222,31 +215,12 @@ describe("ArenaMongo claims", () => {
       snapshotKey: "part",
       contentHash,
     })
-    const raw = (receiveSequence: number, contentHash: string): RawEventDocument => ({
-      _id: "raw-event-snapshot",
-      turnID: "turn",
-      runID: "run",
-      rootSessionID: "session",
-      sessionID: "session",
-      receiveSequence,
-      receivedAt: new Date(receivedAt.getTime() + receiveSequence),
-      type: "message.part.updated",
-      classification: "live",
-      normalizedEventID: "event-snapshot",
-      originalSize: 100,
-      storedSize: 0,
-      contentHash,
-      truncated: true,
-      snapshotKey: "part",
-    })
-
     for (const [sequence, hash] of [
       [1, "one"],
       [4, "two"],
       [7, "two"],
     ] as const) {
       await arena.saveEvent(event(sequence, hash))
-      await arena.saveRawEvent(raw(sequence, hash))
     }
 
     expect(events.document()).toMatchObject({
@@ -256,13 +230,6 @@ describe("ArenaMongo claims", () => {
       duplicateCount: 1,
       contentHash: "two",
       payload: { text: "two" },
-    })
-    expect(rawEvents.document()).toMatchObject({
-      receiveSequence: 7,
-      firstReceiveSequence: 1,
-      updateCount: 3,
-      duplicateCount: 1,
-      contentHash: "two",
     })
   })
 
@@ -428,7 +395,6 @@ describe("ArenaMongo claims", () => {
       runs: collection,
       generations: collection,
       events: collection,
-      rawEvents: collection,
       sessionArchives: collection,
       artifacts: collection,
       comparisons: collection,
@@ -458,7 +424,6 @@ describe("ArenaMongo claims", () => {
       runs: collection,
       generations: collection,
       events: collection,
-      rawEvents: collection,
       sessionArchives: collection,
       artifacts: collection,
       comparisons: collection,
@@ -487,7 +452,6 @@ describe("ArenaMongo claims", () => {
       runs: collection,
       generations: collection,
       events: collection,
-      rawEvents: collection,
       sessionArchives: collection,
       artifacts: collection,
       comparisons: collection,

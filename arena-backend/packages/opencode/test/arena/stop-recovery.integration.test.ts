@@ -185,6 +185,8 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
   let hungFolder: string | undefined
   let heldGit: ((cwd: string, args: readonly string[]) => boolean) | undefined
   let wedgedGitDirectory: string | undefined
+  let holdWorking = false
+  const workingGate = Deferred.makeUnsafe<void>()
   const gitGate = Deferred.makeUnsafe<void>()
   const wedgedGitDone = Deferred.makeUnsafe<void>()
   const removalGate = Deferred.makeUnsafe<void>()
@@ -331,7 +333,9 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
         }),
         Layer.mock(SessionPrompt, {
           prepare: () => Effect.void,
-          working: () => Effect.succeed(false),
+          // Asked once a side's prompt has ended and before it settles, so holding it parks a
+          // finished side between its answer and its save.
+          working: () => (holdWorking ? Deferred.await(workingGate).pipe(Effect.as(false)) : Effect.succeed(false)),
           pendingShells: () => Effect.succeed([]),
           holdChildResults: () => Effect.void,
           join: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages.at(-1)),
@@ -507,6 +511,14 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
       return Deferred.succeed(gitGate, undefined)
     }),
     wedgedGitDone: Deferred.await(wedgedGitDone),
+    /** A side whose prompt ended waits here, before it settles, until `releaseSettling`. */
+    holdSettling: () => {
+      holdWorking = true
+    },
+    releaseSettling: Effect.suspend(() => {
+      holdWorking = false
+      return Deferred.succeed(workingGate, undefined)
+    }),
     holdWorktreeRemovals: () => {
       holdRemovals = true
     },
@@ -1482,15 +1494,216 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test("pressing Stop bounds an already-finished side whose Git save is still running", async () => {
+  test.each(["release", "discard"] as const)(
+    "Stop waits for a finished side's slow save, past the Git limit and the watchdog: %s",
+    async (ending) => {
+      const { repo, dataDir, cleanup } = await createRepo()
+      const store = await connectLocalStore({ directory: dataDir })
+      const router = installOpenRouterStub()
+      process.env.OPENCODE_ARENA = "1"
+      // Both far shorter than the save below. Neither may cut a side that finished on its own.
+      process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "500"
+      // Long enough for the stopped side's real save, each step of which takes up to about 1s under test load.
+      process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "3000"
+      setStoreForTest(store)
+      const canonicalID = nextSessionID()
+      const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              const resolved = yield* arena.session(canonicalID)
+              fixture.holdSettling()
+              const started = yield* arena.startTurn(resolved.chat.id, "Stop while first side is saving.")
+              const turnID = started.turn!.id
+              // Hold only the finished side's save, leaving the other side free to save when Stop
+              // cancels it.
+              const firstRun = yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run.completedAt !== undefined, "first side answered"),
+              )
+              fixture.holdGit(
+                (cwd, args) => cwd === firstRun.worktree && args[0] === "status" && args.includes("--no-renames"),
+              )
+              yield* fixture.releaseSettling
+              // Its save has begun, in a battle that is still running.
+              yield* Effect.promise(() =>
+                waitForRun(
+                  store,
+                  turnID,
+                  (run) => run._id === firstRun._id && run.runState === "complete",
+                  "first side saving",
+                ),
+              )
+
+              // Side A is inside its save when Stop lands. Wait past the Git limit and the watchdog.
+              const stopping = yield* arena.stop(turnID)
+              expect(stopping.turn?.canDiscardBattle).toBe(true)
+              yield* Effect.sleep("4000 millis")
+              const waiting = yield* Effect.promise(() => store.turn(turnID))
+              expect(waiting?.state).toBe("stopping")
+              expect(waiting?.transitionTimestamps.interrupted_recovery).toBeUndefined()
+              const saving = yield* Effect.promise(() => store.run(firstRun._id))
+              expect(saving?.finalizedAt).toBeUndefined()
+              expect(saving?.error).toBeUndefined()
+              const other = yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run._id !== firstRun._id && !!run.finalizedAt, "side b stopped"),
+              )
+              expect(other.runState).toBe("stopped")
+              expect(other.error).toBeUndefined()
+
+              if (ending === "discard") {
+                // A save that never ends still leaves the battle to Discard, which interrupts it.
+                const discarded = yield* arena.resolveStop(turnID, "discard").pipe(Effect.timeout("5 seconds"))
+                expect(discarded.chat.status).toBe("ready")
+                expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
+                return
+              }
+
+              yield* fixture.releaseGit
+              yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+              const kept = yield* Effect.promise(() => store.run(firstRun._id))
+              expect(kept?.runState).toBe("complete")
+              expect(kept?.selectable).toBe(true)
+              expect(kept?.error).toBeUndefined()
+              expect(kept?.finalCommit).toBeDefined()
+              expect(kept?.finalizationTimings?.failedStep).toBeUndefined()
+            }),
+          ).pipe(Effect.provide(fixture.layer)),
+        )
+      } finally {
+        router.restore()
+        await store.close()
+        await cleanup()
+      }
+    },
+    30_000,
+  )
+
+  test.each(["release", "discard"] as const)(
+    "a restart during a Stop saves a finished side after recovery, without the Git limit: %s",
+    async (ending) => {
+      const { repo, dataDir, cleanup } = await createRepo()
+      let store = await connectLocalStore({ directory: dataDir })
+      const router = installOpenRouterStub()
+      process.env.OPENCODE_ARENA = "1"
+      process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
+      process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "60000"
+      setStoreForTest(store)
+
+      const canonicalID = nextSessionID()
+      const fixture1 = createFixtureLayer(repo, canonicalID, "cancelable")
+      let turnID = ""
+      let finishedID = ""
+      let finishedWorktree = ""
+
+      try {
+        // The engine stops while a stopped battle's finished side is still saving.
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              const resolved = yield* arena.session(canonicalID)
+              fixture1.holdSettling()
+              const started = yield* arena.startTurn(resolved.chat.id, "Restart while the finished side saves.")
+              turnID = started.turn!.id
+              const answered = yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run.completedAt !== undefined, "first side answered"),
+              )
+              fixture1.holdGit(
+                (cwd, args) => cwd === answered.worktree && args[0] === "status" && args.includes("--no-renames"),
+              )
+              yield* fixture1.releaseSettling
+              yield* Effect.promise(() =>
+                waitForRun(
+                  store,
+                  turnID,
+                  (run) => run._id === answered._id && run.runState === "complete",
+                  "first side saving",
+                ),
+              )
+              yield* arena.stop(turnID)
+              yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run._id !== answered._id && !!run.finalizedAt, "other side stopped"),
+              )
+              const saving = yield* Effect.promise(() => store.run(answered._id))
+              expect(saving?.runState).toBe("complete")
+              expect(saving?.finalCommit).toBeUndefined()
+              expect(saving?.finalizedAt).toBeUndefined()
+              finishedID = answered._id
+              finishedWorktree = answered.worktree
+            }),
+          ).pipe(Effect.provide(fixture1.layer)),
+        )
+
+        await store.close()
+        store = await connectLocalStore({ directory: dataDir })
+        setStoreForTest(store)
+        const fixture2 = createFixtureLayer(repo, canonicalID, "cancelable")
+        // Far shorter than the save below. Restart recovery must not apply it to the finished side.
+        process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "500"
+        for (const run of await store.runsForTurn(turnID)) {
+          const sid = SessionID.make(run.rootSessionID)
+          fixture2.sessions.set(sid, {
+            info: makeSessionInfo(sid, run.worktree, `Side ${run.side}`),
+            messages:
+              run._id === finishedID
+                ? completedMessages(sid, run.worktree, "Restart while the finished side saves.")
+                : inProgressMessages(sid, run.worktree, "Restart while the finished side saves."),
+          })
+        }
+        fixture2.holdGit(
+          (cwd, args) => cwd === finishedWorktree && args[0] === "status" && args.includes("--no-renames"),
+        )
+
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              // Recovery answers without waiting for that save. The battle reads as still stopping.
+              const recovering = yield* arena.session(canonicalID).pipe(Effect.timeout("5 seconds"))
+              expect(recovering.turn).toMatchObject({ state: "interrupted_recovery", canDiscardBattle: true })
+              yield* Effect.sleep("1500 millis")
+              const saving = yield* Effect.promise(() => store.run(finishedID))
+              expect(saving?.finalizedAt).toBeUndefined()
+              expect(saving?.error).toBeUndefined()
+
+              if (ending === "discard") {
+                const discarded = yield* arena.resolveStop(turnID, "discard").pipe(Effect.timeout("5 seconds"))
+                expect(discarded.chat.status).toBe("ready")
+                expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
+                return
+              }
+
+              yield* fixture2.releaseGit
+              yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+              const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
+              const kept = runs.find((run) => run._id === finishedID)
+              const other = runs.find((run) => run._id !== finishedID)
+              expect(kept?.runState).toBe("complete")
+              expect(kept?.selectable).toBe(true)
+              expect(kept?.finalCommit).toBeDefined()
+              expect(kept?.error).toBeUndefined()
+              expect(other?.runState).toBe("stopped")
+            }),
+          ).pipe(Effect.provide(fixture2.layer)),
+        )
+      } finally {
+        router.restore()
+        await store.close()
+        await cleanup()
+      }
+    },
+    30_000,
+  )
+
+  test("a side that finished before Stop and settles after it saves without the Git limit", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
     const store = await connectLocalStore({ directory: dataDir })
     const router = installOpenRouterStub()
     process.env.OPENCODE_ARENA = "1"
-    // Watchdog is far longer than the Git limit so the test proves the Git limit ended the save,
-    // not the watchdog.
     process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
-    // Long enough for the stopped side's real save, each step of which takes up to about 1s under test load.
     process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "3000"
     setStoreForTest(store)
     const canonicalID = nextSessionID()
@@ -1502,49 +1715,92 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
           Effect.gen(function* () {
             const arena = yield* ArenaService.Service
             const resolved = yield* arena.session(canonicalID)
-            const started = yield* arena.startTurn(resolved.chat.id, "Stop while first side is saving.")
+            fixture.holdSettling()
+            const started = yield* arena.startTurn(resolved.chat.id, "Stop before the finished side settles.")
             const turnID = started.turn!.id
-            // Hold only the first side's finalize step, leaving the second side free to save when
-            // Stop cancels it.
-            const firstRun = yield* Effect.promise(() =>
-              waitForRun(store, turnID, (run) => run.side === "a", "side a created"),
+            // The side has answered, but has not yet looked at the turn's state or started saving.
+            const finished = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run.completedAt !== undefined, "first side answered"),
             )
+            expect(finished.finalizedAt).toBeUndefined()
             fixture.holdGit(
-              (cwd, args) => cwd === firstRun.worktree && args[0] === "status" && args.includes("--no-renames"),
+              (cwd, args) => cwd === finished.worktree && args[0] === "status" && args.includes("--no-renames"),
             )
 
-            // Side A answers and enters Git save while the battle is still running (unbounded).
-            yield* Effect.promise(() =>
-              waitForRun(
-                store,
-                turnID,
-                (run) => run._id === firstRun._id && run.runState === "complete",
-                "side a answered",
-              ),
-            )
-            // Past the limit: a running battle does not bound the save.
-            yield* Effect.sleep("4000 millis")
-            const stillSaving = yield* Effect.promise(() => store.run(firstRun._id))
-            expect(stillSaving?.finalizedAt).toBeUndefined()
-            expect(stillSaving?.error).toBeUndefined()
-
-            // Press Stop while Side A is already stuck inside Git save. Its in-flight save picks up
-            // the 3000ms Git limit instead of waiting for the 60s watchdog.
-            const stoppedAt = Date.now()
+            // It settles into a battle that is already stopping. The engine compares the answer's
+            // time with the Stop's in milliseconds, and the same millisecond reads as cut off.
+            yield* Effect.sleep("20 millis")
             yield* arena.stop(turnID)
+            yield* fixture.releaseSettling
+            yield* Effect.sleep("4000 millis")
+            const saving = yield* Effect.promise(() => store.run(finished._id))
+            expect(saving?.runState).toBe("complete")
+            expect(saving?.finalizedAt).toBeUndefined()
+            expect(saving?.error).toBeUndefined()
+
+            yield* fixture.releaseGit
             yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+            const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
+            const kept = runs.find((run) => run._id === finished._id)
+            const other = runs.find((run) => run._id !== finished._id)
+            expect(kept?.selectable).toBe(true)
+            expect(kept?.error).toBeUndefined()
+            expect(other?.runState).toBe("stopped")
+            expect(other?.finalizedAt).toBeDefined()
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
+  test("a side the Stop cut off still saves under the Git limit", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
+    process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "1000"
+    setStoreForTest(store)
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const started = yield* arena.startTurn(resolved.chat.id, "Stop cuts the working side.")
+            const turnID = started.turn!.id
+            const finished = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run.runState === "complete" && !!run.finalizedAt, "first side"),
+            )
+            const working = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run._id !== finished._id, "working side"),
+            )
+            // Its save never answers, as when Git hangs.
+            fixture.holdGit(
+              (cwd, args) => cwd === working.worktree && args[0] === "status" && args.includes("--no-renames"),
+            )
+
+            const stoppedAt = Date.now()
+            const stopping = yield* arena.stop(turnID)
+            expect(stopping.turn?.canDiscardBattle).toBe(true)
+            yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+            // The Git limit ended it, not the watchdog.
             expect(Date.now() - stoppedAt).toBeLessThan(10_000)
 
             const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
-            const timedOut = runs.find((run) => run._id === firstRun._id)
-            const other = runs.find((run) => run._id !== firstRun._id)
-            expect(timedOut?.finalizedAt).toBeDefined()
-            expect(timedOut?.selectable).toBe(false)
-            expect(timedOut?.error).toContain("Git timed out while saving worktree changes")
-            expect(timedOut?.finalizationTimings?.failedStep).toBe("snapshotting_changes")
-            expect(other?.runState).toBe("stopped")
-            expect(other?.finalizedAt).toBeDefined()
-            expect(other?.error).toBeUndefined()
+            const cut = runs.find((run) => run._id === working._id)
+            const kept = runs.find((run) => run._id === finished._id)
+            expect(cut?.runState).toBe("stopped")
+            expect(cut?.selectable).toBe(false)
+            expect(cut?.error).toContain("Git timed out while saving worktree changes")
+            expect(kept?.selectable).toBe(true)
           }),
         ).pipe(Effect.provide(fixture.layer)),
       )
