@@ -279,11 +279,21 @@ interface CompactionGroup {
   kind: "compaction";
   key: string;
   summary?: UnknownRecord;
+  /** What the side continued from: the summary message's text. */
+  summaryText?: string;
 }
 
 function isCompactionSummary(message: unknown): boolean {
   const info = asRecord(message);
   return info?.summary === true || info?.agent === "compaction" || info?.mode === "compaction";
+}
+
+function compactionSummaryText(parts: readonly unknown[]): string {
+  return parts
+    .filter((part) => stringField(part, "type") === "text")
+    .map((part) => stringField(part, "text") ?? "")
+    .join("\n\n")
+    .trim();
 }
 
 function compactionPresentation(group: CompactionGroup, runState: ArenaRun["runState"]) {
@@ -306,7 +316,10 @@ function buildRenderGroups(run: Pick<ArenaRun, "messages" | "parts" | "id">): Re
     if (isCompactionSummary(message)) {
       const parentID = stringField(message, "parentID");
       const group = parentID ? compactions.get(parentID) : undefined;
-      if (group) group.summary = asRecord(message) ?? undefined;
+      if (group) {
+        group.summary = asRecord(message) ?? undefined;
+        group.summaryText = compactionSummaryText(run.parts?.[id] ?? []);
+      }
       continue;
     }
     if (messageRole(message) === "user") {
@@ -773,6 +786,47 @@ function ArenaTaskPrompt({ text }: { text: string }) {
   );
 }
 
+/** A finished compaction opens onto the summary the side continued from. */
+function ArenaCompactionRow({
+  group,
+  runState,
+}: {
+  group: CompactionGroup;
+  runState: ArenaRun["runState"];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useCallback(() => setExpanded((current) => !current), []);
+  const presentation = compactionPresentation(group, runState);
+  const summaryText = group.summaryText;
+  const done = numberField(group.summary?.time, "completed") !== null && !group.summary?.error;
+  const canExpand = done && Boolean(summaryText);
+  const renderDetails = useCallback(
+    () => (
+      <View style={styles.workDetails} testID="arena-compaction-summary">
+        <MarkdownRenderer text={summaryText ?? ""} compact subdued />
+      </View>
+    ),
+    [summaryText],
+  );
+  return (
+    <ExpandableBadge
+      testID="arena-compaction"
+      label={presentation.label}
+      icon={FileText}
+      isLoading={presentation.active}
+      isError={presentation.failed}
+      isExpanded={canExpand && expanded}
+      onToggle={canExpand ? toggle : undefined}
+      renderDetails={canExpand ? renderDetails : undefined}
+      disableOuterSpacing
+      borderlessWhenExpanded
+      bandWhenExpanded
+      compactLabel
+      flushRow
+    />
+  );
+}
+
 function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
   useTranslation();
   const { run } = context;
@@ -788,21 +842,7 @@ function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
   );
   return renderGroups.map((group) => {
     if (group.kind === "compaction") {
-      const presentation = compactionPresentation(group, run.runState);
-      return (
-        <ExpandableBadge
-          key={group.key}
-          testID="arena-compaction"
-          label={presentation.label}
-          icon={FileText}
-          isLoading={presentation.active}
-          isError={presentation.failed}
-          isExpanded={false}
-          disableOuterSpacing
-          compactLabel
-          flushRow
-        />
-      );
+      return <ArenaCompactionRow key={group.key} group={group} runState={run.runState} />;
     }
     if (group.kind === "user") {
       const message = group.message;

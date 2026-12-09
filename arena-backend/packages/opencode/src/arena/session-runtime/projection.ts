@@ -297,6 +297,100 @@ const assistantEntry = (
   ),
 })
 
+const COMPACTION_SUMMARY_SUFFIX = "_summary"
+
+/** The ID of the summary entry a compaction projects to. It sorts right after its request's ID. */
+const compactionSummaryID = (id: SessionMessage.ID) => SessionV1.MessageID.make(`${id}${COMPACTION_SUMMARY_SUFFIX}`)
+
+/**
+ * The stored message a projected ID names. A compaction's summary entry has no row of its own: an edit
+ * addressed to it reaches the compaction message, which V1 edits leave as it is.
+ */
+export const storedMessageID = (id: string) =>
+  id.endsWith(COMPACTION_SUMMARY_SUFFIX) ? id.slice(0, -COMPACTION_SUMMARY_SUFFIX.length) : id
+
+/** A row a compaction projects to: its request or its summary. Neither is the side's own turn. */
+export const isCompactionEntry = (entry: ArenaTranscriptEntry) =>
+  (entry.info.role === "assistant" && entry.info.summary === true) ||
+  entry.parts.some((part) => part.type === "compaction")
+
+/**
+ * A V2 compaction as the 1.x pair the panes read: a user row holding the `compaction` part, then the
+ * `summary` assistant row with the text the side continued from. A running one has no completed
+ * time; a failed one carries its error and no text.
+ */
+const compactionEntries = (
+  message: SessionMessage.Compaction,
+  sessionID: Session.ID,
+  model: Model.Ref | undefined,
+  agent: Agent.ID | undefined,
+): ArenaTranscriptEntry[] => {
+  const created = DateTime.toEpochMillis(message.time.created)
+  const wireSession = wireSessionID(sessionID)
+  const requestID = wireMessageID(message.id)
+  const summaryID = compactionSummaryID(message.id)
+  const ref = (message.status === "completed" ? message.model : undefined) ?? model
+  const request: ArenaTranscriptEntry = {
+    info: {
+      id: requestID,
+      sessionID: wireSession,
+      role: "user",
+      time: { created },
+      agent: agent ?? Agent.ID.make("build"),
+      model: ref
+        ? { providerID: ref.providerID, modelID: ref.id }
+        : { providerID: Provider.ID.make("arena"), modelID: Model.ID.make("unknown") },
+    },
+    parts: [
+      {
+        id: partID(message.id, 0),
+        sessionID: wireSession,
+        messageID: requestID,
+        type: "compaction",
+        auto: message.reason === "auto",
+      },
+    ],
+  }
+  const text = message.status === "failed" ? "" : message.summary.trim()
+  // Only a finished or failed request has usage.
+  const usage = message.status === "running" ? undefined : message
+  const summary: ArenaTranscriptEntry = {
+    info: {
+      id: summaryID,
+      sessionID: wireSession,
+      role: "assistant",
+      parentID: requestID,
+      time: { created, ...(message.status === "completed" ? { completed: created } : {}) },
+      ...(message.status === "failed" ? { error: projectError(message.error) } : {}),
+      modelID: ref?.id ?? Model.ID.make("unknown"),
+      providerID: ref?.providerID ?? Provider.ID.make("arena"),
+      mode: "compaction",
+      agent: "compaction",
+      path: { cwd: sessionID, root: sessionID },
+      summary: true,
+      cost: usage?.cost ?? 0,
+      tokens: {
+        input: usage?.tokens?.input ?? 0,
+        output: usage?.tokens?.output ?? 0,
+        reasoning: usage?.tokens?.reasoning ?? 0,
+        cache: { read: usage?.tokens?.cache.read ?? 0, write: usage?.tokens?.cache.write ?? 0 },
+      },
+    } satisfies SessionV1.Assistant,
+    parts: text
+      ? [
+          {
+            id: SessionV1.PartID.ascending(`prt_${message.id.slice(4)}_summary_0`),
+            sessionID: wireSession,
+            messageID: summaryID,
+            type: "text",
+            text,
+          },
+        ]
+      : [],
+  }
+  return [request, summary]
+}
+
 /**
  * The message an inbox item becomes once Core delivers it: same ID and content, so a queued steer
  * keeps its identity when it moves from the inbox into the transcript. Controls are not messages.
@@ -341,7 +435,8 @@ export function failedAnswer(
 ): ArenaTranscriptEntry | undefined {
   const now = time.now
   const failure = projectError(error, retryable)
-  const last = transcript.at(-1)
+  const turn = transcript.filter((entry) => !isCompactionEntry(entry))
+  const last = turn.at(-1)
   // Only the step that failed the run counts: an earlier answer that was stopped, or a step that
   // failed and was continued, also carries an error.
   if (
@@ -351,7 +446,7 @@ export function failedAnswer(
     (last.info.time.completed ?? 0) >= time.started
   )
     return { ...last, info: { ...last.info, error: failure } }
-  const user = transcript.findLast(
+  const user = turn.findLast(
     (entry): entry is ArenaTranscriptEntry & { readonly info: SessionV1.User } => entry.info.role === "user",
   )
   if (!user) return undefined
@@ -471,6 +566,10 @@ export function project(
     }
     if (message.type === "assistant") {
       projected.push(assistantEntry(message, sessionID ?? Session.ID.make(String(message.id)), lastUser))
+      continue
+    }
+    if (message.type === "compaction") {
+      projected.push(...compactionEntries(message, sessionID ?? Session.ID.make(String(message.id)), model, agent))
     }
   }
   return projected

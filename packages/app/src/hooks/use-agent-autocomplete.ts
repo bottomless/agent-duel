@@ -44,6 +44,8 @@ interface UseAgentAutocompleteInput {
   onClientSlashCommand?: (command: ClientSlashCommand) => void;
   canExecuteClientSlashCommand?: boolean;
   pluginClientSlashCommands?: readonly PluginClientSlashCommand[];
+  /** Provider command names the menu leaves out. */
+  hiddenCommands?: readonly string[];
 }
 
 interface AgentAutocompleteKeyPressEvent {
@@ -501,6 +503,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     onClientSlashCommand,
     canExecuteClientSlashCommand,
     pluginClientSlashCommands = [],
+    hiddenCommands,
   } = input;
 
   const activeSlashCommand = useMemo(
@@ -627,13 +630,21 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     // Pressing Retry takes focus on web; hand it back so the user keeps typing the command.
     onAutocompleteApplied?.();
   }, [onAutocompleteApplied, retryCommandsQuery]);
+  const allCommands = commandsQuery.commands;
+  const commands = useMemo(
+    () =>
+      hiddenCommands?.length
+        ? allCommands.filter((command) => !hiddenCommands.includes(command.name))
+        : allCommands,
+    [allCommands, hiddenCommands],
+  );
   const { options, status } = useMemo<AutocompleteMenu>(() => {
     if (!isVisible) return { options: [], status: null };
     const buildOptions = () =>
       buildAutocompleteOptions({
         activeFileMention,
         commandFilterQuery,
-        commands: commandsQuery.commands,
+        commands,
         pluginCommands: pluginClientSlashCommands,
         pluginNames,
         activeSlashCommand,
@@ -664,8 +675,8 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     activeFileMention,
     activeSlashCommand,
     commandFilterQuery,
+    commands,
     commandsEmptyText,
-    commandsQuery.commands,
     commandsQuery.error,
     commandsState,
     fileSuggestionsQuery.data,

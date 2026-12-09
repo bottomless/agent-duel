@@ -221,6 +221,8 @@ export const en = {
     noRecentActivity: "No recent activity",
     finished: "Finished",
     compactionFailed: "Context compaction failed",
+    compactCommandInBattle:
+      "/{{command}} doesn't run in a battle. Battles compact their context automatically.",
     compacted: "Context compacted",
     compactionInterrupted: "Context compaction interrupted",
     compacting: "Compacting context…",
@@ -1013,6 +1015,7 @@ export const en = {
       manual: "Context manually compacted",
       withTokens: "Context compacted ({{tokens}}K tokens)",
       completed: "Context compacted",
+      failed: "Context compaction failed",
     },
   },
   workspace: {

@@ -226,6 +226,8 @@ export const ru: TranslationResources = {
     noRecentActivity: "Нет недавней активности",
     finished: "Завершено",
     compactionFailed: "Ошибка сжатия контекста",
+    compactCommandInBattle:
+      "/{{command}} не работает в битве. Битвы сжимают контекст автоматически.",
     compacted: "Контекст сжат",
     compactionInterrupted: "Сжатие контекста прервано",
     compacting: "Сжатие контекста…",
@@ -1024,6 +1026,7 @@ export const ru: TranslationResources = {
       manual: "Контекст сжат вручную",
       withTokens: "Контекст сжат ({{tokens}} тыс. токенов)",
       completed: "Контекст сжат",
+      failed: "Ошибка сжатия контекста",
     },
   },
   workspace: {

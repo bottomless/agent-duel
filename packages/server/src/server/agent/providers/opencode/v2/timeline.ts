@@ -214,10 +214,15 @@ export class V2Timeline {
     message: Extract<SessionMessageInfo, { type: "compaction" }>,
     push: (item: AgentTimelineItem) => void,
   ) {
-    const status = message.status === "running" ? "loading" : "completed";
+    const status = message.status === "running" ? "loading" : message.status;
     if (this.content.get(message.id) === status) return;
     this.content.set(message.id, status);
-    push({ type: "compaction", status });
+    // A provider-native compaction replays `native.messages` and can leave `summary` empty.
+    const summary =
+      message.status === "completed" && typeof message.summary === "string"
+        ? message.summary.trim()
+        : "";
+    push({ type: "compaction", status, ...(summary ? { summary } : {}) });
   }
 }
 

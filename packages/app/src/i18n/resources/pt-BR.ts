@@ -231,6 +231,8 @@ export const ptBR: TranslationResources = {
     noRecentActivity: "Nenhuma atividade recente",
     finished: "Finalizado",
     compactionFailed: "Falha na compactação do contexto",
+    compactCommandInBattle:
+      "/{{command}} não funciona em uma batalha. As batalhas compactam o contexto automaticamente.",
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactação do contexto interrompida",
     compacting: "Compactando contexto…",
@@ -1033,6 +1035,7 @@ export const ptBR: TranslationResources = {
       manual: "Contexto compactado manualmente",
       withTokens: "Contexto compactado ({{tokens}}K tokens)",
       completed: "Contexto compactado",
+      failed: "Falha na compactação do contexto",
     },
   },
   workspace: {

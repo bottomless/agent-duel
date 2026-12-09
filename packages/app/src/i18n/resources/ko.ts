@@ -226,6 +226,8 @@ export const ko: TranslationResources = {
     noRecentActivity: "최근 활동 없음",
     finished: "완료",
     compactionFailed: "컨텍스트 압축 실패",
+    compactCommandInBattle:
+      "/{{command}}은(는) 배틀에서 실행되지 않습니다. 배틀은 컨텍스트를 자동으로 압축합니다.",
     compacted: "컨텍스트 압축됨",
     compactionInterrupted: "컨텍스트 압축 중단됨",
     compacting: "컨텍스트 압축 중…",
@@ -1015,6 +1017,7 @@ export const ko: TranslationResources = {
       manual: "컨텍스트가 수동으로 압축되었습니다",
       withTokens: "컨텍스트가 압축되었습니다 ({{tokens}}K 토큰)",
       completed: "컨텍스트가 압축되었습니다",
+      failed: "컨텍스트 압축 실패",
     },
   },
   workspace: {

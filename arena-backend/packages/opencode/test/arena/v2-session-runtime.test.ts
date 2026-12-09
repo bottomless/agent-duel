@@ -1232,6 +1232,54 @@ describe("Arena V2 failed contestant run", () => {
     }),
   )
 
+  it.effect("an edit to a compaction's projected rows leaves the compaction as it is", () =>
+    Effect.gen(function* () {
+      const database = yield* Database.Service
+      const { id } = yield* session("compaction-rows")
+      yield* insert(database, id, user("msg_rows_user", at), 0)
+      for (const [seq, status] of (["completed", "failed"] as const).entries())
+        yield* insert(
+          database,
+          id,
+          status === "completed"
+            ? {
+                id: SessionMessage.ID.make(`msg_rows_${status}`),
+                type: "compaction",
+                status,
+                reason: "auto",
+                summary: "## Objective\n- Write /arena-compaction-rows/a.txt",
+                time: { created: at },
+              }
+            : {
+                id: SessionMessage.ID.make(`msg_rows_${status}`),
+                type: "compaction",
+                status,
+                reason: "auto",
+                error: { type: "compaction.empty-summary", message: "The summary was empty" },
+                time: { created: at },
+              },
+          seq + 1,
+        )
+      const arena = yield* ArenaSession
+      const history = yield* arena.canonicalMessages(id)
+      const projected = yield* arena.messages({ sessionID: id })
+      expect(projected.map((entry) => entry.info.id)).toEqual([
+        "msg_rows_user",
+        "msg_rows_completed",
+        "msg_rows_completed_summary",
+        "msg_rows_failed",
+        "msg_rows_failed_summary",
+      ])
+
+      // A battle's fork rewrites every projected part, and a restart closes every unfinished assistant.
+      for (const entry of projected.slice(1)) {
+        for (const part of entry.parts) yield* arena.updatePart(part)
+        yield* arena.updateMessage(entry.info)
+      }
+      expect(yield* arena.canonicalMessages(id)).toEqual(history)
+    }),
+  )
+
   test("classifies an empty summary by its type rather than the error text", () => {
     const error = (type: string, message: string) => {
       const entry = project([failedAssistant("msg_empty_summary_class", at, { type, message })], sessionID)[0]

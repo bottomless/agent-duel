@@ -200,3 +200,33 @@ test("a battle steer is dated when the user sent it, not when the runner deliver
     new Date(delivered).toISOString(),
   ]);
 });
+
+test("a compaction carries its summary when done and reads as failed when it failed", async () => {
+  const time = { created: 3 };
+  const events = await collectTimelineSnapshot(new V2Timeline(), [
+    { id: "a", type: "compaction", status: "running", reason: "auto", summary: "## Obj", time },
+    {
+      id: "b",
+      type: "compaction",
+      status: "completed",
+      reason: "auto",
+      summary: "\n## Objective\n- Ship it\n",
+      time,
+    },
+    { id: "c", type: "compaction", status: "completed", reason: "auto", summary: " ", time },
+    {
+      id: "d",
+      type: "compaction",
+      status: "failed",
+      reason: "auto",
+      error: { type: "unknown", message: "summary was empty" },
+      time,
+    },
+  ]);
+  expect(events.map((event) => event.type === "timeline" && event.item)).toEqual([
+    { type: "compaction", status: "loading" },
+    { type: "compaction", status: "completed", summary: "## Objective\n- Ship it" },
+    { type: "compaction", status: "completed" },
+    { type: "compaction", status: "failed" },
+  ]);
+});

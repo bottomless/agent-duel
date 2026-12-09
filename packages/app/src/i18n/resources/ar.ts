@@ -223,6 +223,7 @@ export const ar: TranslationResources = {
     noRecentActivity: "لا نشاط حديث",
     finished: "منتهٍ",
     compactionFailed: "فشل ضغط السياق",
+    compactCommandInBattle: "لا يعمل /{{command}} في المعركة. تضغط المعارك سياقها تلقائيًا.",
     compacted: "ضُغط السياق",
     compactionInterrupted: "قوطع ضغط السياق",
     compacting: "جارٍ ضغط السياق…",
@@ -1005,6 +1006,7 @@ export const ar: TranslationResources = {
       manual: "تم ضغط السياق يدويًا",
       withTokens: "تم ضغط السياق (رموز{{tokens}}K)",
       completed: "تم ضغط السياق",
+      failed: "فشل ضغط السياق",
     },
   },
   workspace: {

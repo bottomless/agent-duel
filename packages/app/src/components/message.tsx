@@ -22,6 +22,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { TaskListRow } from "@/components/task-list-row";
+import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative, isWeb } from "@/constants/platform";
@@ -1573,9 +1574,11 @@ export const Notification = memo(function Notification({
 });
 
 interface CompactionMarkerProps {
-  status: "loading" | "completed";
+  status: "loading" | "completed" | "failed";
   trigger?: "auto" | "manual";
   preTokens?: number;
+  /** The summary the agent continued from. With one, the label opens it. */
+  summary?: string;
 }
 
 const compactionStylesheet = StyleSheet.create((theme) => ({
@@ -1601,27 +1604,74 @@ const compactionStylesheet = StyleSheet.create((theme) => ({
     fontSize: Math.round((theme.fontSize.base * 13) / 14),
     color: theme.colors.foregroundMuted,
   },
+  chevronExpanded: {
+    transform: [{ rotate: "90deg" }],
+  },
+  summary: {
+    paddingHorizontal: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
+  },
 }));
+
+function compactionMarkerIcon(status: CompactionMarkerProps["status"]) {
+  if (status === "loading") return <LoadingSpinner size="small" color="#a1a1aa" />;
+  if (status === "failed") {
+    return <ThemedTriangleAlertIcon size={12} uniProps={foregroundMutedColorMapping} />;
+  }
+  return <Scissors size={12} color="#a1a1aa" />;
+}
 
 export const CompactionMarker = memo(function CompactionMarker({
   status,
   trigger,
   preTokens,
+  summary,
 }: CompactionMarkerProps) {
   const label = getCompactionMarkerLabel({ status, trigger, preTokens });
+  const [isExpanded, setIsExpanded] = useState(false);
+  const hold = useDisclosureHold();
+  const toggleExpanded = useCallback(() => setIsExpanded((prev) => !prev), []);
+  const handleToggle = useCallback(() => hold(toggleExpanded), [hold, toggleExpanded]);
+  const accessibilityState = useMemo(() => ({ expanded: isExpanded }), [isExpanded]);
+  const canExpand = status === "completed" && Boolean(summary);
+  const chevron = useMemo(
+    () => (
+      <View style={isExpanded ? compactionStylesheet.chevronExpanded : undefined}>
+        <ThemedChevronRightIcon size={12} uniProps={foregroundMutedColorMapping} />
+      </View>
+    ),
+    [isExpanded],
+  );
 
   return (
-    <View style={compactionStylesheet.container}>
-      <View style={compactionStylesheet.line} />
-      <View style={compactionStylesheet.label}>
-        {status === "loading" ? (
-          <LoadingSpinner size="small" color="#a1a1aa" />
+    <View>
+      <View style={compactionStylesheet.container}>
+        <View style={compactionStylesheet.line} />
+        {canExpand ? (
+          <Button
+            testID="compaction-marker-toggle"
+            variant="ghost"
+            size="sm"
+            leftIcon={Scissors}
+            trailing={chevron}
+            accessibilityState={accessibilityState}
+            onPress={handleToggle}
+          >
+            {label}
+          </Button>
         ) : (
-          <Scissors size={12} color="#a1a1aa" />
+          <View style={compactionStylesheet.label}>
+            {compactionMarkerIcon(status)}
+            <Text style={compactionStylesheet.text}>{label}</Text>
+          </View>
         )}
-        <Text style={compactionStylesheet.text}>{label}</Text>
+        <View style={compactionStylesheet.line} />
       </View>
-      <View style={compactionStylesheet.line} />
+      {canExpand && isExpanded && summary ? (
+        <View style={compactionStylesheet.summary} testID="compaction-summary">
+          <MarkdownRenderer text={summary} compact subdued />
+        </View>
+      ) : null}
     </View>
   );
 });

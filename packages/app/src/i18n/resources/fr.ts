@@ -234,6 +234,8 @@ export const fr: TranslationResources = {
     noRecentActivity: "Aucune activité récente",
     finished: "Terminé",
     compactionFailed: "Échec de la compression du contexte",
+    compactCommandInBattle:
+      "/{{command}} ne fonctionne pas dans une bataille. Les batailles compressent leur contexte automatiquement.",
     compacted: "Contexte compressé",
     compactionInterrupted: "Compression du contexte interrompue",
     compacting: "Compression du contexte…",
@@ -1045,6 +1047,7 @@ export const fr: TranslationResources = {
       manual: "Contexte compacté manuellement",
       withTokens: "Contexte compacté ({{tokens}}K tokens)",
       completed: "Contexte compacté",
+      failed: "Échec de la compression du contexte",
     },
   },
   workspace: {
