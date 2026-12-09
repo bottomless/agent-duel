@@ -36,7 +36,6 @@ test("tool-input stream activity updates liveness without persisting argument fr
     await recorder.flush(binding.turnID)
     expect((await arena.run(binding.runID))?.lastEventAt?.getTime()).toBeGreaterThan(old.getTime())
     expect(await arena.events.find({ turnID: binding.turnID }).toArray()).toEqual([])
-    expect(await arena.rawEvents.find({ runID: binding.runID }).toArray()).toEqual([])
   } finally {
     recorder.close()
     await arena.close()

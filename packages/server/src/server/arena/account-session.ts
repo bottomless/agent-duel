@@ -90,11 +90,10 @@ const MODEL_WORK_REQUESTS: ReadonlySet<string> = new Set([
   "arena.turn.start.request",
   "arena.turn.reply.request",
   "arena.turn.vote.request",
-  "arena.turn.resume.request",
+  "arena.turn.retry.request",
   "arena.turn.retry_comparison.request",
   "arena.turn.retry_resolution.request",
   "arena.single_agent.vote.request",
-  "arena.run.retry.request",
   "arena.run.question.reply.request",
   "arena.run.permission.reply.request",
 ]);

@@ -3,6 +3,13 @@ import { Duration, Effect, Exit } from "effect"
 /** A last resort for a hung background child, not an ordinary execution deadline. */
 export const CHILD_WAIT_TIMEOUT_MS = 5 * 60 * 60_000
 
+/** The run's background agents and commands were cancelled; its Retry tells the model so. */
+export class ChildWaitLimitError extends Error {
+  constructor(readonly limitMs: number) {
+    super(`Background child agents or commands exceeded the ${Duration.format(Duration.millis(limitMs))} wait time limit`)
+  }
+}
+
 export function withChildWaitLimit<A, E, R, E2, R2>(
   wait: Effect.Effect<Exit.Exit<A, Error>, E, R>,
   options: {
@@ -16,9 +23,7 @@ export function withChildWaitLimit<A, E, R, E2, R2>(
     Effect.timeoutOrElse({
       duration: Duration.millis(limitMs),
       orElse: () => {
-        const reason = new Error(
-          `Background child agents or commands exceeded the ${Duration.format(Duration.millis(limitMs))} wait time limit`,
-        )
+        const reason = new ChildWaitLimitError(limitMs)
         return Effect.gen(function* () {
           yield* Effect.logWarning(reason.message, { runID: options.runID, limitMs })
           yield* options.cancel.pipe(

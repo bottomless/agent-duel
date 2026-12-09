@@ -69,9 +69,9 @@ describe("runWithArenaAccountSession", () => {
     rejectArenaSession("account-session-token");
     const run = vi.fn(async () => {});
 
-    await expect(runWithArenaAccountSession("arena.run.retry.request", run)).rejects.toBeInstanceOf(
-      ArenaSessionRejectedError,
-    );
+    await expect(
+      runWithArenaAccountSession("arena.turn.retry.request", run),
+    ).rejects.toBeInstanceOf(ArenaSessionRejectedError);
     expect(run).not.toHaveBeenCalled();
 
     await runWithArenaAccountSession("arena.turn.stop.request", run);

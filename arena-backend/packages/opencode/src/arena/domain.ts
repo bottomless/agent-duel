@@ -4,6 +4,7 @@
  * their compare-and-set transitions deterministic.
  */
 import { createHash } from "crypto"
+import { contentFilterMessage } from "@agent-duel/arena-service/request-error"
 
 export const Side = ["a", "b"] as const
 export type Side = (typeof Side)[number]
@@ -92,8 +93,9 @@ const transitions: Readonly<Record<BattleState, ReadonlyArray<BattleState>>> = {
   cleanup_pending: ["complete"],
   complete: [],
   stopping: ["awaiting_stop_resolution", "finalization_failed", "interrupted_recovery", "discarding"],
-  // `awaiting_vote` only reopens a battle an earlier engine parked here after a restart.
-  awaiting_stop_resolution: ["discarding", "applying", "awaiting_vote"],
+  // `awaiting_vote` only reopens a battle an earlier engine parked here after a restart, and
+  // `running` only a Retry of a battle whose result could not be saved (`battleRetries`).
+  awaiting_stop_resolution: ["discarding", "applying", "awaiting_vote", "running"],
   discarding: ["discarded"],
   discarded: [],
   creation_failed: ["creating", "discarding", "interrupted_recovery"],
@@ -293,9 +295,10 @@ export function completedBeforeHalt(input: {
 }
 
 /**
- * How many times the voter may retry one failed contestant run. Each retry spends on the model
- * again, and a failure that keeps repeating is better answered by picking the other side or
- * sending the prompt again.
+ * How many times the voter may retry a failure the model caused on one run. Each such retry spends
+ * on the model again, and a failure that keeps repeating is better answered by picking the other
+ * side or sending the prompt again. A failure from outside the model is retried without limit:
+ * credits, rate limits, outages and the engine come back on their own.
  */
 export const MAX_MANUAL_RUN_RETRIES = 2
 
@@ -303,32 +306,121 @@ export const MAX_MANUAL_RUN_RETRIES = 2
 export const INTERRUPTED_RUN_MESSAGE = "Interrupted when Agent Duel closed"
 
 /**
- * May the voter retry this failed run?
- *
- * Only while the battle is undecided, only for a retryable model failure or an empty compaction
- * summary (`errorRetryable`), and only once the failure is committed and the run still
- * has its worktree. The service refuses what this refuses, and the app shows Retry from it. A run
- * the engine's restart cut off is not retried on its own; the battle resumes (`canResumeBattle`).
+ * What ended a failed run, recorded when it settles (`RunDocument.failure`). A content filter is
+ * never retried: the same request is blocked again. Only `model` counts toward
+ * `MAX_MANUAL_RUN_RETRIES`. `background_wait` is the engine's wait limit stopping the run's
+ * background agents and commands; its Retry tells the model they stopped.
  */
-export function canRetryRun(
-  turn: { readonly state: BattleState; readonly resolution?: unknown },
-  run: {
-    readonly runState: string
-    readonly errorRetryable?: boolean
-    readonly manualRetries?: number
-    readonly finalizedAt?: Date
-    readonly worktreeRemovedAt?: Date
-  },
-): boolean {
-  return (
-    (turn.state === "running" || turn.state === "awaiting_vote") &&
-    turn.resolution === undefined &&
-    run.runState === "error" &&
-    run.errorRetryable === true &&
-    (run.manualRetries ?? 0) < MAX_MANUAL_RUN_RETRIES &&
-    run.finalizedAt !== undefined &&
-    run.worktreeRemovedAt === undefined
+export type RunFailure = "content_filter" | "model" | "external" | "background_wait"
+
+/**
+ * What Retry does for one side:
+ * - `continue` runs a failed side again from its last finished step;
+ * - `resume` continues a side the engine's restart cut off, with a note to check its state first;
+ * - `save` saves an answer the model finished but the engine could not save, without the model.
+ */
+export type RetryAction = "continue" | "resume" | "save"
+
+type RetryableRun = {
+  readonly side: Side
+  readonly runState?: string
+  readonly error?: string
+  readonly failure?: RunFailure
+  readonly errorRetryable?: boolean
+  readonly modelRetries?: number
+  readonly applicability?: string
+  readonly finalizedAt?: Date
+  readonly worktreeRemovedAt?: Date
+}
+
+/**
+ * What ended this failed run. Runs from before `failure` was recorded carry only `errorRetryable`,
+ * Core's retry decision, and their error: the filter's message, Core's own wording for a blocked
+ * response from an older engine, the wait limit's, or a payment failure's status. Core never
+ * retries a 402, so without the status a battle the credit outage stopped would spend a model retry.
+ */
+export function runFailure(run: Pick<RetryableRun, "error" | "failure" | "errorRetryable">): RunFailure {
+  if (run.failure) return run.failure
+  const lines = run.error?.split("\n") ?? []
+  const filtered = lines.some(
+    (line) => line === contentFilterMessage || line.includes('"message":"Provider blocked the response'),
   )
+  if (filtered) return "content_filter"
+  if (lines.some((line) => line.includes("Background child agents or commands exceeded the"))) {
+    return "background_wait"
+  }
+  if (run.errorRetryable === true) return "external"
+  return lines.some((line) => line.includes('"statusCode":402')) ? "external" : "model"
+}
+
+/**
+ * What Retry does for this side, or nothing when it has nothing to retry: a side that finished or
+ * stopped, a content filter, a model failure out of retries, or a side whose result can never be
+ * applied. A run whose save failed records no `failure` when its model had finished, so that one
+ * is only saved again.
+ */
+export function retryAction(run: RetryableRun): RetryAction | undefined {
+  if (run.finalizedAt === undefined || run.worktreeRemovedAt !== undefined) return undefined
+  if (run.applicability === "blocked") return undefined
+  if (run.runState === "interrupted") return "resume"
+  if (run.runState !== "error") return undefined
+  if (run.error?.startsWith(RESULT_NOT_SAVED_MESSAGE) && run.failure === undefined) return "save"
+  const failure = runFailure(run)
+  if (failure === "content_filter") return undefined
+  if (failure === "model" && (run.modelRetries ?? 0) >= MAX_MANUAL_RUN_RETRIES) return undefined
+  return "continue"
+}
+
+type RetryableTurn = {
+  readonly state: BattleState
+  readonly resolution?: unknown
+  readonly transitionTimestamps?: Partial<Record<BattleState, Date>>
+}
+
+/**
+ * Whether a Retry can pick the battle up: undecided, and running, at the vote, or parked after a
+ * result could not be saved. That last one waits where a stopped battle does, though nobody stopped
+ * it. A battle the voter stopped, or with a stopped or interrupted side there, keeps the stop's
+ * choices.
+ */
+function retryableBattle(turn: RetryableTurn, runs: ReadonlyArray<RetryableRun>): boolean {
+  if (turn.resolution !== undefined) return false
+  if (turn.state === "running" || turn.state === "awaiting_vote") return true
+  return (
+    turn.state === "awaiting_stop_resolution" &&
+    turn.transitionTimestamps?.stopping === undefined &&
+    turn.transitionTimestamps?.finalization_failed !== undefined &&
+    runs.every((run) => run.runState === "complete" || run.runState === "error")
+  )
+}
+
+export interface BattleRetry<R extends RetryableRun> {
+  readonly run: R
+  readonly action: RetryAction
+}
+
+/**
+ * The sides one Retry continues, each the way it can go on (`retryAction`); empty when the battle
+ * offers no Retry. They restart together, under one claim, so neither gets a head start. A side
+ * that finished keeps its result, so a battle with one failed side retries that side alone. The
+ * service refuses what this refuses, and the app shows Retry from `canRetryBattle`.
+ */
+export function battleRetries<R extends RetryableRun>(
+  turn: RetryableTurn,
+  runs: ReadonlyArray<R>,
+): readonly BattleRetry<R>[] {
+  if (!retryableBattle(turn, runs)) return []
+  const resumable = canResumeBattle(turn, runs)
+  return runs.flatMap((run) => {
+    const action = retryAction(run)
+    // Every side the restart cut off resumes, or none does (`canResumeBattle`).
+    if (!action || (action === "resume" && !resumable)) return []
+    return [{ run, action }]
+  })
+}
+
+export function canRetryBattle(turn: RetryableTurn, runs: ReadonlyArray<RetryableRun>): boolean {
+  return battleRetries(turn, runs).length > 0
 }
 
 type ResumableRun = {
@@ -338,13 +430,13 @@ type ResumableRun = {
 }
 
 /**
- * May the voter resume a battle the engine's restart cut off?
+ * Is this a battle the engine's restart cut off, which Retry resumes?
  *
- * Every interrupted side resumes at once, under one claim, so neither gets a head start and the
- * voter cannot continue one side alone. It costs no retry: the models did nothing wrong. Until it
- * resumes, the battle can only be discarded: no vote, not even for a side that had finished, since
- * the voter never saw the other side finish. The service refuses what this refuses, and the app
- * shows Resume and Discard alone from it.
+ * Every interrupted side resumes at once, with any failed side Retry continues (`battleRetries`).
+ * It costs no retry: the models did nothing wrong. Until then the battle can only be retried or
+ * discarded: no vote, not even for a side that had finished, since the voter never saw the other
+ * side finish. The service refuses a vote this refuses, and the app shows Retry and Discard alone
+ * from it.
  */
 export function canResumeBattle(
   turn: { readonly state: BattleState; readonly resolution?: unknown },
@@ -443,7 +535,7 @@ export function canDiscardBattle(
 /**
  * The stage a discard the voter asked for records; archiving records `archive` itself. A battle the
  * engine's restart cut off waits at `awaiting_vote` once reopened, with its review hidden until
- * Resume, so discarding it there is `recovery`, not a verdict on the results.
+ * Retry, so discarding it there is `recovery`, not a verdict on the results.
  */
 export function discardStage(
   turn: { readonly state: BattleState; readonly resolution?: unknown },

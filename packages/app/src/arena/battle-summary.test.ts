@@ -613,6 +613,7 @@ describe("canReviewBattle", () => {
     canTie: true,
     canDiscardBattle: false,
     canResumeBattle: false,
+    canRetry: false,
     canRetryResolution: false,
     revealed: false,
     createdAt: "2026-10-14T10:00:00.000Z",

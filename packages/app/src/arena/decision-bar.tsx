@@ -463,34 +463,45 @@ export function VoteDecision({
 }
 
 /**
- * The battle's way on after the engine's restart cut it off; continues both agents together. The
- * one filled choice in the pill, so it reads apart from Discard beside it.
+ * The battle's one way on after a side failed or the engine's restart cut it off: the engine goes
+ * on with every such side together, each the way it can (`battleRetries`). After a restart it is
+ * the one filled choice in the pill, so it reads apart from Discard beside it. Everywhere else it
+ * sits on the line that says a side failed, before that line's Discard (`placement="hint"`), even
+ * while the other side still works: the row below holds only choices and Stop.
  */
-export function ResumeDecision({ actions }: { actions: ArenaBattleActions }) {
+export function RetryDecision({
+  actions,
+  placement,
+}: {
+  actions: ArenaBattleActions;
+  placement: "pill" | "hint";
+}) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
-  const resume = useCallback(() => {
-    void actions.resume();
+  const retry = useCallback(() => {
+    void actions.retry();
   }, [actions]);
+  const loading = pendingAction?.kind === "retry_battle";
+  const inPill = placement === "pill";
   return (
     <Button
-      variant="default"
+      variant={inPill ? "default" : "outline"}
       size="sm"
-      style={styles.pillChoice}
-      textStyle={styles.choiceText}
-      loading={pendingAction?.kind === "resume_battle"}
+      style={inPill ? styles.pillChoice : undefined}
+      textStyle={inPill ? styles.choiceText : undefined}
+      loading={loading}
       disabled={pending}
-      onPress={resume}
-      accessibilityLabel={t("arena.resumeBattle")}
-      testID="arena-resume-interrupted"
+      onPress={retry}
+      accessibilityLabel={t("arena.retryBattle")}
+      testID="arena-retry-battle"
     >
-      {t("arena.resume")}
+      {t("arena.retry")}
     </Button>
   );
 }
 
 /**
- * The choice to apply neither side: among the choices after a stop or beside Resume after the
+ * The choice to apply neither side: among the choices after a stop or beside Retry after the
  * engine's restart cut the battle off, and at the vote only on the line that says a side failed
  * (`placement="hint"`), as a row action rather than one of the vote's choices.
  */

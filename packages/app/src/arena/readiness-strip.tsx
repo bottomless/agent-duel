@@ -20,6 +20,8 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { Theme } from "@/styles/theme";
 import { ArenaCallout, type ArenaCalloutAction } from "./callout";
+import { isArenaBattleLive } from "./terminal-target";
+import { formatGigabytes } from "@/utils/format-gigabytes";
 import { useOpenArenaServiceUrl } from "./open-service-url";
 import { WorkspaceOpenInEditorButton } from "@/workspace/open-in-editor/button";
 import {
@@ -179,6 +181,41 @@ export function hasArenaChatCallouts(snapshot: ArenaSnapshot): boolean {
     activeTrunkConflicts(snapshot.chat) !== null ||
     arenaParkedPromotion(snapshot) !== null ||
     Boolean(snapshot.environment.warmPair?.error)
+  );
+}
+
+/**
+ * A battle that waits for disk space to save, or one that started with less free than it needs
+ * (`ArenaDiskSpace` in the engine). The wait clears itself once a save goes through. It sits under
+ * the battle's prompt, because the chat's callouts give way to a battle on screen.
+ */
+export function ArenaBattleDiskCallout({ snapshot }: { snapshot: ArenaSnapshot }) {
+  const { t, i18n } = useTranslation();
+  const turn = snapshot.turn;
+  if (turn?.waitingForDiskSince) {
+    return (
+      <View style={styles.callouts}>
+        <ArenaCallout
+          title={t("arena.diskFull")}
+          detail={t("arena.diskFullDetail")}
+          testID="arena-disk-full"
+        />
+      </View>
+    );
+  }
+  if (!turn?.lowDiskSpace || !isArenaBattleLive(snapshot)) return null;
+  return (
+    <View style={styles.callouts}>
+      <ArenaCallout
+        title={t("arena.lowDisk")}
+        tone="warning"
+        detail={t("arena.lowDiskDetail", {
+          needed: formatGigabytes(turn.lowDiskSpace.neededBytes, i18n.language),
+          free: formatGigabytes(turn.lowDiskSpace.freeBytes, i18n.language),
+        })}
+        testID="arena-low-disk"
+      />
+    </View>
   );
 }
 
