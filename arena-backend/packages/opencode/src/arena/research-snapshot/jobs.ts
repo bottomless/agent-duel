@@ -29,10 +29,6 @@ export type JobState =
   | "expired"
   | "failed"
 
-export function sizeSkippedInputs(kind: string, reason: string | null) {
-  return kind === "inputs" && (reason === "archive_too_large" || reason === "battle_budget_exceeded")
-}
-
 export const TERMINAL_STATES: readonly JobState[] = ["done", "skipped", "cancelled", "expired", "failed"]
 
 export interface SnapshotJob {
@@ -63,6 +59,9 @@ export interface SnapshotJob {
   readonly stagedPath: string | null
   readonly stagedBytes: number | null
   readonly stagedSha256: string | null
+  readonly inventoryIntent?: string | null
+  readonly inventoryPolicyDigest?: string | null
+  readonly inventorySha256?: string | null
   readonly stagedMeta: string | null
   readonly captureID: string | null
   readonly parts: string | null
@@ -110,12 +109,31 @@ export interface AdmissionScope {
   readonly exportDelayMs?: number
 }
 
+const uploadPriority = "CASE kind WHEN 'base' THEN 0 WHEN 'side' THEN 1 WHEN 'repo' THEN 1 WHEN 'reads' THEN 2 ELSE 3 END"
+const networkStates = "('staged','uploading')"
+const liveFilter = "AND (recovery IS NULL OR state IN " + networkStates + ")"
+/**
+ * A due job with this detail only polls for its base (finishing the base clears it); it has no work to
+ * yield to. A base waiting for its freeze is not due before its deadline, so it needs no such filter.
+ */
+const pollingDetails = "('waiting_for_base')"
+const rankSql = `(${uploadPriority}) * 2 + (recovery IS NOT NULL)`
+const KIND_RANK: Record<JobKind, number> = { base: 0, side: 1, repo: 1, reads: 2, inputs: 3 }
+
+/** Lower runs first: the upload tier, then live before historical, the order `next` uses. */
+export function uploadRank(job: Pick<SnapshotJob, "kind" | "recovery">) {
+  return KIND_RANK[job.kind] * 2 + (job.recovery ? 1 : 0)
+}
+
+/** How long a waiting engine's claim on the shared upload lock lasts unless renewed (about once a second). */
+export const UPLOAD_DEMAND_LEASE_MS = 3_000
+
 const columns = `job_id AS jobID, kind, partition, account_id AS accountID, destination, turn_id AS turnID,
   chat_id AS chatID, project_id AS projectID, project_root AS projectRoot, git_dir AS gitDir, side,
   base_tree AS baseTree, anchor_ref AS anchorRef, anchor_commit AS anchorCommit, end_tree AS endTree, epoch,
   format_version AS formatVersion, engine, state, reason, detail, attempts, next_attempt AS nextAttempt,
   staged_path AS stagedPath, staged_bytes AS stagedBytes, staged_sha256 AS stagedSha256,
-  staged_meta AS stagedMeta, capture_id AS captureID, parts, recovery, admitted_at AS admittedAt, updated_at AS updatedAt`
+  inventory_sha256 AS inventorySha256, inventory_policy_digest AS inventoryPolicyDigest, inventory_intent AS inventoryIntent, staged_meta AS stagedMeta, capture_id AS captureID, parts, recovery, admitted_at AS admittedAt, updated_at AS updatedAt`
 
 const FORMAT_VERSIONS: Record<JobKind, number> = {
   base: ARCHIVE_FORMAT_VERSION,
@@ -183,8 +201,15 @@ export class SnapshotJobs {
       "CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_work ON arena_snapshot_jobs(partition, state, next_attempt)",
     )
     database.run("CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_turn ON arena_snapshot_jobs(turn_id)")
+    // Running engines waiting for the shared upload lock. Only a live, renewed lease counts, so a
+    // signed-out or stopped partition's queued jobs never hold another engine back.
+    database.run(`CREATE TABLE IF NOT EXISTS arena_snapshot_upload_demand (
+      partition TEXT PRIMARY KEY, priority INTEGER NOT NULL, expires_at INTEGER NOT NULL)`)
     // Added with the historical backfill; a table from before it has no such column.
     const present = database.query<{ name: string }, []>("PRAGMA table_info(arena_snapshot_jobs)").all()
+    if (!present.some((column) => column.name === "inventory_intent")) database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN inventory_intent TEXT")
+    if (!present.some((column) => column.name === "inventory_policy_digest")) database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN inventory_policy_digest TEXT")
+    if (!present.some((column) => column.name === "inventory_sha256")) database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN inventory_sha256 TEXT")
     if (!present.some((column) => column.name === "recovery")) {
       database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN recovery TEXT")
     }
@@ -384,7 +409,7 @@ export class SnapshotJobs {
         // previous epoch finds its row changed and drops its result.
         this.database
           .query(
-            `UPDATE arena_snapshot_jobs SET end_tree = ?, anchor_ref = ?, anchor_commit = ?, epoch = epoch + 1,
+            `UPDATE arena_snapshot_jobs SET end_tree = ?, anchor_ref = ?, anchor_commit = ?, epoch = epoch + 1, inventory_sha256 = NULL, inventory_intent = NULL,
             state = 'pending', reason = NULL, detail = NULL, attempts = 0, next_attempt = ?, staged_path = NULL,
             staged_bytes = NULL, staged_sha256 = NULL, staged_meta = NULL, capture_id = NULL, parts = NULL,
             updated_at = ? WHERE job_id = ?`,
@@ -472,6 +497,11 @@ export class SnapshotJobs {
         now,
         now,
       )
+    // The base sleeps until its freeze lands or its deadline passes; wake it now.
+    if (kind === "inputs") {
+      this.database.query(`UPDATE arena_snapshot_jobs SET next_attempt = ?1, detail = NULL WHERE job_id = ?2 AND partition = ?3
+        AND detail = 'waiting_for_freeze' AND next_attempt > ?1`).run(now, base.jobID, this.scope.partition)
+    }
     return true
   }
 
@@ -481,19 +511,15 @@ export class SnapshotJobs {
    */
   sources() {
     const rows = this.database
-      .query<{ turnID: string; kind: string; side: string | null; state: JobState; reason: string | null; admittedAt: number; updatedAt: number }, [string]>(
-        `SELECT turn_id AS turnID, kind, side, state, reason, admitted_at AS admittedAt, updated_at AS updatedAt FROM arena_snapshot_jobs
-        WHERE partition = ? AND kind IN ('inputs', 'repo', 'reads')`,
+      .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, [string]>(
+        `SELECT turn_id AS turnID, kind, side, state, updated_at AS updatedAt FROM arena_snapshot_jobs
+        WHERE partition = ? AND (kind IN ('inputs', 'repo', 'reads') OR (kind = 'side' AND recovery IS NOT NULL))`,
       )
       .all(this.scope.partition)
     return new Map(
       rows.map((row) => [
-        `${turnKey(row.turnID)}/${row.kind === "reads" ? `reads-${row.side}` : row.kind}`,
-        {
-          active: !TERMINAL_STATES.includes(row.state),
-          updatedAt: row.updatedAt,
-          keepFromAdmission: row.state === "skipped" && sizeSkippedInputs(row.kind, row.reason) ? row.admittedAt : undefined,
-        },
+        `${turnKey(row.turnID)}/${row.kind === "side" ? `patch-${row.side}` : row.kind === "reads" ? `reads-${row.side}` : row.kind}`,
+        { active: !TERMINAL_STATES.includes(row.state), updatedAt: row.updatedAt },
       ]),
     )
   }
@@ -503,8 +529,7 @@ export class SnapshotJobs {
     this.database
       .query(
         `UPDATE arena_snapshot_jobs SET state = CASE WHEN capture_id IS NULL THEN 'cancelled' ELSE 'cancelling' END,
-        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND (state IN ('pending', 'staged', 'uploading', 'skipping')
-          OR (kind = 'inputs' AND state = 'skipped' AND reason IN ('archive_too_large', 'battle_budget_exceeded')))`,
+        reason = ?, next_attempt = ?, updated_at = ? WHERE turn_id = ? AND partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping')`,
       )
       .run(reason, now, now, turnID, this.scope.partition)
   }
@@ -523,15 +548,16 @@ export class SnapshotJobs {
       .all(turnID, this.scope.partition)
   }
 
-  /** An old frozen header may need the original checkout commit recorded on the same admitted turn. */
-  recordedCommittedHead(job: SnapshotJob): string | undefined {
-    if (!this.ownsHistoricalTurn(job)) return undefined
-    const row = this.database.query<{ head: unknown }, [string, string, string]>(
-      `SELECT json_extract(document, '$.baseSnapshot.canonicalHead') AS head FROM arena_documents
-      WHERE collection = 'turns' AND id = ? AND json_extract(document, '$.frozenBaseSHA') = ?
-      AND json_extract(document, '$.baseSnapshot.tree') = ?`,
-    ).get(job.turnID, job.anchorCommit, job.baseTree)
-    return typeof row?.head === "string" && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(row.head) ? row.head : undefined
+  awaitingInitialFreeze(job: SnapshotJob) {
+    if (job.recovery || this.get(inputsJobID(job.turnID))) return false
+    return !!this.database.query(
+      "SELECT 1 FROM arena_documents WHERE collection = 'turns' AND id = ? AND json_extract(document, '$.state') IN ('creating', 'running')"
+    ).get(job.turnID)
+  }
+
+  wakeBaseDependents(turnID: string) {
+    this.database.query("UPDATE arena_snapshot_jobs SET next_attempt = ?, detail = NULL WHERE partition = ? AND turn_id = ? AND state = 'pending' AND detail = 'waiting_for_base'")
+      .run(this.now(), this.partition, turnID)
   }
 
   /** A battle can be deleted or reassigned while this partition is closed. */
@@ -544,16 +570,15 @@ export class SnapshotJobs {
     ).get(job.turnID, job.chatID, this.scope.accountID, job.projectID)
   }
 
-  /** Live jobs take priority. Finish older historical captures first so their follow-ups can reuse them. */
+  /** The desktop drains all staged payloads. Migration workers only prepare historical jobs. */
   next(now: number, scope?: "live" | { historicalTurn: string }) {
-    const filter = scope === "live" ? "AND recovery IS NULL" : scope ? "AND recovery IS NOT NULL AND turn_id = ?3" : ""
+    const filter = scope === "live" ? "AND (recovery IS NULL OR state IN " + networkStates + ")" : scope ? "AND recovery IS NOT NULL AND state NOT IN " + networkStates + " AND turn_id = ?3" : ""
     return (
       this.database
         .query<SnapshotJob, [string, number, ...string[]]>(
           `SELECT ${columns} FROM arena_snapshot_jobs
           WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')
-          AND next_attempt <= ? ${filter} ORDER BY recovery IS NOT NULL, CASE WHEN recovery IS NULL AND kind = 'base' THEN 0 ELSE 1 END,
-          admitted_at, CASE kind WHEN 'base' THEN 0 ELSE 1 END, job_id LIMIT 1`,
+          AND next_attempt <= ? ${filter} ORDER BY ${uploadPriority}, recovery IS NOT NULL, admitted_at, job_id LIMIT 1`,
         )
         .get(this.scope.partition, now, ...(typeof scope === "object" ? [scope.historicalTurn] : [])) ?? undefined
     )
@@ -565,10 +590,42 @@ export class SnapshotJobs {
       this.database
         .query<{ at: number | null }, [string]>(
           `SELECT MIN(next_attempt) AS at FROM arena_snapshot_jobs
-          WHERE partition = ? ${liveOnly ? "AND recovery IS NULL" : ""} AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')`,
+          WHERE partition = ? ${liveOnly ? liveFilter : ""} AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')`,
         )
         .get(this.scope.partition)?.at ?? undefined
     )
+  }
+
+  /** The best `uploadRank` among this partition's due jobs with work to do, or undefined. */
+  nextRank(now: number, liveOnly = false) {
+    return (
+      this.database
+        .query<{ best: number | null }, [string, number]>(
+          `SELECT MIN(${rankSql}) AS best FROM arena_snapshot_jobs
+          WHERE partition = ? AND state IN ('pending', 'staged', 'uploading', 'skipping', 'cancelling')
+          AND next_attempt <= ? ${liveOnly ? liveFilter : ""} AND (detail IS NULL OR detail NOT IN ${pollingDetails})`,
+        )
+        .get(this.scope.partition, now)?.best ?? undefined
+    )
+  }
+
+  /** Renews this engine's wait for the shared upload lock, or withdraws it when `rank` is undefined. */
+  demandUpload(rank: number | undefined, now: number) {
+    if (rank === undefined) {
+      this.database.query("DELETE FROM arena_snapshot_upload_demand WHERE partition = ?").run(this.scope.partition)
+      return
+    }
+    this.database
+      .query(`INSERT INTO arena_snapshot_upload_demand (partition, priority, expires_at) VALUES (?1, ?2, ?3)
+        ON CONFLICT(partition) DO UPDATE SET priority = ?2, expires_at = ?3`)
+      .run(this.scope.partition, rank, now + UPLOAD_DEMAND_LEASE_MS)
+  }
+
+  /** Whether another running engine waits for the upload lock with work ranked ahead of `rank`, or level with it. */
+  demandAhead(rank: number, now: number, orLevel = false) {
+    return !!this.database
+      .query(`SELECT 1 FROM arena_snapshot_upload_demand WHERE partition <> ? AND expires_at > ? AND priority ${orLevel ? "<=" : "<"} ? LIMIT 1`)
+      .get(this.scope.partition, now, rank)
   }
 
   active() {
@@ -627,6 +684,9 @@ const fieldColumns = {
   stagedBytes: "staged_bytes",
   stagedSha256: "staged_sha256",
   stagedMeta: "staged_meta",
+  inventorySha256: "inventory_sha256",
+  inventoryPolicyDigest: "inventory_policy_digest",
+  inventoryIntent: "inventory_intent",
   captureID: "capture_id",
   parts: "parts",
 } as const

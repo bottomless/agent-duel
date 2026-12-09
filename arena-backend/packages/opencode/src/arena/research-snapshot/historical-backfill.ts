@@ -315,27 +315,27 @@ export class HistoricalWorklist {
     const preparing = active.filter(task => !task.packaging).map(task => task.turnID)
     const row = this.database.query<Omit<MigrationTask, "packaging"> & { packaging: number }, [string, string, number, number, string, string, number]>(
       `WITH unfinished AS (
-        SELECT turn_id, chat_id, MIN(next_attempt) AS due FROM arena_snapshot_jobs
+        SELECT turn_id, chat_id, MIN(CASE WHEN state NOT IN ('staged','uploading') THEN next_attempt ELSE 9223372036854775807 END) AS due,
+          MIN(CASE kind WHEN 'inputs' THEN 2 WHEN 'reads' THEN 1 ELSE 0 END) AS tier FROM arena_snapshot_jobs
         WHERE partition = ?1 AND recovery IS NOT NULL
           AND state IN ('pending','staged','uploading','skipping','cancelling') GROUP BY turn_id, chat_id
       ), candidates AS (
         SELECT b.chat_id, b.turn_id, b.turn_index, COALESCE(j.due,b.next_attempt) AS due,
-          j.turn_id IS NOT NULL AS packaging
+          j.turn_id IS NOT NULL AS packaging, COALESCE(j.tier,0) AS tier
         FROM arena_snapshot_backfill b LEFT JOIN unfinished j ON j.turn_id = b.turn_id
         WHERE b.partition = ?1 AND (b.state IN ('pending','waiting') OR j.turn_id IS NOT NULL)
         UNION ALL
-        SELECT chat_id, turn_id, NULL, due, 1 FROM unfinished j WHERE NOT EXISTS (
+        SELECT chat_id, turn_id, NULL, due, 1, tier FROM unfinished j WHERE NOT EXISTS (
           SELECT 1 FROM arena_snapshot_backfill b WHERE b.partition = ?1 AND b.turn_id = j.turn_id)
       ), ranked AS (
-        SELECT *, ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY turn_index IS NULL, turn_index, turn_id) AS position,
-          MAX(packaging) OVER (PARTITION BY chat_id) AS has_jobs FROM candidates
-        WHERE chat_id NOT IN (SELECT value FROM json_each(?2))
+        SELECT *, ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY tier, turn_index IS NULL, turn_index, turn_id) AS position FROM candidates
+        WHERE (packaging OR ?4) AND chat_id NOT IN (SELECT value FROM json_each(?2))
           AND turn_id NOT IN (SELECT value FROM json_each(?5))
       )
       SELECT chat_id AS chatID, turn_id AS turnID, packaging FROM ranked
-      WHERE position = 1 AND due <= ?3 AND (has_jobs OR ?4) AND packaging = ?7
+      WHERE position = 1 AND due <= ?3 AND (packaging OR ?4) AND packaging = ?7
         AND turn_id NOT IN (SELECT value FROM json_each(?6))
-      ORDER BY packaging DESC, chat_id LIMIT 1`
+      ORDER BY tier, chat_id LIMIT 1`
     ).get(this.partition, JSON.stringify(busyChats), now, Number(this.jobs.historicalBacklog() < backlogLimit),
       JSON.stringify(lookPast), JSON.stringify(preparing), Number(packaging))
     return row ? { ...row, packaging: Boolean(row.packaging) } : undefined

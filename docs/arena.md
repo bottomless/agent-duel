@@ -105,8 +105,7 @@ for the base and is skipped with it, and a control plane that does not name its 
   nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
   check of the root before and after a copy does not see a write to a file below it. Without
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
-  that does not fit is left out whole and named. The packager then leaves out the roots a project
-  can build again (see [Regenerable roots](#regenerable-roots)).
+  that does not fit is left out whole and named.
 - **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. A shallow
@@ -134,28 +133,19 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 (`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
 `reads`, because ignored content is where a project keeps its credentials.
 
-<a id="regenerable-roots"></a>
-The `inputs` archive leaves out ignored roots that `deepseek/deepseek-v4.1-flash-1017` names as regenerable:
-dependencies, a virtual environment, build output, a cache (`research-snapshot/classification.ts`).
-This changes what is stored and nothing else. The checkout, the contestants' worktrees and the
-frozen copy are only read, and the request runs in the collector's worker after the contestants
-started, never in the freeze a side waits for.
-
-- The initial model message lists eligible ignored directories. DeepSeek requests directory
-  listings and text from the intersection of the frozen tree and the battle’s original commit. File bytes are eligible only when their Git blob matches. A project can supply its own build
-  script without a recognized package manager. Ignored and uncommitted file contents stay off the model request. The reader applies snapshot exclusions and never
-  follows symlinks. External reads live in a separate artifact.
-- The signed-in control plane owns the model key and checks battle ownership on each round.
-  Replaying cached tool requests against a follow-up lets the collector detect changes in the
-  files DeepSeek inspected. Only matching observations reuse the next answer.
-- Tracked content, nested repositories, incomplete historical directories and checkpoints are
-  protected. Each omission needs a category, inspected files retained for replay, and a shell
-  fragment with a producer for that directory. A nested npm workspace also needs lockfile evidence
-  for a physical install under its own directory. Location-dependent virtual environments and
-  partially captured directories stay in the archive.
-- The archive's `classification` lists each omitted root with its entry counts, the files it was
-  judged from, and its setup script. Version 3 stores a SHA-256 digest of the frozen directory.
-  Replay checks paths, file contents, executable bits and symlink targets after setup finishes.
+The desktop uploads a compressed file inventory before the starting archive. As each contestant
+finishes, it sends an inventory of that result before its bytes. The upload queue prioritizes
+ready Git captures across battles, followed by observed reads and then other ignored inputs.
+An ignored workspace file opened by the read tool also travels with that side's reads. The
+last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
+measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
+the cap falls back to the lower of the last estimate's share and the starting rate. A
+multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
+other accounts or control planes share one upload lock: a waiting engine renews a short lease with
+its best due job's rank, and the holder steps aside for it between jobs (level or ahead) or after a
+part (ahead). A signed-out engine renews nothing, so its queued jobs block no one. A live base waits
+at most two minutes for its staged inputs to freeze, without polling; after that its inventory
+names the missing frozen tree.
 
 The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
 current frozen tree with an earlier retained starting tree or the applied winner. A user edit

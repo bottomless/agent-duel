@@ -1,11 +1,8 @@
+import { setTimeout as delay } from "node:timers/promises"
 import { createHash } from "node:crypto"
 import { open, type FileHandle } from "node:fs/promises"
 import { z } from "zod"
-import type { Inventory } from "./classification"
 import { collectionPolicySchema } from "./policy"
-
-/** How long the desktop waits for a classification. The control plane gives the model less. */
-const CLASSIFY_TIMEOUT_MS = 45_000
 
 /**
  * The hosted control plane's research snapshot route, `POST /api/research/snapshots`. Every call
@@ -137,6 +134,8 @@ export interface TransferOptions {
   /** LocalStack origin for a loopback dev control plane; defaults to `RESEARCH_SNAPSHOT_S3_ENDPOINT`. */
   readonly uploadOrigin?: string
   readonly timeoutMs?: number
+  /** The pacer's clock, for tests; defaults to `performance.now`. */
+  readonly now?: () => number
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"]
@@ -178,10 +177,57 @@ export function allowedUploadURL(value: string, options: { readonly controlPlane
   }
 }
 
-export class SnapshotTransfer {
-  constructor(private readonly options: TransferOptions) {}
+/** Bound the body supplied to the network in small chunks, including the first and final partial chunk. */
+export function pacedBody(bytes: Uint8Array, bytesPerMs: number, signal: AbortSignal) {
+  let offset = 0
+  let next = performance.now()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (offset === bytes.length) return controller.close()
+      const end = Math.min(bytes.length, offset + Math.min(64 * 1024, Math.max(1, Math.ceil(bytesPerMs * 50))))
+      next = Math.max(performance.now(), next) + (end - offset) / bytesPerMs
+      await delay(Math.max(1, Math.ceil(next - performance.now())), undefined, { signal })
+      controller.enqueue(bytes.subarray(offset, end))
+      offset = end
+    },
+  })
+}
 
-  private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>, timeoutMs?: number) {
+/** The share of observed link throughput a background part may use. */
+export const BACKGROUND_SHARE = 0.35
+/** About 2 Mbit/s: the background pace before any part has measured the link. */
+export const INITIAL_BACKGROUND_BYTES_PER_MS = 256
+/** A link sample older than this may predate a network change; probing then resumes from it. */
+export const CAPACITY_TTL_MS = 5 * 60_000
+const MIN_SAMPLE_BYTES = 64 * 1024
+
+/** A paced transfer can reveal a slowdown. Only a foreground transfer can measure extra headroom. */
+export class UploadPacer {
+  private capacity = 0
+  private measuredAt = -Infinity
+  constructor(private readonly now: () => number = () => performance.now()) {}
+
+  rate() {
+    if (!this.capacity) return INITIAL_BACKGROUND_BYTES_PER_MS
+    const share = this.capacity * BACKGROUND_SHARE
+    return this.now() - this.measuredAt < CAPACITY_TTL_MS ? share : Math.min(share, INITIAL_BACKGROUND_BYTES_PER_MS)
+  }
+
+  observe(bytes: number, elapsedMs: number, paced: number) {
+    if (bytes < MIN_SAMPLE_BYTES) return
+    if (paced && elapsedMs <= (bytes / paced) * 1.25 + 1000) return
+    this.capacity = bytes / Math.max(1, elapsedMs)
+    this.measuredAt = this.now()
+  }
+}
+
+export class SnapshotTransfer {
+  readonly pacer: UploadPacer
+  constructor(private readonly options: TransferOptions) {
+    this.pacer = new UploadPacer(options.now)
+  }
+
+  private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>) {
     const response = await (this.options.fetch ?? fetch)(
       `${this.options.url.replace(/\/$/, "")}/api/research/snapshots`,
       {
@@ -189,7 +235,7 @@ export class SnapshotTransfer {
         redirect: "error",
         headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
         body: JSON.stringify({ action, ...body }),
-        signal: AbortSignal.timeout(timeoutMs ?? this.options.timeoutMs ?? 120_000),
+        signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
       },
     )
     const payload = (await response.json().catch(() => undefined)) as Record<string, unknown> | undefined
@@ -207,22 +253,6 @@ export class SnapshotTransfer {
   policy() {
     return this.call("policy", {}, collectionPolicySchema)
   }
-
-  /**
-   * Asks the control plane which candidate roots of a battle's inventory a project can build
-   * again. The control plane holds the model key, checks the battle is this account's, and answers
-   * each inventory once. The answer is returned as it came: `classification.ts` validates it.
-   */
-  classify(input: {
-    readonly sourceID: string
-    readonly turnID: string
-    readonly chatID: string
-    readonly projectID: string
-    readonly inventory: Inventory
-  }) {
-    return this.call("classify", { ...input }, z.unknown(), Math.min(this.options.timeoutMs ?? CLASSIFY_TIMEOUT_MS, CLASSIFY_TIMEOUT_MS))
-  }
-
 
   /** Whether this account may still send a battle from before collection, and what of it is stored. */
   async backfillStatus(input: {
@@ -270,7 +300,11 @@ export class SnapshotTransfer {
     }))
   }
 
-  begin(input: CaptureIdentity & {
+  begin(input: Omit<CaptureIdentity, "kind"> & {
+    readonly kind: CaptureIdentity["kind"] | "inventory" | "sideInventory" | "readsInventory" | "inputsInventory" | "repoInventory"
+    readonly inventoryVersion?: 1
+    readonly inventoryGeneration?: number
+    readonly inventorySha256?: string
     readonly incremental?: { readonly version: 1; readonly dependencies: string[] }
     readonly objectFormat: string
     readonly bytes: number
@@ -340,6 +374,8 @@ export class SnapshotTransfer {
     readonly bytes: number
     readonly partBytes: number
     readonly done: readonly UploadedPart[]
+    readonly background?: boolean
+    readonly yieldAfterPart?: () => boolean
     readonly onPart: (parts: readonly UploadedPart[]) => void
     readonly signal?: AbortSignal
   }) {
@@ -380,14 +416,18 @@ export class SnapshotTransfer {
           if (checksumOf(buffer) !== checksumSHA256) {
             throw new SnapshotTransferError(0, "staged_file_changed", `Part ${partNumber} changed after it was signed`)
           }
+          const rate = input.background ? this.pacer.rate() : 0
+          const started = performance.now()
+          const signal = AbortSignal.any([AbortSignal.timeout(Math.min(2147483647, (this.options.timeoutMs ?? 120_000) + (rate ? Math.ceil(length / rate) : 0))), ...(input.signal ? [input.signal] : [])])
           const response = await (this.options.fetch ?? fetch)(url, {
             method: "PUT",
             redirect: "error",
-            body: buffer,
+            body: rate ? pacedBody(buffer, rate, signal) : buffer,
+            duplex: "half",
             // Both headers are signed into the URL: storage refuses other values or other bytes.
             headers: { "Content-Length": String(length), "x-amz-checksum-sha256": checksumSHA256 },
-            signal: AbortSignal.any([AbortSignal.timeout(this.options.timeoutMs ?? 120_000), ...(input.signal ? [input.signal] : [])]),
-          })
+            signal,
+          } as RequestInit)
           await response.body?.cancel()
           const etag = response.headers.get("etag")
           const echoed = response.headers.get("x-amz-checksum-sha256")
@@ -400,8 +440,10 @@ export class SnapshotTransfer {
               `Part ${partNumber} upload failed (HTTP ${response.status})`,
             )
           }
+          this.pacer.observe(length, performance.now() - started, rate)
           parts.set(partNumber, { partNumber, etag, checksumSHA256 })
           input.onPart([...parts.values()].sort((left, right) => left.partNumber - right.partNumber))
+          if (parts.size < count && input.yieldAfterPart?.()) return [...parts.values()]
         }
       }
     } finally {

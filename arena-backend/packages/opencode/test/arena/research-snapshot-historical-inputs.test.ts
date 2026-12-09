@@ -180,6 +180,8 @@ test("recovers old candidates under recorded scopes with per-side evidence, curr
       const root = readsSource(directory, turnID, side)
       const log = await readFile(path.join(root, READS_LOG_NAME), "utf8")
       expect(log).not.toContain("id-2")
+      expect(await readFile(path.join(root, READS_BLOBS_DIRNAME, sha("source only")), "utf8")).toBe("source only")
+      expect(log).toContain('"source":"recovered_workspace"')
       const body = side === "a" ? "side A external" : "side B external"
       expect(await readFile(path.join(root, READS_BLOBS_DIRNAME, sha(body)), "utf8")).toBe(body)
       if (side === "a") {

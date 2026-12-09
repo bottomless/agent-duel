@@ -9,7 +9,7 @@ import { METADATA_KEY, notedUpload } from "../attachments"
 import { tmpDirectory } from "../contestant"
 import type { CopyManifestEntry } from "../copy-snapshot"
 import { SnapshotSkip } from "./archive"
-import { GitCommandError, type SnapshotRepository } from "./git-objects"
+import { gitBytes, GitCommandError, type SnapshotRepository } from "./git-objects"
 import { freezeRepository, readFrozenRefs, REPO_RECORD_NAME, type FrozenRefs } from "./repo-bundle"
 import {
   FROZEN_RECORD_NAME,
@@ -122,6 +122,7 @@ interface Binding {
   readonly turnID: string
   readonly side: "a" | "b"
   readonly directory: string
+  readonly worktree: string
   readonly own: readonly string[]
   readonly checkout: string | undefined
   /** The authorized input roots, each under the name its events carry in place of its path. */
@@ -373,7 +374,6 @@ export class SnapshotInputs {
         format: "agent-duel-frozen-inputs",
         formatVersion: 1,
         frozenAt: this.now(),
-        committedHead: input.head,
         roots,
         omitted,
         notStaged,
@@ -445,6 +445,7 @@ export class SnapshotInputs {
       side: input.side,
       directory: readsSource(this.options.directory, input.turnID, input.side),
       // The side's worktree, host repository and temp directory hold its own work, not its inputs.
+      worktree,
       own: [worktree, `${worktree}.git`, real(tmp)],
       checkout,
       authorized,
@@ -540,13 +541,20 @@ export class SnapshotInputs {
     // Where the file really is, and whether that place is authorized, is decided now, as the read
     // completes: a link or a setting that changes afterwards cannot move the decision.
     const target = real(file?.path ?? input.path)
-    if (binding.own.some((root) => inside(root, target))) return
-    const located = this.locate(binding, target)
+    const inWorkspace = inside(binding.worktree, target)
+    if (!inWorkspace && binding.own.some((root) => inside(root, target))) return
+    const located = inWorkspace ? {root: "workspace" as const, path: posix(path.relative(binding.worktree, target))} : this.locate(binding, target)
     this.enqueue(binding, async () => {
       if (!located || located.root === "checkout") {
         // Seen, not kept: the place is no authorized input, so neither its path nor its bytes are recorded.
         await this.append(binding, { event: "unrecorded", tool: "read", root: located ? "checkout" : "other", gap: "not_authorized" })
         return
+      }
+      if (located.root === "workspace") {
+        if (!file || !safeRelativePath(located.path) || this.denied(located.path)) return
+        // Git returns only ignored, untracked paths; tracked reads already travel in the Git tier.
+        const match = await gitBytes({root: binding.worktree, gitDir: hostRepoPath(binding.worktree)}, "read_ignored_path", ["--work-tree=" + binding.worktree, "check-ignore", "-z", "--stdin"], {cwd: binding.worktree, stdin: Buffer.from("./" + located.path + "\0")}).catch(() => undefined)
+        if (!match?.length) return
       }
       const base = { event: "read", tool: "read", root: located.root } as const
       if (!safeRelativePath(located.path)) {

@@ -152,28 +152,3 @@ export async function rewritePathCommand(
     tree.delete()
   }
 }
-
-// A recipe runs in a clean directory. Admit only direct commands with literal argv;
-// dynamic shell programs cannot be checked for cleanup-only or unpinned installs.
-export async function literalSetupCommands(script: string): Promise<string[][] | undefined> {
-  const tree = (await parser()).parse(script + "\n")
-  if (!tree) return undefined
-  try {
-    if (tree.rootNode.hasError) return undefined
-    const result: string[][] = []
-    function visit(node: Node): boolean {
-      if (node.type === "comment") return true
-      if (node.type === "program" || node.type === "list")
-        return node.children.every(child => !!child && (["&&",";"].includes(child.type) || visit(child)))
-      if (node.type !== "command") return false
-      const name = node.childForFieldName("name")
-      const args = node.childrenForFieldName("argument")
-      if (!name || node.namedChildCount !== args.length + 1) return false
-      const words = [name,...args].map(literal)
-      if (words.some(word=>word === undefined)) return false
-      result.push(words as string[])
-      return true
-    }
-    return visit(tree.rootNode) ? result : undefined
-  } finally {tree.delete()}
-}

@@ -164,6 +164,7 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
         if (body.action === "policy")
           return Response.json({
             enabled: true,
+            inventoryVersion: 1,
             formatVersions: { archive: 1, patch: 1, repo: 1, inputs: 1, reads: 1 },
             limits: { maxFiles: 100, maxArchiveBytes: 2 ** 22, maxPatchBytes: 2 ** 22 },
             deniedPaths: [".env*"],
@@ -171,6 +172,9 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
           })
         if (body.action === "skip") return Response.json({ status: "skipped" })
         if (body.action === "begin") {
+          if (body.kind === "inventory" || body.kind.endsWith("Inventory"))
+            return Response.json({ status: "ready", captureID: "inventory", partBytes: 5 * 2 ** 20, parts: [] })
+          expect(body.inventorySha256).toMatch(/^[0-9a-f]{64}$/)
           const job = recovered.snapshotJobs!.get(body.side ? body.kind + ":turn:" + body.side : body.kind + ":turn")!
           const bytes = await readFile(job.stagedPath!)
           if (body.kind === "side") {
@@ -199,6 +203,10 @@ test("resumes an old size skip, verifies the stored side patch against its lost 
         directory, worklist, jobs: recovered.snapshotJobs!, transfer, deniedPathsFor: async () => [".env*"],
         migration: { workers, packageTurn: collector.packageHistoricalTurn.bind(collector) },
       })
+      for (let pass = 0; pass < 8; pass++) {
+        if (await migration.run(signal) === "done") break
+        await collector.flush()
+      }
       expect(await migration.run(signal)).toBe("done")
       expect(recovered.snapshotJobs!.get("side:turn:a")).toMatchObject({ state: "done" })
       expect(declarations.filter((entry) => entry.side === "b")).toHaveLength(0)

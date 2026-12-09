@@ -8,6 +8,7 @@ import { z } from "zod"
  */
 export const collectionPolicySchema = z.object({
   enabled: z.boolean(),
+  inventoryVersion: z.literal(1).optional(),
   incrementalVersion: z.literal(1).optional(),
   battleBytes: z.number().int().positive().optional(),
   formatVersions: z
@@ -31,17 +32,6 @@ export const collectionPolicySchema = z.object({
     .optional(),
   deniedPaths: z.array(z.string()).optional(),
   partBytes: z.number().int().positive().optional(),
-  /**
-   * Present when the control plane classifies regenerable ignored roots (`classification.ts`).
-   * Absent, or with another model, nothing is asked and every staged root is kept.
-   */
-  classification: z
-    .object({
-      model: z.string(),
-      maxCandidates: z.number().int().positive(),
-      maxMarkers: z.number().int().positive(),
-    })
-    .optional(),
 })
 export type CollectionPolicy = z.infer<typeof collectionPolicySchema>
 

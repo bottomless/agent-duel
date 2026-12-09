@@ -120,7 +120,20 @@ test("a delayed earlier turn blocks only its own chat, including while packaging
     expect(next()).toBe("b0")
     expect(next([], true)).toBeUndefined()
     jobs.update(base.jobID,base.epoch,{state:"done"})
+    jobs.admitHistorical({
+      chatID: "a", turnID: "a0", projectID: "p", projectRoot: home.path, gitDir: null,
+      baseTree: "t", anchorCommit: "c", anchorRef: "r", engine: {}, recovery: { source: "test" }, kind: "inputs",
+    })
+    const inputs = jobs.get("inputs:a0")!
+    jobs.update(inputs.jobID, inputs.epoch, {state: "staged", nextAttempt: now})
+    // The earlier turn's ignored bytes may still be pending while the follow-up prepares its Git tree.
     expect(next([], true)).toBe("a1")
+    const second = jobs.get("base:a1")!
+    jobs.update(second.jobID, second.epoch, {state:"staged", nextAttempt:now})
+    expect(jobs.next(now, "live")?.jobID).toBe(second.jobID)
+    jobs.update(second.jobID, second.epoch, {state:"done"})
+    expect(jobs.next(now, "live")?.jobID).toBe(inputs.jobID)
+
   } finally {
     await local.close()
   }
