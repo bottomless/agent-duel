@@ -12,6 +12,7 @@ import { usePendingArenaPrompt } from "@/arena/use-pending-arena-prompt";
 import { ArenaStreamStatus } from "@/arena/stream-status";
 import { useArenaLoopbackHidesHistoryError } from "@/arena/use-loopback-history";
 import { ArenaPartSourceContext } from "@/arena/full-tool-part";
+import { useInlinePathOpener } from "@/assistant-file-links/use-inline-path-opener";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -1928,16 +1929,22 @@ function ArenaAgentStream({
   const arenaStatusError = useArenaStatusError(serverId, agentId, arenaSession.error);
   // Read here once for the battle's rows, which would otherwise each subscribe for it.
   const arenaClient = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const openArenaPath = useInlinePathOpener({
+    serverId,
+    workspaceId: agent.workspaceId,
+    workspaceRoot: agent.cwd,
+    openFile: (location, disposition) => onOpenWorkspaceFile?.({ location, disposition }),
+  });
   const arenaPartSource = useMemo(
     () => ({
       serverId,
       agentId: agent.id,
       client: arenaClient,
       workspaceRoot: agent.cwd,
-      onOpenWorkspaceFile,
+      openPath: openArenaPath,
       toast,
     }),
-    [agent.id, agent.cwd, arenaClient, serverId, onOpenWorkspaceFile, toast],
+    [agent.id, agent.cwd, arenaClient, serverId, openArenaPath, toast],
   );
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
   // The collapsed summary arrives in the same frame the panes leave in.
