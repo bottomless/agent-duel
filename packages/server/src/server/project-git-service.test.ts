@@ -196,9 +196,10 @@ describe("project Git bootstrap", () => {
     await expect(inspectProjectGit(folder, runGit)).resolves.toBe("no_commit");
   });
 
-  // Git refuses a repository another user owns, common on Windows and external drives.
-  // GIT_TEST_ASSUME_DIFFERENT_OWNER is Git's own switch for that check.
-  it("refuses a repository Git will not open and its subfolders, keeping its history", async () => {
+  // Git refuses a repository another user owns, and every repository on a drive that records no
+  // owner (FAT32, exFAT). GIT_TEST_ASSUME_DIFFERENT_OWNER is Git's own switch for that check. The
+  // folder the user opened is trusted; a repository Git finds above a subfolder still is not.
+  it("trusts a repository Git would refuse only where it was opened, keeping its history", async () => {
     const { folder, runGit, git } = await createSandbox();
     await git(["init", "--template="]);
     await git([
@@ -217,8 +218,8 @@ describe("project Git bootstrap", () => {
         envOverlay: { ...options.envOverlay, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
       });
 
-    await expect(inspectProjectGit(folder, refusingGit)).rejects.toThrow("dubious ownership");
-    await expect(initializeProjectGit(folder, refusingGit)).rejects.toThrow("dubious ownership");
+    await expect(inspectProjectGit(folder, refusingGit)).resolves.toBe("ready");
+    await expect(initializeProjectGit(folder, refusingGit)).resolves.toBe(false);
     // A folder inside it has no `.git` of its own, and still gets Git's reason.
     const nested = join(folder, "nested");
     await mkdir(nested);
