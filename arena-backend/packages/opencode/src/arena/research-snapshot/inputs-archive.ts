@@ -1,4 +1,3 @@
-import { restoreCommandValid } from "./restore-validation"
 import { createHash } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
@@ -7,20 +6,6 @@ import type { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import * as zlib from "node:zlib"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
-import {
-  buildInventory,
-  BaseTreeDirectories,
-  ClassificationDeferred,
-  CLASSIFIER_MODEL,
-  CLASSIFIER_OMISSION_REASON,
-  decide,
-  inspectAndClassify,
-  restorationOf,
-  type Decision,
-  type Inventory,
-  type LocalInventory,
-} from "./classification"
-import type { SnapshotRepository } from "./git-objects"
 import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
 /**
@@ -36,10 +21,6 @@ import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from ".
  * `agent-duel-inputs-digest.json`, holds the content digest: SHA-256 over one line per entry,
  * `<d|f|l> <mode> <path>\0<SHA-256 of the file bytes or link target, empty for a directory>\n`,
  * in archive order. A reader recomputes it from the entries alone.
- *
- * The metadata's `classification` says which roots the classifier left out (`classification.ts`),
- * what each held, the project files it cited, and what a reader cannot assume about getting the
- * root back. Each also appears in `omitted` with the reason `regenerable_by_classifier`.
  *
  * External reads, format 1 (`reads`, one per side): the same container. The first entry is
  * `agent-duel-reads.json` with the side's recorded events in order; `blobs/<sha256>` entries follow,
@@ -114,7 +95,6 @@ export interface FrozenRecord {
   readonly format: "agent-duel-frozen-inputs"
   readonly formatVersion: 1
   readonly frozenAt: string
-  readonly committedHead?: string | undefined
   /** The staged roots that were frozen, by their path in the project, and how each was copied. */
   readonly roots: readonly { readonly path: string; readonly type: "file" | "directory" | "symlink"; readonly method: string }[]
   /** Roots the contestants were staged with that the freeze left out, and why. */
@@ -143,7 +123,7 @@ export interface RecordedInput {
    * `checkout` and `other` appear on `unrecorded` events: seen, with no path and no bytes. A
    * `recovered` or `outcome` event names a project path under `checkout`, also without bytes.
    */
-  readonly root?: "checkout" | "upload" | "authorized" | "attachment" | "other"
+  readonly root?: "workspace" | "checkout" | "upload" | "authorized" | "attachment" | "other"
   /** Relative to its root. Never absolute. */
   readonly path?: string
   readonly kind?: "file" | "directory" | "payload"
@@ -203,32 +183,10 @@ export interface StagedInputs {
     readonly notStaged: number
     readonly contentDigest: string
     readonly frozenAt: string
-    readonly classification: {
-      readonly status: Decision["status"] | "not_requested"
-      readonly reason?: string
-      readonly model?: string
-      readonly inventoryDigest?: string
-      readonly offered: number
-      readonly omittedRoots: number
-      readonly omittedFiles: number
-      readonly omittedBytes: number
-    }
     /** True when the roots were recovered after the battle and are not its verified starting state. */
     readonly recovered?: boolean
   }
   readonly exportMs: number
-}
-
-/** How the packager asks which frozen roots a project can build again. */
-export interface InputsClassifier {
-  /** Where the pinned base tree's objects are read from. */
-  readonly repository: SnapshotRepository
-  /** Original admission commit for a frozen record written before committedHead was stored. */
-  readonly recoverCommittedHead?: () => Promise<string | undefined>
-  /** Sends the inventory to the control plane and returns its answer. Rejects when none came. */
-  readonly request: (inventory: Inventory) => Promise<unknown>
-  readonly maxCandidates?: number | undefined
-  readonly maxMarkers?: number | undefined
 }
 
 export interface StagedReads {
@@ -381,28 +339,6 @@ async function scanRoot(input: {
   }
   await visit(input.root)
   return { entries, omitted, files, bytes, refused }
-}
-
-/** V3 restore fingerprint. Both readers use unsigned UTF-8 path order and the same
- * NUL-framed row; paths and link targets are never serialized into the recipe. */
-async function omittedTreeDigest(root: string, entries: readonly ScannedEntry[]) {
-  const rows = entries.filter(entry => entry.path !== root).sort((a,b) => byBytes(a.path,b.path))
-  const tree = createHash("sha256")
-  for (const entry of rows) {
-    let kind = "d"
-    let payload = ""
-    if (entry.kind === "file") {
-      kind = (Number.parseInt(entry.mode,8) & 0o111) ? "x" : "f"
-      const hash = createHash("sha256")
-      for await (const chunk of createReadStream(entry.absolute)) hash.update(chunk)
-      payload = hash.digest("hex")
-    } else if (entry.kind === "symlink") {
-      kind = "l"
-      payload = createHash("sha256").update(entry.link!).digest("hex")
-    }
-    tree.update(kind+"\0"+entry.path.slice(root.length+1)+"\0"+payload+"\n")
-  }
-  return tree.digest("hex")
 }
 
 export function metaEntry(name: string, value: unknown) {
@@ -622,34 +558,16 @@ export async function readFrozenRecord(source: string) {
   }
 }
 
-/**
- * Packages a turn's frozen ignored roots. Policy applies per path: a denied path, a Git directory,
- * an oversized or special file and an absolute link are left out and listed, and a root that does
- * not fit the file or byte budget is left out whole, so every root in the archive is complete apart
- * from the omissions it names. Throws `SnapshotSkip` when nothing was frozen.
- *
- * With `classifier`, a root the classifier names as regenerable is left out whole and described in
- * the metadata. Every failure on that path keeps the root. The frozen copy is only read.
- */
-export async function exportInputsArchive(input: {
-  /** The directory `inputsSource` names, holding `frozen.json` and the frozen roots. */
-  readonly source: string
-  readonly baseTree: string
-  readonly limits: EffectiveLimits
-  readonly destination: string
-  readonly engine: Record<string, unknown>
-  readonly classifier?: InputsClassifier | undefined
-  readonly encoder?: SupplementalEncoder | undefined
-}): Promise<StagedInputs> {
-  const started = performance.now()
+export async function frozenLayout(input: { source: string; limits: EffectiveLimits; encoder?: SupplementalEncoder | undefined }) {
   const record = await readFrozenRecord(input.source)
   if (!record) throw new SnapshotSkip("inputs_not_frozen", "the turn's staged inputs were not frozen")
   const limits = withLocalDeniedPaths(input.limits)
   const denied = deniedPathMatcher(limits.deniedPaths)
   const base = path.join(input.source, FROZEN_TREE_DIRNAME)
   const omitted: InputOmission[] = [...record.omitted]
-  type Scanned = Awaited<ReturnType<typeof scanRoot>>
-  const fitting: { readonly root: FrozenRecord["roots"][number]; readonly scanned: Scanned }[] = []
+  const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
+  let files = 0
+  let totalBytes = 0
   for (const root of [...record.roots].sort((left, right) => byBytes(left.path, right.path))) {
     if (!safeRelativePath(root.path)) {
       omitted.push({ path: "", reason: "unsafe_path" })
@@ -659,66 +577,16 @@ export async function exportInputsArchive(input: {
       omitted.push({ path: root.path, reason: "denied_path" })
       continue
     }
-    // Each root is measured against the whole budget, so what the classifier leaves out below
-    // frees its share for the roots that stay.
     const scanned = await scanRoot({
       base,
       root: root.path,
       denied,
       limits,
-      remainingFiles: limits.maxFiles,
+      remainingFiles: limits.maxFiles - files,
       captureIdentity: Boolean(input.encoder && record.recovery),
     })
     if (scanned.refused) {
       omitted.push({ path: root.path, reason: scanned.refused })
-      continue
-    }
-    fitting.push({ root, scanned })
-  }
-  const partial = new Set<string>()
-  {
-    for (const omission of record.omitted) {
-      if (!safeRelativePath(omission.path)) continue
-      for (let directory = omission.path; directory !== "." && !partial.has(directory); directory = path.posix.dirname(directory)) {
-        partial.add(directory)
-      }
-    }
-  }
-  const classified = await classifyRoots(input, fitting, denied, partial, record.committedHead)
-  const left = new Map(classified.decision.omit.map((omission) => [omission.path, omission]))
-  // A cited manifest or lockfile that is itself an ignored file is taken first, so the budget
-  // cannot drop the evidence an omission stands on.
-  const evidence = new Set(
-    classified.decision.omit.flatMap((omission) => omission.evidence.filter((marker) => marker.source === "staged_inputs").map((marker) => marker.path)),
-  )
-  const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
-  const leftOut: Record<string, unknown>[] = []
-  let files = 0
-  let totalBytes = 0
-  let omittedFiles = 0
-  let omittedBytes = 0
-  for (const { root, scanned } of [...fitting].sort((a, b) => Number(evidence.has(b.root.path)) - Number(evidence.has(a.root.path)))) {
-    const omission = left.get(root.path)
-    if (omission) {
-      const directories = scanned.entries.filter((entry) => entry.kind === "directory").length
-      const symlinks = scanned.entries.filter((entry) => entry.kind === "symlink").length
-      omitted.push({ path: root.path, reason: CLASSIFIER_OMISSION_REASON, bytes: scanned.bytes })
-      leftOut.push({
-        path: root.path,
-        category: omission.category,
-        entries: scanned.entries.length,
-        files: scanned.entries.length - directories - symlinks,
-        directories,
-        symlinks,
-        bytes: scanned.bytes,
-        restoration: {...restorationOf(omission),treeSha256: await omittedTreeDigest(root.path,scanned.entries)},
-      })
-      omittedFiles += scanned.files
-      omittedBytes += scanned.bytes
-      continue
-    }
-    if (files + scanned.files > limits.maxFiles) {
-      omitted.push({ path: root.path, reason: "too_many_files" })
       continue
     }
     files += scanned.files
@@ -726,18 +594,27 @@ export async function exportInputsArchive(input: {
     omitted.push(...scanned.omitted)
     accepted.push({ root, entries: scanned.entries })
   }
-  accepted.sort((a, b) => byBytes(a.root.path, b.root.path))
-  leftOut.sort((a, b) => byBytes(String(a.path), String(b.path)))
-  const summary: StagedInputs["diagnostics"]["classification"] = {
-    status: classified.status,
-    ...(classified.decision.reason ? { reason: classified.decision.reason } : {}),
-    ...(classified.local ? { model: CLASSIFIER_MODEL, inventoryDigest: classified.local.digest } : {}),
-    offered: classified.local?.inventory.candidates.length ?? 0,
-    omittedRoots: leftOut.length,
-    omittedFiles,
-    omittedBytes,
-  }
   const entries = accepted.flatMap((root) => root.entries)
+  return { record, omitted, accepted, entries, totalBytes }
+}
+
+/**
+ * Packages a turn's frozen ignored roots. Policy applies per path: a denied path, a Git directory,
+ * an oversized or special file and an absolute link are left out and listed, and a root that does
+ * not fit the file or byte budget is left out whole, so every root in the archive is complete apart
+ * from the omissions it names. Throws `SnapshotSkip` when nothing was frozen.
+ */
+export async function exportInputsArchive(input: {
+  /** The directory `inputsSource` names, holding `frozen.json` and the frozen roots. */
+  readonly source: string
+  readonly baseTree: string
+  readonly limits: EffectiveLimits
+  readonly destination: string
+  readonly engine: Record<string, unknown>
+  readonly encoder?: SupplementalEncoder | undefined
+}): Promise<StagedInputs> {
+  const started = performance.now()
+  const { record, omitted, accepted, entries, totalBytes } = await frozenLayout(input)
   const directories = entries.filter((entry) => entry.kind === "directory").length
   const symlinks = entries.filter((entry) => entry.kind === "symlink").length
   const omittedByReason = countBy(omitted.map((omission) => omission.reason))
@@ -765,14 +642,6 @@ export async function exportInputsArchive(input: {
     omittedByReason,
     notStaged: record.notStaged.slice(0, MAX_LISTED_OMISSIONS),
     notStagedTotal: record.notStaged.length,
-    classification: {
-      recipeVersion: 3,
-      ...summary,
-      // Roots that were never offered to the classifier, and offered roots that stayed, with the reason.
-      protected: (classified.local?.protected ?? []).slice(0, MAX_LISTED_OMISSIONS),
-      kept: classified.decision.kept.slice(0, MAX_LISTED_OMISSIONS),
-      omitted: leftOut,
-    },
     unsupported: INPUTS_UNSUPPORTED,
     engine: input.engine,
     // Said in the archive itself: these roots are what the machine held later, not the battle's start.
@@ -874,94 +743,10 @@ export async function exportInputsArchive(input: {
       notStaged: record.notStaged.length,
       contentDigest,
       frozenAt: record.frozenAt,
-      classification: summary,
       ...(record.recovery ? { recovered: true } : {}),
     },
     exportMs: Math.round(performance.now() - started),
   }
-}
-
-/**
- * Asks the classifier about the roots that fit the archive. Only a deferred request rejects, so
- * the job is tried again later; every other failure returns a decision that keeps every root.
- */
-async function classifyRoots(
-  input: { readonly source: string; readonly baseTree: string; readonly classifier?: InputsClassifier | undefined },
-  fitting: readonly {
-    readonly root: FrozenRecord["roots"][number]
-    readonly scanned: { readonly entries: readonly ScannedEntry[]; readonly omitted: readonly InputOmission[] }
-  }[],
-  denied: (path: string) => string | undefined,
-  partial: ReadonlySet<string>,
-  committedHead: string | undefined,
-): Promise<{ readonly status: Decision["status"] | "not_requested"; readonly decision: Decision; readonly local?: LocalInventory }> {
-  const none = (status: Decision["status"] | "not_requested", reason?: string) => ({
-    status,
-    decision: { status: "unavailable" as const, ...(reason ? { reason } : {}), omit: [], kept: [] },
-  })
-  const classifier = input.classifier
-  if (!classifier) return none("not_requested")
-  let local: LocalInventory
-  try {
-    local = await buildInventory({
-      roots: fitting.map(({ root, scanned }) => ({
-        path: root.path,
-        type: root.type,
-        partialRecovery: partial.has(root.path),
-        incomplete: scanned.omitted.length > 0,
-        // Real virtualenvs embed their creation path in pyvenv.cfg and entry-point
-        // shebangs. Reinstalling them in another directory cannot reproduce those bytes.
-        locationDependentVenv: scanned.entries.some(entry => entry.path === root.path + "/pyvenv.cfg"),
-        holdsRepository: scanned.omitted.some((omission) => omission.reason === "git_admin"),
-        holdsNotebookCheckpoints: scanned.entries.some(
-          (entry) => entry.kind === "directory" && path.posix.basename(entry.path).toLowerCase() === ".ipynb_checkpoints",
-        ),
-      })),
-      repository: classifier.repository,
-      baseTree: input.baseTree,
-      denied,
-      ...(classifier.maxCandidates === undefined ? {} : { maxCandidates: classifier.maxCandidates }),
-      ...(classifier.maxMarkers === undefined ? {} : { maxMarkers: classifier.maxMarkers }),
-    })
-  } catch {
-    return none("unavailable", "inventory_failed")
-  }
-  const capturedMarker = (marker: {readonly path:string},source:"base_tree"|"staged_inputs") => source === "base_tree" && !denied(marker.path)
-  if (local.inventory.candidates.length === 0) {
-    const decision = decide({ local, capturedMarker })
-    return { status: decision.status, decision, local }
-  }
-  let answer: { response?: import("./classification").ClassificationResponse | undefined; failure?: string | undefined }
-  try {
-    const inspected = await inspectAndClassify({
-      source:input.source, initial:local, request:classifier.request, repository:classifier.repository,
-      baseTree:input.baseTree, denied, committedHead: committedHead ?? await classifier.recoverCommittedHead?.(),
-    })
-    local = inspected.local
-    answer = inspected
-  } catch (error) {
-    if (error instanceof ClassificationDeferred) throw error.original
-    answer = { failure: "classifier_error" }
-  }
-  const decision = decide({ local, response: answer.response, failure: answer.failure, capturedMarker })
-  // Parse the model's shell without executing it. An invalid fragment cannot justify an omission.
-  const omit: typeof decision.omit[number][] = []
-  const kept = [...decision.kept]
-  const tree = new BaseTreeDirectories(classifier.repository,input.baseTree)
-  try {
-    for (const entry of decision.omit) {
-      let valid = false
-      try {
-        const child = Bun.spawn(["sh","-n"],{stdin:Buffer.from(entry.script),stdout:"ignore",stderr:"ignore",env:{PATH:"/usr/bin:/bin"}})
-        valid = await child.exited === 0 && await restoreCommandValid(entry,local.nodeLocks?.get(entry.path) ?? [], async file => (await tree.text(file))?.bytes?.toString("utf8"), dir => tree.list(dir))
-      } catch { /* A platform without a POSIX parser keeps the original bytes. */ }
-      if (valid) omit.push(entry)
-      else kept.push({path:entry.path,reason:"invalid_restore_script"})
-    }
-  } finally {
-    await tree.close()
-  }
-  return {status:decision.status, decision:{...decision,omit,kept},local}
 }
 
 const EVENTS: readonly RecordedInput["event"][] = ["bound", "read", "attachment", "offered", "unrecorded", "recovered", "outcome"]
@@ -980,22 +765,7 @@ function parseLogLine(line: string): RecordedInput | undefined {
   }
 }
 
-/**
- * Packages one side's recorded external inputs. The log already holds only what was read through
- * the read tool or carried by a message; this applies the control plane's policy to it again, so a
- * path denied since the read keeps its event and loses its bytes. A side with no log at all yields
- * an archive that says nothing was recorded, which is not the same as nothing was read.
- */
-export async function exportReadsArchive(input: {
-  /** The directory `readsSource` names, holding `log.jsonl` and `blobs/`. */
-  readonly source: string
-  readonly side: "a" | "b"
-  readonly limits: EffectiveLimits
-  readonly destination: string
-  readonly engine: Record<string, unknown>
-  readonly encoder?: SupplementalEncoder | undefined
-}): Promise<StagedReads> {
-  const started = performance.now()
+export async function recordedReadsLayout(input: { source: string; limits: EffectiveLimits }) {
   const limits = withLocalDeniedPaths(input.limits)
   const denied = deniedPathMatcher(limits.deniedPaths)
   const log = await readFile(path.join(input.source, READS_LOG_NAME), "utf8").catch(() => undefined)
@@ -1054,6 +824,26 @@ export async function exportReadsArchive(input: {
     totalBytes += size
     events.push({ ...parsed, seq, bytes: size })
   }
+  return { blobs, recorded, recovery, events, totalBytes, unreadable }
+}
+
+/**
+ * Packages one side's recorded external inputs. The log already holds only what was read through
+ * the read tool or carried by a message; this applies the control plane's policy to it again, so a
+ * path denied since the read keeps its event and loses its bytes. A side with no log at all yields
+ * an archive that says nothing was recorded, which is not the same as nothing was read.
+ */
+export async function exportReadsArchive(input: {
+  /** The directory `readsSource` names, holding `log.jsonl` and `blobs/`. */
+  readonly source: string
+  readonly side: "a" | "b"
+  readonly limits: EffectiveLimits
+  readonly destination: string
+  readonly engine: Record<string, unknown>
+  readonly encoder?: SupplementalEncoder | undefined
+}): Promise<StagedReads> {
+  const started = performance.now()
+  const { blobs, recorded, recovery, events, totalBytes, unreadable } = await recordedReadsLayout(input)
   const gaps = events.flatMap((event) => (event.gap ? [event.gap] : []))
   const meta = {
     format: "agent-duel-external-reads",

@@ -109,6 +109,8 @@ async function openLocalStore() {
   let collector: SnapshotCollector | undefined
   let backfill: Promise<void> | undefined
   let historical: HistoricalBackfill | undefined
+  const historicalProgress = new EventTarget()
+  let historicalRevision = 0
   const backfillController = new AbortController()
   const directory = arenaDirectory()
   const credentials = arenaCredentials()
@@ -148,6 +150,7 @@ async function openLocalStore() {
       sourceID: local.sourceID,
       directory: snapshotDirectory,
       warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
+      historicalProgress: () => { historicalRevision++; historicalProgress.dispatchEvent(new Event("progress")) },
       recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
     })
     const wake = collector.wake.bind(collector)
@@ -191,6 +194,7 @@ async function openLocalStore() {
       let documentsDone = false
       let snapshotsDone = false
       while (!signal.aborted) {
+        const revision = historicalRevision
         try {
           documentsDone ||= await local.backfillResearch(accountID, signal, { retryUnavailable })
           if (historical && (!snapshotsDone || local.snapshotJobs?.historicalBacklog())) {
@@ -203,15 +207,16 @@ async function openLocalStore() {
           retryUnavailable = false
         }
         if (signal.aborted) return
+        if (historicalRevision !== revision) continue
         await new Promise<void>((resolve) => {
           const stop = () => {
             clearTimeout(timer)
+            signal.removeEventListener("abort", stop)
+            historicalProgress.removeEventListener("progress", stop)
             resolve()
           }
-          const timer = setTimeout(() => {
-            signal.removeEventListener("abort", stop)
-            resolve()
-          }, 60_000)
+          const timer = setTimeout(stop, 60_000)
+          historicalProgress.addEventListener("progress", stop, { once: true })
           timer.unref()
           signal.addEventListener("abort", stop, { once: true })
         })

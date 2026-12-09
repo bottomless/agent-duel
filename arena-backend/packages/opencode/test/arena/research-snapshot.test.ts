@@ -2,15 +2,21 @@ import { describe, expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { zstdDecompressSync } from "node:zlib"
+import { gunzipSync, zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
-import { CLASSIFIER_MODEL, inventoryDigest, type Inventory } from "../../src/arena/research-snapshot/classification"
-import { inputsSource, FROZEN_RECORD_NAME, FROZEN_TREE_DIRNAME } from "../../src/arena/research-snapshot/inputs-archive"
-import { SnapshotCollector } from "../../src/arena/research-snapshot/collector"
-import { SnapshotTransfer, allowedUploadURL } from "../../src/arena/research-snapshot/transfer"
-import { baseJobID, sideJobID } from "../../src/arena/research-snapshot/jobs"
+import { fileInventory } from "../../src/arena/research-snapshot/inventory"
+import { readsSource, READS_LOG_NAME } from "../../src/arena/research-snapshot/inputs-archive"
+import { Database } from "bun:sqlite"
+import { INITIAL_FREEZE_WAIT_MS, SnapshotCollector } from "../../src/arena/research-snapshot/collector"
+import { MigrationWorkers } from "../../src/arena/research-snapshot/migration-workers"
+import {
+  CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
+} from "../../src/arena/research-snapshot/transfer"
+import {
+  baseJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+} from "../../src/arena/research-snapshot/jobs"
 import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
@@ -366,6 +372,39 @@ describe("research snapshot jobs", () => {
     } as never)
   }
 
+  test("a stale skip cannot clean the files of a re-finalized side", async () => {
+    const { local, home } = await store({ hosted: true })
+    await using _home = home
+    const jobs = local.snapshotJobs!
+    const directory = path.join(home.path, "snapshots")
+    const stagedPath = path.join(directory, "staging", "pending.patch")
+    await mkdir(path.dirname(stagedPath), { recursive: true })
+    await writeFile(stagedPath, "needed after re-finalization")
+    const id = sideJobID("turn-1", "a")
+    await admit(local, home.path)
+    jobs.update(baseJobID("turn-1"), 1, { state: "done" })
+    await local.runs.insertOne({ _id: "run-a", turnID: "turn-1", side: "a", runState: "stopped",
+      finalTree: "d".repeat(40), finalCommit: "e".repeat(40), permanentRef: "refs/battles/test/a", refVerifiedAt: new Date() } as never)
+    expect(jobs.update(id, 1, { state: "staged", stagedPath })).toBe(true)
+    const transfer = new SnapshotTransfer({ url: "http://fixture.test", token: "test", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      if (body.action === "policy") return Response.json({ enabled: true, inventoryVersion: 1, limits, deniedPaths: [] })
+      expect(body.kind).toBe("sideInventory")
+      await local.runs.updateOne({ _id: "run-a" }, { $set: { finalTree: "f".repeat(40) } })
+      expect(jobs.update(id, 2, { stagedPath, nextAttempt: Date.now() + 60_000 })).toBe(true)
+      return Response.json({ code: "too_large" }, { status: 413 })
+    } })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, warn() {} })
+    try {
+      await collector.flush()
+      expect(jobs.get(id)).toMatchObject({ epoch: 2, state: "pending", stagedPath })
+      expect(await readFile(stagedPath, "utf8")).toBe("needed after re-finalization")
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
   test("legacy project entries only add path exclusions and a local retention override", async () => {
     await using home = await tmpdir()
     const file = path.join(home.path, "pilot.json")
@@ -470,82 +509,95 @@ describe("research snapshot jobs", () => {
 })
 
 describe("research snapshot collector", () => {
-  test.each(["original parent", "unrelated commit", "missing head"])("upgrades legacy staged inputs with %s", async (scenario) => {
+  test("a recovered base waits for an older cloud to gain support for reopening skipped slots", async () => {
     const fixture = await fixtureRepository()
-    await using _dir = fixture.dir
+    await using _repo = fixture.dir
     await using home = await tmpdir()
-    let now = Date.now()
-    const directory = path.join(home.path, "snapshots")
-    const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0, now: () => now }
+    const scope = { partition: "test", accountID: "owner", destination: "https://plane.example", exportDelayMs: 0 }
     const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
     const jobs = local.snapshotJobs!
-    const published = { mode: "100644", type: "blob" as const, oid: blob(fixture.root, "published contents"), name: "build.txt" }
-    const committed = mktree(fixture.root, [published])
-    const parent = git(fixture.root, ["commit-tree", committed, "-m", "recorded head"])
-    const tree = mktree(fixture.root, [published, { ...published, oid: blob(fixture.root, "uncommitted canary"), name: "local.txt" }])
-    const anchor = git(fixture.root, ["commit-tree", tree, "-p", parent, "-m", "Arena base snapshot"])
-    const unrelated = git(fixture.root, ["commit-tree", tree, "-m", "other checkout"])
-    await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: fixture.root } } as never)
-    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: anchor,
-      baseSnapshot: { tree, permanentRef: "refs/battles/t/base",
-        ...(scenario === "missing head" ? {} : { canonicalHead: scenario === "original parent" ? parent : unrelated }) } } as never)
-    jobs.update(baseJobID("t"), 1, { state: "done" })
-    jobs.admitFrozen("inputs", "t")
-    const source = inputsSource(directory, "t")
-    const file = path.join(source, FROZEN_TREE_DIRNAME, "build", "original")
-    await mkdir(path.dirname(file), { recursive: true })
-    await writeFile(file, "irreplaceable bytes")
-    await writeFile(path.join(source, FROZEN_RECORD_NAME), JSON.stringify({ format: "agent-duel-frozen-inputs", formatVersion: 1,
-      frozenAt: new Date(now).toISOString(), roots: [{ path: "build", type: "directory", method: "copy" }], omitted: [], notStaged: [] }))
-    await mkdir(path.join(directory, "staging"))
-    const legacy = path.join(directory, "staging", "old.tar.zst")
-    await writeFile(legacy, "old archive")
-    jobs.update("inputs:t", 1, { state: "uploading", stagedPath: legacy, captureID: "old-attempt", stagedMeta: "{}" })
-    const inventories: Inventory[] = []
-    const actions: string[] = []
-    let attempts = 0
-    const transfer = new SnapshotTransfer({ url: scope.destination, token: "test", fetch: async (_url, init) => {
+    const ref = "refs/battles/reopen/base"
+    const commit = git(fixture.root, ["commit-tree", fixture.tree, "-m", "base"])
+    git(fixture.root, ["update-ref", ref, commit])
+    await local.chats.insertOne({ _id: "c", userId: "owner", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "reopen", chatID: "c", state: "complete" } as never)
+    await local.turns.insertOne({ _id: "fresh", chatID: "c", state: "creating", frozenBaseSHA: commit,
+      baseSnapshot: { tree: fixture.tree, permanentRef: ref } } as never)
+    expect(jobs.admitHistorical({ kind: "base", turnID: "reopen", chatID: "c", projectID: "p", projectRoot: fixture.root,
+      gitDir: null, baseTree: fixture.tree, anchorRef: ref, anchorCommit: commit, remoteEpoch: 1, engine: {}, recovery: {} })).toBe(true)
+    const calls: Record<string, unknown>[] = []
+    let upgraded = false
+    let now = Date.now() + 1000
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
       const body = JSON.parse(String(init.body))
-      actions.push(body.action)
-      if (body.action === "policy") return Response.json({ enabled: true, formatVersions: { archive: 1, patch: 1, inputs: 1 }, limits,
-        classification: { model: CLASSIFIER_MODEL, maxCandidates: 12, maxMarkers: 12 } })
-      if (body.action === "abort" || body.action === "skip") return Response.json({ status: body.action })
-      if (body.action === "classify") {
-        inventories.push(body.inventory)
-        const identity = { model: CLASSIFIER_MODEL, inventoryDigest: inventoryDigest(body.inventory) }
-        return Response.json(body.inventory.rounds ? { ...identity, status: "classified", decisions: [] } : {
-          ...identity, status: "inspect", queries: [{ op: "read", path: "local.txt" }, { op: "read", path: "build.txt" }] })
-      }
-      if (body.action !== "begin") throw new Error("Unexpected action: " + body.action)
-      attempts++
-      if (scenario === "original parent" && attempts === 2)
-        return Response.json({ status: "ready", captureID: "fixture-capture", parts: [], partBytes: 1024 })
-      return Response.json({ code: "battle_budget_exceeded" }, { status: 413 })
+      calls.push(body)
+      if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [], ...(upgraded ? { inventoryVersion: 1 } : {}) })
+      return Response.json({ captureID: "ready", status: "ready", parts: [], partBytes: 1024 })
     } })
-    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, now: () => now, warn() {} })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, directory: path.join(home.path, "snapshots"), transfer, now: () => now, warn() {} })
     try {
       await collector.flush()
-      expect(actions).toContain("abort")
-      expect(attempts).toBe(1)
-      expect(jobs.get("inputs:t")).toMatchObject({ state: "pending", reason: "legacy_input_size_retry" })
-      expect(await readFile(file, "utf8")).toBe("irreplaceable bytes")
-      if (scenario === "original parent") {
-        const observations = inventories.at(-1)?.rounds?.[0]
-        expect(observations?.[0]?.result).toBe("unavailable")
-        expect(observations?.[1]?.result).toContain("published contents")
-        expect(JSON.stringify(inventories)).not.toContain("uncommitted canary")
-      } else expect(inventories).toEqual([])
-      now = jobs.get("inputs:t")!.nextAttempt
+      expect(calls.map(c => c.action)).toEqual(["policy", "begin"])
+      expect(calls[1]).toMatchObject({ turnID: "fresh", kind: "base", epoch: 1 })
+      expect(calls[1]).not.toHaveProperty("inventorySha256")
+      expect(jobs.get(baseJobID("fresh"))?.state).toBe("done")
+      expect(jobs.get(baseJobID("reopen"))).toMatchObject({ state: "pending", epoch: 2, detail: "waiting_for_cloud_upgrade" })
+      upgraded = true
+      now += 6 * 60_000
       await collector.flush()
-      expect(attempts).toBe(2)
-      if (scenario === "original parent") expect(jobs.get("inputs:t")?.state).toBe("done")
-      else {
-        expect(jobs.get("inputs:t")).toMatchObject({ state: "skipped", reason: "battle_budget_exceeded" })
-        expect(await readFile(file, "utf8")).toBe("irreplaceable bytes")
-        now += 8 * 24 * 60 * 60_000
-        await collector.flush()
-      }
-      expect(await Bun.file(file).exists()).toBe(false)
+      expect(calls.filter(c => c.action === "begin" && c.turnID === "reopen").map(c => [c.kind, c.epoch])).toEqual([["inventory", 2], ["base", 2]])
+      expect(jobs.get(baseJobID("reopen"))?.state).toBe("done")
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
+  test("restarts after losing the sealed inventory acknowledgment and uses the new exclusions", async () => {
+    const fixture = await fixtureRepository()
+    await using _repo = fixture.dir
+    await using home = await tmpdir()
+    const directory = path.join(home.path, "snapshots")
+    const scope = { partition: "test", accountID: "owner", destination: "https://plane.example", exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const ref = "refs/battles/retry/base"
+    const commit = git(fixture.root, ["commit-tree", fixture.tree, "-m", "base"])
+    git(fixture.root, ["update-ref", ref, commit])
+    await local.chats.insertOne({ _id: "c", userId: "owner", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "t", chatID: "c", state: "creating", frozenBaseSHA: commit,
+      baseSnapshot: { tree: fixture.tree, permanentRef: ref } } as never)
+    const sealed: string[] = []
+    const generations: number[] = []
+    let payloadPlan: string | undefined
+    let clock = Date.now() + 1000
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      if (body.action === "policy") return Response.json({ enabled: true, inventoryVersion: 1, limits, deniedPaths: [] })
+      expect(body.action).toBe("begin")
+      if (body.kind === "inventory") {
+        sealed.push(body.sha256)
+        generations.push(body.inventoryGeneration)
+        // The server already sealed these bytes. The response is lost before the job can record them.
+        if (sealed.length === 1) throw new Error("lost ready response")
+      } else payloadPlan = body.inventorySha256
+      return Response.json({ captureID: "stored", status: "ready", partBytes: 1024, parts: [] })
+    } })
+    const start = () => new SnapshotCollector({ jobs, sourceID: local.sourceID, directory, transfer, now: () => clock, warn() {} })
+    let collector = start()
+    try {
+      await collector.flush()
+      expect(jobs.get(baseJobID("t"))).toMatchObject({ state: "pending", inventorySha256: null, attempts: 1 })
+      await collector.close()
+      await writeFile(path.join(directory, "pilot.json"), JSON.stringify({ projects: [{ root: fixture.root, deniedPaths: ["README.md"] }] }))
+      clock += 60_000
+      collector = start()
+      await collector.flush()
+      expect(sealed).toHaveLength(2)
+      expect(sealed[1]).not.toBe(sealed[0])
+      expect(generations).toEqual([1, 2])
+      expect(payloadPlan).toBe(sealed[1])
+      expect(jobs.get(baseJobID("t"))).toMatchObject({ state: "done", inventorySha256: sealed[1] })
     } finally {
       await collector.close()
       await local.close()
@@ -560,7 +612,7 @@ describe("research snapshot collector", () => {
     const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0 }
     const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
     const jobs = local.snapshotJobs!
-    const policy = { enabled: true, incrementalVersion: 1 as const, limits, deniedPaths: [".env"] }
+    const policy = { enabled: true, inventoryVersion: 1 as const, incrementalVersion: 1 as const, limits, deniedPaths: [".env"] }
     const fullPath = path.join(directory, "staging", "checkpoint")
     const delta = Buffer.from("delta")
     const full = Buffer.from("larger full checkpoint")
@@ -573,7 +625,7 @@ describe("research snapshot collector", () => {
       const request = JSON.parse(String(init.body))
       if (request.action === "policy") return Response.json(policy)
       expect(request.action).toBe("begin")
-      declarations.push(request)
+      if (request.kind !== "inventory") declarations.push(request)
       if (request.incremental) return Response.json({ code: "dependency_unavailable" }, { status: 409 })
       return Response.json({ status: "ready", captureID: "ready", parts: [], partBytes: 1024 })
     } })
@@ -658,6 +710,7 @@ describe("research snapshot collector", () => {
       if (body.action === "policy") {
         return Response.json({
           enabled: true,
+          inventoryVersion: 1,
           limits,
           deniedPaths: [".env"],
           partBytes: 5 * 1024 * 1024,
@@ -705,11 +758,26 @@ describe("research snapshot collector", () => {
         baseSnapshot: { canonicalHead: commit, tree: fixture.tree, indexTree: fixture.tree, permanentRef: "refs/battles/x/turn-0/base" },
       } as never)
       const original = local.snapshotJobs!.get(baseJobID("turn-1"))!
+      const readsDir = readsSource(snapshots, original.turnID, "a")
+      await mkdir(readsDir, { recursive: true })
+      await writeFile(path.join(readsDir, READS_LOG_NAME), JSON.stringify({ event: "read", path: "answer-source.txt", root: "input-1" }))
+      const readPlan = await fileInventory({ ...original, jobID: "read-plan", kind: "reads", side: "a" }, snapshots, limits, "fixture")
+      expect(gunzipSync(await readFile(readPlan.file)).toString()).toContain("answer-source.txt")
       await writeFile(legacyStage, "old unfiltered bytes")
       expect(local.snapshotJobs!.update(original.jobID, original.epoch, {
         state: "uploading", captureID: "legacy-attempt", stagedPath: legacyStage, stagedMeta: "{}",
       })).toBe(true)
       await collector.flush()
+      const planned = calls.findIndex(call => call.action === "complete" && call.captureID === "capture-inventory-")
+      const payload = calls.findIndex(call => call.action === "begin" && call.kind === "base")
+      expect(planned).toBeGreaterThanOrEqual(0)
+      expect(payload).toBeGreaterThan(planned)
+      const compressed = stored.get("http://127.0.0.1:4566/bucket/capture-inventory-?partNumber=1")!
+      const paths = gunzipSync(compressed).toString()
+      expect(paths).toContain("README.md")
+      expect(paths).not.toContain(".env")
+      expect(paths).not.toContain("answer-source.txt")
+      expect(calls[payload]?.inventorySha256).toBe(createHash("sha256").update(compressed).digest("hex"))
       expect(calls.some((call) => call.action === "abort" && call.captureID === "legacy-attempt")).toBe(true)
       expect(calls.some((call) => call.action === "sign" && call.captureID === "legacy-attempt")).toBe(false)
       expect(local.snapshotJobs!.get(baseJobID("turn-1"))!.state).toBe("done")
@@ -841,6 +909,42 @@ describe("research snapshot collector", () => {
     expect(puts).toEqual([])
   })
 
+  test("ignored uploads yield between parts, resume and pace the signed HTTP body", async () => {
+    await using dir = await tmpdir()
+    const bytes = Buffer.alloc(3 * 65536, 7)
+    const file = path.join(dir.path, "payload")
+    await writeFile(file, bytes)
+    const seen: string[] = []
+    const server = Bun.serve({
+      hostname: "127.0.0.1", port: 0,
+      async fetch(req) {
+        if (req.method === "PUT") {
+          const body = Buffer.from(await req.arrayBuffer())
+          expect(req.headers.get("content-length")).toBe(String(body.length))
+          expect(req.headers.get("x-amz-checksum-sha256")).toBe(createHash("sha256").update(body).digest("base64"))
+          seen.push(new URL(req.url).pathname)
+          if (seen.length === 1) await Bun.sleep(90)
+          return new Response(null, {headers:{etag:"ok"}})
+        }
+        const {parts, captureID} = await req.json() as {parts: {partNumber:number}[], captureID:string}
+        return Response.json({urls:parts.map(p => ({...p, bytes:65536, url: new URL("/" + captureID + "/" + p.partNumber,req.url).href}))})
+      }
+    })
+    try {
+      const url = server.url.origin
+      const transfer = new SnapshotTransfer({url,token:"fixture",uploadOrigin:url})
+      const input = {file, bytes:65536, partBytes:65536, done:[], onPart:()=>{}}
+      await transfer.uploadParts({...input, captureID:"git"})
+      const start = performance.now()
+      const done = await transfer.uploadParts({...input, bytes:bytes.length,captureID:"ignored",background:true,yieldAfterPart:()=>true})
+      expect(done.map(p=>p.partNumber)).toEqual([1])
+      expect(performance.now()-start).toBeGreaterThan(200)
+      await transfer.uploadParts({...input,captureID:"new-git"})
+      await transfer.uploadParts({...input,bytes:bytes.length,captureID:"ignored",background:true,done})
+      expect(seen).toEqual(["/git/1","/ignored/1","/new-git/1","/ignored/2","/ignored/3"])
+    } finally {await server.stop(true)}
+  })
+
   test("never sends a part whose size or bytes differ from what was signed, and retries a storage refusal", async () => {
     const dir = await tmpdir()
     await using _dir = dir
@@ -887,5 +991,192 @@ describe("research snapshot collector", () => {
     await expect(upload()).rejects.toMatchObject({ code: "part_upload_failed", status: 502 })
     // A malformed digest is never sent for signing.
     await expect(transfer.sign("c", [{ partNumber: 1, checksumSHA256: "not-base64" }])).rejects.toMatchObject({ code: "invalid_checksum" })
+  })
+})
+
+describe("research snapshot upload scheduling", () => {
+  const destination = "http://127.0.0.1:8790"
+  const historical = (jobs: SnapshotJobs, kind: "base" | "inputs", turnID: string) => jobs.admitHistorical({
+    kind, turnID, chatID: "chat", projectID: "p", projectRoot: "/nonexistent", gitDir: null, baseTree: "t",
+    anchorRef: "r", anchorCommit: "c", engine: {}, recovery: { source: "test" },
+  })
+
+  test("only a running engine's renewed demand counts for the shared upload lock, by rank", () => {
+    const database = new Database(":memory:")
+    const now = 1_000_000
+    const scope = (partition: string) => ({ partition, accountID: partition, destination, now: () => now })
+    const a = new SnapshotJobs(database, scope("a"))
+    const b = new SnapshotJobs(database, scope("b"))
+    const dormant = new SnapshotJobs(database, scope("c"))
+    // A signed-out account's due Git job sits in the store; it renews no demand and blocks nobody.
+    historical(dormant, "base", "dormant")
+    historical(a, "base", "turn-a")
+    historical(a, "inputs", "turn-a")
+    const inputs = a.get(inputsJobID("turn-a"))!
+    expect(uploadRank(inputs)).toBeGreaterThan(uploadRank(a.get(baseJobID("turn-a"))!))
+    expect(a.demandAhead(uploadRank(inputs), now, true)).toBe(false)
+
+    historical(b, "base", "turn-b")
+    b.demandUpload(b.nextRank(now), now)
+    expect(a.demandAhead(uploadRank(inputs), now)).toBe(true)
+    expect(a.demandAhead(uploadRank(a.get(baseJobID("turn-a"))!), now)).toBe(false)
+    expect(a.demandAhead(uploadRank(a.get(baseJobID("turn-a"))!), now, true)).toBe(true)
+    expect(b.demandAhead(0, now, true)).toBe(false)
+    // A lease that was not renewed (a stopped or crashed engine) lapses.
+    expect(a.demandAhead(uploadRank(inputs), now + UPLOAD_DEMAND_LEASE_MS)).toBe(false)
+    b.demandUpload(undefined, now)
+    expect(a.demandAhead(uploadRank(inputs), now)).toBe(false)
+
+    // A job that only polls for its base has no work to rank.
+    const base = a.get(baseJobID("turn-a"))!
+    a.update(base.jobID, base.epoch, { state: "done" })
+    a.update(inputs.jobID, inputs.epoch, { detail: "waiting_for_base" })
+    expect(a.next(now)?.jobID).toBe(inputs.jobID)
+    expect(a.nextRank(now)).toBeUndefined()
+    database.close()
+  })
+
+  test("an engine defers to a live waiter ranked ahead and resumes once that lease lapses", async () => {
+    await using home = await tmpdir()
+    const scope = { partition: "a", accountID: "account-a", destination, exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "a", researchSnapshots: scope })
+    const database = (local.db as unknown as { database: Database }).database
+    const other = new SnapshotJobs(database, { partition: "b", accountID: "account-b", destination })
+    historical(new SnapshotJobs(database, { partition: "c", accountID: "account-c", destination }), "base", "dormant")
+    const jobs = local.snapshotJobs!
+    await local.chats.insertOne({ _id: "chat-1", userId: "account-a", repository: { projectID: "p", root: home.path } } as never)
+    await local.turns.insertOne({ _id: "turn-1", chatID: "chat-1", state: "creating", frozenBaseSHA: "a".repeat(40),
+      baseSnapshot: { tree: "b".repeat(40), permanentRef: "refs/battles/x/turn-0/base" } } as never)
+    const base = jobs.get(baseJobID("turn-1"))!
+    jobs.update(base.jobID, base.epoch, { state: "done" })
+    expect(jobs.admitFrozen("inputs", "turn-1")).toBe(true)
+    let clock = Date.now() + 1000
+    const actions: string[] = []
+    const transfer = new SnapshotTransfer({ url: destination, token: "t", fetch: async (_url, init) => {
+      actions.push(JSON.parse(String(init.body)).action)
+      return Response.json({ enabled: false })
+    } })
+    const directory = path.join(home.path, "snapshots")
+    const collector = new SnapshotCollector({
+      jobs, transfer, sourceID: local.sourceID, directory, warn() {}, now: () => clock,
+      migrationWorkers: new MigrationWorkers(directory),
+    })
+    try {
+      // Another account's engine waits with a Git base: the ignored upload does not take the lock.
+      other.demandUpload(0, clock)
+      await collector.flush()
+      expect(actions).toEqual([])
+      expect(jobs.get(inputsJobID("turn-1"))!.state).toBe("pending")
+      expect(other.demandAhead(uploadRank(jobs.get(inputsJobID("turn-1"))!) + 1, clock)).toBe(true)
+      // That engine stopped without renewing; the dormant partition never asked.
+      clock += UPLOAD_DEMAND_LEASE_MS
+      await collector.flush()
+      expect(actions).toEqual(["policy"])
+      expect(jobs.get(inputsJobID("turn-1"))!.state).toBe("cancelled")
+      expect(other.demandAhead(99, clock)).toBe(false)
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
+  test("a live base sleeps for its freeze until woken or a bounded deadline", async () => {
+    await using home = await tmpdir()
+    const scope = { partition: "a", accountID: "account-a", destination, exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "a", researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    await local.chats.insertOne({ _id: "chat-1", userId: "account-a", repository: { projectID: "p", root: home.path } } as never)
+    for (const turnID of ["turn-1", "turn-2"]) {
+      await local.turns.insertOne({ _id: turnID, chatID: "chat-1", state: "creating", frozenBaseSHA: "a".repeat(40),
+        baseSnapshot: { tree: "b".repeat(40), permanentRef: `refs/battles/x/${turnID}/base` } } as never)
+    }
+    const admitted = jobs.get(baseJobID("turn-2"))!.admittedAt
+    const deadline = admitted + INITIAL_FREEZE_WAIT_MS
+    let clock = admitted + 10
+    const actions: string[] = []
+    const policy = { enabled: true, inventoryVersion: 1, formatVersions: { archive: 1, patch: 1, inputs: 1 }, limits, deniedPaths: [] }
+    const transfer = new SnapshotTransfer({ url: destination, token: "t", fetch: async (_url, init) => {
+      const action = JSON.parse(String(init.body)).action
+      actions.push(action)
+      return action === "policy" ? Response.json(policy) : Response.json({ error: "unavailable" }, { status: 503 })
+    } })
+    const collector = new SnapshotCollector({ jobs, transfer, sourceID: local.sourceID, directory: path.join(home.path, "snapshots"),
+      warn() {}, now: () => clock, random: () => 0 })
+    try {
+      await collector.flush()
+      expect(actions).toEqual(["policy"])
+      for (const turnID of ["turn-1", "turn-2"]) {
+        // Not due again before its deadline, so no multipart upload yields to it meanwhile.
+        expect(jobs.get(baseJobID(turnID))).toMatchObject({ detail: "waiting_for_freeze", attempts: 0 })
+        expect(jobs.get(baseJobID(turnID))!.nextAttempt).toBe(jobs.get(baseJobID(turnID))!.admittedAt + INITIAL_FREEZE_WAIT_MS)
+      }
+      expect(jobs.nextRank(clock)).toBeUndefined()
+      // The freeze lands: its admission wakes the base at once.
+      expect(jobs.admitFrozen("inputs", "turn-1")).toBe(true)
+      const woken = jobs.get(baseJobID("turn-1"))!
+      expect(woken.detail).toBeNull()
+      expect(woken.nextAttempt).toBeLessThan(deadline)
+      // Turn 2's freeze never comes: at the deadline its base goes on (the inventory names the gap).
+      clock = deadline
+      await collector.flush()
+      expect(jobs.get(baseJobID("turn-2"))!.detail).not.toBe("waiting_for_freeze")
+      expect(jobs.get(baseJobID("turn-2"))!.attempts).toBe(1)
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
+  test("paces background parts from the first and adapts a stale estimate without an unpaced background part", () => {
+    let clock = 0
+    const pacer = new UploadPacer(() => clock)
+    const MiB = 1024 * 1024
+    expect(pacer.rate()).toBe(INITIAL_BACKGROUND_BYTES_PER_MS)
+    // Completing at the chosen pace does not establish unused capacity.
+    pacer.observe(MiB, MiB / 256 + 50, 256)
+    expect(pacer.rate()).toBe(256)
+    pacer.observe(MiB, MiB / 256 + 50, 256)
+    expect(pacer.rate()).toBe(256)
+    // A foreground part measures 10 MB/s: background takes 35% and stops probing while that is fresh.
+    pacer.observe(10 * MiB, (10 * MiB) / 10_000, 0)
+    expect(pacer.rate()).toBeCloseTo(3500)
+    pacer.observe(MiB, MiB / 3500 + 50, 3500)
+    expect(pacer.rate()).toBeCloseTo(3500)
+    // The link slows to 1 MB/s: one paced part that could not keep its pace measures it.
+    pacer.observe(4 * MiB, (4 * MiB) / 1000, 3500)
+    expect(pacer.rate()).toBeCloseTo(350)
+    clock += CAPACITY_TTL_MS
+    expect(pacer.rate()).toBe(INITIAL_BACKGROUND_BYTES_PER_MS)
+    pacer.observe(MiB, MiB / 256 + 50, 256)
+    expect(pacer.rate()).toBe(INITIAL_BACKGROUND_BYTES_PER_MS)
+    pacer.observe(1024, 1, 0)
+    expect(pacer.rate()).toBe(INITIAL_BACKGROUND_BYTES_PER_MS)
+    pacer.observe(MiB, MiB / 2000, 0)
+    expect(pacer.rate()).toBeCloseTo(700)
+
+  })
+
+  test("a fresh transfer paces its first background part", async () => {
+    await using dir = await tmpdir()
+    const file = path.join(dir.path, "payload")
+    const bytes = Buffer.alloc(64 * 1024, 9)
+    await writeFile(file, bytes)
+    const bodies: unknown[] = []
+    const fetch = async (url: string, init: RequestInit) => {
+      if (init.method === "PUT") {
+        bodies.push(init.body)
+        const sent = Buffer.from(await new Response(init.body).arrayBuffer())
+        expect(sent).toEqual(bytes)
+        return new Response(null, { status: 200, headers: { etag: '"e"' } })
+      }
+      const body = JSON.parse(String(init.body)) as { parts: { partNumber: number }[] }
+      return Response.json({ urls: body.parts.map(({ partNumber }) => ({
+        partNumber, url: `http://127.0.0.1:4566/bucket/c?partNumber=${partNumber}`, bytes: bytes.length,
+      })) })
+    }
+    const transfer = new SnapshotTransfer({ url: destination, token: "t", uploadOrigin: "http://127.0.0.1:4566", fetch })
+    await transfer.uploadParts({ captureID: "c", file, bytes: bytes.length, partBytes: bytes.length, done: [], background: true, onPart() {} })
+    expect(bodies).toHaveLength(1)
+    expect(bodies[0]).toBeInstanceOf(ReadableStream)
   })
 })

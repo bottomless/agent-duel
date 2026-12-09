@@ -736,7 +736,6 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                     format: "agent-duel-frozen-inputs",
                     formatVersion: 1,
                     frozenAt: collectedAt,
-                    committedHead: obj(request.turn.baseSnapshot) ? text(request.turn.baseSnapshot.canonicalHead) : undefined,
                     roots: heldRoots,
                     omitted,
                     notStaged: [],
@@ -815,13 +814,19 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                 kind: "file" as const,
                 recovery: { ...recovery, evidence: observations },
               }
-              if (file.root.kind === "checkout") {
+              const fromWorkspace = file.root.kind === "checkout"
+              // Only promote the already recovered, policy-checked ignored copy. Tracked
+              // paths and unavailable files stay references to the normal workspace recovery.
+              const source = fromWorkspace
+                ? path.join(inputsSource(request.directory, request.turnID), FROZEN_TREE_DIRNAME)
+                : file.root.path
+              if (fromWorkspace && !observations.some(observation => observation.action === "read")) {
                 lines.push({ ...event, gap: "see_recovered_workspace" })
                 continue
               }
               const temp = path.join(blobs, "copy-" + randomUUID())
               try {
-                const copied = await copyCandidate(file.root.path, file.relative, temp, request.signal)
+                const copied = await copyCandidate(source, file.relative, temp, request.signal)
                 const { sha256, size, mtimeMs, ctimeMs, birthtimeMs } = copied
                 const facts = { sha256, size, mtimeMs, ctimeMs, birthtimeMs }
                 await rename(temp, path.join(blobs, facts.sha256))
@@ -830,15 +835,16 @@ export function historicalInputsAdapter(options: AdapterOptions): HistoricalInpu
                   ...{ sha256: facts.sha256, bytes: facts.size, fileBytes: facts.size },
                   recovery: {
                     ...event.recovery,
-                    ...facts,
-                    source: file.root.kind + "_current",
-                    ...(battleStartedMs !== undefined ? { modifiedSinceBattleStart: facts.mtimeMs > battleStartedMs } : {}),
-                    ...(battleEndedMs !== undefined ? { modifiedAfterBattle: facts.mtimeMs > battleEndedMs } : {}),
+                    ...(fromWorkspace
+                      ? { source: "recovered_workspace", workspacePath: file.relative }
+                      : { ...facts, source: file.root.kind + "_current",
+                        ...(battleStartedMs !== undefined ? { modifiedSinceBattleStart: facts.mtimeMs > battleStartedMs } : {}),
+                        ...(battleEndedMs !== undefined ? { modifiedAfterBattle: facts.mtimeMs > battleEndedMs } : {}) }),
                   },
                 })
               } catch (err) {
                 if (request.signal.aborted) throw err
-                lines.push({ ...event, gap: "historical_copy_unavailable" })
+                lines.push({ ...event, gap: fromWorkspace ? "see_recovered_workspace" : "historical_copy_unavailable" })
               }
             }
             await writeFile(path.join(partial, RECOVERY_RECORD_NAME), JSON.stringify(recovery), { mode: 0o600 })

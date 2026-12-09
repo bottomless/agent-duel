@@ -1,23 +1,22 @@
+import { fileInventory, inventoryKind } from "./inventory"
 import type { MigrationWorkers } from "./migration-workers"
 import { createReadStream } from "node:fs"
 import { createHash } from "node:crypto"
 import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
-import { ClassificationDeferred, CLASSIFIER_MODEL } from "./classification"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import {
   exportInputsArchive,
-  type InputsClassifier,
   exportReadsArchive,
   inputsSource,
-  readFrozenRecord,
   READS_LOG_NAME,
   readsSource,
   repoSource,
   sourcesDirectory,
+  turnKey,
 } from "./inputs-archive"
-import { baseJobID, sizeSkippedInputs, type SnapshotJob, type SnapshotJobs } from "./jobs"
+import { baseJobID, uploadRank, type SnapshotJob, type SnapshotJobs } from "./jobs"
 import { rememberHistoryProjection } from "./history-checkpoint"
 import { makeGitDelta, makePinnedRepoDelta, rememberGit } from "./incremental-git"
 import { CONTENT_INDEX_PAGE_SIZE, knownSupplementalObjects, supplementalEncoder, rememberInputs, uploadedContentHashes } from "./incremental-inputs"
@@ -32,8 +31,12 @@ const MAX_EXPORT_RETRY_MS = 15 * 60_000
 const BASE_WAIT_MS = 15_000
 const POLICY_TTL_MS = 5 * 60_000
 const IDLE_CHECK_MS = 5 * 60_000
-const LEGACY_SIZE_RETRY_MS = 60 * 60_000
 const SOURCE_SWEEP_MS = 60 * 60_000
+const LOCK_RETRY_MS = 1000
+/** Longer than a waiter's retry, so an engine that stepped aside does not take the lock straight back. */
+const LOCK_YIELD_MS = 2 * LOCK_RETRY_MS
+/** A live base waits at most this long after admission for its turn's staged inputs to freeze. */
+export const INITIAL_FREEZE_WAIT_MS = 2 * 60_000
 
 export interface CollectorWarning {
   readonly jobID: string
@@ -44,6 +47,7 @@ export interface CollectorWarning {
 }
 
 export interface CollectorOptions {
+  readonly historicalProgress?: () => void
   readonly migrationWorkers?: MigrationWorkers
   readonly jobs: SnapshotJobs
   readonly transfer: SnapshotTransfer
@@ -125,6 +129,8 @@ function stagedMetadata(job: SnapshotJob) {
 export class SnapshotCollector {
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Infinity
+  private nextLockAttempt = 0
+  private steppedAside = false
   private inFlight: Promise<void> | undefined
   private readonly shutdown = new AbortController()
   private closed = false
@@ -146,7 +152,7 @@ export class SnapshotCollector {
   wake() {
     if (this.closed || this.inFlight) return
     const now = this.now()
-    const at = Math.max(now, Math.min(this.options.jobs.nextAttemptAt(Boolean(this.options.migrationWorkers)) ?? Infinity, now + IDLE_CHECK_MS))
+    const at = Math.max(now, this.nextLockAttempt, Math.min(this.options.jobs.nextAttemptAt(Boolean(this.options.migrationWorkers)) ?? Infinity, now + IDLE_CHECK_MS))
     if (this.timer && this.timerAt <= at) return
     if (this.timer) clearTimeout(this.timer)
     this.timerAt = at
@@ -162,13 +168,42 @@ export class SnapshotCollector {
   flush(): Promise<void> {
     if (this.inFlight) return this.inFlight
     if (this.closed) return Promise.resolve()
-    this.inFlight = this.drain()
+    this.inFlight = (this.options.migrationWorkers ? this.drainShared(this.options.migrationWorkers) : this.drain())
       .catch((error) => console.warn("[arena-research-snapshot] Worker pass failed", error))
       .finally(() => {
         this.inFlight = undefined
         this.wake()
       })
     return this.inFlight
+  }
+
+  /**
+   * Engines of every account and control plane on this desktop share one upload lock. An engine
+   * that cannot take it records the rank of its best due job under a short lease, renewed on each
+   * retry. The holder steps aside between jobs for a waiter ranked level with or ahead of its next
+   * job, and after an acknowledged part for one strictly ahead. A stopped or signed-out engine
+   * renews nothing, so its queued jobs never hold anyone back.
+   */
+  private async drainShared(workers: MigrationWorkers) {
+    const jobs = this.options.jobs
+    const rank = jobs.nextRank(this.now(), true)
+    if (rank !== undefined && jobs.demandAhead(rank, this.now())) {
+      jobs.demandUpload(rank, this.now())
+      this.nextLockAttempt = this.now() + LOCK_RETRY_MS
+      return
+    }
+    const acquired = await workers.exclusive(async () => {
+      this.steppedAside = false
+      jobs.demandUpload(undefined, this.now())
+      await this.drain()
+      return true
+    }, "upload")
+    if (acquired) {
+      this.nextLockAttempt = this.steppedAside ? this.now() + LOCK_YIELD_MS : 0
+      return
+    }
+    jobs.demandUpload(jobs.nextRank(this.now(), true), this.now())
+    this.nextLockAttempt = this.now() + LOCK_RETRY_MS
   }
 
   private async drain() {
@@ -182,6 +217,10 @@ export class SnapshotCollector {
       if (this.closed) return
       const job = this.options.jobs.next(this.now(), this.options.migrationWorkers ? "live" : undefined)
       if (!job) return
+      if (this.options.migrationWorkers && this.options.jobs.demandAhead(uploadRank(job), this.now(), true)) {
+        this.steppedAside = true
+        return
+      }
       await this.process(job, settings)
     }
   }
@@ -193,6 +232,7 @@ export class SnapshotCollector {
       const job = this.options.jobs.next(this.now(), { historicalTurn: turnID })
       if (!job) return
       await this.process(job, settings)
+      this.wake()
     }
   }
 
@@ -224,8 +264,8 @@ export class SnapshotCollector {
   }
 
   /**
-   * Removes settled sources at most once an hour. A size-skipped inputs job retains the frozen
-   * bytes until its original local retention deadline. A side's reads stay for the local expiry,
+   * Removes the local copies no job needs any more, at most once an hour. A finished `inputs` or
+   * `repo` job has no further use for its frozen copy. A side's `reads` record stays for the local expiry,
    * because a reply can finalize the side again and package the record again; so does a directory
    * with no job in this partition, which belongs to a side still running, an interrupted freeze,
    * or another account.
@@ -249,10 +289,7 @@ export class SnapshotCollector {
         )
         const idleSince = Math.max(job?.updatedAt ?? 0, ...written) || now
         if (this.options.jobs.preparingHistoricalSources.has(turn)) continue
-        const expiresAt = job?.keepFromAdmission !== undefined
-          ? job.keepFromAdmission + localExpiryMs
-          : idleSince + (job && !name.startsWith("reads-") ? 0 : localExpiryMs)
-        if (now >= expiresAt) {
+        if (now - idleSince >= (job && !name.startsWith("reads-") ? 0 : localExpiryMs)) {
           await rm(source, { recursive: true, force: true }).catch(() => undefined)
         }
       }
@@ -263,6 +300,7 @@ export class SnapshotCollector {
 
   /** A turn's frozen roots and bundle are sent once; the copy goes as soon as its job is settled. */
   private async releaseSource(job: SnapshotJob) {
+    if (this.options.jobs.get(job.jobID)?.epoch !== job.epoch || this.options.jobs.preparingHistoricalSources.has(turnKey(job.turnID))) return
     if (job.kind === "side" && job.recovery && job.side) {
       await rm(storedPatchSource(this.options.directory, job.turnID, job.side), { force: true }).catch(() => undefined)
     }
@@ -272,11 +310,11 @@ export class SnapshotCollector {
   }
 
   private cancel(job: SnapshotJob, reason: string) {
-    this.options.jobs.update(job.jobID, job.epoch, {
+    if (!this.options.jobs.update(job.jobID, job.epoch, {
       state: job.captureID ? "cancelling" : "cancelled",
       reason,
       nextAttempt: this.now(),
-    })
+    })) return
     if (!job.captureID) void this.removeStaged(job.stagedPath)
   }
 
@@ -309,39 +347,19 @@ export class SnapshotCollector {
     this.options.warn({ jobID: job.jobID, state: job.state, reason: "retry", status, retryAt })
   }
 
-  private async skip(job: SnapshotJob, reason: string, detail: string) {
-    const sizeLimited = sizeSkippedInputs(job.kind, reason)
-    if (sizeLimited && job.reason !== "legacy_input_size_retry") {
-      const record = await readFrozenRecord(inputsSource(this.options.directory, job.turnID))
-      const localExpiry = readSnapshotSettings(path.join(this.options.directory, "pilot.json"))?.localExpiryMs ?? DEFAULT_LOCAL_EXPIRY_MS
-      const nextAttempt = this.now() + LEGACY_SIZE_RETRY_MS
-      if (record && !record.committedHead && nextAttempt < job.admittedAt + localExpiry) {
-        // A retry can pick up new donors, freed budget or a recovered admission commit.
-        if (job.captureID) {
-          try {
-            await this.options.transfer.abort(job.captureID)
-          } catch (error) {
-            if (!(error instanceof SnapshotTransferError && error.status === 404)) return this.retry(job, error)
-          }
-        }
-        if (this.options.jobs.update(job.jobID, job.epoch, {
-          state: "pending", reason: "legacy_input_size_retry", detail: detail.slice(0, 512), nextAttempt,
-          stagedPath: null, stagedMeta: null, stagedBytes: null, stagedSha256: null, captureID: null, parts: null,
-        })) await this.removeStaged(job.stagedPath)
-        return
-      }
-    }
+  private skip(job: SnapshotJob, reason: string, detail: string) {
     if (!this.options.jobs.update(job.jobID, job.epoch, {
       state: "skipping",
       reason,
       detail: detail.slice(0, 512),
       nextAttempt: this.now(),
     })) return
-    await this.removeStaged(job.stagedPath)
-    if (!sizeLimited) await this.releaseSource(job)
+    // Frozen sources are shared across epochs. Housekeeping releases them after the job settles.
+    return this.removeStaged(job.stagedPath)
   }
 
   private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
+    let sendingInventory = false
     try {
       if (job.state === "cancelling") return await this.finishCancel(job)
       if (job.recovery && !this.options.jobs.ownsHistoricalTurn(job)) {
@@ -349,7 +367,7 @@ export class SnapshotCollector {
         await this.releaseSource(job)
         return
       }
-      if (job.state === "skipping") return await this.reportSkip(job)
+      if (job.state === "skipping" && (job.kind !== "base" || job.inventorySha256 || job.reason === "inventory_too_large")) return await this.reportSkip(job)
       const policy = await this.currentPolicy()
       if (!policy.enabled) {
         if (this.options.migrationWorkers && job.recovery) return this.cancel(job, "collection_disabled")
@@ -364,16 +382,51 @@ export class SnapshotCollector {
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
-      // Re-stage previously packaged inputs when the classifier or its advertised inventory limits change.
-      const projection = job.kind === "inputs"
-        ? ["inspected-script-v7", policy.classification?.model, policy.classification?.maxCandidates, policy.classification?.maxMarkers]
-        : ["projected-v1"]
-      const policyDigest = createHash("sha256").update(JSON.stringify([...projection, ...[...limits.deniedPaths].sort()])).digest("hex")
+      const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
       const staged = stagedMetadata(job)
+      // Legacy storage cannot reopen a previously skipped non-side slot at a newer epoch.
+      // Keep the recovered job queued for the cloud upgrade, within normal local retention.
+      if (!policy.inventoryVersion && job.recovery && !job.side && job.epoch > 1) {
+        this.options.jobs.update(job.jobID, job.epoch, { detail: "waiting_for_cloud_upgrade", nextAttempt: this.now() + POLICY_TTL_MS })
+        return
+      }
       if (staged.contentIndex) {
         if (policy.incrementalVersion !== 1 || staged.policyDigest !== policyDigest) return await this.markDone(job)
         return await this.publishContentIndex(job, staged.contentIndex)
       }
+      if (policy.inventoryVersion && (!job.inventorySha256 || job.inventoryPolicyDigest !== policyDigest) &&
+          (job.kind === "base" || this.options.jobs.get(baseJobID(job.turnID))?.state === "done")) {
+        const freezeDeadline = job.admittedAt + INITIAL_FREEZE_WAIT_MS
+        if (job.kind === "base" && policy.formatVersions?.inputs && this.now() < freezeDeadline &&
+            this.options.jobs.awaitingInitialFreeze(job)) {
+          // Sleep until the freeze admits the inputs job (which wakes this one) or the deadline; after
+          // it the inventory records the missing frozen tree. Polling every second made each in-flight
+          // multipart upload yield to a job with nothing to send.
+          this.options.jobs.update(job.jobID, job.epoch, { detail: "waiting_for_freeze", nextAttempt: freezeDeadline })
+          return
+        }
+        if (job.kind === "reads") await this.options.recorded?.(job.turnID, job.side!)
+        sendingInventory = true
+        const plan = await fileInventory(job, this.options.directory, limits, policyDigest)
+        // Persist intent before the request: after a crash, changing A -> B -> A must be
+        // distinguishable from a delayed duplicate of the first A request.
+        const previous = parse<{ sha256?: string; generation?: number }>(job.inventoryIntent ?? null, {})
+        const intent = previous.sha256 === plan.sha256 ? previous : { sha256: plan.sha256, generation: (previous.generation ?? 0) + 1 }
+        if (previous !== intent && !this.options.jobs.update(job.jobID, job.epoch, { inventoryIntent: JSON.stringify(intent) })) return
+        const begin = await this.options.transfer.begin({
+          inventoryGeneration: intent.generation ?? 1,
+          ...identity(job, this.options.sourceID), kind: inventoryKind[job.kind], bytes: plan.bytes, sha256: plan.sha256,
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", engine: {}, diagnostics: {},
+        })
+        if (begin.status !== "ready") {
+          const parts = await this.options.transfer.uploadParts({ captureID: begin.captureID, file: plan.file, bytes: plan.bytes,
+            partBytes: begin.partBytes, done: begin.parts, onPart: () => {}, signal: this.shutdown.signal })
+          await this.options.transfer.complete({ captureID: begin.captureID, parts })
+        }
+        this.options.jobs.update(job.jobID, job.epoch, { inventorySha256: plan.sha256, inventoryPolicyDigest: policyDigest })
+        return
+      }
+      if (job.state === "skipping") return await this.reportSkip(job)
       if (job.state === "pending") return await this.stage(job, policy, limits, policyDigest)
       if (parse<Record<string, unknown>>(job.stagedMeta, {}).policyDigest !== policyDigest) {
         // A queued multipart upload can survive an upgrade or a change to the exclusions.
@@ -390,7 +443,11 @@ export class SnapshotCollector {
       return await this.upload(job, policy)
     } catch (error) {
       if (this.closed) return
-      if (error instanceof SnapshotTransferError) return this.transferFailed(job, error)
+      if (error instanceof SnapshotTransferError) {
+        if (sendingInventory && error.status === 413) return this.skip(job, "inventory_too_large", error.message)
+        if (sendingInventory && ["superseded", "upload_expired", "not_uploading"].includes(error.code ?? "")) return this.retry(job, error)
+        return this.transferFailed(job, error)
+      }
       this.retry(job, error, job.state === "pending" ? MAX_EXPORT_RETRY_MS : MAX_RETRY_MS)
     }
   }
@@ -401,8 +458,7 @@ export class SnapshotCollector {
         if (!(error instanceof SnapshotTransferError) || error.status >= 500 || error.status === 0) throw error
       })
     }
-    await this.removeStaged(job.stagedPath)
-    this.options.jobs.update(job.jobID, job.epoch, { state: "cancelled", captureID: null, parts: null })
+    if (this.options.jobs.update(job.jobID, job.epoch, { state: "cancelled", captureID: null, parts: null })) await this.removeStaged(job.stagedPath)
   }
 
   private async reportSkip(job: SnapshotJob) {
@@ -448,7 +504,7 @@ export class SnapshotCollector {
         return this.skip(job, "base_skipped", `base job is ${base?.state ?? "missing"}`)
       }
       if (base.state !== "done") {
-        this.options.jobs.update(job.jobID, job.epoch, { nextAttempt: this.now() + BASE_WAIT_MS })
+        this.options.jobs.update(job.jobID, job.epoch, { detail: "waiting_for_base", nextAttempt: this.now() + BASE_WAIT_MS })
         return
       }
     }
@@ -562,7 +618,6 @@ export class SnapshotCollector {
                 encoder,
                 destination,
                 engine,
-                classifier: this.classifier(job, policy),
               })
             : exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),
@@ -625,50 +680,6 @@ export class SnapshotCollector {
       if (error instanceof SnapshotSkip) return this.skip(job, error.reason, error.detail)
       if (error instanceof MissingObjectError) return this.skip(job, "missing_object", error.message)
       throw error
-    }
-  }
-
-  /**
-   * The classifier for a turn's staged inputs, when the control plane names the model this build
-   * validates answers of. It runs here, in the background worker, long after the contestants
-   * started; a slow or failed answer only keeps more in the archive.
-   */
-  private classifier(job: SnapshotJob, policy: CollectionPolicy): InputsClassifier | undefined {
-    const offered = policy.classification
-    if (offered?.model !== CLASSIFIER_MODEL) return undefined
-    return {
-      repository: repository(job),
-      recoverCommittedHead: async () => {
-        const head = this.options.jobs.recordedCommittedHead(job)
-        if (!head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(job.anchorCommit)) return undefined
-        // A clean admission used HEAD directly. A dirty admission wrapped the working tree
-        // in a one-parent commit. Never inspect the wrapper itself as committed evidence.
-        const anchor = await gitText(repository(job), "verify original commit", [
-          "log", "-1", "--no-show-signature", "--format=%T%n%P", job.anchorCommit, "--",
-        ]).catch(() => undefined)
-        const [tree, parents] = anchor?.split("\n") ?? []
-        return tree === job.baseTree && (head === job.anchorCommit || parents === head) ? head : undefined
-      },
-      maxCandidates: offered.maxCandidates,
-      maxMarkers: offered.maxMarkers,
-      request: async (inventory) => {
-        try {
-          return await this.options.transfer.classify({
-            sourceID: this.options.sourceID,
-            turnID: job.turnID,
-            chatID: job.chatID,
-            projectID: job.projectID,
-            inventory,
-          })
-        } catch (error) {
-          // The battle's research records have not arrived yet, or collection went off: the job
-          // waits, as an upload would, and no attempt is counted.
-          if (error instanceof SnapshotTransferError && (error.code === "battle_not_ready" || error.code === "collection_disabled")) {
-            throw new ClassificationDeferred(error)
-          }
-          throw error
-        }
-      },
     }
   }
 
@@ -758,6 +769,7 @@ export class SnapshotCollector {
         : undefined
     const begun = await this.options.transfer.begin({
       ...identity(job, this.options.sourceID),
+      ...(policy.inventoryVersion ? { inventoryVersion: 1, inventorySha256: job.inventorySha256 ?? undefined } : {}),
       objectFormat: typeof meta.objectFormat === "string" ? meta.objectFormat : "sha1",
       bytes: job.stagedBytes,
       sha256: job.stagedSha256,
@@ -774,12 +786,24 @@ export class SnapshotCollector {
       bytes: job.stagedBytes,
       partBytes: begun.partBytes,
       done: begun.parts,
+      background: job.kind === "inputs",
+      // Yield only to work ranked strictly ahead: in this partition, or a live engine waiting for the
+      // shared lock. A job that only polls for its base does not count.
+      yieldAfterPart: () => {
+        if (!this.uploadActive(job)) return true
+        const now = this.now()
+        const rank = uploadRank(job)
+        const ahead = this.options.jobs.nextRank(now, Boolean(this.options.migrationWorkers))
+        return (ahead !== undefined && ahead < rank) ||
+          (Boolean(this.options.migrationWorkers) && this.options.jobs.demandAhead(rank, now))
+      },
       signal: this.shutdown.signal,
       onPart: (uploaded: readonly UploadedPart[]) => {
         this.options.jobs.update(job.jobID, job.epoch, { parts: JSON.stringify(uploaded) })
       },
     })
     this.shutdown.signal.throwIfAborted()
+    if (parts.length < Math.ceil(job.stagedBytes / begun.partBytes) || !this.uploadActive(job)) return
     const completed = await this.options.transfer.complete({ captureID: begun.captureID, parts, ...(verification ? { verification } : {}) })
     await this.finish(job, policy, completed?.objectID)
   }
@@ -858,7 +882,9 @@ export class SnapshotCollector {
   }
 
   private async markDone(job: SnapshotJob) {
-    if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, reason: null, detail: null })) {
+    if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
+      if (job.kind === "base") this.options.jobs.wakeBaseDependents(job.turnID)
+      if (job.recovery) this.options.historicalProgress?.()
       await this.removeStaged(job.stagedPath)
       await this.releaseSource(job)
       this.options.jobs.update(job.jobID, job.epoch, { stagedPath: null })
@@ -866,6 +892,10 @@ export class SnapshotCollector {
   }
 
   private async transferFailed(job: SnapshotJob, error: SnapshotTransferError) {
+    if (error.code === "inventory_not_ready") {
+      this.options.jobs.update(job.jobID, job.epoch, { inventorySha256: null })
+      return this.retry(job, error)
+    }
     if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".delta")) {
       const { transport, ...meta } = stagedMetadata(job)
       if (transport) {
@@ -948,6 +978,11 @@ export class SnapshotCollector {
     if (this.timer) clearTimeout(this.timer)
     this.timer = undefined
     await this.inFlight
+    if (this.options.migrationWorkers) {
+      try {
+        this.options.jobs.demandUpload(undefined, this.now())
+      } catch {}
+    }
   }
 }
 

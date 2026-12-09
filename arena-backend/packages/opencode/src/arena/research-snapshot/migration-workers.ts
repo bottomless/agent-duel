@@ -52,9 +52,9 @@ export class MigrationWorkers {
 
   // A separate SQLite file lets the OS release ownership on exit or crash without locking the arena store.
   // All engines sharing the desktop store use the same reservation budget and staging directory.
-  async exclusive<T>(run: () => Promise<T>): Promise<T | undefined> {
+  async exclusive<T>(run: () => Promise<T>, purpose: "migration" | "upload" = "migration"): Promise<T | undefined> {
     await mkdir(this.directory, { recursive: true })
-    const lock = new Database(path.join(this.directory, "migration-lock.sqlite"), { create: true })
+    const lock = new Database(path.join(this.directory, purpose + "-lock.sqlite"), { create: true })
     try {
       lock.run("PRAGMA busy_timeout = 0")
       try {
