@@ -1621,12 +1621,17 @@ field. Each layer has its own file:
   single-agent chat draws an assignment per message, so it keys on a hash of the account and session
   that stays the same across the chat. The same refusal rule applies to both fields, and the catalog
   check cannot see it: run `probeRouting` (`arena-service/src/openrouter.ts`) on a pool before it
-  ships. OpenRouter can leave an unavailable provider. When a Gemini continuation replays signed
-  reasoning, restrict it to the provider that issued the signature: Vertex rejects signatures from
-  Google AI Studio. Seal the signer from the upstream response with the reasoning.
-  A rate limit on the signer follows the usual retry path; it must not send that signature to the
-  other provider. If no replayed signature has a recognized signer, keep the assignment's routing
-  policy. This also applies to envelopes issued before signer tracking.
+  ships. When a Gemini continuation replays signed reasoning, restrict it to the provider that
+  issued the signature: Vertex rejects signatures from Google AI Studio. Seal the signer from the
+  upstream response with the reasoning. If no replayed signature has a recognized signer, keep the
+  assignment's routing policy. This also applies to envelopes issued before signer tracking. A
+  history signed by both providers keeps only the newest signer's signatures and pins to it.
+  Both pins leave OpenRouter nowhere to fall back: `session_id` holds a side on the provider that
+  first answered, even when that provider's shared pool answers 429 for minutes while the model's
+  other providers are idle. So a 429 or 503 from the provider a call went to gets one retry with
+  that provider in `provider.ignore`, without Gemini signatures (`arena-service/src/provider-fallback.ts`).
+  OpenRouter then holds the session on the provider that answered, so the side's later calls stay on it
+  and off the busy one. The engine's retry path takes any refusal after that.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
@@ -1638,8 +1643,7 @@ field. Each layer has its own file:
   remembers it (`arenaFileInputSteps`), so that side's later file requests start there instead of
   paying for the refused attempts again; a remembered OCR step is never replaced by the earlier one.
   The parser's `file` annotations never reach the engine, since only a side whose PDF was parsed
-  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. A file request whose history holds signatures from two Gemini providers drops them up
-  front instead of failing with the 400. The assigned model and attachments stay unchanged, and
+  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. The assigned model and attachments stay unchanged, and
   clients still cannot enable plugins themselves. Do not use this fallback for an already enabled
   OCR parser, a content refusal, or an error in model output.
   Gemini Carbon on Google AI Studio sometimes refuses a request that
