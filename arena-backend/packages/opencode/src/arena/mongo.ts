@@ -1523,6 +1523,17 @@ export class Store {
     throw new Error(`Arena turn is not ready to record an abort: ${input.turnID}`)
   }
 
+  async recheckLegacyBattleLimit(turnID: string, limit: TurnDocument["spendingLimit"]) {
+    const updated = await this.turns.findOneAndUpdate(
+      { _id: turnID, spendingLimit: "battle_spend_limit", followUpLimitChecked: { $exists: false } },
+      limit
+        ? { $set: { spendingLimit: limit, followUpLimitChecked: true, updatedAt: new Date() } }
+        : { $unset: { spendingLimit: "" }, $set: { updatedAt: new Date() } },
+      { returnDocument: "after" },
+    )
+    if (updated) this.changed({ chatID: updated.chatID })
+  }
+
   async updateTurn(turnID: string, patch: Partial<Omit<TurnDocument, "_id" | "chatID" | "turnIndex">>) {
     const updatedAt = patch.updatedAt ?? new Date()
     const updated = await this.turns.findOneAndUpdate(

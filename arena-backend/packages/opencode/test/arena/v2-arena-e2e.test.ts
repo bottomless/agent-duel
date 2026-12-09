@@ -62,6 +62,9 @@ describe("Arena v2 battle integration", () => {
     const responseBySession = new Map<string, string>()
     // The next turn receives one refusal of each kind. Keep the calls per assignment to catch retries.
     const blockedCalls: string[] = []
+    let hardLimitScope: string | undefined
+    let failedOpeningAssignment: string | undefined
+    let retriedOpening = false
     let limitedCalls = 0
     let blockNextTurn = false
     originalFetch = globalThis.fetch
@@ -75,7 +78,11 @@ describe("Arena v2 battle integration", () => {
         }
         if (url.pathname === "/api/arena/assignments") {
           const body = (await request.json()) as { action: string; kind: string; scopeID: string; decision?: string }
-          if (body.action === "check_follow_up") return Response.json({ assignments: [] })
+          if (body.action === "check_follow_up") {
+            return body.scopeID === hardLimitScope
+              ? Response.json({ code: "battle_spend_limit" }, { status: 403 })
+              : Response.json({ assignments: [] })
+          }
           if (body.action === "create") {
             if (body.kind === "battle") battleScopes.push(body.scopeID)
             assignmentCount++
@@ -120,6 +127,14 @@ describe("Arena v2 battle integration", () => {
           if (body.tools?.length && completion.headers.get("x-arena-follow-up") === "1") {
             limitedCalls++
             return Response.json({ code: "battle_follow_up_limit" }, { status: 403 })
+          }
+          if (!answersDecided && !blockNextTurn && body.tools?.length) {
+            const assignment = completion.headers.get("x-arena-assignment-id")!
+            if (!failedOpeningAssignment) {
+              failedOpeningAssignment = assignment
+              return Response.json({ error: { message: "Invalid request" } }, { status: 400 })
+            }
+            if (assignment === failedOpeningAssignment) retriedOpening = true
           }
           if (blockNextTurn && body.tools?.length) {
             const assignment = completion.headers.get("X-Arena-Assignment-ID")!
@@ -242,6 +257,44 @@ describe("Arena v2 battle integration", () => {
       current = await snapshot()
     }
     expect(current.turn?.state).toBe("awaiting_vote")
+    // Reopen a battle saved by a client that counted opening answers toward its limit.
+    const reopenedID = current.turn!.id
+    if (!answersDecided) hardLimitScope = reopenedID
+    await store.updateTurn(reopenedID, { spendingLimit: "battle_spend_limit" })
+    current = await snapshot()
+    for (let n = 0; n < 100; n++) {
+      const saved = await store.turn(reopenedID)
+      if (answersDecided ? !saved?.spendingLimit : saved?.followUpLimitChecked) break
+      await Bun.sleep(50)
+    }
+    current = await snapshot()
+    if (answersDecided) {
+      expect((await store.turn(reopenedID))?.spendingLimit).toBeUndefined()
+      expect(current.turn?.spendingLimit).toBeUndefined()
+    } else {
+      expect(current.turn).toMatchObject({ spendingLimit: "battle_spend_limit", canRetry: true })
+      expect(retriedOpening).toBe(false)
+      const retry = await request(`/arena/turns/${reopenedID}/retry`, {
+        method: "POST",
+        headers: { "x-opencode-directory": directory },
+      })
+      expect(retry.status).toBe(200)
+      const retryDeadline = Date.now() + 20_000
+      do {
+        current = await snapshot()
+        if (current.turn?.state === "awaiting_vote" && retriedOpening) break
+        await Bun.sleep(100)
+      } while (Date.now() < retryDeadline)
+      expect(retriedOpening).toBe(true)
+      expect(current.turn).toMatchObject({ spendingLimit: "battle_spend_limit", canRetry: false })
+      const blocked = await request(`/arena/turns/${reopenedID}/reply`, {
+        method: "POST",
+        headers: { "x-opencode-directory": directory },
+        body: JSON.stringify({ target: "both", prompt: "One more question." }),
+      })
+      expect(blocked.ok).toBe(false)
+      expect(await blocked.text()).toContain("Vote to continue")
+    }
     // A first turn has no warm pair, so both sides are cold. Each must run its first step in its own
     // worktree: Core gives tools, the shell, and child agents the session's location at that step.
     const workingDirectories = completionRequests.flatMap((completion) =>

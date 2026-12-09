@@ -457,8 +457,10 @@ export type TurnDocument = {
   discardReason?: DiscardReason
   voteParticipantID?: string
   selectedEarly?: boolean
-  /** Replies sent to the contestants while the battle ran. */
   spendingLimit?: BattleLimit
+  /** The per-battle refusal was checked against follow-up spend only. */
+  followUpLimitChecked?: true
+  /** Replies sent to the contestants while the battle ran. */
   steerCount?: number
   appliedSide?: Side
   voteAt?: Date

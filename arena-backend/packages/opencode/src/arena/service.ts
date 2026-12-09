@@ -93,7 +93,7 @@ import {
   resolveAssignments,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
-import { battleLimitMessage } from "./spending-limit"
+import { battleLimitMessage, confirmedBattleLimit } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -2268,6 +2268,15 @@ export const layer: Layer.Layer<
     ) {
       const controlsOnly = options.controlsOnly === true
       const store = yield* getStore
+      const turn = snapshot.turn
+      if (afterSequence < 0 && turn && !turn.resolution && turn.spendingLimit && !confirmedBattleLimit(turn)) {
+        yield* promise(async () => store.recheckLegacyBattleLimit(turn._id, await checkBattleReply(turn._id))).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not recheck a saved battle limit", { turnID: turn._id, cause }),
+          ),
+          Effect.forkIn(scope),
+        )
+      }
       if (options.discoverServices !== false && afterSequence < 0 && snapshot.chat.status === "battle_active") {
         const adapter = sharedProcessTable()
         yield* Effect.forEach(
@@ -6231,7 +6240,9 @@ export const layer: Layer.Layer<
       // Voting remains available while the account check runs or the control plane is offline.
       yield* promise(() => checkBattleReply(turn._id)).pipe(
         Effect.flatMap((limit) =>
-          limit ? promise(() => store.updateTurn(turn._id, { spendingLimit: limit })) : Effect.void,
+          limit
+            ? promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
+            : Effect.void,
         ),
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not refresh the battle allowance", { turnID: turn._id, cause }),
@@ -7958,9 +7969,11 @@ export const layer: Layer.Layer<
       if (selected.some((run) => !run)) {
         return yield* Effect.fail(new Error("Arena reply target is unavailable"))
       }
-      const limit = turn.spendingLimit ?? (yield* promise(() => checkBattleReply(turn._id)))
+      const confirmed = confirmedBattleLimit(turn)
+      const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id)))
       if (limit) {
-        if (!turn.spendingLimit) yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit }))
+        if (!confirmed)
+          yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
         return yield* Effect.fail(new Error(battleLimitMessage(limit)))
       }
       const selectedRuns = selected as RunDocument[]
@@ -8062,7 +8075,8 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* settledReplyTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
-      if (turn.spendingLimit) return yield* Effect.fail(new Error(battleLimitMessage(turn.spendingLimit)))
+      // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
+      // while an original answer or a local save can still finish.
       const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turn._id)))
       if (retries.length === 0) return yield* Effect.fail(new Error("This battle cannot be retried"))
       const chat = yield* promise(() => store.chat(turn.chatID))

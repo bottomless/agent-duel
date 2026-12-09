@@ -447,7 +447,8 @@ the active battle open and its threads height-limited so the prompt and composer
 reachable. The card has no link back to the history: the conversation is right above it.
 
 Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
-battles. Original answers on both sides also count toward an individual battle’s $200 limit.
+battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
+finish or retry their opening answers even when follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Once both contestants have
 settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
 user continue with the selected history.
