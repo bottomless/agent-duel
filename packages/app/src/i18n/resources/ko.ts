@@ -121,6 +121,8 @@ export const ko: TranslationResources = {
     youChoseSideEarly: "{{side}}을(를) 조기 선택했습니다",
     youCalledTie: "무승부로 정했습니다",
     tieSideApplied: "{{side}}의 변경 사항 적용됨",
+    voteToContinue: "계속하려면 투표하세요",
+    reviewAnswers: "답변 검토",
     battleSpendLimit: "이 배틀이 200달러 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
     battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
     actionFailed: "배틀 작업 실패",

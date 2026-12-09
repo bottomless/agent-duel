@@ -21,6 +21,9 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { usePaneFocus } from "@/panels/pane-context";
+import { create } from "zustand";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
 import { arenaSetupStatus } from "./transition-progress";
@@ -682,6 +685,38 @@ function DecisionContent({
   }
 }
 
+// Retained panes can unmount and revisit the same unresolved battle in this window.
+const useDismissedLimitDialogs = create<ReadonlySet<string>>(() => new Set<string>());
+
+function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; message: string }) {
+  const { t } = useTranslation();
+  const { isInteractive } = usePaneFocus();
+  const dismissed = useDismissedLimitDialogs((keys) => keys.has(battleKey));
+  const dismiss = useCallback(() => {
+    useDismissedLimitDialogs.setState((keys) => new Set(keys).add(battleKey), true);
+  }, [battleKey]);
+
+  const header = useMemo(() => ({ title: t("arena.voteToContinue") }), [t]);
+  const footer = useMemo(
+    () => <Button onPress={dismiss}>{t("arena.reviewAnswers")}</Button>,
+    [dismiss, t],
+  );
+
+  if (!isInteractive || dismissed) return null;
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      onClose={dismiss}
+      desktopMaxWidth={440}
+      testID="arena-spending-limit-dialog"
+      footer={footer}
+    >
+      <Text style={styles.status}>{message}</Text>
+    </AdaptiveModalSheet>
+  );
+}
+
 /** The composer's fallback slot for retries and transitions around a resolution. */
 export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   serverId,
@@ -697,6 +732,9 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
   const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
+  const limitMessage =
+    limit &&
+    t(limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit");
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -722,14 +760,18 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
-        {limit ? (
+        {limitMessage ? (
           <Text accessibilityRole="alert" style={styles.status}>
-            {t(
-              limit === "battle_spend_limit"
-                ? "arena.battleSpendLimit"
-                : "arena.battleFollowUpLimit",
-            )}
+            {limitMessage}
           </Text>
+        ) : null}
+        {snapshot.turn &&
+        limitMessage &&
+        (phase.kind === "awaiting_vote" || phase.kind === "awaiting_stop_resolution") ? (
+          <BattleSpendingLimitDialog
+            battleKey={JSON.stringify([serverId, snapshot.turn.id])}
+            message={limitMessage}
+          />
         ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>

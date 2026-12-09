@@ -448,7 +448,8 @@ reachable. The card has no link back to the history: the conversation is right a
 
 Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
 battles. Original answers on both sides also count toward an individual battle’s $200 limit.
-When either limit is reached, keep the answers and voting controls visible. Voting lets the
+When either limit is reached, keep the notice below the answers. Once both contestants have
+settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
 user continue with the selected history.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote

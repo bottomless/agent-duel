@@ -125,6 +125,8 @@ export const ptBR: TranslationResources = {
     youChoseSideEarly: "Você escolheu {{side}} antes",
     youCalledTie: "Você declarou empate",
     tieSideApplied: "Alterações de {{side}} aplicadas",
+    voteToContinue: "Vote para continuar",
+    reviewAnswers: "Revisar respostas",
     battleSpendLimit: "Esta batalha atingiu o limite de US$ 200. Vote para continuar a conversa.",
     battleFollowUpLimit:
       "Você usou todo o saldo para perguntas adicionais em batalhas. Vote para continuar a conversa.",

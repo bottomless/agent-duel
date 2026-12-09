@@ -117,6 +117,8 @@ export const zhCN: TranslationResources = {
     youChoseSideEarly: "你提前选择了 {{side}}",
     youCalledTie: "你判定为平局",
     tieSideApplied: "已应用 {{side}} 的更改",
+    voteToContinue: "投票以继续",
+    reviewAnswers: "查看回答",
     battleSpendLimit: "本场对战已达到 200 美元上限。请投票后继续对话。",
     battleFollowUpLimit: "对战追问额度已用完。请投票后继续对话。",
     actionFailed: "对战操作失败",

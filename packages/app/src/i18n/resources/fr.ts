@@ -126,6 +126,8 @@ export const fr: TranslationResources = {
     youChoseSideEarly: "Vous avez choisi {{side}} tôt",
     youCalledTie: "Vous avez déclaré une égalité",
     tieSideApplied: "Modifications de {{side}} appliquées",
+    voteToContinue: "Votez pour continuer",
+    reviewAnswers: "Examiner les réponses",
     battleSpendLimit:
       "Cette bataille a atteint sa limite de 200 USD. Votez pour continuer la discussion.",
     battleFollowUpLimit:

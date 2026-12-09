@@ -120,6 +120,8 @@ export const ru: TranslationResources = {
     youChoseSideEarly: "Вы выбрали {{side}} досрочно",
     youCalledTie: "Вы объявили ничью",
     tieSideApplied: "Изменения {{side}} применены",
+    voteToContinue: "Проголосуйте, чтобы продолжить",
+    reviewAnswers: "Посмотреть ответы",
     battleSpendLimit:
       "Достигнут лимит в 200 долларов на эту битву. Проголосуйте, чтобы продолжить чат.",
     battleFollowUpLimit:
