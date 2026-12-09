@@ -258,7 +258,7 @@ export async function contestantFetch(input: string | URL | Request, init?: Requ
     contentFilter: runFailed,
     async spendingRefusal(assignment, limit, endsRun) {
       const db = await store()
-      await db.updateTurn(assignment.scopeID, { spendingLimit: limit })
+      await db.updateTurn(assignment.scopeID, { spendingLimit: limit, followUpLimitChecked: true })
       if (endsRun) await db.updateRun(assignment.runID, { spendingEnded: true })
     },
   })

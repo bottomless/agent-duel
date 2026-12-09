@@ -1,3 +1,4 @@
+import { confirmedBattleLimit } from "./spending-limit"
 import { Schema } from "effect"
 import { basename } from "path"
 import {
@@ -312,6 +313,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
 
 export function project(snapshot: BattleSnapshot) {
   const turn = snapshot.turn
+  const spendingLimit = turn && confirmedBattleLimit(turn)
   const revealed = identitiesRevealed(turn?.resolution)
   const byok = arenaCredentials()?.mode === "byok"
   // Progress is stored on the turn, so it can hold a step name from an older or newer build. The
@@ -399,7 +401,7 @@ export function project(snapshot: BattleSnapshot) {
             baseSHA: turn.frozenBaseSHA,
             state: turn.state,
             comparisonState: turn.comparisonState,
-            ...(turn.spendingLimit ? { spendingLimit: turn.spendingLimit } : {}),
+            ...(spendingLimit ? { spendingLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
               ? {
@@ -421,8 +423,8 @@ export function project(snapshot: BattleSnapshot) {
             canVote: canVote(turn, snapshot.runs, "a") || canVote(turn, snapshot.runs, "b"),
             canTie: canTie(turn, snapshot.runs),
             canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
-            canResumeBattle: !turn.spendingLimit && canResumeBattle(turn, snapshot.runs),
-            canRetry: !turn.spendingLimit && canRetryBattle(turn, snapshot.runs),
+            canResumeBattle: canResumeBattle(turn, snapshot.runs),
+            canRetry: canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&
