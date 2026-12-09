@@ -12,6 +12,8 @@ import {
   type SignInMethod,
   type AcceptTermsRequest,
   type AppOpenedRequest,
+  type ControlPlaneFailureCode,
+  isControlPlaneFailureCode,
 } from "@getpaseo/protocol/accounts/schemas";
 
 export interface AccountsEndpoint {
@@ -24,23 +26,23 @@ export class AccountsRequestError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The daemon's code for a control plane that did not serve the request, if that was why. */
+    readonly controlPlaneFailure: ControlPlaneFailureCode | null = null,
   ) {
     super(message);
     this.name = "AccountsRequestError";
   }
 }
 
-const errorBodySchema = { error: "" };
-
-async function readErrorMessage(response: Response, fallback: string): Promise<string> {
+async function readError(response: Response): Promise<AccountsRequestError> {
   const body: unknown = await response.json().catch(() => null);
-  if (body && typeof body === "object" && "error" in body) {
-    const message = (body as typeof errorBodySchema).error;
-    if (typeof message === "string" && message.trim()) {
-      return message;
-    }
-  }
-  return fallback;
+  const fields = body && typeof body === "object" ? (body as Record<string, unknown>) : {};
+  const message =
+    typeof fields.error === "string" && fields.error.trim()
+      ? fields.error
+      : `Request failed with ${response.status}`;
+  const code = isControlPlaneFailureCode(fields.code) ? fields.code : null;
+  return new AccountsRequestError(response.status, message, code);
 }
 
 function headersFor(endpoint: AccountsEndpoint, sessionToken: string | null): HeadersInit {
@@ -76,10 +78,7 @@ async function request(endpoint: AccountsEndpoint, input: RequestInput): Promise
       ...(controller ? { signal: controller.signal } : {}),
     });
     if (!response.ok) {
-      throw new AccountsRequestError(
-        response.status,
-        await readErrorMessage(response, `Request failed with ${response.status}`),
-      );
+      throw await readError(response);
     }
     return response.status === 204 ? null : await response.json();
   } finally {

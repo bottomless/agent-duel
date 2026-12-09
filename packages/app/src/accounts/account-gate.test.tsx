@@ -19,6 +19,8 @@ const mocks = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   isElectron: false,
   methods: undefined as AuthMethodsResponse | undefined,
+  /** Thrown by the methods request instead of answering. */
+  methodsError: null as Error | null,
   currentSession: null as CurrentSessionResponse | null,
   /** Holds the session check, so the gate sits on its spinner with accounts on. */
   sessionCheckMs: 0,
@@ -41,8 +43,12 @@ vi.mock("@/constants/platform", async (importOriginal) => ({
   getIsElectron: () => mocks.isElectron,
 }));
 vi.mock("./endpoint", () => ({ useAccountsEndpoint: () => gateEndpoint }));
-vi.mock("./client", () => ({
-  fetchAuthMethods: async () => mocks.methods,
+vi.mock("./client", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./client")>()),
+  fetchAuthMethods: async () => {
+    if (mocks.methodsError) throw mocks.methodsError;
+    return mocks.methods;
+  },
   fetchCurrentSession: async () => {
     await new Promise((resolve) => setTimeout(resolve, mocks.sessionCheckMs));
     return mocks.currentSession;
@@ -60,12 +66,19 @@ vi.mock("@/feedback/crash-report-review", () => ({ CrashReportReview: () => null
 vi.mock("@/runtime/host-runtime", () => ({ getHostRuntimeStore: vi.fn() }));
 vi.mock("./sign-in-screen", () => ({ SignInScreen: () => <div>sign-in</div> }));
 vi.mock("./update-required", () => ({ UpdateRequired: () => <div>update-required</div> }));
-vi.mock("./daemon-unreachable", () => ({ DaemonUnreachable: () => <div>unreachable</div> }));
+vi.mock("./unreachable-screen", () => ({
+  UnreachableScreen: ({ cause }: { cause: string }) => (
+    <div data-testid="unreachable" data-cause={cause}>
+      unreachable
+    </div>
+  ),
+}));
 vi.mock("./terms-acceptance-modal", () => ({
   TermsAcceptanceModal: () => <div>terms</div>,
 }));
 
 import { AccountGate as AccountGateComponent, AccountGateContent } from "./account-gate";
+import { AccountsRequestError } from "./client";
 import { forgetAppOpenedReportForTests } from "./app-opened";
 import { useAccountSessionStore } from "./session-store";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -171,6 +184,7 @@ describe("AccountGate open report", () => {
     mocks.storage.clear();
     mocks.isElectron = true;
     mocks.methods = methods();
+    mocks.methodsError = null;
     mocks.currentSession = null;
     mocks.sessionCheckMs = 30;
     mocks.reportAppOpened.mockClear();
@@ -187,6 +201,23 @@ describe("AccountGate open report", () => {
   afterEach(() => {
     cleanup();
     mocks.isElectron = false;
+  });
+
+  it("points at the server, not the daemon, when the daemon says the server did not answer", async () => {
+    mocks.methodsError = new AccountsRequestError(
+      503,
+      "Agent Duel's server can't be reached from this network.",
+      "control_plane_unreachable",
+    );
+    const offline = renderAccountGate();
+    expect((await offline.findByTestId("unreachable")).dataset.cause).toBe(
+      "control_plane_unreachable",
+    );
+    cleanup();
+
+    mocks.methodsError = new TypeError("Failed to fetch");
+    const down = renderAccountGate();
+    expect((await down.findByTestId("unreachable")).dataset.cause).toBe("daemon");
   });
 
   it("reports nothing while the update screen shows", async () => {

@@ -2092,6 +2092,8 @@ export const ko: TranslationResources = {
   },
   battleStart: {
     failed: "배틀을 시작하지 못했습니다. 다시 시도하세요.",
+    unreachable:
+      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
   },
   battleRepository: {
     title: "Agent Duel에는 커밋이 필요합니다",

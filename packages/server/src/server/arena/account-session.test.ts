@@ -7,12 +7,14 @@ import {
 } from "../accounts/credentials.js";
 import {
   controlPlaneFailedBody,
+  controlPlaneUnreachableBody,
   noteArenaTermsRefusal,
   noteArenaUpdateRequired,
 } from "../accounts/control-plane-outcomes.js";
 import { SettledArenaRequestError } from "./refusal.js";
 import {
   ArenaControlPlaneError,
+  ArenaControlPlaneUnreachableError,
   ArenaSessionRejectedError,
   ArenaTermsRequiredError,
   ArenaUpdateRequiredError,
@@ -110,6 +112,21 @@ describe("runWithArenaAccountSession", () => {
     await expect(failed).rejects.toMatchObject({
       code: "arena_control_plane_failed",
       message: "Agent Duel could not complete this request. Try again.",
+      cause: engine,
+    });
+  });
+
+  it("says to check the network when the assignment request got no answer", async () => {
+    signIn("account-session-token");
+    const engine = new Error(controlPlaneUnreachableBody.error);
+    const failed = runWithArenaAccountSession("arena.turn.start.request", async () => {
+      throw engine;
+    });
+    await expect(failed).rejects.toBeInstanceOf(ArenaControlPlaneUnreachableError);
+    await expect(failed).rejects.toMatchObject({
+      code: "control_plane_unreachable",
+      message:
+        "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
       cause: engine,
     });
   });
