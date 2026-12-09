@@ -390,6 +390,21 @@ async function prepareNativePrompt(
   }
 }
 
+/**
+ * Stop on a session outside a battle also ends the background subagents and shells its turn
+ * started (`stopNormalTurn`), before the route interrupts the session itself. The guard has
+ * already refused an interrupt of a contestant or of a chat with an active battle.
+ */
+async function stopNormalTurnWork(request: Request, requestPath: string, context: Context.Context<never>) {
+  if (request.method !== "POST" || !ArenaRuntime.enabled()) return
+  const match = /^\/api\/session\/([^/]+)\/interrupt$/.exec(requestPath)
+  if (!match) return
+  const arena = Context.getUnsafe(context, ArenaService.Service)
+  await Effect.runPromise(
+    Effect.provideContext(arena.stopNormalTurn(decodeURIComponent(match[1]) as SessionID), context),
+  )
+}
+
 async function boundary(
   request: Request,
   handler: (request: Request) => Promise<Response>,
@@ -412,6 +427,7 @@ async function boundary(
       400,
     )
   }
+  await stopNormalTurnWork(request, requestPath, context)
   const prepared = await prepareNativePrompt(request, context)
   if (prepared instanceof Response) return prepared
   const preparedRequest = prepared instanceof Request ? prepared : prepared.request

@@ -199,6 +199,8 @@ export interface PromptInterface {
   readonly cancel: (sessionID: SessionSchema.ID, options?: CancelOptions) => Effect.Effect<void, Error>
   /** Child results stop starting runs of these sessions until the next `prompt` or `loop` of each. */
   readonly holdChildResults: (sessionIDs: readonly SessionSchema.ID[]) => Effect.Effect<void, Error>
+  /** Lets child results start runs of these sessions again, for a prompt that does not go through `prompt` or `loop`. */
+  readonly releaseChildResults: (sessionIDs: readonly SessionSchema.ID[]) => Effect.Effect<void, Error>
   /** Whether the session has a run, a running job, or a job result that has not reached its parent. */
   readonly working: (sessionID: SessionSchema.ID) => Effect.Effect<boolean, Error>
   /** The session's background shell commands whose result has not reached it: running, or being delivered. */
@@ -1056,6 +1058,8 @@ const promptLayer: Layer.Layer<
         ),
       holdChildResults: (sessionIDs) =>
         Effect.forEach(sessionIDs, (sessionID) => SubagentHold.hold(sessionID), { discard: true }),
+      releaseChildResults: (sessionIDs) =>
+        Effect.forEach(sessionIDs, (sessionID) => SubagentHold.release(sessionID), { discard: true }),
       working: (sessionID) =>
         Effect.gen(function* () {
           if ((yield* sessions.active).has(sessionID)) return true

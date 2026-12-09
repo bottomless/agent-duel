@@ -23,7 +23,9 @@ import { commands } from "./commands.js";
 import type { V2Api } from "./api.js";
 
 const INTERRUPT_SETTLE_POLL_MS = 25;
-const INTERRUPT_SETTLE_MAX_POLLS = 80;
+// Shorter than the agent manager's wait for an interrupt to return, so a stop that the session
+// ignores still counts as acknowledged and ends the turn.
+const STOP_SETTLE_MS = 1_000;
 const INTERRUPT_RECONCILE_TIMEOUT_MS = 250;
 const FALLBACK_EXECUTION_ERROR = "OpenCode execution failed";
 
@@ -119,23 +121,6 @@ async function waitForTurnOrPoll(
     return await Promise.race([completion.then(() => true), poll]);
   } finally {
     clearTimeout(timer);
-    if (onAbort) signal.removeEventListener("abort", onAbort);
-  }
-}
-
-async function waitForCompletionOrAbort(
-  completion: Promise<void>,
-  signal: AbortSignal,
-): Promise<void> {
-  if (signal.aborted) return;
-  let onAbort: (() => void) | undefined;
-  const aborted = new Promise<void>((resolve) => {
-    onAbort = () => resolve();
-    signal.addEventListener("abort", onAbort, { once: true });
-  });
-  try {
-    await Promise.race([completion, aborted]);
-  } finally {
     if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
@@ -535,40 +520,44 @@ export class SessionTurns {
     if (options.clearPendingPermissions) await this.options.clearPermissions();
     return { status: "accepted" };
   }
+  // Stop ends the turn even when the session does not go idle. Waiting for idle with no limit
+  // left Stop, every later press and the next prompt waiting forever on a session that kept
+  // waking.
   private async settleInterruptedTurn(turn: Turn | null) {
+    if (!turn) {
+      await this.reconcile();
+      return;
+    }
+    await waitForTurnOrPoll(this.pollInterruptedTurn(turn), STOP_SETTLE_MS, this.options.signal);
+    if (this.turn !== turn || this.options.signal.aborted) return;
+    this.release(turn);
+    this.options.emit({
+      type: "turn_canceled",
+      provider: "opencode",
+      turnId: turn.id,
+      reason: "Stopped before OpenCode went idle",
+    });
+  }
+  // OpenCode interrupts on a forked fiber, so active can clear after the request returns, and the
+  // stream can miss that. Ends with the turn, which `settleInterruptedTurn` releases at its limit.
+  private async pollInterruptedTurn(turn: Turn) {
     await this.reconcile();
-    if (!turn) return;
-    // OpenCode interrupts on a forked fiber, so active can clear after the request returns.
-    // When the stream misses that, poll for a bounded window before leaving it to the stream
-    // and the recovery timer.
-    for (
-      let poll = 0;
-      poll < INTERRUPT_SETTLE_MAX_POLLS && this.turn === turn && !this.options.signal.aborted;
-      poll += 1
-    ) {
+    while (this.turn === turn && !this.options.signal.aborted) {
       const done = await waitForTurnOrPoll(
         turn.completion,
         INTERRUPT_SETTLE_POLL_MS,
         this.options.signal,
       );
-      if (done || this.turn !== turn || this.options.signal.aborted) return;
+      if (done || this.turn !== turn) return;
       await this.reconcile();
     }
-    if (this.turn === turn && !this.options.signal.aborted)
-      await waitForCompletionOrAbort(turn.completion, this.options.signal);
   }
   async interrupt() {
     if (!this.stopping || this.stopFailed) {
       this.stopFailed = false;
       const turn = this.turn;
       const stop = (async () => {
-        // A stop sent before the queued prompt is accepted would interrupt an idle session.
-        await turn?.submitted;
-        await this.options.client().session.interrupt({ sessionID: this.options.id });
-        if (turn && this.turn === turn) {
-          turn.interruptRequested = true;
-          this.revision += 1;
-        }
+        await this.sendInterrupt(turn);
         await this.settleInterruptedTurn(turn);
       })();
       this.stopping = stop;
@@ -579,7 +568,21 @@ export class SessionTurns {
         this.stopFailed = true;
         throw error;
       }
-    } else await this.stopping;
+    } else {
+      // A session can start again after one interrupt (a background job's result wakes it), so
+      // every press sends its own.
+      await this.sendInterrupt(this.turn);
+      await this.stopping;
+    }
+  }
+  private async sendInterrupt(turn: Turn | null) {
+    // A stop sent before the queued prompt is accepted would interrupt an idle session.
+    await turn?.submitted;
+    await this.options.client().session.interrupt({ sessionID: this.options.id });
+    if (turn && this.turn === turn) {
+      turn.interruptRequested = true;
+      this.revision += 1;
+    }
   }
   private observeActiveTurn() {
     if (this.turn || this.options.signal.aborted) return;

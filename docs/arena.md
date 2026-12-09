@@ -2051,7 +2051,10 @@ usable, including after an engine restart. Keep the failure and any partial work
 the contestant's identity stays hidden. Previously saved failures must not keep the gate closed.
 
 A turn the user stops has an optional rating. The dialog offers Skip, and the next turn replaces
-it. Keep `stoppedAt` on the record so analysis can separate votes on stopped turns from votes on
+it. Stop also ends the background subagents and shells the turn started, and holds their results
+until the next prompt (`stopNormalTurn` in `arena/service.ts`), as a battle's Stop does for a side.
+Each result would otherwise wake the agent again, and the session never went idle. The daemon sends
+every Stop press and ends the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record so analysis can separate votes on stopped turns from votes on
 finished ones.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even

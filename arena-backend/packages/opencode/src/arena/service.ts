@@ -1441,6 +1441,11 @@ export interface Interface {
     model?: { readonly providerID: ProviderV2.ID; readonly modelID: ModelV2.ID }
   }) => Effect.Effect<NormalTurnStart | undefined, Error>
   readonly recordNormalTurn: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
+  /**
+   * Stop for a session outside a battle (Battle off), before the engine interrupts it: ends the
+   * background work its turn started, which would otherwise wake it again.
+   */
+  readonly stopNormalTurn: (sessionID: SessionID) => Effect.Effect<void>
   /** A rewind of a chat's canonical session committed; its removed battle turns leave the chat. */
   readonly recordRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly singleAgentVote: (
@@ -4794,6 +4799,8 @@ export const layer: Layer.Layer<
         requestedModelSize,
         input.clientMessageID,
       ).pipe(
+        // The prompt is admitted: background work it starts may wake the session again.
+        Effect.tap(() => releaseStoppedWork(input.sessionID)),
         Effect.map(
           (rating): NormalTurnStart => ({
             model: {
@@ -4917,6 +4924,33 @@ export const layer: Layer.Layer<
       if (turn?.gitApplication?.state !== "review") return
       yield* retryResolution(turn._id)
     })
+    // A battle's Stop does the same for a side (`cancelRun`). Without it a Battle off agent that had
+    // started background subagents or shells ran on after Stop: each result woke it again, so the
+    // session never went idle and Stop never ended the turn. Held until the next prompt is admitted.
+    const stopNormalTurn = (sessionID: SessionID) =>
+      Effect.gen(function* () {
+        if (!enabled()) return
+        const children = yield* descendants(sessionID)
+        // Before the cancel, whose results would wake the parents.
+        yield* prompts.holdChildResults([sessionID, ...children])
+        yield* Effect.forEach(
+          [sessionID, ...children],
+          (id) =>
+            Effect.gen(function* () {
+              const info = yield* sessions.get(id)
+              yield* inDirectory(info.directory, prompts.cancel(id, { shells: true }))
+              forgetScheduledRetry(id)
+            }),
+          { concurrency: 4, discard: true },
+        )
+      }).pipe(Effect.catchCause((cause) => Effect.logError("Arena could not stop a normal turn's work", { cause })))
+
+    const releaseStoppedWork = (sessionID: SessionID) =>
+      descendants(sessionID).pipe(
+        Effect.flatMap((children) => prompts.releaseChildResults([sessionID, ...children])),
+        Effect.catchCause((cause) => Effect.logDebug("Arena could not release a stopped turn's work", { cause })),
+      )
+
     const recordNormalTurn = (input: { sessionID: SessionID; messageID: MessageID }) =>
       reconcileNormalTurn(input).pipe(
         Effect.catchCause((cause) => Effect.logError("Arena normal-turn reconciliation failed", { cause })),
@@ -13909,6 +13943,7 @@ export const layer: Layer.Layer<
       rejectQuestion,
       beginNormalTurn,
       recordNormalTurn,
+      stopNormalTurn,
       recordRevert,
       singleAgentVote,
       startTurn,
