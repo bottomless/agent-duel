@@ -491,8 +491,13 @@ the running work and resumes the stored messages; unlike Stop, it must not submi
 finish the contestant's battle run. Paseo's ordinary queue waits for an entire run, so the battle
 owns delivery. OpenCode 2 keeps a queued steer in the session inbox, not the transcript, until a step
 boundary delivers it under the same ID, so the run's thread, delete, and Send now read both
-(`steerTranscript` in `arena/service.ts`). Delete cancels its messages together and fails, cancelling
-none, once one was delivered. Core stamps a delivered steer with the delivery time; the thread and
+(`steerTranscript` in `arena/service.ts`). The app shows as queued only the IDs the run's
+`queuedMessageIDs` names, read from that inbox. Do not infer delivery from the thread: no answer names
+a delivered steer until the model streams its first event, and a queue read that way offered a delete
+that could only fail. The stream sends the thread as live changes and the rest of the run as
+controls-only reads, so those reads carry the list too. Delete cancels its messages together and
+fails, cancelling none, once one was delivered; that refusal carries `arena_steer_delivered`, and the
+app shows no error because the message is about to appear in the thread. Core stamps a delivered steer with the delivery time; the thread and
 the daemon's chat timeline (`opencode/v2/timeline.ts`) show the send time (`ARENA_SENT_AT`), which
 `lastTurnStart` also needs to tell a steer from a new prompt.
 A steer can arrive as a side's answer ends, after the runner's last boundary check. The side's

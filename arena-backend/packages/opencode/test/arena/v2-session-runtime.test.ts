@@ -1189,6 +1189,8 @@ describe("Arena V2 native session storage", () => {
       // A delivered steer is no longer the user's to withdraw: the model may already have read it.
       const late = yield* Effect.flip(arena.cancelPending({ sessionID: session.id, messageIDs: [two] }))
       expect(late.message).toBe("Arena pending steer was already consumed")
+      // The app reads the code and lets the steer move into the thread instead of reporting a failure.
+      expect(late).toMatchObject({ code: "arena_steer_delivered" })
       expect(yield* arena.deliverPending(session.id)).toBe(0)
     }),
   )

@@ -266,6 +266,18 @@ const modelRef = (value: ArenaModel): Model.Ref => ({
 const epoch = (value: number) => DateTime.makeUnsafe(value)
 
 const currentSessionID = (value: string) => SessionSchema.ID.make(String(value))
+/**
+ * A queued steer the runner delivered before it could be withdrawn. The app reads `code` and lets
+ * the message move into the thread instead of reporting a failed delete.
+ */
+export class SteerDeliveredError extends Error {
+  readonly code = "arena_steer_delivered"
+  constructor() {
+    super("Arena pending steer was already consumed")
+    this.name = "SteerDeliveredError"
+  }
+}
+
 const currentMessageID = (value: string) => SessionMessage.ID.make(String(value))
 const wireMessageID = (value: string) => SessionV1.MessageID.make(String(value))
 
@@ -580,8 +592,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
                 .filter((item) => pendingMessage(item) !== undefined)
                 .map((item) => item.id),
             )
-            if (ids.some((id) => !pending.has(id)))
-              return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+            if (ids.some((id) => !pending.has(id))) return yield* Effect.fail(new SteerDeliveredError())
             yield* Effect.forEach(
               ids,
               (inboxID) => bus.publish(SessionEvent.InboxCancelled, { sessionID: input.sessionID, inboxID }),

@@ -5,6 +5,7 @@ import {
   Permission,
   Question,
   MoveSessionService,
+  SteerDeliveredError,
   abandonedAttempts,
   messagesToGraft,
   type CancelOptions,
@@ -2340,14 +2341,18 @@ export const layer: Layer.Layer<
     // so the read starts at the prompt instead of decoding every earlier turn and its images; until
     // the prompt is written (`null`) the thread is empty. An older run without a boundary and the
     // archive, which keeps the whole chat, pass `undefined` and read it all.
-    const steerTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
-      if (from === null) return []
+    // `queued` names the messages still in the inbox, read in the same pass: a delivered steer has no
+    // answer until the model streams one, so the transcript cannot tell the app it left the queue.
+    const queuedTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
+      if (from === null) return { messages: [], queued: [] }
       const [messages, pending] = yield* Effect.all([
         sessions.messages({ sessionID, ...(from === undefined ? {} : { from: MessageID.make(from) }) }),
         sessions.pending({ sessionID }),
       ])
-      return [...messages, ...pending]
+      return { messages: [...messages, ...pending], queued: pending.map((message) => message.info.id) }
     })
+    const steerTranscript = (sessionID: SessionID, from: string | undefined | null) =>
+      queuedTranscript(sessionID, from).pipe(Effect.map((transcript) => transcript.messages))
 
     const hydrateRuns = Effect.fn("Arena.hydrateRuns")(function* (
       projected: ReturnType<typeof project>,
@@ -2401,26 +2406,39 @@ export const layer: Layer.Layer<
                         // The root's queued steers show at the end of its thread.
                         (id) =>
                           id === run.rootSessionID
-                            ? steerTranscript(sessionID, promptBoundary(run))
-                            : sessions.messages({ sessionID: SessionID.make(id) }),
+                            ? queuedTranscript(sessionID, promptBoundary(run))
+                            : sessions
+                                .messages({ sessionID: SessionID.make(id) })
+                                .pipe(Effect.map((messages) => ({ messages, queued: [] as string[] }))),
                         { concurrency: 4 },
                       ).pipe(
-                        Effect.map((transcripts) =>
+                        Effect.map((transcripts) => ({
                           // `fromPrompt` stays as the guard: an older run reads the whole root, and a
                           // row written after the prompt can still sort before it.
-                          ArenaTranscript.withinBudget(
+                          ...ArenaTranscript.withinBudget(
                             ArenaTranscript.fromPrompt(
-                              ArenaTranscript.project(transcripts.flat()),
+                              ArenaTranscript.project(transcripts.flatMap((transcript) => transcript.messages)),
                               run.rootSessionID,
                               promptBoundary(run),
                             ),
                             run.rootSessionID,
                             promptBoundary(run),
                           ),
-                        ),
+                          queuedMessageIDs: transcripts.flatMap((transcript) => transcript.queued),
+                        })),
                         Effect.mapError(error),
                       ),
                     ),
+                // The stream sends the thread as live changes and the rest of the run as controls-only
+                // reads, so a steer leaving the inbox reaches the app through this list.
+                queued:
+                  controlsOnly && run.runState === "pending" && promptBoundary(run) !== null
+                    ? bestEffort(
+                        sessions
+                          .pending({ sessionID })
+                          .pipe(Effect.map((pending) => pending.map((message) => message.info.id))),
+                      )
+                    : Effect.succeed({ available: false as const }),
                 status: bestEffort(
                   inDirectory(run.worktree, statuses.get(sessionID)).pipe(Effect.map(ArenaPrivacy.status)),
                 ),
@@ -2452,6 +2470,7 @@ export const layer: Layer.Layer<
               key: run._id,
               value: {
                 ...(live.messages.available ? live.messages.value : {}),
+                ...(live.queued.available ? { queuedMessageIDs: live.queued.value } : {}),
                 ...(live.status.available ? { status: live.status.value } : {}),
                 ...(live.permissions.available ? { permissions: live.permissions.value } : {}),
                 ...(live.questions.available ? { questions: live.questions.value } : {}),
@@ -6010,7 +6029,7 @@ export const layer: Layer.Layer<
         return parentIndex >= expectedIndex
       })
       if (consumesExpected) {
-        return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+        return yield* Effect.fail(new SteerDeliveredError())
       }
       // A background subagent's result arrives as a user message of synthetic text only. It goes
       // out with the steer, so it does not make the steer stale.
@@ -6094,7 +6113,7 @@ export const layer: Layer.Layer<
               return assistant.index > index && parentIndex >= index
             })
           ) {
-            return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+            return yield* Effect.fail(new SteerDeliveredError())
           }
         }
         // Only a steer still in Core's inbox can be withdrawn, and the messages go together or not
