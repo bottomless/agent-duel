@@ -300,18 +300,24 @@ describe("linkReport", () => {
     ].join("\n"),
   )
 
-  test("links a value about code its side kept to that line, beside the other side's change", () => {
-    const report = [
-      "A went silver; B kept the amber.",
+  test("links a value its Kept line marks to the code its side kept, beside the other side's change", () => {
+    // The values' words, here Polish, say nothing to the linker: the Kept lines do.
+    const brief = [
+      "A przechodzi na srebro, B zostaje przy bursztynie.",
       "",
-      "| Aspect | Agent A | Agent B |",
+      "| Aspekt | Agent A | Agent B |",
       "|---|---|---|",
-      "| Accent | Silver `#f2f2f2` | Kept amber `#e8944a` |",
-      "| Glow | White glow | Still the amber glow |",
-      "",
-      "Where 2B: `index.html` `.glow { background: rgba(232, 148, 74, .16); }`",
+      "| Akcent | Srebrny `#f2f2f2` | Bursztynowy `#e8944a` |",
+      "| Poświata | Biała | bez zmian |",
     ].join("\n")
-    const { links } = linkReport(report, { ...patches, baseToA: silver, baseToB: cream })
+    const report = [
+      brief,
+      "",
+      "Kept 1B: `index.html` `--accent: #e8944a;`",
+      "Kept 2B: `index.html` `.glow { background: rgba(232, 148, 74, .16); }`",
+    ].join("\n")
+    const { output, links } = linkReport(report, { ...patches, baseToA: silver, baseToB: cream })
+    expect(output).toBe(brief)
     expect(links.map((link) => [link.row, link.side, link.change, link.line, link.text])).toEqual([
       [0, "a", "add", 2, "  --accent: #f2f2f2;"],
       [0, "b", "keep", 2, "  --accent: #e8944a;"],
@@ -319,8 +325,34 @@ describe("linkReport", () => {
     ])
   })
 
-  test("takes a line its side kept only for a value that says so, and only where its patch is whole", () => {
-    const report = (value: string, where = "") =>
+  test("links a 'no change' value to the code its side kept, from a Kept line or a Kept heading", () => {
+    const brief = [
+      "A went silver; B kept the amber.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "|---|---|---|",
+      "| Accent | Silver `#f2f2f2` | no change |",
+    ].join("\n")
+    const listings = [
+      ["Kept 1B: `index.html` `--accent: #e8944a;`"],
+      ["**Kept:**", "- 1B: `index.html` `--accent: #e8944a;`"],
+    ]
+    for (const places of listings) {
+      const { output, links } = linkReport([brief, "", ...places].join("\n"), {
+        ...patches,
+        baseToA: silver,
+        baseToB: cream,
+      })
+      expect(output).toBe(brief)
+      expect(links.map((link) => [link.row, link.side, link.change, link.line])).toEqual([
+        [0, "a", "add", 2],
+        [0, "b", "keep", 2],
+      ])
+    }
+  })
+
+  test("takes a line its side kept only from a Kept line, and only where its patch is whole", () => {
+    const report = (value: string, place: string) =>
       [
         "A went silver.",
         "",
@@ -328,20 +360,19 @@ describe("linkReport", () => {
         "|---|---|---|",
         `| Accent | no change | ${value} |`,
         "",
-        where,
-      ]
-        .join("\n")
-        .trim()
+        place,
+      ].join("\n")
     const kept = { ...patches, baseToA: silver, baseToB: cream }
-    expect(linkReport(report("Rewrote the accent", "Where 1B: `index.html` `--accent: #e8944a;`"), kept).links).toEqual(
-      [],
-    )
+    // A Where line is about the side's own change, which a line it kept shows none of, whatever
+    // the value's words say.
+    const where = linkReport(report("Kept amber `#e8944a`", "Where 1B: `index.html` `--accent: #e8944a;`"), kept)
+    expect(where.links).toEqual([])
     // B removed the cream it claims to keep, so the value opens that change.
-    expect(linkReport(report("Kept cream `#f6ead8`"), kept).links.map((link) => link.change)).toEqual(["remove"])
+    const removed = linkReport(report("Kept cream `#f6ead8`", "Kept 1B: `index.html` `--text: #f6ead8;`"), kept)
+    expect(removed.links.map((link) => link.change)).toEqual(["remove"])
     const cut = patch("src/strings.ts", ["@@ -1 +1 @@", '-export const failed = "Error"', ""].join("\n"))
-    expect(linkReport(report("Kept amber `#e8944a`"), { ...kept, baseToB: cut, baseToBTruncated: true }).links).toEqual(
-      [],
-    )
+    const truncated = { ...kept, baseToB: cut, baseToBTruncated: true }
+    expect(linkReport(report("Kept amber", "Kept 1B: `index.html` `--accent: #e8944a;`"), truncated).links).toEqual([])
   })
 
   test("takes the lines that name the row's aspect when the code a value quotes is spread over files", () => {
@@ -416,7 +447,7 @@ describe("linkReport", () => {
     expect(links.map((link) => [link.file, link.line])).toEqual([["src/reply.ts", 3]])
   })
 
-  test("gives a 'no change' value no link, whatever the judge placed there", () => {
+  test("gives a 'no change' value no link to a change, whatever Where line the judge wrote", () => {
     const report = [brief, "", "Where 2B: `src/upload.ts` `return await send(file)`"].join("\n")
     expect(linkReport(report, patches).links).toEqual([])
   })

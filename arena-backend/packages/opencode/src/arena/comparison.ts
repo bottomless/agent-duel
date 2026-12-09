@@ -139,19 +139,21 @@ const NEVER =
 // on most are said once more at its end. The shape has no placeholder line for the lead: models
 // copied a `<lead sentence>` line into the report, and the app shows the lead as plain text.
 // Nothing the developer reads follows the table, since a closing line on both results was the
-// brief's least accurate part (docs/arena.md). The Where lines after it are for the app: they say
-// which changed line each value is about, and leave the report the card shows (`comparison-links.ts`).
+// brief's least accurate part (docs/arena.md). The Where and Kept lines after it are for the app:
+// they say which changed or kept line each value is about, and leave the report the card shows
+// (`comparison-links.ts`). Their first word stays English in every language: the linker reads it.
 function reportInstructions(namesChat: boolean) {
   return [
     "## Your report",
     "The developer reads this for about 20 seconds, then chooses. Make the difference between the two results obvious. Write in the language of the user's request.",
-    "Use exactly this shape and nothing else: first the lead sentence itself on its own line, with no label, then a blank line, then the table, then a blank line and the Where lines.",
+    "Use exactly this shape and nothing else: first the lead sentence itself on its own line, with no label, then a blank line, then the table, then a blank line and the Where and Kept lines.",
     "",
     "| Aspect | Agent A | Agent B |",
     "|---|---|---|",
     "| <aspect> | <fact about A's result> | <fact about B's result> |",
     "",
     "Where <row number><A or B>: `<file>` `<changed line>`",
+    "Kept <row number><A or B>: `<file>` `<line the other agent removed>`",
     ...(namesChat ? ["", "Title: <name of the task>"] : []),
     "",
     "The lead is one sentence of at most 25 words about both agents: the difference most likely to change the developer's choice. If the results do the same thing, start with 'Both' and say so, then name the one difference that remains.",
@@ -163,7 +165,7 @@ function reportInstructions(namesChat: boolean) {
     "4. Risk to what already exists: changed existing behavior, removed tests, shared code, data, schemas.",
     "5. Work or actions nobody asked for: extra features, new dependencies, commits, pushes, pull requests, stray files.",
     "Mention a test, type check, lint or build only when it decides between the results, such as one agent's failing or still running, or one agent checking its final code while the other ran nothing, and then in the computed facts' own terms.",
-    "Then one Where line for each cell about that agent's code or files, including how its code behaves: 'Where 2B' is row 2's Agent B cell. Give the file's path as the patch names it, then the one added or removed line of that agent's base patch in that file that most directly makes the fact true, copied exactly, without its + or -. For code that agent kept where the other agent changed it, give the line the other agent's base patch removes. Write no Where line for a 'no change' cell or for what an agent said or ran rather than its code. Only the app reads the Where lines, so they may name files and their words do not count.",
+    "Then one Where line for each cell about that agent's code or files, including how its code behaves: 'Where 2B' is row 2's Agent B cell. Give the file's path as the patch names it, then the one added or removed line of that agent's base patch in that file that most directly makes the fact true, copied exactly, without its + or -. For a cell about code that agent kept where the other agent changed it, a 'no change' cell included, write a Kept line instead, such as 'Kept 2B', with the line the other agent's base patch removes there. Write neither line for what an agent said or ran rather than its code. Only the app reads these lines: they may name files, their words do not count, and they start with the English Where or Kept whatever the report's language.",
     ...(namesChat
       ? [
           "The Title line names the task in the user prompt in sentence case and at most six words: the task, not either agent's result.",

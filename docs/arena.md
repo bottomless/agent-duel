@@ -402,12 +402,15 @@ on an import was right. In the same replay the main model linked 34 of 41 rows, 
 put 43 of its 51 links on the change their value describes; most of the rest opened the right change
 on a less telling line, such as the first line of the block.
 
-A value about code its agent kept where the other changed it, such as "Kept amber `#e8944a`", links
-to the line the other side's patch removes: that agent's column shows it unchanged beside the
+A value about code its agent kept where the other changed it, such as "Kept amber `#e8944a`" or a
+"no change" beside that change, gets a `Kept` line in place of `Where`, naming the line the other
+side's patch removes. Its link opens that line, which the agent's column shows unchanged beside the
 change. Without this, a battle where one side changed a palette and the other kept it linked only
-the first side. Only a value that says it kept something gets such a link: in the replay, the judge
-placed a value about an agent's own rewrite on a line that agent kept, which shows none of it. A file
-missing from a cut-short patch may have changed past the cut, so it has no kept lines.
+the first side. Only the marker makes a kept link, never the value's words: the report is in the
+user's language, and in the replay the judge placed a value about an agent's own rewrite on a line
+that agent kept, which shows none of it. Both markers stay English in every language. A Kept line
+links only to a line its side kept: in the replay, DeepSeek also wrote Kept on lines either side
+added. A file missing from a cut-short patch may have changed past the cut, so it has no kept lines.
 
 A linked value ends with a file-diff icon. It opens Files changed on that file and highlights the
 linked line alone on that side, across its row, as GitHub highlights a linked line

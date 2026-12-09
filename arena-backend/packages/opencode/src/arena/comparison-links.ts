@@ -6,12 +6,13 @@ import type { ComparisonLink } from "./records"
  * Where each value of the brief is in the code, so the app can open that change from the summary.
  *
  * The judge names the place after the table, in lines only the app reads: "Where 2B: `src/upload.ts`
- * `retries: 3,`" gives the file and one added or removed line of B's base patch for row 2's B value.
- * Those lines leave the report the card shows. A place becomes a link only when its line is one of
- * that side's changed lines, or a line it kept that the other side's patch removes, so a link never
- * opens code the diff does not show: a model's line numbers cannot be checked, a copied line can. A
- * value the judge gave no usable place for can still link through the code it quotes, when that
- * code is one edit. An import is never a place: it says only that a file uses a name.
+ * `retries: 3,`" gives the file and one added or removed line of B's base patch for row 2's B value,
+ * and "Kept 2B: ..." a line A's patch removes that B kept. Those lines leave the report the card
+ * shows. A place becomes a link only when its line is what its marker says, one of that side's
+ * changed lines or one it kept, so a link never opens code the diff does not show: a model's line
+ * numbers cannot be checked, a copied line can. A value the judge gave no usable place for can still
+ * link through the code it quotes, when that code is one edit. An import is never a place: it says
+ * only that a file uses a name.
  */
 
 interface SidePatches {
@@ -34,21 +35,20 @@ interface Place {
   /** From 0; the judge counts rows from 1. */
   readonly row: number
   readonly side: Side
+  /** From a Kept line: code the side kept where the other side changed it. */
+  readonly kept: boolean
   readonly file: string
   readonly code: string
 }
 
-// "Where 2B: ...", as asked, also in a list item or in bold.
-const WHERE = /^(?:[-*]\s+)?(?:\*\*)?where\s+(\d{1,2})\s*([ab])\b\s*(?:\*\*)?\s*[:.)\-–—]?\s*(?:\*\*)?\s*(.*)$/i
-// "Where:" over "2B: ..." lines: the same places in a list of their own.
-const HEADING = /^(?:#+\s*)?(?:\*\*)?(?:where|locations?)(?:\*\*)?\s*:?\s*(?:\*\*)?$/i
+// "Where 2B: ..." or "Kept 2B: ...", as asked, also in a list item or in bold.
+const PLACE = /^(?:[-*]\s+)?(?:\*\*)?(where|kept)\s+(\d{1,2})\s*([ab])\b\s*(?:\*\*)?\s*[:.)\-–—]?\s*(?:\*\*)?\s*(.*)$/i
+// "Where:" or "Kept:" over "2B: ..." lines: the same places in a list of their own.
+const HEADING = /^(?:#+\s*)?(?:\*\*)?(where|kept|locations?)(?:\*\*)?\s*:?\s*(?:\*\*)?$/i
 const ITEM = /^(?:[-*]\s+)?(?:\*\*)?(\d{1,2})\s*([ab])\b\s*(?:\*\*)?\s*[:.)\-–—]\s*(?:\*\*)?\s*(.*)$/i
 const SEPARATOR = /^\|[\s:|-]+\|?$/
 // The line goes to the app with the link; a minified one is cut.
 const MAX_TEXT = 300
-
-// A value that says the side kept something rather than changed it.
-const KEPT = /\b(?:kept|keeps|keep|left|leaves|unchanged|untouched|still|retains?|retained)\b/i
 
 export function linkReport(report: string, patches: SidePatches): { output: string; links: ComparisonLink[] } {
   const { output, places } = takePlaces(report)
@@ -65,14 +65,22 @@ export function linkReport(report: string, patches: SidePatches): { output: stri
   const links: ComparisonLink[] = []
   rows.forEach((row, index) => {
     for (const side of ["a", "b"] as const) {
-      if (/^no change\b/i.test(row[side])) continue
       const { changed, kept } = lines[side]
       const named = places.filter((place) => place.row === index && place.side === side)
+      // A value about code the side kept where the other side changed it, such as "Kept amber
+      // `#e8944a`" or a 'no change' beside that change, has a Kept line, and its link opens where the
+      // other side changed that code: the side's column shows it unchanged beside the change. The
+      // marker decides, never the value's words: they are in the user's language, and a Where line on
+      // a line the side kept is about the side's own change, which that line shows none of.
+      const keeps = named.some((place) => place.kept)
+      // A 'no change' value has no change of its side to open, whatever Where line the judge wrote.
+      const unchanged = /^no change\b/i.test(row[side])
+      if (unchanged && !keeps) continue
       const quoted = quotedCode(row[side])
-      const where = (candidates: readonly ChangedLine[], byFileAlone: boolean) => () =>
-        named
-          .map((place) => locate(candidates, place.file, place.code, { byFileAlone }))
-          .find((line) => line !== undefined)
+      const at = (place: Place) => {
+        if (place.kept) return locate(kept, place.file, place.code)
+        return unchanged ? undefined : locate(changed, place.file, place.code, { byFileAlone: true })
+      }
       const quotes = (candidates: readonly ChangedLine[]) => () =>
         quoted
           .map(({ code, words }) =>
@@ -81,16 +89,12 @@ export function linkReport(report: string, patches: SidePatches): { output: stri
             }),
           )
           .find((line) => line !== undefined)
-      // A value about code the side kept, such as "Kept amber `#e8944a`", has its line where the
-      // other side changed that code, so the reader sees what it kept beside the change. Only such a
-      // value: "Rewrote the error text" is about the side's own change even where the judge's place
-      // is a line it kept. The judge's place comes first, then code the value quotes.
-      const keeps = KEPT.test(row[side].replace(/`[^`]*`/g, " "))
-      const found = (
-        keeps
-          ? [where(changed, true), where(kept, false), quotes(kept), quotes(changed)]
-          : [where(changed, true), quotes(changed)]
-      ).reduce<ChangedLine | undefined>((line, next) => line ?? next(), undefined)
+      // The judge's places come first, in the order written, then code the value quotes.
+      const found = [
+        () => named.map(at).find((line) => line !== undefined),
+        ...(keeps ? [quotes(kept)] : []),
+        ...(unchanged ? [] : [quotes(changed)]),
+      ].reduce<ChangedLine | undefined>((line, next) => line ?? next(), undefined)
       if (!found) continue
       links.push({
         row: index,
@@ -107,26 +111,36 @@ export function linkReport(report: string, patches: SidePatches): { output: stri
 
 /** The report without its place lines, and the places they name. */
 function takePlaces(report: string) {
-  const kept: string[] = []
+  const shown: string[] = []
   const places: Place[] = []
-  let listing = false
+  // What the heading over a list of places says: "Where:" or "Kept:".
+  let listing: string | undefined
   for (const line of report.split("\n")) {
     const text = line.trim()
-    const entry = WHERE.exec(text) ?? (listing ? ITEM.exec(text) : null)
+    const marked = PLACE.exec(text)
+    const listed = !marked && listing ? ITEM.exec(text) : null
+    const entry = marked ? marked.slice(1) : listed ? [listing!, ...listed.slice(1)] : undefined
     if (entry) {
-      places.push({ row: Number(entry[1]) - 1, side: entry[2]!.toLowerCase() as Side, ...place(entry[3]!) })
+      const [marker, row, side, rest] = entry
+      places.push({
+        row: Number(row) - 1,
+        side: side!.toLowerCase() as Side,
+        kept: marker!.toLowerCase() === "kept",
+        ...place(rest!),
+      })
       continue
     }
-    if (HEADING.test(text)) {
-      listing = true
+    const heading = HEADING.exec(text)
+    if (heading) {
+      listing = heading[1]
       continue
     }
-    if (text) listing = false
-    kept.push(line)
+    if (text) listing = undefined
+    shown.push(line)
   }
-  if (kept.length === report.split("\n").length) return { output: report, places }
+  if (shown.length === report.split("\n").length) return { output: report, places }
   return {
-    output: kept
+    output: shown
       .join("\n")
       .replace(/\n{3,}/g, "\n\n")
       .trim(),
