@@ -786,6 +786,8 @@ describe("ArenaMongo claims", () => {
     let storedSize = 0
     const arena = store({
       artifactQueues: new Map<string, Promise<void>>(),
+      runArtifactBytes: new Map<string, number>(),
+      artifactDeletions: 0,
       artifacts: {
         findOne: async (filter: { _id: string }) => documents.get(filter._id),
         find: (_filter: unknown, options: unknown) => ({
@@ -828,8 +830,10 @@ describe("ArenaMongo claims", () => {
     await writes
 
     expect(maximumActiveReads).toBe(1)
-    expect(reads).toBe(2)
+    // The second write counts from the first instead of reading again.
+    expect(reads).toBe(1)
     expect(storedSize).toBe(6)
+    expect(arena["runArtifactBytes"].get("run")).toBe(6)
   })
 
   test("aggregates retry and provider evidence without replacing prior run history", async () => {

@@ -1,6 +1,6 @@
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
-import { arenaSubscription } from "./stream-subscription";
+import { arenaSubscription, showRetriedSummary } from "./stream-subscription";
 import { arenaSizeErrorOr } from "./chat-too-large";
 import { ArenaStreamStatus } from "./stream-status";
 import { useArenaStream } from "./use-arena-stream";
@@ -697,12 +697,16 @@ function ShownBattleReview({
         .arenaRetryComparison(agentId, item.id)
         .catch((error: unknown) => Promise.reject(noticeAccountSessionRejection(error)));
     },
-    onSuccess: (snapshot) => {
-      queryClient.setQueryData(turnQueryKey, snapshot);
-      if (snapshot.history.at(-1)?.id === item.id) {
-        queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), snapshot);
-      }
-    },
+    onSuccess: (snapshot) =>
+      showRetriedSummary(
+        queryClient,
+        {
+          turnId: item.id,
+          turnKey: turnQueryKey,
+          chatKey: arenaSessionQueryKey(serverId, agentId),
+        },
+        snapshot,
+      ),
   });
   const snapshot = turnQuery.data;
   const runA = snapshot?.runs.find((run) => run.side === "a");

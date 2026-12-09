@@ -83,7 +83,20 @@ export interface SessionInterface {
   readonly get: (sessionID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly create: (input?: SessionCreateInput) => Effect.Effect<SessionV1.SessionInfo, Error>
   readonly children: (parentID: SessionSchema.ID) => Effect.Effect<SessionV1.SessionInfo[], Error>
-  readonly messages: (input: { readonly sessionID: SessionSchema.ID }) => Effect.Effect<ArenaTranscript, Error>
+  /**
+   * `from` reads the transcript from that message on. A contestant root is a fork of the whole chat,
+   * and a run's thread starts at its prompt, so the forked rows before it need not be read. A message
+   * that is not in the transcript, such as a prompt still in the inbox, reads nothing.
+   */
+  readonly messages: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly from?: SessionV1.MessageID
+  }) => Effect.Effect<ArenaTranscript, Error>
+  /** The transcript `messages` would read once the session's canonical rows are `messages`. Writes nothing. */
+  readonly projectMessages: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly messages: readonly SessionMessage.Info[]
+  }) => Effect.Effect<ArenaTranscript, Error>
   readonly canonicalMessages: (sessionID: SessionSchema.ID) => Effect.Effect<readonly SessionMessage.Info[], Error>
   /**
    * Input Core holds in the session inbox until the runner promotes it at a step boundary, such as
@@ -121,6 +134,14 @@ export interface SessionInterface {
     readonly message: SessionMessage.Info
   }) => Effect.Effect<SessionMessage.Info, Error>
   readonly updatePart: (part: ArenaPart) => Effect.Effect<ArenaPart, Error>
+  /**
+   * `updatePart` for many parts, with one read and one write per message instead of one per part.
+   * A message in `bases`, by ID, takes the parts on top of that version instead of its stored row.
+   */
+  readonly updateParts: (
+    parts: readonly ArenaPart[],
+    bases?: ReadonlyMap<string, SessionMessage.Info>,
+  ) => Effect.Effect<void, Error>
   readonly removeMessage: (input: {
     readonly sessionID: SessionSchema.ID
     readonly messageID: SessionV1.MessageID
@@ -500,10 +521,35 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
       const inbox = yield* SessionInbox.Service
       const directory = yield* Directory
 
-      const messages = Effect.fn("ArenaSession.messages")(function* (input: { readonly sessionID: SessionSchema.ID }) {
-        const canonical = yield* sessions.messages({ ...input, order: "asc" })
+      // Core's cursor leaves its anchor out, and the anchor has to come first: an answer takes its
+      // parentID from the user message before it. The rows after it are read first, so any found
+      // were written after the anchor, and the anchor read that follows finds it too.
+      const messagesFrom = Effect.fnUntraced(function* (sessionID: SessionSchema.ID, from: SessionMessage.ID) {
+        const after = yield* sessions.messages({ sessionID, order: "asc", cursor: { id: from, direction: "next" } })
+        const anchor = yield* sessions.message({ sessionID, messageID: from })
+        return anchor ? [anchor, ...after] : after
+      })
+
+      const messages = Effect.fn("ArenaSession.messages")(function* (input: {
+        readonly sessionID: SessionSchema.ID
+        readonly from?: SessionV1.MessageID
+      }) {
+        const canonical =
+          input.from === undefined
+            ? yield* sessions.messages({ sessionID: input.sessionID, order: "asc" })
+            : yield* messagesFrom(input.sessionID, currentMessageID(input.from))
+        // Without the rows before `from`, a user message there takes the session's current model and
+        // agent rather than the last switch before it. A contestant's are set once, right after its
+        // fork, and every later prompt and steer asks for the same ones, so the two agree.
+        return yield* projectMessages({ sessionID: input.sessionID, messages: canonical })
+      })
+
+      const projectMessages = Effect.fn("ArenaSession.projectMessages")(function* (input: {
+        readonly sessionID: SessionSchema.ID
+        readonly messages: readonly SessionMessage.Info[]
+      }) {
         const info = yield* sessions.get(input.sessionID)
-        return project(canonical, input.sessionID, info.model, info.agent)
+        return project(input.messages, input.sessionID, info.model, info.agent)
       })
 
       const pending = Effect.fn("ArenaSession.pending")(function* (input: { readonly sessionID: SessionSchema.ID }) {
@@ -617,36 +663,73 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         return input.message
       })
 
-      const updatePart = Effect.fn("ArenaSession.updatePart")(function* (part: ArenaPart) {
-        const current = yield* getCanonical(currentSessionID(part.sessionID), currentMessageID(part.messageID))
+      /**
+       * Writes parts of one message: one read of it, and one content event or row write. An assistant
+       * `base` stands in for the stored row; its content goes out with the parts, the rest of the row stays.
+       */
+      const updateMessageParts = Effect.fnUntraced(function* (
+        parts: readonly ArenaPart[],
+        base?: SessionMessage.Info,
+      ) {
+        const first = parts[0]
+        if (!first) return
+        const current =
+          base?.type === "assistant"
+            ? base
+            : yield* getCanonical(currentSessionID(first.sessionID), currentMessageID(first.messageID))
+        const position = (part: ArenaPart) => Number(part.id.slice(part.id.lastIndexOf("_") + 1))
         if (current.type === "assistant") {
-          const index = Number(part.id.slice(part.id.lastIndexOf("_") + 1))
-          const content = current.content.map((item, itemIndex) =>
-            itemIndex === index ? replaceCanonicalPart(item, part) : item,
-          )
+          const content = [...current.content]
+          for (const part of parts) {
+            const index = position(part)
+            if (index in content) content[index] = replaceCanonicalPart(content[index]!, part)
+          }
           yield* bus.publish(SessionEvent.MessageContentUpdated, {
-            sessionID: part.sessionID,
-            messageID: currentMessageID(part.messageID),
+            sessionID: first.sessionID,
+            messageID: currentMessageID(first.messageID),
             content: content.map((item) => Schema.encodeSync(SessionMessage.AssistantContent)(item)),
           })
         } else if (current.type === "user") {
-          const index = Number(part.id.slice(part.id.lastIndexOf("_") + 1))
-          if (part.type === "text" && index === 0) {
-            yield* updateRow(database, part.sessionID as SessionSchema.ID, { ...current, text: part.text })
-          } else if (part.type === "file" && index > 0) {
-            const files = [...(current.files ?? [])]
-            const comma = part.url.indexOf(",")
-            const data = comma === -1 ? "" : part.url.slice(comma + 1)
-            files[index - 1] = Prompt.FileAttachment.make({
-              data,
-              mime: part.mime,
-              source: { type: "inline" },
-              name: part.filename,
-            })
-            yield* updateRow(database, part.sessionID as SessionSchema.ID, { ...current, files })
+          let next = current
+          for (const part of parts) {
+            const index = position(part)
+            if (part.type === "text" && index === 0) {
+              next = { ...next, text: part.text }
+            } else if (part.type === "file" && index > 0) {
+              const files = [...(next.files ?? [])]
+              const comma = part.url.indexOf(",")
+              const data = comma === -1 ? "" : part.url.slice(comma + 1)
+              files[index - 1] = Prompt.FileAttachment.make({
+                data,
+                mime: part.mime,
+                source: { type: "inline" },
+                name: part.filename,
+              })
+              next = { ...next, files }
+            }
           }
+          if (next !== current) yield* updateRow(database, first.sessionID as SessionSchema.ID, next)
         }
+      })
+
+      const updatePart = Effect.fn("ArenaSession.updatePart")(function* (part: ArenaPart) {
+        yield* updateMessageParts([part])
         return part
+      })
+
+      const updateParts = Effect.fn("ArenaSession.updateParts")(function* (
+        parts: readonly ArenaPart[],
+        bases?: ReadonlyMap<string, SessionMessage.Info>,
+      ) {
+        const byMessage = new Map<string, ArenaPart[]>()
+        for (const part of parts) {
+          const key = `${part.sessionID}/${part.messageID}`
+          const group = byMessage.get(key)
+          if (group) group.push(part)
+          else byMessage.set(key, [part])
+        }
+        for (const group of byMessage.values())
+          yield* updateMessageParts(group, bases?.get(String(group[0]!.messageID)))
       })
 
       const copyMessage = Effect.fn("ArenaSession.copyMessage")(function* (input: {
@@ -746,23 +829,30 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
         children: (parentID) =>
           normalizeError(sessions.list({ parentID }).pipe(Effect.map((result) => result.data.map(projectSession)))),
         messages: (input) => normalizeError(messages(input)),
+        projectMessages: (input) => normalizeError(projectMessages(input)),
         canonicalMessages: (sessionID) => normalizeError(sessions.messages({ sessionID, order: "asc" })),
         pending: (input) => normalizeError(pending(input)),
         cancelPending: (input) => normalizeError(cancelPending(input)),
         deliverPending: (sessionID) => normalizeError(deliverPending(sessionID)),
+        // A pane fetches every photo it shows and each tool call opened, and a contestant root is a
+        // fork of the whole chat, so this reads the one row: a part is projected from its own message
+        // alone. The session's model and agent only fill in the message's info, which is not returned.
         getPart: (input) =>
           normalizeError(
             Effect.gen(function* () {
-              const transcript = yield* messages({ sessionID: input.sessionID })
-              return transcript
-                .find((entry) => entry.info.id === input.messageID)
-                ?.parts.find((part) => part.id === input.partID)
+              const message = yield* sessions.message({
+                sessionID: input.sessionID,
+                messageID: currentMessageID(input.messageID),
+              })
+              if (!message) return undefined
+              return project([message], input.sessionID)[0]?.parts.find((part) => part.id === input.partID)
             }),
           ),
         fork: (input) => normalizeError(fork(input)),
         updateMessage: (message) => normalizeError(updateMessage(message)),
         updateCanonicalMessage: (input) => normalizeError(updateCanonicalMessage(input)),
         updatePart: (part) => normalizeError(updatePart(part)),
+        updateParts: (parts, bases) => normalizeError(updateParts(parts, bases)),
         removeMessage: (input) =>
           normalizeError(
             Effect.gen(function* () {

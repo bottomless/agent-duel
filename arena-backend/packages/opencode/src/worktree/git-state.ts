@@ -41,6 +41,70 @@ export function isExcludedGitEntry(name: string) {
 }
 
 /**
+ * Loose objects at which a checkout's objects are packed. Battle results reach the checkout
+ * through small fetches, which git keeps loose, and a host copy copies every loose object as a file
+ * of its own: 6,000 of them took 1.5 s a copy on Windows, the same objects in one pack 65 ms. The
+ * auto maintenance that each of those fetches starts left all 6,000 loose.
+ */
+export const LOOSE_OBJECT_LIMIT = 1024
+
+/**
+ * The repack for `LOOSE_OBJECT_LIMIT`. A geometric repack packs every loose object, reachable or
+ * not, rolls the smaller packs up with them, and then deletes only what the new pack holds. Nothing
+ * is pruned, so an object the engine wrote without a ref, or one the developer's stash dropped,
+ * stays. `-l` leaves out the packs a checkout borrows through `objects/info/alternates`, as
+ * `git gc` does; without it a checkout cloned with `--reference` gets copies of its mirror's packs.
+ * Deleting a pack that a multi-pack-index covers deletes the index too, so one that exists is
+ * written again. Two threads and no bitmap keep it a background job on the developer's machine.
+ */
+export async function packLooseObjectsArgs(gitDir: string) {
+  const midx = await stat(path.join(gitDir, "objects", "pack", "multi-pack-index")).then(
+    () => true,
+    () => false,
+  )
+  return [
+    ...["-c", "pack.threads=2", "-c", "pack.windowMemory=64m"],
+    ...["repack", "-d", "-l", "-q", "-n", "--geometric=2", "--no-write-bitmap-index"],
+    ...(midx ? ["--write-midx"] : []),
+  ]
+}
+
+/**
+ * Temporary pack files in a git directory older than a day. A repack killed with the engine on
+ * Windows leaves its partial pack behind, which every host copy would then carry; git itself waits
+ * two weeks to prune one.
+ */
+export async function staleTemporaryPacks(gitDir: string) {
+  const directory = path.join(gitDir, "objects", "pack")
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  const names = (await readdir(directory).catch(() => [])).filter((name) => name.startsWith("tmp_"))
+  const stale = await Promise.all(
+    names.map((name) =>
+      stat(path.join(directory, name)).then(
+        (info) => (info.mtimeMs < cutoff ? path.join(directory, name) : undefined),
+        () => undefined,
+      ),
+    ),
+  )
+  return stale.filter((file): file is string => file !== undefined)
+}
+
+/** The loose objects in a git directory, counted without starting git. */
+export async function countLooseObjects(gitDir: string) {
+  const objects = path.join(gitDir, "objects")
+  const fanout = (await readdir(objects).catch(() => [])).filter((name) => /^[0-9a-f]{2}$/.test(name))
+  const counts = await Promise.all(
+    fanout.map((name) =>
+      readdir(path.join(objects, name)).then(
+        (entries) => entries.filter((entry) => /^[0-9a-f]{38}$|^[0-9a-f]{62}$/.test(entry)).length,
+        () => 0,
+      ),
+    ),
+  )
+  return counts.reduce((sum, count) => sum + count, 0)
+}
+
+/**
  * Copy a git directory into a new bare repository.
  *
  * The copy is what makes a contestant behave like the developer's checkout: the same

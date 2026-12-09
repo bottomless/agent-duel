@@ -83,6 +83,9 @@ export function useWorkspaceTerminals(input: UseWorkspaceTerminalsInput) {
     queryKey,
     enabled: canCreateNow,
     pushEvent: "terminals_changed",
+    // The cached options keep this render's queryFn, whose scope reaches the workspace screen's
+    // handlers and through them its arena snapshot. A closed workspace refetches its list.
+    gcTime: 10 * 60_000,
     meta: workspaceTerminalsPushRoute({
       enabled: canCreateNow,
       serverId: normalizedServerId,

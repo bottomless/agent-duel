@@ -2,6 +2,7 @@ import type { SessionV1 } from "./session-shape"
 import { Effect } from "effect"
 import path from "path"
 import type { Permission } from "@opencode/schema/permission"
+import type { SessionMessage } from "@opencode/schema/session-message"
 import { Git } from "@/git"
 import { InstanceStore } from "@/project/instance-store"
 import { MessageID, MoveSessionService, Session, SessionID } from "./session-runtime"
@@ -135,20 +136,23 @@ export const forkSessionInto = Effect.fn("ArenaFork.forkSessionInto")(function* 
   // Core Session.fork already copied complete canonical rows.  Localize those rows in place so
   // images, compaction metadata, and non-text tool content survive the move. Sealed reasoning
   // belongs to the old assignment, even when both models are named arena/contestant.
+  // A long chat's copy is mostly screenshots and tool output that name no path: only what the
+  // rewrite changed is written, since each write re-encodes the whole message.
   const canonicalMessages = yield* sessions.canonicalMessages(forked.id)
-  for (const message of canonicalMessages) {
+  const transformed = canonicalMessages.map((message) => {
     const localized = localizeEmbeddedPaths(input.expireReasoning ? expireCopiedReasoning(message) : message, roots)
     // A user's prompt is input, not generated transcript text.  Keep its exact bytes while
     // still localizing file attachments and any other embedded paths.
-    const transformed = message.type === "user" ? { ...localized, text: message.text } : localized
-    yield* sessions.updateCanonicalMessage({ sessionID: forked.id, message: transformed })
-  }
-  const transcript = yield* sessions.messages({ sessionID: forked.id })
+    return message.type === "user" ? { ...localized, text: message.text } : localized
+  })
+  // The parts below work on the transcript these rows give, before any of them is written.
+  const transcript = yield* sessions.projectMessages({ sessionID: forked.id, messages: transformed })
   const prune = pruneBefore
     ? { before: pruneBefore, at: Date.now(), worktree: roots.worktree, uploads: uploadDirectories(transcript) }
     : undefined
   // Core names copies `<fork ID>_<seq>`, so ID order puts `…_13` before `…_9`; position is the order.
   const pruneEnd = prune ? transcript.findIndex((message) => message.info.id === prune.before) : -1
+  const changed: SessionV1.Part[] = []
   for (const [index, message] of transcript.entries()) {
     for (const part of message.parts) {
       const localized =
@@ -159,11 +163,55 @@ export const forkSessionInto = Effect.fn("ArenaFork.forkSessionInto")(function* 
             })
           : localizeEmbeddedPaths(part, roots)
       const copied = input.part ? input.part(localized, message.info, sources.get(message.info.id)) : localized
-      yield* sessions.updatePart(prune && index < pruneEnd ? pruneToolOutput(copied, prune) : copied)
+      const final = prune && index < pruneEnd ? pruneToolOutput(copied, prune) : copied
+      if (!sameValue(final, part)) changed.push(final)
     }
   }
+  // An assistant row whose rewrite only touched content its changed parts also write goes out with
+  // those parts, in one write. A screenshot the prune clears is then never written with its bytes.
+  const withParts = new Set(changed.map((part) => String(part.messageID)))
+  const bases = new Map<string, SessionMessage.Info>()
+  for (const [index, message] of canonicalMessages.entries()) {
+    const next = transformed[index]!
+    if (sameValue(next, message)) continue
+    if (
+      next.type === "assistant" &&
+      message.type === "assistant" &&
+      withParts.has(String(message.id)) &&
+      sameValue({ ...next, content: message.content }, message)
+    ) {
+      bases.set(String(message.id), next)
+      continue
+    }
+    yield* sessions.updateCanonicalMessage({ sessionID: forked.id, message: next })
+  }
+  // Writing a part rewrites its whole message, so the changed parts go out one message at a time.
+  yield* sessions.updateParts(changed, bases)
   return forked
 })
+
+/**
+ * Deep equality that stops at the first shared reference, which most of a rewritten part keeps. A key
+ * set to `undefined` counts as absent: the stored JSON leaves it out, and reasoning expiry adds them.
+ */
+function sameValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true
+  if (Array.isArray(left)) {
+    return Array.isArray(right) && left.length === right.length && left.every((item, i) => sameValue(item, right[i]))
+  }
+  if (!plainValue(left) || !plainValue(right)) return false
+  const keys = Object.keys(left).filter((key) => left[key] !== undefined)
+  return (
+    keys.length === Object.keys(right).filter((key) => right[key] !== undefined).length &&
+    keys.every((key) => sameValue(left[key], right[key]))
+  )
+}
+
+function plainValue(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false
+  const prototype = Object.getPrototypeOf(value)
+  return prototype === Object.prototype || prototype === null
+}
 
 /**
  * Marks a finished tool call's output compacted, the way OpenCode's own prune does: the model gets

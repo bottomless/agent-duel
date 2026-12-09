@@ -45,14 +45,28 @@ export function expireCopiedReasoning(message: SessionMessage.Info): SessionMess
   }
 }
 
+/** The same object when nothing expired, so an unchanged part needs no copy. */
 function expireMetadata(metadata: ProviderMetadata | undefined): ProviderMetadata | undefined {
   if (metadata === undefined) return undefined
-  const kept: Record<string, Record<string, unknown>> = {}
-  for (const [provider, state] of Object.entries(metadata)) {
-    const next = expireState(state)
-    if (next !== undefined) kept[provider] = next
-  }
+  const entries = Object.entries(metadata)
+  const cleaned = entries.map(([provider, state]) => [provider, expireState(state)] as const)
+  if (cleaned.every(([, state], index) => state === entries[index][1])) return metadata
+  const kept = Object.fromEntries(
+    cleaned.flatMap(([provider, state]) => (state === undefined ? [] : [[provider, state] as const])),
+  )
   return Object.keys(kept).length ? kept : undefined
+}
+
+type AssistantPart = AssistantMessage["content"][number]
+
+function expiredContent(content: AssistantMessage["content"]): AssistantMessage["content"] {
+  const kept = content.flatMap((part): AssistantPart[] => {
+    if (part.type === "reasoning" && part.text.replaceAll(REDACTED_THINKING, "").trim() === "") return []
+    if (!("providerMetadata" in part)) return [part]
+    const providerMetadata = expireMetadata(part.providerMetadata)
+    return [providerMetadata === part.providerMetadata ? part : { ...part, providerMetadata }]
+  })
+  return kept.length === content.length && kept.every((part, index) => part === content[index]) ? content : kept
 }
 
 /** Battle-off changes scope on each prompt. Do not mutate its canonical rows or transcript hash. */
@@ -60,16 +74,14 @@ export function reasoningContext(messages: Message[], fromMessageID?: string): M
   return messages.flatMap((message): Message[] => {
     if (message.role !== "assistant") return [message]
     const expired = fromMessageID !== undefined && message.id !== undefined && String(message.id) < fromMessageID
-    const content = message.content.flatMap((part): AssistantMessage["content"][number][] => {
-      if (!expired) return [part]
-      if (part.type === "reasoning" && part.text.replaceAll(REDACTED_THINKING, "").trim() === "") return []
-      if (!("providerMetadata" in part)) return [part]
-      return [{ ...part, providerMetadata: expireMetadata(part.providerMetadata) }]
-    })
+    const content = expired ? expiredContent(message.content) : message.content
     // Moonshot rejects an assistant with no reply or tool call, even if reasoning remains.
     const hasReply = content.some(
       (part) => part.type !== "reasoning" && (part.type !== "text" || part.text.trim().length > 0),
     )
-    return hasReply ? [new AssistantMessage({ ...message, content })] : []
+    if (!hasReply) return []
+    // This runs on every request for every assistant since the checkpoint, and the class
+    // constructor parses the whole message, so rebuild only one that expiry changed.
+    return content === message.content ? [message] : [new AssistantMessage({ ...message, content })]
   })
 }

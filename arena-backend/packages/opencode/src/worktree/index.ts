@@ -11,7 +11,13 @@ import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { Slug } from "@opencode/core/util/slug"
 import { errorMessage } from "../util/error"
 import { copyTree } from "../util/copy-tree"
-import { copyGitState } from "./git-state"
+import {
+  copyGitState,
+  countLooseObjects,
+  LOOSE_OBJECT_LIMIT,
+  packLooseObjectsArgs,
+  staleTemporaryPacks,
+} from "./git-state"
 import { renameRetrying } from "../util/rename-retry"
 import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
@@ -417,6 +423,59 @@ export const layer: Layer.Layer<
       if (!existing) fileLocks.set(file, lock)
       return lock.withPermits(1)(effect)
     }
+    // A host copy reads the checkout's objects file by file, and packing them deletes the loose
+    // copies and the packs it rolled up, so a copy missing either would fail. Copies share their
+    // checkout's object store; packing it takes every permit.
+    const OBJECT_STORE_PERMITS = 64
+    const objectStores = new Map<string, Semaphore.Semaphore>()
+    const objectStore = (commonDir: string) => {
+      const existing = objectStores.get(commonDir)
+      if (existing) return existing
+      const created = Semaphore.makeUnsafe(OBJECT_STORE_PERMITS)
+      objectStores.set(commonDir, created)
+      return created
+    }
+    const packing = new Set<string>()
+    // A repack that failed fails the same way next time: on git before 2.53 a geometric repack
+    // refuses a partial clone. It is not tried again until the engine restarts.
+    const unpackable = new Set<string>()
+
+    /**
+     * Pack the checkout's loose objects once there are enough of them (`LOOSE_OBJECT_LIMIT`), and
+     * remove what an interrupted repack left (`staleTemporaryPacks`).
+     */
+    const packCheckoutObjects = Effect.fnUntraced(function* (checkout: string, commonDir: string) {
+      if (packing.has(commonDir) || unpackable.has(commonDir)) return
+      packing.add(commonDir)
+      yield* Effect.gen(function* () {
+        const [loose, stale] = yield* Effect.promise(() =>
+          Promise.all([countLooseObjects(commonDir), staleTemporaryPacks(commonDir)]),
+        )
+        if (loose < LOOSE_OBJECT_LIMIT && stale.length === 0) return
+        const packed = yield* objectStore(commonDir).withPermits(OBJECT_STORE_PERMITS)(
+          Effect.gen(function* () {
+            yield* Effect.promise(() => Promise.all(stale.map((file) => rm(file, { force: true }).catch(() => {}))))
+            if (loose < LOOSE_OBJECT_LIMIT) return undefined
+            const started = performance.now()
+            const args = yield* Effect.promise(() => packLooseObjectsArgs(commonDir))
+            const result = yield* git(args, { cwd: checkout })
+            return { result, durationMs: Math.round(performance.now() - started) }
+          }),
+        )
+        if (!packed) return
+        if (packed.result.code !== 0) {
+          unpackable.add(commonDir)
+          return yield* Effect.logWarning("checkout objects not packed", {
+            checkout,
+            loose,
+            durationMs: packed.durationMs,
+            error: packed.result.stderr || packed.result.text,
+          })
+        }
+        yield* Effect.logInfo("checkout objects packed", { checkout, loose, durationMs: packed.durationMs })
+      }).pipe(Effect.ensuring(Effect.sync(() => packing.delete(commonDir))))
+    })
+
     /** Readers see the old content or the new, never a partial file. */
     const replaceFile = Effect.fnUntraced(function* (file: string, content: string) {
       yield* fs.makeDirectory(pathSvc.dirname(file), { recursive: true }).pipe(Effect.orDie)
@@ -578,6 +637,7 @@ export const layer: Layer.Layer<
               message: errorMessage(error) || "Failed to copy the checkout's git state",
             }),
         }).pipe(
+          objectStore(commonDir).withPermits(1),
           Effect.tap(() =>
             Effect.logInfo("worktree host repository copied", {
               directory,
@@ -598,6 +658,9 @@ export const layer: Layer.Layer<
             ),
           ),
         )
+        // After this copy rather than before it, so the copy that found the store loose does not
+        // wait for the pack. A copy that starts while it runs does, the other side's included.
+        yield* packCheckoutObjects(ctx.worktree, commonDir).pipe(Effect.forkIn(scope))
       }
 
       // The copy carries the checkout's excludes, but the checkout may have changed them

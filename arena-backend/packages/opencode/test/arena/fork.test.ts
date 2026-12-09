@@ -72,6 +72,8 @@ async function fork(
   const moved: unknown[] = []
   const created: unknown[] = []
   const canonical: unknown[] = []
+  const transcript = () =>
+    copies.ids.map((id) => ({ info: { ...info, id }, parts: id === copies.boundary ? [] : parts }))
   const user = {
     type: "user",
     id: targetMessageID,
@@ -110,14 +112,16 @@ async function fork(
               Effect.sync(() => {
                 canonical.push(input.message)
               }),
-            messages: () =>
-              Effect.succeed(
-                copies.ids.map((id) => ({ info: { ...info, id }, parts: id === copies.boundary ? [] : parts })),
-              ),
+            messages: () => Effect.succeed(transcript()),
+            projectMessages: () => Effect.succeed(transcript()),
             updatePart: (part) =>
               Effect.sync(() => {
                 written.push(part)
                 return part
+              }),
+            updateParts: (parts) =>
+              Effect.sync(() => {
+                written.push(...parts)
               }),
           }),
           Layer.mock(MoveSessionService, {
@@ -166,14 +170,17 @@ describe("Arena fork on native sessions", () => {
     ]) {
       const result = await fork({ expireReasoning: true, roots }, [], false, native)
       expect(JSON.stringify(result.canonical)).not.toContain("arena_reasoning_v1.")
-      expect(result.canonical[1]).toMatchObject({
+      // The user message names no path when the roots match, so only the answer is rewritten.
+      expect(result.canonical).toHaveLength(roots.worktree === roots.canonical ? 1 : 2)
+      expect(result.canonical.at(-1)).toMatchObject({
         content: [
           { type: "reasoning", text: "[Thinking redacted]" },
           { type: "text", text: "Keep this answer" },
         ],
       })
     }
-    expect(JSON.stringify((await fork({}, [], false, native)).canonical)).toContain("arena_reasoning_v1.")
+    // Without expiry the answer stays as the copy holds it, sealed state included.
+    expect((await fork({}, [], false, native)).canonical).toEqual([expect.objectContaining({ type: "user" })])
     expect(JSON.stringify(native)).toBe(before)
   })
   test("keeps battle prompts and output while retargeting executable paths", async () => {
@@ -181,8 +188,9 @@ describe("Arena fork on native sessions", () => {
       text("Keep /repo/src/index.ts exactly"),
       tool("read", { filePath: "/repo/src/index.ts" }),
     ])
-    expect(result.written[0]).toMatchObject({ text: "Keep /repo/src/index.ts exactly" })
-    expect(result.written[1]).toMatchObject({
+    // The prompt stays as the copy holds it, so only the tool call is written.
+    expect(result.written).toHaveLength(1)
+    expect(result.written[0]).toMatchObject({
       state: { input: { filePath: "/copy/src/index.ts" }, output: "saved output" },
     })
   })
@@ -212,11 +220,15 @@ describe("Arena fork on native sessions", () => {
       tool("bash", { command: "false" }, "error"),
     ]
     const result = await fork({ pruneToolOutputBefore: MessageID.make("msg_02"), pathMode: "transcript" }, parts)
-    expect(result.written[1]).toMatchObject({
-      state: { output: "saved output", time: { compacted: expect.any(Number) } },
+    // Kept parts stay as the copy holds them; only the pruned two are written.
+    expect(result.written).toHaveLength(2)
+    expect(result.written[0]).toMatchObject({
+      state: {
+        input: { filePath: "/copy/src/index.ts" },
+        output: "saved output",
+        time: { compacted: expect.any(Number) },
+      },
     })
-    for (const part of result.written.slice(2, -1))
-      expect(part).toMatchObject({ state: { output: "saved output", time: { start: 0, end: 1 } } })
     expect(result.written.at(-1)).toMatchObject({
       state: { metadata: { output: "[Old tool result content cleared]" } },
     })
@@ -232,9 +244,9 @@ describe("Arena fork on native sessions", () => {
       undefined,
       { ids, boundary: ids[1] },
     )
+    // Only the part before the boundary changes; the one after it is not written.
+    expect(result.written).toHaveLength(1)
     expect(result.written[0]).toMatchObject({ state: { time: { compacted: expect.any(Number) } } })
-    expect(result.written[1]).toMatchObject({ state: { time: { start: 0, end: 1 } } })
-    expect(result.written[1]).not.toMatchObject({ state: { time: { compacted: expect.any(Number) } } })
   })
   test("leaves a same-directory fork at its source and can defer moving a staged copy", async () => {
     expect((await fork({ roots: { canonical: "/repo", worktree: "/repo" } })).moved).toEqual([])

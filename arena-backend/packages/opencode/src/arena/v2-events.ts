@@ -130,7 +130,6 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
     const sessions = yield* CoreSession.Service
     const arena = Option.getOrUndefined(yield* Effect.serviceOption(ArenaService.Service))
     const contexts = new Map<string, SessionContext>()
-    const messages = new Map<string, SessionMessage.Info>()
     const text = new Map<string, Map<number, ContentPart>>()
     const reasoning = new Map<string, Map<number, ContentPart>>()
     const tools = new Map<string, Map<string, ContentPart>>()
@@ -142,7 +141,6 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
 
     const deleteMessage = (session: string, message: string) => {
       const key = keyFor(session, message)
-      messages.delete(key)
       text.delete(key)
       reasoning.delete(key)
       tools.delete(key)
@@ -153,7 +151,7 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
     const deleteSession = (session: string) => {
       const prefix = `${session}\u0000`
       const keys = new Set<string>()
-      for (const source of [messages, text, reasoning, tools, allocations])
+      for (const source of [text, reasoning, tools, allocations])
         for (const key of source.keys()) if (key.startsWith(prefix)) keys.add(key)
       for (const key of keys) deleteMessage(session, key.slice(session.length + 1))
       contexts.delete(session)
@@ -202,19 +200,9 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
         return remember(info)
       })
 
-    const messageFor = (id: string, messageID: string, refresh = false) =>
-      Effect.gen(function* () {
-        const key = keyFor(id, messageID)
-        if (refresh) messages.delete(key)
-        const known = messages.get(key)
-        if (known) return known
-        const message = yield* sessions.message({
-          sessionID: id as Session.ID,
-          messageID: messageID as SessionMessage.ID,
-        })
-        if (message) messages.set(key, message)
-        return message
-      })
+    // Every caller needs the current row, so nothing is kept: a step's row inlines its images.
+    const loadMessage = (id: string, messageID: string) =>
+      sessions.message({ sessionID: id as Session.ID, messageID: messageID as SessionMessage.ID })
 
     const publishMessage = (event: NativeEvent, context: SessionContext, message: SessionMessage.Info | undefined) => {
       if (!message) return
@@ -285,7 +273,7 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
         }
         if (event.type === "session.inbox.delivered") {
           const inboxID = stringField(data, "inboxID")
-          const message = inboxID ? yield* messageFor(id, inboxID, true) : undefined
+          const message = inboxID ? yield* loadMessage(id, inboxID) : undefined
           if (message?.type === "user" || message?.type === "synthetic") publishMessage(event, context, message)
           if (inboxID) deleteMessage(id, inboxID)
         }
@@ -318,7 +306,7 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
         if (event.type === "session.message.content.updated") {
           const messageID = stringField(data, "messageID")
           if (!messageID) return
-          const message = yield* messageFor(id, messageID, true)
+          const message = yield* loadMessage(id, messageID)
           publishMessage(event, context, message)
           return
         }
@@ -421,10 +409,13 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
           }
           if (event.type === "session.tool.progress") state.metadata = record(data.metadata) ? data.metadata : {}
           if (event.type === "session.tool.success" || event.type === "session.tool.failed") {
-            const fresh = yield* messageFor(id, assistantMessageID, true)
+            const fresh = yield* loadMessage(id, assistantMessageID)
             if (fresh) {
-              publishMessage(event, context, fresh)
+              // Only this call's part changed. Every other part has its own live events, and the
+              // step's end republishes the whole message once; republishing it here sent the
+              // step's every part, images included, through every open stream per completion.
               const entry = project([fresh], context.id as Session.ID)[0]
+              if (entry) emit(event, "message.updated", { info: entry.info }, context)
               const projected = entry?.parts.find(
                 (candidate): candidate is SessionV1.ToolPart => candidate.type === "tool" && candidate.callID === idKey,
               )
@@ -466,7 +457,7 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
         ) {
           const assistantMessageID = stringField(data, "assistantMessageID")
           if (!assistantMessageID) return
-          const message = yield* messageFor(id, assistantMessageID, true)
+          const message = yield* loadMessage(id, assistantMessageID)
           publishMessage(event, context, message)
           if (event.type !== "session.step.started") deleteMessage(id, assistantMessageID)
           return

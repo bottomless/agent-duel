@@ -4,7 +4,7 @@ import { expect, test } from "vitest";
 import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaStreamFrame, ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
 import { ArenaStreamHub, type ArenaStreamHandle } from "@server/server/arena-stream-hub.js";
-import { createArenaSessionApi } from "./arena.js";
+import { createArenaSessionApi, sseEvents } from "./arena.js";
 
 test("SSE comments never reach Arena subscribers, sequence numbers, cached state or acknowledgements", async () => {
   const connected = Promise.withResolvers<ServerResponse>();
@@ -102,4 +102,20 @@ test("SSE comments never reach Arena subscribers, sequence numbers, cached state
     });
   }
   expect(hub.counts()).toEqual({ streams: 0, subscribers: 0, queued: 0, bytes: 0 });
+});
+
+test("SSE events complete across chunk boundaries and skip comments", () => {
+  const events = sseEvents();
+  expect(events.push(': heartbeat\n\ndata: {"a"')).toEqual([]);
+  expect(events.size).toBe('data: {"a"'.length);
+  expect(events.push(":1}\n")).toEqual([]);
+  // The blank line that ends the event arrives as the first character of the next chunk.
+  expect(events.push('\ndata: {"b":2}\n\ndata: {"c"')).toEqual(['{"a":1}', '{"b":2}']);
+  expect(events.size).toBe('data: {"c"'.length);
+  const large = "x".repeat(1 << 20);
+  const chunks = [`:3,"blob":"`, ...Array.from({ length: 32 }, () => large), `"}\n\n`];
+  const done = chunks.flatMap((chunk) => events.push(chunk));
+  expect(done).toHaveLength(1);
+  expect(JSON.parse(done[0]!)).toMatchObject({ c: 3 });
+  expect(events.size).toBe(0);
 });

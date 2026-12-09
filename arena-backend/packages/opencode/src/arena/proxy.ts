@@ -51,6 +51,8 @@ export type Assignment = {
   readonly scopeID: string
   readonly assignmentID: string
   readonly telemetry: boolean
+  /** A battle run's chat, so the records of its model requests wake only that chat's streams. */
+  readonly chatID?: string
   /** First prompt in this scope; persisted by the single-agent rating record. */
   readonly reasoningFromMessageID?: string
   readonly modelSize?: "medium" | "frontier"

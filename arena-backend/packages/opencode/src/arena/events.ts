@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "async_hooks"
 import { ArenaDiskSpace } from "./disk-space"
 import { createHash } from "crypto"
 import { ArenaLive } from "./live"
@@ -8,6 +9,8 @@ import { registry } from "./runtime"
 import type { Store } from "./mongo"
 
 type RunBinding = {
+  /** The run's chat. Its writes and permission events wake only that chat's streams; absent, every chat's. */
+  readonly chatID?: string
   readonly turnID: string
   readonly runID: string
   readonly rootSessionID: string
@@ -125,6 +128,11 @@ function testCommand(tool: ReturnType<typeof completedTool>) {
     : undefined
 }
 
+// Taken outside any request. Events are published inside the model request that produced them, and a
+// promise keeps the async context it was chained in until it runs. Chained there, a queue running
+// behind kept every step's request context, and with it that step's whole request.
+const outsideRequest = AsyncLocalStorage.snapshot()
+
 export class Recorder {
   readonly live = new ArenaLive()
   readonly bySession = new Map<string, RunBinding>()
@@ -157,35 +165,40 @@ export class Recorder {
       const emittedAt = this.now()
       const wait = userWaitEvent(event)
       const previous = this.queues.get(binding.turnID) ?? Promise.resolve()
-      const next = previous
-        .then(async () => {
-          if (eventType(event) === "arena.model.activity") {
-            await this.recordActivity(binding, new Date())
-            return
-          }
-          if (wait?.phase === "asked") await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt)
-          if (wait?.phase === "ended") await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt)
-          const firstToolAt = toolStartedAt(event)
-          if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
-            await this.store.writeRun(
-              { _id: binding.runID },
-              { $min: { firstToolAt }, $set: { updatedAt: new Date() } },
-            )
-            this.firstToolRuns.add(binding.runID)
-          }
-          const partKey = updatedPartKey(event, binding.runID)
-          if (partKey) {
-            // Transcript snapshots are coalesced, but progress still makes the run active.
-            await this.recordActivity(binding, new Date())
-            this.pendingPartUpdates.set(partKey, { event, binding, ids })
-            return
-          }
-          if (eventType(event) !== "message.part.delta") await this.drainPendingParts(binding.runID)
-          await this.capture(event, binding, ids)
-        })
-        .catch((cause) => {
-          this.recordFailure(binding.turnID, cause)
-        })
+      const next = outsideRequest(() =>
+        previous
+          .then(async () => {
+            if (eventType(event) === "arena.model.activity") {
+              await this.recordActivity(binding, new Date())
+              return
+            }
+            if (wait?.phase === "asked")
+              await this.store.recordUserWaitAsked(binding.runID, wait.requestID, emittedAt, binding.chatID)
+            if (wait?.phase === "ended")
+              await this.store.recordUserWaitEnded(binding.runID, wait.requestID, emittedAt, binding.chatID)
+            const firstToolAt = toolStartedAt(event)
+            if (firstToolAt && !this.firstToolRuns.has(binding.runID)) {
+              await this.store.writeRun(
+                { _id: binding.runID },
+                { $min: { firstToolAt }, $set: { updatedAt: new Date() } },
+                binding.chatID,
+              )
+              this.firstToolRuns.add(binding.runID)
+            }
+            const partKey = updatedPartKey(event, binding.runID)
+            if (partKey) {
+              // Transcript snapshots are coalesced, but progress still makes the run active.
+              await this.recordActivity(binding, new Date())
+              this.pendingPartUpdates.set(partKey, { event, binding, ids })
+              return
+            }
+            if (eventType(event) !== "message.part.delta") await this.drainPendingParts(binding.runID)
+            await this.capture(event, binding, ids)
+          })
+          .catch((cause) => {
+            this.recordFailure(binding.turnID, cause)
+          }),
+      )
       this.queues.set(binding.turnID, next)
     }
     GlobalBus.on("event", this.listener)
@@ -358,6 +371,7 @@ export class Recorder {
           $set: { lastEventAt: receivedAt, updatedAt: receivedAt },
           ...(firstEvent ? { $min: { firstEventAt: receivedAt } } : {}),
         },
+        binding.chatID,
       )
     }
     if (firstEvent) this.firstEventRuns.add(binding.runID)
@@ -371,7 +385,8 @@ export class Recorder {
     if (ids.sessionID && !this.bySession.has(ids.sessionID)) {
       this.bySession.set(ids.sessionID, binding)
       registry.assign(ids.sessionID, binding.assignment)
-      if (ids.sessionID !== binding.rootSessionID) await this.store.addDescendant(binding.runID, ids.sessionID)
+      if (ids.sessionID !== binding.rootSessionID)
+        await this.store.addDescendant(binding.runID, ids.sessionID, binding.chatID)
     }
     const receivedAt = new Date()
     const sync = record(event.payload) && event.payload.type === "sync"
@@ -398,6 +413,7 @@ export class Recorder {
           },
           ...(firstToken ? { $min: { firstEventAt: receivedAt } } : {}),
         },
+        binding.chatID,
       )
       return
     }
@@ -415,23 +431,26 @@ export class Recorder {
     const safe = record(safeEvent) && "payload" in safeEvent ? safeEvent.payload : ArenaPrivacy.event(event.payload)
     const tool = completedTool(event)
     const gap = this.gaps.has(binding.turnID)
-    await this.store.saveEvent({
-      _id: snapshotKey
-        ? `event-snapshot|${snapshotKey.length}:${snapshotKey}`
-        : `event|${binding.turnID.length}:${binding.turnID}|${sequence}`,
-      turnID: binding.turnID,
-      runID: binding.runID,
-      sessionID: ids.sessionID ?? binding.rootSessionID,
-      sequence,
-      receivedAt,
-      type,
-      payload: (record(safe) ? safe : { value: safe }) as Readonly<Record<string, unknown>>,
-      redactionVersion: "arena-privacy-v1",
-      normalizationVersion: "arena-events-v1",
-      coalesced: snapshotKey !== undefined,
-      gap,
-      ...(snapshotKey ? { snapshotKey, contentHash: contentHash(safeEvent) } : {}),
-    })
+    await this.store.saveEvent(
+      {
+        _id: snapshotKey
+          ? `event-snapshot|${snapshotKey.length}:${snapshotKey}`
+          : `event|${binding.turnID.length}:${binding.turnID}|${sequence}`,
+        turnID: binding.turnID,
+        runID: binding.runID,
+        sessionID: ids.sessionID ?? binding.rootSessionID,
+        sequence,
+        receivedAt,
+        type,
+        payload: (record(safe) ? safe : { value: safe }) as Readonly<Record<string, unknown>>,
+        redactionVersion: "arena-privacy-v1",
+        normalizationVersion: "arena-events-v1",
+        coalesced: snapshotKey !== undefined,
+        gap,
+        ...(snapshotKey ? { snapshotKey, contentHash: contentHash(safeEvent) } : {}),
+      },
+      binding.chatID,
+    )
     if (gap) this.gaps.delete(binding.turnID)
     if (tool) {
       const seen = this.tools.get(binding.runID) ?? new Set<string>()
@@ -446,6 +465,7 @@ export class Recorder {
             $set: { updatedAt: receivedAt },
             ...(test ? { $addToSet: { testCommands: test } } : {}),
           },
+          binding.chatID,
         )
       }
     }

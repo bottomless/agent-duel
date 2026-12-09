@@ -32,6 +32,44 @@ export interface ArenaSessionApiOptions {
 
 type ArenaApi = NonNullable<AgentSession["arena"]>;
 
+/**
+ * Collects an SSE stream's text and hands back each event's data once the event is whole. A chunk is
+ * searched only for the end of an event it can complete. A snapshot arrives as hundreds of chunks,
+ * and searching all the text gathered so far on each one copied that text every time.
+ */
+export function sseEvents() {
+  let pending: string[] = [];
+  let size = 0;
+  return {
+    /** Characters still waiting for the end of their event. */
+    get size() {
+      return size;
+    },
+    push(text: string): string[] {
+      const previous = pending.at(-1)?.at(-1) ?? "";
+      pending.push(text);
+      size += text.length;
+      if (!(previous + text).includes("\n\n")) return [];
+      let buffer = pending.join("");
+      const events: string[] = [];
+      let boundary: number;
+      while ((boundary = buffer.indexOf("\n\n")) >= 0) {
+        const data = buffer
+          .slice(0, boundary)
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(5).trimStart())
+          .join("\n");
+        if (data) events.push(data);
+        buffer = buffer.slice(boundary + 2);
+      }
+      pending = buffer ? [buffer] : [];
+      size = buffer.length;
+      return events;
+    },
+  };
+}
+
 function parseJsonOrNull(text: string): unknown {
   try {
     return JSON.parse(text);
@@ -102,24 +140,14 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
     if (!response.ok || !response.body) throw new Error(`Arena stream failed (${response.status})`);
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
-    let buffer = "";
+    const events = sseEvents();
     try {
       while (!signal.aborted) {
         const chunk = await reader.read();
         if (chunk.done) break;
-        buffer += decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
-        let boundary: number;
-        while ((boundary = buffer.indexOf("\n\n")) >= 0) {
-          const event = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const data = event
-            .split("\n")
-            .filter((line) => line.startsWith("data:"))
-            .map((line) => line.slice(5).trimStart())
-            .join("\n");
-          if (data) yield ArenaStreamFrameSchema.parse(JSON.parse(data));
-        }
-        if (buffer.length > ARENA_PAYLOAD_LIMIT_BYTES) {
+        const text = decoder.decode(chunk.value, { stream: true }).replace(/\r\n/g, "\n");
+        for (const data of events.push(text)) yield ArenaStreamFrameSchema.parse(JSON.parse(data));
+        if (events.size > ARENA_PAYLOAD_LIMIT_BYTES) {
           yield {
             kind: "reset",
             reason: new ArenaChatTooLargeError().message,

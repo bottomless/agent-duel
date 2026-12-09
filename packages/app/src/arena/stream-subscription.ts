@@ -2,6 +2,8 @@ import { arenaUpgradeTimeout, type ArenaDatabaseUpgrade } from "@getpaseo/protoc
 import { i18n } from "@/i18n/i18next";
 import {
   applyArenaChanges,
+  mergeArenaAnswer,
+  reconcileArenaSnapshot,
   type ArenaStreamPacket,
   type ArenaStreamTarget,
 } from "@getpaseo/protocol/arena/stream";
@@ -27,8 +29,37 @@ export interface ArenaStreamClient {
   arenaStreamAck(subscriptionId: string, generation: string, sequence: number): Promise<void>;
 }
 
+/**
+ * How often a checkout stopped on conflicts is re-read while a callout stands over it.
+ *
+ * Everything else about a chat reaches the app as a push: the daemon writes it and the stream
+ * carries it. Conflicts are the exception, because the thing that clears them is a file on disk.
+ * Resolving them writes nothing the daemon can hear -- not from the user's own terminal, and not
+ * from the agent the callout offered, whose edits are ordinary file writes either way. Nothing is
+ * pushed, so the callout would stand over a resolved checkout until the next reload.
+ *
+ * Both callouts wait on the same kind of answer and so share the clock: a conflicted trunk, and a
+ * promotion parked on the markers the winner left. This is the one thing still asked for on a
+ * timer, and only while one of them is up.
+ */
+const CONFLICT_REFRESH_MS = 5_000;
+
+/**
+ * How long a change waits to be drawn; every change that lands meanwhile is drawn with it.
+ *
+ * The daemon sends the next packet only once this one is acknowledged, and the app acknowledges a
+ * packet as soon as it is applied. A long battle can take longer to render than the engine's
+ * 100 ms flush, and the daemon queues what arrives meanwhile, up to 256 packets before it resets
+ * the stream. Drawn one by one, the window took one packet per render and the queue only grew.
+ * A timer rather than an animation frame: after a long task the next frame comes too soon to drain
+ * much, and a hidden window gets none.
+ */
+const PUBLISH_INTERVAL_MS = 50;
+
 export class ArenaSubscription {
   private consumers = 0;
+  private conflictWatchers = 0;
+  private conflictTimer: ReturnType<typeof setInterval> | undefined;
   private ownershipScheduled = false;
   private pauses = 0;
   private id: string | null = null;
@@ -37,11 +68,13 @@ export class ArenaSubscription {
   private snapshot: ArenaSnapshot | undefined;
   private cancelBaselineTimeout: (() => void) | undefined;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private publishTimer: ReturnType<typeof setTimeout> | undefined;
   private offUpdates: (() => void) | undefined;
   private offConnection: (() => void) | undefined;
   private failures = 0;
   private notBattleRepository = false;
   private error: Error | null = null;
+  private answeredAt = 0;
   private readonly waiters = new Set<
     (result: { isError: boolean; data?: ArenaSnapshot }) => void
   >();
@@ -53,9 +86,16 @@ export class ArenaSubscription {
     private readonly target: ArenaStreamTarget,
     private readonly publish: (snapshot: ArenaSnapshot) => void,
     private readonly idle?: () => void,
+    /** What the panes show now, which can be an action's answer or outlive this subscription. */
+    private readonly shown?: () => ArenaSnapshot | undefined,
   ) {}
 
   getError = () => this.error;
+  /**
+   * When the daemon last sent a snapshot; 0 before the first. A snapshot that repeats what the panes
+   * show is not written to the query, so the query's update time does not tell that it came.
+   */
+  getAnsweredAt = () => this.answeredAt;
   listen = (listener: () => void) => {
     this.listeners.add(listener);
     return () => {
@@ -110,6 +150,25 @@ export class ArenaSubscription {
     };
   }
 
+  /**
+   * Re-reads the chat every `CONFLICT_REFRESH_MS` while any caller holds a watch. Every pane of an
+   * open chat reads the same conflicts; one clock per subscription keeps that to one resubscribe
+   * per period instead of one per pane.
+   */
+  watchConflicts(): () => void {
+    this.conflictWatchers += 1;
+    this.conflictTimer ??= setInterval(() => void this.refresh(), CONFLICT_REFRESH_MS);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.conflictWatchers -= 1;
+      if (this.conflictWatchers) return;
+      clearInterval(this.conflictTimer);
+      this.conflictTimer = undefined;
+    };
+  }
+
   pause(): () => void {
     this.pauses += 1;
     this.disconnect();
@@ -152,6 +211,9 @@ export class ArenaSubscription {
     this.cancelBaselineTimeout = undefined;
     if (this.timer) clearTimeout(this.timer);
     this.timer = undefined;
+    // A battle action pauses the stream and then writes its answer; a draw still waiting would
+    // put the changes from before the action back over it.
+    this.cancelPublish();
     const id = this.id;
     this.id = null;
     this.generation = null;
@@ -227,6 +289,36 @@ export class ArenaSubscription {
     else this.recover(new Error(frame.reason));
   }
 
+  private cancelPublish() {
+    if (this.publishTimer) clearTimeout(this.publishTimer);
+    this.publishTimer = undefined;
+  }
+
+  private publishNow() {
+    this.cancelPublish();
+    // A packet that changed nothing leaves the panes' own snapshot; writing it again would still
+    // stamp the query and redraw every reader of the stream.
+    if (this.snapshot && this.snapshot !== this.shown?.()) this.publish(this.snapshot);
+  }
+
+  /** A snapshot replaces what the panes show, and a refresh waits for it; changes are drawn together. */
+  private draw(frame: ArenaStreamPacket["frame"]["kind"]) {
+    if (frame === "snapshot" || this.waiters.size) this.publishNow();
+    else this.publishTimer ??= setTimeout(() => this.publishNow(), PUBLISH_INTERVAL_MS);
+  }
+
+  private apply(frame: Exclude<ArenaStreamPacket["frame"], { kind: "reset" }>) {
+    if (frame.kind === "snapshot") {
+      // Every resubscribe sends one; keeping what did not change spares redrawing both panes.
+      this.snapshot = reconcileArenaSnapshot(this.shown?.() ?? this.snapshot, frame.snapshot);
+      this.answeredAt = Date.now();
+      return;
+    }
+    if (!this.snapshot || this.generation === null)
+      throw new Error(i18n.t("arena.updateBeforeSnapshot"));
+    this.snapshot = applyArenaChanges(this.snapshot, frame.changes);
+  }
+
   private receive(packet: ArenaStreamPacket) {
     const id = this.id;
     if (!id) return;
@@ -245,20 +337,16 @@ export class ArenaSubscription {
         (packet.generation !== this.generation || packet.sequence !== this.sequence + 1)
       )
         throw new Error(i18n.t("arena.sequenceChanged"));
-      if (packet.frame.kind === "snapshot") this.snapshot = packet.frame.snapshot;
-      else {
-        if (!this.snapshot || this.generation === null)
-          throw new Error(i18n.t("arena.updateBeforeSnapshot"));
-        this.snapshot = applyArenaChanges(this.snapshot, packet.frame.changes);
-      }
+      this.apply(packet.frame);
       this.cancelBaselineTimeout?.();
       this.cancelBaselineTimeout = undefined;
       this.generation = packet.generation;
       this.sequence = packet.sequence;
-      this.publish(this.snapshot);
+      this.draw(packet.frame.kind);
       for (const finish of this.waiters) finish({ isError: false, data: this.snapshot });
       this.failures = 0;
-      if (this.error) this.setError(null);
+      // A snapshot also tells the readers of `getAnsweredAt`.
+      if (this.error || packet.frame.kind === "snapshot") this.setError(null);
       void this.client
         .arenaStreamAck(id, packet.generation, packet.sequence)
         .catch((error: unknown) => {
@@ -269,6 +357,36 @@ export class ArenaSubscription {
       this.recover(error instanceof Error ? error : new Error(String(error)));
     }
   }
+}
+
+/**
+ * Writes a snapshot the daemon answered with, keeping what the panes already show of it, threads
+ * included when the answer carries only the controls (`mergeArenaAnswer`). Returns the snapshot as
+ * written.
+ */
+export function showArenaSnapshot(
+  queryClient: QueryClient,
+  queryKey: QueryKey,
+  snapshot: ArenaSnapshot,
+): ArenaSnapshot {
+  const shown = mergeArenaAnswer(queryClient.getQueryData<ArenaSnapshot>(queryKey), snapshot);
+  queryClient.setQueryData(queryKey, shown);
+  return shown;
+}
+
+/**
+ * Writes the answer to a shown battle's summary retry. The engine answers with the chat's current
+ * battle, so the shown battle's panes take it only when it is that battle, and the chat's only when
+ * that battle is the chat's latest.
+ */
+export function showRetriedSummary(
+  queryClient: QueryClient,
+  shown: { turnId: string; turnKey: QueryKey; chatKey: QueryKey },
+  snapshot: ArenaSnapshot,
+): void {
+  if (snapshot.turn?.id === shown.turnId) showArenaSnapshot(queryClient, shown.turnKey, snapshot);
+  if (snapshot.history.at(-1)?.id === shown.turnId)
+    showArenaSnapshot(queryClient, shown.chatKey, snapshot);
 }
 
 const registries = new WeakMap<
@@ -304,6 +422,7 @@ export function arenaSubscription(
     () => {
       if (registry.get(key) === subscription) registry.delete(key);
     },
+    () => queryClient.getQueryData<ArenaSnapshot>(queryKey),
   );
   subscriptions.set(key, subscription);
   return subscription;

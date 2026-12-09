@@ -41,7 +41,9 @@ import { MEDIA_FILE_BYTES } from "@agent-duel/arena-service/media"
  *
  * Decisions are replayed from the start of history on every request instead of being stored. History
  * only grows, so each request reaches the same decisions as the one before it. Only the request
- * changes: canonical history keeps every image.
+ * changes: canonical history keeps every image. Core loads the history afresh for every request, so
+ * nothing can be remembered between them either: the replay measures an image by its length and
+ * hashes it only when it may be one removed before, and never reads its bytes otherwise.
  */
 
 // Measured on 2026-11-09 against agentduel.com: a 4,494,157-byte body passes and one byte more gets
@@ -106,8 +108,12 @@ interface Slot {
   readonly wire: number
   readonly name?: string
   readonly user: boolean
+  /** A tool image's name and length: only an image of the same shape can be the same image. */
+  readonly shape?: string
+  /** A tool image's data URL, hashed into `content` only when that is needed. */
+  readonly uri?: string
   /** Identifies a tool image's content, for counting how often the same image was removed. */
-  readonly content?: string
+  content?: string
   decision: Decision
   /** Room an oversized image had, for its note. */
   room?: number
@@ -126,12 +132,17 @@ const MAX_REMOVALS = 2
 
 const isImage = (mime: string) => mime.toLowerCase().startsWith("image/")
 
+// Base64 is ASCII, so its length is its size in bytes, as Core counts it (`model-request.ts`), without
+// a pass over every image of the history on every request.
 const mediaBytes = (part: Extract<ContentPart, { type: "media" }>) => {
   const source = part.media.source
-  if (source.type === "base64") return Buffer.byteLength(source.data)
+  if (source.type === "base64") return source.data.length
   if (source.type === "bytes") return Math.ceil(source.data.byteLength / 3) * 4
   return 0
 }
+
+const BASE64_DATA_URL = /^data:[^,]*;base64,/
+const uriBytes = (uri: string) => (BASE64_DATA_URL.test(uri) ? uri.length : Buffer.byteLength(uri))
 
 const toolContent = (part: ContentPart) =>
   part.type === "tool-result" && part.result.type === "content" ? part.result.value : undefined
@@ -194,39 +205,42 @@ function fixedBytes(message: Message, carriage: MediaCarriage) {
 function slots(message: Message, index: number, carriage: MediaCarriage): Slot[] {
   const user = message.role === "user"
   return message.content.flatMap((part, partIndex): Slot[] => {
-    if (part.type === "media")
-      return isImage(part.media.mediaType)
-        ? [
-            {
-              message: index,
-              part: partIndex,
-              bytes: mediaBytes(part),
-              wire: wireBytes(mediaBytes(part), carriage),
-              name: part.filename,
-              user,
-              decision: "sent",
-            },
-          ]
-        : []
-    return (toolContent(part) ?? []).flatMap((item, itemIndex): Slot[] =>
-      item.type === "file" && isImage(item.mime)
-        ? [
-            {
-              message: index,
-              part: partIndex,
-              item: itemIndex,
-              bytes: Buffer.byteLength(item.uri),
-              wire: wireBytes(Buffer.byteLength(item.uri), carriage),
-              name: item.name,
-              user,
-              content: user ? undefined : `${item.name ?? ""}:${Bun.hash(item.uri).toString(36)}`,
-              decision: "sent",
-            },
-          ]
-        : [],
-    )
+    if (part.type === "media") {
+      if (!isImage(part.media.mediaType)) return []
+      const bytes = mediaBytes(part)
+      return [
+        {
+          message: index,
+          part: partIndex,
+          bytes,
+          wire: wireBytes(bytes, carriage),
+          name: part.filename,
+          user,
+          decision: "sent",
+        },
+      ]
+    }
+    return (toolContent(part) ?? []).flatMap((item, itemIndex): Slot[] => {
+      if (item.type !== "file" || !isImage(item.mime)) return []
+      const bytes = uriBytes(item.uri)
+      return [
+        {
+          message: index,
+          part: partIndex,
+          item: itemIndex,
+          bytes,
+          wire: wireBytes(bytes, carriage),
+          name: item.name,
+          user,
+          ...(user ? {} : { shape: `${item.name ?? ""}:${item.uri.length}`, uri: item.uri }),
+          decision: "sent",
+        },
+      ]
+    })
   })
 }
+
+const contentOf = (slot: Slot) => (slot.content ??= `${slot.name ?? ""}:${Bun.hash(slot.uri ?? "").toString(36)}`)
 
 const megabytes = (bytes: number) => (Math.max(0, bytes) / 1_000_000).toFixed(1)
 
@@ -266,18 +280,28 @@ function decide(request: RequestSize, carriage: MediaCarriage) {
   // Images after this index came from the newest step: the tool results of the latest assistant
   // message, or the user's new message.
   let stepStart = 0
-  const removals = new Map<string, number>()
-  const load = (slots: ReadonlyArray<Slot>): Load =>
-    slots.reduce(
-      (total, slot) =>
-        slot.decision === "sent"
-          ? { wire: total.wire + slot.wire, media: total.media + slot.bytes, images: total.images + 1 }
-          : total,
-      { wire: fixed.wire, media: fixed.media, images: 0 },
-    )
+  // Kept as running totals: summing every image at every assistant message grew with their product.
+  const whole = { wire: 0, media: 0 }
+  const sent: Load = { wire: 0, media: 0, images: 0 }
+  const load = (): Load => ({ wire: fixed.wire + sent.wire, media: fixed.media + sent.media, images: sent.images })
+  const unsend = (slot: Slot, decision: Exclude<Decision, "sent">) => {
+    slot.decision = decision
+    sent.wire -= slot.wire
+    sent.media -= slot.bytes
+    sent.images--
+  }
+  // Removed tool images by shape. Only an image whose shape matches enough of them is hashed, to see
+  // whether it is the same image.
+  const removed = new Map<string, Slot[]>()
+  const exhausted = (slot: Slot) => {
+    const same = slot.shape === undefined ? undefined : removed.get(slot.shape)
+    if (same === undefined || same.length < MAX_REMOVALS) return false
+    const content = contentOf(slot)
+    return same.filter((other) => contentOf(other) === content).length >= MAX_REMOVALS
+  }
 
   const check = () => {
-    const current = load(all)
+    const current = load()
     if (fits(current)) return
     const older = all.slice(0, stepStart).filter((slot) => slot.decision === "sent")
     // Tool images go well under each limit; the user's pasted images only as far as it takes to fit.
@@ -287,11 +311,14 @@ function decide(request: RequestSize, carriage: MediaCarriage) {
       total.images <= UPSTREAM_IMAGES * IMAGE_ROOM_KEPT
     for (const slot of [...older.filter((slot) => !slot.user), ...older.filter((slot) => slot.user)]) {
       if (slot.user ? fits(current) : settled(current)) break
-      slot.decision = "removed"
+      unsend(slot, "removed")
       current.wire -= slot.wire
       current.media -= slot.bytes
       current.images--
-      if (slot.content) removals.set(slot.content, (removals.get(slot.content) ?? 0) + 1)
+      if (slot.shape === undefined) continue
+      const same = removed.get(slot.shape)
+      if (same) same.push(slot)
+      else removed.set(slot.shape, [slot])
     }
     if (fits(current)) return
     // Every older image is gone, so what is left is the newest step: send it in order while it fits.
@@ -304,10 +331,10 @@ function decide(request: RequestSize, carriage: MediaCarriage) {
         continue
       }
       if (fits({ wire: fixed.wire + slot.wire, media: fixed.media + slot.bytes, images: 1 })) {
-        slot.decision = "deferred"
+        unsend(slot, "deferred")
         continue
       }
-      slot.decision = "oversized"
+      unsend(slot, "oversized")
       // By reference only the provider's limit stands in the way, also for a file over the upload
       // cap, which is over that limit too.
       slot.room =
@@ -327,21 +354,27 @@ function decide(request: RequestSize, carriage: MediaCarriage) {
     fixed.wire += bytes.wire
     fixed.media += bytes.media
     for (const slot of slots(message, index, carriage)) {
-      if (slot.content && (removals.get(slot.content) ?? 0) >= MAX_REMOVALS) slot.decision = "exhausted"
+      if (exhausted(slot)) slot.decision = "exhausted"
       else if (carriage !== "local" && slot.bytes > UPSTREAM_IMAGE_BYTES) {
         slot.decision = "oversized"
         slot.overImageLimit = true
       }
       all.push(slot)
+      whole.wire += slot.wire
+      whole.media += slot.bytes
+      if (slot.decision !== "sent") continue
+      sent.wire += slot.wire
+      sent.media += slot.bytes
+      sent.images++
     }
   })
   check()
-  const after = load(all)
+  const after = load()
   return {
     all,
-    before: fixed.wire + all.reduce((sum, slot) => sum + slot.wire, 0),
+    before: fixed.wire + whole.wire,
     after: after.wire,
-    mediaBefore: fixed.media + all.reduce((sum, slot) => sum + slot.bytes, 0),
+    mediaBefore: fixed.media + whole.media,
     mediaAfter: after.media,
   }
 }

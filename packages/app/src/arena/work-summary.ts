@@ -168,19 +168,19 @@ const ANSWER_MIN_CHARS = 300;
 const ANSWER_CLOSING_RATIO = 3;
 const ANSWER_MAX_WORK_AFTER = 5;
 
+function segmentIsTextUpdate(segment: ArenaActivitySegment): boolean {
+  return segment.content !== null && partIsTextUpdate(segment.content.part);
+}
+
 function segmentTextLength(segment: ArenaActivitySegment): number {
   const text = asRecord(segment.content?.part)?.text;
   return typeof text === "string" ? text.trim().length : 0;
 }
 
-/** Work steps between a segment's text and the text at `to`, leaving out work done before it. */
-function workAfter(segments: readonly ArenaActivitySegment[], from: number, to: number): number {
+function countWork(entries: readonly ArenaActivityPart[], from: number, to: number): number {
   let count = 0;
   for (let index = from; index < to; index += 1) {
-    const segment = segments[index];
-    const trailing =
-      index === from ? segment.trailing.slice(segment.leading ?? 0) : segment.trailing;
-    count += trailing.filter((entry) => arenaPartIsWork(entry.part)).length;
+    if (arenaPartIsWork(entries[index].part)) count += 1;
   }
   return count;
 }
@@ -192,22 +192,36 @@ function workAfter(segments: readonly ArenaActivitySegment[], from: number, to: 
  * judged. Then the longest such text is the answer, and the pane stays open from there.
  */
 function answerSegmentIndex(segments: readonly ArenaActivitySegment[]): number {
-  const texts = segments.flatMap((segment, index) =>
-    segment.content !== null && partIsTextUpdate(segment.content.part) ? [index] : [],
-  );
-  const last = texts.at(-1);
-  if (last === undefined) return -1;
+  let last = segments.length - 1;
+  while (last >= 0 && !segmentIsTextUpdate(segments[last])) last -= 1;
+  if (last < 0) return -1;
   const closing = segmentTextLength(segments[last]);
   let answer = last;
   let answerLength = 0;
-  for (const index of texts.slice(0, -1)) {
-    const length = segmentTextLength(segments[index]);
-    if (length < ANSWER_MIN_CHARS || length < ANSWER_CLOSING_RATIO * closing) continue;
-    if (workAfter(segments, index, last) > ANSWER_MAX_WORK_AFTER) continue;
-    if (length > answerLength) {
-      answer = index;
-      answerLength = length;
+  // Walks back from the closing line, adding up the work between it and each text. A settled pane
+  // works this out on every render, and counting from each long text to the end instead was
+  // quadratic in a long exchange. Once the work passes the limit no earlier text can be the answer.
+  let workBetween = 0;
+  for (let index = last - 1; index >= 0; index -= 1) {
+    const segment = segments[index];
+    const { trailing } = segment;
+    // Work the first text took from above it came before that text.
+    const before = Math.min(segment.leading ?? 0, trailing.length);
+    const after = countWork(trailing, before, trailing.length);
+    if (segmentIsTextUpdate(segment)) {
+      const length = segmentTextLength(segment);
+      const answers =
+        length >= ANSWER_MIN_CHARS &&
+        length >= ANSWER_CLOSING_RATIO * closing &&
+        workBetween + after <= ANSWER_MAX_WORK_AFTER;
+      // The earliest of equally long answers wins.
+      if (answers && length >= answerLength) {
+        answer = index;
+        answerLength = length;
+      }
     }
+    workBetween += after + countWork(trailing, 0, before);
+    if (workBetween > ANSWER_MAX_WORK_AFTER) break;
   }
   return answer;
 }
@@ -348,13 +362,37 @@ export function presentArenaWork({
   return presentArenaTool(current, runState, cwd);
 }
 
+type ArenaToolPresentation = Omit<Extract<ArenaWorkPresentation, { kind: "tool" }>, "active">;
+
+// Every packet renders every row of the pane whose run it changed again. A packet replaces the part
+// objects it changes and never edits one in place (`applyArenaChanges` in the protocol), so what a
+// call shows is worked out once per part object. A part belongs to one run, so one worktree per
+// part is kept.
+const toolPresentations = new WeakMap<object, { cwd?: string; value: ArenaToolPresentation }>();
+
 function presentArenaTool(
   part: unknown,
   runState: ArenaRun["runState"],
   cwd: string | undefined,
 ): ArenaWorkPresentation {
-  const record = asRecord(part) ?? {};
-  const active = arenaWorkPartIsActive(part, runState);
+  // Whether the call runs depends on the run's state too, so it is never kept.
+  return { ...toolPresentation(part, cwd), active: arenaWorkPartIsActive(part, runState) };
+}
+
+function toolPresentation(part: unknown, cwd: string | undefined): ArenaToolPresentation {
+  const record = asRecord(part);
+  if (!record) return deriveToolPresentation({}, cwd);
+  const cached = toolPresentations.get(record);
+  if (cached && cached.cwd === cwd) return cached.value;
+  const value = deriveToolPresentation(record, cwd);
+  toolPresentations.set(record, { cwd, value });
+  return value;
+}
+
+function deriveToolPresentation(
+  record: UnknownRecord,
+  cwd: string | undefined,
+): ArenaToolPresentation {
   const state = asRecord(record.state) ?? {};
   const toolName = typeof record.tool === "string" ? record.tool : "tool";
   const detail = deriveArenaToolCallDetail(toolName, state.input, state.output, cwd);
@@ -377,7 +415,6 @@ function presentArenaTool(
     secondaryLabel: display.summary,
     toolName,
     detail,
-    active,
     failed: status === "failed",
   };
 }
@@ -405,7 +442,18 @@ interface ArenaCountedToolSummary {
 
 type ArenaToolSummary = ArenaFileToolSummary | ArenaCountedToolSummary;
 
+// Kept per part object for the same reason as `toolPresentations`.
+const toolSummaries = new WeakMap<object, ArenaToolSummary>();
+
 function summarizeToolPart(part: UnknownRecord): ArenaToolSummary {
+  const cached = toolSummaries.get(part);
+  if (cached) return cached;
+  const summary = deriveToolSummary(part);
+  toolSummaries.set(part, summary);
+  return summary;
+}
+
+function deriveToolSummary(part: UnknownRecord): ArenaToolSummary {
   const tool = typeof part.tool === "string" ? part.tool : "tool";
   const state = asRecord(part.state);
   const detail = deriveArenaToolCallDetail(tool, state?.input, state?.output);
