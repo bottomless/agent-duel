@@ -7,9 +7,7 @@ import { statfs } from "fs/promises"
  * failed, the side ended in error, and nothing could retry it. The engine now waits for space and
  * saves the side once there is room, and it says before a battle starts when the disk is short.
  *
- * Production saw full disks only on Linux, where a checkout cannot be cloned copy-on-write and
- * every contestant worktree is a real copy. On APFS, btrfs and XFS the ignored content and the
- * host repository are clones; the tracked files are written fresh either way.
+ * A nearly full volume can also prevent Windows starting processes before a write returns ENOSPC.
  */
 
 /**
@@ -84,6 +82,23 @@ export async function freeBytes(path: string) {
     (stats) => Number(stats.bavail) * Number(stats.bsize),
     () => undefined,
   )
+}
+
+// Leave room for Git, SQLite and the OS before starting more processes or making copies.
+export const criticalFreeMiB = 512
+
+export async function criticalVolume(
+  checkout: string,
+  data: string,
+  { system = process.platform === "win32" ? process.env.SystemRoot : undefined, measure = freeBytes } = {},
+) {
+  const volumes = [
+    { name: "project", path: checkout },
+    { name: "Agent Duel data", path: data },
+    ...(system ? [{ name: "Windows system", path: system }] : []),
+  ]
+  const readings = await Promise.all(volumes.map(async (volume) => ({ ...volume, free: await measure(volume.path) })))
+  return readings.find((volume) => volume.free !== undefined && volume.free < criticalFreeMiB * 1024 ** 2)?.name
 }
 
 export * as ArenaDiskSpace from "./disk-space"

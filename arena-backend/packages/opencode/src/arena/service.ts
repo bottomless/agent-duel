@@ -7315,6 +7315,8 @@ export const layer: Layer.Layer<
       return freeBytes >= neededBytes ? undefined : { freeBytes, neededBytes }
     })
 
+    const criticalVolume = (root: string) => Effect.promise(() => ArenaDiskSpace.criticalVolume(root, arenaDirectory()))
+
     const startTurnUnlocked = Effect.fn("Arena.startTurnUnlocked")(function* (
       store: Store,
       id: string,
@@ -7327,7 +7329,6 @@ export const layer: Layer.Layer<
       const prompt = userPrompt.trim()
       if (!prompt && attachments.length === 0) return yield* Effect.fail(new Error("Arena prompt cannot be empty"))
       const build = yield* promise(() => resolveBuildMetadata())
-      const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       const sendStartedAt = Date.now()
       const admissionWaitMs = receivedAt === undefined ? 0 : Math.max(0, sendStartedAt - receivedAt)
       const admittedParticipantID = yield* Effect.try({
@@ -7336,6 +7337,13 @@ export const layer: Layer.Layer<
       })
       const storedChat = yield* promise(() => store.chat(id))
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
+      const lowVolume = yield* criticalVolume(storedChat.repository.root)
+      if (lowVolume) {
+        return yield* Effect.fail(
+          new Error(`The ${lowVolume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`),
+        )
+      }
+      const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))
       }
@@ -9089,6 +9097,7 @@ export const layer: Layer.Layer<
      * is retired, and nothing is returned.
      */
     const buildSpareSlot = Effect.fnUntraced(function* (chat: SlotOwner, target: SpareTarget, name: string) {
+      if (yield* criticalVolume(chat.repository.root)) return
       const { base, manifest, branch } = target
       const commonGitDir = yield* canonicalCommonDir(chat)
       const context = { chatID: chat._id, ...(target.turnID ? { turnID: target.turnID } : {}) }
@@ -9295,6 +9304,7 @@ export const layer: Layer.Layer<
      */
     const prewarmProject = Effect.fn("Arena.prewarmProject")(function* (directory: string) {
       if (!projectSparesEnabled()) return
+      if (yield* criticalVolume(directory)) return
       const store = yield* available()
       const inspected = yield* Effect.exit(withGit(inspectCanonical(directory)))
       if (Exit.isFailure(inspected)) {
@@ -9763,6 +9773,7 @@ export const layer: Layer.Layer<
       // place: its two worktrees are free once the record below replaces it.
       const replaced = existing?.generation === generation && existing.state === "ready" ? existing : undefined
       if (replaced && isWarmPairTrusted(store, chat._id, generation)) return
+      if (yield* criticalVolume(chat.repository.root)) return
       // The turn this work is logged under; the first pair has none.
       const turnID = owner.kind === "turn" ? owner.turn._id : undefined
       const pending = { generation, state: "pending" as const, worktrees: {} }

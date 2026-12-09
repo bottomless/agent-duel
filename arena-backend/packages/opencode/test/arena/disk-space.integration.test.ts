@@ -1,10 +1,11 @@
 // Battles that meet a full disk, through the real routes and a stubbed OpenRouter. It builds its
 // own checkout instead of using the shared fixtures.
 import { $ } from "bun"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { ArenaDiskSpace } from "@/arena/disk-space"
 import { setStoreForTest } from "@/arena/runtime"
 import type { Store } from "@/arena/mongo"
 import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
@@ -163,6 +164,23 @@ test("a battle the disk is short for starts anyway and says how much it needs", 
       () => undefined,
     )
   } finally {
+    router.restore()
+  }
+}, 180_000)
+
+test("a critically low drive refuses a new battle and the same chat can retry after space returns", async () => {
+  const { root, store, router, chatID, sessionID } = await setup()
+  const probe = spyOn(ArenaDiskSpace, "criticalVolume").mockResolvedValue("project")
+  try {
+    await expect(start(store, root, chatID)).rejects.toThrow("The project drive needs at least 512 MiB free")
+    expect(await store.turnsForChat(chatID)).toEqual([])
+    expect((await store.chat(chatID))?.status).toBe("ready")
+    probe.mockResolvedValue(undefined)
+    const turnID = await start(store, root, chatID)
+    await waitForTurn(store, turnID, "awaiting_vote")
+    await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) })
+  } finally {
+    probe.mockRestore()
     router.restore()
   }
 }, 180_000)

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { battleWriteEstimate, isDiskFull, objectBytesFromCount, trackedBytesFromListing } from "@/arena/disk-space"
+import { battleWriteEstimate, criticalVolume, isDiskFull, objectBytesFromCount, trackedBytesFromListing } from "@/arena/disk-space"
 
 describe("isDiskFull", () => {
   test("recognises a full disk from Node, git, SQLite and Windows, however deep the cause", () => {
@@ -53,5 +53,22 @@ describe("battle size", () => {
     expect(battleWriteEstimate({ worktrees: 2, cloned: true, ...sizes })).toBe(200)
     expect(battleWriteEstimate({ worktrees: 3, cloned: false, ...sizes })).toBe(3 * 11_100)
     expect(battleWriteEstimate({ worktrees: 0, cloned: false, ...sizes })).toBe(0)
+  })
+})
+
+describe("critical battle disk space", () => {
+  const floor = 512 * 1024 ** 2
+  const check = (readings: Record<string, number | undefined>) =>
+    criticalVolume("checkout", "arena", { system: "windows", measure: async (path) => readings[path] })
+
+  test("checks project, data and Windows system drives independently", async () => {
+    expect(await check({ checkout: 20 * 1024 ** 2 })).toBe("project")
+    expect(await check({ checkout: floor, arena: 0 })).toBe("Agent Duel data")
+    expect(await check({ checkout: floor, arena: floor, windows: floor - 1 })).toBe("Windows system")
+  })
+
+  test("allows a retry at the reserve and tolerates unavailable measurements", async () => {
+    expect(await check({ checkout: floor, arena: floor })).toBeUndefined()
+    expect(await check({})).toBeUndefined()
   })
 })

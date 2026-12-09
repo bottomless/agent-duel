@@ -2068,9 +2068,13 @@ worktree, and finalize moves the side's refs on from whatever an earlier attempt
 it refused leave a gap marker, written once there is room, and the battle goes on; any other refused
 event write still fails the turn. While either waits, the turn has `waitingForDiskSince` and the app
 says the disk is full. A stop, a resolution or a discard ends the wait, and the side fails as it did
-before. Production saw full disks only on Linux, where every contestant worktree is a real copy.
+before.
 
-Before a battle builds its worktrees, the engine estimates what they will write. Each new worktree
+Below 512 MiB free on the project, Arena data, or Windows system volume, the engine asks the
+user to free space and retry before starting a battle. Background worktree preparation skips its copies. Windows can
+fail to launch Git or terminate the engine before a write reports a full disk.
+
+Before building worktrees, the engine estimates what they will write. Each new worktree
 gets the tracked files fresh, and where the checkout cannot clone, also the object store and the
 copied ignored content. A prepared pair it reuses or refreshes counts as nothing. When the volume
 would keep less than 10 GB, the daemon's low-disk line, the engine first releases other idle chats'
