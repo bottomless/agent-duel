@@ -1,3 +1,4 @@
+import os from "node:os";
 import { app } from "electron";
 import { z } from "zod";
 import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/server";
@@ -6,6 +7,8 @@ import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/
 // process, and the GPU. A dead process's memory is gone by the time its exit is reported, so the
 // last sample before the crash rides along with the current one.
 const SAMPLE_INTERVAL_MS = 30_000;
+// Apple silicon's GPU reports device 0 and no name: it is part of the chip the CPU names.
+const APPLE_VENDOR_ID = 0x106b;
 
 const gpuInfoSchema = z.object({
   gpuDevice: z
@@ -20,10 +23,12 @@ const gpuInfoSchema = z.object({
     )
     .optional(),
 });
+type GpuDevice = NonNullable<z.infer<typeof gpuInfoSchema>["gpuDevice"]>[number];
 
-let gpuLines: string[] = [];
-// Until the GPU process reports, Chromium's feature status reads as software
-// rendering, so a report written that early would blame a GPU that is fine.
+let gpuLines: string[] = ["gpu: not reported yet"];
+// Until the GPU process reports, Chromium's feature status reads as software rendering, so a
+// report written that early would blame a GPU that is fine. Basic GPU info does not wait for that
+// report: on an M4 it arrived 1 ms after ready, and the GPU process reported 29 ms later.
 let gpuReported = false;
 let lastSample: { readonly at: number; readonly processes: string } | null = null;
 
@@ -81,17 +86,49 @@ function describeCommit(): string | null {
   return `${label}: ${kilobytes(memory.swapFree)} free of ${kilobytes(memory.swapTotal)}`;
 }
 
+// Features drawn in software, unavailable, or read back to the CPU (`enabled_readback`). Chromium
+// keeps some off on every machine (`disabled_off`, `disabled_off_ok`), so those are left out.
+function isNotAccelerated(status: string): boolean {
+  return (
+    status.includes("software") || status.startsWith("unavailable") || status.endsWith("readback")
+  );
+}
+
+// GPU compositing says whether the GPU draws the app. A feature that is not accelerated says little
+// by itself: a healthy Linux machine often decodes video in software and has no WebGPU.
 function describeGpuFeatures(): string {
-  const off = Object.entries(app.getGPUFeatureStatus())
-    .filter(([, status]) => typeof status === "string" && !status.startsWith("enabled"))
+  const features = app.getGPUFeatureStatus();
+  const compositing = features.gpu_compositing;
+  const notAccelerated = Object.entries(features)
+    .filter(
+      ([feature, status]) =>
+        feature !== "gpu_compositing" && typeof status === "string" && isNotAccelerated(status),
+    )
     .map(([feature, status]) => `${feature} ${status}`);
-  return off.length > 0 ? `gpu features off: ${off.join(", ")}` : "gpu features: all enabled";
+  const drawing = compositing.startsWith("enabled")
+    ? "hardware accelerated"
+    : `software compositing (gpu_compositing ${compositing})`;
+  return notAccelerated.length > 0
+    ? `gpu features: ${drawing}; not accelerated: ${notAccelerated.join(", ")}`
+    : `gpu features: ${drawing}`;
+}
+
+function gpuHasReported(): boolean {
+  // The report can come before the listener; GPU compositing reads enabled only after it.
+  return gpuReported || app.getGPUFeatureStatus().gpu_compositing.startsWith("enabled");
+}
+
+function gpuName(device: GpuDevice): string | undefined {
+  if (device.deviceString) return device.deviceString;
+  if (device.vendorId === APPLE_VENDOR_ID) return os.cpus()[0]?.model;
+  return undefined;
 }
 
 function describeGpuDevices(info: unknown): string[] {
   const devices = gpuInfoSchema.parse(info).gpuDevice ?? [];
   return devices.map((device) => {
-    const name = device.deviceString ? ` ${device.deviceString}` : "";
+    const deviceName = gpuName(device);
+    const name = deviceName ? ` ${deviceName}` : "";
     const driver = device.driverVersion ? `, driver ${device.driverVersion}` : "";
     const active = device.active ? " (active)" : "";
     return `gpu: ${hex(device.vendorId)}:${hex(device.deviceId)}${name}${driver}${active}`;
@@ -104,11 +141,15 @@ export function startElectronStateSampling(): void {
     void app
       .getGPUInfo("basic")
       .then((info) => {
-        gpuReported = true;
-        gpuLines = describeGpuDevices(info);
+        const lines = describeGpuDevices(info);
+        gpuLines = lines.length > 0 ? lines : ["gpu: no device reported"];
         return undefined;
       })
-      .catch(() => undefined);
+      .catch((error: unknown) => {
+        // Chromium says why, such as GPU access switched off by `--disable-gpu`.
+        const reason = error instanceof Error ? error.message.slice(0, 300) : "unknown error";
+        gpuLines = [`gpu: not read: ${reason}`];
+      });
     app.on("gpu-info-update", () => {
       gpuReported = true;
     });
@@ -140,7 +181,9 @@ export function describeElectronState(now = Date.now()): CrashReportSection {
           : null,
       ),
       ...gpuLines,
-      ...(gpuReported ? attempt(describeGpuFeatures) : ["gpu: not reported yet"]),
+      ...attempt(() =>
+        gpuHasReported() ? describeGpuFeatures() : "gpu features: not reported yet",
+      ),
     ],
   };
 }

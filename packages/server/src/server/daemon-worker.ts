@@ -17,6 +17,7 @@ import {
   recordMarkerStopping,
   releaseRunningMarker,
 } from "./crash-reports/store.js";
+import { startSystemStateSampling } from "./crash-reports/system-state.js";
 
 process.title = "Agent Duel Daemon";
 
@@ -148,6 +149,7 @@ function startCrashReporting(paseoHome: string): void {
     appVersion: version,
     logPath: path.join(paseoHome, "daemon.log"),
   });
+  startSystemStateSampling();
   const previous = claimRunningMarker({ home: paseoHome, name: "daemon", version });
   // Every exit removes it, a fatal one included; only a run that never exited leaves it behind.
   process.on("exit", () => releaseRunningMarker(paseoHome, "daemon"));

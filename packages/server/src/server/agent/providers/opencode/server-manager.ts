@@ -5,6 +5,8 @@ import { stat } from "node:fs/promises";
 import net from "node:net";
 import { createRequire } from "node:module";
 import path from "node:path";
+import type { Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { stripVTControlCharacters } from "node:util";
 import type { Logger } from "pino";
 import type { GetArenaDaemonUrls } from "../../../arena/daemon-urls.js";
@@ -14,6 +16,7 @@ import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import { reportCrash } from "../../../crash-reports/reporter.js";
+import type { CrashInput } from "../../../crash-reports/store.js";
 import {
   createProviderEnv,
   resolveProviderLaunch,
@@ -60,11 +63,49 @@ const OPENCODE_CONTROL_TOKEN_ENV = "PASEO_OPENCODE_CONTROL_TOKEN";
 // How much of the engine's last stderr a crash report carries.
 export const ENGINE_STDERR_TAIL_CHARACTERS = 8_192;
 const ENGINE_STDERR_TAIL_LINES = 40;
+/**
+ * How long the daemon outlives an unexpected engine exit before it records it. Ending the daemon's
+ * process tree (`taskkill /T /F` when a Windows quit cannot stop it over the CLI, or Windows
+ * itself at shut down) can end the engine first, with exit code 1. A daemon ended with it never
+ * records that exit. Stderr the engine wrote just before it ended arrives meanwhile too.
+ */
+export const ENGINE_EXIT_REPORT_DELAY_MS = 2_000;
 
-export function stderrTailLines(tail: string): string[] {
+/** The end of the engine's stderr. `startsMidLine` says the cap cut its first line. */
+interface StderrTail {
+  readonly text: string;
+  readonly startsMidLine: boolean;
+}
+
+/**
+ * Passes a stream's output on as UTF-8 text decoded as one stream: a chunk can end inside a
+ * multi-byte character, and a stream can end inside one.
+ */
+function onDecodedText(stream: Readable | null, onText: (text: string) => void): void {
+  if (!stream) return;
+  const decoder = new StringDecoder("utf8");
+  const pass = (text: string) => {
+    if (text.length > 0) onText(text);
+  };
+  stream.on("data", (data: Buffer) => pass(decoder.write(data)));
+  stream.on("end", () => pass(decoder.end()));
+}
+
+function appendStderrTail(tail: StderrTail, output: string): StderrTail {
+  const text = tail.text + output;
+  const cut = text.length - ENGINE_STDERR_TAIL_CHARACTERS;
+  if (cut <= 0) return { text, startsMidLine: tail.startsMidLine };
+  // The kept tail starts a line only when the character cut just before it ended one.
+  return { text: text.slice(cut), startsMidLine: text[cut - 1] !== "\n" };
+}
+
+/**
+ * The engine's last stderr lines. `startsMidLine` says the cap cut the tail's first line, so that
+ * piece is left out.
+ */
+export function stderrTailLines(tail: string, startsMidLine: boolean): string[] {
   const lines = stripVTControlCharacters(tail).split(/\r?\n/);
-  // A tail cut at its cap starts mid-line. Cut on a line break, its first piece is empty.
-  if (tail.length >= ENGINE_STDERR_TAIL_CHARACTERS) lines.shift();
+  if (startsMidLine) lines.shift();
   return lines.filter((line) => line.trim().length > 0).slice(-ENGINE_STDERR_TAIL_LINES);
 }
 
@@ -683,7 +724,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     let stderrBuffer = "";
     // The end of stderr, where a crashing engine writes its last words; `stderrBuffer` keeps the
     // start for startup errors.
-    let stderrTail = "";
+    let stderrTail: StderrTail = { text: "", startsMidLine: false };
     let stdoutBuffer = "";
     let upgradeDetected = false;
     let backgroundImport = false;
@@ -799,10 +840,9 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         }
       });
 
-      serverProcess.stderr?.on("data", (data: Buffer) => {
-        const output = data.toString();
+      onDecodedText(serverProcess.stderr, (output) => {
         stderrBuffer = appendCapped(stderrBuffer, output);
-        stderrTail = (stderrTail + output).slice(-ENGINE_STDERR_TAIL_CHARACTERS);
+        stderrTail = appendStderrTail(stderrTail, output);
         this.logger.error({ stderr: output.trim() }, "OpenCode server stderr");
       });
 
@@ -827,23 +867,31 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         );
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         if (!server.stopping) {
-          // Its last stderr leads, since the daemon log's tail may have moved past it; what it was
-          // doing is in its own log.
-          reportCrash(
-            {
-              process: "engine",
-              kind: "exit",
-              message: started
-                ? "The battle engine exited unexpectedly"
-                : "The battle engine exited before it was ready",
-              exitCode: code,
-              signal,
-            },
-            {
-              sections: [{ title: "engine stderr", lines: stderrTailLines(stderrTail) }],
+          const crash: CrashInput = {
+            process: "engine",
+            kind: "exit",
+            message: started
+              ? "The battle engine exited unexpectedly"
+              : "The battle engine exited before it was ready",
+            exitCode: code,
+            signal,
+            // The report carries the time of the exit, so it lines up with the logs.
+            occurredAt: Date.now(),
+          };
+          // Unref'd: a daemon on its way out reports nothing for an engine that went first.
+          setTimeout(() => {
+            // Its last stderr leads, since the daemon log's tail may have moved past it; what it
+            // was doing is in its own log.
+            reportCrash(crash, {
+              sections: [
+                {
+                  title: "engine stderr",
+                  lines: stderrTailLines(stderrTail.text, stderrTail.startsMidLine),
+                },
+              ],
               logPaths: [resolveEngineLogPath()],
-            },
-          );
+            });
+          }, ENGINE_EXIT_REPORT_DELAY_MS).unref();
         }
         if (server.arenaRuntimeToken) {
           revokeArenaRuntimeCredentials(server.arenaRuntimeToken);

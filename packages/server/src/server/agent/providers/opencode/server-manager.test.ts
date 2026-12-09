@@ -11,7 +11,11 @@ describe("engine stderr in a crash report", () => {
       "",
     ].join("\r\n");
 
-    expect(stderrTailLines(stderr)).toEqual(["starting", "panic: out of memory", "  at alloc"]);
+    expect(stderrTailLines(stderr, false)).toEqual([
+      "starting",
+      "panic: out of memory",
+      "  at alloc",
+    ]);
   });
 
   it("drops the cut first line of a full tail and keeps the newest forty", () => {
@@ -20,7 +24,7 @@ describe("engine stderr in a crash report", () => {
     // The tail starts inside a line the buffer cut.
     const tail = `${"x".repeat(ENGINE_STDERR_TAIL_CHARACTERS - body.length)}${body}`;
 
-    const kept = stderrTailLines(tail);
+    const kept = stderrTailLines(tail, true);
 
     expect(kept).toHaveLength(40);
     expect(kept.at(-1)).toBe("line 59");
@@ -31,6 +35,17 @@ describe("engine stderr in a crash report", () => {
     const first = "panic: out of memory";
     const tail = `\n${first}\n${"y".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 2)}`;
 
-    expect(stderrTailLines(tail)).toEqual([first, "y".repeat(tail.length - first.length - 2)]);
+    expect(stderrTailLines(tail, true)).toEqual([
+      first,
+      "y".repeat(tail.length - first.length - 2),
+    ]);
+  });
+
+  it("keeps the first line of a stderr exactly as long as the cap, since nothing was cut", () => {
+    const first = "panic: out of memory";
+    const tail = `${first}\n${"z".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 1)}`;
+
+    expect(tail).toHaveLength(ENGINE_STDERR_TAIL_CHARACTERS);
+    expect(stderrTailLines(tail, false).at(0)).toBe(first);
   });
 });
