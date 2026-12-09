@@ -1,6 +1,33 @@
-import { mkdir, readdir, rename, rm } from "fs/promises"
+import { chmod, mkdir, readdir, rename, rm } from "fs/promises"
 import path from "path"
 import { randomUUID } from "crypto"
+
+/**
+ * Clear the read-only flag on every file in a tree, so it can be deleted.
+ *
+ * Git writes its objects read-only. Bun's `rm` deletes those on NTFS but not on a drive without
+ * POSIX delete semantics (FAT32, exFAT), where it fails with EPERM; Node clears the flag itself.
+ * Links are not followed.
+ */
+export async function makeWritable(directory: string): Promise<void> {
+  const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
+  for (const entry of entries) {
+    const child = path.join(directory, entry.name)
+    if (entry.isDirectory()) await makeWritable(child)
+    else if (entry.isFile()) await chmod(child, 0o666).catch(() => undefined)
+  }
+}
+
+/** `rm` of a tree, retried once with its files made writable when Windows refuses with EPERM. */
+export async function removeTree(target: string): Promise<void> {
+  try {
+    await rm(target, { recursive: true, force: true })
+  } catch (error) {
+    if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error
+    await makeWritable(target)
+    await rm(target, { recursive: true, force: true })
+  }
+}
 
 /**
  * Where discarded trees wait to be deleted, relative to the directory they came from.
@@ -51,7 +78,7 @@ export async function sweepTrash(trash: string): Promise<number> {
   const entries = await readdir(trash).catch(() => [] as string[])
   let cleared = 0
   for (const entry of entries) {
-    const removed = await rm(path.join(trash, entry), { recursive: true, force: true }).then(
+    const removed = await removeTree(path.join(trash, entry)).then(
       () => true,
       () => false,
     )

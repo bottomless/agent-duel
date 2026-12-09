@@ -18,6 +18,19 @@ afterEach(() => {
   delete process.env[UNOWNED]
 })
 
+// The new worktree's instance still boots in the background when the test ends, and Windows
+// refuses to remove a folder a process has open.
+async function removeRetrying(directory: string) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await rm(directory, { recursive: true, force: true })
+    } catch (error) {
+      if (attempt >= 50 || (error as NodeJS.ErrnoException).code !== "EBUSY") throw error
+      await Bun.sleep(100)
+    }
+  }
+}
+
 async function project() {
   const directory = await mkdtemp(path.join(tmpdir(), "unowned-drive-")).then(realpath)
   await $`git init -q`.cwd(directory).quiet()
@@ -33,7 +46,7 @@ test("a contestant worktree is built in a project on a drive that records no own
   })
   await Effect.gen(function* () {
     const directory = yield* Effect.acquireRelease(Effect.promise(project), (dir) =>
-      Effect.promise(() => rm(dir, { recursive: true, force: true })),
+      Effect.promise(() => removeRetrying(dir)),
     )
     const head = yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(directory).quiet().text())
     process.env[UNOWNED] = "1"
