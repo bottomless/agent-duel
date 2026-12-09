@@ -32,7 +32,7 @@ afterEach(() => {
 });
 
 describe("crash report store", () => {
-  it("records a crash with the end of the log and keeps it until it is removed", () => {
+  it("records a crash with the system state and the end of the log, and keeps it until it is removed", () => {
     const logPath = path.join(home, "daemon.log");
     writeFileSync(logPath, Array.from({ length: 250 }, (_, index) => `line ${index}`).join("\n"));
 
@@ -49,9 +49,13 @@ describe("crash report store", () => {
       exitCode: 1,
       signal: null,
     });
-    expect(report?.logTail).toHaveLength(200);
-    expect(report?.logTail.at(0)).toBe("line 50");
-    expect(report?.logTail.at(-1)).toBe("line 249");
+    const tail = report?.logTail ?? [];
+    expect(tail).toHaveLength(200);
+    expect(tail.slice(0, 2)).toEqual(["==> system <==", "exit code 1"]);
+    expect(tail).toContainEqual(expect.stringMatching(/^disk free: /));
+    const log = tail.indexOf("==> daemon.log <==");
+    expect(tail.slice(log + 1, log + 2)).toEqual([`line ${250 - (199 - log)}`]);
+    expect(tail.at(-1)).toBe("line 249");
     expect(pendingCrashReports(home).map((pending) => pending.id)).toEqual([report?.id]);
 
     removeCrashReport(home, report!.id);
@@ -78,15 +82,85 @@ describe("crash report store", () => {
     });
 
     const tail = report?.logTail ?? [];
-    expect(tail).toHaveLength(200);
-    expect(tail.slice(0, 2)).toEqual(["==> daemon.log <==", "daemon 51"]);
-    expect(tail.slice(99, 102)).toEqual(["daemon 149", "==> engine.log <==", "engine 51"]);
-    expect(tail.at(-1)).toBe("engine 149");
+    const daemon = tail.indexOf("==> daemon.log <==");
+    const engine = tail.indexOf("==> engine.log <==");
+    const share = engine - daemon - 1;
+    expect(daemon).toBeGreaterThan(0);
+    expect(tail.slice(daemon + 1, engine)).toEqual(
+      Array.from({ length: share }, (_, index) => `daemon ${150 - share + index}`),
+    );
+    expect(tail.slice(engine + 1)).toEqual(
+      Array.from({ length: share }, (_, index) => `engine ${150 - share + index}`),
+    );
+    expect(tail.length).toBeLessThanOrEqual(200);
+  });
+
+  it("puts the caller's sections after the system state and before the logs", () => {
+    const logPath = path.join(home, "daemon.log");
+    writeFileSync(logPath, "daemon line\n");
+
+    const report = recordCrashReport({
+      home,
+      crash: { process: "engine", kind: "exit", message: "The battle engine exited", exitCode: 1 },
+      appVersion: null,
+      logPaths: [logPath],
+      sections: [
+        { title: "engine stderr", lines: ["panic: out of memory"] },
+        { title: "empty", lines: [] },
+      ],
+    });
+
+    const tail = report?.logTail ?? [];
+    expect(tail.slice(-4)).toEqual([
+      "==> engine stderr <==",
+      "panic: out of memory",
+      "==> daemon.log <==",
+      "daemon line",
+    ]);
+    expect(tail).not.toContain("==> empty <==");
+  });
+
+  it("keeps only the newest of the daemon's periodic runtime metrics", () => {
+    const logPath = path.join(home, "daemon.log");
+    const metrics = (index: number) =>
+      `{"level":30,"memory":{"rss":${index}},"msg":"ws_runtime_metrics"}`;
+    writeFileSync(
+      logPath,
+      [metrics(1), "first", metrics(2), "second", metrics(3), "third"].join("\n"),
+    );
+
+    expect(readLogTail(logPath)).toEqual(["first", "second", metrics(3), "third"]);
+  });
+
+  it("keeps only the newest of the desktop's update checks, with each one's object lines", () => {
+    const logPath = path.join(home, "main.log");
+    const check = (time: string) => [
+      `[2026-12-06 ${time}.894] [info]  [auto-updater] check started {`,
+      "  currentVersion: '0.4.0-beta.28',",
+      "  intent: 'automatic'",
+      "}",
+      `[2026-12-06 ${time}.950] [info]  [auto-updater] check completed {`,
+      "  hasUpdate: false,",
+      "  errorMessage: null",
+      "}",
+    ];
+    const opened = [
+      "[2026-12-06 14:20:01.000] [info]  [browser-webview] registered {",
+      "  webContentsId: 3,",
+      "  registeredBrowserIds: [ 'f06b3530' ]",
+      "}",
+    ];
+    writeFileSync(
+      logPath,
+      [...check("14:14:08"), ...opened, ...check("14:44:08"), ...check("15:14:08")].join("\n"),
+    );
+
+    expect(readLogTail(logPath)).toEqual([...opened, ...check("15:14:08")]);
   });
 
   it("drops the partial first line of a log it reads from the middle", () => {
     const logPath = path.join(home, "daemon.log");
-    writeFileSync(logPath, `${"x".repeat(300 * 1024)}\nwhole line\n`);
+    writeFileSync(logPath, `${"x".repeat(1100 * 1024)}\nwhole line\n`);
 
     expect(readLogTail(logPath)).toEqual(["whole line"]);
   });

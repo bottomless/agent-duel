@@ -156,6 +156,15 @@ The daemon password and account session are separate credentials; a remote clien
   session is installed and the control plane has it. A control plane that does not accept that
   source answers 400 and the reports keep waiting, so deploy it before a release that sends them.
   The code is in `packages/server/src/server/crash-reports/`.
+- A report carries what it found in the feedback context's `log` lines, since the crash schema is
+  strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
+  the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
+  then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
+  grow its page file, and every process that asks for memory then fails at once. The desktop log is
+  in local time and the daemon's in UTC, so the report records the UTC offset. Entries a process
+  logs on a timer would fill a tail in a quiet hour, so a tail keeps only the newest of each
+  (`store.ts`). Name a disk by what the app keeps on it, never by its path. A report recorded on the
+  next start, such as an unclean shutdown, describes that start.
 - The daemon reports the same crash once a day and counts the repeats into the next report
   (`reporter.ts`). The last report's time is kept in `crash-reports/repeats.state`, so a
   restarted app does not report it again. An engine that cannot start fails on every try, and the activity poll asks for
