@@ -143,6 +143,54 @@ it("does not hydrate before application is ready or without an applied winner", 
   expect(calls).toBe(2);
 });
 
+it("hydrates a winner parked on a review once its transcript is copied", async () => {
+  // The engine finishes the graft before it parks the apply on a review and hands the chat back,
+  // so the battle's prompt and kept answer are in the session while the review stands.
+  const parked = (copied: boolean) => {
+    const item = {
+      ...turn("turn-2", 1),
+      state: "application_failed",
+      canonicalUserMessageID: "msg_2",
+      ...(copied ? { canonicalLastMessageID: "msg_3" } : {}),
+    };
+    const state = snapshot(2, [turn("turn-1", 0), item]);
+    state.chat.status = "battle_active";
+    state.turn = {
+      ...item,
+      prompt: "Change the summary",
+      baseSHA: "same-sha",
+      comparisonState: "complete",
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: false,
+      canResumeBattle: false,
+      canRetry: false,
+      canRetryResolution: true,
+      revealed: true,
+    } as NonNullable<typeof state.turn>;
+    return state;
+  };
+  const owner = {};
+  let calls = 0;
+  const hydrate = async () => {
+    calls++;
+  };
+  // The previous winner is already in the chat.
+  await hydrateArenaWinner(owner, snapshot(), hydrate, WAIT);
+  expect(calls).toBe(1);
+  await hydrateArenaWinner(owner, parked(false), hydrate, WAIT);
+  expect(calls).toBe(1);
+  await hydrateArenaWinner(owner, parked(true), hydrate, WAIT);
+  expect(calls).toBe(2);
+  // Settling the review does not copy the transcript again.
+  const settled = parked(true);
+  settled.chat.status = "ready";
+  settled.history[1] = { ...settled.history[1], state: "complete" };
+  settled.turn = undefined;
+  await hydrateArenaWinner(owner, settled, hydrate, WAIT);
+  expect(calls).toBe(2);
+});
+
 it("loads a newer winner after the previous hydration fails", async () => {
   const owner = {};
   const error = new Error("old history unavailable");

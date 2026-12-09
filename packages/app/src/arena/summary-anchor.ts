@@ -229,6 +229,21 @@ export function arenaKeptAnswerRowIds(
 }
 
 /**
+ * The rows the battle on screen draws itself: its prompt and its kept answer. A winner parked on a
+ * review is in the chat while the review stands, and answering brings the panes back to apply it,
+ * so without this the prompt and the answer drew twice until the turn completed.
+ */
+export function arenaOnScreenBattleRowIds(
+  item: ArenaHistoryItem | undefined,
+  stream: ArenaPresentedStream,
+): Set<string> {
+  if (!item?.canonicalUserMessageID) return new Set();
+  const prompt = arenaSummaryAnchor(item, orderArenaChat([...stream.tail, ...stream.head]));
+  if (!prompt) return new Set();
+  return new Set([prompt, ...arenaKeptAnswerRowIds(item, stream)]);
+}
+
+/**
  * The prompts that start a turn: every prompt in the chat, battles' and plain turns' alike, except
  * the replies sent inside a battle, which belong to that battle's turn (`arenaKeptAnswerRowIds`).
  * The chat draws its turn rule above each of them after its first row.

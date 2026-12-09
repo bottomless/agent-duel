@@ -35,6 +35,7 @@ import {
 import { comparisonDiff, threeWayFile } from "./review-fixtures.test-helpers";
 import {
   arenaKeptAnswerRowIds,
+  arenaOnScreenBattleRowIds,
   arenaSummaryAnchor,
   arenaSummaryAnchors,
   arenaTurnFollowedUp,
@@ -335,6 +336,25 @@ describe("a battle with replies sent inside it", () => {
   it("anchors a turn grafted without the bound at its own prompt too", () => {
     const { canonicalLastMessageID: _omitted, ...older } = battle;
     expect(arenaSummaryAnchor(older, battleRows)).toBe("msg_0100");
+  });
+
+  it("leaves the prompt and kept answer to the battle on screen once they are in the chat", () => {
+    // A winner parked on a review is in the chat before an answer brings its panes back.
+    const stream = { tail: [...battleRows, ...later], head: [] };
+    expect([...arenaOnScreenBattleRowIds(battle, stream)]).toEqual([
+      "msg_0100",
+      "answer-1",
+      "msg_0120",
+      "answer-2",
+      "tool-2",
+      "msg_0150",
+      "answer-3",
+    ]);
+    // Before the graft lands, the battle draws its own prompt and the chat has nothing of it.
+    expect(arenaOnScreenBattleRowIds(battle, { tail: later, head: [] }).size).toBe(0);
+    const { canonicalUserMessageID: _none, ...ungrafted } = battle;
+    expect(arenaOnScreenBattleRowIds(ungrafted, stream).size).toBe(0);
+    expect(arenaOnScreenBattleRowIds(undefined, stream).size).toBe(0);
   });
 });
 
