@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtempSync, realpathSync, rmSync } from "fs"
+import { spawnSync } from "child_process"
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
-import { safeDirectory } from "@opencode/core/util/git-safe-directory"
+import { safeDirectory, safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 
 describe("Git safe.directory", () => {
   test("names the directory as git resolves it", () => {
@@ -18,5 +19,33 @@ describe("Git safe.directory", () => {
 
   test("adds nothing without a directory", () => {
     expect(safeDirectory(undefined)).toEqual([])
+  })
+
+  // What a contestant's shell gets: git there runs from commands the engine does not build.
+  test("trusts a repository for git a shell runs, after config the environment already holds", () => {
+    const directory = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), "safe-directory-env-")))
+    try {
+      const run = (args: string[], env: Record<string, string | undefined>) =>
+        spawnSync("git", args, { cwd: directory, env: { ...process.env, ...env }, encoding: "utf8" })
+      run(["init", "-q"], {})
+      const unowned = { GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }
+      const held = { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "qa.marker", GIT_CONFIG_VALUE_0: "kept" }
+      const env = { ...unowned, ...held, ...safeDirectoryEnv(directory, held) }
+
+      expect(env.GIT_CONFIG_COUNT).toBe("2")
+      expect(run(["rev-parse", "--is-inside-work-tree"], unowned).stderr).toContain("dubious ownership")
+      expect(run(["rev-parse", "--is-inside-work-tree"], env).stdout.trim()).toBe("true")
+      expect(run(["config", "qa.marker"], env).stdout.trim()).toBe("kept")
+      // A subfolder finds the repository above it, which stays refused.
+      mkdirSync(path.join(directory, "inside"))
+      const inside = spawnSync("git", ["rev-parse", "--is-inside-work-tree"], {
+        cwd: path.join(directory, "inside"),
+        env: { ...process.env, ...unowned, ...safeDirectoryEnv(path.join(directory, "inside"), {}) },
+        encoding: "utf8",
+      })
+      expect(inside.stderr).toContain("dubious ownership")
+    } finally {
+      rmSync(directory, { recursive: true, force: true })
+    }
   })
 })

@@ -22,6 +22,21 @@ export function safeDirectory(cwd: string | undefined): string[] {
 }
 
 /**
+ * The same trust for git commands a shell runs, which the engine does not build: config entries
+ * from `GIT_CONFIG_COUNT` count as the command line. Appended after any the environment already
+ * holds, so those keep their meaning.
+ */
+export function safeDirectoryEnv(directory: string, env: Record<string, string | undefined>) {
+  const count = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10)
+  const index = Number.isSafeInteger(count) && count > 0 ? count : 0
+  return {
+    GIT_CONFIG_COUNT: String(index + 1),
+    [`GIT_CONFIG_KEY_${index}`]: "safe.directory",
+    [`GIT_CONFIG_VALUE_${index}`]: gitPath(directory),
+  }
+}
+
+/**
  * The path as git compares it before 2.46, which matched the value as written: resolved through
  * links, as git resolves the repository it found, and with `/` on Windows, as git writes it there.
  */

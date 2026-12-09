@@ -34,6 +34,7 @@ import {
 } from "./request"
 import { ArenaPorts } from "../ports"
 import { ArenaEngineSandbox, previewEnvironment } from "./sandbox"
+import { safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 import type { ToolExecutionGate } from "./gate"
 import { getArenaAutoAccept } from "./auto-accept"
 import { askOutsideProject, isTrusted, shellOutsideDirectories } from "./outside-project"
@@ -669,6 +670,9 @@ function install(context: Context, options: InstalledOptions) {
         const assignment = options.assignments.assignments.get(sessionID)
         const owner = assignment?.telemetry ? assignment.rootSessionID : sessionID
         Object.assign(event.env, options.previewEnvironment?.(owner, event.cwd) ?? previewEnvironment(owner))
+        // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
+        // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
+        Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
         if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()
