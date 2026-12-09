@@ -18,6 +18,7 @@ import {
   autoUpdater as electronAutoUpdater,
   BrowserWindow,
   Menu,
+  dialog,
   ipcMain,
   nativeImage,
   net,
@@ -44,6 +45,7 @@ import {
   setupDragDropPrevention,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import { createRunningWork, registerRunningWork } from "./window/running-work.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
@@ -101,6 +103,7 @@ import {
   createQuitLifecycle,
   registerExternalQuitSignals,
   stopDesktopManagedDaemonOnQuitIfNeeded,
+  type RunningWorkQuitChoice,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
 import { startCrashReporting } from "./crash-reports.js";
@@ -999,6 +1002,7 @@ async function bootstrap(): Promise<void> {
   });
   registerDaemonManager();
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
+  registerRunningWork(runningWork);
   registerDialogHandlers();
   registerNotificationHandlers();
   const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
@@ -1064,6 +1068,27 @@ function showDaemonShutdownDialog(): void {
   }
 }
 
+const runningWork = createRunningWork();
+
+async function askAboutRunningWork(): Promise<RunningWorkQuitChoice> {
+  const options: Electron.MessageBoxOptions = {
+    type: "question",
+    message: "Agents are still working",
+    detail:
+      "Keep them running in the background and Agent Duel shows their results when you open it again. Stop them and they end as interrupted.",
+    buttons: ["Keep running", "Stop and quit"],
+    defaultId: 0,
+    // Escape keeps the work: losing it is the choice that cannot be undone.
+    cancelId: 0,
+    noLink: true,
+  };
+  const parent = BrowserWindow.getFocusedWindow();
+  const { response } = parent
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options);
+  return response === 1 ? "stop" : "keep-running";
+}
+
 const quitLifecycle = createQuitLifecycle({
   app,
   closeTransportSessions: closeAllTransportSessions,
@@ -1071,6 +1096,8 @@ const quitLifecycle = createQuitLifecycle({
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
       isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
+      hasRunningWork: () => runningWork.hasRunningWork(),
+      askAboutRunningWork,
       stopDaemon: () => stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,
     }),

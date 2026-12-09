@@ -99,6 +99,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       },
       setBadgeEntries: (entries: Record<string, string>) =>
         ipcRenderer.invoke("paseo:window:setBadgeEntries", entries),
+      setRunningWork: (running: boolean) =>
+        ipcRenderer.invoke("paseo:window:setRunningWork", running),
     }),
   },
   dialog: {

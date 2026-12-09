@@ -2088,7 +2088,9 @@ before resolution aborts the battle at once (`abortUnresolved` in `arena/service
 sides are cancelled and settled, so no pane keeps reading as working, its worktrees go, and the chat
 is ready again. A turn startup finds in `creation_failed`, because the previous process stopped
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
-pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle.
+pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle. Quitting the
+desktop stops its daemon, so a quit while an agent or a side is working asks first; Keep running
+leaves the daemon to finish, and the next launch takes it over (`quit-lifecycle.ts` in desktop).
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
 tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
@@ -2473,7 +2475,7 @@ Background import does not extend startup or send deadlines. Old-table removal w
 
 If recovery needs a new migration, stop the app **and its daemon** before preserving the affected
 home's current engine database, `arena/arena.sqlite`, their WAL and SHM files, and `arena/artifacts/`.
-Quitting alone can leave the daemon running when Keep running after quit is on. Never delete a WAL:
+Quitting alone can leave the daemon running, when the quit kept running work. Never delete a WAL:
 after a crash, it can hold committed tables and turns that have not reached the main file.
 Keep using 2.0 while recovery is investigated; recreating a `session` table does not make 1.x safe.
 

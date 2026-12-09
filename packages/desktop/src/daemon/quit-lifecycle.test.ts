@@ -6,6 +6,7 @@ import {
   registerExternalQuitSignals,
   shouldStopDesktopManagedDaemonOnQuit,
   stopDesktopManagedDaemonOnQuitIfNeeded,
+  type DaemonQuitOutcome,
 } from "./quit-lifecycle";
 
 const SETTINGS_STOP_ON_QUIT = DEFAULT_DESKTOP_SETTINGS;
@@ -63,6 +64,8 @@ describe("quit-lifecycle", () => {
         events.push("inspect");
         return true;
       },
+      hasRunningWork: () => true,
+      askAboutRunningWork: async () => "stop",
       stopDaemon: async () => {
         events.push("stop");
       },
@@ -71,7 +74,7 @@ describe("quit-lifecycle", () => {
       },
     });
 
-    expect(stopped).toBe(false);
+    expect(stopped).toBe("left");
     expect(events).toEqual([]);
   });
 
@@ -81,6 +84,8 @@ describe("quit-lifecycle", () => {
     const stopped = await stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
       isDesktopManagedDaemonRunning: () => false,
+      hasRunningWork: () => true,
+      askAboutRunningWork: async () => "stop",
       stopDaemon: async () => {
         events.push("stop");
       },
@@ -89,7 +94,7 @@ describe("quit-lifecycle", () => {
       },
     });
 
-    expect(stopped).toBe(false);
+    expect(stopped).toBe("left");
     expect(events).toEqual([]);
   });
 
@@ -99,6 +104,11 @@ describe("quit-lifecycle", () => {
     const stopped = await stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
       isDesktopManagedDaemonRunning: () => true,
+      hasRunningWork: () => false,
+      askAboutRunningWork: async () => {
+        events.push("ask");
+        return "keep-running";
+      },
       stopDaemon: async () => {
         events.push("stop");
       },
@@ -107,12 +117,60 @@ describe("quit-lifecycle", () => {
       },
     });
 
-    expect(stopped).toBe(true);
+    expect(stopped).toBe("stopped");
     expect(events).toEqual(["feedback", "stop"]);
   });
 
+  it("asks before stopping a daemon with running work, and keeps it when asked to", async () => {
+    for (const [choice, outcome, expected] of [
+      ["keep-running", "kept", ["ask"]],
+      ["stop", "stopped", ["ask", "feedback", "stop"]],
+    ] as const) {
+      const events: string[] = [];
+      const result = await stopDesktopManagedDaemonOnQuitIfNeeded({
+        settingsStore: { get: async () => SETTINGS_STOP_ON_QUIT },
+        isDesktopManagedDaemonRunning: () => true,
+        hasRunningWork: () => true,
+        askAboutRunningWork: async () => {
+          events.push("ask");
+          return choice;
+        },
+        stopDaemon: async () => {
+          events.push("stop");
+        },
+        showShutdownFeedback: () => {
+          events.push("feedback");
+        },
+      });
+
+      expect(result).toBe(outcome);
+      expect(events).toEqual(expected);
+    }
+  });
+
+  it("exits without installing an update when the daemon was kept for running work", async () => {
+    const events: string[] = [];
+    const quitLifecycle = createQuitLifecycle({
+      app: { exit: (code) => events.push(`exit:${code}`) },
+      closeTransportSessions: () => {},
+      stopDesktopManagedDaemonIfNeeded: async () => "kept",
+      installAppUpdateOnQuit: async () => {
+        events.push("install-update");
+        return true;
+      },
+      createUpdateDeadlineSignal: () => new AbortController().signal,
+      onStopError: () => {},
+      onUpdateError: () => {},
+    });
+
+    quitLifecycle.handleBeforeQuit({ preventDefault: () => {} });
+    await waitForQuitLifecycle();
+
+    expect(events).toEqual(["exit:0"]);
+  });
+
   it("revalidates updates after daemon shutdown before exiting", async () => {
-    const stopDecision = deferred<boolean>();
+    const stopDecision = deferred<DaemonQuitOutcome>();
     const updateDecision = deferred<boolean>();
     const events: string[] = [];
 
@@ -145,7 +203,7 @@ describe("quit-lifecycle", () => {
     expect(events).toEqual(["close-transports", "prevent-default"]);
 
     events.push("daemon-stopped");
-    stopDecision.resolve(false);
+    stopDecision.resolve("stopped");
     await waitForQuitLifecycle();
 
     expect(events).toEqual(["close-transports", "prevent-default", "daemon-stopped"]);
@@ -177,7 +235,7 @@ describe("quit-lifecycle", () => {
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
       closeTransportSessions: () => {},
-      stopDesktopManagedDaemonIfNeeded: async () => false,
+      stopDesktopManagedDaemonIfNeeded: async () => "left",
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () => new AbortController().signal,
       onStopError: () => {},
@@ -198,7 +256,7 @@ describe("quit-lifecycle", () => {
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
       closeTransportSessions: () => {},
-      stopDesktopManagedDaemonIfNeeded: async () => false,
+      stopDesktopManagedDaemonIfNeeded: async () => "left",
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () => new AbortController().signal,
       onStopError: () => {},
@@ -222,7 +280,7 @@ describe("quit-lifecycle", () => {
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
       closeTransportSessions: () => {},
-      stopDesktopManagedDaemonIfNeeded: async () => false,
+      stopDesktopManagedDaemonIfNeeded: async () => "left",
       installAppUpdateOnQuit: async () => true,
       createUpdateDeadlineSignal: () =>
         deadlineCount++ === 0 ? revalidationDeadline.signal : handoffDeadline.signal,
@@ -245,7 +303,7 @@ describe("quit-lifecycle", () => {
       closeTransportSessions: () => events.push("close-transports"),
       stopDesktopManagedDaemonIfNeeded: async () => {
         events.push("stop-daemon");
-        return false;
+        return "left";
       },
       installAppUpdateOnQuit: async () => {
         events.push("revalidate-update");
@@ -271,7 +329,7 @@ describe("quit-lifecycle", () => {
     const quitLifecycle = createQuitLifecycle({
       app: { exit: (code) => exits.push(code) },
       closeTransportSessions: () => {},
-      stopDesktopManagedDaemonIfNeeded: async () => false,
+      stopDesktopManagedDaemonIfNeeded: async () => "left",
       installAppUpdateOnQuit: () => updateDecision.promise,
       createUpdateDeadlineSignal: () => deadline.signal,
       onStopError: () => {},
