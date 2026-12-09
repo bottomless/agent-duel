@@ -129,7 +129,7 @@ export const fr: TranslationResources = {
     voteToContinue: "Votez pour continuer",
     reviewAnswers: "Examiner les réponses",
     battleSpendLimit:
-      "Cette bataille a atteint sa limite de 200 USD. Votez pour continuer la discussion.",
+      "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
     battleFollowUpLimit:
       "Votre budget de relance des batailles est épuisé. Votez pour continuer la discussion.",
     actionFailed: "Échec de l’action de bataille",

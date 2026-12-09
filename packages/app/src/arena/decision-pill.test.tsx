@@ -545,7 +545,7 @@ describe("ArenaDecisionBar spending limit", () => {
       "battle_follow_up_limit",
       "You’ve used your battle follow-up allowance. Vote to continue the chat.",
     ],
-    ["battle_spend_limit", "This battle reached its $200 limit. Vote to continue the chat."],
+    ["battle_spend_limit", "This battle reached its spending limit. Vote to continue the chat."],
   ] as const)(
     "opens once voting is ready for %s and keeps the bottom notice after dismissal",
     (limit, message) => {

@@ -118,7 +118,7 @@ export const en = {
     tieSideApplied: "{{side}}'s changes applied",
     voteToContinue: "Vote to continue",
     reviewAnswers: "Review answers",
-    battleSpendLimit: "This battle reached its $200 limit. Vote to continue the chat.",
+    battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit: "You’ve used your battle follow-up allowance. Vote to continue the chat.",
     actionFailed: "Battle action failed",
     trunkUnavailable: "Trunk unavailable",

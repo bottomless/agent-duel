@@ -123,7 +123,7 @@ export const ja: TranslationResources = {
     tieSideApplied: "{{side}}の変更を適用",
     voteToContinue: "投票して続ける",
     reviewAnswers: "回答を確認",
-    battleSpendLimit: "このバトルは上限の200ドルに達しました。投票してチャットを続けてください。",
+    battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
       "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
     actionFailed: "バトル操作に失敗しました",

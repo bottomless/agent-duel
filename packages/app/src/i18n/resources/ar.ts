@@ -120,7 +120,7 @@ export const ar: TranslationResources = {
     tieSideApplied: "طُبّقت تغييرات {{side}}",
     voteToContinue: "صوّت للمتابعة",
     reviewAnswers: "مراجعة الإجابات",
-    battleSpendLimit: "وصلت هذه المعركة إلى حد 200 دولار. صوّت لمتابعة المحادثة.",
+    battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
     battleFollowUpLimit: "استنفدت رصيد متابعات المعارك. صوّت لمتابعة المحادثة.",
     actionFailed: "فشل إجراء المعركة",
     trunkUnavailable: "الجذع غير متاح",
