@@ -35,7 +35,7 @@ export type GetDirectorySuggestions = (input: {
   query: string;
   cwd: string;
   includeFiles: true;
-  includeDirectories: false;
+  includeDirectories: boolean;
   matchMode: "suffix";
   limit: number;
 }) => Promise<DirectorySuggestionResult>;
@@ -60,6 +60,10 @@ export interface FetchDaemonResolutionInput {
   target: InlinePathTarget;
   workspaceRoot?: string;
   getDirectorySuggestions: GetDirectorySuggestions;
+  // Bare names from inline-code and linkified text can equally name a folder the
+  // agent listed. Nested-file fallback (resolveMissingNestedRelativeFile) leaves
+  // this off: a missing file never resolves to a directory.
+  includeDirectories?: boolean;
 }
 
 export class UnresolvedFileLinkError extends Error {
@@ -75,6 +79,7 @@ export async function fetchDaemonResolution({
   target,
   workspaceRoot,
   getDirectorySuggestions,
+  includeDirectories = false,
 }: FetchDaemonResolutionInput): Promise<InlinePathTarget> {
   const trimmedRoot = workspaceRoot?.trim();
   if (!trimmedRoot) {
@@ -87,7 +92,7 @@ export async function fetchDaemonResolution({
       query: ambiguousQuery,
       cwd: trimmedRoot,
       includeFiles: true,
-      includeDirectories: false,
+      includeDirectories,
       matchMode: "suffix",
       limit: 1,
     });
@@ -95,7 +100,9 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
-  const match = suggestions.entries.find((entry) => entry.kind === "file");
+  const match = suggestions.entries.find(
+    (entry) => entry.kind === "file" || (includeDirectories && entry.kind === "directory"),
+  );
   if (!match || suggestions.error) {
     throw new UnresolvedFileLinkError(token);
   }

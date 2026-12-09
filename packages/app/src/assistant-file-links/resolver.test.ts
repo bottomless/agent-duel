@@ -423,6 +423,62 @@ describe("fetchDaemonResolution", () => {
       }),
     ).rejects.toEqual(new UnresolvedFileLinkError("dumm.md"));
   });
+
+  // Issue #362: a bare folder name from inline code or linkified text (see
+  // isAmbiguousWorkspaceCandidate) reaches this suffix lookup. Without
+  // includeDirectories it could only ever match a same-named *file*, so a real
+  // folder either found nothing or matched an unrelated file and failed to open
+  // with "Requested path is not a file".
+  it("resolves a bare name to a matching directory when includeDirectories is set", async () => {
+    const { getDirectorySuggestions, searches } = suggestionsFromMap({
+      "I0-451": [{ path: "I0-451", kind: "directory" }],
+    });
+
+    const result = await fetchDaemonResolution({
+      ambiguousQuery: "I0-451",
+      token: "I0-451",
+      target: {
+        raw: "I0-451",
+        path: "/Users/test/project/I0-451",
+        lineStart: undefined,
+        lineEnd: undefined,
+      },
+      workspaceRoot: "/Users/test/project",
+      getDirectorySuggestions,
+      includeDirectories: true,
+    });
+
+    expect(searches).toEqual([
+      { query: "I0-451", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
+    ]);
+    expect(result).toEqual({
+      raw: "I0-451",
+      path: "/Users/test/project/I0-451",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+  });
+
+  it("ignores a directory match when includeDirectories is not set", async () => {
+    const { getDirectorySuggestions } = suggestionsFromMap({
+      "I0-451": [{ path: "I0-451", kind: "directory" }],
+    });
+
+    await expect(
+      fetchDaemonResolution({
+        ambiguousQuery: "I0-451",
+        token: "I0-451",
+        target: {
+          raw: "I0-451",
+          path: "/Users/test/project/I0-451",
+          lineStart: undefined,
+          lineEnd: undefined,
+        },
+        workspaceRoot: "/Users/test/project",
+        getDirectorySuggestions,
+      }),
+    ).rejects.toEqual(new UnresolvedFileLinkError("I0-451"));
+  });
 });
 
 describe("resolveMissingNestedRelativeFile", () => {
