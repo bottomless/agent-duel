@@ -417,6 +417,14 @@ export class ArenaSideClosingError extends Error {
   }
 }
 
+class ArenaLowDiskSpaceError extends Error {
+  readonly code = "arena_low_disk_space"
+
+  constructor(volume: string) {
+    super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
+  }
+}
+
 /** An apply that wrote part of the winner into the checkout and could not take it back out. */
 class PartialApplyError extends Error {
   readonly partial: PartialApply
@@ -7338,11 +7346,7 @@ export const layer: Layer.Layer<
       const storedChat = yield* promise(() => store.chat(id))
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
       const lowVolume = yield* criticalVolume(storedChat.repository.root)
-      if (lowVolume) {
-        return yield* Effect.fail(
-          new Error(`The ${lowVolume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`),
-        )
-      }
+      if (lowVolume) return yield* Effect.fail(new ArenaLowDiskSpaceError(lowVolume))
       const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))

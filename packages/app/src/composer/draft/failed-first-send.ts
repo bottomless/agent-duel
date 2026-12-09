@@ -6,6 +6,7 @@ import {
   type ArenaPromptAttachments,
   type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
+import { startArenaTurn } from "@/arena/start";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { create } from "zustand";
 
@@ -106,7 +107,7 @@ interface StartFirstBattleInput {
 export async function startFirstBattle(input: StartFirstBattleInput): Promise<ArenaSnapshot> {
   const { client, agentId, chatId, prompt, attachments, presentError } = input;
   try {
-    return await client.arenaStart(agentId, chatId, prompt, attachments);
+    return await startArenaTurn(client, agentId, chatId, prompt, attachments);
   } catch (error) {
     const snapshot = await client.arenaSnapshot(agentId, chatId).catch(() => null);
     if (snapshot && hasDraftBattle(snapshot, prompt)) return snapshot;
