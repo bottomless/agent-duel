@@ -7,6 +7,7 @@ import {
   listSkillNames,
   mcpServersOf,
   readJsonObject,
+  readText,
 } from "../detect/files.js";
 import {
   openCodeAgents,
@@ -193,9 +194,11 @@ async function stageOpenCode(
   ];
   for (const { feature, entries } of files) {
     for (const entry of entries) {
+      const text = await readText(entry.file);
+      if (text === null) continue;
       const destination = path.join(dir, feature, `${entry.name}.md`);
       await fs.mkdir(path.dirname(destination), { recursive: true });
-      await fs.writeFile(destination, withoutModel(await fs.readFile(entry.file, "utf8")));
+      await fs.writeFile(destination, withoutModel(text));
     }
   }
   const config = await readOpenCodeConfig(importer.root);

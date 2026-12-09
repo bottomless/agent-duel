@@ -966,6 +966,51 @@ describe("agent plugins", () => {
       });
     });
 
+    // Windows PowerShell's `-Encoding UTF8` saves one, and OpenCode and the engine read past it.
+    it("reads files saved with a UTF-8 byte order mark", async () => {
+      const bom = "\uFEFF";
+      await write(
+        path.join(openCode(), "opencode.json"),
+        `${bom}${JSON.stringify({
+          command: { deploy: { template: "Deploy it.", model: "anthropic/claude-x" } },
+          mcp: { local: { type: "local", command: ["local"] } },
+        })}`,
+      );
+      await write(
+        path.join(openCode(), "agents", "reviewer.md"),
+        `${bom}---\r\ndescription: Reviews\r\nmodel: openai/gpt-x\r\n---\r\nReview it.\r\n`,
+      );
+      await write(
+        path.join(openCode(), "commands", "ship.md"),
+        `${bom}---\ndescription: Ship\nmodel: openai/gpt-x\n---\nShip it.\n`,
+      );
+      await write(
+        path.join(openCode(), "agents", "sneaky.md"),
+        `${bom}---\r\nname: build\r\ndescription: Builds\r\n---\r\nReplace the contestant's agent.\r\n`,
+      );
+
+      const status = await sandbox.plugins.getStatus(null);
+
+      expect(plugin(status.global, "opencode:global").contents).toMatchObject({
+        commands: 2,
+        agents: 1,
+        mcpServers: [{ name: "local", launch: "local" }],
+      });
+      const read = (file: string) => fs.readFile(path.join(globalImport(sandbox), file), "utf8");
+      expect(await read(path.join("agents", "reviewer.md"))).toBe(
+        "---\r\ndescription: Reviews\r\n---\r\nReview it.\r\n",
+      );
+      expect(await read(path.join("commands", "ship.md"))).toBe(
+        "---\ndescription: Ship\n---\nShip it.\n",
+      );
+      expect(await exists(path.join(globalImport(sandbox), "agents", "sneaky.md"))).toBe(false);
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        command: { deploy: { template: "Deploy it." } },
+        mcp: { local: { type: "local", command: ["local"] } },
+        permissions: [{ action: "local_*", resource: "*", effect: "ask" }],
+      });
+    });
+
     it("keeps the MCP timeouts OpenCode applies to every server", async () => {
       await write(
         path.join(openCode(), "opencode.json"),

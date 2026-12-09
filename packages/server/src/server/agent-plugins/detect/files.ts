@@ -20,13 +20,8 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
  * malformed, reads as null: the plugin it describes is skipped rather than failing the whole scan.
  */
 export async function readJsonObject(file: string): Promise<Record<string, unknown> | null> {
-  let text: string;
-  try {
-    text = await fs.readFile(file, "utf8");
-  } catch (error) {
-    if (isMissing(error)) return null;
-    throw error;
-  }
+  const text = await readText(file);
+  if (text === null) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(text);
@@ -49,9 +44,14 @@ export async function readTomlObject(file: string): Promise<Record<string, unkno
   }
 }
 
+/**
+ * A text file, without the UTF-8 byte order mark Windows tools often save (Windows PowerShell's
+ * `-Encoding UTF8`). OpenCode and the engine read past it, so a parser here must too.
+ */
 export async function readText(file: string): Promise<string | null> {
   try {
-    return await fs.readFile(file, "utf8");
+    const text = await fs.readFile(file, "utf8");
+    return text.startsWith("\uFEFF") ? text.slice(1) : text;
   } catch (error) {
     if (isMissing(error)) return null;
     throw error;
