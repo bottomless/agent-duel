@@ -1576,9 +1576,14 @@ function promptCompleted(promptExit: Exit.Exit<SessionV1.WithParts | void, unkno
   )
 }
 
+// The turn's last answer. Replies to messages delivered mid-turn (a background result, a steer)
+// belong to it too, so the answer is the last assistant message after the prompt.
 function singleAgentResponse(transcript: readonly SessionV1.WithParts[], messageID: string) {
-  const last = transcript.findLast(
-    (message) => message.info.role === "assistant" && message.info.parentID === messageID,
+  const start = transcript.findIndex((message) => message.info.id === messageID)
+  const last = (
+    start < 0
+      ? transcript.findLast((message) => message.info.role === "assistant" && message.info.parentID === messageID)
+      : transcript.slice(start + 1).findLast((message) => message.info.role === "assistant")
   )?.info
   if (last?.role !== "assistant") return "failed"
   if (last.error?.name === "MessageAbortedError") return "stopped"

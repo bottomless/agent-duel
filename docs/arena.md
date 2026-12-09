@@ -2041,7 +2041,10 @@ an in-stream rating dialog below the response, with both thumbs and no dismiss a
 composer’s tooltip points to that dialog. A failed save stays in the dialog and leaves the gate
 closed for retry. The gate belongs to the persisted result, so changing the local preference,
 reconnecting, or starting a battle cannot bypass it. If an older frontier result still needs a
-rating, surface that result first.
+rating, surface that result first. Background shell and subagent results, steers and notices reach
+the session as messages of their own while the turn runs. They belong to the turn: its rating stays
+with the prompt, and its outcome is its last answer (`singleAgentResponse` in `arena/service.ts`).
+Keying the turn on the newest message left finished turns unrated with the composer locked.
 
 A failed or incomplete response asks for no rating and leaves the composer and its settings
 usable, including after an engine restart. Keep the failure and any partial work in the chat;
