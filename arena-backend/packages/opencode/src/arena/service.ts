@@ -275,6 +275,7 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   fingerprintCopiedContent,
+  goneFromCheckout,
   ignoredRootsMismatch,
   listIgnoredRoots,
   matchesIgnoredContentSnapshot,
@@ -3987,10 +3988,14 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const { extra, missing } = ignoredRootsMismatch(
-          yield* promise(() => listIgnoredRoots(input.directory)),
-          input.manifest,
-        )
+        const mismatch = ignoredRootsMismatch(yield* promise(() => listIgnoredRoots(input.directory)), input.manifest)
+        const extra = mismatch.extra
+        // A root a build took out of the checkout while it was copied is missing here for that reason.
+        const gone =
+          mismatch.missing.length > 0
+            ? yield* promise(() => goneFromCheckout(input.manifest, mismatch.missing))
+            : new Set<string>()
+        const missing = mismatch.missing.filter((root) => !gone.has(root))
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(

@@ -37,6 +37,17 @@ export async function renameRetrying(from: string, to: string, options: RenameRe
   }
 }
 
+/**
+ * Whether a copy that failed with `error` can succeed if it is run again a moment later: a file
+ * went away while the tree was read (a ref `git pack-refs` folded in, a file a build rewrote), or,
+ * on Windows, another process held one open without sharing it. Elsewhere a refused file is a real
+ * permission problem, as `renameRetrying` treats it.
+ */
+export function transientCopyError(error: unknown, platform: NodeJS.Platform = process.platform) {
+  const code = errorCode(error)
+  return code === "ENOENT" || (platform === "win32" && HELD_CODES.has(code))
+}
+
 function errorCode(error: unknown) {
   return typeof error === "object" && error !== null && "code" in error ? String(error.code) : ""
 }
