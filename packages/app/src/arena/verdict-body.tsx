@@ -1,16 +1,21 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { useBottomOverlayClearance } from "@/agent-stream/bottom-overlay-inset";
 import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { useArenaReviewState, useArenaReviewStore } from "./review-state";
+import { scrollerBounds, scrollingAncestor } from "./scrolling-ancestor";
+import { useArenaStickyTop } from "./sticky-top";
 
 // About fourteen lines of the judge's prose: the opening and the first table,
 // which is where the decision usually is. The rest is one tap away.
 const FOLDED_HEIGHT = 360;
+// The fold's cut band: what showed last before the cut, and stays in view as the rest opens.
+const FADE_HEIGHT = 40;
 // A report up to this tall shows whole. The judge is asked for a short report
 // (the opening and the differences table), and a fold that hides one row of
 // that table costs the reader more than the extra height.
@@ -56,11 +61,35 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   // push the text up instead, and the summary's bottom edge would move down by only the button.
   const bodyRef = useRef<View>(null);
   const holdStreamPosition = useHoldStreamPosition();
+  const stickyTop = useArenaStickyTop();
+  const bottomClearance = useBottomOverlayClearance();
+  // Set by the button, so only the reader's own unfolding moves the chat.
+  const revealOnOpen = useRef(false);
   const showAll = useCallback(() => {
     const body = bodyRef.current;
-    if (isWeb && body instanceof HTMLElement) holdStreamPosition?.(body);
+    if (isWeb && body instanceof HTMLElement) {
+      holdStreamPosition?.(body);
+      revealOnOpen.current = true;
+    }
     setVerdictExpanded(turnId, true);
   }, [holdStreamPosition, setVerdictExpanded, turnId]);
+  // The rest opens below the fold, where the decision row and the composer cover the chat's
+  // bottom. The chat scrolls just far enough to bring the summary's end above them, but never so
+  // far that the band where the fold cut it leaves the top: the reader carries on from there.
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!full || !revealOnOpen.current || !(body instanceof HTMLElement)) return;
+    revealOnOpen.current = false;
+    const scroller = scrollingAncestor(body);
+    if (!scroller) return;
+    const view = scrollerBounds(scroller);
+    const box = body.getBoundingClientRect();
+    const covered = box.bottom - (view.bottom - bottomClearance);
+    const room = box.top + FOLDED_HEIGHT - FADE_HEIGHT - (view.top + stickyTop);
+    const delta = Math.min(covered, room);
+    if (delta > 0) scroller.scrollTop += delta;
+    holdStreamPosition?.(body);
+  }, [bottomClearance, full, holdStreamPosition, stickyTop]);
   const onProseLayout = useCallback((event: LayoutChangeEvent) => {
     setProseHeight(event.nativeEvent.layout.height);
   }, []);
@@ -113,8 +142,8 @@ const styles = StyleSheet.create((theme) => ({
     position: "absolute",
     left: 0,
     right: 0,
-    top: FOLDED_HEIGHT - 40,
-    height: 40,
+    top: FOLDED_HEIGHT - FADE_HEIGHT,
+    height: FADE_HEIGHT,
     // A hairline where the prose is cut, so the fold reads as a fold.
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,

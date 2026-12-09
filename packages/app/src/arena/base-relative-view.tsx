@@ -28,6 +28,7 @@ import {
 } from "./three-way-diff";
 import { ExpandBand } from "./three-way-file-diff";
 import { BATTLE_GUTTER } from "./battle-layout";
+import { scrollerBounds, scrollingAncestor } from "./scrolling-ancestor";
 import { useArenaStickyTop } from "./sticky-top";
 import { locateSummaryLink, type ArenaReviewLink } from "./summary-link";
 import { TokenText } from "./token-text";
@@ -482,15 +483,6 @@ function DiffHeader({
   );
 }
 
-/** The box the chat scrolls in, which carries the diff since the diff has no scroll of its own. */
-function scrollingAncestor(node: HTMLElement): HTMLElement | null {
-  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
-    const { overflowY } = getComputedStyle(parent);
-    if (overflowY === "auto" || overflowY === "scroll") return parent;
-  }
-  return document.scrollingElement instanceof HTMLElement ? document.scrollingElement : null;
-}
-
 function ReadyDiff({
   file,
   diff,
@@ -685,10 +677,7 @@ function ReadyDiff({
     if (!row) return;
     const scroller = scrollingAncestor(node);
     if (scroller) {
-      const view =
-        scroller === document.scrollingElement
-          ? { top: 0, bottom: window.innerHeight }
-          : scroller.getBoundingClientRect();
+      const view = scrollerBounds(scroller);
       const box = row.getBoundingClientRect();
       const covered = view.top + stickyTop + headerHeight;
       const height = view.bottom - view.top;

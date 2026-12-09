@@ -380,7 +380,9 @@ interpreter found no such program or script, not that a check reported a missing
 the code changed after the last check is one fact for the side, not one per kind, because a
 composite command such as `pnpm verify` covers more kinds than it names. Show it whole unless it exceeds a screen of the card, when
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
-Markdown one; the columns once skipped the fold and a long report pushed the vote out of view. Do not trim the requested report to make it fit:
+Markdown one; the columns once skipped the fold and a long report pushed the vote out of view.
+Unfolding scrolls the rest above the decision row and the composer, which cover the chat's end,
+but keeps the cut in view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that
 the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
 only Changes.
