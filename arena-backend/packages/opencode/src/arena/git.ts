@@ -3249,12 +3249,22 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
   )
 })
 
+// Windows opens a path component named after a device (`nul`, `con.txt`, `COM1 .log`) as that
+// device. Git Bash still creates such a file when an agent writes the cmd.exe habit `2>nul`, and Git
+// for Windows then fails the whole `add` with "short read while indexing nul". Git would also refuse
+// to check the path out on Windows, so a snapshot leaves it out.
+const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:[.:].*)?$/i
+
+const windowsReservedPath = (path: string) =>
+  process.platform === "win32" && path.split("/").some((part) => WINDOWS_RESERVED_NAME.test(part))
+
 /**
- * The untracked nested repositories in the working tree, which `ls-files` lists as their directory
- * with a trailing slash instead of walking into them. Found before `add -A`, which records one as a
- * gitlink to a commit only that repository holds, and fails outright on one without a commit.
+ * The untracked paths `add -A` must not be left to stage. A nested repository, which `ls-files`
+ * lists as its directory with a trailing slash instead of walking into it, `add -A` records as a
+ * gitlink to a commit only that repository holds, and fails outright on one without a commit. A
+ * file with a reserved Windows name fails it on Windows.
  */
-const untrackedRepositories = Effect.fnUntraced(function* (
+const untrackedExclusions = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   env: Record<string, string>,
@@ -3266,10 +3276,13 @@ const untrackedRepositories = Effect.fnUntraced(function* (
     ["ls-files", "-z", "--others", "--exclude-standard"],
     { env },
   )
-  return listed
-    .text()
-    .split("\0")
-    .flatMap((entry) => (entry.endsWith("/") ? [entry.slice(0, -1)] : []))
+  const repositories: string[] = []
+  const reserved: string[] = []
+  for (const entry of listed.text().split("\0")) {
+    if (entry.endsWith("/")) repositories.push(entry.slice(0, -1))
+    else if (entry && windowsReservedPath(entry)) reserved.push(entry)
+  }
+  return { repositories, reserved }
 })
 
 /**
@@ -3324,7 +3337,8 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
       cwd: join(root, repository),
     })
     if (common.exitCode === 0 && output(common) === commonGitDir) continue
-    listed.push(...(yield* embeddedRepositoryFiles(git, root, repository)))
+    const files = yield* embeddedRepositoryFiles(git, root, repository)
+    listed.push(...files.filter((path) => !windowsReservedPath(path)))
   }
   if (listed.length === 0) return
   const checkable = listed.filter((path) => !path.startsWith(":"))
@@ -3415,14 +3429,17 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const embedded = yield* untrackedRepositories(git, root, env)
+    const { repositories: embedded, reserved } = yield* untrackedExclusions(git, root, env)
     yield* run(
       git,
       root,
       "stage_snapshot",
-      ["add", "-A", "--", ".", ...embedded.map((repository) => `:(exclude,literal)${repository}`)],
+      ["add", "-A", "--", ".", ...[...embedded, ...reserved].map((path) => `:(exclude,literal)${path}`)],
       { env },
     )
+    if (reserved.length > 0) {
+      yield* Effect.logWarning("Arena left files with reserved Windows names out of a snapshot", { paths: reserved })
+    }
     yield* stageEmbeddedRepositories(git, root, embedded, env)
     if (options?.keepFilesOf) yield* stageNewlyIgnoredFiles(git, root, options.keepFilesOf, env)
     const snapshot = indexListing(
