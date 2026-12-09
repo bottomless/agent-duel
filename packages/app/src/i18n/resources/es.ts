@@ -2137,6 +2137,8 @@ export const es: TranslationResources = {
   },
   battleStart: {
     failed: "No se pudo iniciar la batalla. Inténtalo de nuevo.",
+    unreachable:
+      "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
   },
   battleRepository: {
     title: "Agent Duel necesita un commit",

@@ -7,6 +7,8 @@ import {
   APP_UPDATE_REQUIRED_MESSAGE,
   ARENA_CONTROL_PLANE_FAILED_CODE,
   ARENA_CONTROL_PLANE_FAILED_MESSAGE,
+  CONTROL_PLANE_UNREACHABLE_CODE,
+  CONTROL_PLANE_UNREACHABLE_MESSAGE,
 } from "@getpaseo/protocol/accounts/schemas";
 import { SettledArenaRequestError } from "./refusal.js";
 import { arenaSessionRefusals, isArenaSessionRejected } from "../accounts/credentials.js";
@@ -14,6 +16,7 @@ import {
   arenaTermsRefusals,
   arenaUpdateRefusals,
   isControlPlaneFailure,
+  isControlPlaneUnreachable,
 } from "../accounts/control-plane-outcomes.js";
 
 /** The control plane refuses the account session, so this Arena request needs a new sign-in. */
@@ -65,13 +68,27 @@ export class ArenaControlPlaneError extends Error {
   }
 }
 
+/**
+ * This Arena request failed because its assignment request got no answer from the control plane
+ * (`controlPlaneUnreachableBody`), so the network is the likely cause and the app says so.
+ */
+export class ArenaControlPlaneUnreachableError extends Error {
+  readonly code = CONTROL_PLANE_UNREACHABLE_CODE;
+
+  constructor(cause: unknown) {
+    super(CONTROL_PLANE_UNREACHABLE_MESSAGE, { cause });
+    this.name = "ArenaControlPlaneUnreachableError";
+  }
+}
+
 /** Arena failures that the app receives in these words and by code, without the generic prefix. */
 export function isArenaAccountError(error: unknown): error is Error & { readonly code: string } {
   return (
     error instanceof ArenaSessionRejectedError ||
     error instanceof ArenaTermsRequiredError ||
     error instanceof ArenaUpdateRequiredError ||
-    error instanceof ArenaControlPlaneError
+    error instanceof ArenaControlPlaneError ||
+    error instanceof ArenaControlPlaneUnreachableError
   );
 }
 
@@ -126,6 +143,7 @@ export async function runWithArenaAccountSession(
     if (arenaTermsRefusals() > termsBefore) throw new ArenaTermsRequiredError(error);
     // Only this request's own failed answer, which carries the failure mark in its text.
     if (isControlPlaneFailure(error)) throw new ArenaControlPlaneError(error);
+    if (isControlPlaneUnreachable(error)) throw new ArenaControlPlaneUnreachableError(error);
     throw error;
   }
 }

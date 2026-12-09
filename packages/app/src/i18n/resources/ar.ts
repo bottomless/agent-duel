@@ -2076,6 +2076,8 @@ export const ar: TranslationResources = {
   },
   battleStart: {
     failed: "تعذّر بدء المعركة. حاول مرة أخرى.",
+    unreachable:
+      "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
   },
   battleRepository: {
     title: "يحتاج Agent Duel إلى commit",

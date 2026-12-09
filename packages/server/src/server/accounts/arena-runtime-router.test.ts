@@ -10,6 +10,7 @@ import { createArenaRuntimeRouter } from "./arena-runtime-router.js";
 import {
   arenaTermsRefusals,
   arenaUpdateRefusals,
+  controlPlaneFailedBody,
   isControlPlaneFailure,
 } from "./control-plane-outcomes.js";
 import {
@@ -536,6 +537,50 @@ describe("Arena runtime proxy", () => {
         error: { message: "Arena network is unavailable", type: "arena_network_unavailable" },
       });
     }
+  });
+
+  it("marks a battle start whose assignment request got no answer, so it says to check the network", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    const send = () =>
+      fetch(`${baseUrl}/api/arena-runtime/api/arena/assignments`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${runtime.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create", kind: "battle", scopeID: "scope-1" }),
+      });
+    const failure = (message: string, code: string) =>
+      new TypeError("fetch failed", { cause: Object.assign(new Error(message), { code }) });
+    const unreachable = {
+      error:
+        "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again. [control_plane_unreachable]",
+      code: "control_plane_unreachable",
+    };
+
+    // Timed out, refused, no DNS, and a connection the network broke before any answer.
+    for (const error of [
+      failure("Connect Timeout Error (timeout: 10000ms)", "UND_ERR_CONNECT_TIMEOUT"),
+      failure("connect ECONNREFUSED 127.0.0.1:8813", "ECONNREFUSED"),
+      failure("getaddrinfo ENOTFOUND control.agentduel.test", "ENOTFOUND"),
+      failure("Client network socket disconnected before secure TLS connection", "ECONNRESET"),
+    ]) {
+      upstream.mockRejectedValueOnce(error);
+      const response = await send();
+      expect(response.status).toBe(502);
+      expect(await response.json()).toEqual(unreachable);
+    }
+
+    // An answer is the control plane's own failure, and a failure that is not the network's is
+    // not worded as one.
+    upstream.mockResolvedValueOnce(Response.json({ error: "Pool is empty" }, { status: 503 }));
+    expect(await (await send()).json()).toEqual(controlPlaneFailedBody);
+    upstream.mockRejectedValueOnce(new Error("unexpected"));
+    expect(await (await send()).json()).toEqual(controlPlaneFailedBody);
   });
 
   it("forwards commit message and pull request requests to the control plane's metadata route", async () => {
