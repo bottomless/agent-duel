@@ -41,6 +41,30 @@ describe("Git", () => {
     }),
   )
 
+  // A drive that records no owner fails git's ownership check for every repository on it. The
+  // folder the user opened is trusted; a repository found above it is not, as git intends.
+  it.live("trusts an unowned repository only at the folder it was opened at", () =>
+    Effect.gen(function* () {
+      const root = yield* tmpdirScoped()
+      const directory = yield* Effect.promise(async () => {
+        await initRepo(root.path)
+        await fs.mkdir(path.join(root.path, "inside"))
+        return fs.realpath(root.path)
+      })
+      const git = yield* Git.Service
+      // The subfolder first: discovery caches what it found at a `.git`.
+      const [above, opened] = yield* withEnv({ GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" }, () =>
+        Effect.all([
+          git.repo.discover(AbsolutePath.make(path.join(directory, "inside"))),
+          git.repo.discover(AbsolutePath.make(directory)),
+        ]),
+      )
+
+      expect(opened?.worktree).toBe(AbsolutePath.make(directory))
+      expect(above).toBeUndefined()
+    }),
+  )
+
   it.live("clones a remote and reads checkout metadata", () =>
     withRemote((fixture) =>
       Effect.gen(function* () {

@@ -22,6 +22,7 @@ import { renameRetrying } from "../util/rename-retry"
 import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { Effect, Fiber, Layer, Path, Schema, Scope, Context, Semaphore } from "effect"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { ChildProcess } from "effect/process"
@@ -348,7 +349,11 @@ export const layer: Layer.Layer<
     const git = Effect.fnUntraced(
       function* (args: string[], opts?: { cwd?: string }) {
         const result = yield* appProcess.run(
-          ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
+          ChildProcess.make("git", [...safeDirectory(opts?.cwd), ...args], {
+            cwd: opts?.cwd,
+            extendEnv: true,
+            stdin: "ignore",
+          }),
         )
         return {
           code: result.exitCode,

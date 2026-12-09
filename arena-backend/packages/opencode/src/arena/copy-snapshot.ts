@@ -18,6 +18,7 @@ import {
 } from "fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "path"
 import { promisify } from "util"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import {
   cloneFile,
   cloneTree,
@@ -365,9 +366,10 @@ export function ignoredRootsMismatch(listed: readonly string[], manifest: CopyMa
 /** Ignored roots with directory collapsing determined by ignore rules, not public siblings. */
 export async function listIgnoredRoots(directory: string): Promise<string[]> {
   const list = (command: readonly string[]) =>
-    execFile("git", [...command, "--", "."], { cwd: directory, maxBuffer: 32 * 1024 * 1024 }).then(
-      (result) => result.stdout,
-    )
+    execFile("git", [...safeDirectory(directory), ...command, "--", "."], {
+      cwd: directory,
+      maxBuffer: 32 * 1024 * 1024,
+    }).then((result) => result.stdout)
   const listings = await Promise.all([list(IGNORED_PATHS_COMMAND), list(ALL_IGNORED_PATHS_COMMAND)])
   const allEntries = new Set(listings[1]!.split("\0"))
   // A container collapsed only by --no-empty-directory owns empty descendants. Keep the whole
@@ -401,7 +403,7 @@ async function ruleIgnoredEntries(
   const checked = await new Promise<string>((resolve, reject) => {
     const child = nodeExecFile(
       "git",
-      ["check-ignore", "--stdin", "-z"],
+      [...safeDirectory(directory), "check-ignore", "--stdin", "-z"],
       { cwd: directory, maxBuffer: 32 * 1024 * 1024 },
       (error, stdout) => {
         if (error && error.code !== 1) return reject(error)
@@ -420,7 +422,7 @@ async function ruleIgnoredEntries(
  * checkout is its own source state, and its `.git` link points outside the copied tree.
  */
 async function nestedWorktreeRoots(canonical: string, roots: readonly string[]) {
-  const listed = await execFile("git", ["worktree", "list", "--porcelain", "-z"], {
+  const listed = await execFile("git", [...safeDirectory(canonical), "worktree", "list", "--porcelain", "-z"], {
     cwd: canonical,
     maxBuffer: 32 * 1024 * 1024,
   })

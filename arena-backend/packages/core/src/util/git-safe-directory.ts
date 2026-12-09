@@ -1,0 +1,39 @@
+import { realpathSync } from "fs"
+import path from "path"
+
+/**
+ * Git refuses a repository whose files another user owns ("detected dubious ownership"), and a
+ * drive that records no owner at all (FAT32 and exFAT, often an external or second drive on
+ * Windows) fails that check for every repository on it. A project there could not start a battle:
+ * the contestant's host repository and worktree are on the same drive, and git refused both.
+ *
+ * Git takes `safe.directory` only from protected config: system, global, or the command line. It
+ * matches the value against the root of the repository it found (the working tree, or the git
+ * directory of a bare one), exactly. A `<dir>/*` prefix needs git 2.46 and battles run on 2.39, so
+ * each command names its own directory instead. That trusts the repository rooted where the engine
+ * runs git: the user's project, or a host repository or worktree the engine made. A repository
+ * that git finds by walking up from `cwd` is still checked, which is the case the protection is for,
+ * and project discovery passes no directory for a `.git` it found above the folder the user opened.
+ * A command that names its repository with `--git-dir` is not checked at all.
+ */
+export function safeDirectory(cwd: string | undefined): string[] {
+  if (!cwd) return []
+  return ["-c", `safe.directory=${gitPath(cwd)}`]
+}
+
+/**
+ * The path as git compares it before 2.46, which matched the value as written: resolved through
+ * links, as git resolves the repository it found, and with `/` on Windows, as git writes it there.
+ */
+function gitPath(directory: string) {
+  const resolved = realpath(path.resolve(directory))
+  return process.platform === "win32" ? resolved.replaceAll("\\", "/") : resolved
+}
+
+function realpath(directory: string) {
+  try {
+    return realpathSync.native(directory)
+  } catch {
+    return directory
+  }
+}
