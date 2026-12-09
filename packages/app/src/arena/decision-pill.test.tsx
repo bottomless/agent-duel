@@ -2,7 +2,7 @@
  * @vitest-environment jsdom
  */
 import React from "react";
-import { cleanup, render, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
@@ -33,6 +33,7 @@ import {
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
 import { ArenaDecisionPill } from "./decision-pill";
+import { PaneFocusProvider, createPaneFocusContextValue } from "@/panels/pane-context";
 
 const noop = () => {};
 
@@ -534,6 +535,57 @@ describe("ArenaPastDecision", () => {
       view.unmount();
     }
   });
+});
+
+describe("ArenaDecisionBar spending limit", () => {
+  afterEach(cleanup);
+
+  it.each([
+    [
+      "battle_follow_up_limit",
+      "You’ve used your battle follow-up allowance. Vote to continue the chat.",
+    ],
+    ["battle_spend_limit", "This battle reached its spending limit. Vote to continue the chat."],
+  ] as const)(
+    "opens once voting is ready for %s and keeps the bottom notice after dismissal",
+    (limit, message) => {
+      const renderBar = (state: Turn["state"], focused = true, id: string = limit) => (
+        <PaneFocusProvider
+          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: focused })}
+        >
+          <ArenaDecisionBar
+            serverId="server"
+            agentId="agent"
+            snapshot={awaitingVote([], {
+              id,
+              state,
+              canTie: true,
+              canDiscardBattle: false,
+              spendingLimit: limit,
+            })}
+            onHeightChange={noop}
+          />
+        </PaneFocusProvider>
+      );
+      const view = render(renderBar("running"));
+      expect(view.getByRole("alert").textContent).toBe(message);
+      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      view.rerender(renderBar("finalizing"));
+      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      view.rerender(renderBar("awaiting_vote", false));
+      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      view.rerender(renderBar("awaiting_vote"));
+      const dialog = view.getByTestId("arena-spending-limit-dialog");
+      expect(within(dialog).getByText(message)).toBeDefined();
+      fireEvent.click(within(dialog).getByText("Review answers"));
+      view.unmount();
+      const reopened = render(renderBar("awaiting_vote"));
+      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      expect(reopened.getByRole("alert").textContent).toBe(message);
+      reopened.rerender(renderBar("awaiting_stop_resolution", true, limit + "-next"));
+      expect(reopened.getByTestId("arena-spending-limit-dialog")).toBeDefined();
+    },
+  );
 });
 
 describe("ArenaDecisionBar stuck stopping discard", () => {

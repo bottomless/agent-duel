@@ -120,6 +120,11 @@ export const ru: TranslationResources = {
     youChoseSideEarly: "Вы выбрали {{side}} досрочно",
     youCalledTie: "Вы объявили ничью",
     tieSideApplied: "Изменения {{side}} применены",
+    voteToContinue: "Проголосуйте, чтобы продолжить",
+    reviewAnswers: "Посмотреть ответы",
+    battleSpendLimit: "Достигнут лимит расходов на эту битву. Проголосуйте, чтобы продолжить чат.",
+    battleFollowUpLimit:
+      "Лимит дополнительных запросов в битвах исчерпан. Проголосуйте, чтобы продолжить чат.",
     actionFailed: "Действие битвы не выполнено",
     trunkUnavailable: "Основная ветка недоступна",
     fewerFiles: "Показать меньше файлов",

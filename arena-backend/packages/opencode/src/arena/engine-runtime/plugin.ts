@@ -10,6 +10,8 @@ import { contestantShellInput, shellNotification } from "./shell"
 import { WindowsJob } from "@opencode/util/windows-job"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { SessionRequest } from "@opencode/plugin/effect/session"
+import type { Assignment } from "../proxy"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
@@ -219,6 +221,9 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
+// A contestant and its children share the registry assignment, even across worktree plugin instances.
+const deliveredFollowUps = new WeakSet<Assignment>()
+
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
     // Arena owns session locations and worktree lifecycle, including with Battle off.
@@ -317,6 +322,21 @@ function install(context: Context, options: InstalledOptions) {
       { providerID: String(PROVIDER_ID) },
     )
 
+    const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
+      const assignment = options.assignments.assignments.get(String(event.sessionID))
+      if (
+        !assignment?.telemetry ||
+        assignment.rootSessionID !== String(event.sessionID) ||
+        deliveredFollowUps.has(assignment)
+      )
+        return
+      if (
+        event.messages.some(
+          (message) => message.role === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
+        )
+      )
+        deliveredFollowUps.add(assignment)
+    }
     const prepareContext = (event: {
       model: Model.Ref
       system: SystemPart[]
@@ -324,6 +344,7 @@ function install(context: Context, options: InstalledOptions) {
       sessionID: Session.ID
     }) => {
       if (!arenaModel(event.model)) return
+      observeFollowUp(event)
       event.messages = replayToolCalls(
         reasoningContext(
           event.messages,
@@ -424,9 +445,17 @@ function install(context: Context, options: InstalledOptions) {
     )
     // Core sends no output limit for titles and generate requests, so the provider would reserve the
     // drawn model's whole output. Primary and compaction requests already carry the catalog limit.
-    yield* context.session.hook("title", (event) => Effect.sync(() => capOutput(event)), {
-      providerID: String(PROVIDER_ID),
-    })
+    yield* context.session.hook(
+      "title",
+      (event) =>
+        Effect.sync(() => {
+          observeFollowUp(event)
+          capOutput(event)
+        }),
+      {
+        providerID: String(PROVIDER_ID),
+      },
+    )
     yield* context.session.hook(
       "context",
       (event) =>
@@ -463,6 +492,7 @@ function install(context: Context, options: InstalledOptions) {
                   const assignment = options.assignments?.assignments.get(sessionID)
                   event.headers = {
                     ...event.headers,
+                    ...(assignment && deliveredFollowUps.has(assignment) ? { "x-arena-follow-up": "1" } : {}),
                     ...requestHeaders({
                       sessionID,
                       kind: event.kind,

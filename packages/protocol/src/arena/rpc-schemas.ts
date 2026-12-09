@@ -501,6 +501,7 @@ export const ArenaSnapshotSchema = z
       comparisonState: z.enum(["pending", "running", "complete", "skipped", "failed"]),
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),
+      spendingLimit: z.enum(["battle_spend_limit", "battle_follow_up_limit"]).optional(),
       canVote: z.boolean(),
       // Both results can be chosen (`canTie` in the engine's `arena/domain.ts`).
       canTie: z.boolean(),

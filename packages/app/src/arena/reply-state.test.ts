@@ -62,6 +62,19 @@ function snapshot(
 }
 
 describe("deriveArenaReplyState", () => {
+  it("closes pre-vote follow-ups when the shared balance or battle limit is exhausted", () => {
+    const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
+    for (const spendingLimit of ["battle_spend_limit", "battle_follow_up_limit"] as const) {
+      const state = deriveArenaReplyState({ ...battle, turn: { ...battle.turn!, spendingLimit } });
+      expect(state).toEqual({
+        battleIsActive: true,
+        canQueueNextTurn: false,
+        replyableBattleTurn: null,
+        replyActions: [],
+      });
+    }
+  });
+
   it("offers steering actions while both contestants are running", () => {
     const result = deriveArenaReplyState(snapshot("running", { a: "pending", b: "pending" }));
 

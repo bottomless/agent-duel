@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto"
+import { battleLimitMessage, responseBattleLimit, type BattleLimit } from "./spending-limit"
 import { contestant } from "./model-profile"
 import type { GenerationFailureKind, GenerationFailurePhase, GenerationMetrics } from "./records"
 import {
@@ -138,6 +139,7 @@ export type ProxyOptions = {
    * Runs when a content filter refuses a session's main request, before the model call sees the
    * refusal. Core starts the steps a refused run must not take as soon as that call fails.
    */
+  readonly spendingRefusal?: (assignment: Assignment, limit: BattleLimit, endsRun: boolean) => Promise<void>
   readonly contentFilter?: (sessionID: string) => Promise<void> | void
 }
 
@@ -897,6 +899,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
+      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1" ? { "x-arena-follow-up": "1" } : {}),
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.
@@ -1028,6 +1031,11 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
+      if (limit) {
+        payload = { error: { message: battleLimitMessage(limit), type: limit } }
+        await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
+      }
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
       if (response.status === 401 && readSessionRejected(body)) payload = sessionRejectedError()
