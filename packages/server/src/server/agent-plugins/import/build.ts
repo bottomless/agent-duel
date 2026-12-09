@@ -172,9 +172,9 @@ async function stageCodexPlugin(
 /**
  * The user's own OpenCode setup, copied as OpenCode reads it and kept out of rulesync, whose
  * OpenCode import refuses skills without a `name` or `description`, skills in nested folders, and
- * agents in subfolders. Nothing else of its config is staged, so plugins, providers, policies,
- * `small_model` and permissions stay out. Agents lose their `model`, which names the user's own
- * provider.
+ * agents in subfolders. Besides those and the MCP timeouts, nothing of its config is staged, so
+ * plugins, providers, policies, `small_model` and permissions stay out. Agents and commands lose
+ * their `model`, which names the user's own provider.
  */
 async function stageOpenCode(
   importer: Extract<PluginImporter, { kind: "opencode" }>,
@@ -187,38 +187,50 @@ async function stageOpenCode(
     if (path.basename(skill.file) === "SKILL.md") await copy(path.dirname(skill.file), destination);
     else await copy(skill.file, path.join(destination, "SKILL.md"));
   }
-  for (const command of await openCodeCommands(importer.root)) {
-    await copy(command.file, path.join(dir, "commands", `${command.name}.md`));
-  }
-  for (const agent of await openCodeAgents(importer.root)) {
-    const destination = path.join(dir, "subagents", `${agent.name}.md`);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, withoutModel(await fs.readFile(agent.file, "utf8")));
+  const files = [
+    { feature: "commands", entries: await openCodeCommands(importer.root) },
+    { feature: "subagents", entries: await openCodeAgents(importer.root) },
+  ];
+  for (const { feature, entries } of files) {
+    for (const entry of entries) {
+      const destination = path.join(dir, feature, `${entry.name}.md`);
+      await fs.mkdir(path.dirname(destination), { recursive: true });
+      await fs.writeFile(destination, withoutModel(await fs.readFile(entry.file, "utf8")));
+    }
   }
   const config = await readOpenCodeConfig(importer.root);
-  const agent = Object.fromEntries(
-    Object.entries(openCodeInline(config, "agent")).map(([name, value]) => {
+  return {
+    dir: path.join(stage, RULESYNC_DIR),
+    failures: [],
+    openCode: {
+      dir,
+      command: withoutModelKey(openCodeInline(config, "command")),
+      agent: withoutModelKey(openCodeInline(config, "agent")),
+      mcp: openCodeMcp(config),
+    },
+  };
+}
+
+function withoutModelKey(entries: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(
+    Object.entries(entries).map(([name, value]) => {
       if (!isRecord(value)) return [name, value];
       const { model: _model, ...rest } = value;
       return [name, rest];
     }),
   );
-  return {
-    dir: path.join(stage, RULESYNC_DIR),
-    failures: [],
-    openCode: { dir, command: openCodeInline(config, "command"), agent, mcp: openCodeMcp(config) },
-  };
 }
 
-/** Drops `model` lines from a Markdown file's frontmatter, at any depth. */
+/** Drops `model` lines from a Markdown file's frontmatter, at any depth, keeping its line endings. */
 function withoutModel(markdown: string): string {
-  const match = /^---\n([\s\S]*?)\n---\n/.exec(markdown);
+  const match = /^---(\r?\n)([\s\S]*?)\r?\n---(?=\r?\n|$)/.exec(markdown);
   if (!match) return markdown;
-  const frontmatter = (match[1] ?? "")
-    .split("\n")
+  const eol = match[1] ?? "\n";
+  const frontmatter = (match[2] ?? "")
+    .split(/\r?\n/)
     .filter((line) => !/^\s*model\s*:/.test(line))
-    .join("\n");
-  return `---\n${frontmatter}\n---\n${markdown.slice(match[0].length)}`;
+    .join(eol);
+  return `---${eol}${frontmatter}${eol}---${markdown.slice(match[0].length)}`;
 }
 
 function stagePlugin(plugin: DetectedPlugin, directory: string): Promise<Staged> {
@@ -293,19 +305,28 @@ async function merge(staged: Staged, merged: Merged): Promise<void> {
       if (!hasServer(merged, name)) merged.openCode.mcp[shape][name] = config;
     }
   }
+  for (const key of ["timeout", "experimentalTimeout"] as const) {
+    if (layer.mcp[key] !== undefined && merged.openCode.mcp[key] === undefined)
+      merged.openCode.mcp[key] = layer.mcp[key];
+  }
 }
 
 function openCodeServerNames(merged: Merged): string[] {
   return [...Object.keys(merged.openCode.mcp.legacy), ...Object.keys(merged.openCode.mcp.native)];
 }
 
+function hasMcpTimeout(mcp: OpenCodeMcp): boolean {
+  return mcp.timeout !== undefined || mcp.experimentalTimeout !== undefined;
+}
+
 async function hasOpenCodeSetup(merged: Merged): Promise<boolean> {
-  const { dir, command, agent } = merged.openCode;
+  const { dir, command, agent, mcp } = merged.openCode;
   return (
     (await listFiles(dir, [".md"])).length > 0 ||
     Object.keys(command).length > 0 ||
     Object.keys(agent).length > 0 ||
-    openCodeServerNames(merged).length > 0
+    openCodeServerNames(merged).length > 0 ||
+    hasMcpTimeout(mcp)
   );
 }
 
@@ -332,22 +353,27 @@ async function addOpenCodeSetup(output: string, layer: OpenCodeLayer): Promise<v
   const { mcp } = layer;
   const hasMcp = Object.keys(mcp.legacy).length > 0 || Object.keys(mcp.native).length > 0;
   const hasInline = Object.keys(layer.command).length > 0 || Object.keys(layer.agent).length > 0;
-  if (!hasMcp && !hasInline) return;
+  if (!hasMcp && !hasInline && !hasMcpTimeout(mcp)) return;
   const configFile = path.join(output, "opencode.jsonc");
   const config = (await readJsonObject(configFile)) ?? {};
   const command = withEntries(config.command, layer.command);
   const agent = withEntries(config.agent, layer.agent);
   if (command) config.command = command;
   if (agent) config.agent = agent;
-  if (hasMcp) {
+  if (hasMcp || mcp.timeout !== undefined) {
     const block = isRecord(config.mcp) ? config.mcp : {};
     config.mcp = {
       ...block,
+      ...(mcp.timeout !== undefined ? { timeout: mcp.timeout } : {}),
       ...mcp.legacy,
       ...(Object.keys(mcp.native).length > 0
         ? { servers: { ...(isRecord(block.servers) ? block.servers : {}), ...mcp.native } }
         : {}),
     };
+  }
+  if (mcp.experimentalTimeout !== undefined) {
+    const experimental = isRecord(config.experimental) ? config.experimental : {};
+    config.experimental = { ...experimental, mcp_timeout: mcp.experimentalTimeout };
   }
   await fs.writeFile(configFile, `${JSON.stringify(config, null, 2)}\n`);
 }

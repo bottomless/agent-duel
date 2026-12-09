@@ -47,11 +47,13 @@ from `$OPENCODE_CONFIG_DIR` when set, which OpenCode 2 reads in place of `~/.con
 This row skips rulesync, whose OpenCode import refuses what OpenCode loads: one skill without
 `name` and `description`, nested a folder deeper, or written as a loose `.md` file fails every
 skill, and agents in subfolders are dropped. The builder copies the files as the engine's own scan finds them, with
-inline `command` and `agent` entries and switched-on MCP servers added to the generated config as
-written, with the same `ask` rules. It merges `opencode.json` and `opencode.jsonc` as the engine
+inline `command` and `agent` entries, switched-on MCP servers and the MCP timeouts (`mcp.timeout`,
+or 1.x's `experimental.mcp_timeout`) added to the generated config as written, with the same `ask`
+rules. It merges `opencode.json` and `opencode.jsonc` as the engine
 does, and makes relative `{file:}` paths absolute, since OpenCode resolves them against the config's
-folder. Plugins, providers, provider policies, `small_model` and permissions stay out, and an
-imported agent loses its `model`, which would send its calls to the user's own provider. An agent
+folder. Plugins, providers, provider policies, `small_model` and permissions stay out, and
+imported agents and commands lose their `model`, in files and inline, since it would send their
+calls to the user's own provider. An agent
 from any source named after one of the engine's built-in agents (`isEngineAgent` in `plugin.ts`) is
 skipped and not counted, since it would replace that agent. The row is never pending: the engine
 loaded this setup before the import existed, so it stays on until the user turns it off in the

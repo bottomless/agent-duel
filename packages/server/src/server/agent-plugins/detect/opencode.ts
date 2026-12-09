@@ -87,6 +87,10 @@ export async function readOpenCodeConfig(root: string): Promise<Record<string, u
 export interface OpenCodeMcp {
   legacy: Record<string, unknown>;
   native: Record<string, unknown>;
+  /** `mcp.timeout`, the timeouts every server starts from, as written. */
+  timeout?: unknown;
+  /** OpenCode 1.x's spelling of that default, `experimental.mcp_timeout`. */
+  experimentalTimeout?: unknown;
 }
 
 function switchedOn(servers: Record<string, unknown>): Record<string, unknown> {
@@ -99,11 +103,16 @@ function switchedOn(servers: Record<string, unknown>): Record<string, unknown> {
 
 export function openCodeMcp(config: Record<string, unknown> | null): OpenCodeMcp {
   const block = config && isRecord(config.mcp) ? config.mcp : {};
+  const experimental = config && isRecord(config.experimental) ? config.experimental : {};
   // `servers` and `timeout` are 2.x settings, not 1.x servers.
   const legacy = Object.entries(block).filter(([name]) => name !== "servers" && name !== "timeout");
   return {
     legacy: switchedOn(Object.fromEntries(legacy)),
     native: switchedOn(isRecord(block.servers) ? block.servers : {}),
+    ...(block.timeout !== undefined ? { timeout: block.timeout } : {}),
+    ...(experimental.mcp_timeout !== undefined
+      ? { experimentalTimeout: experimental.mcp_timeout }
+      : {}),
   };
 }
 

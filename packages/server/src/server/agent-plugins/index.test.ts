@@ -925,5 +925,69 @@ describe("agent plugins", () => {
       expect(plugin(status.global, "opencode:global").state).toBe("off");
       expect(await exists(path.join(globalImport(sandbox), "opencode.jsonc"))).toBe(false);
     });
+
+    // The model names the user's own provider, which the engine does not have.
+    it("drops the model from agents and commands, in files of either line ending and inline", async () => {
+      await write(
+        path.join(openCode(), "opencode.json"),
+        JSON.stringify({
+          command: { deploy: { template: "Deploy it.", model: "anthropic/claude-x" } },
+          agent: { helper: { prompt: "Help.", model: "anthropic/claude-x" } },
+        }),
+      );
+      await write(
+        path.join(openCode(), "agents", "windows.md"),
+        "---\r\ndescription: Saved on Windows\r\nmodel: openai/gpt-x\r\n---\r\nTest it.\r\n",
+      );
+      await write(
+        path.join(openCode(), "commands", "ship.md"),
+        "---\ndescription: Ship\nmodel: openai/gpt-x\n---\nShip it.\n",
+      );
+      await write(
+        path.join(openCode(), "commands", "release.md"),
+        "---\r\ndescription: Release\r\nmodel: openai/gpt-x\r\n---\r\nRelease it.\r\n",
+      );
+
+      await sandbox.plugins.getStatus(null);
+
+      const read = (file: string) => fs.readFile(path.join(globalImport(sandbox), file), "utf8");
+      expect(await read(path.join("agents", "windows.md"))).toBe(
+        "---\r\ndescription: Saved on Windows\r\n---\r\nTest it.\r\n",
+      );
+      expect(await read(path.join("commands", "ship.md"))).toBe(
+        "---\ndescription: Ship\n---\nShip it.\n",
+      );
+      expect(await read(path.join("commands", "release.md"))).toBe(
+        "---\r\ndescription: Release\r\n---\r\nRelease it.\r\n",
+      );
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        command: { deploy: { template: "Deploy it." } },
+        agent: { helper: { prompt: "Help." } },
+      });
+    });
+
+    it("keeps the MCP timeouts OpenCode applies to every server", async () => {
+      await write(
+        path.join(openCode(), "opencode.json"),
+        JSON.stringify({
+          mcp: {
+            timeout: { startup: 30000, execution: 600000 },
+            local: { type: "local", command: ["local"] },
+          },
+          experimental: { mcp_timeout: 120000, batch_tool: true },
+        }),
+      );
+
+      await sandbox.plugins.getStatus(null);
+
+      expect(await readJson(path.join(globalImport(sandbox), "opencode.jsonc"))).toEqual({
+        mcp: {
+          timeout: { startup: 30000, execution: 600000 },
+          local: { type: "local", command: ["local"] },
+        },
+        experimental: { mcp_timeout: 120000 },
+        permissions: [{ action: "local_*", resource: "*", effect: "ask" }],
+      });
+    });
   });
 });
