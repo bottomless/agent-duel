@@ -418,29 +418,36 @@ function install(context: Context, options: InstalledOptions) {
       (event) =>
         ensureAssignment(context, options, String(event.sessionID)).pipe(
           Effect.andThen(
-            Effect.all({
-              session: context.session.get({ sessionID: event.sessionID }),
-              history:
-                event.kind === "primary"
-                  ? context.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-                  : Effect.succeed([]),
-            }).pipe(
-              Effect.map(({ session, history }) => {
-                const assignment = options.assignments?.assignments.get(String(event.sessionID))
-                event.headers = {
-                  ...event.headers,
-                  ...requestHeaders({
-                    sessionID: String(event.sessionID),
-                    kind: event.kind,
-                    parentSessionID: session.parentID,
-                    rootSessionID: assignment?.rootSessionID,
-                    requestID: sessionRequestIDs.next(String(event.sessionID), event.kind),
-                    arenaCompaction: canCompactHistory(history),
-                  }),
-                }
-              }),
-              Effect.orElseSucceed(() => undefined),
-            ),
+            Effect.gen(function* () {
+              const assignment = options.assignments?.assignments.get(String(event.sessionID))
+              const session = yield* context.session.get({ sessionID: event.sessionID })
+              const isRoot = assignment?.rootSessionID === String(event.sessionID)
+              const history =
+                event.kind === "primary" || (assignment?.telemetry && isRoot)
+                  ? yield* context.session.context({ sessionID: event.sessionID })
+                  : []
+              const rootHistory =
+                assignment?.telemetry && !isRoot
+                  ? yield* context.session.context({ sessionID: assignment.rootSessionID as Session.ID })
+                  : history
+              const followUp =
+                assignment?.telemetry &&
+                rootHistory.some(
+                  (message) => message.type === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
+                )
+              event.headers = {
+                ...event.headers,
+                ...(followUp ? { "x-arena-follow-up": "1" } : {}),
+                ...requestHeaders({
+                  sessionID: String(event.sessionID),
+                  kind: event.kind,
+                  parentSessionID: session.parentID,
+                  rootSessionID: assignment?.rootSessionID,
+                  requestID: sessionRequestIDs.next(String(event.sessionID), event.kind),
+                  arenaCompaction: canCompactHistory(history),
+                }),
+              }
+            }).pipe(Effect.orDie),
           ),
         ),
       { providerID: String(PROVIDER_ID) },

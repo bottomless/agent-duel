@@ -413,6 +413,11 @@ a group, drawn with the stack icon. Changing the view keeps both panes mounted, 
 the active battle open and its threads height-limited so the prompt and composer remain
 reachable. The card has no link back to the history: the conversation is right above it.
 
+Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
+battles. Original answers on both sides also count toward an individual battle’s $200 limit.
+When either limit is reached, keep the answers and voting controls visible. Voting lets the
+user continue with the selected history.
+
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a
 follow-up button at the vote hid the way to reply to a contestant before choosing. Who it

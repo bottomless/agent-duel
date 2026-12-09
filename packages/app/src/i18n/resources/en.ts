@@ -116,6 +116,8 @@ export const en = {
     youChoseSideEarly: "You chose {{side}} early",
     youCalledTie: "You called a tie",
     tieSideApplied: "{{side}}'s changes applied",
+    battleSpendLimit: "This battle reached its $200 limit. Vote to continue the chat.",
+    battleFollowUpLimit: "You’ve used your battle follow-up allowance. Vote to continue the chat.",
     actionFailed: "Battle action failed",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",

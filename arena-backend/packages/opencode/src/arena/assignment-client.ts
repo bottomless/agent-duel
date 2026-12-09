@@ -1,6 +1,7 @@
+import { battleLimit } from "./spending-limit"
 import { randomBytes } from "crypto"
 import { REPLAY_PATH } from "@agent-duel/arena-service/stream-recovery"
-import { ArenaCredentialsError } from "./credentials"
+import { ArenaCredentialsError, arenaCredentials } from "./credentials"
 import { backend } from "./runtime"
 import {
   isAssignmentDecision,
@@ -36,8 +37,11 @@ async function request(input: Readonly<Record<string, unknown>>) {
     readonly assignments?: readonly unknown[]
     readonly decision?: unknown
     readonly decided?: unknown
+    readonly code?: unknown
     readonly error?: string
   }
+  const limit = response.status === 403 ? battleLimit(payload.code) : undefined
+  if (limit && input.action === "check_follow_up") return { assignments: [], limit }
   if (!response.ok) throw new Error(payload.error ?? `Arena assignment request failed with status ${response.status}`)
   if (!Array.isArray(payload.assignments)) throw new Error("Arena assignment response is invalid")
   return { assignments: payload.assignments, decision: payload.decision, decided: payload.decided }
@@ -167,6 +171,11 @@ export async function battleAssignmentsDecided(scopeID: string, assignmentID: st
   } catch {
     return false
   }
+}
+
+export async function checkBattleReply(scopeID: string) {
+  if (arenaCredentials()?.mode !== "hosted") return
+  return (await request({ action: "check_follow_up", scopeID })).limit
 }
 
 export async function createSingleAssignment(scopeID: string, modelSize: SingleAgentModelSize = "medium") {

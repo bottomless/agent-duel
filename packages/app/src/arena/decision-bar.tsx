@@ -694,8 +694,9 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   snapshot: ArenaSnapshot;
   onHeightChange: (height: number) => void;
 }) {
-  useTranslation();
+  const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
+  const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -707,7 +708,8 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
     },
     [onHeightChange],
   );
-  const shown = decisionBarShowsPhase(phase) && arenaSetupStatus(snapshot.turn) === null;
+  const shown =
+    (Boolean(limit) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
   useEffect(() => {
     if (shown) return;
     if (lastHeightRef.current === 0) return;
@@ -720,6 +722,15 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
+        {limit ? (
+          <Text accessibilityRole="alert" style={styles.status}>
+            {t(
+              limit === "battle_spend_limit"
+                ? "arena.battleSpendLimit"
+                : "arena.battleFollowUpLimit",
+            )}
+          </Text>
+        ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>
     </DecisionBarFrame>

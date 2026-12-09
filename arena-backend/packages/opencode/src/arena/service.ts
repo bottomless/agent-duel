@@ -87,11 +87,13 @@ import { comparisonTimeline, showedOutput } from "./comparison-timeline"
 import { ArenaContestant, contestantPermissions } from "./contestant"
 import {
   battleAssignmentsDecided,
+  checkBattleReply,
   createBattleAssignments,
   createSingleAssignment,
   resolveAssignments,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
+import { battleLimitMessage } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -5063,7 +5065,7 @@ export const layer: Layer.Layer<
         // A declined run ended on the user's answer rather than on its own state, so the checks
         // that a stopped run skips are skipped for it too — including the interrupt Core ends the
         // prompt with, which lands in the failure check below and would otherwise be the error.
-        const settled = stopped || declined
+        const settled = stopped || declined || stored?.spendingEnded === true
         const unsettled: string[] = []
         if (!settled && !assistant) unsettled.push("Contestant prompt did not return a terminal assistant message")
         if (!settled && assistant && (!assistant.time.completed || (!assistant.finish && !assistant.error))) {
@@ -5079,7 +5081,7 @@ export const layer: Layer.Layer<
           unsettled.push("A contestant question remained unresolved")
         }
         // The panes say why a stopped run stopped, so the abort that ends it is not reported here.
-        if (assistant?.error && !isStopAbort({ stopped: settled, error: assistant.error })) {
+        if (assistant?.error && !stored?.spendingEnded && !isStopAbort({ stopped: settled, error: assistant.error })) {
           unsettled.push(
             assistant.error.name === "MessageOutputLengthError"
               ? ArenaResponseRecovery.EXHAUSTED
@@ -5600,6 +5602,7 @@ export const layer: Layer.Layer<
             ? prompts.prompt({
                 sessionID: run.sessionID,
                 messageID: promptMessageID,
+                ...(preservePromptBoundary ? { metadata: { arenaFollowUp: run.turnID } } : {}),
                 model: {
                   providerID: ProviderV2.ID.make("arena"),
                   modelID: ModelV2.ID.make(contestant.id),
@@ -6292,6 +6295,17 @@ export const layer: Layer.Layer<
       )
       if (!inputs) return
       yield* promise(() => store.transitionTurn(turn._id, "awaiting_vote"))
+      // A final response can spend the last dollar without another model call to refuse.
+      // Voting remains available while the account check runs or the control plane is offline.
+      yield* promise(() => checkBattleReply(turn._id)).pipe(
+        Effect.flatMap((limit) =>
+          limit ? promise(() => store.updateTurn(turn._id, { spendingLimit: limit })) : Effect.void,
+        ),
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not refresh the battle allowance", { turnID: turn._id, cause }),
+        ),
+        Effect.forkIn(scope),
+      )
       yield* forkSpareSlot(store, turn, canonical)
       yield* forkProjectSpares(store, turn)
       yield* startUtility(store, turn, inputs[0], inputs[1], canonical).pipe(
@@ -8009,6 +8023,11 @@ export const layer: Layer.Layer<
       if (selected.some((run) => !run)) {
         return yield* Effect.fail(new Error("Arena reply target is unavailable"))
       }
+      const limit = turn.spendingLimit ?? (yield* promise(() => checkBattleReply(turn._id)))
+      if (limit) {
+        if (!turn.spendingLimit) yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit }))
+        return yield* Effect.fail(new Error(battleLimitMessage(limit)))
+      }
       const selectedRuns = selected as RunDocument[]
       // A reply to both while one side still works and the other has finished goes to each the way
       // it can take it: the finished side resumes and the working side is steered, with one message.
@@ -8084,7 +8103,7 @@ export const layer: Layer.Layer<
                       variant: "high",
                       system: system ?? contestantSystemInstruction(run.worktree),
                       parts: prompt.parts,
-                      metadata: { [ARENA_SENT_AT]: sentAt },
+                      metadata: { [ARENA_SENT_AT]: sentAt, arenaFollowUp: turn._id },
                     }),
                   ),
                 ),
@@ -8108,6 +8127,7 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* settledReplyTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
+      if (turn.spendingLimit) return yield* Effect.fail(new Error(battleLimitMessage(turn.spendingLimit)))
       const retries = battleRetries(turn, yield* promise(() => store.runsForTurn(turn._id)))
       if (retries.length === 0) return yield* Effect.fail(new Error("This battle cannot be retried"))
       const chat = yield* promise(() => store.chat(turn.chatID))

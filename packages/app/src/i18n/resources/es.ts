@@ -125,6 +125,9 @@ export const es: TranslationResources = {
     youChoseSideEarly: "Elegiste {{side}} antes",
     youCalledTie: "Declaraste un empate",
     tieSideApplied: "Se aplicaron los cambios de {{side}}",
+    battleSpendLimit: "Esta batalla alcanzó el límite de 200 USD. Vota para continuar el chat.",
+    battleFollowUpLimit:
+      "Has agotado el saldo para mensajes de seguimiento en batallas. Vota para continuar el chat.",
     actionFailed: "Falló la acción de batalla",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",

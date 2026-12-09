@@ -1,3 +1,4 @@
+import type { BattleLimit } from "./spending-limit"
 import type {
   BattleState,
   DiscardReason,
@@ -457,6 +458,7 @@ export type TurnDocument = {
   voteParticipantID?: string
   selectedEarly?: boolean
   /** Replies sent to the contestants while the battle ran. */
+  spendingLimit?: BattleLimit
   steerCount?: number
   appliedSide?: Side
   voteAt?: Date
@@ -550,6 +552,7 @@ export type LoadedSetup = {
 }
 
 export type RunDocument = {
+  spendingEnded?: boolean
   readonly _id: Identifier
   readonly turnID: Identifier
   readonly side: Side

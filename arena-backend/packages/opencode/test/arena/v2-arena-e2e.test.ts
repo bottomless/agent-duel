@@ -62,6 +62,7 @@ describe("Arena v2 battle integration", () => {
     const responseBySession = new Map<string, string>()
     // The next turn receives one refusal of each kind. Keep the calls per assignment to catch retries.
     const blockedCalls: string[] = []
+    let limitedCalls = 0
     let blockNextTurn = false
     originalFetch = globalThis.fetch
     globalThis.fetch = (async (input, init) => {
@@ -74,6 +75,7 @@ describe("Arena v2 battle integration", () => {
         }
         if (url.pathname === "/api/arena/assignments") {
           const body = (await request.json()) as { action: string; kind: string; scopeID: string; decision?: string }
+          if (body.action === "check_follow_up") return Response.json({ assignments: [] })
           if (body.action === "create") {
             if (body.kind === "battle") battleScopes.push(body.scopeID)
             assignmentCount++
@@ -115,6 +117,10 @@ describe("Arena v2 battle integration", () => {
           const response = responseBySession.get(sessionID) ?? `response for ${sessionID}`
           responseBySession.set(sessionID, response)
           completionRequests.push({ sessionID, messages: body.messages ?? [], response })
+          if (body.tools?.length && completion.headers.get("x-arena-follow-up") === "1") {
+            limitedCalls++
+            return Response.json({ code: "battle_follow_up_limit" }, { status: 403 })
+          }
           if (blockNextTurn && body.tools?.length) {
             const assignment = completion.headers.get("X-Arena-Assignment-ID")!
             blockedCalls.push(assignment)
@@ -226,7 +232,7 @@ describe("Arena v2 battle integration", () => {
       return (await response.json()) as {
         chat: { id: string; canonicalSessionID: string; activeTurnID?: string }
         runs?: readonly { side: "a" | "b"; sessionID: string; messages?: readonly unknown[] }[]
-        turn?: { id: string; state: string; selectableSides?: string[] }
+        turn?: { id: string; state: string; spendingLimit?: string; selectableSides?: string[] }
       }
     }
     let current = await snapshot()
@@ -278,6 +284,27 @@ describe("Arena v2 battle integration", () => {
     else expect(replayProbes.slice(0, 2)).toEqual([decidedID, turnID])
     expect(await store.turn(orphanID)).toBeNull()
     expect((await $`git rev-parse --verify --quiet ${orphanRef}`.cwd(directory).quiet().nothrow()).exitCode).toBe(1)
+    if (answersDecided) {
+      expect(limitedCalls).toBe(0)
+      const reply = () =>
+        request(`/arena/turns/${turnID}/reply`, {
+          method: "POST",
+          headers: { "x-opencode-directory": directory! },
+          body: JSON.stringify({ target: "a", prompt: "Explain your answer." }),
+        })
+      expect((await reply()).status).toBe(200)
+      const limitDeadline = Date.now() + 15_000
+      do {
+        current = await snapshot()
+        if (current.turn?.spendingLimit && current.turn.state === "awaiting_vote") break
+        await Bun.sleep(50)
+      } while (Date.now() < limitDeadline)
+      expect(limitedCalls).toBe(1)
+      expect(current.turn).toMatchObject({ state: "awaiting_vote", spendingLimit: "battle_follow_up_limit" })
+      const blocked = await reply()
+      expect(blocked.ok).toBe(false)
+      expect(await blocked.text()).toContain("Vote to continue")
+    }
     const voted = await request(`/arena/turns/${turnID}/vote`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },

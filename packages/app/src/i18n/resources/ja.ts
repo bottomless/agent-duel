@@ -121,6 +121,9 @@ export const ja: TranslationResources = {
     youChoseSideEarly: "{{side}}を早期に選択しました",
     youCalledTie: "引き分けにしました",
     tieSideApplied: "{{side}}の変更を適用",
+    battleSpendLimit: "このバトルは上限の200ドルに達しました。投票してチャットを続けてください。",
+    battleFollowUpLimit:
+      "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
     actionFailed: "バトル操作に失敗しました",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",

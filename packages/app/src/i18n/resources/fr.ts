@@ -126,6 +126,10 @@ export const fr: TranslationResources = {
     youChoseSideEarly: "Vous avez choisi {{side}} tôt",
     youCalledTie: "Vous avez déclaré une égalité",
     tieSideApplied: "Modifications de {{side}} appliquées",
+    battleSpendLimit:
+      "Cette bataille a atteint sa limite de 200 USD. Votez pour continuer la discussion.",
+    battleFollowUpLimit:
+      "Votre budget de relance des batailles est épuisé. Votez pour continuer la discussion.",
     actionFailed: "Échec de l’action de bataille",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",

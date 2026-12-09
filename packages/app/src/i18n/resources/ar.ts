@@ -118,6 +118,8 @@ export const ar: TranslationResources = {
     youChoseSideEarly: "اخترت {{side}} مبكرًا",
     youCalledTie: "اخترت التعادل",
     tieSideApplied: "طُبّقت تغييرات {{side}}",
+    battleSpendLimit: "وصلت هذه المعركة إلى حد 200 دولار. صوّت لمتابعة المحادثة.",
+    battleFollowUpLimit: "استنفدت رصيد متابعات المعارك. صوّت لمتابعة المحادثة.",
     actionFailed: "فشل إجراء المعركة",
     trunkUnavailable: "الجذع غير متاح",
     fewerFiles: "عرض ملفات أقل",

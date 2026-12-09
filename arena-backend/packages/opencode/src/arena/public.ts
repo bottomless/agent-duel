@@ -399,6 +399,7 @@ export function project(snapshot: BattleSnapshot) {
             baseSHA: turn.frozenBaseSHA,
             state: turn.state,
             comparisonState: turn.comparisonState,
+            ...(turn.spendingLimit ? { spendingLimit: turn.spendingLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
               ? {
@@ -420,8 +421,8 @@ export function project(snapshot: BattleSnapshot) {
             canVote: canVote(turn, snapshot.runs, "a") || canVote(turn, snapshot.runs, "b"),
             canTie: canTie(turn, snapshot.runs),
             canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
-            canResumeBattle: canResumeBattle(turn, snapshot.runs),
-            canRetry: canRetryBattle(turn, snapshot.runs),
+            canResumeBattle: !turn.spendingLimit && canResumeBattle(turn, snapshot.runs),
+            canRetry: !turn.spendingLimit && canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&

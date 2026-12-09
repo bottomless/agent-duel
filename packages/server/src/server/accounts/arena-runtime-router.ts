@@ -97,6 +97,9 @@ async function settleErrorAnswer(
   if (path !== assignmentsRoute) {
     return new Response(body, { status: answered.status, headers: answered.headers });
   }
+  if (code === "battle_spend_limit" || code === "battle_follow_up_limit") {
+    return Response.json({ code }, { status: answered.status });
+  }
   if (code === SINGLE_AGENT_ALLOWANCE_CODE) {
     return Response.json(singleAgentAllowanceBody, { status: answered.status });
   }
@@ -135,6 +138,7 @@ const forwardedRequestHeaders = [
   "x-arena-scope-id",
   "x-arena-generation-id",
   "x-arena-keep-alive",
+  "x-arena-follow-up",
   "x-arena-compaction",
   "x-arena-media-type",
 ];
