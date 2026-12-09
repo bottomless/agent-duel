@@ -178,6 +178,8 @@ import { useArenaReplyComposerControls } from "@/arena/reply-target-control";
 import {
   arenaTurnStartRowIds,
   arenaKeptAnswerRowIds,
+  arenaOnScreenBattleRowIds,
+  arenaOnScreenTurnId,
   arenaChatCanStartBattle,
   arenaSummaryAnchors,
   arenaTurnFollowedUp,
@@ -1983,18 +1985,24 @@ function ArenaAgentStream({
         arenaSummaryAnchors([latestSummary], presentedStream)[0] !== null),
     [latestSummary, presentedStream],
   );
-  // A battle opened with Show battle stands in for its kept answer.
+  // A battle opened with Show battle stands in for its kept answer, and the battle on screen for
+  // its prompt too.
   const shownTurnId = useArenaShownBattle(agentId);
+  const onScreenTurnId = arenaOnScreenTurnId(arenaSession.data);
   const shownStream = useMemo(() => {
-    const shown = shownTurnId ? battleHistory?.find((item) => item.id === shownTurnId) : undefined;
-    if (!shown) return presentedStream;
-    const hidden = arenaKeptAnswerRowIds(shown, presentedStream);
+    const find = (id: string | null) =>
+      id ? battleHistory?.find((item) => item.id === id) : undefined;
+    const shown = find(shownTurnId);
+    const hidden = new Set([
+      ...(shown ? arenaKeptAnswerRowIds(shown, presentedStream) : []),
+      ...arenaOnScreenBattleRowIds(find(onScreenTurnId), presentedStream),
+    ]);
     if (hidden.size === 0) return presentedStream;
     return {
       tail: presentedStream.tail.filter((item) => !hidden.has(item.id)),
       head: presentedStream.head.filter((item) => !hidden.has(item.id)),
     };
-  }, [battleHistory, presentedStream, shownTurnId]);
+  }, [battleHistory, presentedStream, shownTurnId, onScreenTurnId]);
   const chatHasRows = shownStream.tail.length + shownStream.head.length > 0;
   // A fork's boundary that nothing follows yet is the rule a live battle starts under, so the
   // battle draws none of its own (`ForkedChatBoundary`).
