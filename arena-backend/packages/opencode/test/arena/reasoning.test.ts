@@ -85,9 +85,7 @@ describe("sealed reasoning assignment boundaries", () => {
     if (copy.type !== "assistant") throw new Error("assistant expected")
     expect(copy.content.map((part) => part.type)).toEqual(source.content.map((part) => part.type))
     expect(copy.content.map((part) => (part.type === "tool" ? part : part.text))).toEqual(
-      source.content.map((part) =>
-        part.type === "tool" ? { ...part, native: undefined } : part.text,
-      ),
+      source.content.map((part) => (part.type === "tool" ? { ...part, native: undefined } : part.text)),
     )
     expect(copy.content[1]).toMatchObject({ native: { unrelated: [] } })
     expect(JSON.stringify(lowered(copy))).not.toContain(REDACTED_THINKING)
@@ -139,6 +137,36 @@ describe("sealed reasoning assignment boundaries", () => {
       reasoningFromMessageID: "msg_40",
     })
     expect(JSON.stringify(send(restarted))).not.toContain("arena_reasoning_v1.")
+  })
+
+  test("passes on every assistant that keeps its reasoning, and one with nothing to expire, without copying it", () => {
+    const plain = decode({
+      id: "msg_10",
+      type: "assistant",
+      agent: "build",
+      model,
+      time: { created: 0, completed: 1 },
+      content: [
+        { type: "text", text: "Read it." },
+        {
+          type: "tool",
+          id: "call_plain",
+          name: "read",
+          state: { status: "completed", input: { path: "fixture" }, content: [{ type: "text", text: "result" }] },
+          time: { created: 0, completed: 1 },
+        },
+      ],
+    })
+    const current = assistant("msg_30")
+    const history = toLLMMessages([plain, current], current.model, "openrouter")
+    // A contestant's assignment has no scope start; Battle-off expires only the earlier prompts.
+    for (const from of [undefined, "msg_20"]) {
+      const sent = reasoningContext(history, from)
+      expect(sent).toHaveLength(history.length)
+      sent.forEach((message, index) => expect(message).toBe(history[index]))
+    }
+    const sealedEarlier = toLLMMessages([assistant("msg_10")], current.model, "openrouter")
+    expect(reasoningContext(sealedEarlier, "msg_20")[0]).not.toBe(sealedEarlier[0])
   })
 
   test("same-assignment tool continuation restores signed and opaque reasoning", () => {

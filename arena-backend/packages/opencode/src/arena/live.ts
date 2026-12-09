@@ -3,6 +3,8 @@ import { ArenaPrivacy } from "./privacy"
 import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 
 export interface LiveBinding {
+  /** The run's chat, so a permission or status event wakes only that chat's streams. */
+  readonly chatID?: string
   readonly runID: string
   readonly turnID: string
   readonly rootSessionID: string
@@ -123,7 +125,10 @@ function readPart(value: unknown): LivePart | undefined {
 export class ArenaLive {
   private readonly listeners = new Set<(event: LiveNotification) => void>()
   private readonly pending = new Map<string, Map<string, LivePart>>()
-  private readonly dirtyListeners = new Set<() => void>()
+  // By run: messages known to be finished. Core's text parts carry no end time, so a part still streaming
+  // is known by its message instead.
+  private readonly finished = new Map<string, Set<string>>()
+  private readonly dirtyListeners = new Set<{ readonly listener: () => void; readonly chatID?: string }>()
 
   subscribe(listener: (event: LiveNotification) => void): () => void {
     this.listeners.add(listener)
@@ -131,23 +136,28 @@ export class ArenaLive {
       this.listeners.delete(listener)
     }
   }
-  onDirty(listener: () => void): () => void {
-    this.dirtyListeners.add(listener)
+  /** As `Store.onChange`: a listener with a chat hears that chat's runs and runs of no known chat. */
+  onDirty(listener: () => void, chatID?: string): () => void {
+    const observer = { listener, chatID }
+    this.dirtyListeners.add(observer)
     return () => {
-      this.dirtyListeners.delete(listener)
+      this.dirtyListeners.delete(observer)
     }
   }
-  dirty() {
-    for (const listener of this.dirtyListeners) listener()
+  dirty(chatID?: string) {
+    for (const observer of this.dirtyListeners)
+      if (!chatID || !observer.chatID || observer.chatID === chatID) observer.listener()
   }
   partsFor(runID: string): LivePart[] {
     return [...(this.pending.get(runID)?.values() ?? [])]
   }
   release(runID: string) {
     this.pending.delete(runID)
+    this.finished.delete(runID)
   }
   close() {
     this.pending.clear()
+    this.finished.clear()
     this.listeners.clear()
     this.dirtyListeners.clear()
   }
@@ -164,11 +174,24 @@ export class ArenaLive {
     if (type === "message.updated") {
       const message = readMessage(properties.info)
       if (message) change = { kind: "message", runId, message }
+      // A finished message is stored whole. Kept here, each of its parts stayed for the rest of the run.
+      if (message && typeof readRecord(message.time)?.completed === "number") {
+        const finished = this.finished.get(runId) ?? new Set<string>()
+        finished.add(message.id)
+        this.finished.set(runId, finished)
+        for (const part of this.partsFor(runId))
+          if (part.messageID === message.id) this.pending.get(runId)?.delete(part.id)
+      }
     } else if (type === "message.part.updated") {
       const part = readPart(publicPart(properties.part))
       if (!part) return
       const time = readRecord(part.time)
-      if ((part.type === "text" || part.type === "reasoning") && typeof time?.end !== "number") {
+      // A finished message is published with all its parts after it, which would put them back.
+      const streaming =
+        (part.type === "text" || part.type === "reasoning") &&
+        typeof time?.end !== "number" &&
+        !this.finished.get(runId)?.has(part.messageID)
+      if (streaming) {
         const current = this.pending.get(runId) ?? new Map<string, LivePart>()
         current.set(part.id, part)
         this.pending.set(runId, current)
@@ -180,19 +203,13 @@ export class ArenaLive {
       const current = this.pending.get(runId)
       const previous = current?.get(properties.partID)
       if (!current || !previous || typeof previous.text !== "string") {
-        this.dirty()
+        this.dirty(binding.chatID)
         return
       }
-      if (previous.type === "reasoning" || previous.type === "thought") {
-        const redacted: LiveChange = { kind: "part", runId, part: previous }
-        this.emit({
-          turnID: binding.turnID,
-          rootSessionID: binding.rootSessionID,
-          change: redacted,
-          replacement: redacted,
-        })
-        return
-      }
+      // Reasoning is redacted, so a delta changes nothing the window shows: the part went out when it
+      // started and goes again when it ends, and a late subscriber reads it from `pending`. Sent again
+      // for every delta, it re-rendered the running pane for nothing throughout a long thought.
+      if (previous.type === "reasoning" || previous.type === "thought") return
       const part = { ...previous, text: previous.text + properties.delta }
       current.set(part.id, part)
       const delta: LiveChange = {
@@ -227,7 +244,7 @@ export class ArenaLive {
       type === "session.status" ||
       type === "session.error"
     )
-      this.dirty()
+      this.dirty(binding.chatID)
     if (change) this.emit({ turnID: binding.turnID, rootSessionID: binding.rootSessionID, change, replacement: change })
   }
 

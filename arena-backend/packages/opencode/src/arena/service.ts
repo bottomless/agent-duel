@@ -147,8 +147,7 @@ import {
   diffHostRefs,
   finalize,
   finishWinnerPromotion,
-  importResultRef,
-  importWinnerRef,
+  importResultRefs,
   inspectCanonical,
   readCanonicalBranch,
   readComparisonFile,
@@ -206,8 +205,8 @@ import { ArenaSchema } from "./schema"
 import { ArenaPrivacy } from "./privacy"
 import { buildIdentity, resolveBuildMetadata } from "./provenance"
 import { ArenaTranscriptArtifact } from "./transcript-artifact"
-import { readRecord, withPartPreviews } from "./live"
-import { ArenaTranscript } from "./transcript"
+import { ArenaTranscript, promptBoundary } from "./transcript"
+import { archivedMessages, archivedPart, archivedSessions, archivedThread } from "./archived-run"
 import { excludeFromBackup } from "./backup-exclusion"
 import { Global } from "@opencode/util/global"
 import { Hash } from "@opencode/util/hash"
@@ -284,12 +283,14 @@ import {
 import {
   assignProxyRoutes,
   captureOwnedServices,
-  defaultServiceAdapter,
   pauseOwnedProcessGroups,
   persistedProxyRoutes,
   resumeProcessGroups,
+  sameServices,
+  sharedProcessTable,
   stopOwnedServices,
   terminalOpenUnder,
+  type ServiceAdapter,
 } from "./services"
 import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
@@ -425,18 +426,6 @@ class PartialApplyError extends Error {
   }
 }
 
-/** The sessions a run's transcript archive holds, as `Arena.archive` wrote them. */
-async function archivedSessions(store: Store, run: RunDocument): Promise<unknown[]> {
-  const manifest = run.transcriptArchiveID
-    ? await store.sessionArchives.findOne({ _id: run.transcriptArchiveID, runID: run._id })
-    : undefined
-  const artifact = await store.artifacts.findOne({ _id: manifest?.artifactIDs[0] ?? `${run._id}|transcript` })
-  if (!artifact) throw new Error(`Arena transcript archive not found: ${run._id}`)
-  const payload = ArenaTranscriptArtifact.decode(artifact)
-  if (!Array.isArray(payload)) throw new Error(`Arena transcript archive is invalid: ${run._id}`)
-  return payload
-}
-
 /**
  * Whether either side showed the voter anything this turn. A discard of a battle neither did, because
  * both failed on their first request or were stopped before answering, names nobody. A run without a
@@ -451,64 +440,6 @@ async function anySideShowedOutput(store: Store, turnID: string) {
     if (!sessions || showedOutput(archivedMessages(sessions), boundary)) return true
   }
   return false
-}
-
-function archivedMessages(payload: readonly unknown[]): unknown[] {
-  return payload.flatMap((item) =>
-    typeof item === "object" && item !== null && "messages" in item && Array.isArray(item.messages)
-      ? item.messages
-      : [],
-  )
-}
-
-/**
- * Where a run's thread starts for `ArenaTranscript.fromPrompt`. A run writes its prompt when it starts,
- * so until then its root session is only the forked chat (`null`), and the window, which shows nothing
- * before the start, gets none of it. A run that started without recording a boundary is older.
- */
-function promptBoundary(run: RunDocument): string | undefined | null {
-  return run.promptMessageID ?? (run.startedAt ? undefined : null)
-}
-
-// A pane asks for every photo it shows, and a turn of photo follow-ups shows dozens at once, so an
-// archive is decoded once and the parts a window can ask for are kept by ID: this turn's, and only
-// those a snapshot shortened, since the archive also holds the whole chat the run was forked from.
-// A reply or Retry archives the run again under the same ID, so the key carries when it was archived.
-const ARCHIVED_PART_CACHE_LIMIT = 4
-const archivedPartCache = new Map<string, Promise<Map<string, unknown>>>()
-
-function archivedParts(store: Store, run: RunDocument): Promise<Map<string, unknown>> {
-  const key = `${run._id}|${run.transcriptArchiveID ?? ""}|${run.archivedAt?.getTime() ?? ""}`
-  const cached = archivedPartCache.get(key)
-  if (cached) {
-    archivedPartCache.delete(key)
-    archivedPartCache.set(key, cached)
-    return cached
-  }
-  const loading = archivedSessions(store, run).then((payload) => {
-    const parts = new Map<string, unknown>()
-    for (const message of ArenaTranscript.fromPromptMessages(
-      archivedMessages(payload),
-      run.rootSessionID,
-      promptBoundary(run),
-    )) {
-      const list = readRecord(message)?.parts
-      if (!Array.isArray(list)) continue
-      for (const part of list) {
-        const id = readRecord(part)?.id
-        const whole = ArenaTranscript.windowPart(part)
-        if (typeof id === "string" && whole && withPartPreviews(whole) !== whole) parts.set(id, whole)
-      }
-    }
-    return parts
-  })
-  loading.catch(() => archivedPartCache.delete(key))
-  archivedPartCache.set(key, loading)
-  for (const oldest of archivedPartCache.keys()) {
-    if (archivedPartCache.size <= ARCHIVED_PART_CACHE_LIMIT) break
-    archivedPartCache.delete(oldest)
-  }
-  return loading
 }
 
 /**
@@ -2300,7 +2231,10 @@ export const layer: Layer.Layer<
       return { usable: true as const }
     })
 
-    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (run: RunDocument) {
+    const discoverRunServices = Effect.fn("Arena.discoverRunServices")(function* (
+      run: RunDocument,
+      adapter?: ServiceAdapter,
+    ) {
       const preview = previewRoute(run.worktree)
       const routes = preview ? previewRoutes(preview) : persistedProxyRoutes(run.services)
       const captured = yield* promise(() =>
@@ -2308,6 +2242,7 @@ export const layer: Layer.Layer<
           worktree: run.worktree,
           portAliases: run.portAliases,
           proxyRoutes: routes,
+          ...(adapter ? { adapter } : {}),
         }),
       )
       const owned = assignProxyRoutes(captured, routes)
@@ -2332,14 +2267,17 @@ export const layer: Layer.Layer<
       const controlsOnly = options.controlsOnly === true
       const store = yield* getStore
       if (options.discoverServices !== false && afterSequence < 0 && snapshot.chat.status === "battle_active") {
+        const adapter = sharedProcessTable()
         yield* Effect.forEach(
           snapshot.runs.filter((run) => !run.worktreeRemovedAt),
           (run) =>
-            discoverRunServices(run).pipe(
+            discoverRunServices(run, adapter).pipe(
               Effect.tap((services) =>
-                promise(() => store.updateRun(run._id, { services })).pipe(
-                  Effect.tap(() => Effect.sync(() => (run.services = services))),
-                ),
+                sameServices(services, run.services)
+                  ? Effect.void
+                  : promise(() => store.updateRun(run._id, { services })).pipe(
+                      Effect.tap(() => Effect.sync(() => (run.services = services))),
+                    ),
               ),
               Effect.catchCause((cause) =>
                 Effect.logWarning("Arena live service discovery failed", { runID: run._id, cause }),
@@ -2356,20 +2294,25 @@ export const layer: Layer.Layer<
     /**
      * Fill each contestant's thread in, from its archive or from the live session.
      *
-     * Split out of `projectSnapshot` because every mutation answers with a snapshot too, and
-     * the client writes those straight over its cached snapshot. An unhydrated answer therefore
-     * empties both contestant threads until the subscription resynchronizes — a visible blink now
-     * that the panes stay up through a resolution instead of unmounting on the vote.
+     * Split out of `projectSnapshot` because every mutation answers with a snapshot too (`respond`).
      *
      * Service discovery stays in `projectSnapshot`: a mutation should not wait for discovery, and
      * a mutation has no reason to probe services it is often about to stop.
      */
     // A steer waits in Core's inbox until a step boundary delivers it, so the transcript alone
     // never holds a queued one. Pending input follows the delivered messages, as it will on delivery.
-    const steerTranscript = (sessionID: SessionID) =>
-      Effect.all([sessions.messages({ sessionID }), sessions.pending({ sessionID })]).pipe(
-        Effect.map(([messages, pending]) => [...messages, ...pending]),
-      )
+    // `from` is the run's prompt boundary (`promptBoundary`). The root is a fork of the whole chat,
+    // so the read starts at the prompt instead of decoding every earlier turn and its images; until
+    // the prompt is written (`null`) the thread is empty. An older run without a boundary and the
+    // archive, which keeps the whole chat, pass `undefined` and read it all.
+    const steerTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
+      if (from === null) return []
+      const [messages, pending] = yield* Effect.all([
+        sessions.messages({ sessionID, ...(from === undefined ? {} : { from: MessageID.make(from) }) }),
+        sessions.pending({ sessionID }),
+      ])
+      return [...messages, ...pending]
+    })
 
     const hydrateRuns = Effect.fn("Arena.hydrateRuns")(function* (
       projected: ReturnType<typeof project>,
@@ -2394,39 +2337,11 @@ export const layer: Layer.Layer<
             if (run.archiveComplete) {
               const archived = yield* bestEffort(
                 promise(async () => {
-                  const payload = await archivedSessions(store, run)
-                  const root = payload.find(
-                    (item): item is Record<string, unknown> =>
-                      typeof item === "object" &&
-                      item !== null &&
-                      !Array.isArray(item) &&
-                      "sessionID" in item &&
-                      item.sessionID === run.rootSessionID,
-                  )
-                  if (!root || !Array.isArray(root.messages)) {
-                    throw new Error(`Arena root transcript archive is missing: ${run._id}`)
-                  }
-                  // The archive holds the whole chat the run was forked from; only this turn's part is
-                  // read back. Its images stay named, and the window fetches the ones it shows.
-                  const transcript = ArenaTranscript.withinBudget(
-                    ArenaTranscript.fromPrompt(
-                      ArenaTranscript.project(archivedMessages(payload)),
-                      run.rootSessionID,
-                      promptBoundary(run),
-                    ),
-                    run.rootSessionID,
-                    promptBoundary(run),
-                  )
-                  const permissions = Array.isArray(root.permissionState)
-                    ? root.permissionState.map((request) => safeRequest("permission.asked", request))
-                    : []
-                  const questions = Array.isArray(root.questionState)
-                    ? root.questionState.map((request) => safeRequest("question.asked", request))
-                    : []
+                  const { thread, permissionState, questionState } = await archivedThread(store, run)
                   return {
-                    ...transcript,
-                    permissions,
-                    questions,
+                    ...thread,
+                    permissions: permissionState.map((request) => safeRequest("permission.asked", request)),
+                    questions: questionState.map((request) => safeRequest("question.asked", request)),
                   }
                 }),
               )
@@ -2451,11 +2366,13 @@ export const layer: Layer.Layer<
                         // The root's queued steers show at the end of its thread.
                         (id) =>
                           id === run.rootSessionID
-                            ? steerTranscript(sessionID)
+                            ? steerTranscript(sessionID, promptBoundary(run))
                             : sessions.messages({ sessionID: SessionID.make(id) }),
                         { concurrency: 4 },
                       ).pipe(
                         Effect.map((transcripts) =>
+                          // `fromPrompt` stays as the guard: an older run reads the whole root, and a
+                          // row written after the prompt can still sort before it.
                           ArenaTranscript.withinBudget(
                             ArenaTranscript.fromPrompt(
                               ArenaTranscript.project(transcripts.flat()),
@@ -2523,10 +2440,16 @@ export const layer: Layer.Layer<
       )
     })
 
-    /** The snapshot a mutation answers with. Hydrated, because the client writes it over the poll. */
-    const respond = Effect.fn("Arena.respond")(function* (store: Store, chatID: string) {
+    /**
+     * The snapshot a mutation answers with: the battle's controls, without the contestants' threads.
+     * The app keeps the threads it shows (`mergeArenaAnswer`) and resubscribes after every action,
+     * and that snapshot brings them; building them here as well read both whole forked chats, or
+     * decoded both archives, a second time per click. `threads` is for an action whose change is in
+     * a thread, a steer or a retry, which would otherwise show the old thread until then.
+     */
+    const respond = Effect.fn("Arena.respond")(function* (store: Store, chatID: string, threads = false) {
       const current = yield* promise(() => store.snapshot(chatID))
-      return yield* hydrateRuns(project(current), current)
+      return yield* hydrateRuns(project(current), current, !threads)
     })
 
     const configuration = Effect.fn("Arena.configuration")(function* () {
@@ -2647,7 +2570,7 @@ export const layer: Layer.Layer<
       const run = yield* promise(() => store.run(runID))
       if (!run) return yield* Effect.fail(new Error(`Arena run not found: ${runID}`))
       if (run.archiveComplete) {
-        const part = (yield* promise(() => archivedParts(store, run))).get(partID)
+        const part = yield* promise(() => archivedPart(store, run, partID))
         if (part === undefined) return { part: null }
         // An archive names its images by their content; the whole part carries the image itself.
         const whole = yield* promise(() => ArenaTranscriptArtifact.withImages(store, run._id, part))
@@ -2954,8 +2877,9 @@ export const layer: Layer.Layer<
       return run
     })
 
+    // Controls only, like `respond`: the answer clears the card, and the resubscribe brings the threads.
     const replySnapshot = Effect.fn("Arena.replySnapshot")(function* (store: Store, turnID: string) {
-      return yield* projectSnapshot(yield* promise(() => store.snapshotTurn(turnID)), -1)
+      return yield* projectSnapshot(yield* promise(() => store.snapshotTurn(turnID)), -1, { controlsOnly: true })
     })
 
     const replyPermission = Effect.fn("Arena.replyPermission")(function* (
@@ -3433,7 +3357,8 @@ export const layer: Layer.Layer<
             yield* reconcileRewoundTurns(store, existing._id)
             const current = yield* promise(() => store.snapshot(existing._id))
             yield* warmInitialPair(store, current.chat)
-            return yield* projectSnapshot(current, -1)
+            // Its callers, a send above all, read the chat and its battles; the stream brings the threads.
+            return yield* projectSnapshot(current, -1, { controlsOnly: true })
           }
 
           const sessionID = SessionID.make(rawSessionID)
@@ -4541,8 +4466,8 @@ export const layer: Layer.Layer<
         const [info, messages] = yield* Effect.all([
           sessions.get(id).pipe(Effect.mapError(error)),
           // A steer still in Core's inbox, such as one queued when the engine stopped, stays in
-          // the archived thread; resuming the run delivers it.
-          (id === run.sessionID ? steerTranscript(id) : sessions.messages({ sessionID: id })).pipe(
+          // the archived thread; resuming the run delivers it. The archive keeps the whole chat.
+          (id === run.sessionID ? steerTranscript(id, undefined) : sessions.messages({ sessionID: id })).pipe(
             Effect.mapError(error),
           ),
         ])
@@ -5002,7 +4927,8 @@ export const layer: Layer.Layer<
           ...(admittedParticipantID ? { participantID: admittedParticipantID } : {}),
         }),
       )
-      return yield* projectSnapshot(yield* promise(() => store.snapshot(chat._id)), -1)
+      // A rating changes no thread; the last battle's archives stay unread, as in `respond`.
+      return yield* projectSnapshot(yield* promise(() => store.snapshot(chat._id)), -1, { controlsOnly: true })
     })
 
     const finalizeSettled = Effect.fn("Arena.finalizeSide")(function* (
@@ -5179,51 +5105,6 @@ export const layer: Layer.Layer<
           "importing_results",
           "importRefsMs",
           Effect.gen(function* () {
-            yield* withGit(
-              importResultRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.host ?? run.worktree.directory,
-                sourceRef: result.permanentRef,
-                destinationRef: result.permanentRef,
-                expectedCommit: result.finalCommit,
-                ...(previous.commit ? { expectedDestinationCommit: previous.commit } : {}),
-              }),
-            ).pipe(Effect.mapError(error))
-            yield* withGit(
-              importResultRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.host ?? run.worktree.directory,
-                sourceRef: result.finalIndexRef,
-                destinationRef: result.finalIndexRef,
-                expectedCommit: result.finalIndexTree,
-                objectType: "tree",
-                ...(previous.indexTree ? { expectedDestinationCommit: previous.indexTree } : {}),
-              }),
-            ).pipe(Effect.mapError(error))
-            // The contestant's real HEAD, which a detached winner's commits hang from and which the
-            // wrapper commit does not reach when HEAD left the frozen base's line.
-            yield* withGit(
-              importWinnerRef({
-                canonical: chat.repository.root,
-                sourceRepository: run.worktree.directory,
-                sourceRef: "HEAD",
-                destinationRef: `${permanentRef}-head-${result.rawHead}`,
-                expected: result.rawHead,
-              }),
-            ).pipe(Effect.mapError(error))
-            // The start a side that left the base's line is measured from, when the engine made it to
-            // carry the developer's uncommitted work (`FinalizedResult.changesFromRef`).
-            if (result.changesFromRef) {
-              yield* withGit(
-                importWinnerRef({
-                  canonical: chat.repository.root,
-                  sourceRepository: run.worktree.directory,
-                  sourceRef: result.changesFromRef,
-                  destinationRef: result.changesFromRef,
-                  expected: result.changesFrom,
-                }),
-              ).pipe(Effect.mapError(error))
-            }
             // Every ref the contestant moved, its own branch included. Their objects are imported now,
             // under the run's permanent ref, so the vote can review and apply them without the host.
             const host = run.worktree.host
@@ -5240,18 +5121,66 @@ export const layer: Layer.Layer<
             // A reply can replace a tag, or replace branch x with x/y. Keep each set immutable;
             // a partial import or an older set must never be overwritten to publish the new one.
             const refChangesPrefix = `${permanentRef}-refs-${digest(refChanges)}`
-            for (const change of refChanges) {
-              if (!change.after) continue
-              yield* withGit(
-                importWinnerRef({
-                  canonical: chat.repository.root,
-                  sourceRepository: host ?? run.worktree.directory,
-                  sourceRef: change.ref,
-                  destinationRef: `${refChangesPrefix}/${change.ref.slice("refs/".length)}`,
-                  expected: change.after,
-                }),
-              ).pipe(Effect.mapError(error))
-            }
+            // One import for all of them, all or none.
+            yield* withGit(
+              importResultRefs({
+                canonical: chat.repository.root,
+                refs: [
+                  {
+                    kind: "result",
+                    sourceRepository: host ?? run.worktree.directory,
+                    sourceRef: result.permanentRef,
+                    destinationRef: result.permanentRef,
+                    expectedCommit: result.finalCommit,
+                    ...(previous.commit ? { expectedDestinationCommit: previous.commit } : {}),
+                  },
+                  {
+                    kind: "result",
+                    sourceRepository: host ?? run.worktree.directory,
+                    sourceRef: result.finalIndexRef,
+                    destinationRef: result.finalIndexRef,
+                    expectedCommit: result.finalIndexTree,
+                    objectType: "tree",
+                    ...(previous.indexTree ? { expectedDestinationCommit: previous.indexTree } : {}),
+                  },
+                  // The contestant's real HEAD, which a detached winner's commits hang from and which
+                  // the wrapper commit does not reach when HEAD left the frozen base's line.
+                  {
+                    kind: "winner",
+                    sourceRepository: run.worktree.directory,
+                    sourceRef: "HEAD",
+                    destinationRef: `${permanentRef}-head-${result.rawHead}`,
+                    expected: result.rawHead,
+                  },
+                  // The start a side that left the base's line is measured from, when the engine made
+                  // it to carry the developer's uncommitted work (`FinalizedResult.changesFromRef`).
+                  ...(result.changesFromRef
+                    ? [
+                        {
+                          kind: "winner" as const,
+                          sourceRepository: run.worktree.directory,
+                          sourceRef: result.changesFromRef,
+                          destinationRef: result.changesFromRef,
+                          expected: result.changesFrom,
+                        },
+                      ]
+                    : []),
+                  ...refChanges.flatMap((change) =>
+                    change.after
+                      ? [
+                          {
+                            kind: "winner" as const,
+                            sourceRepository: host ?? run.worktree.directory,
+                            sourceRef: change.ref,
+                            destinationRef: `${refChangesPrefix}/${change.ref.slice("refs/".length)}`,
+                            expected: change.after,
+                          },
+                        ]
+                      : [],
+                  ),
+                ],
+              }),
+            ).pipe(Effect.mapError(error))
             return { refChanges, refChangesPrefix }
           }).pipe(gitDeadline("importing result refs")),
         ).pipe(Effect.mapError(error))
@@ -5391,19 +5320,21 @@ export const layer: Layer.Layer<
     // The proxy routes a contestant's requests, and the recorder keeps its events, only for a run
     // bound in this process. A battle binds each run as it starts it. After an engine restart a
     // settled run is bound to nothing, so resuming it for a reply or a retry binds it again.
-    const bindRun = Effect.fnUntraced(function* (run: RunDocument) {
+    const bindRun = Effect.fnUntraced(function* (run: RunDocument, chatID: string) {
       const assignment = {
         runID: run._id,
         rootSessionID: run.rootSessionID,
         scopeID: run.turnID,
         assignmentID: run.proxyAssignmentID,
         telemetry: true,
+        chatID,
       }
       registry.assign(run.rootSessionID, assignment)
       const currentRecorder = recorder
       if (currentRecorder) {
         yield* promise(() =>
           currentRecorder.register({
+            chatID,
             turnID: run.turnID,
             runID: run._id,
             rootSessionID: run.rootSessionID,
@@ -5472,7 +5403,7 @@ export const layer: Layer.Layer<
           const known = servers.get(pid)
           if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
           const listeners = yield* Effect.tryPromise(
-            async () => (await defaultServiceAdapter.listenersForProcessGroup?.(pid)) ?? [],
+            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
           ).pipe(Effect.catch(() => Effect.succeed([])))
           const server = listeners.length > 0
           servers.set(pid, { server, at: now })
@@ -5978,13 +5909,14 @@ export const layer: Layer.Layer<
         }
         const turn = yield* promise(() => store.turn(run.turnID))
         if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
-        return yield* respond(store, turn.chatID)
+        return yield* respond(store, turn.chatID, true)
       }
       const status = yield* inDirectory(run.worktree, statuses.get(sessionID))
       if (status.type === "idle") {
         return yield* Effect.fail(new Error("Arena contestant is no longer running"))
       }
-      const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID))
+      // A steer of this run follows its prompt, so the read can start there.
+      const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID, run.promptMessageID))
       const expectedIndex = messages.findIndex(
         (message) => message.info.id === expectedMessageID && message.info.role === "user",
       )
@@ -6022,7 +5954,7 @@ export const layer: Layer.Layer<
       yield* promise(() => store.endUserWaits(runID, new Date()))
       const turn = yield* promise(() => store.turn(run.turnID))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${run.turnID}`))
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     const discardSteer = Effect.fn("Arena.discardSteer")(function* (
@@ -6059,7 +5991,7 @@ export const layer: Layer.Layer<
         if (status.type === "idle") {
           return yield* Effect.fail(new Error("Arena contestant is no longer running"))
         }
-        const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID))
+        const messages = yield* inDirectory(run.worktree, steerTranscript(sessionID, run.promptMessageID))
         const boundaryIndex = run.promptMessageID
           ? messages.findIndex((message) => message.info.id === run.promptMessageID)
           : -1
@@ -6093,7 +6025,7 @@ export const layer: Layer.Layer<
           run.worktree,
           sessions.cancelPending({ sessionID, messageIDs: expectedMessageIDs.map((id) => MessageID.make(id)) }),
         )
-        return yield* respond(store, turn.chatID)
+        return yield* respond(store, turn.chatID, true)
       }).pipe(
         Effect.onExit((exit) =>
           Effect.sync(() => {
@@ -6726,7 +6658,7 @@ export const layer: Layer.Layer<
             createdAt: now,
           }),
         )
-        yield* bindRun(run)
+        yield* bindRun(run, turn.chatID)
         const runtime = {
           side,
           turnID: turn._id,
@@ -7906,7 +7838,10 @@ export const layer: Layer.Layer<
           yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
         }
         return yield* Effect.forEach(sides, ({ run, reset }) =>
-          restoreReleasedRun(store, turn, run).pipe(Effect.andThen(reset), Effect.tap(bindRun)),
+          restoreReleasedRun(store, turn, run).pipe(
+            Effect.andThen(reset),
+            Effect.tap((reset) => bindRun(reset, turn.chatID)),
+          ),
         )
       }).pipe(
         Effect.catchCause((cause) =>
@@ -8095,7 +8030,7 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     /**
@@ -8136,7 +8071,7 @@ export const layer: Layer.Layer<
           failure: { message: "Arena battle retry failed", turnID },
         },
       )
-      return yield* respond(store, turn.chatID)
+      return yield* respond(store, turn.chatID, true)
     })
 
     /** Read from the run before its reset clears the failure. */
@@ -13721,11 +13656,14 @@ export const layer: Layer.Layer<
         }
         if (!recorder) return yield* Effect.fail(new Error("Arena recorder unavailable"))
         const live = recorder.live
-        const read = (full: boolean) =>
+        const read = (full: boolean, found?: (turnID: string | undefined) => void) =>
           Effect.gen(function* () {
             const chat = yield* promise(() => store.chatForSession(rawSessionID))
             if (!chat) return yield* Effect.fail(new Error("Arena chat unavailable"))
-            yield* recoverInterruptedSingleAgentRating(store, chat.canonicalSessionID)
+            // The check loads the whole canonical transcript, and a chat waiting for its rating
+            // would load it on every wake. A turn's end settles its rating (`reconcileNormalTurn`),
+            // so only a rating a stopped engine left needs it, and the subscribe's full read finds that.
+            if (full) yield* recoverInterruptedSingleAgentRating(store, chat.canonicalSessionID)
             const current = yield* promise(() =>
               turnID
                 ? store.snapshotTurn(turnID, Number.MAX_SAFE_INTEGER)
@@ -13739,6 +13677,8 @@ export const layer: Layer.Layer<
               )
             )
               return yield* Effect.fail(new Error("Arena turn does not belong to this session"))
+            // Before the slow part: the stream then holds only this turn's changes while the threads load.
+            found?.(current.turn?._id)
             return yield* projectSnapshot(current, full ? -1 : 0, { controlsOnly: !full, discoverServices: false })
           })
         // The branch answer the poll last ran a full inspection for. Boxed, because a detached
@@ -13746,43 +13686,53 @@ export const layer: Layer.Layer<
         let inspectedBranch: { readonly branch: string | undefined } | undefined
         const discover = Effect.gen(function* () {
           const chat = yield* promise(() => store.chatForSession(rawSessionID))
-          if (!chat) return
+          if (!chat) return false
           // Filesystem repairs have no Store event. Check only blocked chats here;
           // recovery publishes a control change without rereading transcripts.
           if (chat.status === "blocked") {
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return false
           }
           // Cutting or switching a branch has no Store event either, and the app subscribes once
           // and then listens, so nothing else would re-read the checkout while the chat sits
-          // ready. Reading the branch is a single git process; the full inspection runs only when
-          // that answer stops matching what the chat recorded.
+          // ready. The branch comes from the HEAD file, with Git only when the file cannot tell; the
+          // full inspection runs only when that answer stops matching what the chat recorded.
           if (chat.status === "ready") {
             const branch = yield* withGit(readCanonicalBranch(chat.repository.root)).pipe(Effect.mapError(error))
             if (branch === chat.canonicalCheckout?.branch) {
               inspectedBranch = undefined
-              return
+              return false
             }
             // A head that moved with the branch (another chat's vote switched and committed) is not
             // recorded here, so the answer keeps disagreeing until this chat's next turn. Inspect
             // once per answer, not once a second for as long as the chat stays open.
-            if (inspectedBranch && inspectedBranch.branch === branch) return
+            if (inspectedBranch && inspectedBranch.branch === branch) return false
             inspectedBranch = { branch }
             yield* reconcileCanonicalAvailability(store, chat)
-            return
+            return true
           }
-          if (chat.status !== "battle_active") return
+          if (chat.status !== "battle_active") return false
           const runs = yield* promise(() => store.runsForTurn(turnID ?? chat.activeTurnID ?? ""))
+          // One read of the process table for both runs, and for every other stream discovering now.
+          const adapter = sharedProcessTable()
+          let changed = false
           for (const run of runs) {
             if (run.worktreeRemovedAt) continue
-            const services = yield* discoverRunServices(run)
-            if (JSON.stringify(services) !== JSON.stringify(run.services))
-              yield* promise(() => store.updateRun(run._id, { services }))
+            const services = yield* discoverRunServices(run, adapter)
+            if (sameServices(services, run.services)) continue
+            changed = true
+            yield* promise(() => store.updateRun(run._id, { services }))
           }
-        }).pipe(Effect.catchCause((cause) => Effect.logWarning("Arena stream service discovery failed", { cause })))
+          return changed
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena stream service discovery failed", { cause }).pipe(Effect.as(false)),
+          ),
+        )
         const observedChat = yield* promise(() => store.chatForSession(rawSessionID))
         if (!observedChat) return yield* Effect.fail(new Error("Arena chat unavailable"))
         const frames = createArenaStream({
+          chatID: observedChat._id,
           live,
           read,
           discover,

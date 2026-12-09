@@ -1,4 +1,5 @@
-import { describe, expect, test } from "bun:test"
+import { describe, expect, spyOn, test } from "bun:test"
+import { createHash } from "crypto"
 import { Media, MediaPart, Message, TextPart, ToolCallPart, ToolResultPart } from "@opencode/ai"
 import {
   IMAGE_ROOM_KEPT,
@@ -85,6 +86,84 @@ const renders = (count: number, megabytes: number, from = 1) =>
   Array.from({ length: count }, (_, index) => step([[`render-${from + index}.jpg`, megabytes]])).flat()
 
 const sentNames = (view: Record<string, string>) => Object.keys(view).filter((name) => view[name] === "sent")
+
+/** A model call that runs a command, and its text result. */
+function shell(index: number) {
+  const id = `call_${++call}`
+  return [
+    Message.assistant([
+      TextPart.make(`Step ${index}`),
+      ToolCallPart.make({ id, name: "bash", input: { command: "ls" } }),
+    ]),
+    Message.tool(
+      ToolResultPart.make({ id, name: "bash", result: { type: "text", value: `out ${index} `.repeat(40) } }),
+    ),
+  ]
+}
+
+/**
+ * A long chat: `steps` model calls, one in every `steps / images` reading an image. Most are new
+ * screenshots. Some are the same slide read again with the same bytes, some a new render of it to the
+ * same path and with the same length, a few posters are over the per-image limit, one step reads more
+ * icons than a request holds, and the user pastes images twice.
+ */
+function longChat(steps: number, images: number, options: { readonly repeats?: boolean } = {}) {
+  const repeats = options.repeats ?? true
+  // Tool call ids go into the request, so the same chat gets the same ids whichever tests ran first.
+  call = 0
+  const messages: Message[] = [user("Build the deck", [["attachment-1.png", 0.3]])]
+  const every = Math.floor(steps / images)
+  for (let index = 0, reads = 0; index < steps; index++) {
+    if (index % every !== 0 || reads >= images) {
+      messages.push(...shell(index))
+      continue
+    }
+    const read = reads++
+    const megabytes = [0.02, 0.05, 0.1, 0.25][read % 4]
+    if (read === 150)
+      messages.push(...step(Array.from({ length: 95 }, (_, icon) => [`icon-${icon}.png`, 0.001] as const)))
+    else if (read % 97 === 50) messages.push(...step([[`poster-${read}.png`, 5.5]]))
+    else if (repeats && read % 10 === 0) messages.push(...step([["slide-1.png", 0.1]]))
+    else if (repeats && read % 10 === 5)
+      messages.push(...step([["slide-1.png", 0.1, String.fromCharCode(66 + (read % 20))]]))
+    else messages.push(...step([[`shot-${read}.png`, megabytes]]))
+    if (read === 200) messages.push(user("Also match this one", [["attachment-2.png", 0.4]]))
+  }
+  return messages
+}
+
+/** Every image payload in the messages: the strings sizing a request must not scan. */
+function imagePayloads(messages: readonly Message[]) {
+  const payloads = new Set<string>()
+  for (const message of messages)
+    for (const part of message.content) {
+      if (part.type === "media" && part.media.source.type === "base64") payloads.add(part.media.source.data)
+      if (part.type !== "tool-result" || part.result.type !== "content") continue
+      for (const item of part.result.value) if (item.type === "file") payloads.add(item.uri)
+    }
+  return payloads
+}
+
+/** The request as JSON, each long string by its length and content, and a digest of that. */
+function fingerprint(messages: readonly Message[]) {
+  const json = JSON.stringify(messages, (_key, value) =>
+    typeof value === "string" && value.length > 512 ? `${value.length}:${Bun.hash(value).toString(36)}` : value,
+  )
+  return createHash("sha256").update(json).digest("hex")
+}
+
+const isNote = (text: string) => text.startsWith("[Image ")
+
+/** Whether a message holds a note in an image's place. */
+function noted(message: Message) {
+  return message.content.some(
+    (part) =>
+      (part.type === "text" && isNote(part.text)) ||
+      (part.type === "tool-result" &&
+        part.result.type === "content" &&
+        part.result.value.some((item) => item.type === "text" && isNote(item.text))),
+  )
+}
 
 describe("request size", () => {
   test("a request under the limits is left alone", () => {
@@ -369,5 +448,116 @@ describe("request size", () => {
     const before = JSON.stringify(messages)
     expect(bound(messages).report?.oversized).toBe(1)
     expect(JSON.stringify(messages)).toBe(before)
+  })
+})
+
+// Every model call sizes the whole history again, and Core hands the hook freshly loaded messages each time, so
+// nothing about them can be remembered between calls: sizing must stay cheap for a long chat with many images.
+describe("request size in a long chat", () => {
+  // Recorded from the sizing that measured, scanned and hashed every image: the request must not change.
+  const RECORDED = {
+    reference: {
+      digest: "e63a1c353f72f35667d816c957e225aa1da1215f08e20a81293c6b6d09238396",
+      report: {
+        before: 1_746_519,
+        after: 1_693_559,
+        mediaBefore: 48_034_062,
+        mediaAfter: 7_351_472,
+        removed: 285,
+        deferred: 5,
+        oversized: 3,
+        exhausted: 38,
+      },
+    },
+    inline: {
+      digest: "efcbc8a7c9a163afc9d4becee133467a1c91551a29d433dc05e65d8114b63c1c",
+      report: {
+        before: 49_717_221,
+        after: 3_763_527,
+        mediaBefore: 48_034_062,
+        mediaAfter: 2_080_368,
+        removed: 323,
+        deferred: 5,
+        oversized: 3,
+        exhausted: 48,
+      },
+    },
+    local: {
+      digest: "5dd53246cbd04d1e174b66e7d910c3945598ef976307bc4b1517a4968f6dbdab",
+      report: {
+        before: 49_717_221,
+        after: 16_485_114,
+        mediaBefore: 48_034_062,
+        mediaAfter: 14_801_955,
+        removed: 264,
+        deferred: 5,
+        oversized: 0,
+        exhausted: 41,
+      },
+    },
+  }
+
+  test("the request is the one it always was", () => {
+    const messages = longChat(2000, 300)
+    const requests = (["reference", "inline", "local"] as const).map((carriage) => {
+      const { messages: sent, report } = bound(messages, carriage)
+      return [carriage, { digest: fingerprint(sent), report }] as const
+    })
+    expect(Object.fromEntries(requests)).toEqual(RECORDED)
+  })
+
+  test("only the messages that hold a note are rebuilt", () => {
+    const messages = longChat(2000, 300)
+    for (const carriage of ["reference", "inline", "local"] as const) {
+      const sent = bound(messages, carriage).messages
+      expect(sent).toHaveLength(messages.length)
+      const rebuilt = sent.filter((message, index) => message !== messages[index])
+      expect(rebuilt.length).toBeGreaterThan(100)
+      expect(rebuilt.every(noted)).toBe(true)
+      expect(sent.filter(noted)).toHaveLength(rebuilt.length)
+    }
+  })
+
+  test("no image payload is scanned", () => {
+    const messages = longChat(2000, 300)
+    const payloads = imagePayloads(messages)
+    const measure = spyOn(Buffer, "byteLength")
+    try {
+      for (const carriage of ["reference", "inline", "local"] as const) bound(messages, carriage)
+      expect(measure.mock.calls.filter(([value]) => typeof value === "string" && payloads.has(value))).toHaveLength(0)
+    } finally {
+      measure.mockRestore()
+    }
+  })
+
+  test("an image is hashed only when one with its name and size was removed before", () => {
+    const distinct = longChat(2000, 300, { repeats: false })
+    const hash = spyOn(Bun, "hash")
+    try {
+      for (const carriage of ["reference", "inline", "local"] as const) bound(distinct, carriage)
+      expect(hash).toHaveBeenCalledTimes(0)
+    } finally {
+      hash.mockRestore()
+    }
+
+    // The same slide read again, and new renders of it to the same path with the same length.
+    const messages = longChat(2000, 300)
+    const shapes = new Map<string, number>()
+    for (const message of messages)
+      for (const part of message.content)
+        if (part.type === "tool-result" && part.result.type === "content")
+          for (const item of part.result.value)
+            if (item.type === "file")
+              shapes.set(`${item.name}:${item.uri.length}`, (shapes.get(`${item.name}:${item.uri.length}`) ?? 0) + 1)
+    const sharing = [...shapes.values()].filter((count) => count > 1).reduce((sum, count) => sum + count, 0)
+    const counted = spyOn(Bun, "hash")
+    try {
+      const report = bound(messages, "inline").report
+      expect(report?.exhausted).toBeGreaterThan(0)
+      expect(counted.mock.calls.length).toBeGreaterThan(0)
+      expect(counted.mock.calls.length).toBeLessThanOrEqual(sharing)
+    } finally {
+      counted.mockRestore()
+    }
   })
 })

@@ -12,7 +12,7 @@ afterEach(() => {
 })
 
 describe("Arena live transcript", () => {
-  test("redacts legacy thinking in live updates and token progress", () => {
+  test("redacts legacy thinking in live updates and sends nothing for its token progress", () => {
     const live = new ArenaLive()
     const values: unknown[] = []
     live.subscribe((event) => values.push(event.change))
@@ -27,16 +27,14 @@ describe("Arena live transcript", () => {
     }
     const payload = { type: "message.part.updated", properties: { part } }
     live.capture(binding, payload)
-    live.capture(binding, {
-      type: "message.part.delta",
-      properties: { partID: "p", field: "text", delta: " secret continuation" },
-    })
-    expect(values).toHaveLength(2)
+    for (const delta of [" secret", " continuation", " ends"])
+      live.capture(binding, { type: "message.part.delta", properties: { partID: "p", field: "text", delta } })
+    expect(values).toHaveLength(1)
     expect(values[0]).toMatchObject({ kind: "part", part: { type: "reasoning", text: REDACTED_THINKING } })
-    expect(values[1]).toMatchObject({ kind: "part", part: { type: "reasoning", text: REDACTED_THINKING } })
-    expect(live.partsFor("run")[0]).toMatchObject({ text: REDACTED_THINKING })
-    expect(JSON.stringify(values)).not.toContain("Private")
-    expect(JSON.stringify(values)).not.toContain("secret")
+    // A subscriber that joins mid-thought still gets the part from the pending overlay.
+    expect(live.partsFor("run")).toMatchObject([{ id: "p", type: "reasoning", text: REDACTED_THINKING }])
+    expect(JSON.stringify([values, live.partsFor("run")])).not.toContain("Private")
+    expect(JSON.stringify([values, live.partsFor("run")])).not.toContain("secret")
     expect(part.text).toBe("Private model identity")
   })
   test.each(["session", "child"])(
@@ -68,6 +66,30 @@ describe("Arena live transcript", () => {
       expect(live.partsFor("run")).toEqual([])
     },
   )
+  test("lets a finished message's text go even though Core's text part has no end time", () => {
+    const live = new ArenaLive()
+    const binding = { runID: "run", turnID: "turn", rootSessionID: "root" }
+    const message = (id: string, time: Record<string, number>) =>
+      live.capture(binding, {
+        type: "message.updated",
+        properties: { info: { id, sessionID: "root", role: "assistant", time } },
+      })
+    for (const messageID of ["done", "streaming"])
+      live.capture(binding, {
+        type: "message.part.updated",
+        properties: { part: { id: `${messageID}-text`, messageID, sessionID: "root", type: "text", text: "hello" } },
+      })
+    message("done", { created: 1 })
+    expect(live.partsFor("run").map((part) => part.id)).toEqual(["done-text", "streaming-text"])
+    message("done", { created: 1, completed: 2 })
+    expect(live.partsFor("run").map((part) => part.id)).toEqual(["streaming-text"])
+    // Core publishes a finished message with every part after it.
+    live.capture(binding, {
+      type: "message.part.updated",
+      properties: { part: { id: "done-text", messageID: "done", sessionID: "root", type: "text", text: "hello" } },
+    })
+    expect(live.partsFor("run").map((part) => part.id)).toEqual(["streaming-text"])
+  })
   test.each(["root", "child"])("applies %s tool blinding and publishes part removal", (sessionID) => {
     const live = new ArenaLive()
     const values: unknown[] = []

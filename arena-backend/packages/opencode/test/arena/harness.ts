@@ -263,6 +263,8 @@ export function memoryStore() {
       portCursors,
       forkLineages,
       artifactQueues: new Map<string, Promise<void>>(),
+      runArtifactBytes: new Map<string, number>(),
+      artifactDeletions: 0,
     }) as Store
   return {
     store: restart(),
