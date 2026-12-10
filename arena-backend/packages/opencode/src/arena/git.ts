@@ -20,6 +20,7 @@ import {
 import { tmpdir } from "os"
 import { basename, dirname, join, resolve } from "path"
 import { Git } from "@/git"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
 import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
@@ -1268,7 +1269,10 @@ export interface HeldRefTransaction {
  */
 function holdRefTransaction(cwd: string, lines: string) {
   return Effect.callback<HeldRefTransaction, OperationError>((resume) => {
-    const child = spawn("git", ["update-ref", "--stdin"], { cwd, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn("git", [...safeDirectory(cwd), "update-ref", "--stdin"], {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+    })
     let stdout = ""
     let stderr = ""
     let prepared = false

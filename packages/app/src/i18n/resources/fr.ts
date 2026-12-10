@@ -2156,6 +2156,11 @@ export const fr: TranslationResources = {
     declined: "Un duel a besoin d'un commit Git.",
     failed: "Impossible de créer le premier commit : {{error}}",
     inspectFailed: "Impossible de vérifier l'état Git du dossier : {{error}}",
+    untrustedTitle: "Git ne fait pas confiance à ce dépôt",
+    untrustedMessage:
+      "Ce dossier se trouve dans le dépôt {{repository}}. Git refuse de l'ouvrir car il appartient à un autre utilisateur, ou car son disque n'enregistre pas les propriétaires des fichiers. Lui faire confiance l'ajoute à vos paramètres Git (safe.directory), pour que Git et Agent Duel puissent l'utiliser.",
+    trustConfirm: "Faire confiance au dépôt",
+    trustFailed: "Impossible de faire confiance au dépôt : {{error}}",
   },
   desktop: {
     windowControls: {

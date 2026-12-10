@@ -2103,6 +2103,11 @@ export const ko: TranslationResources = {
     declined: "배틀에는 Git 커밋이 필요합니다.",
     failed: "첫 커밋을 만들 수 없습니다: {{error}}",
     inspectFailed: "폴더의 Git 상태를 확인할 수 없습니다: {{error}}",
+    untrustedTitle: "Git이 이 저장소를 신뢰하지 않습니다",
+    untrustedMessage:
+      "이 폴더는 저장소 {{repository}} 안에 있습니다. 다른 사용자가 소유하고 있거나 드라이브가 파일 소유자를 기록하지 않아 Git이 열지 않습니다. 신뢰하면 Git 설정(safe.directory)에 추가되어 Git과 Agent Duel이 사용할 수 있습니다.",
+    trustConfirm: "저장소 신뢰",
+    trustFailed: "저장소를 신뢰할 수 없습니다: {{error}}",
   },
   desktop: {
     windowControls: {

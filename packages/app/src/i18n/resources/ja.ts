@@ -2122,6 +2122,11 @@ export const ja: TranslationResources = {
     declined: "バトルには Git コミットが必要です。",
     failed: "最初のコミットを作成できませんでした: {{error}}",
     inspectFailed: "フォルダーの Git の状態を確認できませんでした: {{error}}",
+    untrustedTitle: "Git はこのリポジトリを信頼していません",
+    untrustedMessage:
+      "このフォルダーはリポジトリ {{repository}} の中にあります。別のユーザーが所有しているか、ドライブがファイルの所有者を記録しないため、Git はこれを開きません。信頼すると Git の設定 (safe.directory) に追加され、Git と Agent Duel が使えるようになります。",
+    trustConfirm: "リポジトリを信頼",
+    trustFailed: "リポジトリを信頼できませんでした: {{error}}",
   },
   desktop: {
     windowControls: {

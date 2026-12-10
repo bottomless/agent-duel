@@ -2138,6 +2138,11 @@ export const ptBR: TranslationResources = {
     declined: "Uma batalha precisa de um commit do Git.",
     failed: "Não foi possível criar o primeiro commit: {{error}}",
     inspectFailed: "Não foi possível verificar o estado do Git da pasta: {{error}}",
+    untrustedTitle: "O Git não confia neste repositório",
+    untrustedMessage:
+      "Esta pasta está dentro do repositório {{repository}}. O Git não o abre porque ele pertence a outro usuário ou porque a unidade não registra os donos dos arquivos. Confiar nele o adiciona às suas configurações do Git (safe.directory), para que o Git e o Agent Duel possam usá-lo.",
+    trustConfirm: "Confiar no repositório",
+    trustFailed: "Não foi possível confiar no repositório: {{error}}",
   },
   desktop: {
     windowControls: {

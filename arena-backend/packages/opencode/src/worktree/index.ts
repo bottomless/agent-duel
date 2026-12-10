@@ -19,9 +19,10 @@ import {
   staleTemporaryPacks,
 } from "./git-state"
 import { renameRetrying } from "../util/rename-retry"
-import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
+import { discardTree, removeTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { Effect, Fiber, Layer, Path, Schema, Scope, Context, Semaphore } from "effect"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { ChildProcess } from "effect/process"
@@ -348,7 +349,11 @@ export const layer: Layer.Layer<
     const git = Effect.fnUntraced(
       function* (args: string[], opts?: { cwd?: string }) {
         const result = yield* appProcess.run(
-          ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
+          ChildProcess.make("git", [...safeDirectory(opts?.cwd), ...args], {
+            cwd: opts?.cwd,
+            extendEnv: true,
+            stdin: "ignore",
+          }),
         )
         return {
           code: result.exitCode,
@@ -1068,11 +1073,10 @@ export const layer: Layer.Layer<
     function cleanDirectory(target: string) {
       return Effect.tryPromise({
         try: async () => {
-          const fsp = await import("fs/promises")
           const attempts = process.platform === "win32" ? 50 : 5
           for (const attempt of Array.from({ length: attempts }, (_, i) => i)) {
             try {
-              await fsp.rm(target, { recursive: true, force: true })
+              await removeTree(target)
               return
             } catch (error) {
               if (attempt === attempts - 1) throw error

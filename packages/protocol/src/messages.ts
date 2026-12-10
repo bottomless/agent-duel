@@ -3181,6 +3181,13 @@ export const ProjectGitInitializeRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// Trusts the repository Git refused for `cwd` (`untrustedRepository` of the inspect response).
+export const ProjectGitTrustRequestSchema = z.object({
+  type: z.literal("project.git.trust.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
 export const GithubRepositorySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -3949,6 +3956,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectCreateDirectoryRequestSchema,
   ProjectGitInspectRequestSchema,
   ProjectGitInitializeRequestSchema,
+  ProjectGitTrustRequestSchema,
   ProjectRecentListRequestSchema,
   WorkspaceGithubSearchRepositoriesRequestSchema,
   ProjectGithubCloneRequestSchema,
@@ -5200,6 +5208,9 @@ export const ProjectGitInspectResponseSchema = z.object({
     cwd: z.string(),
     state: ProjectGitStateSchema.nullable(),
     error: z.string().nullable(),
+    // With an error: the repository above the folder that Git refuses as another user's (or on
+    // a drive that records no owner), which the user can trust.
+    untrustedRepository: z.string().optional(),
   }),
 });
 
@@ -5228,6 +5239,17 @@ export const ProjectGitInitializeResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     cwd: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProjectGitTrustResponseSchema = z.object({
+  type: z.literal("project.git.trust.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    // The repository now trusted, or null when Git already opened the folder.
+    repository: z.string().nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -7775,6 +7797,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectCreateDirectoryResponseSchema,
   ProjectGitInspectResponseSchema,
   ProjectGitInitializeResponseSchema,
+  ProjectGitTrustResponseSchema,
   ProjectRecentListResponseSchema,
   OpenProjectResponseMessageSchema,
   WorkspaceGithubSearchRepositoriesResponseSchema,
@@ -7989,6 +8012,7 @@ export type ProjectAddResponse = z.infer<typeof ProjectAddResponseSchema>;
 export type ProjectCreateDirectoryResponse = z.infer<typeof ProjectCreateDirectoryResponseSchema>;
 export type ProjectGitInspectResponse = z.infer<typeof ProjectGitInspectResponseSchema>;
 export type ProjectGitInitializeResponse = z.infer<typeof ProjectGitInitializeResponseSchema>;
+export type ProjectGitTrustResponse = z.infer<typeof ProjectGitTrustResponseSchema>;
 export type ProjectRecentListResponse = z.infer<typeof ProjectRecentListResponseSchema>;
 export type ScriptStatusUpdateMessage = z.infer<typeof ScriptStatusUpdateMessageSchema>;
 export type OpenProjectResponseMessage = z.infer<typeof OpenProjectResponseMessageSchema>;
@@ -8328,6 +8352,7 @@ export type ProjectCreateDirectoryRequest = z.infer<typeof ProjectCreateDirector
 export type ProjectCreateDirectoryErrorCode = z.infer<typeof ProjectCreateDirectoryErrorCodeSchema>;
 export type ProjectGitInspectRequest = z.infer<typeof ProjectGitInspectRequestSchema>;
 export type ProjectGitInitializeRequest = z.infer<typeof ProjectGitInitializeRequestSchema>;
+export type ProjectGitTrustRequest = z.infer<typeof ProjectGitTrustRequestSchema>;
 export type ProjectRecentListRequest = z.infer<typeof ProjectRecentListRequestSchema>;
 export type RecentProject = z.infer<typeof RecentProjectSchema>;
 export type RecentProjectSource = z.infer<typeof RecentProjectSourceSchema>;

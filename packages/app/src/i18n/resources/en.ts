@@ -2106,6 +2106,11 @@ export const en = {
     declined: "A battle needs a Git commit.",
     failed: "Could not create the first commit: {{error}}",
     inspectFailed: "Could not check the folder's Git state: {{error}}",
+    untrustedTitle: "Git doesn't trust this repository",
+    untrustedMessage:
+      "This folder is inside the repository {{repository}}. Git won't open it because another user owns it, or because its drive doesn't record file owners. Trusting it adds it to your Git settings (safe.directory), so Git and Agent Duel can use it.",
+    trustConfirm: "Trust repository",
+    trustFailed: "Could not trust the repository: {{error}}",
   },
   desktop: {
     windowControls: {
