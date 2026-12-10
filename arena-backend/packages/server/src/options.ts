@@ -36,6 +36,9 @@ export const AppOptions = Schema.Struct({
       file: Schema.optional(Schema.String),
       content: Schema.optional(Schema.String),
       imported: Schema.optional(Schema.String),
+      // Agent Duel vendor patch: see `userConfig` and `slots` in core's `Config.Options`.
+      userConfig: Schema.optional(Schema.Boolean),
+      slots: Schema.optional(Schema.String),
     }),
   ),
   instructions: Schema.optional(

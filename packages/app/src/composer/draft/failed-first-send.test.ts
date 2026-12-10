@@ -8,6 +8,7 @@ import type { DraftInput } from "@/stores/draft-store";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   firstAgentCreationFailed,
+  readAdmittedFirstBattle,
   resolveFirstBattle,
   returnFailedFirstSendToNewChat,
   startFirstBattle,
@@ -217,6 +218,62 @@ describe("resolving the first battle", () => {
       ),
     ).toBe(false);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("a first send the engine already admitted", () => {
+  // The resolve carries the battle's controls without the contestants' threads.
+  const running: ArenaSnapshot = {
+    ...admittedSnapshot,
+    runs: [
+      {
+        id: "run-a",
+        side: "a",
+        sessionID: "a",
+        descendantSessionIDs: [],
+        worktree: "/tmp/a",
+        worktreeName: "a",
+        worktreeActive: true,
+        runState: "pending",
+        durationMs: null,
+        selectable: false,
+        applicable: false,
+        canRetry: false,
+      },
+    ],
+  };
+
+  it("hands off the battle with its threads", async () => {
+    const reads: string[] = [];
+    const threads: ArenaSnapshot = {
+      ...running,
+      runs: running.runs.map((run) => ({ ...run, messages: [{ id: "m" }], parts: { m: [] } })),
+    };
+    const handedOff = await readAdmittedFirstBattle({
+      client: {
+        arenaSnapshot: async (agentId, chatId) => {
+          reads.push(`${agentId} ${chatId}`);
+          return threads;
+        },
+      },
+      agentId: "agent-1",
+      resolved: running,
+    });
+    expect(handedOff).toBe(threads);
+    expect(reads).toEqual(["agent-1 chat-1"]);
+  });
+
+  it("hands off the resolve's controls when the battle cannot be read", async () => {
+    const handedOff = await readAdmittedFirstBattle({
+      client: {
+        arenaSnapshot: async () => {
+          throw new DaemonConnectionError("Request timed out", "DAEMON_REQUEST_TIMEOUT");
+        },
+      },
+      agentId: "agent-1",
+      resolved: running,
+    });
+    expect(handedOff).toBe(running);
   });
 });
 

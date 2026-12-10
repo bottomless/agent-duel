@@ -1,7 +1,6 @@
 import { useCallback, useContext, useMemo } from "react";
 import { AssistantMarkdown } from "@/components/message";
 import type { InlinePathTarget } from "@/assistant-file-links/parse";
-import { useSessionStore } from "@/stores/session-store";
 import { normalizeWorkspaceFileLocation, type OpenFileDisposition } from "@/workspace/file-open";
 import { ArenaPartSourceContext } from "./full-tool-part";
 import { retargetWorktreePaths, type ArenaReplyFiles } from "./reply-files";
@@ -20,9 +19,7 @@ export function ArenaAssistantMessage({
   pending: boolean;
 }) {
   const source = useContext(ArenaPartSourceContext);
-  const sessionClient = useSessionStore((state) =>
-    source ? (state.sessions[source.serverId]?.client ?? null) : null,
-  );
+  const sessionClient = source?.client ?? null;
   const workspaceRoot = source?.workspaceRoot;
   let root: string | undefined;
   if (files.kind === "worktree") root = files.root;

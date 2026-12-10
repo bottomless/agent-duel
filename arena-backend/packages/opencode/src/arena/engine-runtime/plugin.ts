@@ -10,6 +10,8 @@ import { contestantShellInput, shellNotification } from "./shell"
 import { WindowsJob } from "@opencode/util/windows-job"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { Context } from "@opencode/plugin/effect/plugin"
+import type { SessionRequest } from "@opencode/plugin/effect/session"
+import type { Assignment } from "../proxy"
 import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
@@ -17,11 +19,13 @@ import { reasoningContext } from "../reasoning"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
+import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
 import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
 import {
   canCompactHistory,
+  repliedSinceCheckpoint,
   compactionResponse,
   classification,
   promptCacheKey,
@@ -30,6 +34,7 @@ import {
 } from "./request"
 import { ArenaPorts } from "../ports"
 import { ArenaEngineSandbox, previewEnvironment } from "./sandbox"
+import { safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 import type { ToolExecutionGate } from "./gate"
 import { getArenaAutoAccept } from "./auto-accept"
 import { askOutsideProject, isTrusted, shellOutsideDirectories } from "./outside-project"
@@ -217,6 +222,9 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
+// A contestant and its children share the registry assignment, even across worktree plugin instances.
+const deliveredFollowUps = new WeakSet<Assignment>()
+
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
     // Arena owns session locations and worktree lifecycle, including with Battle off.
@@ -260,7 +268,13 @@ function install(context: Context, options: InstalledOptions) {
       )
     }
 
+    // Arena's provider is the only one the engine keeps. A key in the user's login shell environment (the packaged
+    // app copies it into the daemon) or an OpenCode sign-in in the shared `auth.json` connects that provider, and tools
+    // that run on any model of a type, such as image and video generation, would then bill the user's account
+    // outside Arena's proxy. Providers a project's own opencode.json defines are added after this plugin runs, so the
+    // tool blocks above stay.
     yield* context.provider.transform((editor) => {
+      for (const record of editor.list()) if (record.provider.id !== PROVIDER_ID) editor.remove(record.provider.id)
       if (editor.get(String(PROVIDER_ID))) return
       editor.add({ info: ArenaEngineModels.provider, models: ArenaEngineModels.models })
     })
@@ -315,6 +329,21 @@ function install(context: Context, options: InstalledOptions) {
       { providerID: String(PROVIDER_ID) },
     )
 
+    const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
+      const assignment = options.assignments.assignments.get(String(event.sessionID))
+      if (
+        !assignment?.telemetry ||
+        assignment.rootSessionID !== String(event.sessionID) ||
+        deliveredFollowUps.has(assignment)
+      )
+        return
+      if (
+        event.messages.some(
+          (message) => message.role === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
+        )
+      )
+        deliveredFollowUps.add(assignment)
+    }
     const prepareContext = (event: {
       model: Model.Ref
       system: SystemPart[]
@@ -322,6 +351,7 @@ function install(context: Context, options: InstalledOptions) {
       sessionID: Session.ID
     }) => {
       if (!arenaModel(event.model)) return
+      observeFollowUp(event)
       event.messages = replayToolCalls(
         reasoningContext(
           event.messages,
@@ -353,10 +383,43 @@ function install(context: Context, options: InstalledOptions) {
           ...bounded.report,
         })
       })
+    // Whether the primary request a session is preparing may be offered compaction. Core runs `context` and then
+    // `model.request` in one prepare, for every step and every retry, and `model.request` takes the entry, so a session
+    // holds none between requests. Reloading the stored history in `model.request` would re-read every image since the
+    // checkpoint on each request, every few seconds for a request waiting out an outage.
+    const compactionOffers = new Map<string, boolean>()
+    // Core leaves a reply with nothing to replay out of the request: an empty one, or a failed one with no local call
+    // that ran. It still answered the input before it, which compaction can then summarize. Only a request that shows
+    // no reply and carries more than one input reads the stored history for it, once per first and newest input: a
+    // retry rebuilds the same request, and a checkpoint replaces the first one while it can keep the newest.
+    const storedOffers = new Map<string, { readonly inputs: string; readonly offer: boolean }>()
+    const compactionOffer = (sessionID: Session.ID, messages: readonly Message[]) =>
+      Effect.suspend(() => {
+        const key = String(sessionID)
+        const ids = messages.flatMap((message) =>
+          message.role === "user" && message.id !== undefined ? [message.id] : [],
+        )
+        const replied = canCompactHistory(messages)
+        if (replied || ids.length < 2) {
+          storedOffers.delete(key)
+          return Effect.succeed(replied)
+        }
+        const inputs = `${ids[0]} ${ids.at(-1)}`
+        const known = storedOffers.get(key)
+        if (known?.inputs === inputs) return Effect.succeed(known.offer)
+        return context.session.context({ sessionID }).pipe(
+          Effect.map(repliedSinceCheckpoint),
+          Effect.tap((offer) => Effect.sync(() => storedOffers.set(key, { inputs, offer }))),
+          Effect.orElseSucceed(() => false),
+        )
+      })
     yield* context.session.hook(
       "context",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
+        // Read before the rewrites below, which can drop a reply.
+        compactionOffer(event.sessionID, event.messages).pipe(
+          Effect.map((offer) => compactionOffers.set(String(event.sessionID), offer)),
+          Effect.andThen(ensureAssignment(context, options, String(event.sessionID))),
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),
         ),
@@ -389,9 +452,17 @@ function install(context: Context, options: InstalledOptions) {
     )
     // Core sends no output limit for titles and generate requests, so the provider would reserve the
     // drawn model's whole output. Primary and compaction requests already carry the catalog limit.
-    yield* context.session.hook("title", (event) => Effect.sync(() => capOutput(event)), {
-      providerID: String(PROVIDER_ID),
-    })
+    yield* context.session.hook(
+      "title",
+      (event) =>
+        Effect.sync(() => {
+          observeFollowUp(event)
+          capOutput(event)
+        }),
+      {
+        providerID: String(PROVIDER_ID),
+      },
+    )
     yield* context.session.hook(
       "context",
       (event) =>
@@ -416,33 +487,34 @@ function install(context: Context, options: InstalledOptions) {
     yield* context.session.hook(
       "model.request",
       (event) =>
-        ensureAssignment(context, options, String(event.sessionID)).pipe(
-          Effect.andThen(
-            Effect.all({
-              session: context.session.get({ sessionID: event.sessionID }),
-              history:
-                event.kind === "primary"
-                  ? context.session.context({ sessionID: event.sessionID }).pipe(Effect.orElseSucceed(() => []))
-                  : Effect.succeed([]),
-            }).pipe(
-              Effect.map(({ session, history }) => {
-                const assignment = options.assignments?.assignments.get(String(event.sessionID))
-                event.headers = {
-                  ...event.headers,
-                  ...requestHeaders({
-                    sessionID: String(event.sessionID),
-                    kind: event.kind,
-                    parentSessionID: session.parentID,
-                    rootSessionID: assignment?.rootSessionID,
-                    requestID: sessionRequestIDs.next(String(event.sessionID), event.kind),
-                    arenaCompaction: canCompactHistory(history),
-                  }),
-                }
-              }),
-              Effect.orElseSucceed(() => undefined),
+        Effect.suspend(() => {
+          const sessionID = String(event.sessionID)
+          // Only a primary request has an entry. A title request for the session can be prepared between its two hooks.
+          const offer = event.kind === "primary" && compactionOffers.get(sessionID) === true
+          if (event.kind === "primary") compactionOffers.delete(sessionID)
+          return ensureAssignment(context, options, sessionID).pipe(
+            Effect.andThen(
+              context.session.get({ sessionID: event.sessionID }).pipe(
+                Effect.map((session) => {
+                  const assignment = options.assignments?.assignments.get(sessionID)
+                  event.headers = {
+                    ...event.headers,
+                    ...(assignment && deliveredFollowUps.has(assignment) ? { "x-arena-follow-up": "1" } : {}),
+                    ...requestHeaders({
+                      sessionID,
+                      kind: event.kind,
+                      parentSessionID: session.parentID,
+                      rootSessionID: assignment?.rootSessionID,
+                      requestID: sessionRequestIDs.next(sessionID, event.kind),
+                      arenaCompaction: offer,
+                    }),
+                  }
+                }),
+                Effect.orElseSucceed(() => undefined),
+              ),
             ),
-          ),
-        ),
+          )
+        }),
       { providerID: String(PROVIDER_ID) },
     )
 
@@ -604,7 +676,12 @@ function install(context: Context, options: InstalledOptions) {
         const assignment = options.assignments.assignments.get(sessionID)
         const owner = assignment?.telemetry ? assignment.rootSessionID : sessionID
         Object.assign(event.env, options.previewEnvironment?.(owner, event.cwd) ?? previewEnvironment(owner))
+        // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
+        // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
+        Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
         if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
+        // Ties what the command starts to it, so a side does not wait on a server it launched.
+        event.env[COMMAND_ID_ENV] = randomUUID()
         yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))
       }),
     )
@@ -650,10 +727,13 @@ function install(context: Context, options: InstalledOptions) {
           const command = params.command
           return Effect.gen(function* () {
             const sessionID = String(call.sessionID)
-            if (arenaSession(options, sessionID)) {
+            // A descendant holds its run's assignment, so the run is read by ID, not found by
+            // scanning every run in the store for the session.
+            const runID = options.assignments.assignments.get(sessionID)?.runID
+            if (runID !== undefined) {
               // A failed lookup refuses nothing, matching the legacy shell policy.
               const refusal = yield* Effect.tryPromise(async () => {
-                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), sessionID)
+                const environment = await ArenaPorts.environment(await ArenaRuntime.store(), runID)
                 return environment ? ArenaPorts.violation(environment, command) : undefined
               }).pipe(Effect.orElseSucceed(() => undefined))
               if (refusal) return yield* new Tool.Error({ message: refusal })

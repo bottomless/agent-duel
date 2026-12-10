@@ -279,6 +279,8 @@ function memoryStore() {
       battleMetrics,
       portCursors,
       artifactQueues: new Map<string, Promise<void>>(),
+      runArtifactBytes: new Map<string, number>(),
+      artifactDeletions: 0,
     }) as Store
   return {
     store: restart(),
@@ -414,7 +416,11 @@ function installOpenRouterStub(options?: {
   /** Contestants whose first request fails with a retryable 503 the engine will not wait out. */
   readonly failFirstOrdinals?: ReadonlyArray<number>
   /** Runs once the control plane holds a newly resolved decision, before the engine reads the answer. */
-  readonly afterResolve?: (resolved: { readonly scopeID: string; readonly decision?: string }) => Promise<void> | void
+  readonly afterResolve?: (resolved: {
+    readonly scopeID: string
+    readonly decision?: string
+    readonly token?: string | null
+  }) => Promise<void> | void
   /** Answers a difference-summary request in place of the stub's report; undefined keeps the report. */
   readonly utilityResponse?: () => Promise<Response | undefined>
   /** Scripts a contestant reply outright, subagent requests included; undefined falls back to the rules above. */
@@ -459,6 +465,7 @@ function installOpenRouterStub(options?: {
         kind: "battle" | "single"
         scopeID: string
         decision?: string
+        token?: string | null
       }
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
@@ -497,7 +504,7 @@ function installOpenRouterStub(options?: {
         })
       }
       assignmentSets.set(key, { ...set, decision: body.decision })
-      await options?.afterResolve?.({ scopeID: body.scopeID, decision: body.decision })
+      await options?.afterResolve?.({ scopeID: body.scopeID, decision: body.decision, token: body.token })
       return Response.json({
         decision: body.decision,
         assignments: set.assignments.map(({ assignmentID, model }) => ({ assignmentID, model: model.displayName })),
@@ -1416,7 +1423,9 @@ describe("Arena service vertical slice", () => {
           body: JSON.stringify({ vote: "a" }),
         }),
       )
-      await expectLight(voted)
+      // A vote answers with the controls; the resubscribe after it brings the threads.
+      expect(voted.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
+      expect(JSON.stringify(voted).length).toBeLessThan(1024 * 1024)
       await waitForTurn(memory.store, turnID, "complete")
       await expectLight(await json<PublicSnapshot>(await request(`/arena/turns/${turnID}`, { headers })))
     } finally {
@@ -2817,7 +2826,14 @@ describe("Arena service vertical slice", () => {
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure single-agent rating fixture"`.cwd(directory.path).quiet()
     const memory = memoryStore()
-    const router = installOpenRouterStub({ delayedOrdinal: 2, delayMs: 500 })
+    const resolvedTokens: Array<string | null | undefined> = []
+    const router = installOpenRouterStub({
+      delayedOrdinal: 2,
+      delayMs: 500,
+      afterResolve: ({ token }) => {
+        resolvedTokens.push(token)
+      },
+    })
     process.env.OPENCODE_ARENA = "1"
     setStoreForTest(memory.store)
     const headers = {
@@ -2882,10 +2898,12 @@ describe("Arena service vertical slice", () => {
             ratingID: firstRating._id,
             vote: "up",
             participantID: "cid_single-agent-voter",
+            token: "opaque-token",
           }),
         }),
       )
       expect(revealed.singleAgent).toMatchObject({ id: firstRating._id, revealed: true, vote: "up" })
+      expect(resolvedTokens).toEqual(["opaque-token"])
       expect(revealed.singleAgent?.identity).toEqual({ name: "GPT Luna 5.6 Xhigh" })
 
       const secondRequestBoundary = router.contestantRequests.length
@@ -3016,7 +3034,7 @@ describe("Arena service vertical slice", () => {
     }
   })
 
-  test("keeps interaction responses hydrated while contestant questions settle", async () => {
+  test("answers contestant questions with the controls while they settle", async () => {
     await using directory = await tmpdir({
       git: true,
       config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
@@ -3080,8 +3098,8 @@ describe("Arena service vertical slice", () => {
       const repliedFirst = replied.runs.find((run) => run.id === first.id)
       const stillPending = replied.runs.find((run) => run.id === second.id)
       expect(repliedFirst?.questions).toEqual([])
-      expect(repliedFirst?.messages?.length).toBeGreaterThan(0)
-      expect(Object.values(repliedFirst?.parts ?? {}).flat().length).toBeGreaterThan(0)
+      // The answer clears the card; the resubscribe after it brings the threads.
+      expect(replied.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
       expect(stillPending?.questions?.map((question) => question.id)).toEqual([secondRequestID])
 
       const rejected = await json<PublicSnapshot>(
@@ -3092,8 +3110,7 @@ describe("Arena service vertical slice", () => {
       )
       const rejectedSecond = rejected.runs.find((run) => run.id === second.id)
       expect(rejectedSecond?.questions).toEqual([])
-      expect(rejectedSecond?.messages?.length).toBeGreaterThan(0)
-      expect(Object.values(rejectedSecond?.parts ?? {}).flat().length).toBeGreaterThan(0)
+      expect(rejected.runs.every((run) => run.messages === undefined && run.parts === undefined)).toBe(true)
       await streamed.until(
         (frame) =>
           frame.kind === "changes" &&
@@ -5532,7 +5549,7 @@ describe("Arena service vertical slice", () => {
       const partiallyCompleted = await waitForOneCompletedRun(memory.store, turnID)
       expect(partiallyCompleted.filter((run) => run.completedAt)).toHaveLength(1)
       expect(partiallyCompleted.filter((run) => !run.completedAt)).toHaveLength(1)
-      const activeSession = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
+      const activeSession = await json<PublicSnapshot>(await request(`/arena/chats/${attached.chat.id}`, { headers }))
       expect(activeSession.chat.status).toBe("battle_active")
       expect(activeSession.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
       expect(activeSession.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
@@ -7197,8 +7214,10 @@ describe("Arena service vertical slice", () => {
 
       const resolved = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       expect(resolved.chat.id).toBe(attached.chat.id)
-      expect(resolved.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
-      expect(resolved.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
+      // The resolve before a send carries the controls; reading the chat brings both archived threads.
+      const archived = await json<PublicSnapshot>(await request(`/arena/chats/${attached.chat.id}`, { headers }))
+      expect(archived.runs.every((run) => (run.messages?.length ?? 0) > 0)).toBe(true)
+      expect(archived.runs.every((run) => Object.values(run.parts ?? {}).flat().length > 0)).toBe(true)
       const normalRequestBoundary = router.contestantRequests.length
       const normal = await request(`/session/${source.id}/message`, {
         method: "POST",

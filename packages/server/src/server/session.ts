@@ -354,11 +354,17 @@ import {
   createProjectDirectory,
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
-import { initializeProjectGit, inspectProjectGit } from "./project-git-service.js";
+import {
+  initializeProjectGit,
+  inspectProjectGit,
+  trustProjectRepository,
+  UntrustedRepositoryError,
+} from "./project-git-service.js";
 import { discoverRecentProjects } from "./recent-projects.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
+import { requestHostedButtonUrl } from "./arena/hosted-button.js";
 
 function createArenaPreviewRouteManagerIfAvailable(
   serviceProxy: ServiceProxySubsystem | null,
@@ -3379,9 +3385,24 @@ export class Session {
       }
       case "arena.byok.key.set.request":
         return this.handleArenaByokKeySet(msg);
+      case "arena.hosted_button.get.request":
+        return this.handleArenaHostedButton(msg);
       default:
         return undefined;
     }
+  }
+
+  private async handleArenaHostedButton(
+    msg: Extract<SessionInboundMessage, { type: "arena.hosted_button.get.request" }>,
+  ): Promise<void> {
+    const url = await requestHostedButtonUrl(
+      { kind: msg.kind, scopeId: msg.scopeId },
+      { logger: this.sessionLogger },
+    );
+    this.emit({
+      type: "arena.hosted_button.get.response",
+      payload: { requestId: msg.requestId, url },
+    });
   }
 
   private dispatchArenaMessage(
@@ -3409,8 +3430,45 @@ export class Session {
         return this.runArenaRequest(msg);
       case "arena.run.get_part.request":
         return this.handleArenaRunGetPart(msg, source);
+      case "arena.project.get_cloud_sync.request":
+        return this.handleArenaProjectCloudSyncRequest(msg);
       default:
         return undefined;
+    }
+  }
+
+  private async handleArenaProjectCloudSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "arena.project.get_cloud_sync.request" }>,
+  ): Promise<void> {
+    try {
+      const provider = await this.agentManager.getCloudSyncProvider(msg.cwd);
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync:
+            provider === null
+              ? null
+              : { provider: provider || null, suggestedFolder: join(homedir(), "dev") },
+          error: null,
+        },
+      });
+    } catch (error) {
+      // The app shows no warning and asks again the next time the project is on screen.
+      this.sessionLogger.warn(
+        { err: error, cwd: msg.cwd },
+        "session: arena.project.get_cloud_sync.request failed",
+      );
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync: null,
+          error: getErrorMessageOr(error, "The project's cloud sync could not be checked"),
+        },
+      });
     }
   }
 
@@ -3804,6 +3862,8 @@ export class Session {
         return this.handleProjectRecentListRequest(msg);
       case "project.git.initialize.request":
         return this.handleProjectGitInitializeRequest(msg);
+      case "project.git.trust.request":
+        return this.handleProjectGitTrustRequest(msg);
       default:
         return undefined;
     }
@@ -6044,7 +6104,13 @@ export class Session {
           return;
         }
         case "arena.turn.vote.request": {
-          const result = await arena.vote(msg.turnId, msg.vote, this.clientId, msg.acceptFailed);
+          const result = await arena.vote(
+            msg.turnId,
+            msg.vote,
+            this.clientId,
+            msg.acceptFailed,
+            msg.token,
+          );
           this.syncArenaPreviewRoutes(result);
           this.emit({
             type: "arena.turn.vote.response",
@@ -6077,7 +6143,12 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(msg.turnId, msg.resolution, msg.discardReason);
+          const result = await arena.resolveStop(
+            msg.turnId,
+            msg.resolution,
+            msg.discardReason,
+            msg.token,
+          );
           this.syncArenaPreviewRoutes(result);
           await this.agentManager.hydrateArenaWinner(msg.agentId, result);
           this.emit({
@@ -6191,7 +6262,7 @@ export class Session {
     if (!msg.ratingId) {
       throw new Error("Update Agent Duel before revealing a single-agent pass");
     }
-    const result = await arena.singleAgentVote(msg.ratingId, msg.vote, this.clientId);
+    const result = await arena.singleAgentVote(msg.ratingId, msg.vote, this.clientId, msg.token);
     this.emit({
       type: "arena.single_agent.vote.response",
       payload: { requestId: msg.requestId, snapshot: result },
@@ -8753,6 +8824,40 @@ export class Session {
           cwd: request.cwd,
           state: null,
           error: error instanceof Error ? error.message : "Failed to inspect project Git",
+          ...(error instanceof UntrustedRepositoryError
+            ? { untrustedRepository: error.repository }
+            : {}),
+        },
+      });
+    }
+  }
+
+  private async handleProjectGitTrustRequest(
+    request: Extract<SessionInboundMessage, { type: "project.git.trust.request" }>,
+  ): Promise<void> {
+    try {
+      const directory = expandTilde(request.cwd);
+      const repository = await trustProjectRepository(directory);
+      if (repository) {
+        this.sessionLogger.info({ cwd: request.cwd, repository }, "Trusted project repository");
+        await this.agentManager.refreshProjectDirectory(directory);
+      }
+      this.emit({
+        type: "project.git.trust.response",
+        payload: { requestId: request.requestId, cwd: request.cwd, repository, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, cwd: request.cwd },
+        "Failed to trust project repository",
+      );
+      this.emit({
+        type: "project.git.trust.response",
+        payload: {
+          requestId: request.requestId,
+          cwd: request.cwd,
+          repository: null,
+          error: error instanceof Error ? error.message : "Failed to trust the repository",
         },
       });
     }

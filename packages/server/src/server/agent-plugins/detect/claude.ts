@@ -1,7 +1,7 @@
 import path from "node:path";
 import { z } from "zod";
 
-import { presentFeatures, type DetectedPlugin } from "../plugin.js";
+import { isEngineAgentFile, presentFeatures, type DetectedPlugin } from "../plugin.js";
 import {
   describeMcpServers,
   isDirectory,
@@ -71,7 +71,9 @@ async function describePlugin(input: {
   const mcpServers = describeMcpServers({ ...manifestServers, ...mcpServersOf(mcpFile) });
   const skills = (await listSkillNames(path.join(installPath, "skills"))).length;
   const commands = (await listFiles(path.join(installPath, "commands"), [".md"])).length;
-  const agents = (await listFiles(path.join(installPath, "agents"), [".md"])).length;
+  const agents = (await listFiles(path.join(installPath, "agents"), [".md"])).filter(
+    (file) => !isEngineAgentFile(file),
+  ).length;
   const features = presentFeatures({
     skills,
     commands,

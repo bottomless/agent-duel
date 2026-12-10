@@ -84,6 +84,14 @@ async function insertClaimed<T extends ArenaRecord>(collection: ArenaCollection<
   }
 }
 
+/** The collection, calling `deleted` after each deletion through it. */
+function onDelete<T extends ArenaRecord>(collection: ArenaCollection<T>, deleted: () => void): ArenaCollection<T> {
+  return Object.assign(Object.create(collection) as ArenaCollection<T>, {
+    deleteOne: (filter: ArenaFilter<T>) => collection.deleteOne(filter).finally(deleted),
+    deleteMany: (filter: ArenaFilter<T>) => collection.deleteMany(filter).finally(deleted),
+  })
+}
+
 const historyProjection = {
   _id: 1,
   turnIndex: 1,
@@ -202,22 +210,32 @@ export class Store {
     if (updated) this.changed({ chatID: updated._id })
     return updated
   }
-  async writeRun(filter: ArenaFilter<RunDocument>, update: ArenaUpdate<RunDocument>) {
+  /**
+   * `chatID` names the run's chat. The recorder writes a run on every tool call, and a write that
+   * names neither its chat nor a turn an open stream has read wakes every chat's stream.
+   */
+  async writeRun(filter: ArenaFilter<RunDocument>, update: ArenaUpdate<RunDocument>, chatID?: string) {
     const result = await this.runs.updateOne(filter, update)
-    if (result.modifiedCount) this.changed({ turnID: typeof filter.turnID === "string" ? filter.turnID : undefined })
+    if (result.modifiedCount)
+      this.changed({ chatID, turnID: typeof filter.turnID === "string" ? filter.turnID : undefined })
     return result
   }
 
   /** The run began waiting for the user on a question or permission request. */
-  async recordUserWaitAsked(runID: string, requestID: string, at: Date) {
-    return this.writeRun({ _id: runID }, { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } })
+  async recordUserWaitAsked(runID: string, requestID: string, at: Date, chatID?: string) {
+    return this.writeRun(
+      { _id: runID },
+      { $min: { [`userWaits.${requestID}.askedAt`]: at }, $set: { updatedAt: at } },
+      chatID,
+    )
   }
 
   /** The user settled a question or permission request, or Core withdrew it. The first end counts. */
-  async recordUserWaitEnded(runID: string, requestID: string, at: Date) {
+  async recordUserWaitEnded(runID: string, requestID: string, at: Date, chatID?: string) {
     return this.writeRun(
       { _id: runID, [`userWaits.${requestID}.askedAt`]: { $exists: true } },
       { $min: { [`userWaits.${requestID}.endedAt`]: at }, $set: { updatedAt: at } },
+      chatID,
     )
   }
 
@@ -246,6 +264,11 @@ export class Store {
   readonly portCursors: ArenaCollection<PortCursorDocument>
   readonly forkLineages: ArenaCollection<ForkLineageDocument>
   readonly artifactQueues = new Map<string, Promise<void>>()
+  // What each run's artifacts store, for its budget: read from the database on the run's first write and
+  // counted from there. Read on every write, it made each write of a long run slower than the last. Any
+  // deletion forgets the counts, since it can free a run's budget.
+  private readonly runArtifactBytes = new Map<string, number>()
+  private artifactDeletions = 0
 
   constructor(client: ArenaClient, db: ArenaDb | Db) {
     this.client = client
@@ -257,7 +280,10 @@ export class Store {
     this.generations = this.db.collection<GenerationDocument>("generations")
     this.events = this.db.collection<ArenaEventDocument>("events")
     this.sessionArchives = this.db.collection<SessionArchiveDocument>("sessionArchives")
-    this.artifacts = this.db.collection<ArtifactDocument>("artifacts")
+    this.artifacts = onDelete(this.db.collection<ArtifactDocument>("artifacts"), () => {
+      this.artifactDeletions++
+      this.runArtifactBytes.clear()
+    })
     this.comparisons = this.db.collection<ComparisonDocument>("comparisons")
     this.reviewEvents = this.db.collection<ReviewEventDocument>("reviewEvents")
     this.battleMetrics = this.db.collection<BattleMetricsDocument>("battleMetrics")
@@ -1062,25 +1088,25 @@ export class Store {
     return this.updateTurn(turnID, { comparisonState: "failed" })
   }
 
-  async addDescendant(runID: string, sessionID: string) {
+  async addDescendant(runID: string, sessionID: string, chatID?: string) {
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       { $addToSet: { descendantSessionIDs: sessionID }, $set: { updatedAt: new Date() } },
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena run not found: ${runID}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
-  async recordGenerationRetry(runID: string, retry: GenerationRetry) {
+  async recordGenerationRetry(runID: string, retry: GenerationRetry, chatID?: string) {
     const updated = await this.runs.findOneAndUpdate(
       { _id: runID },
       { $addToSet: { retries: retry }, $set: { updatedAt: new Date() } },
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena run not found: ${runID}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
@@ -1099,6 +1125,10 @@ export class Store {
     return insertIdempotent(this.generations, generation)
   }
 
+  /**
+   * Wakes no stream: no control read includes a generation, and the proxy writes each model request's
+   * generation three times or more, which woke every open chat's stream.
+   */
   async updateGeneration(
     generationID: string,
     patch: Partial<Omit<GenerationDocument, "_id" | "runID" | "callIndex">>,
@@ -1109,7 +1139,6 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena generation not found: ${generationID}`)
-    this.changed()
     return updated
   }
 
@@ -1199,7 +1228,8 @@ export class Store {
     return updated
   }
 
-  async saveEvent(event: ArenaEventDocument) {
+  /** `chatID` as for `writeRun`: a coalesced part is saved again on every update. */
+  async saveEvent(event: ArenaEventDocument, chatID?: string) {
     if (!event.snapshotKey) return insertIdempotent(this.events, event)
     const claimed = await insertClaimed(this.events, {
       ...event,
@@ -1227,7 +1257,7 @@ export class Store {
       { returnDocument: "after" },
     )
     if (!updated) throw new Error(`Arena event snapshot upsert failed: ${_id}`)
-    this.changed({ turnID: updated.turnID })
+    this.changed({ chatID, turnID: updated.turnID })
     return updated
   }
 
@@ -1493,6 +1523,17 @@ export class Store {
     throw new Error(`Arena turn is not ready to record an abort: ${input.turnID}`)
   }
 
+  async recheckLegacyBattleLimit(turnID: string, limit: TurnDocument["spendingLimit"]) {
+    const updated = await this.turns.findOneAndUpdate(
+      { _id: turnID, spendingLimit: "battle_spend_limit", followUpLimitChecked: { $exists: false } },
+      limit
+        ? { $set: { spendingLimit: limit, followUpLimitChecked: true, updatedAt: new Date() } }
+        : { $unset: { spendingLimit: "" }, $set: { updatedAt: new Date() } },
+      { returnDocument: "after" },
+    )
+    if (updated) this.changed({ chatID: updated.chatID })
+  }
+
   async updateTurn(turnID: string, patch: Partial<Omit<TurnDocument, "_id" | "chatID" | "turnIndex">>) {
     const updatedAt = patch.updatedAt ?? new Date()
     const updated = await this.turns.findOneAndUpdate(
@@ -1756,16 +1797,11 @@ export class Store {
   private async storeArtifactNow(input: ArtifactInput) {
     const existing = await this.artifacts.findOne({ _id: input._id })
     if (existing) return existing
+    const deletions = this.artifactDeletions
     // The transcript and its images are written when the run ends and are its record. The run budget
     // bounds the per-call artifacts written before them, which a long run can fill on its own.
     const record = input.kind === "transcript" || input.kind === "image"
-    const totals =
-      input.runID && !record
-        ? (await this.artifacts.find({ runID: input.runID }, { projection: { storedSize: 1 } }).toArray()).reduce(
-            (sum, artifact) => sum + artifact.storedSize,
-            0,
-          )
-        : 0
+    const totals = input.runID && !record ? await this.runStoredBytes(input.runID) : 0
     const limited = bound({
       data: input.data,
       runStoredBytes: totals,
@@ -1773,31 +1809,42 @@ export class Store {
       // A gzip stream or an image cut short does not decode.
       whole: input.compression === "gzip" || input.kind === "image",
     })
-    return insertIdempotent(this.artifacts, {
-      ...input,
-      ...limited,
-    })
+    return this.insertArtifact({ ...input, ...limited }, deletions)
   }
 
   private async storePreparedArtifactNow(input: PreparedArtifactInput) {
     const existing = await this.artifacts.findOne({ _id: input._id })
     if (existing) return existing
-    const totals = input.runID
-      ? (await this.artifacts.find({ runID: input.runID }, { projection: { storedSize: 1 } }).toArray()).reduce(
-          (sum, artifact) => sum + artifact.storedSize,
-          0,
-        )
-      : 0
+    const deletions = this.artifactDeletions
+    const totals = input.runID ? await this.runStoredBytes(input.runID) : 0
     const limited = boundPrepared({
       data: input.data,
       originalSize: input.originalSize,
       contentHash: input.contentHash,
       runStoredBytes: totals,
     })
-    return insertIdempotent(this.artifacts, {
-      ...input,
-      ...limited,
-    })
+    return this.insertArtifact({ ...input, ...limited }, deletions)
+  }
+
+  private async runStoredBytes(runID: string) {
+    const counted = this.runArtifactBytes.get(runID)
+    if (counted !== undefined) return counted
+    const deletions = this.artifactDeletions
+    const stored = (await this.artifacts.find({ runID }, { projection: { storedSize: 1 } }).toArray()).reduce(
+      (sum, artifact) => sum + artifact.storedSize,
+      0,
+    )
+    if (deletions === this.artifactDeletions) this.runArtifactBytes.set(runID, stored)
+    return stored
+  }
+
+  /** `deletions` is the count when the write began: one since then may have freed bytes it counted. */
+  private async insertArtifact(artifact: ArtifactDocument, deletions: number) {
+    const claimed = await insertClaimed(this.artifacts, artifact)
+    const counted = artifact.runID ? this.runArtifactBytes.get(artifact.runID) : undefined
+    if (claimed.inserted && artifact.runID && counted !== undefined && deletions === this.artifactDeletions)
+      this.runArtifactBytes.set(artifact.runID, counted + artifact.storedSize)
+    return claimed.value
   }
 
   async recordForkLineage(lineage: ForkLineageDocument) {

@@ -11,6 +11,7 @@ import {
   startGitCommandTrace,
   submitGitCommandTrace,
 } from "./git-command-trace.js";
+import { gitSafeDirectoryArgs } from "./git-safe-directory.js";
 import { spawnProcess } from "./spawn.js";
 import {
   GitProcessScheduler,
@@ -411,9 +412,17 @@ function executeGitCommand<Output>(
         // `core.quotepath=false` makes git emit raw UTF-8 paths instead of
         // octal-escaping non-ASCII bytes (e.g. `测试文件.txt` vs `"\346\265\213..."`).
         // `core.fsmonitor=false` prevents repository config from launching a command.
+        // `safe.directory` trusts the repository rooted at `cwd` (see git-safe-directory.ts).
         child = spawnProcess(
           "git",
-          ["-c", "core.quotepath=false", "-c", "core.fsmonitor=false", ...args],
+          [
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.fsmonitor=false",
+            ...gitSafeDirectoryArgs(options.cwd),
+            ...args,
+          ],
           {
             cwd: options.cwd,
             signal: options.signal,

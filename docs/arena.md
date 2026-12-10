@@ -139,9 +139,15 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
 
 - Omit tool-result attachments, which the app does not display, and history before the run's prompt.
   Each contestant is a fork of the whole chat; sending both complete forks can exceed the daemon's
-  64 MiB socket limit on opening a chat, voting, or replying.
+  64 MiB socket limit on opening a chat, voting, or replying. Read a live root from the prompt on
+  too (`steerTranscript`), or every snapshot and steer action decodes the whole chat and its images.
+  An archive also holds the whole fork, and a side is archived as soon as it finishes, so every
+  later build reads it. Read it through `arena/archived-run.ts`, which decodes each archive once for
+  snapshots and part fetches and cuts it to the turn before blinding.
 - Preview large tool fields and prompt images; fetch their full parts when opened or displayed
-  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too.
+  (`arena.run.get_part`, `arena-part`). Follow-up images can exceed the socket limit too. Read a
+  live part from its own message row (`getPart`), or each photo shown and each call opened decodes
+  the whole chat.
 - Omit stored `events`, which no window reads. Trim the oldest messages once a run's thread exceeds
   8 MiB, and show `activityOmitted` in its pane so the voter knows what is missing.
 - Refuse a response still over half the socket limit with `chat_too_large` or
@@ -152,32 +158,55 @@ Keep window payloads bounded (`arena/live.ts`, `arena/transcript.ts`):
 The current chat and each opened historical turn are separate watch targets.
 Share one backend SSE connection per target and signed-in account, and one React Query record per
 window. The daemon delivers updates only to the subscribing socket; closing a
-window must not close another window's watch.
+window must not close another window's watch. In the window, only the battle panes read the whole
+record (`ArenaLiveBattle`). Everything else reads its control view, without the runs' transcripts
+(`useArenaSessionControl`), which keeps its identity across the packets that only add to a
+transcript; a reader of the whole record renders for each of them.
 
 The daemon supplies the resolved account when opening a stream. A first watch
 can create or claim a Git-backed chat, so it must preserve the ownership contract in
 [data-model.md](data-model.md) without an extra transcript read. Recheck canonical checkout availability when an existing
-chat opens a stream. While blocked, the stream’s existing maintenance timer checks for
-a filesystem repair once a second and publishes recovery without rereading transcripts.
+chat opens a stream. While blocked, the stream’s discovery pass checks for a filesystem
+repair and publishes recovery without rereading transcripts.
 An ordinary chat in a folder without Git has no battle to watch. Leave it without a battle
 disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
 battle still reports stream failures when its repository becomes unavailable.
 
-Begin with a redacted snapshot, reconciled with events received during the read
-and unfinished token text held in memory. Then apply messages and parts by ID.
+Begin with a redacted snapshot, reconciled with the watched turn's events received during the
+read and unfinished token text held in memory. The engine has one live feed for every battle:
+hold only the watched turn's events during the read and cap them by size alone, or a slow read on
+a busy engine fails and starts over. Then apply messages and parts by ID.
 Include each contestant's descendant sessions in both the live feed and transcript snapshots;
 delegated work must remain visible while the parent waits, including after reconnecting or archiving.
 Append text only at its expected UTF-16 offset, batching for at most 100 ms. Keep this
 live overlay separate from durable event compression: token transport must not
-turn into one SQLite write per token. Control state does not reread transcripts;
-service discovery runs separately about once a second and publishes changes.
+turn into one SQLite write per token. Control state does not reread transcripts: only a
+subscribe's full read checks the transcript for a frontier rating a stopped engine left unsettled,
+since a turn's end settles its own. A run's writes and its permission and status events wake only
+its chat's streams, because every woken stream rereads its control state. Service discovery runs
+separately and publishes changes. It runs once a second while the chat does something and backs off
+to every 2 s, then 4 s, while it is quiet; another chat's battle does not count.
 
 The stream carries a generation and increasing sequence. Ignore duplicates;
 resynchronize on a gap, invalid text offset, disconnect or overflow. Version one
 has no durable replay: reconnect with a fresh snapshot that includes unfinished
 text. Keep the last content visible while retrying with a 1–30 second backoff.
 Invalidate the old subscription before a battle action, show its response
-immediately, and resubscribe whether that action succeeds or fails.
+immediately, and resubscribe whether that action succeeds or fails. Frames and responses share no
+revision, so the resubscribe is what keeps a frame sent before the action from rolling its response
+back. After an action the daemon opens a new stream for any new subscriber instead of handing out a
+snapshot it cached before the action. Windows already watching keep their stream, which carries the
+outcome as a state change; a window watching a target that reopens moves to the new stream once it
+has its snapshot (`invalidateBackend` in `server/arena-stream-hub.ts`). A response, like the
+resolve before a send, carries the battle's controls without the
+contestants' threads, which the resubscribe's snapshot brings; building them into the response as
+well read both contestants' whole chats twice per action. A steer, a reply and a Retry change a
+thread, so their responses carry it. The app writes a response through `mergeArenaAnswer`, which
+keeps the threads on screen for the same runs until the snapshot arrives. When a snapshot replaces one
+the app already shows, write it through `reconcileArenaSnapshot`
+(`packages/protocol/src/arena/stream.ts`), as resubscribes, state changes and action answers do: it
+keeps each message, part, run and history item whose content is unchanged, and a replaced object
+redraws its row even when nothing in it changed.
 
 Keep history caches within active subscriptions and rebuild them on reconnect;
 turn mutations and writes through another SQLite connection invalidate the cached history.
@@ -186,15 +215,23 @@ vote, and metric records for research. Recover missed rewind notifications at st
 an idle chat opens, before serving its history. A surviving prompt keeps its summary; an active
 battle's graft must settle before checking which prompts remain.
 
-A subscriber acknowledges each delivered packet before receiving the next.
-Keep the initial snapshot outside its pending change buffer. More than 256
-pending packets or 4 MiB resets that subscriber; other subscribers continue.
+A subscriber acknowledges each delivered packet before receiving the next. The app acknowledges a
+packet once it is applied and redraws changes at most every 50 ms (`PUBLISH_INTERVAL_MS` in
+`arena/stream-subscription.ts`), so a slow render drains the daemon's queue between renders instead
+of taking one packet per render. Keep the initial snapshot outside its pending change buffer. More
+than 256 pending packets or 4 MiB resets that subscriber; other subscribers continue. A window
+rendering a long battle cannot acknowledge, so a packet left unacknowledged resets its subscriber
+only after the socket lease would have closed a window that stopped responding.
 Release upstream readers, queues and timers when the last subscriber leaves.
 The request/response pairs are `arena.stream.subscribe`, `unsubscribe` and
 `ack`; `arena.stream.update` carries the data. App and daemon ship this contract
 together. Canonical winner hydration belongs to the daemon and is shared across windows per
 active agent. Hydrate each applied winner once after the chat becomes ready, keeping native live
-delivery synchronized with canonical history replacement. Apply the same boundary after a rewind.
+delivery synchronized with canonical history replacement. A winner whose apply parks on a review
+is hydrated once its copy is recorded (`canonicalLastMessageID`): the chat stays `battle_active`
+until the answer, and waiting for ready hid the battle's prompt and answer above the review. The
+panes an answer brings back stand in for those rows until the turn completes. Apply the same
+boundary after a rewind.
 Grafts arrive without an ordinary provider turn, so migrated winners and surviving replies can
 otherwise replay into history already on screen. Serialize different winners and leave failed
 hydration eligible for retry. A reconnect or another state packet must not rebuild an already
@@ -412,6 +449,13 @@ as glued to the text. One tool is a row of its own, opening onto its output; onl
 a group, drawn with the stack icon. Changing the view keeps both panes mounted, preserving reading position and permission UI. Keep
 the active battle open and its threads height-limited so the prompt and composer remain
 reachable. The card has no link back to the history: the conversation is right above it.
+
+Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
+battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
+finish or retry their opening answers even when follow-ups require a vote.
+When either limit is reached, keep the notice below the answers. Once both contestants have
+settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
+user continue with the selected history.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a
@@ -697,6 +741,13 @@ anything else in the pool goes to the trash, when a pair is prepared after a vot
 a turn's contestants start (`sweepSlotPool`), since a retained winner answering a follow-up can
 leave one after the pair was prepared.
 
+A slot loads its checkout's OpenCode config, never its own or the pool's (`slots` in
+`routeOptions`, `opencode/src/server/server.ts`). A contestant can write an `opencode.json` or a
+`.opencode/plugin` into its worktree, and the engine would load it mid-battle and run the plugin in
+its own process. Both sides load the same config. The user's own OpenCode config never reaches the
+engine; the daemon imports what a battle can use from it
+([imported plugins](agent-plugins.md#what-gets-imported)).
+
 On macOS, Arena and the daemon set the `com.apple.fileprovider.ignore#P` extended attribute on
 `.agent-duel` whenever they create or reuse it, so iCloud Drive and other File Provider sync clients
 skip the pool. Synced, the pool's renamed slots and re-cloned ignored files came back as numbered
@@ -707,6 +758,22 @@ original beside them has the same bytes (`excludeSyncConflictCopies` in `arena/g
 `add -A` would carry the secret into a result and on into the checkout. A nested directory left
 with only its ignored original still prepares; it needs no public placeholder file. Already tracked
 files with similar names stay part of the battle.
+
+Windows has no such attribute. OneDrive syncs a project in Desktop or Documents, often without the
+user knowing, since Windows backup moves both into it. Every battle then writes and deletes
+thousands of synced files: git fails with EBUSY and EPERM, saves take minutes, and OneDrive asks
+about mass deletes. So the app warns instead, in a sidebar callout while such a project is on
+screen, asking the user to move it (`packages/app/src/arena/cloud-sync-callout.tsx`). "Continue
+anyway" hides it for that project. The engine asks `CfGetSyncRootInfoByPath` through `bun:ffi`
+(`util/cloud-sync-root.ts`), which covers every OneDrive account, SharePoint library and other
+Cloud Files client; a failed call shows nothing. The engine starts only once the user signs in or
+adds a key, so until then the app gets an error and asks again the next time the project is on
+screen. The card tells the user to quit Agent Duel before moving: on Windows the daemon holds every
+registered project folder open, so moving one while the app runs fails with "access denied" and
+can leave a half-copied folder behind. Moving `.agent-duel` out of the project instead was tried
+and dropped: a state folder whose place depends on the project changes how contestants
+reach the main repository, outlives a deleted project, can fill C:, and needs a migration with many
+edge cases. Moving the project also stops its own `.git` from syncing.
 
 A slot serves one generation at a time, at that generation's path, `generation-<n>-<side>`. `n`
 counts from 1 so the directory reads as the turn number the UI shows; turn indices stay 0-based in
@@ -2028,9 +2095,13 @@ worktree, and finalize moves the side's refs on from whatever an earlier attempt
 it refused leave a gap marker, written once there is room, and the battle goes on; any other refused
 event write still fails the turn. While either waits, the turn has `waitingForDiskSince` and the app
 says the disk is full. A stop, a resolution or a discard ends the wait, and the side fails as it did
-before. Production saw full disks only on Linux, where every contestant worktree is a real copy.
+before.
 
-Before a battle builds its worktrees, the engine estimates what they will write. Each new worktree
+Below 512 MiB free on the project, Arena data, or Windows system volume, the engine asks the
+user to free space and retry before starting a battle. Background worktree preparation skips its copies. Windows can
+fail to launch Git or terminate the engine before a write reports a full disk.
+
+Before building worktrees, the engine estimates what they will write. Each new worktree
 gets the tracked files fresh, and where the checkout cannot clone, also the object store and the
 copied ignored content. A prepared pair it reuses or refreshes counts as nothing. When the volume
 would keep less than 10 GB, the daemon's low-disk line, the engine first releases other idle chats'

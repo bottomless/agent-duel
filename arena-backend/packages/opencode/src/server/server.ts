@@ -3,6 +3,7 @@ import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import { Session as CoreSession } from "@opencode/core/session"
+import { WellKnown } from "@opencode/core/wellknown"
 import { Model as CoreModel } from "@opencode/schema/model"
 import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Provider } from "@opencode/schema/provider"
@@ -16,6 +17,8 @@ import { engineDatabaseFilename, fenceLegacyEnginesLayer } from "@/arena/databas
 import { routeLayer as arenaRouteLayer } from "@/arena/http-runtime"
 import { ArenaRuntime } from "@/arena/runtime"
 import { ArenaService, type NormalTurnStart } from "@/arena/service"
+import { SLOT_PATH_PATTERN } from "@/arena/domain"
+import { LOCAL_STATE_DIRNAME } from "@/worktree/layout"
 import { MessageID, SessionID } from "@/session/schema"
 import { version as opencodeVersion } from "../../package.json"
 ;(globalThis as typeof globalThis & { AI_SDK_LOG_WARNINGS?: boolean }).AI_SDK_LOG_WARNINGS = false
@@ -460,11 +463,46 @@ export function routeOptions(options: ServerOptions): ServerOptions {
     // upstream Basic-auth middleware on the embedded route graph.
     password: undefined,
     app: { version: opencodeVersion, ...(options.app ?? {}) },
-    // The daemon imports the user's Claude Code and Codex plugins into this root
-    // (`packages/server/src/server/agent-plugins/`).
-    config: { imported: process.env.AGENT_DUEL_IMPORTED_CONFIG, ...options.config },
+    config: {
+      // The daemon imports the user's Claude Code, Codex and OpenCode setup into this root, behind their switches
+      // (`packages/server/src/server/agent-plugins/`).
+      imported: process.env.AGENT_DUEL_IMPORTED_CONFIG,
+      // The user's own OpenCode config, the system config dir and MDM preferences never reach the engine: a provider
+      // policy in them removed Arena's provider, and a plugin in them ran inside both contestants.
+      userConfig: false,
+      // A side's own opencode.json and .opencode dir never load; both sides load their checkout's config.
+      slots: engineSlots,
+      ...options.config,
+    },
   }
 }
+
+/** A battle slot's path below its checkout, `.agent-duel/worktrees/<chat>/<slot>`, for `config.slots`. */
+export const engineSlots = `${LOCAL_STATE_DIRNAME.replaceAll(".", "\\.")}/worktrees/${SLOT_PATH_PATTERN}`
+
+/**
+ * Well-known config comes from an organization the user signed in to with `opencode auth login <url>`, and the engine
+ * imported those sources from their OpenCode credentials. It carries the organization's providers, MCP servers and
+ * policies, so it is turned off like the user's own config.
+ */
+const noWellKnown = WellKnown.node.replace(
+  Layer.succeed(
+    WellKnown.Service,
+    WellKnown.Service.of({
+      entries: () => Effect.succeed([]),
+      snapshot: () => [],
+      refresh: () => Effect.succeed(false),
+      add: (origin) => Effect.fail(new Error(`Agent Duel does not load well-known config: ${origin}`)),
+      remove: () => Effect.void,
+      resolve: () => Effect.succeed([]),
+      cached: () => Effect.succeed([]),
+      clearCached: () => Effect.void,
+    }),
+  ),
+)
+
+/** What the engine replaces in OpenCode's standard route graph. */
+export const engineReplacements = [noWellKnown]
 
 async function buildRuntime(options: ServerOptions): Promise<Runtime> {
   // Read when each Location's flags are built, so set it before the route graph exists.
@@ -474,7 +512,7 @@ async function buildRuntime(options: ServerOptions): Promise<Runtime> {
     const routes = createRoutes(
       routeOptions(options),
       () => [],
-      [],
+      engineReplacements,
       Layer.merge(arenaRouteLayer, fenceLegacyEnginesLayer),
     )
     // The V2 route graph does not use the legacy app runtimes that installed Observability.

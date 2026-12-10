@@ -87,6 +87,8 @@ GitHub run number for both; retries keep that number. It also enforces increasin
 The resulting application contains no database, OpenRouter, OAuth, email, or
 private signing credential.
 
+Never set `PASEO_DESKTOP_SMOKE=1` for a published artifact.
+
 Build releases from a clean, committed checkout and publish that commit to
 `bottomless/agent-duel`. Attach the `.dmg` from `packages/desktop/release/` to a GitHub Release
 tagged at the same commit. Beside the download, include a **Source code for this build** link to

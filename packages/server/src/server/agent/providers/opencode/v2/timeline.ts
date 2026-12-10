@@ -33,6 +33,11 @@ function detachedSuffix(text: string, start: number): string {
 export class V2Timeline {
   private readonly content = new Map<string, string>();
   private readonly streams = new Map<string, string>();
+  // Assistant messages that can no longer change; later snapshots skip them.
+  private readonly settledAssistants = new Set<string>();
+  // User messages whose structured output was already accepted, so a snapshot that starts
+  // after the prompt still suppresses that turn's later prose.
+  private readonly acceptedStructuredTurns = new Set<string>();
 
   resetStreams() {
     this.streams.clear();
@@ -69,11 +74,15 @@ export class V2Timeline {
 
   // Publish each cursor advance in the same synchronous step. Buffering snapshot
   // events until image IO finishes lets live deltas overtake already committed text.
+  // `startIndex` skips messages a tail read did not return; they were published before.
   messages(
     messages: SessionMessageInfo[],
     publish: (event: AgentStreamEvent) => void,
+    options?: { startIndex?: number },
   ): Promise<void> {
-    const result = this.pendingMessages.then(() => this.publishMessages(messages, publish));
+    const result = this.pendingMessages.then(() =>
+      this.publishMessages(messages, publish, options?.startIndex ?? 0),
+    );
     this.pendingMessages = result.catch(() => {});
     return result;
   }
@@ -81,9 +90,21 @@ export class V2Timeline {
   private async publishMessages(
     messages: SessionMessageInfo[],
     publish: (event: AgentStreamEvent) => void,
+    rawStartIndex: number,
   ): Promise<void> {
-    const state: TimelineState = { structured: false, accepted: false };
-    for (const message of messages) {
+    const startIndex = Math.max(0, Math.min(rawStartIndex, messages.length));
+    const state: TimelineState = { structured: false, accepted: false, userId: undefined };
+    // A tail can start inside a turn: take the structured-output state from its prompt.
+    for (let index = startIndex - 1; index >= 0; index--) {
+      const prior = messages[index];
+      if (prior.type !== "user") continue;
+      state.userId = prior.id;
+      state.structured = prior.metadata?.paseoOutputSchema !== undefined;
+      state.accepted = this.acceptedStructuredTurns.has(prior.id);
+      break;
+    }
+    for (let index = startIndex; index < messages.length; index++) {
+      const message = messages[index];
       const timestamp = new Date(messageTime(message)).toISOString();
       const push = (item: AgentTimelineItem) =>
         publish({ type: "timeline", provider: "opencode", item, timestamp });
@@ -98,8 +119,9 @@ export class V2Timeline {
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
   ) {
+    state.userId = message.id;
     state.structured = message.metadata?.paseoOutputSchema !== undefined;
-    state.accepted = false;
+    state.accepted = this.acceptedStructuredTurns.has(message.id);
     if (this.content.has(message.id)) return;
     this.content.set(message.id, message.text);
     const clientMessageId = message.metadata?.paseoClientMessageId;
@@ -118,6 +140,11 @@ export class V2Timeline {
     state: TimelineState,
     push: (item: AgentTimelineItem) => void,
   ) {
+    if (this.settledAssistants.has(message.id)) {
+      if (state.structured && state.userId && this.acceptedStructuredTurns.has(state.userId))
+        state.accepted = true;
+      return;
+    }
     // Snapshot parts are indexed by position in `message.content`, but deltas
     // number text and reasoning separately. Track a per-type ordinal so both
     // paths address the same cursor entry.
@@ -131,6 +158,13 @@ export class V2Timeline {
         this.textPart(message.id, part, ordinal, state, push);
       } else {
         await this.toolPart(message.id, partIndex, part, push);
+      }
+    }
+    if (isAssistantSettled(message)) {
+      this.settledAssistants.add(message.id);
+      // A settled tool cannot change again; drop the serialized copy kept to detect changes.
+      for (const [partIndex, part] of message.content.entries()) {
+        if (part.type === "tool") this.content.delete(`${message.id}:${partIndex}`);
       }
     }
   }
@@ -149,6 +183,7 @@ export class V2Timeline {
     const value = part.state.metadata?.paseoStructuredOutput;
     if (value === undefined) return;
     state.accepted = true;
+    if (state.userId) this.acceptedStructuredTurns.add(state.userId);
     const key = `${messageID}:${partIndex}`;
     const text = JSON.stringify(value);
     if (this.content.get(key) === text) return;
@@ -224,6 +259,15 @@ export class V2Timeline {
 interface TimelineState {
   structured: boolean;
   accepted: boolean;
+  userId: string | undefined;
+}
+
+function isAssistantSettled(message: Extract<SessionMessageInfo, { type: "assistant" }>): boolean {
+  if (message.time.completed === undefined) return false;
+  return message.content.every(
+    (part) =>
+      part.type !== "tool" || part.state.status === "completed" || part.state.status === "error",
+  );
 }
 
 interface TextPartIdentity {

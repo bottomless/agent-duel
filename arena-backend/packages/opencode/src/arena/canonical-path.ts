@@ -51,19 +51,14 @@ export function localizeCanonicalPaths<T>(
   return rewrite(value, roots, input.worktree) as T
 }
 
-// Ordinary session forks relocate every path mention in their copied objects.
+// Ordinary session forks relocate every path mention in their copied objects. Returns `value` itself
+// when it names no path, so a fork can tell what it has to write. Encoded bytes stay as they are.
 export function localizeEmbeddedPaths<T>(value: T, input: LocalPaths): T {
   if (!input.canonical) return value
   const pattern = WINDOWS
     ? new RegExp(`${input.canonical.split(SEPARATORS).map(escapeRegExp).join("[\\\\/]")}(?=[\\\\/]|$)`, "gi")
     : new RegExp(`${escapeRegExp(input.canonical)}(?=/|$)`, "g")
-  const visit = (entry: unknown): unknown => {
-    if (typeof entry === "string") return entry.replace(pattern, () => input.worktree)
-    if (Array.isArray(entry)) return entry.map(visit)
-    if (!plainObject(entry)) return entry
-    return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, visit(item)]))
-  }
-  return visit(value) as T
+  return deepRewrite(value, (text) => (encodedBytes(text) ? text : text.replace(pattern, () => input.worktree))) as T
 }
 
 export function canonicalizeWorktreeCommand(command: string, input: CanonicalPaths) {

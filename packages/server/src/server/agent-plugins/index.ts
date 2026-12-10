@@ -20,6 +20,7 @@ import {
   INSTRUCTIONS_IDS,
   type DetectedInstructions,
 } from "./detect/instructions.js";
+import { detectOpenCodeSetup, OPENCODE_SETUP_ID, openCodeConfigDir } from "./detect/opencode.js";
 import { detectPersonalSkills, skillId, type PersonalSkill } from "./detect/personal-skills.js";
 import { detectRepositorySetup, listNativeSkills } from "./detect/repository.js";
 import { buildImport, IMPORT_FORMAT, type BuildErrors, type ImportSetup } from "./import/build.js";
@@ -39,9 +40,9 @@ export interface AgentPluginsSelection {
 }
 
 /**
- * The user's Claude Code and Codex plugins, imported into the engine through rulesync. Global
- * plugins are decided once and new ones import on their own afterwards; a project's plugins wait
- * for a decision in that project.
+ * The user's Claude Code and Codex plugins and their own OpenCode setup, imported into the engine
+ * through rulesync. Global plugins are decided once and new ones import on their own afterwards; a
+ * project's plugins wait for a decision in that project.
  */
 export interface AgentPlugins {
   getStatus(cwd: string | null): Promise<AgentPluginsStatus>;
@@ -165,11 +166,16 @@ async function resolveProjectRoot(cwd: string, runGit: RunGitCommand): Promise<s
 export function createAgentPlugins(options: {
   paseoHome: string;
   home: string;
-  /** `$XDG_CONFIG_HOME`, where the engine finds the global AGENTS.md; defaults to `~/.config`. */
+  /** `$XDG_CONFIG_HOME`, which holds OpenCode's config directory; defaults to `~/.config`. */
   configHome?: string;
+  /** `$OPENCODE_CONFIG_DIR`, which the engine reads in place of `$XDG_CONFIG_HOME/opencode`. */
+  openCodeConfigDir?: string;
   runGit: RunGitCommand;
 }): AgentPlugins {
-  const configHome = options.configHome ?? path.join(options.home, ".config");
+  const openCodeRoot = openCodeConfigDir({
+    configHome: options.configHome ?? path.join(options.home, ".config"),
+    configDir: options.openCodeConfigDir,
+  });
   const layout: AgentPluginsLayout = resolveAgentPluginsLayout(options.paseoHome);
   let queue: Promise<unknown> = Promise.resolve();
 
@@ -183,10 +189,15 @@ export function createAgentPlugins(options: {
   async function detect(): Promise<Detected> {
     const claude = await detectClaudePlugins(options.home);
     const user = claude.filter((entry) => entry.scope.kind === "user").map((entry) => entry.plugin);
+    const openCode = await detectOpenCodeSetup(openCodeRoot);
     return {
       claude,
-      global: [...user, ...(await detectCodexPlugins(options.home))],
-      instructions: await detectGlobalInstructions({ home: options.home, configHome }),
+      global: [
+        ...user,
+        ...(await detectCodexPlugins(options.home)),
+        ...(openCode ? [openCode] : []),
+      ],
+      instructions: await detectGlobalInstructions({ home: options.home, openCodeRoot }),
       skills: await detectPersonalSkills(options.home),
     };
   }
@@ -223,9 +234,11 @@ export function createAgentPlugins(options: {
   ): Promise<AgentPluginsGlobalStatus> {
     const { reviewed } = state.global;
     const off = new Set(state.global.off);
-    // A plugin's id or one of the user's own skills' ids.
+    // A plugin's id or one of the user's own skills' ids. The engine read the user's OpenCode setup
+    // itself until it stopped reading their config, so that setup stays on before the review too:
+    // an update takes nothing away. The review or its X can still turn it off.
     const stateOf = (id: string): AgentPluginState => {
-      if (!reviewed) return "pending";
+      if (!reviewed && id !== OPENCODE_SETUP_ID) return "pending";
       return off.has(id) ? "off" : "on";
     };
     const active = detected.global.filter((plugin) => stateOf(plugin.id) === "on");

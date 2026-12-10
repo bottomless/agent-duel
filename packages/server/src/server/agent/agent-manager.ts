@@ -1304,6 +1304,18 @@ export class AgentManager {
     return null;
   }
 
+  /**
+   * The cloud sync client that syncs a project's folder, through the first provider that can tell.
+   * Rejects when that provider could not be asked, such as an engine that cannot start before the
+   * user signs in, so the caller asks again rather than remember "not synced".
+   */
+  async getCloudSyncProvider(cwd: string): Promise<string | null> {
+    for (const client of this.clients.values()) {
+      if (client.getCloudSyncProvider) return await client.getCloudSyncProvider(cwd);
+    }
+    return null;
+  }
+
   /** Start preparing a project's first battle through the first provider that can. Best effort. */
   async prewarmProject(cwd: string): Promise<void> {
     for (const [provider, client] of this.clients.entries()) {

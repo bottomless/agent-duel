@@ -26,7 +26,7 @@ export async function hydrateArenaWinner(
   hydrate: (signal: AbortSignal) => Promise<void>,
   supersedeAfterMs: number,
 ): Promise<void> {
-  if (snapshot.chat.status !== "ready") return;
+  if (snapshot.chat.status !== "ready" && !parkedAfterGraft(snapshot)) return;
   // Order winners by their place in the history, not by `turn.index`: a fork's history starts
   // with the turns it copied, and its own turns number from 0 again.
   const position = snapshot.history.findLastIndex(
@@ -77,6 +77,21 @@ export async function hydrateArenaWinner(
     });
   current.running = { key, position, promise, abort };
   return promise;
+}
+
+/**
+ * A winner whose apply is parked on the developer's answer. The engine finishes copying its
+ * transcript before it parks (`settleGraft`) and the copy stays whatever the answer is, so the
+ * chat shows the battle's prompt and kept answer while the review stands. Until then the chat
+ * is still `battle_active`, and waiting for `ready` hid both above the review.
+ */
+function parkedAfterGraft(snapshot: ArenaSnapshot): boolean {
+  const turn = snapshot.turn;
+  if (snapshot.chat.status !== "battle_active" || turn?.state !== "application_failed")
+    return false;
+  return snapshot.history.some(
+    (item) => item.id === turn.id && item.canonicalLastMessageID !== undefined,
+  );
 }
 
 async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {

@@ -8034,6 +8034,7 @@ export type ArenaSingleAgentVoteData = {
     ratingID: string
     vote: "up" | "down"
     participantID?: string
+    token?: string
   }
   path: {
     sessionID: string
@@ -11855,6 +11856,7 @@ export type ArenaTurnVoteData = {
   body?: {
     vote: "a" | "b" | "tie"
     participantID?: string
+    token?: string
   }
   path: {
     turnID: string

@@ -21,6 +21,9 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { usePaneFocus } from "@/panels/pane-context";
+import { create } from "zustand";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
 import { arenaSetupStatus } from "./transition-progress";
@@ -37,6 +40,7 @@ import {
   type ArenaDecisionPhase,
 } from "./decision-state";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
+import { useHostedButtonHovered, HostedButton } from "./hosted-button";
 
 function sideChoiceLabelKey(kind: "vote" | "accept"): string {
   return kind === "accept" ? "arena.acceptSide" : "arena.choose";
@@ -392,6 +396,7 @@ export function ArenaRunningPillButton({
   accessibilityLabel?: string;
 }) {
   const [hovered, setHovered] = useState(false);
+  const hostedHovered = useHostedButtonHovered();
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   return (
@@ -407,7 +412,7 @@ export function ArenaRunningPillButton({
         style={[
           styles.sideChoice,
           styles.runningChoice,
-          hovered && !disabled ? runningHoverStyle(hoverSide) : null,
+          (hovered || hostedHovered) && !disabled ? runningHoverStyle(hoverSide) : null,
         ]}
         loading={loading}
         disabled={disabled}
@@ -424,36 +429,58 @@ export function ArenaRunningPillButton({
 export function VoteDecision({
   actions,
   disabled,
+  hostedUrl,
 }: {
   actions: ArenaBattleActions;
   disabled?: boolean;
+  hostedUrl: string | null;
 }) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
-  const tie = useCallback(() => {
-    void actions.tie();
-  }, [actions]);
+  const tie = useCallback(
+    (token?: string) => {
+      void actions.tie(token);
+    },
+    [actions],
+  );
+  const handleTie = useCallback(() => tie(), [tie]);
   // A tie keeps Agent A's work, which nothing on the button says; the tooltip says it before the
-  // vote. Hover rides a plain View (docs/hover.md): Button keeps its own hover handlers.
+  // vote. The hosted button's host is the trigger: the page covering the button reports the hover
+  // and focus that would otherwise never reach it, and takes the ghost button's hover colour too.
+  const [hovered, setHovered] = useState(false);
+  const handleHoverIn = useCallback(() => setHovered(true), []);
+  const handleHoverOut = useCallback(() => setHovered(false), []);
   return (
     <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
-        <View>
+        <HostedButton
+          url={hostedUrl}
+          choice="tie"
+          label={t("arena.tieBattle")}
+          hint={t("arena.tieHelp")}
+          disabled={pending || disabled}
+          onVote={tie}
+          onHoverIn={handleHoverIn}
+          onHoverOut={handleHoverOut}
+        >
           <Button
             variant="ghost"
             size="sm"
             style={styles.pillChoice}
-            textStyle={styles.choiceText}
+            textStyle={[
+              styles.choiceText,
+              hovered && !(pending || disabled) ? styles.choiceTextHovered : null,
+            ]}
             loading={pendingAction?.kind === "vote" && pendingAction.vote === "tie"}
             disabled={pending || disabled}
-            onPress={tie}
+            onPress={handleTie}
             accessibilityLabel={t("arena.tieBattle")}
             accessibilityHint={t("arena.tieHelp")}
             testID="arena-choose-tie"
           >
             {t("arena.tie")}
           </Button>
-        </View>
+        </HostedButton>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID="arena-tie-tooltip">
         <Text style={styles.tooltipText}>{t("arena.tieHelp")}</Text>
@@ -682,6 +709,38 @@ function DecisionContent({
   }
 }
 
+// Retained panes can unmount and revisit the same unresolved battle in this window.
+const useDismissedLimitDialogs = create<ReadonlySet<string>>(() => new Set<string>());
+
+function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; message: string }) {
+  const { t } = useTranslation();
+  const { isInteractive } = usePaneFocus();
+  const dismissed = useDismissedLimitDialogs((keys) => keys.has(battleKey));
+  const dismiss = useCallback(() => {
+    useDismissedLimitDialogs.setState((keys) => new Set(keys).add(battleKey), true);
+  }, [battleKey]);
+
+  const header = useMemo(() => ({ title: t("arena.voteToContinue") }), [t]);
+  const footer = useMemo(
+    () => <Button onPress={dismiss}>{t("arena.reviewAnswers")}</Button>,
+    [dismiss, t],
+  );
+
+  if (!isInteractive || dismissed) return null;
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      onClose={dismiss}
+      desktopMaxWidth={440}
+      testID="arena-spending-limit-dialog"
+      footer={footer}
+    >
+      <Text style={styles.status}>{message}</Text>
+    </AdaptiveModalSheet>
+  );
+}
+
 /** The composer's fallback slot for retries and transitions around a resolution. */
 export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   serverId,
@@ -694,8 +753,12 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   snapshot: ArenaSnapshot;
   onHeightChange: (height: number) => void;
 }) {
-  useTranslation();
+  const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
+  const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
+  const limitMessage =
+    limit &&
+    t(limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit");
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -707,7 +770,8 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
     },
     [onHeightChange],
   );
-  const shown = decisionBarShowsPhase(phase) && arenaSetupStatus(snapshot.turn) === null;
+  const shown =
+    (Boolean(limit) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
   useEffect(() => {
     if (shown) return;
     if (lastHeightRef.current === 0) return;
@@ -720,6 +784,19 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
+        {limitMessage ? (
+          <Text accessibilityRole="alert" style={styles.status}>
+            {limitMessage}
+          </Text>
+        ) : null}
+        {snapshot.turn &&
+        limitMessage &&
+        (phase.kind === "awaiting_vote" || phase.kind === "awaiting_stop_resolution") ? (
+          <BattleSpendingLimitDialog
+            battleKey={JSON.stringify([serverId, snapshot.turn.id])}
+            message={limitMessage}
+          />
+        ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>
     </DecisionBarFrame>
@@ -924,6 +1001,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceText: {
     fontWeight: theme.fontWeight.semibold,
+  },
+  choiceTextHovered: {
+    color: theme.colors.foreground,
   },
   sideA: {
     backgroundColor: sideSolid(theme, theme.colors.statusDotRunning),

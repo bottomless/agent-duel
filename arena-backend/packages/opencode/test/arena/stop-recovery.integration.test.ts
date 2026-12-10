@@ -273,6 +273,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             }),
           children: () => Effect.succeed([]),
           messages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
+          projectMessages: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)?.messages ?? []),
           canonicalMessages: () => Effect.succeed([]),
           pending: () => Effect.succeed([]),
           deliverPending: () => Effect.succeed(0),
@@ -305,6 +306,18 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
                 )
               }
               return part
+            }),
+          updateParts: (parts) =>
+            Effect.sync(() => {
+              for (const part of parts) {
+                const rec = sessions.get(part.sessionID)
+                if (!rec) continue
+                rec.messages = rec.messages.map((item) =>
+                  item.info.id === part.messageID
+                    ? { ...item, parts: item.parts.map((p) => (p.id === part.id ? part : p)) }
+                    : item,
+                )
+              }
             }),
           setAgentModel: () => Effect.void,
           messageSeqs: () => Effect.succeed(new Map()),
@@ -703,6 +716,54 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(preserved?.durationMs).toBeGreaterThanOrEqual(0)
             expect(stopped?.runState).toBe("stopped")
             expect(stopped?.finalizedAt).toBeDefined()
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
+  test.each([
+    ["the voter's token", "opaque-token", "opaque-token"],
+    ["null when the client sent none", undefined, null],
+  ] as const)("hands the reveal %s when a side is kept after Stop", async (_name, token, expected) => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const started = yield* arena.startTurn(resolved.chat.id, "Keep side 1 after a stop.")
+            const turnID = started.turn!.id
+            const finished = yield* Effect.promise(() =>
+              waitForRun(
+                store,
+                turnID,
+                (run) => run.runState === "complete" && run.finalizedAt !== undefined,
+                "first side to finalize cleanly",
+              ),
+            )
+            yield* arena.stop(turnID)
+            yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+            expect(router.resolvedTokens).toEqual([])
+
+            const resolution = finished.side === "a" ? "apply_a" : "apply_b"
+            yield* arena.resolveStop(turnID, resolution, undefined, token)
+            expect(router.resolvedTokens).toEqual([expected])
+            const turn = yield* Effect.promise(() => store.turn(turnID))
+            expect(turn?.resolution).toMatchObject({ kind: "stopped", resolution })
           }),
         ).pipe(Effect.provide(fixture.layer)),
       )

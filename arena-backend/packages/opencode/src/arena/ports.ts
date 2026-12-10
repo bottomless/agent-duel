@@ -27,33 +27,82 @@ const URL_NAMES: Readonly<Record<PortAlias, string>> = {
   PASEO_PORT3: "ARENA_PREVIEW_URL3",
 }
 
-/** The environment of the run that owns `sessionID`, a subagent's included, or undefined outside a run. */
+/**
+ * The environment of run `runID`, the session's assignment's run, or undefined when no battle run has
+ * that ID: a Battle-off assignment names its rating.
+ */
 export async function environment(
   store: Store,
-  sessionID: string,
+  runID: string,
   env: Record<string, string | undefined> = process.env,
 ): Promise<Environment | undefined> {
-  const run = await store.runs.findOne({ $or: [{ rootSessionID: sessionID }, { descendantSessionIDs: sessionID }] })
-  if (!run?.portAliases) return undefined
-  const turn = await store.turn(run.turnID)
-  if (!turn) return undefined
-  const live = previewEnvironment(run.worktree, env)
+  const rounds = await earlierRounds(store, runID)
+  if (!rounds) return undefined
+  // The preview route can start or stop during the run, so its URLs are read on every call.
+  const live = previewEnvironment(rounds.worktree, env)
   const urls = Object.fromEntries(
     PORT_ALIASES.flatMap((alias) => (live[URL_NAMES[alias]] ? [[alias, live[URL_NAMES[alias]]]] : [])),
   ) as Partial<Record<PortAlias, string>>
-  const current = new Set(Object.values(run.portAliases))
-  const earlier = (await store.turns.find({ chatID: turn.chatID }, { projection: { _id: 1, turnIndex: 1 } }).toArray())
-    .filter((other) => other.turnIndex < turn.turnIndex)
-  const earlierIDs = new Set(earlier.map((other) => other._id))
-  const retiredPorts = retired(
-    current,
-    (await store.runsForChat(turn.chatID)).filter((other) => earlierIDs.has(other.turnID)),
-  )
+  return { ports: rounds.ports, urls, retiredPorts: rounds.retiredPorts, retiredHosts: rounds.retiredHosts }
+}
+
+type Rounds = Pick<Environment, "ports" | "retiredPorts" | "retiredHosts"> & { readonly worktree: string }
+
+// Every shell call of a run asks, and only a few runs are live at once.
+const KEPT_RUNS = 32
+const roundsByStore = new WeakMap<Store, Map<string, Promise<Rounds | undefined>>>()
+
+/**
+ * Read once per run. Its bank is fixed when it is created, the earlier turns of its chat are fixed,
+ * and their listeners are recorded when their battle resolves, before this run starts. A miss or a
+ * failed read is not kept.
+ */
+function earlierRounds(store: Store, runID: string): Promise<Rounds | undefined> {
+  const kept = roundsByStore.get(store) ?? new Map<string, Promise<Rounds | undefined>>()
+  roundsByStore.set(store, kept)
+  const known = kept.get(runID)
+  if (known) {
+    kept.delete(runID)
+    kept.set(runID, known)
+    return known
+  }
+  const pending = readEarlierRounds(store, runID)
+  kept.set(runID, pending)
+  for (const oldest of kept.keys()) {
+    if (kept.size <= KEPT_RUNS) break
+    kept.delete(oldest)
+  }
+  const forget = () => {
+    if (kept.get(runID) === pending) kept.delete(runID)
+  }
+  pending.then((rounds) => rounds ?? forget(), forget)
+  return pending
+}
+
+async function readEarlierRounds(store: Store, runID: string): Promise<Rounds | undefined> {
+  const run = await store.runs.findOne({ _id: runID })
+  if (!run?.portAliases) return undefined
+  const turn = await store.turn(run.turnID)
+  if (!turn) return undefined
+  const earlier = (
+    await store.turns.find({ chatID: turn.chatID }, { projection: { _id: 1, turnIndex: 1 } }).toArray()
+  ).filter((other) => other.turnIndex < turn.turnIndex)
+  const runs = earlier.length
+    ? await store.runs
+        .find({ turnID: { $in: earlier.map((other) => other._id) } }, { projection: { portAliases: 1, services: 1 } })
+        .toArray()
+    : []
   const retiredHosts = new Set<string>()
   for (const other of earlier)
     for (const side of ["a", "b"] as const)
-      for (const alias of PORT_ALIASES) retiredHosts.add(hostnameForAlias(hostname(turn.chatID, other.turnIndex, side), alias))
-  return { ports: run.portAliases, urls, retiredPorts, retiredHosts }
+      for (const alias of PORT_ALIASES)
+        retiredHosts.add(hostnameForAlias(hostname(turn.chatID, other.turnIndex, side), alias))
+  return {
+    worktree: run.worktree,
+    ports: run.portAliases,
+    retiredPorts: retired(new Set(Object.values(run.portAliases)), runs),
+    retiredHosts,
+  }
 }
 
 /**

@@ -578,4 +578,273 @@ describe("ArenaPrivacy", () => {
     ArenaPrivacy.forgetSession(tool.sessionID)
     expect(ArenaPrivacy.restorePart(current)).toEqual(current)
   })
+
+  test("publishes a message or part without copying the fields it rewrites anyway", () => {
+    process.env.OPENCODE_ARENA = "1"
+    // Every record the event boundary copies is enumerated once, so this counts the copies.
+    let copies = 0
+    const counted = <T extends object>(value: T) =>
+      new Proxy(value, {
+        ownKeys(target) {
+          copies += 1
+          return Reflect.ownKeys(target)
+        },
+      })
+    const fixture = goldenFixture()
+    const edits = Array.from({ length: 100 }, (_, index) => counted({ path: `src/file-${index}.ts`, text: "edit" }))
+    const part = {
+      ...fixture.tool,
+      state: { ...fixture.tool.state, input: { edits } },
+    }
+    const info = { ...fixture.assistant, path: counted(fixture.assistant.path), time: counted(fixture.assistant.time) }
+
+    ArenaPrivacy.event({ type: "message.part.updated", properties: { sessionID: fixture.sessionID, part, time: 5 } })
+    ArenaPrivacy.event({ type: "message.updated", properties: { sessionID: fixture.sessionID, info } })
+
+    expect(copies).toBe(0)
+  })
+
+  test("publishes message, part, session and status events byte for byte as before", () => {
+    process.env.OPENCODE_ARENA = "1"
+    const fixture = goldenFixture()
+    const events = [
+      { type: "message.updated", properties: { sessionID: fixture.sessionID, info: fixture.assistant } },
+      { type: "message.updated", properties: { sessionID: fixture.sessionID, info: fixture.user } },
+      { type: "message.part.updated", properties: { sessionID: fixture.sessionID, part: fixture.tool, time: 5 } },
+      { type: "message.part.updated", properties: { sessionID: fixture.sessionID, part: fixture.stepFinish, time: 6 } },
+      // Envelope keys around the field: blocked keys go, call IDs hash with the envelope's own message.
+      {
+        type: "message.part.updated",
+        properties: {
+          providerMetadata: { model: hiddenSlug },
+          messageID: fixture.assistantID,
+          part: fixture.tool,
+          callID: "call_upstream_9",
+          extra: { provider: hiddenProvider, toolCalls: [{ id: "call_nested", name: "read" }], kept: true },
+        },
+      },
+      // A part outside the schema is scrubbed whole.
+      {
+        type: "message.part.updated",
+        properties: {
+          sessionID: fixture.sessionID,
+          part: { id: "prt_bad", type: "tool", callID: "call_bad", metadata: { provider: hiddenProvider } },
+        },
+      },
+      {
+        type: "session.updated",
+        properties: {
+          sessionID: fixture.sessionID,
+          info: {
+            id: fixture.sessionID,
+            slug: "golden",
+            projectID: "prj_golden",
+            directory: "/repo",
+            version: "2.0.0",
+            cost: 9.5,
+            model: { id: hiddenAlias, providerID: hiddenProvider },
+            metadata: { provider: hiddenProvider, safe: "kept" },
+            time: { created: 1, updated: 2 },
+          },
+        },
+      },
+      {
+        type: "session.status",
+        properties: {
+          sessionID: fixture.sessionID,
+          status: { type: "retry", attempt: 2, message: `${hiddenProvider} is overloaded`, next: 10 },
+        },
+      },
+    ]
+
+    const zero = { total: 0, input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } }
+    const tool = {
+      id: "prt_golden_tool",
+      sessionID: "ses_golden",
+      messageID: "msg_golden_assistant",
+      type: "tool",
+      callID: "call_arena_e4e81902f26dd5d6fd4f32aa5b372438",
+      tool: "task",
+      state: {
+        status: "completed",
+        input: { description: "Inspect the repository" },
+        output: "Done",
+        title: "Inspect",
+        metadata: { sessionId: "ses_child", nested: {} },
+        time: { start: 1, end: 2 },
+      },
+    }
+    // Recorded from the engine before the boundary stopped copying the rewritten field.
+    const before = [
+      {
+        type: "message.updated",
+        properties: {
+          sessionID: "ses_golden",
+          info: {
+            id: "msg_golden_assistant",
+            sessionID: "ses_golden",
+            role: "assistant",
+            time: { created: 1, completed: 2 },
+            parentID: "msg_golden_user",
+            modelID: "contestant",
+            providerID: "arena",
+            mode: "build",
+            agent: "build",
+            path: { cwd: "/repo", root: "/repo" },
+            cost: 0,
+            tokens: zero,
+            error: {
+              name: "APIError",
+              data: { message: "Arena contestant request failed", isRetryable: true, statusCode: 503 },
+            },
+          },
+        },
+      },
+      {
+        type: "message.updated",
+        properties: {
+          sessionID: "ses_golden",
+          info: {
+            id: "msg_golden_user",
+            sessionID: "ses_golden",
+            role: "user",
+            time: { created: 1 },
+            agent: "build",
+            model: { providerID: "arena", modelID: "contestant", variant: "high" },
+          },
+        },
+      },
+      { type: "message.part.updated", properties: { sessionID: "ses_golden", part: tool, time: 5 } },
+      {
+        type: "message.part.updated",
+        properties: {
+          sessionID: "ses_golden",
+          part: {
+            id: "prt_golden_step",
+            sessionID: "ses_golden",
+            messageID: "msg_golden_assistant",
+            type: "step-finish",
+            reason: "stop",
+            cost: 0,
+            tokens: zero,
+          },
+          time: 6,
+        },
+      },
+      {
+        type: "message.part.updated",
+        properties: {
+          messageID: "msg_golden_assistant",
+          part: tool,
+          callID: "call_arena_73b25bfc446c2b0b7251db56732f2ec2",
+          extra: { toolCalls: [{ id: "call_arena_a1113dc55404a1804e66742b42ae7513", name: "read" }], kept: true },
+        },
+      },
+      {
+        type: "message.part.updated",
+        properties: {
+          sessionID: "ses_golden",
+          part: { id: "prt_bad", type: "tool", callID: "call_arena_92bcccff6e3c2ab97a6c702c1d8c5ada", metadata: {} },
+        },
+      },
+      {
+        type: "session.updated",
+        properties: {
+          sessionID: "ses_golden",
+          info: {
+            id: "ses_golden",
+            slug: "golden",
+            projectID: "prj_golden",
+            directory: "/repo",
+            version: "2.0.0",
+            model: { id: "contestant", providerID: "arena" },
+            metadata: { safe: "kept" },
+            time: { created: 1, updated: 2 },
+          },
+        },
+      },
+      {
+        type: "session.status",
+        properties: {
+          sessionID: "ses_golden",
+          status: { type: "retry", attempt: 2, message: "Arena contestant is retrying", next: 10 },
+        },
+      },
+    ]
+
+    const published = JSON.stringify(events.map(ArenaPrivacy.event))
+
+    expect(published).toBe(JSON.stringify(before))
+    expect(published).not.toContain(hiddenAlias)
+    expect(published).not.toContain(hiddenSlug)
+    expect(published).not.toContain(hiddenProvider)
+  })
 })
+
+/** Fixed IDs, so a blinded call ID hashes the same on every run. */
+function goldenFixture() {
+  const sessionID = SessionID.make("ses_golden")
+  const userID = MessageID.make("msg_golden_user")
+  const assistantID = MessageID.make("msg_golden_assistant")
+  const assistant = {
+    id: assistantID,
+    sessionID,
+    role: "assistant" as const,
+    time: { created: 1, completed: 2 },
+    parentID: userID,
+    modelID: ModelV2.ID.make(hiddenAlias),
+    providerID: ProviderV2.ID.make(hiddenProvider),
+    mode: "build",
+    agent: "build",
+    path: { cwd: "/repo", root: "/repo" },
+    cost: 9.5,
+    tokens: { total: 42, input: 20, output: 10, reasoning: 12, cache: { read: 3, write: 4 } },
+    error: {
+      name: "APIError" as const,
+      data: {
+        message: `${hiddenProvider} rejected ${hiddenAlias}`,
+        statusCode: 503,
+        isRetryable: true,
+        responseHeaders: { "x-model": hiddenSlug },
+        responseBody: `raw upstream body from ${hiddenSlug}`,
+        metadata: { provider: hiddenProvider },
+      },
+    },
+  }
+  const user = {
+    id: userID,
+    sessionID,
+    role: "user" as const,
+    time: { created: 1 },
+    agent: "build",
+    model: { providerID: ProviderV2.ID.make(hiddenProvider), modelID: ModelV2.ID.make(hiddenAlias), variant: "high" },
+    system: `You are ${hiddenSlug}`,
+  }
+  const tool = {
+    id: PartID.make("prt_golden_tool"),
+    sessionID,
+    messageID: assistantID,
+    type: "tool" as const,
+    callID: "call-70293612-c1d2-4a95-a9c5-1fb870da15df-68",
+    tool: "task",
+    state: {
+      status: "completed" as const,
+      input: { description: "Inspect the repository" },
+      output: "Done",
+      title: "Inspect",
+      metadata: { sessionId: "ses_child", model: hiddenSlug, nested: { provider: hiddenProvider } },
+      time: { start: 1, end: 2 },
+    },
+    metadata: { provider: hiddenProvider, providerExecuted: true },
+  }
+  const stepFinish = {
+    id: PartID.make("prt_golden_step"),
+    sessionID,
+    messageID: assistantID,
+    type: "step-finish" as const,
+    reason: "stop",
+    cost: 9.5,
+    tokens: { total: 42, input: 20, output: 10, reasoning: 12, cache: { read: 3, write: 4 } },
+  }
+  return { sessionID, assistantID, assistant, user, tool, stepFinish }
+}

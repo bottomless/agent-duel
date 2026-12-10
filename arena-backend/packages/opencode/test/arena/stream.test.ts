@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import { Effect, Schema, Stream } from "effect"
 import { ArenaLive } from "../../src/arena/live"
 import { Snapshot } from "../../src/arena/schema"
-import { createArenaStream, reconcileBootstrap, type Frame } from "../../src/arena/stream"
+import { createArenaStream, DISCOVERY_PERIODS_MS, reconcileBootstrap, type Frame } from "../../src/arena/stream"
 const original = process.env.OPENCODE_ARENA
 beforeEach(() => {
   process.env.OPENCODE_ARENA = "1"
@@ -31,6 +31,8 @@ function fixture() {
       canVote: false,
       canTie: false,
       canDiscardBattle: false,
+      canResumeBattle: false,
+      canRetry: false,
       canRetryResolution: false,
       canDiscardWinner: false,
       revealed: false,
@@ -53,6 +55,7 @@ function fixture() {
         durationMs: null,
         selectable: false,
         applicable: false,
+        canAcceptFailed: false,
         messages: [{ id: "m", sessionID: "a", role: "assistant" }],
         parts: { m: [{ id: "p", messageID: "m", sessionID: "a", type: "text", text: "" }] },
       },
@@ -96,7 +99,7 @@ test("reconciles snapshot writes with ongoing tokens exactly once", async () => 
         }
         return fixture()
       }),
-    discover: Effect.void,
+    discover: Effect.succeed(false),
     onChange: () => {
       listeners++
       return () => {
@@ -149,7 +152,7 @@ test("publishes renewed activity and keeps it in a reconnect snapshot", async ()
   const source = {
     live,
     read: () => Effect.sync(() => current),
-    discover: Effect.void,
+    discover: Effect.succeed(false),
     onChange: (listener: () => void) => {
       notify = listener
       return () => {}
@@ -209,7 +212,7 @@ test("slow control reads do not hold token batches", async () => {
     live,
     read: (full) =>
       full ? Effect.succeed(fixture()) : Effect.sync(() => delta(live, "fresh")).pipe(Effect.andThen(Effect.never)),
-    discover: Effect.void,
+    discover: Effect.succeed(false),
     onChange: () => () => {},
   })
   const frames = await Effect.runPromise(stream.pipe(Stream.take(2), Stream.runCollect, Effect.timeout("500 millis")))
@@ -251,7 +254,7 @@ test("publishes a new contestant session before its live messages", async () => 
           await new Promise((resolve) => setTimeout(resolve, 200))
           return next
         }),
-      discover: Effect.void,
+      discover: Effect.succeed(false),
       onChange: () => () => {},
     }).pipe(Stream.take(2), Stream.runCollect, Effect.timeout("1 second")),
   )
@@ -277,7 +280,7 @@ test("delivers child activity without waiting for a different root session", asy
                 runs: snapshot.runs.map(({ messages: _messages, parts: _parts, ...run }) => run),
               },
         ),
-      discover: Effect.void,
+      discover: Effect.succeed(false),
       onChange: () => () => {},
     }).pipe(
       Stream.take(2),
@@ -318,7 +321,7 @@ test("terminal control updates do not reread the transcript", async () => {
         if (hydrate) reads++
         return Effect.succeed(hydrate ? full : state)
       },
-      discover: Effect.void,
+      discover: Effect.succeed(false),
       onChange: () => () => {},
     }).pipe(Stream.take(2), Stream.runCollect, Effect.timeout("500 millis")),
   )
@@ -348,7 +351,7 @@ test("bounds bootstrap event buffering and releases observers on overflow", asyn
         await ready
         return fixture()
       }),
-    discover: Effect.void,
+    discover: Effect.succeed(false),
     onChange: () => {
       observers++
       return () => {
@@ -359,10 +362,11 @@ test("bounds bootstrap event buffering and releases observers on overflow", asyn
   const running = Effect.runPromise(stream.pipe(Stream.runDrain))
   const failure = running.catch((error: unknown) => error)
   await started
-  for (let index = 0; index < 260; index++)
+  // A build caps what it holds by size, not by count (stream-bootstrap.test.ts).
+  for (let index = 0; index < 5; index++)
     live.capture(binding, {
       type: "message.updated",
-      properties: { info: { id: "message-" + index, sessionID: "a" } },
+      properties: { info: { id: "message-" + index, sessionID: "a", note: "x".repeat(1024 * 1024) } },
     })
   release()
   const result = await failure
@@ -390,6 +394,7 @@ test("unchanged service discovery does not periodically reread control state", a
       }),
     discover: Effect.sync(() => {
       discoveries++
+      return false
     }),
     onChange: () => () => {},
   })
@@ -400,7 +405,7 @@ test("unchanged service discovery does not periodically reread control state", a
           frames.push(frame)
         }),
       ),
-      Effect.timeout("1200 millis"),
+      Effect.timeout("2300 millis"),
       Effect.exit,
     ),
   )
@@ -410,3 +415,99 @@ test("unchanged service discovery does not periodically reread control state", a
   expect(frames).toHaveLength(1)
   expect(frames[0].kind).toBe("snapshot")
 })
+
+test("discovery runs on the whole second while services change, so every open stream discovers at the same moment", async () => {
+  const at: number[] = []
+  const stream = createArenaStream({
+    live: new ArenaLive(),
+    read: () => Effect.sync(fixture),
+    discover: Effect.sync(() => {
+      at.push(Date.now())
+      return true
+    }),
+    onChange: () => () => {},
+  })
+  await Effect.runPromise(stream.pipe(Stream.runDrain, Effect.timeout("2300 millis"), Effect.exit))
+  expect(at.length).toBeGreaterThanOrEqual(3)
+  // The first runs when the stream opens; each later one wakes just past a whole second.
+  for (const time of at.slice(1)) expect(time % 1000).toBeLessThan(150)
+})
+
+test("discovery backs off while nothing changes, on whole multiples of its period, and a change resets it", async () => {
+  const at: number[] = []
+  let notify = () => {}
+  const stream = createArenaStream({
+    live: new ArenaLive(),
+    read: () => Effect.sync(fixture),
+    discover: Effect.sync(() => {
+      at.push(Date.now())
+      // Something happens in the chat while the third pass runs.
+      if (at.length === 3) notify()
+      return false
+    }),
+    onChange: (listener) => {
+      notify = listener
+      return () => {}
+    },
+  })
+  const fourPasses = Effect.promise(async () => {
+    while (at.length < 4) await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  await Effect.runPromise(
+    Effect.raceFirst(stream.pipe(Stream.runDrain, Effect.exit), fourPasses).pipe(
+      Effect.timeout("9 seconds"),
+      Effect.exit,
+    ),
+  )
+  expect(at.length).toBeGreaterThanOrEqual(4)
+  const [, second, third, fourth] = at as [number, number, number, number]
+  expect(DISCOVERY_PERIODS_MS).toEqual([1_000, 2_000, 4_000])
+  // The second pass waits for a 2 s boundary, the third for a 4 s one.
+  expect(second % 2_000).toBeLessThan(150)
+  expect(third % 4_000).toBeLessThan(150)
+  expect(third - second).toBeGreaterThan(1_800)
+  // The change brings the next pass back to the next whole second.
+  expect(fourth - third).toBeLessThan(1_150)
+}, 15_000)
+
+test("another chat's battle does not keep discovery from backing off", async () => {
+  const live = new ArenaLive()
+  const at: number[] = []
+  const elsewhere = { runID: "other", turnID: "other-turn", rootSessionID: "other" }
+  const stream = createArenaStream({
+    live,
+    read: () => Effect.sync(fixture),
+    discover: Effect.sync(() => {
+      at.push(Date.now())
+      return false
+    }),
+    onChange: () => () => {},
+  })
+  // Another battle streams the whole time.
+  const busy = setInterval(
+    () =>
+      live.capture(elsewhere, {
+        type: "message.part.updated",
+        properties: {
+          part: { id: `p${at.length}`, messageID: "m", sessionID: "other", type: "text", text: "", time: { start: 1 } },
+        },
+      }),
+    100,
+  )
+  const threePasses = Effect.promise(async () => {
+    while (at.length < 3) await new Promise((resolve) => setTimeout(resolve, 50))
+  })
+  await Effect.runPromise(
+    Effect.raceFirst(stream.pipe(Stream.runDrain, Effect.exit), threePasses).pipe(
+      Effect.timeout("9 seconds"),
+      Effect.ensuring(Effect.sync(() => clearInterval(busy))),
+      Effect.exit,
+    ),
+  )
+  expect(at.length).toBeGreaterThanOrEqual(3)
+  const [, second, third] = at as [number, number, number]
+  // Still the 2 s and 4 s boundaries, as with nothing streaming at all.
+  expect(second % 2_000).toBeLessThan(150)
+  expect(third % 4_000).toBeLessThan(150)
+  expect(third - second).toBeGreaterThan(1_800)
+}, 15_000)

@@ -288,25 +288,39 @@ export function create(store: Store): Telemetry {
     return callIndex
   }
 
-  const persist = (metrics: PendingMetrics) => {
-    const previous = queues.get(metrics.runID) ?? Promise.resolve()
+  /**
+   * Writes each call's metrics, then the run's total once. The total is read from every call of
+   * the run, so a reveal that summed after each call read the run's calls once per call.
+   */
+  const persist = (runID: string, batch: readonly PendingMetrics[]) => {
+    const previous = queues.get(runID) ?? Promise.resolve()
     const current = previous
       .catch(() => undefined)
       .then(async () => {
-        await store.updateGeneration(metrics.generationID, {
-          ...(metrics.usage ? { usage: metrics.usage } : {}),
-          ...(metrics.finishReason ? { finishReason: metrics.finishReason } : {}),
-        })
-        const generations = await store.generationsForRuns([metrics.runID])
-        const usages = generations.flatMap((generation) => (generation.usage ? [generation.usage] : []))
-        if (usages.length > 0) {
-          await store.updateRun(metrics.runID, { usage: usages.reduce(addUsage, zeroUsage) })
+        const written: PendingMetrics[] = []
+        const failures: unknown[] = []
+        for (const metrics of batch) {
+          try {
+            await store.updateGeneration(metrics.generationID, {
+              ...(metrics.usage ? { usage: metrics.usage } : {}),
+              ...(metrics.finishReason ? { finishReason: metrics.finishReason } : {}),
+            })
+            written.push(metrics)
+          } catch (cause) {
+            failures.push(cause)
+          }
         }
-        pending.delete(metrics.generationID)
+        if (written.length > 0) {
+          const generations = await store.generationsForRuns([runID])
+          const usages = generations.flatMap((generation) => (generation.usage ? [generation.usage] : []))
+          if (usages.length > 0) await store.updateRun(runID, { usage: usages.reduce(addUsage, zeroUsage) })
+        }
+        for (const metrics of written) pending.delete(metrics.generationID)
+        if (failures.length > 0) throw failures[0]
       })
-    queues.set(metrics.runID, current)
+    queues.set(runID, current)
     return current.finally(() => {
-      if (queues.get(metrics.runID) === current) queues.delete(metrics.runID)
+      if (queues.get(runID) === current) queues.delete(runID)
     })
   }
 
@@ -320,7 +334,7 @@ export function create(store: Store): Telemetry {
       finishReason: server?.finishReason ?? metrics.finishReason,
     }
     pending.set(metrics.generationID, combined)
-    if (revealed.has(metrics.runID)) await persist(combined)
+    if (revealed.has(metrics.runID)) await persist(metrics.runID, [combined])
   }
 
   return {
@@ -352,16 +366,20 @@ export function create(store: Store): Telemetry {
       runAttempts.set(metadata.requestID, { generationID: id, attemptIndex })
       attempts.set(metadata.assignment.runID, runAttempts)
       if (previous && !previous.waited) {
-        await store.recordGenerationRetry(metadata.assignment.runID, {
-          requestID: metadata.requestID,
-          generationID: id,
-          retryParentID: previous.generationID,
-          attemptIndex,
-          observedAt: metadata.startedAt,
-        })
+        await store.recordGenerationRetry(
+          metadata.assignment.runID,
+          {
+            requestID: metadata.requestID,
+            generationID: id,
+            retryParentID: previous.generationID,
+            attemptIndex,
+            observedAt: metadata.startedAt,
+          },
+          metadata.assignment.chatID,
+        )
       }
       if (metadata.sessionID !== metadata.assignment.rootSessionID) {
-        await store.addDescendant(metadata.assignment.runID, metadata.sessionID)
+        await store.addDescendant(metadata.assignment.runID, metadata.sessionID, metadata.assignment.chatID)
       }
       active.set(metadata, { id, callIndex, metadata, chunks: [] })
     },
@@ -462,21 +480,21 @@ export function create(store: Store): Telemetry {
       input.runIDs.forEach((runID) => revealed.add(runID))
       input.metrics.forEach((metrics) => revealedMetrics.set(metrics.generationID, metrics))
       const generations = await store.generationsForRuns(input.runIDs)
-      await Promise.all(
-        generations.flatMap((generation) => {
-          const local = pending.get(generation._id)
-          const server = revealedMetrics.get(generation._id)
-          if (!local && !server) return []
-          return [
-            persist({
-              generationID: generation._id,
-              runID: generation.runID,
-              usage: server?.usage ?? local?.usage,
-              finishReason: server?.finishReason ?? local?.finishReason,
-            }),
-          ]
-        }),
-      )
+      const byRun = new Map<string, PendingMetrics[]>()
+      for (const generation of generations) {
+        const local = pending.get(generation._id)
+        const server = revealedMetrics.get(generation._id)
+        if (!local && !server) continue
+        const batch = byRun.get(generation.runID) ?? []
+        batch.push({
+          generationID: generation._id,
+          runID: generation.runID,
+          usage: server?.usage ?? local?.usage,
+          finishReason: server?.finishReason ?? local?.finishReason,
+        })
+        byRun.set(generation.runID, batch)
+      }
+      await Promise.all(Array.from(byRun, ([runID, batch]) => persist(runID, batch)))
     },
   }
 }

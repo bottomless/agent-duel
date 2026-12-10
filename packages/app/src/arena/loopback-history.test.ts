@@ -8,7 +8,7 @@ import {
 const input = (patch: Partial<LoopbackHistoryInput>): LoopbackHistoryInput => ({
   refused: false,
   streamFailed: false,
-  dataUpdatedAt: 100,
+  answeredAt: 100,
   historyFailed: true,
   ...patch,
 });
@@ -33,7 +33,7 @@ describe("stepLoopbackHistory", () => {
   });
 
   it("keeps the banner hidden while the stream's Retry reconnects without a snapshot", () => {
-    const step = stepLoopbackHistory({ refusedAt: 100 }, input({ dataUpdatedAt: 100 }));
+    const step = stepLoopbackHistory({ refusedAt: 100 }, input({ answeredAt: 100 }));
     expect(step).toEqual({
       state: { refusedAt: 100 },
       hideHistoryError: true,
@@ -42,7 +42,7 @@ describe("stepLoopbackHistory", () => {
   });
 
   it("fetches history again once the stream answers with a new snapshot", () => {
-    const step = stepLoopbackHistory({ refusedAt: 100 }, input({ dataUpdatedAt: 200 }));
+    const step = stepLoopbackHistory({ refusedAt: 100 }, input({ answeredAt: 200 }));
     expect(step).toEqual({
       state: initialLoopbackHistoryState,
       hideHistoryError: false,
@@ -53,7 +53,7 @@ describe("stepLoopbackHistory", () => {
   it("does not fetch history again when it did not fail", () => {
     const step = stepLoopbackHistory(
       { refusedAt: 100 },
-      input({ dataUpdatedAt: 200, historyFailed: false }),
+      input({ answeredAt: 200, historyFailed: false }),
     );
     expect(step.retryHistory).toBe(false);
   });

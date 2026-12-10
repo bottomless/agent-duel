@@ -502,7 +502,9 @@ type ArenaClientExtensions = Pick<
   | "openArenaCheckoutCleanupSource"
   | "seedWorktreeIgnoredContent"
   | "writeGitMetadata"
+  | "getCloudSyncProvider"
   | "refreshProjectDirectory"
+  | "prewarmProject"
 >;
 
 interface ArenaClientExtensionsInput {
@@ -540,7 +542,9 @@ function wrapArenaClientExtensions(input: ArenaClientExtensionsInput): ArenaClie
     openArenaCheckoutCleanupSource: inner.openArenaCheckoutCleanupSource?.bind(inner),
     seedWorktreeIgnoredContent: inner.seedWorktreeIgnoredContent?.bind(inner),
     writeGitMetadata: inner.writeGitMetadata?.bind(inner),
+    getCloudSyncProvider: inner.getCloudSyncProvider?.bind(inner),
     refreshProjectDirectory: inner.refreshProjectDirectory?.bind(inner),
+    prewarmProject: inner.prewarmProject?.bind(inner),
   };
 }
 

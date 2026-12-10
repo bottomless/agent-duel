@@ -1,5 +1,5 @@
 /** Engine refusals the app words itself, so its text can be translated and carries no request details. */
-const ARENA_REFUSAL_CODES = new Set(["arena_side_closing"]);
+const ARENA_REFUSAL_CODES = new Set(["arena_side_closing", "arena_low_disk_space"]);
 
 /** A terminal engine error response, or a failure preparing the request before dispatch. */
 export class SettledArenaRequestError extends Error {}

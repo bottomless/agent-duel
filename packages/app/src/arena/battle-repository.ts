@@ -2,9 +2,16 @@ import type { ProjectGitState } from "@getpaseo/protocol/messages";
 import { i18n } from "@/i18n/i18next";
 import { confirmDialog, type ConfirmDialogInput } from "@/utils/confirm-dialog";
 
+interface ProjectGitInspection {
+  state: ProjectGitState | null;
+  error: string | null;
+  untrustedRepository?: string;
+}
+
 export interface BattleRepositoryClient {
-  inspectProjectGit(cwd: string): Promise<{ state: ProjectGitState | null; error: string | null }>;
+  inspectProjectGit(cwd: string): Promise<ProjectGitInspection>;
   initializeProjectGit(cwd: string): Promise<{ error: string | null }>;
+  trustProjectGit(cwd: string): Promise<{ error: string | null }>;
 }
 
 /**
@@ -18,13 +25,16 @@ export async function ensureBattleRepository(input: {
   cwd: string;
   confirm?: (dialog: ConfirmDialogInput) => Promise<boolean>;
 }): Promise<void> {
-  const inspected = await input.client.inspectProjectGit(input.cwd);
+  const confirm = input.confirm ?? confirmDialog;
+  let inspected = await input.client.inspectProjectGit(input.cwd);
+  if (inspected.state === null && inspected.untrustedRepository) {
+    inspected = await trustRepository(input, confirm, inspected);
+  }
   if (inspected.state === null) {
     throw new Error(i18n.t("battleRepository.inspectFailed", { error: inspected.error ?? "" }));
   }
   if (inspected.state === "ready") return;
 
-  const confirm = input.confirm ?? confirmDialog;
   const confirmed = await confirm({
     title: i18n.t("battleRepository.title"),
     message:
@@ -40,4 +50,31 @@ export async function ensureBattleRepository(input: {
   if (initialized.error !== null) {
     throw new Error(i18n.t("battleRepository.failed", { error: initialized.error }));
   }
+}
+
+/**
+ * The folder is inside a repository Git refuses: another user owns it, or its drive records no
+ * owner (FAT32, exFAT). The daemon already trusts a repository at the folder itself, so this
+ * one is above it, and only the user can say to trust it, as VS Code and GitHub Desktop ask.
+ * Declining keeps Git's own message.
+ */
+async function trustRepository(
+  input: { client: BattleRepositoryClient; cwd: string },
+  confirm: (dialog: ConfirmDialogInput) => Promise<boolean>,
+  inspected: ProjectGitInspection,
+): Promise<ProjectGitInspection> {
+  const confirmed = await confirm({
+    title: i18n.t("battleRepository.untrustedTitle"),
+    message: i18n.t("battleRepository.untrustedMessage", {
+      repository: inspected.untrustedRepository,
+    }),
+    confirmLabel: i18n.t("battleRepository.trustConfirm"),
+    cancelLabel: i18n.t("common.actions.cancel"),
+  });
+  if (!confirmed) return inspected;
+  const trusted = await input.client.trustProjectGit(input.cwd);
+  if (trusted.error !== null) {
+    throw new Error(i18n.t("battleRepository.trustFailed", { error: trusted.error }));
+  }
+  return input.client.inspectProjectGit(input.cwd);
 }

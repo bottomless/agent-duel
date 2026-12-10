@@ -9,7 +9,8 @@ export interface ConfirmDialogInput {
   title: string;
   message: string;
   confirmLabel?: string;
-  cancelLabel?: string;
+  /** A notice has only its acknowledgement button. */
+  cancelLabel?: string | null;
   destructive?: boolean;
   /** Optional answers shown above the buttons; the voter can confirm without picking one. */
   choices?: ConfirmDialogChoices;

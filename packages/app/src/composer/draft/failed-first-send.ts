@@ -6,6 +6,7 @@ import {
   type ArenaPromptAttachments,
   type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
+import { startArenaTurn } from "@/arena/start";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { create } from "zustand";
 
@@ -78,6 +79,22 @@ export function hasDraftBattle(snapshot: ArenaSnapshot, prompt: string): boolean
   );
 }
 
+/**
+ * The battle a retried first send finds already admitted, with its threads. The resolve carries
+ * only the battle's controls, and the workspace paints the handoff before its stream's first
+ * snapshot, so handing that off showed both sides empty while they had already worked. The resolve
+ * stands in when the battle cannot be read.
+ */
+export async function readAdmittedFirstBattle(input: {
+  client: Pick<DaemonClient, "arenaSnapshot">;
+  agentId: string;
+  resolved: ArenaSnapshot;
+}): Promise<ArenaSnapshot> {
+  return input.client
+    .arenaSnapshot(input.agentId, input.resolved.chat.id)
+    .catch(() => input.resolved);
+}
+
 interface StartFirstBattleInput {
   client: Pick<DaemonClient, "arenaStart" | "arenaSnapshot">;
   agentId: string;
@@ -90,7 +107,7 @@ interface StartFirstBattleInput {
 export async function startFirstBattle(input: StartFirstBattleInput): Promise<ArenaSnapshot> {
   const { client, agentId, chatId, prompt, attachments, presentError } = input;
   try {
-    return await client.arenaStart(agentId, chatId, prompt, attachments);
+    return await startArenaTurn(client, agentId, chatId, prompt, attachments);
   } catch (error) {
     const snapshot = await client.arenaSnapshot(agentId, chatId).catch(() => null);
     if (snapshot && hasDraftBattle(snapshot, prompt)) return snapshot;

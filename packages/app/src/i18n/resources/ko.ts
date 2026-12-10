@@ -121,6 +121,10 @@ export const ko: TranslationResources = {
     youChoseSideEarly: "{{side}}을(를) 조기 선택했습니다",
     youCalledTie: "무승부로 정했습니다",
     tieSideApplied: "{{side}}의 변경 사항 적용됨",
+    voteToContinue: "계속하려면 투표하세요",
+    reviewAnswers: "답변 검토",
+    battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
+    battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
     actionFailed: "배틀 작업 실패",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
@@ -2099,6 +2103,11 @@ export const ko: TranslationResources = {
     declined: "배틀에는 Git 커밋이 필요합니다.",
     failed: "첫 커밋을 만들 수 없습니다: {{error}}",
     inspectFailed: "폴더의 Git 상태를 확인할 수 없습니다: {{error}}",
+    untrustedTitle: "Git이 이 저장소를 신뢰하지 않습니다",
+    untrustedMessage:
+      "이 폴더는 저장소 {{repository}} 안에 있습니다. 다른 사용자가 소유하고 있거나 드라이브가 파일 소유자를 기록하지 않아 Git이 열지 않습니다. 신뢰하면 Git 설정(safe.directory)에 추가되어 Git과 Agent Duel이 사용할 수 있습니다.",
+    trustConfirm: "저장소 신뢰",
+    trustFailed: "저장소를 신뢰할 수 없습니다: {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2694,10 +2703,21 @@ export const ko: TranslationResources = {
   sidebarCallout: {
     dismiss: "닫기",
   },
-  agentPlugins: {
-    description: "Claude Code와 Codex에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
+  cloudSync: {
     callout: {
-      title: "Claude Code와 Codex 플러그인 사용하기",
+      title: "이 프로젝트는 {{provider}}에 있습니다",
+      titleUnnamed: "이 프로젝트는 클라우드 동기화 폴더에 있습니다",
+      description:
+        "배틀은 수천 개의 파일을 쓰고 {{provider}}이(가) 이를 동기화하므로 실패하거나 느려질 수 있습니다. Agent Duel을 종료하고 {{folder}}처럼 {{provider}}이(가) 동기화하지 않는 폴더로 프로젝트를 옮긴 뒤 거기서 여세요.",
+      descriptionUnnamed:
+        "배틀은 수천 개의 파일을 쓰고 이 파일들이 동기화되므로 실패하거나 느려질 수 있습니다. Agent Duel을 종료하고 {{folder}}처럼 동기화되지 않는 폴더로 프로젝트를 옮긴 뒤 거기서 여세요.",
+      continueAnyway: "그래도 계속",
+    },
+  },
+  agentPlugins: {
+    description: "Claude Code, Codex, OpenCode에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
+    callout: {
+      title: "Claude Code, Codex, OpenCode 플러그인 사용하기",
       description_one: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
       description_other: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
       descriptionSkills_one: "Agent Duel이 채팅에서 불러올 수 있는 스킬 {{count}}개를 찾았습니다.",
@@ -2706,7 +2726,7 @@ export const ko: TranslationResources = {
       descriptionBoth: "Agent Duel이 채팅에서 불러올 수 있는 플러그인과 스킬을 찾았습니다.",
       review: "플러그인 검토",
     },
-    added: "Claude Code와 Codex에서 추가됨: {{names}}",
+    added: "Claude Code, Codex, OpenCode에서 추가됨: {{names}}",
     manage: "관리",
     sheet: {
       globalTitle: "내 플러그인",
@@ -2737,6 +2757,7 @@ export const ko: TranslationResources = {
     plugin: {
       repositoryClaude: "이 프로젝트의 Claude Code 설정",
       repositoryCodex: "이 프로젝트의 Codex 설정",
+      openCodeSetup: "내 OpenCode 설정",
       skills_one: "스킬 {{count}}개",
       skills_other: "스킬 {{count}}개",
       commands_one: "명령 {{count}}개",
@@ -2747,6 +2768,7 @@ export const ko: TranslationResources = {
       runs: "{{command}} 실행",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "사용자",
       importFailed: "가져오지 못함: {{reason}}",
     },
@@ -2765,7 +2787,7 @@ export const ko: TranslationResources = {
     },
     settings: {
       sectionTitle: "플러그인",
-      empty: "이 컴퓨터의 Claude Code 또는 Codex에 설치된 항목이 없습니다.",
+      empty: "이 컴퓨터의 Claude Code, Codex 또는 OpenCode에 설치된 항목이 없습니다.",
       notReviewed: "Agent Duel이 채팅에서 불러올 플러그인을 선택하세요.",
       review: "검토",
       scan: "다시 검색",

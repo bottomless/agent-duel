@@ -117,6 +117,10 @@ export const zhCN: TranslationResources = {
     youChoseSideEarly: "你提前选择了 {{side}}",
     youCalledTie: "你判定为平局",
     tieSideApplied: "已应用 {{side}} 的更改",
+    voteToContinue: "投票以继续",
+    reviewAnswers: "查看回答",
+    battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
+    battleFollowUpLimit: "对战追问额度已用完。请投票后继续对话。",
     actionFailed: "对战操作失败",
     trunkUnavailable: "主干不可用",
     fewerFiles: "显示更少文件",
@@ -2052,6 +2056,11 @@ export const zhCN: TranslationResources = {
     declined: "对战需要一个 Git 提交。",
     failed: "无法创建初始提交：{{error}}",
     inspectFailed: "无法检查文件夹的 Git 状态：{{error}}",
+    untrustedTitle: "Git 不信任此仓库",
+    untrustedMessage:
+      "此文件夹位于仓库 {{repository}} 中。Git 不会打开它，因为它属于其他用户，或者其所在驱动器不记录文件所有者。信任它会将其添加到你的 Git 设置 (safe.directory) 中，这样 Git 和 Agent Duel 就能使用它。",
+    trustConfirm: "信任仓库",
+    trustFailed: "无法信任仓库：{{error}}",
   },
   desktop: {
     windowControls: {
@@ -2633,10 +2642,22 @@ export const zhCN: TranslationResources = {
   sidebarCallout: {
     dismiss: "关闭",
   },
-  agentPlugins: {
-    description: "你在 Claude Code 和 Codex 中安装的插件提供的 skill、命令和 MCP 服务器。",
+  cloudSync: {
     callout: {
-      title: "使用你的 Claude Code 和 Codex 插件",
+      title: "此项目位于 {{provider}} 中",
+      titleUnnamed: "此项目位于云同步文件夹中",
+      description:
+        "对战会写入数千个文件，{{provider}} 会同步这些文件，可能导致对战失败或变慢。请先退出 Agent Duel，将项目移到 {{provider}} 不同步的文件夹（例如 {{folder}}），然后从那里打开。",
+      descriptionUnnamed:
+        "对战会写入数千个文件，这些文件会被同步，可能导致对战失败或变慢。请先退出 Agent Duel，将项目移到不同步的文件夹（例如 {{folder}}），然后从那里打开。",
+      continueAnyway: "仍然继续",
+    },
+  },
+  agentPlugins: {
+    description:
+      "你在 Claude Code、Codex 和 OpenCode 中安装的插件提供的 skill、命令和 MCP 服务器。",
+    callout: {
+      title: "使用你的 Claude Code、Codex 和 OpenCode 插件",
       description_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
       description_other: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
       descriptionSkills_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的技能。",
@@ -2644,7 +2665,7 @@ export const zhCN: TranslationResources = {
       descriptionBoth: "Agent Duel 找到了可在聊天中加载的插件和技能。",
       review: "查看插件",
     },
-    added: "已从 Claude Code 和 Codex 添加：{{names}}",
+    added: "已从 Claude Code、Codex 和 OpenCode 添加：{{names}}",
     manage: "管理",
     sheet: {
       globalTitle: "你的插件",
@@ -2674,6 +2695,7 @@ export const zhCN: TranslationResources = {
     plugin: {
       repositoryClaude: "此项目的 Claude Code 配置",
       repositoryCodex: "此项目的 Codex 配置",
+      openCodeSetup: "你的 OpenCode 配置",
       skills_one: "{{count}} 个 skill",
       skills_other: "{{count}} 个 skill",
       commands_one: "{{count}} 个命令",
@@ -2684,6 +2706,7 @@ export const zhCN: TranslationResources = {
       runs: "运行 {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "用户",
       importFailed: "无法导入：{{reason}}",
     },
@@ -2702,7 +2725,7 @@ export const zhCN: TranslationResources = {
     },
     settings: {
       sectionTitle: "插件",
-      empty: "这台电脑的 Claude Code 或 Codex 中未安装任何内容。",
+      empty: "这台电脑的 Claude Code、Codex 或 OpenCode 中未安装任何内容。",
       notReviewed: "选择 Agent Duel 在聊天中加载哪些插件。",
       review: "查看",
       scan: "重新扫描",

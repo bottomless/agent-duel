@@ -11,11 +11,18 @@ import { WorktreeTable } from "@opencode/core/worktree/sql"
 import { Slug } from "@opencode/core/util/slug"
 import { errorMessage } from "../util/error"
 import { copyTree } from "../util/copy-tree"
-import { copyGitState } from "./git-state"
+import {
+  copyGitState,
+  countLooseObjects,
+  LOOSE_OBJECT_LIMIT,
+  packLooseObjectsArgs,
+  staleTemporaryPacks,
+} from "./git-state"
 import { renameRetrying } from "../util/rename-retry"
-import { discardTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
+import { discardTree, removeTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { Effect, Fiber, Layer, Path, Schema, Scope, Context, Semaphore } from "effect"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { ChildProcess } from "effect/process"
@@ -26,7 +33,8 @@ import { WorktreeEvent } from "@opencode/schema/worktree-event"
 import { AbsolutePath } from "@opencode/core/schema"
 import { randomUUID } from "crypto"
 import { lstat, mkdir, readdir, rename, rm, unlink } from "fs/promises"
-import { hostRepoPath, isolatedRoot, localStatePath, LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "./layout"
+import { ensureLocalStateExcluded } from "./local-state-exclude"
+import { hostRepoPath, isolatedRoot, localStatePath, PRIVATE_REF_PREFIXES } from "./layout"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 
 export const Event = WorktreeEvent
@@ -342,7 +350,11 @@ export const layer: Layer.Layer<
     const git = Effect.fnUntraced(
       function* (args: string[], opts?: { cwd?: string }) {
         const result = yield* appProcess.run(
-          ChildProcess.make("git", args, { cwd: opts?.cwd, extendEnv: true, stdin: "ignore" }),
+          ChildProcess.make("git", [...safeDirectory(opts?.cwd), ...args], {
+            cwd: opts?.cwd,
+            extendEnv: true,
+            stdin: "ignore",
+          }),
         )
         return {
           code: result.exitCode,
@@ -407,16 +419,60 @@ export const layer: Layer.Layer<
       })
     })
 
-    // Both contestant sides claim at once, and each writes the checkout's shared files. A plain
-    // write truncates before it writes, so the other side could read an empty `info/exclude`
-    // and write that back without the user's patterns.
-    const fileLocks = new Map<string, Semaphore.Semaphore>()
-    const withFileLock = <A, E, R>(file: string, effect: Effect.Effect<A, E, R>) => {
-      const existing = fileLocks.get(file)
-      const lock = existing ?? Semaphore.makeUnsafe(1)
-      if (!existing) fileLocks.set(file, lock)
-      return lock.withPermits(1)(effect)
+    const fileLocks = KeyedMutex.makeUnsafe<string>()
+    // A host copy reads the checkout's objects file by file, and packing them deletes the loose
+    // copies and the packs it rolled up, so a copy missing either would fail. Copies share their
+    // checkout's object store; packing it takes every permit.
+    const OBJECT_STORE_PERMITS = 64
+    const objectStores = new Map<string, Semaphore.Semaphore>()
+    const objectStore = (commonDir: string) => {
+      const existing = objectStores.get(commonDir)
+      if (existing) return existing
+      const created = Semaphore.makeUnsafe(OBJECT_STORE_PERMITS)
+      objectStores.set(commonDir, created)
+      return created
     }
+    const packing = new Set<string>()
+    // A repack that failed fails the same way next time: on git before 2.53 a geometric repack
+    // refuses a partial clone. It is not tried again until the engine restarts.
+    const unpackable = new Set<string>()
+
+    /**
+     * Pack the checkout's loose objects once there are enough of them (`LOOSE_OBJECT_LIMIT`), and
+     * remove what an interrupted repack left (`staleTemporaryPacks`).
+     */
+    const packCheckoutObjects = Effect.fnUntraced(function* (checkout: string, commonDir: string) {
+      if (packing.has(commonDir) || unpackable.has(commonDir)) return
+      packing.add(commonDir)
+      yield* Effect.gen(function* () {
+        const [loose, stale] = yield* Effect.promise(() =>
+          Promise.all([countLooseObjects(commonDir), staleTemporaryPacks(commonDir)]),
+        )
+        if (loose < LOOSE_OBJECT_LIMIT && stale.length === 0) return
+        const packed = yield* objectStore(commonDir).withPermits(OBJECT_STORE_PERMITS)(
+          Effect.gen(function* () {
+            yield* Effect.promise(() => Promise.all(stale.map((file) => rm(file, { force: true }).catch(() => {}))))
+            if (loose < LOOSE_OBJECT_LIMIT) return undefined
+            const started = performance.now()
+            const args = yield* Effect.promise(() => packLooseObjectsArgs(commonDir))
+            const result = yield* git(args, { cwd: checkout })
+            return { result, durationMs: Math.round(performance.now() - started) }
+          }),
+        )
+        if (!packed) return
+        if (packed.result.code !== 0) {
+          unpackable.add(commonDir)
+          return yield* Effect.logWarning("checkout objects not packed", {
+            checkout,
+            loose,
+            durationMs: packed.durationMs,
+            error: packed.result.stderr || packed.result.text,
+          })
+        }
+        yield* Effect.logInfo("checkout objects packed", { checkout, loose, durationMs: packed.durationMs })
+      }).pipe(Effect.ensuring(Effect.sync(() => packing.delete(commonDir))))
+    })
+
     /** Readers see the old content or the new, never a partial file. */
     const replaceFile = Effect.fnUntraced(function* (file: string, content: string) {
       yield* fs.makeDirectory(pathSvc.dirname(file), { recursive: true }).pipe(Effect.orDie)
@@ -425,37 +481,18 @@ export const layer: Layer.Layer<
       yield* fs.rename(temporary, file).pipe(Effect.orDie)
     })
 
-    /**
-     * Keep the checkout blind to the state built inside it.
-     *
-     * An isolated worktree lives in the checkout, so without this git reports a battle in
-     * progress as untracked changes — and a turn reads the checkout's cleanliness to decide
-     * what it may apply. Written to `info/exclude`, not `.gitignore`: the pattern is this
-     * machine's business, and a tracked file is the user's.
-     *
-     * Anchored with a leading slash, so a directory of the same name deeper in the tree is
-     * left to the user.
-     */
-    const excludeLocalState = Effect.fnUntraced(function* (checkout: string) {
-      const located = yield* git(["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"], {
-        cwd: checkout,
-      })
-      if (located.code !== 0) {
+    const prepareIsolatedCheckout = Effect.fnUntraced(function* (checkout: string) {
+      const common = yield* git(["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd: checkout })
+      if (common.code !== 0) {
         return yield* new CreateFailedError({
-          message: located.stderr || located.text || "Failed to locate the checkout's exclude file",
+          message: common.stderr || common.text || "Failed to locate the checkout's object store",
         })
       }
-      const file = located.text.trim()
-      const pattern = `/${LOCAL_STATE_DIRNAME}/`
-      yield* withFileLock(
-        file,
-        Effect.gen(function* () {
-          const current = yield* fs.readFileString(file).pipe(Effect.catch(() => Effect.succeed("")))
-          if (current.split(/\r?\n/).some((line) => line.trim() === pattern)) return
-          yield* replaceFile(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}${pattern}\n`)
-        }),
+      const commonDir = common.text.trim()
+      yield* ensureLocalStateExcluded(commonDir).pipe(
+        Effect.mapError((error) => new CreateFailedError({ message: String(error.cause) })),
       )
-      yield* keepLocalStateUnsynced(checkout)
+      return commonDir
     })
 
     /**
@@ -489,8 +526,7 @@ export const layer: Layer.Layer<
      */
     const markConfigBoundary = Effect.fnUntraced(function* (checkout: string) {
       const file = pathSvc.join(localStatePath(checkout), ".eslintrc.json")
-      yield* withFileLock(
-        file,
+      yield* fileLocks.withLock(file)(
         Effect.gen(function* () {
           if (yield* fs.exists(file).pipe(Effect.orDie)) return
           yield* replaceFile(file, `{ "root": true }\n`)
@@ -534,23 +570,13 @@ export const layer: Layer.Layer<
      */
     const ensureHostRepo = Effect.fnUntraced(function* (
       directory: string,
+      commonDir: string,
       options?: { readonly fresh?: boolean; readonly baseTree?: string },
     ) {
       const ctx = yield* InstanceState.context
       const host = hostRepoPath(directory)
-      const common = yield* git(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
-        cwd: ctx.worktree,
-      })
-      if (common.code !== 0) {
-        return yield* new CreateFailedError({
-          message: common.stderr || common.text || "Failed to locate the checkout's object store",
-        })
-      }
-      const commonDir = common.text.trim()
       const parent = pathSvc.dirname(host)
-      // Before anything is written under the local state directory: a copy that fails leaves a
-      // checkout whose next battle would otherwise snapshot what it left as untracked work.
-      yield* excludeLocalState(ctx.worktree)
+      yield* keepLocalStateUnsynced(ctx.worktree)
       yield* fs.makeDirectory(parent, { recursive: true }).pipe(Effect.orDie)
       if (options?.fresh) yield* discardEntry(host)
 
@@ -578,6 +604,7 @@ export const layer: Layer.Layer<
               message: errorMessage(error) || "Failed to copy the checkout's git state",
             }),
         }).pipe(
+          objectStore(commonDir).withPermits(1),
           Effect.tap(() =>
             Effect.logInfo("worktree host repository copied", {
               directory,
@@ -598,6 +625,9 @@ export const layer: Layer.Layer<
             ),
           ),
         )
+        // After this copy rather than before it, so the copy that found the store loose does not
+        // wait for the pack. A copy that starts while it runs does, the other side's included.
+        yield* packCheckoutObjects(ctx.worktree, commonDir).pipe(Effect.forkIn(scope))
       }
 
       // The copy carries the checkout's excludes, but the checkout may have changed them
@@ -1005,11 +1035,10 @@ export const layer: Layer.Layer<
     function cleanDirectory(target: string) {
       return Effect.tryPromise({
         try: async () => {
-          const fsp = await import("fs/promises")
           const attempts = process.platform === "win32" ? 50 : 5
           for (const attempt of Array.from({ length: attempts }, (_, i) => i)) {
             try {
-              await fsp.rm(target, { recursive: true, force: true })
+              await removeTree(target)
               return
             } catch (error) {
               if (attempt === attempts - 1) throw error
@@ -1292,6 +1321,7 @@ export const layer: Layer.Layer<
         return yield* new NotGitError({ message: "Worktrees are only supported for git projects" })
       }
 
+      const commonDir = input.isolated ? yield* prepareIsolatedCheckout(ctx.worktree) : undefined
       const root = input.isolated
         ? isolatedRoot(ctx.worktree)
         : pathSvc.join(Global.Path.data, "worktree", ctx.project.id)
@@ -1310,8 +1340,8 @@ export const layer: Layer.Layer<
       }
       // Built before the worktree is claimed, because every git command below has to run
       // against the repository that will hold the registration, not the user's checkout.
-      const host = input.isolated
-        ? yield* ensureHostRepo(directory, { fresh: input.freshHost, baseTree: input.baseTree })
+      const host = commonDir !== undefined
+        ? yield* ensureHostRepo(directory, commonDir, { fresh: input.freshHost, baseTree: input.baseTree })
         : undefined
       const repo = host ?? ctx.worktree
 
@@ -1541,7 +1571,8 @@ export const layer: Layer.Layer<
         const admin = pathSvc.join(host, "worktrees", pathSvc.basename(to))
         const hostStarted = performance.now()
         const { commit, hostCopyMs } = yield* Effect.gen(function* () {
-          yield* ensureHostRepo(to, { fresh: true, baseTree: input.baseTree })
+          const commonDir = yield* prepareIsolatedCheckout(ctx.worktree)
+          yield* ensureHostRepo(to, commonDir, { fresh: true, baseTree: input.baseTree })
           const hostCopyMs = Math.round(performance.now() - hostStarted)
           const ref = input.branch ? `refs/heads/${input.branch}` : undefined
           // Independent reads of the new host, together: a git process costs tens of

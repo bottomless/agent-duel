@@ -6,6 +6,8 @@ import os from "node:os"
 import path from "node:path"
 import { captureOwnedServices, SERVICE_OWNER_ENV, serviceOwnerID, stopOwnedServices } from "@/arena/services"
 import {
+  commandListeners,
+  groupListeners,
   groupMembers,
   isSessionShell,
   readWindowsProcesses,
@@ -79,6 +81,45 @@ describe("Windows process groups", () => {
     expect(groupMembers(tools, 40, 10)).toEqual([])
   })
 
+  test("keeps a server `npm start` launched in the group of the shell that ran it", () => {
+    // The chain Git Bash builds for `npm start`, as recorded on a held side: npm is a shell script,
+    // run as `bash <script> start` by env, and bash forks a subshell with the same command line.
+    const npm = '"C:\\Program Files\\Git\\usr\\bin\\bash.exe" "/c/Program Files/nodejs/npm" start'
+    const chain = [
+      ...tree.slice(0, 4),
+      row(20, 10, 5, { image: "bash.exe", commandLine: '"C:/Program Files/Git/bin/bash.exe" -c "npm start"' }),
+      row(21, 20, 6, { image: "bash.exe", commandLine: '"C:\\Program Files\\Git\\usr\\bin\\bash.exe" -c "npm start"' }),
+      row(22, 21, 7, { image: "env.exe", commandLine: "/usr/bin/env bash /c/Program Files/nodejs/npm start" }),
+      row(23, 22, 8, { image: "bash.exe", commandLine: npm }),
+      row(24, 23, 9, { image: "bash.exe", commandLine: npm }),
+      row(25, 24, 10, { image: "node.exe", commandLine: '"C:\\Program Files\\nodejs\\node.exe" npm-cli.js start' }),
+      row(26, 25, 11, { image: "cmd.exe", commandLine: "C:\\WINDOWS\\system32\\cmd.exe /d /s /c node server.js" }),
+      row(27, 26, 12, { image: "node.exe", commandLine: "node  server.js", cwd: "C:\\repo\\wt" }),
+    ]
+    expect(groupMembers(chain, 20, 10).toSorted()).toEqual([20, 21, 22, 23, 24, 25, 26, 27])
+    expect(windowsSnapshots(chain, 10).some((item) => item.sessionShell)).toBe(false)
+  })
+
+  test("finds a command's server by its marker once the chain to its shell broke", () => {
+    const marked = { commandID: "cmd-1" }
+    const broken = [
+      ...tree.slice(0, 4),
+      row(20, 10, 5, { image: "bash.exe", commandLine: 'bash.exe -c "npm start"', ...marked }),
+      // `env` (pid 21) exited after starting npm's script.
+      row(23, 21, 8, { image: "bash.exe", commandLine: 'bash.exe "/c/Program Files/nodejs/npm" start', ...marked }),
+      row(27, 23, 12, { commandLine: "node server.js", ...marked }),
+      row(30, 10, 13, { image: "bash.exe", commandLine: 'bash.exe -c "npm run build"', commandID: "cmd-2" }),
+      row(31, 30, 14, { commandLine: "node build.js", commandID: "cmd-2" }),
+    ]
+    const listening = [
+      { pid: 27, port: 5173 },
+      { pid: 31, port: 9229 },
+    ]
+    expect(groupListeners(broken, listening, 20)).toEqual([])
+    expect(commandListeners(broken, listening, 20, 10)).toEqual([{ port: 5173 }])
+    expect(commandListeners(broken, listening, 30, 10)).toEqual([{ port: 9229 }])
+  })
+
   test("stops a group at a terminal's shell, which is never a member", () => {
     const terminal = [
       ...tree.slice(0, 4),
@@ -96,6 +137,12 @@ describe("Windows process groups", () => {
     expect(isSessionShell({ image: "powershell.exe", commandLine: "powershell.exe -NoProfile -Command ls" })).toBe(false)
     expect(isSessionShell({ image: "cmd.exe", commandLine: "cmd.exe /c dir" })).toBe(false)
     expect(isSessionShell({ image: "cmd.exe", commandLine: "cmd.exe" })).toBe(true)
+    expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe -l" })).toBe(true)
+    expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe --rcfile init.sh -i" })).toBe(true)
+    expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe -o vi" })).toBe(true)
+    expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe "/c/Program Files/nodejs/npm" start' })).toBe(false)
+    expect(isSessionShell({ image: "sh.exe", commandLine: "sh.exe -e ./build.sh" })).toBe(false)
+    expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe -lc "npm run dev"' })).toBe(false)
     expect(isSessionShell({ image: "node.exe", commandLine: "node.exe" })).toBe(false)
   })
 

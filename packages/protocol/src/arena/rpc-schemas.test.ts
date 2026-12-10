@@ -208,6 +208,36 @@ describe("Arena RPC schemas", () => {
     expect(current.turn?.transition?.stoppedCommands[0]?.listeners).toHaveLength(3);
   });
 
+  it("carries an opaque token on both vote requests", () => {
+    const vote = ArenaTurnVoteRequestSchema.parse({
+      type: "arena.turn.vote.request",
+      requestId: "request-1",
+      agentId: "agent-1",
+      turnId: "turn-1",
+      vote: "a",
+      token: "opaque",
+    });
+    const singleAgentVote = ArenaSingleAgentVoteRequestSchema.parse({
+      type: "arena.single_agent.vote.request",
+      requestId: "request-2",
+      agentId: "agent-1",
+      ratingId: "rating-1",
+      vote: "up",
+    });
+    expect(vote.token).toBe("opaque");
+    expect("token" in singleAgentVote).toBe(false);
+    expect(
+      ArenaTurnVoteRequestSchema.safeParse({
+        type: "arena.turn.vote.request",
+        requestId: "request-1",
+        agentId: "agent-1",
+        turnId: "turn-1",
+        vote: "a",
+        token: { not: "a string" },
+      }).success,
+    ).toBe(false);
+  });
+
   it("keeps participant identity out of browser requests", () => {
     const start = ArenaTurnStartRequestSchema.parse({
       type: "arena.turn.start.request",

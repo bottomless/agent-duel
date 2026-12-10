@@ -20,8 +20,10 @@ import {
 import { tmpdir } from "os"
 import { basename, dirname, join, resolve } from "path"
 import { Git } from "@/git"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
-import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
+import { LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
 import type { TurnDocument } from "./records"
@@ -219,8 +221,7 @@ export type CanonicalState = {
   readonly head: string
   readonly branch?: string
   readonly detached: boolean
-  // Absent while the checkout holds unresolved merge conflicts: git write-tree refuses an
-  // unmerged index, so the tree simply does not exist until the conflicts are resolved.
+  // Absent for an unmerged index or when read-only inspection skips writing tree objects.
   readonly indexTree?: string
   readonly conflicts: readonly string[]
   readonly clean: boolean
@@ -551,6 +552,32 @@ const read = Effect.fn("ArenaGit.read")(function* (
 // Git prints `C:/` paths on Windows, where Node's are `C:\`; elsewhere the path stays as printed.
 const readRoot = Effect.fn("ArenaGit.readRoot")(function* (git: Git.Interface, cwd: string, operation: string) {
   return FSUtil.normalizePath(yield* read(git, cwd, operation, ["rev-parse", "--show-toplevel"]))
+})
+
+// Register the private root before status or snapshot discovery can see a previous launch's state.
+const prepareCanonicalScan = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  directory: string,
+  purpose: "inspect" | "snapshot",
+) {
+  const [root, commonGitDir] = yield* Effect.all(
+    [
+      readRoot(git, directory, "find_canonical_root"),
+      read(git, directory, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    ],
+    { concurrency: "unbounded" },
+  )
+  const excluded = yield* ensureLocalStateExcluded(commonGitDir).pipe(
+    Effect.as(true),
+    Effect.catch(({ cause }) => {
+      const code = cause && typeof cause === "object" && "code" in cause ? cause.code : undefined
+      if (purpose === "inspect" && (code === "EACCES" || code === "EPERM" || code === "EROFS")) {
+        return Effect.succeed(false)
+      }
+      return Effect.fail(new OperationError("exclude_local_state", String(cause)))
+    }),
+  )
+  return { root, commonGitDir, excluded }
 })
 
 const readBranch = Effect.fn("ArenaGit.readBranch")(function* (git: Git.Interface, root: string) {
@@ -1268,7 +1295,10 @@ export interface HeldRefTransaction {
  */
 function holdRefTransaction(cwd: string, lines: string) {
   return Effect.callback<HeldRefTransaction, OperationError>((resume) => {
-    const child = spawn("git", ["update-ref", "--stdin"], { cwd, stdio: ["pipe", "pipe", "pipe"] })
+    const child = spawn("git", [...safeDirectory(cwd), "update-ref", "--stdin"], {
+      cwd,
+      stdio: ["pipe", "pipe", "pipe"],
+    })
     let stdout = ""
     let stderr = ""
     let prepared = false
@@ -1587,54 +1617,203 @@ type PrivateRefImport = {
   readonly expected: string
 }
 
-const importPrivateRef = Effect.fn("ArenaGit.importPrivateRef")(function* (
-  input: PrivateRefImport & { readonly objectType?: "commit" | "tree"; readonly previous?: string },
+type PrivateRefImportItem = Omit<PrivateRefImport, "canonical"> & {
+  readonly objectType?: "commit" | "tree"
+  readonly previous?: string
+}
+
+/** The object each of `refs` that exists points to; a symbolic ref reads as its target's. */
+const readRefValues = Effect.fn("ArenaGit.readRefValues")(function* (
+  git: Git.Interface,
+  root: string,
+  refs: readonly string[],
 ) {
+  const values = new Map<string, string>()
+  const wanted = new Set(refs)
+  // A name is also a prefix pattern for `for-each-ref`, so only exact names are kept. Batches keep
+  // the command line short on Windows.
+  for (let index = 0; index < refs.length; index += 100) {
+    const listed = yield* read(git, root, "inspect_imported_result_ref", [
+      "for-each-ref",
+      "--format=%(objectname) %(refname)",
+      ...refs.slice(index, index + 100),
+    ])
+    for (const line of listed.split("\n")) {
+      const space = line.indexOf(" ")
+      if (space < 0) continue
+      const name = line.slice(space + 1)
+      if (wanted.has(name)) values.set(name, line.slice(0, space))
+    }
+  }
+  return values
+})
+
+/**
+ * Import refs from contestant repositories into the canonical one with one listing of the
+ * destinations, one object lookup and one fetch per source path, and one ref transaction. A hosted
+ * side names two paths, its host and its worktree, since only the worktree knows its `HEAD`.
+ * A side's finalization imports several refs; one git process costs tens of milliseconds on
+ * Windows, and importing them one at a time took six or more each. The transaction is atomic: a refused
+ * name or a destination that moved underneath imports none of them.
+ */
+const importPrivateRefs = Effect.fn("ArenaGit.importPrivateRefs")(function* (
+  canonical: string,
+  inputs: readonly PrivateRefImportItem[],
+) {
+  if (inputs.length === 0) return [] as string[]
   const git = yield* Git.Service
-  const root = yield* readRoot(git, input.canonical, "find_import_result_root")
-  const ref = input.destinationRef
-  yield* run(git, root, "validate_destination_result_ref", ["check-ref-format", ref])
-  const current = yield* git.run(["rev-parse", "--verify", "--quiet", ref], { cwd: root })
-  if (current.exitCode !== 0 && current.exitCode !== 1) {
-    return yield* Effect.fail(new OperationError("inspect_imported_result_ref", current.stderr.toString("utf8").trim()))
+  const root = yield* readRoot(git, canonical, "find_import_result_root")
+  const existing = yield* readRefValues(
+    git,
+    root,
+    inputs.map((input) => input.destinationRef),
+  )
+  const oids: (string | undefined)[] = inputs.map(() => undefined)
+  const pending: number[] = []
+  for (const [index, input] of inputs.entries()) {
+    const current = existing.get(input.destinationRef)
+    // A winner ref already in place needs nothing from its host, which may be gone by now.
+    if (current === input.expected && !input.objectType) {
+      oids[index] = input.expected
+      continue
+    }
+    if (current && current !== input.expected && current !== input.previous) {
+      return yield* Effect.fail(
+        new OperationError(
+          "import_result_ref",
+          `Destination result ref ${input.destinationRef} already points to ${current}`,
+        ),
+      )
+    }
+    pending.push(index)
   }
-  const existing = current.exitCode === 0 ? output(current) : undefined
-  if (existing === input.expected && !input.objectType) return input.expected
-  if (existing && existing !== input.expected && existing !== input.previous) {
-    return yield* Effect.fail(
-      new OperationError("import_result_ref", `Destination result ref ${ref} already points to ${existing}`),
-    )
+
+  const sources = new Map<string, number[]>()
+  for (const index of pending) {
+    const source = inputs[index]!.sourceRepository
+    sources.set(source, [...(sources.get(source) ?? []), index])
   }
-  const revision = input.objectType ? `${input.sourceRef}^{${input.objectType}}` : input.sourceRef
-  const oid = yield* read(git, input.sourceRepository, "read_source_result_commit", ["rev-parse", "--verify", revision])
-  if (oid !== input.expected) {
-    return yield* Effect.fail(
-      new OperationError("verify_source_result_commit", `Source result changed from ${input.expected} to ${oid}`),
-    )
+  const fetches = new Map<string, Set<string>>()
+  for (const [source, indexes] of sources) {
+    const revisions = indexes.map((index) => {
+      const input = inputs[index]!
+      return input.objectType ? `${input.sourceRef}^{${input.objectType}}` : input.sourceRef
+    })
+    const looked = yield* read(git, source, "read_source_result_commit", ["cat-file", "--batch-check=%(objectname)"], {
+      stdin: Stream.make(new TextEncoder().encode(`${revisions.join("\n")}\n`)),
+    })
+    const lines = looked.split("\n").map((line) => line.trim())
+    for (const [position, index] of indexes.entries()) {
+      const input = inputs[index]!
+      const oid = lines[position] ?? ""
+      // `<revision> missing` or `<revision> ambiguous` instead of an object name.
+      if (!/^[0-9a-f]{40,64}$/.test(oid)) {
+        return yield* Effect.fail(
+          new OperationError("read_source_result_commit", oid || `${revisions[position]} missing`),
+        )
+      }
+      if (oid !== input.expected) {
+        return yield* Effect.fail(
+          new OperationError("verify_source_result_commit", `Source result changed from ${input.expected} to ${oid}`),
+        )
+      }
+      oids[index] = oid
+      if (existing.get(input.destinationRef) !== oid) fetches.set(source, (fetches.get(source) ?? new Set()).add(oid))
+    }
   }
-  if (existing === oid) return oid
-  // Fetch only the verified object. A fetch refspec outside heads/tags can overwrite even without
-  // '+', including a ref created after the read above or one of a different object type.
-  yield* run(git, root, "import_result_ref", [
-    "fetch",
-    "--no-tags",
-    "--no-write-fetch-head",
-    input.sourceRepository,
-    oid,
-  ])
-  const updated = yield* git.run(["update-ref", "--no-deref", ref, oid, existing ?? ""], { cwd: root })
+
+  const writes = pending.filter((index) => existing.get(inputs[index]!.destinationRef) !== oids[index])
+  if (writes.length === 0) return oids as string[]
+  // Fetch only the verified objects. A fetch refspec outside heads/tags can overwrite even without
+  // '+', including a ref created after the reads above or one of a different object type.
+  for (const [source, wanted] of fetches) {
+    yield* run(git, root, "import_result_ref", ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", source], {
+      stdin: Stream.make(new TextEncoder().encode(`${[...wanted].join("\n")}\n`)),
+    })
+  }
+  const lines = writes.map((index) => {
+    const ref = inputs[index]!.destinationRef
+    const current = existing.get(ref)
+    return current ? `update ${ref} ${oids[index]} ${current}` : `create ${ref} ${oids[index]}`
+  })
+  const updated = yield* git.run(["update-ref", "--no-deref", "--stdin"], {
+    cwd: root,
+    stdin: Stream.make(new TextEncoder().encode(`${lines.join("\n")}\n`)),
+  })
   if (updated.exitCode !== 0) {
-    const after = yield* git.run(["rev-parse", "--verify", "--quiet", ref], { cwd: root })
-    if (after.exitCode !== 0 || output(after) !== oid) {
+    // Another import of the same results may have published them first; anything else is a refusal.
+    const after = yield* readRefValues(
+      git,
+      root,
+      writes.map((index) => inputs[index]!.destinationRef),
+    )
+    if (writes.some((index) => after.get(inputs[index]!.destinationRef) !== oids[index])) {
       return yield* Effect.fail(new OperationError("import_result_ref", updated.stderr.toString("utf8").trim()))
     }
   }
-  return oid
+  return oids as string[]
+})
+
+const importPrivateRef = Effect.fn("ArenaGit.importPrivateRef")(function* (
+  input: PrivateRefImportItem & { readonly canonical: string },
+) {
+  const [oid] = yield* importPrivateRefs(input.canonical, [input])
+  return oid!
 })
 
 /** Preserve the exact ref object, including an annotated tag, without replacing an existing ref. */
 export const importWinnerRef = Effect.fn("ArenaGit.importWinnerRef")(function* (input: PrivateRefImport) {
   yield* importPrivateRef(input)
+})
+
+/** One ref of `importResultRefs`: a result ref is re-verified at its source, a winner ref is kept once in place. */
+export type ResultRefImport =
+  | {
+      readonly kind: "result"
+      readonly sourceRepository: string
+      readonly sourceRef: string
+      readonly destinationRef: string
+      readonly expectedCommit: string
+      readonly objectType?: "commit" | "tree"
+      /** Previous admitted destination value when finalization is continuing the same run. */
+      readonly expectedDestinationCommit?: string
+    }
+  | {
+      readonly kind: "winner"
+      readonly sourceRepository: string
+      readonly sourceRef: string
+      readonly destinationRef: string
+      readonly expected: string
+    }
+
+/**
+ * `importResultRef` and `importWinnerRef` for several refs at once, all or none: one fetch per
+ * source path and one ref transaction.
+ */
+export const importResultRefs = Effect.fn("ArenaGit.importResultRefs")(function* (input: {
+  readonly canonical: string
+  readonly refs: readonly ResultRefImport[]
+}) {
+  return yield* importPrivateRefs(
+    input.canonical,
+    input.refs.map((ref) =>
+      ref.kind === "result"
+        ? {
+            sourceRepository: ref.sourceRepository,
+            sourceRef: ref.sourceRef,
+            destinationRef: ref.destinationRef,
+            expected: ref.expectedCommit,
+            objectType: ref.objectType ?? "commit",
+            previous: ref.expectedDestinationCommit,
+          }
+        : {
+            sourceRepository: ref.sourceRepository,
+            sourceRef: ref.sourceRef,
+            destinationRef: ref.destinationRef,
+            expected: ref.expected,
+          },
+    ),
+  )
 })
 
 /** A ref the winner changed, measured against the developer's repository for `decideRef`. */
@@ -2259,7 +2438,7 @@ const CONTESTANT_LOCATION = [
   "index",
 ]
 const MAX_CLEAN_PASSES = 3
-// The clean loop reads git's "Removing <path>" lines, which git would otherwise translate.
+// Both the clean loop and snapshot retries recognize messages Git would otherwise translate.
 const MESSAGES_UNTRANSLATED = { LC_ALL: "C" }
 const LAYOUT_READ_CONCURRENCY = 64
 
@@ -3100,12 +3279,28 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
   )
 })
 
+// Windows opens a path component named after a device (`nul`, `con.txt`, `COM1 .log`) as that
+// device, and drops a trailing dot or space (`notes.`, `draft `), so the name points at a file that
+// is not there. Git Bash still creates both: an agent's cmd.exe habit `2>nul` leaves a real file named
+// `nul`. Git for Windows cannot read them and fails the whole `add` ("short read while indexing nul"),
+// and would refuse to check one out, so a snapshot leaves them out. COM0 and the superscript digits
+// are on Microsoft's reserved list, though some Windows builds open them as files; they stay out too.
+const WINDOWS_RESERVED_NAME = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³]|conin\$|conout\$) *(?:[.:].*)?$/i
+const WINDOWS_TRIMMED_NAME = /[. ]$/
+
+const windowsUnreadablePath = (path: string) =>
+  process.platform === "win32" &&
+  path.split("/").some((part) => WINDOWS_RESERVED_NAME.test(part) || WINDOWS_TRIMMED_NAME.test(part))
+
+const UNREADABLE_WARNING = "Arena left files Windows cannot read out of a snapshot"
+
 /**
- * The untracked nested repositories in the working tree, which `ls-files` lists as their directory
- * with a trailing slash instead of walking into them. Found before `add -A`, which records one as a
- * gitlink to a commit only that repository holds, and fails outright on one without a commit.
+ * The untracked paths `add -A` must not be left to stage. A nested repository, which `ls-files`
+ * lists as its directory with a trailing slash instead of walking into it, `add -A` records as a
+ * gitlink to a commit only that repository holds, and fails outright on one without a commit. A
+ * file Windows cannot read under its name fails it on Windows.
  */
-const untrackedRepositories = Effect.fnUntraced(function* (
+const untrackedExclusions = Effect.fnUntraced(function* (
   git: Git.Interface,
   root: string,
   env: Record<string, string>,
@@ -3117,10 +3312,13 @@ const untrackedRepositories = Effect.fnUntraced(function* (
     ["ls-files", "-z", "--others", "--exclude-standard"],
     { env },
   )
-  return listed
-    .text()
-    .split("\0")
-    .flatMap((entry) => (entry.endsWith("/") ? [entry.slice(0, -1)] : []))
+  const repositories: string[] = []
+  const unreadable: string[] = []
+  for (const entry of listed.text().split("\0")) {
+    if (entry.endsWith("/")) repositories.push(entry.slice(0, -1))
+    else if (entry && windowsUnreadablePath(entry)) unreadable.push(entry)
+  }
+  return { repositories, unreadable }
 })
 
 /**
@@ -3170,13 +3368,18 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
     "--git-common-dir",
   ])
   const listed: string[] = []
+  const unreadable: string[] = []
   for (const repository of repositories) {
     const common = yield* git.run(["rev-parse", "--path-format=absolute", "--git-common-dir"], {
       cwd: join(root, repository),
     })
     if (common.exitCode === 0 && output(common) === commonGitDir) continue
-    listed.push(...(yield* embeddedRepositoryFiles(git, root, repository)))
+    for (const path of yield* embeddedRepositoryFiles(git, root, repository)) {
+      if (windowsUnreadablePath(path)) unreadable.push(path)
+      else listed.push(path)
+    }
   }
+  if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
   if (listed.length === 0) return
   const checkable = listed.filter((path) => !path.startsWith(":"))
   const ignored = new Set<string>()
@@ -3250,7 +3453,13 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
 const VANISHED_FILE = /(?:unable to stat '.*'|open\(".*"\)): No such file or directory/
 const SNAPSHOT_ATTEMPTS = 3
 
-const vanishedFile = (error: unknown) => error instanceof OperationError && VANISHED_FILE.test(error.message)
+// An embedded repo can become ignored between ls-files and add. Git rejects even an exclusion
+// pathspec naming it. Rebuild the scratch index with the current ignore rules before saving.
+const retrySnapshot = (error: unknown) =>
+  error instanceof OperationError &&
+  (VANISHED_FILE.test(error.message) ||
+    (error.operation === "stage_snapshot" &&
+      error.message.includes("The following paths are ignored by one of your .gitignore files:")))
 
 /**
  * The working tree as a tree object, and the untracked nested repositories in it. An embedded
@@ -3266,14 +3475,15 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const embedded = yield* untrackedRepositories(git, root, env)
+    const { repositories: embedded, unreadable } = yield* untrackedExclusions(git, root, env)
     yield* run(
       git,
       root,
       "stage_snapshot",
-      ["add", "-A", "--", ".", ...embedded.map((repository) => `:(exclude,literal)${repository}`)],
-      { env },
+      ["add", "-A", "--", ".", ...[...embedded, ...unreadable].map((path) => `:(exclude,literal)${path}`)],
+      { env: { ...env, ...MESSAGES_UNTRANSLATED } },
     )
+    if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
     yield* stageEmbeddedRepositories(git, root, embedded, env)
     if (options?.keepFilesOf) yield* stageNewlyIgnoredFiles(git, root, options.keepFilesOf, env)
     const snapshot = indexListing(
@@ -3304,7 +3514,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
         Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
       ),
     ),
-    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: vanishedFile }),
+    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: retrySnapshot }),
   )
 })
 
@@ -3318,15 +3528,12 @@ const readWorkingTree = Effect.fn("ArenaGit.readWorkingTree")(function* (
 
 export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input: SnapshotBaseInput) {
   const git = yield* Git.Service
-  const root = yield* readRoot(git, input.canonical, "find_canonical_root")
+  const { root, commonGitDir } = yield* prepareCanonicalScan(git, input.canonical, "snapshot")
   // Asked at once, as `inspectCanonical` does, since the send waits on this under the repository
   // lock. The working tree is read beside the rest and kept only when the checkout has changes; a
   // failure surfaces in the order these were asked one by one, unmerged paths first.
   const asked = yield* Effect.all(
     {
-      commonGitDir: Effect.exit(
-        read(git, root, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      ),
       conflicts: Effect.exit(conflictPaths(git, root)),
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
@@ -3345,7 +3552,6 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
     },
     { concurrency: "unbounded" },
   )
-  const commonGitDir = yield* settled(asked.commonGitDir)
   const trunkConflicts = yield* settled(asked.conflicts)
   if (trunkConflicts.length > 0) {
     return yield* Effect.fail(
@@ -3802,38 +4008,39 @@ export const readCanonicalBranch = Effect.fn("ArenaGit.readCanonicalBranch")(fun
 
 export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (directory: string) {
   const git = yield* Git.Service
-  const root = yield* readRoot(git, directory, "find_canonical_root")
+  const { root, commonGitDir, excluded } = yield* prepareCanonicalScan(git, directory, "inspect")
   // Given the root, every question is independent, and on Windows each is a process start of tens
   // of milliseconds, so they are asked at once. A failure still surfaces in the order they were
   // asked one by one. The index tree is read beside them and kept only when nothing is unmerged,
   // the one case where `write-tree` can answer.
   const asked = yield* Effect.all(
     {
-      commonGitDir: Effect.exit(
-        read(git, root, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      ),
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
       status: Effect.exit(
-        read(git, root, "read_canonical_status", [
+        run(git, root, "read_canonical_status", [
           "status",
           "--porcelain=v1",
-          "--untracked-files=all",
+          "-z",
+          "--untracked-files=normal",
           "--no-renames",
           "--",
           ".",
         ]),
       ),
       conflicts: Effect.exit(conflictPaths(git, root)),
-      indexTree: Effect.exit(readIndexTree(git, root, "read_canonical_index")),
+      // write-tree may need to create objects. Viewing a read-only checkout does not require them.
+      indexTree: Effect.exit(excluded ? readIndexTree(git, root, "read_canonical_index") : Effect.succeed(undefined)),
     },
     { concurrency: "unbounded" },
   )
-  const commonGitDir = yield* settled(asked.commonGitDir)
   const head = yield* settled(asked.head)
   const branch = yield* settled(asked.branch)
   const status = yield* settled(asked.status)
   const conflicts = yield* settled(asked.conflicts)
+  // Without the local exclude, disregard only untracked private state. Tracked edits still count.
+  const clean = status.stdout.length === 0 || (!excluded && !status.truncated &&
+    status.text().split("\0").every((entry) => !entry || entry.startsWith(`?? ${LOCAL_STATE_DIRNAME}/`)))
   return {
     root,
     commonGitDir,
@@ -3842,7 +4049,7 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     detached: branch === undefined,
     ...(conflicts.length > 0 ? {} : { indexTree: yield* settled(asked.indexTree) }),
     conflicts,
-    clean: status.length === 0,
+    clean,
   } satisfies CanonicalState
 })
 

@@ -20,8 +20,14 @@ export function foundSummary(found: readonly AgentPlugin[], t: TFunction): strin
   return t("agentPlugins.callout.descriptionBoth");
 }
 
-/** A repository's own setup has no plugin name, so it is named after where it came from. */
+/**
+ * A repository's own setup has no plugin name, so it is named after where it came from. So is the
+ * user's own OpenCode setup, which is not a plugin either.
+ */
 export function pluginLabel(plugin: AgentPlugin, t: TFunction): string {
+  if (plugin.source === "opencode" && plugin.kind === "plugin") {
+    return t("agentPlugins.plugin.openCodeSetup");
+  }
   if (plugin.kind === "plugin" || plugin.kind === "skill") return plugin.name;
   if (plugin.kind === "instructions") {
     return plugin.id === "instructions:global"
@@ -68,9 +74,14 @@ function instructionsSummary(plugin: AgentPlugin, t: TFunction): string {
 function sourceLabel(plugin: AgentPlugin, t: TFunction): string {
   // The user's own skill sits in ~/.claude or ~/.agents, but it is theirs, not Claude Code's or Codex's.
   if (plugin.kind === "skill") return t("agentPlugins.plugin.fromUser");
-  return plugin.source === "claude-code"
-    ? t("agentPlugins.plugin.fromClaude")
-    : t("agentPlugins.plugin.fromCodex");
+  switch (plugin.source) {
+    case "claude-code":
+      return t("agentPlugins.plugin.fromClaude");
+    case "codex":
+      return t("agentPlugins.plugin.fromCodex");
+    case "opencode":
+      return t("agentPlugins.plugin.fromOpenCode");
+  }
 }
 
 /** "Claude Code · 9 skills · 5 commands · MCP: slack", or "User · 1 skill" for the user's own. */
