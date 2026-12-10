@@ -2719,6 +2719,17 @@ export const ja: TranslationResources = {
   sidebarCallout: {
     dismiss: "閉じる",
   },
+  cloudSync: {
+    callout: {
+      title: "このプロジェクトは {{provider}} 内にあります",
+      titleUnnamed: "このプロジェクトはクラウド同期フォルダー内にあります",
+      description:
+        "バトルは数千のファイルを書き込み、{{provider}} がそれらを同期するため、失敗したり遅くなったりすることがあります。Agent Duel を終了してから、{{folder}} など {{provider}} が同期しないフォルダーにプロジェクトを移動し、そこから開いてください。",
+      descriptionUnnamed:
+        "バトルは数千のファイルを書き込み、それらが同期されるため、失敗したり遅くなったりすることがあります。Agent Duel を終了してから、{{folder}} など同期されないフォルダーにプロジェクトを移動し、そこから開いてください。",
+      continueAnyway: "このまま続ける",
+    },
+  },
   agentPlugins: {
     description:
       "Claude Code と Codex にインストールしたプラグインのスキル、コマンド、MCP サーバー。",

@@ -2737,6 +2737,17 @@ export const ptBR: TranslationResources = {
   sidebarCallout: {
     dismiss: "Dispensar",
   },
+  cloudSync: {
+    callout: {
+      title: "Este projeto está no {{provider}}",
+      titleUnnamed: "Este projeto está em uma pasta sincronizada na nuvem",
+      description:
+        "As batalhas gravam milhares de arquivos que o {{provider}} sincroniza, o que pode fazê-las falhar ou ficar lentas. Feche o Agent Duel, mova o projeto para uma pasta que o {{provider}} não sincronize, como {{folder}}, e abra-o de lá.",
+      descriptionUnnamed:
+        "As batalhas gravam milhares de arquivos que são sincronizados, o que pode fazê-las falhar ou ficar lentas. Feche o Agent Duel, mova o projeto para uma pasta que não seja sincronizada, como {{folder}}, e abra-o de lá.",
+      continueAnyway: "Continuar mesmo assim",
+    },
+  },
   agentPlugins: {
     description:
       "Skills, comandos e servidores MCP dos plugins que você instalou no Claude Code e no Codex.",

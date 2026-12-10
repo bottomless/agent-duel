@@ -3409,8 +3409,45 @@ export class Session {
         return this.runArenaRequest(msg);
       case "arena.run.get_part.request":
         return this.handleArenaRunGetPart(msg, source);
+      case "arena.project.get_cloud_sync.request":
+        return this.handleArenaProjectCloudSyncRequest(msg);
       default:
         return undefined;
+    }
+  }
+
+  private async handleArenaProjectCloudSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "arena.project.get_cloud_sync.request" }>,
+  ): Promise<void> {
+    try {
+      const provider = await this.agentManager.getCloudSyncProvider(msg.cwd);
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync:
+            provider === null
+              ? null
+              : { provider: provider || null, suggestedFolder: join(homedir(), "dev") },
+          error: null,
+        },
+      });
+    } catch (error) {
+      // The app shows no warning and asks again the next time the project is on screen.
+      this.sessionLogger.warn(
+        { err: error, cwd: msg.cwd },
+        "session: arena.project.get_cloud_sync.request failed",
+      );
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync: null,
+          error: getErrorMessageOr(error, "The project's cloud sync could not be checked"),
+        },
+      });
     }
   }
 

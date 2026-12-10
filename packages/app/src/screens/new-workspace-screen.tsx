@@ -8,6 +8,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { createNameId } from "mnemonic-id";
 import { useIsFetching, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AgentPluginsBanner } from "@/agent-plugins/project-plugins";
+import { ProjectCloudSyncCallout } from "@/arena/cloud-sync-callout";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
 import { FailedFirstSendNotice } from "@/composer/draft/failed-first-send-notice";
@@ -1674,8 +1675,20 @@ export function NewWorkspaceScreen({
       ) : undefined,
     [selectedServerId, selectedSourceDirectory],
   );
+  // Registers a sidebar callout and renders nothing; only while this screen is the one shown.
+  const cloudSyncCallout = useMemo(
+    () =>
+      isScreenFocused && selectedServerId && selectedSourceDirectory ? (
+        <ProjectCloudSyncCallout
+          serverId={selectedServerId}
+          projectRoot={selectedSourceDirectory}
+        />
+      ) : null,
+    [isScreenFocused, selectedServerId, selectedSourceDirectory],
+  );
   return (
     <FileDropZone style={styles.container}>
+      {cloudSyncCallout}
       <NewWorkspaceLayout
         isCompact={isCompact}
         fullscreen={isComposerFullscreen}

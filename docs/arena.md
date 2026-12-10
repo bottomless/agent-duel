@@ -752,6 +752,22 @@ original beside them has the same bytes (`excludeSyncConflictCopies` in `arena/g
 with only its ignored original still prepares; it needs no public placeholder file. Already tracked
 files with similar names stay part of the battle.
 
+Windows has no such attribute. OneDrive syncs a project in Desktop or Documents, often without the
+user knowing, since Windows backup moves both into it. Every battle then writes and deletes
+thousands of synced files: git fails with EBUSY and EPERM, saves take minutes, and OneDrive asks
+about mass deletes. So the app warns instead, in a sidebar callout while such a project is on
+screen, asking the user to move it (`packages/app/src/arena/cloud-sync-callout.tsx`). "Continue
+anyway" hides it for that project. The engine asks `CfGetSyncRootInfoByPath` through `bun:ffi`
+(`util/cloud-sync-root.ts`), which covers every OneDrive account, SharePoint library and other
+Cloud Files client; a failed call shows nothing. The engine starts only once the user signs in or
+adds a key, so until then the app gets an error and asks again the next time the project is on
+screen. The card tells the user to quit Agent Duel before moving: on Windows the daemon holds every
+registered project folder open, so moving one while the app runs fails with "access denied" and
+can leave a half-copied folder behind. Moving `.agent-duel` out of the project instead was tried
+and dropped: a state folder whose place depends on the project changes how contestants
+reach the main repository, outlives a deleted project, can fill C:, and needs a migration with many
+edge cases. Moving the project also stops its own `.git` from syncing.
+
 A slot serves one generation at a time, at that generation's path, `generation-<n>-<side>`. `n`
 counts from 1 so the directory reads as the turn number the UI shows; turn indices stay 0-based in
 the documents and on the wire. Taking a free slot for the next turn renames it to the new path, so

@@ -155,6 +155,14 @@ export const MetadataResult = Schema.Union([
 ])
 export const CheckoutCleanupPayload = Schema.Struct({ root: Schema.String })
 export const ProjectPrewarmPayload = Schema.Struct({ root: Schema.String })
+export const ProjectCloudSyncPayload = Schema.Struct({ root: Schema.String })
+export const ProjectCloudSyncResult = Schema.Struct({
+  /**
+   * The sync client Windows names for the folder, empty when it names none; null when the folder is
+   * not synced or Windows could not say.
+   */
+  provider: Schema.NullOr(Schema.String),
+})
 export const CheckoutCleanupResult = Schema.Struct({
   eligible: Schema.Boolean,
   lastActivityAt: Schema.NullOr(Schema.String),
@@ -703,6 +711,21 @@ const group = HttpApiGroup.make("arena")
         summary: "Prepare a project's first battle",
         description:
           "Build the repository's spare contestant worktrees in the background, so its first battle adopts them instead of copying every ignored root. Returns at once, and does nothing where spares are off.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("projectCloudSync", "/arena/projects/cloud-sync", {
+      query: WorkspaceRoutingQuery,
+      payload: ProjectCloudSyncPayload,
+      success: ProjectCloudSyncResult,
+      error: ArenaApiError,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "arena.project.cloudSync",
+        summary: "Tell whether a cloud sync client syncs a project's folder",
+        description:
+          "On Windows, whether the folder is under a Cloud Files sync root such as OneDrive, and the client's name. Null off Windows and when Windows cannot say.",
       }),
     ),
   )
