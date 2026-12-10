@@ -294,6 +294,33 @@ const vanishingFileGit = (input: { readonly worktree: string; readonly file: str
   })
 
 describe("ArenaGit", () => {
+  it.live("ignores Arena state before the first scan in a fresh or linked checkout", () =>
+    Effect.gen(function* () {
+      const checkout = yield* scopedTmpdir({ git: true })
+      const linked = yield* scopedTmpdir()
+      const exclude = path.join(checkout.path, ".git", "info", "exclude")
+      yield* Effect.promise(() => fs.writeFile(exclude, "personal-cache"))
+      yield* Effect.promise(() => $`git worktree add --detach ${linked.path} HEAD`.cwd(checkout.path).quiet())
+      const state = yield* inspectCanonical(linked.path)
+      expect(state.clean).toBe(true)
+      expect(yield* Effect.promise(() => fs.readdir(linked.path))).not.toContain(".agent-duel")
+      const ignored = yield* Effect.promise(() =>
+        $`git check-ignore -- .agent-duel/probe`.cwd(linked.path).quiet().nothrow(),
+      )
+      expect(ignored.exitCode).toBe(0)
+
+      // A previous launch may have created state without finishing setup.
+      yield* Effect.promise(() => fs.writeFile(exclude, "personal-cache"))
+      yield* Effect.promise(() => fs.mkdir(path.join(checkout.path, ".agent-duel")))
+      yield* Effect.promise(() => fs.writeFile(path.join(checkout.path, ".agent-duel", "private.txt"), "private"))
+      const base = yield* snapshotBase({ canonical: checkout.path })
+      expect(base.clean).toBe(true)
+      expect(yield* Effect.promise(() => fs.readFile(exclude, "utf8"))).toBe("personal-cache\n/.agent-duel/\n")
+      yield* inspectCanonical(checkout.path)
+      expect(yield* Effect.promise(() => fs.readFile(exclude, "utf8"))).toBe("personal-cache\n/.agent-duel/\n")
+    }),
+  )
+
   it.live("finalizes a result whose file a running process deleted while it was staged", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })

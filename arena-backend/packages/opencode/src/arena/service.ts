@@ -70,6 +70,7 @@ import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
@@ -6454,6 +6455,9 @@ export const layer: Layer.Layer<
       const sourceID = SessionID.make(turn.sourceCanonicalSessionID)
       const source = yield* sessions.get(sourceID).pipe(Effect.mapError(error))
       const agent = source.agent ?? "build"
+      // A persisted turn can resume setup without taking another base snapshot.
+      const commonGitDir = yield* withGit(repositoryKey(chat.repository.root))
+      yield* ensureLocalStateExcluded(commonGitDir).pipe(Effect.mapError((failure) => error(failure.cause)))
       const copyManifest = yield* copyManifestForTurn(store, turn)
       const contestantSnapshot = {
         frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,

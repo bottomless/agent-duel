@@ -22,6 +22,7 @@ import { basename, dirname, join, resolve } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
+import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
@@ -552,6 +553,21 @@ const read = Effect.fn("ArenaGit.read")(function* (
 // Git prints `C:/` paths on Windows, where Node's are `C:\`; elsewhere the path stays as printed.
 const readRoot = Effect.fn("ArenaGit.readRoot")(function* (git: Git.Interface, cwd: string, operation: string) {
   return FSUtil.normalizePath(yield* read(git, cwd, operation, ["rev-parse", "--show-toplevel"]))
+})
+
+// Register the private root before status or snapshot discovery can see a previous launch's state.
+const prepareCanonicalScan = Effect.fnUntraced(function* (git: Git.Interface, directory: string) {
+  const [root, commonGitDir] = yield* Effect.all(
+    [
+      readRoot(git, directory, "find_canonical_root"),
+      read(git, directory, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
+    ],
+    { concurrency: "unbounded" },
+  )
+  yield* ensureLocalStateExcluded(commonGitDir).pipe(
+    Effect.mapError((error) => new OperationError("exclude_local_state", String(error.cause))),
+  )
+  return { root, commonGitDir }
 })
 
 const readBranch = Effect.fn("ArenaGit.readBranch")(function* (git: Git.Interface, root: string) {
@@ -3502,15 +3518,12 @@ const readWorkingTree = Effect.fn("ArenaGit.readWorkingTree")(function* (
 
 export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input: SnapshotBaseInput) {
   const git = yield* Git.Service
-  const root = yield* readRoot(git, input.canonical, "find_canonical_root")
+  const { root, commonGitDir } = yield* prepareCanonicalScan(git, input.canonical)
   // Asked at once, as `inspectCanonical` does, since the send waits on this under the repository
   // lock. The working tree is read beside the rest and kept only when the checkout has changes; a
   // failure surfaces in the order these were asked one by one, unmerged paths first.
   const asked = yield* Effect.all(
     {
-      commonGitDir: Effect.exit(
-        read(git, root, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      ),
       conflicts: Effect.exit(conflictPaths(git, root)),
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
@@ -3529,7 +3542,6 @@ export const snapshotBase = Effect.fn("ArenaGit.snapshotBase")(function* (input:
     },
     { concurrency: "unbounded" },
   )
-  const commonGitDir = yield* settled(asked.commonGitDir)
   const trunkConflicts = yield* settled(asked.conflicts)
   if (trunkConflicts.length > 0) {
     return yield* Effect.fail(
@@ -3986,16 +3998,13 @@ export const readCanonicalBranch = Effect.fn("ArenaGit.readCanonicalBranch")(fun
 
 export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function* (directory: string) {
   const git = yield* Git.Service
-  const root = yield* readRoot(git, directory, "find_canonical_root")
+  const { root, commonGitDir } = yield* prepareCanonicalScan(git, directory)
   // Given the root, every question is independent, and on Windows each is a process start of tens
   // of milliseconds, so they are asked at once. A failure still surfaces in the order they were
   // asked one by one. The index tree is read beside them and kept only when nothing is unmerged,
   // the one case where `write-tree` can answer.
   const asked = yield* Effect.all(
     {
-      commonGitDir: Effect.exit(
-        read(git, root, "read_common_git_dir", ["rev-parse", "--path-format=absolute", "--git-common-dir"]),
-      ),
       head: Effect.exit(read(git, root, "read_canonical_head", ["rev-parse", "--verify", "HEAD"])),
       branch: Effect.exit(readBranch(git, root)),
       status: Effect.exit(
@@ -4013,7 +4022,6 @@ export const inspectCanonical = Effect.fn("ArenaGit.inspectCanonical")(function*
     },
     { concurrency: "unbounded" },
   )
-  const commonGitDir = yield* settled(asked.commonGitDir)
   const head = yield* settled(asked.head)
   const branch = yield* settled(asked.branch)
   const status = yield* settled(asked.status)
