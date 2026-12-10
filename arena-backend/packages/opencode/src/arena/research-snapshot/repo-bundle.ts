@@ -343,11 +343,12 @@ async function fetchBundle(isolated: IsolatedRepository, bundle: string, expecte
   const refs = listed.filter((ref) => ref.name !== "HEAD")
   if (refsDigest(refs, head) !== expected) throw new SnapshotSkip("repo_changed", "the bundle does not hold its expected refs")
   await gitBytes(repository, "bundle_fetch", [
-    "-c", "fetch.fsckObjects=true", "fetch", "--quiet", "--no-tags", bundle,
+    // Historical trees can spell the same octal mode with leading zeros. Preserve their object IDs.
+    "-c", "fetch.fsckObjects=true", "-c", "fetch.fsck.zeroPaddedFilemode=warn", "fetch", "--quiet", "--no-tags", bundle,
     ...(refs.length ? ["+refs/*:refs/*"] : []),
     ...(head ? ["+HEAD:refs/agent-duel-frozen/HEAD"] : []),
   ], { env }).catch(() => {
-    throw new SnapshotSkip("unsafe_path", "the history bundle failed Git's object checks")
+    throw new SnapshotSkip("repo_invalid_bundle", "Git could not import and verify the history bundle")
   })
 }
 

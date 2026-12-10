@@ -926,7 +926,7 @@ export async function makePinnedRepoDelta(input: {
               pack = { ...output, objects }
               // This repository sees only the cloud donor's retained objects and this actual payload.
               const child = Bun.spawn(
-                ["git", ...repositoryArgs(verified.repository), "index-pack", "--stdin", "--fix-thin", "--strict"],
+                ["git", ...repositoryArgs(verified.repository), "index-pack", "--stdin", "--fix-thin", "--strict=zeroPaddedFilemode=warn"],
                 { env: verified.env, stdin: Bun.file(packFile), stdout: "ignore", stderr: "ignore" },
               )
               if ((await child.exited) !== 0) continue
