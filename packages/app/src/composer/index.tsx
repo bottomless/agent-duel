@@ -1661,8 +1661,6 @@ function ComposerContentImpl({
   const isCancellingAgent = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
-  // A battle applying its winner keeps the composer queueing, but the agent has no turn yet, so
-  // Stop and its shortcut wait for one. Cancelling now would reach an idle agent and do nothing.
   const isAgentRunning = hasActiveTurn || queueWhileBusy;
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
@@ -2504,6 +2502,8 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
+  // A battle applying its winner keeps the composer queueing, but the agent has no turn yet, so
+  // Stop and its shortcut wait for one. Cancelling now would reach an idle agent and do nothing.
   const submitLoadingPressHandler = hasActiveTurn ? handleCancelAgent : undefined;
   const sendErrorNode = useMemo(
     () =>
