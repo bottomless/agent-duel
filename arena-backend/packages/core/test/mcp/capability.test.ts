@@ -26,18 +26,18 @@ type Path = {
   readonly shared: boolean
   readonly events: boolean
 }
+// Agent Duel vendor patch: nothing is shared, whatever `pool` says (see `makeEntry` in mcp/index.ts). Upstream shares
+// remote servers by default and local servers that opt in.
 const paths: ReadonlyArray<Path> = [
   { transport: "Http", era: "modern", pool: false, shared: false, events: true },
-  { transport: "Http", era: "modern", pool: true, shared: true, events: true },
-  // Remote servers share by default.
-  { transport: "Http", era: "modern", pool: undefined, shared: true, events: true },
+  { transport: "Http", era: "modern", pool: true, shared: false, events: true },
+  { transport: "Http", era: "modern", pool: undefined, shared: false, events: true },
   { transport: "Http", era: "legacy", pool: false, shared: false, events: false },
   // A legacy server is never shared: each Location falls back to its own connection.
   { transport: "Http", era: "legacy", pool: true, shared: false, events: false },
   { transport: "Http", era: "legacy", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: false, shared: false, events: false },
-  { transport: "Stdio", era: "modern", pool: true, shared: true, events: false },
-  // Local servers share only when they opt in.
+  { transport: "Stdio", era: "modern", pool: true, shared: false, events: false },
   { transport: "Stdio", era: "modern", pool: undefined, shared: false, events: false },
   { transport: "Stdio", era: "legacy", pool: false, shared: false, events: false },
 ]

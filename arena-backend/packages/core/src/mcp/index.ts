@@ -906,10 +906,10 @@ export const layer = (options?: Options) =>
         // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
         // only Locations on the host share them, and only when they opt in. A server that uses an identity is never
         // shared: the same identity name can stand for another account elsewhere.
-        const pooled =
-          identity === undefined &&
-          config.protocol !== "legacy" &&
-          (config.type === "remote" ? config.pool !== false : config.pool === true && environment.local === true)
+        // Agent Duel vendor patch: never share. Both sides of a battle run in one engine, and a shared connection
+        // would carry one side's MCP session state into the other side and the user's other chats. Each Location
+        // gets its own connection, as before OpenCode 2.5, whatever a config's `pool` says.
+        const pooled = false
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>
             selectCredential(name, entry).pipe(

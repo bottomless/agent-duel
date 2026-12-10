@@ -94,7 +94,8 @@ describe("MCP pool keys", () => {
   })
 })
 
-describe("MCP pool", () => {
+// Agent Duel vendor patch: MCP connections are never shared (`makeEntry` in mcp/index.ts), so the pool goes unused.
+describe.skip("MCP pool", () => {
   it.live("shares one connection among Locations that configure a server alike, however they configure it", () =>
     Effect.gen(function* () {
       const server = yield* serve({ era: "modern" })

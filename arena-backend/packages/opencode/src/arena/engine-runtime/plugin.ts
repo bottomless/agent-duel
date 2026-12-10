@@ -231,8 +231,9 @@ function install(context: Context, options: InstalledOptions) {
       editor.namespace({ name: "opencode", description: "Tools for reading MCP resources." })
       // Keyed by namespace and name. Every `opencode.session` tool goes: since OpenCode 2.4 it holds rename and move,
       // and behind flags search, read and interrupt, which could reach the other side's session. MCP events only
-      // feed automations, which Agent Duel leaves off. Image and video generation run on whatever image or video
-      // model the user's own OpenCode sign-ins offer, billed to them, so neither is a contestant tool. `cd` and the
+      // feed automations, which Agent Duel leaves off. Image and video generation, and `classify` (OpenCode 2.5),
+      // run on whatever image, video or decision model the user's own OpenCode sign-ins or API keys offer, billed to
+      // them and outside the Arena proxy, so none is a contestant tool. `cd` and the
       // `machine` tools come with the `machines` flag, which a user's or project's OpenCode config can turn on; they
       // move a session's working directory or act on another computer, outside the side's worktree. The
       // `automation` tools come back when a config sets `automations: true`; a scheduled job runs outside the turn.
@@ -244,6 +245,7 @@ function install(context: Context, options: InstalledOptions) {
         "opencode/list_mcp_events",
         "/generate_image",
         "/generate_video",
+        "/classify",
         "/cd",
       ])
       for (const tool of editor.list()) {

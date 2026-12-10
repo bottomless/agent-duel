@@ -121,6 +121,7 @@ import { ModelsDevPlugin } from "./models-dev.js"
 import { McpCodeModeDefaultsPlugin } from "./mcp-codemode-defaults.js"
 import { ProviderPlugins } from "./provider.js"
 import { DynamicProviderPlugin } from "./provider/dynamic.js"
+import { GoogleAIPlanPlugin } from "./provider/google-ai-plan.js"
 import { OpencodePlugin } from "./provider/opencode.js"
 import { WebSearchPlugins } from "./websearch/index.js"
 import { SkillPlugin } from "./skill.js"
@@ -229,8 +230,9 @@ const pre = [
   ModelsDevPlugin,
   // Agent Duel vendor patch: no OpenCode Console. Every chat runs on Arena's models, but the engine shares the user's
   // own OpenCode data, so the Console plugin would send their OpenCode key to the Console every minute and could
-  // bring their organization's instructions, skills and policies into a battle.
-  ...ProviderPlugins.filter((plugin) => plugin !== OpencodePlugin),
+  // bring their organization's instructions, skills and policies into a battle. Nor the Google AI plan provider
+  // (always loaded since OpenCode 2.5): it signs in with the user's Google plan, which Arena never routes to.
+  ...ProviderPlugins.filter((plugin) => plugin !== OpencodePlugin && plugin !== GoogleAIPlanPlugin),
   ...WebSearchPlugins,
   PatchTool.Plugin,
   ...OptimizePlugin.Plugins,

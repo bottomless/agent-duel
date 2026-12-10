@@ -292,7 +292,8 @@ describe("MCP reconnect", () => {
     }),
   )
 
-  it.live("retains tools and instructions from a shared pool snapshot", () =>
+  // Agent Duel vendor patch: MCP connections are never shared (`makeEntry` in mcp/index.ts).
+  it.live.skip("retains tools and instructions from a shared pool snapshot", () =>
     Effect.gen(function* () {
       const tmp = yield* tmpdirScoped()
       const config = stdio({ era: "modern" }, { pool: true, pids: path.join(tmp.path, "pids"), cwd: DIRECTORIES[0] })
