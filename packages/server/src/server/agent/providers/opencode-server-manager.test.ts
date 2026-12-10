@@ -8,7 +8,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import pino, { type Logger } from "pino";
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { findExecutable } from "../../../executable-resolution/executable-resolution.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
@@ -603,6 +603,88 @@ describe("OpenCodeServerManager generations", () => {
     expect(second.server.port).toBe(4088);
     await first.release();
     await second.release();
+  });
+
+  describe("daemon shutdown", () => {
+    // Other tests in this file leave a process-wide instance behind; start and end without one.
+    const resetInstance = async () => {
+      await OpenCodeServerManager.shutdownInstance();
+      OpenCodeServerManager.reopenAfterShutdown();
+    };
+    beforeEach(resetInstance);
+    afterEach(resetInstance);
+
+    test("a caller waiting on the daemon's shutdown gets no new engine", async () => {
+      let resolveTermination: (() => void) | undefined;
+      const terminationReady = new Promise<void>((resolve) => {
+        resolveTermination = resolve;
+      });
+      const { manager, runtime } = createTestManager([4091, 4092], {
+        terminationGate: terminationReady,
+        singleton: true,
+      });
+
+      const first = await manager.acquireCurrent();
+      const shutdown = OpenCodeServerManager.shutdownInstance();
+      await runtime.settle();
+      // The activity poll or an apply asks again while the engine is still stopping.
+      const poll = expect(manager.acquireCurrent()).rejects.toThrow("daemon is shutting down");
+      const apply = expect(manager.acquireNew()).rejects.toThrow("daemon is shutting down");
+      resolveTermination?.();
+      await shutdown;
+
+      await poll;
+      await apply;
+      await expect(manager.acquireDedicated({ OPENROUTER_API_KEY: "sk-or-test" })).rejects.toThrow(
+        "daemon is shutting down",
+      );
+      // A caller that asks for the manager now gets the closed one, not a fresh one.
+      expect(OpenCodeServerManager.getInstance(createTestLogger())).toBe(manager);
+      await expect(manager.acquireCurrent()).rejects.toThrow("daemon is shutting down");
+      expect(runtime.spawnCalls).toHaveLength(1);
+      await first.release();
+    });
+
+    test("once providers release the engine during shutdown, it is not started again", async () => {
+      const { manager, runtime } = createTestManager([4093, 4094], { singleton: true });
+      const held = await manager.acquireCurrent();
+
+      OpenCodeServerManager.refuseNewStarts();
+      // An engine that is still running keeps serving callers until it stops.
+      const again = await manager.acquireCurrent();
+      expect(again.server.port).toBe(4093);
+      await again.release();
+      await held.release();
+
+      await expect(manager.acquireCurrent()).rejects.toThrow("daemon is shutting down");
+      expect(runtime.spawnCalls).toHaveLength(1);
+    });
+
+    test("a key or settings restart still starts a new engine", async () => {
+      const { manager, runtime } = createTestManager([4095, 4096], { singleton: true });
+      const first = await manager.acquireCurrent();
+      await first.release();
+
+      await OpenCodeServerManager.restartInstance();
+      const second = await manager.acquireCurrent();
+
+      expect(second.server.port).toBe(4096);
+      expect(runtime.spawnCalls).toHaveLength(2);
+      await second.release();
+    });
+
+    test("a daemon created after the shutdown gets a fresh manager", async () => {
+      const { manager } = createTestManager([4097], { singleton: true });
+      await OpenCodeServerManager.shutdownInstance();
+
+      OpenCodeServerManager.reopenAfterShutdown();
+      const next = createTestManager([4098], { singleton: true });
+
+      expect(next.manager).not.toBe(manager);
+      const acquisition = await next.manager.acquireCurrent();
+      expect(acquisition.server.port).toBe(4098);
+      await acquisition.release();
+    });
   });
 
   test("logs generation lifecycle transitions", async () => {
@@ -1520,6 +1602,8 @@ function createTestManager(
     portAllocator?: () => Promise<number>;
     terminationGate?: Promise<void>;
     logger?: Logger;
+    /** Build the process-wide instance, as the daemon does. */
+    singleton?: boolean;
   } = {},
 ): {
   manager: OpenCodeServerManager;
@@ -1532,22 +1616,25 @@ function createTestManager(
     includeStdin: options.includeStdin,
     terminationGate: options.terminationGate,
   });
+  const managerOptions = {
+    baseEnv: options.baseEnv,
+    managedProcesses: runtime.managedProcesses,
+    portAllocator: options.portAllocator ?? runtime.allocatePort,
+    resolveCommandPrefix: runtime.resolveCommandPrefix,
+    resolveHomeDir: () =>
+      opencodeHomeDir ?? path.join(os.tmpdir(), "agent-duel-opencode-server-manager-test"),
+    spawnServerProcess: runtime.spawnServerProcess,
+    terminateProcess: runtime.terminateProcess,
+    getArenaDaemonUrls:
+      options.getArenaDaemonUrls ??
+      (() => arenaDaemonUrls({ address: "127.0.0.1", family: "IPv4", port: 6768 })),
+    controlToken: options.controlToken,
+  };
+  const logger = options.logger ?? createTestLogger();
   return {
-    manager: new OpenCodeServerManager({
-      logger: options.logger ?? createTestLogger(),
-      baseEnv: options.baseEnv,
-      managedProcesses: runtime.managedProcesses,
-      portAllocator: options.portAllocator ?? runtime.allocatePort,
-      resolveCommandPrefix: runtime.resolveCommandPrefix,
-      resolveHomeDir: () =>
-        opencodeHomeDir ?? path.join(os.tmpdir(), "agent-duel-opencode-server-manager-test"),
-      spawnServerProcess: runtime.spawnServerProcess,
-      terminateProcess: runtime.terminateProcess,
-      getArenaDaemonUrls:
-        options.getArenaDaemonUrls ??
-        (() => arenaDaemonUrls({ address: "127.0.0.1", family: "IPv4", port: 6768 })),
-      controlToken: options.controlToken,
-    }),
+    manager: options.singleton
+      ? OpenCodeServerManager.getInstance(logger, undefined, managerOptions)
+      : new OpenCodeServerManager({ logger, ...managerOptions }),
     runtime,
   };
 }
