@@ -2715,6 +2715,17 @@ export const en = {
   sidebarCallout: {
     dismiss: "Dismiss",
   },
+  cloudSync: {
+    callout: {
+      title: "This project is in {{provider}}",
+      titleUnnamed: "This project is in a cloud-synced folder",
+      description:
+        "Battles write thousands of files that {{provider}} syncs, which can make them fail or run slowly. Move the project to a folder {{provider}} doesn't sync, such as {{folder}}, and open it from there.",
+      descriptionUnnamed:
+        "Battles write thousands of files that get synced, which can make them fail or run slowly. Move the project to a folder that isn't synced, such as {{folder}}, and open it from there.",
+      continueAnyway: "Continue anyway",
+    },
+  },
   agentPlugins: {
     description:
       "Skills, commands and MCP servers from the plugins you installed in Claude Code and Codex.",

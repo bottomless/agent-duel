@@ -2637,6 +2637,17 @@ export const zhCN: TranslationResources = {
   sidebarCallout: {
     dismiss: "关闭",
   },
+  cloudSync: {
+    callout: {
+      title: "此项目位于 {{provider}} 中",
+      titleUnnamed: "此项目位于云同步文件夹中",
+      description:
+        "对战会写入数千个文件，{{provider}} 会同步这些文件，可能导致对战失败或变慢。请将项目移到 {{provider}} 不同步的文件夹（例如 {{folder}}），然后从那里打开。",
+      descriptionUnnamed:
+        "对战会写入数千个文件，这些文件会被同步，可能导致对战失败或变慢。请将项目移到不同步的文件夹（例如 {{folder}}），然后从那里打开。",
+      continueAnyway: "仍然继续",
+    },
+  },
   agentPlugins: {
     description: "你在 Claude Code 和 Codex 中安装的插件提供的 skill、命令和 MCP 服务器。",
     callout: {

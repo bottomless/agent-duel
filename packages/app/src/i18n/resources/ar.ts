@@ -2675,6 +2675,17 @@ export const ar: TranslationResources = {
   sidebarCallout: {
     dismiss: "رفض",
   },
+  cloudSync: {
+    callout: {
+      title: "هذا المشروع موجود في {{provider}}",
+      titleUnnamed: "هذا المشروع موجود في مجلد متزامن مع السحابة",
+      description:
+        "تكتب المعارك آلاف الملفات التي يزامنها {{provider}}، مما قد يؤدي إلى فشلها أو بطئها. انقل المشروع إلى مجلد لا يزامنه {{provider}}، مثل {{folder}}، وافتحه من هناك.",
+      descriptionUnnamed:
+        "تكتب المعارك آلاف الملفات التي تتم مزامنتها، مما قد يؤدي إلى فشلها أو بطئها. انقل المشروع إلى مجلد غير متزامن، مثل {{folder}}، وافتحه من هناك.",
+      continueAnyway: "المتابعة على أي حال",
+    },
+  },
   agentPlugins: {
     description: "المهارات والأوامر وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex.",
     callout: {

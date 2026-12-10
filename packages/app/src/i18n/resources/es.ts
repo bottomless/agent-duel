@@ -2752,6 +2752,17 @@ export const es: TranslationResources = {
   sidebarCallout: {
     dismiss: "Despedir",
   },
+  cloudSync: {
+    callout: {
+      title: "Este proyecto está en {{provider}}",
+      titleUnnamed: "Este proyecto está en una carpeta sincronizada en la nube",
+      description:
+        "Las batallas escriben miles de archivos que {{provider}} sincroniza, lo que puede hacer que fallen o vayan lentas. Mueve el proyecto a una carpeta que {{provider}} no sincronice, como {{folder}}, y ábrelo desde allí.",
+      descriptionUnnamed:
+        "Las batallas escriben miles de archivos que se sincronizan, lo que puede hacer que fallen o vayan lentas. Mueve el proyecto a una carpeta que no se sincronice, como {{folder}}, y ábrelo desde allí.",
+      continueAnyway: "Continuar de todos modos",
+    },
+  },
   agentPlugins: {
     description:
       "Habilidades, comandos y servidores MCP de los plugins que instalaste en Claude Code y Codex.",

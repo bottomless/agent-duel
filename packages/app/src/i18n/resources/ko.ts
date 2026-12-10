@@ -2698,6 +2698,17 @@ export const ko: TranslationResources = {
   sidebarCallout: {
     dismiss: "닫기",
   },
+  cloudSync: {
+    callout: {
+      title: "이 프로젝트는 {{provider}}에 있습니다",
+      titleUnnamed: "이 프로젝트는 클라우드 동기화 폴더에 있습니다",
+      description:
+        "배틀은 수천 개의 파일을 쓰고 {{provider}}이(가) 이를 동기화하므로 실패하거나 느려질 수 있습니다. {{folder}}처럼 {{provider}}이(가) 동기화하지 않는 폴더로 프로젝트를 옮긴 뒤 거기서 여세요.",
+      descriptionUnnamed:
+        "배틀은 수천 개의 파일을 쓰고 이 파일들이 동기화되므로 실패하거나 느려질 수 있습니다. {{folder}}처럼 동기화되지 않는 폴더로 프로젝트를 옮긴 뒤 거기서 여세요.",
+      continueAnyway: "그래도 계속",
+    },
+  },
   agentPlugins: {
     description: "Claude Code와 Codex에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
     callout: {
