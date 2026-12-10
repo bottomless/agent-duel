@@ -325,6 +325,43 @@ describe("ArenaGit", () => {
     }),
   )
 
+  it.live("saves contestant edits when .agent-duel becomes ignored during the snapshot", () =>
+    Effect.gen(function* () {
+      const candidate = yield* scopedTmpdir({ git: true })
+      const cwd = candidate.path
+      const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+      yield* embeddedRepository(cwd, ".agent-duel", { "private.txt": "internal state" })
+      yield* Effect.promise(() => fs.writeFile(path.join(cwd, "answer.txt"), "contestant answer"))
+      const real = yield* Git.Service
+      // Deterministically install Arena's exclusion after discovery and before the real Git add.
+      let installed = false
+      const git: Git.Interface = {
+        ...real,
+        run: (args, opts) => {
+          if (installed || args[0] !== "add" || !args.includes(":(exclude,literal).agent-duel")) {
+            return real.run(args, opts)
+          }
+          installed = true
+          return Effect.promise(() => fs.appendFile(path.join(cwd, ".git/info/exclude"), "\n/.agent-duel/\n")).pipe(
+            Effect.andThen(real.run(args, opts)),
+          )
+        },
+      }
+      const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/ignored/a" }).pipe(
+        Effect.provideService(Git.Service, git),
+      )
+      expect(installed).toBe(true)
+      const entries = yield* Effect.promise(() =>
+        $`git ls-tree -r --name-only ${result.finalCommit}`.cwd(cwd).quiet().text(),
+      )
+      expect(entries.split("\n")).toContain("answer.txt")
+      expect(entries).not.toContain(".agent-duel")
+      const answer = yield* Effect.promise(() => $`git show ${result.finalCommit + ":answer.txt"}`.cwd(cwd).quiet().text())
+      expect(answer).toBe("contestant answer")
+      expect(yield* Effect.promise(() => fs.readFile(path.join(cwd, ".agent-duel/private.txt"), "utf8"))).toBe("internal state")
+    }),
+  )
+
   it.live("stops retrying a result snapshot whose files keep vanishing", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })

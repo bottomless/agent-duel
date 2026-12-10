@@ -3427,7 +3427,13 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
 const VANISHED_FILE = /(?:unable to stat '.*'|open\(".*"\)): No such file or directory/
 const SNAPSHOT_ATTEMPTS = 3
 
-const vanishedFile = (error: unknown) => error instanceof OperationError && VANISHED_FILE.test(error.message)
+// An embedded repo can become ignored between ls-files and add. Git rejects even an exclusion
+// pathspec naming it. Rebuild the scratch index with the current ignore rules before saving.
+const retrySnapshot = (error: unknown) =>
+  error instanceof OperationError &&
+  (VANISHED_FILE.test(error.message) ||
+    (error.operation === "stage_snapshot" &&
+      error.message.includes("The following paths are ignored by one of your .gitignore files:")))
 
 /**
  * The working tree as a tree object, and the untracked nested repositories in it. An embedded
@@ -3482,7 +3488,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
         Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
       ),
     ),
-    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: vanishedFile }),
+    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: retrySnapshot }),
   )
 })
 
