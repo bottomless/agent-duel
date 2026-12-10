@@ -277,8 +277,8 @@ export class OpenCodeV2Session implements AgentSession {
       },
       stream: (target, signal, userId) => api().stream(target, signal, userId),
       resolve: (userId) => api().resolve(userId),
-      singleAgentVote: (ratingId, vote, participantId) =>
-        api().singleAgentVote(ratingId, vote, participantId),
+      singleAgentVote: (ratingId, vote, participantId, token) =>
+        api().singleAgentVote(ratingId, vote, participantId, token),
       archive: (options) => api().archive(options),
       snapshot: (chatId) => api().snapshot(chatId),
       turn: (turnId) => api().turn(turnId),
@@ -289,13 +289,13 @@ export class OpenCodeV2Session implements AgentSession {
       interruptSteer: (runId, messageId) => api().interruptSteer(runId, messageId),
       discardSteer: (runId, messageIds) => api().discardSteer(runId, messageIds),
       retryBattle: (turnId) => api().retryBattle(turnId),
-      vote: (turnId, vote, participantId, acceptFailed) =>
-        api().vote(turnId, vote, participantId, acceptFailed),
+      vote: (turnId, vote, participantId, acceptFailed, token) =>
+        api().vote(turnId, vote, participantId, acceptFailed, token),
       recordReview: (turnId, events, participantId, ipAddress) =>
         api().recordReview(turnId, events, participantId, ipAddress),
       stop: (turnId) => api().stop(turnId),
-      resolveStop: (turnId, resolution, discardReason) =>
-        api().resolveStop(turnId, resolution, discardReason),
+      resolveStop: (turnId, resolution, discardReason, token) =>
+        api().resolveStop(turnId, resolution, discardReason, token),
       retryComparison: (turnId) => api().retryComparison(turnId),
       retryResolution: (turnId, mode, answers) => api().retryResolution(turnId, mode, answers),
       diff: (turnId) => api().diff(turnId),

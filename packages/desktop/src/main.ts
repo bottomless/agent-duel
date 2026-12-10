@@ -115,6 +115,8 @@ import {
 import { AgentNavigationInbox, parseAgentDeepLinkFromArgv } from "./agent-navigation.js";
 import { createAccountsReturnServer } from "./features/accounts-return.js";
 import { registerEncryptedStorageHandlers } from "./features/encrypted-storage.js";
+import { registerExtensionHandlers } from "./features/extension.js";
+import { isDebuggingAllowed, refuseDebuggersInRelease } from "./features/debugging.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
@@ -363,6 +365,7 @@ if (electronFlags) {
   }
   log.info("[electron-flags]", electronFlags);
 }
+refuseDebuggersInRelease();
 
 if (process.platform === "linux") {
   // Keep the desktop/dock identity independent of the wrapped Electron filename.
@@ -709,6 +712,7 @@ async function createWindow(
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
+      devTools: isDebuggingAllowed(),
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
@@ -1002,6 +1006,7 @@ async function bootstrap(): Promise<void> {
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
   registerEncryptedStorageHandlers();
+  registerExtensionHandlers();
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).

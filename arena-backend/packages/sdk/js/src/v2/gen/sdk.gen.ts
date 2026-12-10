@@ -1484,6 +1484,7 @@ export class SingleAgent extends HeyApiClient {
       ratingID?: string
       vote?: "up" | "down"
       participantID?: string
+      token?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1498,6 +1499,7 @@ export class SingleAgent extends HeyApiClient {
             { in: "body", key: "ratingID" },
             { in: "body", key: "vote" },
             { in: "body", key: "participantID" },
+            { in: "body", key: "token" },
           ],
         },
       ],
@@ -1925,6 +1927,7 @@ export class Turn extends HeyApiClient {
       workspace?: string
       vote?: "a" | "b" | "tie"
       participantID?: string
+      token?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1938,6 +1941,7 @@ export class Turn extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "vote" },
             { in: "body", key: "participantID" },
+            { in: "body", key: "token" },
           ],
         },
       ],

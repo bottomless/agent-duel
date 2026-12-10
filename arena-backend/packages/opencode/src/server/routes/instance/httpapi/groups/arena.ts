@@ -113,11 +113,15 @@ export const VotePayload = Schema.Struct({
   vote: Schema.Literals(["a", "b", "tie"]),
   participantID: Schema.optional(Schema.String),
   acceptFailed: Schema.optional(Schema.Boolean),
+  /** Opaque to the engine; passed to the reveal. */
+  token: Schema.optional(Schema.String),
 })
 export const SingleAgentVotePayload = Schema.Struct({
   ratingID: Schema.String,
   vote: Schema.Literals(["up", "down"]),
   participantID: Schema.optional(Schema.String),
+  /** Opaque to the engine; passed to the reveal. */
+  token: Schema.optional(Schema.String),
 })
 export const RetryResolutionPayload = Schema.Struct({
   /**
@@ -131,6 +135,8 @@ export const RetryResolutionPayload = Schema.Struct({
 export const StopResolutionPayload = Schema.Struct({
   resolution: Schema.Literals(["discard", "apply_a", "apply_b"]),
   discardReason: Schema.optional(Schema.Literals(DiscardReason)),
+  /** Opaque to the engine; passed to the reveal when a side is kept. */
+  token: Schema.optional(Schema.String),
 })
 export const PermissionReplyPayload = Schema.Struct({ response: PermissionV1.Reply })
 export const SeedWorktreePayload = Schema.Struct({

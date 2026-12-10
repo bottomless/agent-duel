@@ -79,6 +79,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
             ctx.payload.ratingID,
             ctx.payload.vote,
             ctx.payload.participantID,
+            ctx.payload.token,
           ),
         ),
       )
@@ -132,7 +133,15 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
         map(arena.reply(ctx.params.turnID, ctx.payload.prompt, ctx.payload.target, ctx.payload.attachments)),
       )
       .handle("vote", (ctx) =>
-        map(arena.vote(ctx.params.turnID, ctx.payload.vote, ctx.payload.participantID, ctx.payload.acceptFailed)),
+        map(
+          arena.vote(
+            ctx.params.turnID,
+            ctx.payload.vote,
+            ctx.payload.participantID,
+            ctx.payload.acceptFailed,
+            ctx.payload.token,
+          ),
+        ),
       )
       .handle("recordReview", (ctx) =>
         map(
@@ -145,7 +154,14 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("retryComparison", (ctx) => map(arena.retryComparison(ctx.params.turnID)))
       .handle("stop", (ctx) => map(arena.stop(ctx.params.turnID)))
       .handle("resolveStop", (ctx) =>
-        map(arena.resolveStop(ctx.params.turnID, ctx.payload.resolution, ctx.payload.discardReason)),
+        map(
+          arena.resolveStop(
+            ctx.params.turnID,
+            ctx.payload.resolution,
+            ctx.payload.discardReason,
+            ctx.payload.token,
+          ),
+        ),
       )
       .handle("inspectCheckout", (ctx) => map(arena.inspectCheckout(ctx.payload.root)))
       .handle("prepareCheckout", (ctx) =>

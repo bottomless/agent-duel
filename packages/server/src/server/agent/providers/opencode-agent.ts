@@ -4404,12 +4404,17 @@ class OpenCodeAgentSession implements AgentSession {
             userId ? `?userID=${encodeURIComponent(userId)}` : ""
           }`,
         ),
-      singleAgentVote: (ratingId, vote, participantId) =>
+      singleAgentVote: (ratingId, vote, participantId, token) =>
         this.arenaRequest(
           `/arena/sessions/${encodeURIComponent(this.sessionId)}/single-agent-vote`,
           {
             method: "POST",
-            body: { ratingID: ratingId, vote, participantID: participantId },
+            body: {
+              ratingID: ratingId,
+              vote,
+              participantID: participantId,
+              token,
+            },
           },
         ),
       archive: (options) =>
@@ -4448,10 +4453,15 @@ class OpenCodeAgentSession implements AgentSession {
             method: "POST",
           },
         ),
-      vote: (turnId, vote, participantId, acceptFailed) =>
+      vote: (turnId, vote, participantId, acceptFailed, token) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
           method: "POST",
-          body: { vote, participantID: participantId, ...(acceptFailed ? { acceptFailed } : {}) },
+          body: {
+            vote,
+            participantID: participantId,
+            ...(acceptFailed ? { acceptFailed } : {}),
+            token,
+          },
         }),
       recordReview: (turnId, events, participantId, ipAddress) =>
         this.arenaFetch(
@@ -4470,10 +4480,10 @@ class OpenCodeAgentSession implements AgentSession {
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop`, {
           method: "POST",
         }),
-      resolveStop: (turnId, resolution, discardReason) =>
+      resolveStop: (turnId, resolution, discardReason, token) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
           method: "POST",
-          body: { resolution, ...(discardReason ? { discardReason } : {}) },
+          body: { resolution, ...(discardReason ? { discardReason } : {}), token },
         }),
       retryComparison: (turnId) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, {

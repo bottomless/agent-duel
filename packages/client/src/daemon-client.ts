@@ -2890,6 +2890,15 @@ export class DaemonClient {
     return { configured: payload.configured };
   }
 
+  /** The control plane's page for a battle turn's or rating's buttons, or null where there is none. */
+  async arenaHostedButtonUrl(kind: "battle" | "single", scopeId: string): Promise<string | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.hosted_button.get.response">({
+        message: { type: "arena.hosted_button.get.request", kind, scopeId },
+      });
+    return payload.url;
+  }
+
   async arenaResolve(agentId: string): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.session.resolve.response">({
@@ -2902,10 +2911,17 @@ export class DaemonClient {
     agentId: string,
     ratingId: string,
     vote: ArenaSingleAgentVote,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.single_agent.vote.response">({
-        message: { type: "arena.single_agent.vote.request", agentId, ratingId, vote },
+        message: {
+          type: "arena.single_agent.vote.request",
+          agentId,
+          ratingId,
+          vote,
+          ...(token ? { token } : {}),
+        },
       });
     return payload.snapshot;
   }
@@ -3009,6 +3025,7 @@ export class DaemonClient {
     turnId: string,
     vote: ArenaVote,
     acceptFailed?: boolean,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.vote.response">({
       message: {
@@ -3017,6 +3034,7 @@ export class DaemonClient {
         turnId,
         vote,
         ...(acceptFailed ? { acceptFailed } : {}),
+        ...(token ? { token } : {}),
       },
       timeout: 120_000,
     });
@@ -3043,6 +3061,7 @@ export class DaemonClient {
     turnId: string,
     resolution: "discard" | "apply_a" | "apply_b",
     discardReason?: ArenaDiscardReason,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.resolve_stop.response">({
@@ -3052,6 +3071,7 @@ export class DaemonClient {
           turnId,
           resolution,
           ...(discardReason ? { discardReason } : {}),
+          ...(token ? { token } : {}),
         },
         timeout: 120_000,
       });

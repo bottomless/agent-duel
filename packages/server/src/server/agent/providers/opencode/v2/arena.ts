@@ -170,10 +170,15 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       snapshot(
         `/arena/sessions/${encodeURIComponent(options.sessionId)}${userId ? `?userID=${encodeURIComponent(userId)}` : ""}`,
       ),
-    singleAgentVote: (ratingID, vote, participantID) =>
+    singleAgentVote: (ratingID, vote, participantID, token) =>
       snapshot(`/arena/sessions/${encodeURIComponent(options.sessionId)}/single-agent-vote`, {
         method: "POST",
-        body: { ratingID, vote, participantID },
+        body: {
+          ratingID,
+          vote,
+          participantID,
+          token,
+        },
       }),
     archive: (archiveOptions) =>
       request(
@@ -212,10 +217,15 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       }),
     retryBattle: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry`, { method: "POST" }),
-    vote: (turnId, vote: ArenaVote, participantID, acceptFailed) =>
+    vote: (turnId, vote: ArenaVote, participantID, acceptFailed, token) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
         method: "POST",
-        body: { vote, participantID, ...(acceptFailed ? { acceptFailed } : {}) },
+        body: {
+          vote,
+          participantID,
+          ...(acceptFailed ? { acceptFailed } : {}),
+          token,
+        },
       }),
     recordReview: (turnId, events: readonly ArenaReviewEvent[], participantID, ipAddress) =>
       request(
@@ -228,10 +238,10 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       ),
     stop: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop`, { method: "POST" }),
-    resolveStop: (turnId, resolution, discardReason) =>
+    resolveStop: (turnId, resolution, discardReason, token) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
         method: "POST",
-        body: { resolution, ...(discardReason ? { discardReason } : {}) },
+        body: { resolution, ...(discardReason ? { discardReason } : {}), token },
       }),
     retryComparison: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, { method: "POST" }),
