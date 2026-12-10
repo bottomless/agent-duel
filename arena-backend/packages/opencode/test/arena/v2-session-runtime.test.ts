@@ -1161,7 +1161,14 @@ describe("Arena V2 native session storage", () => {
       yield* prompt.steer({
         sessionID: session.id,
         text: "STEER-TWO",
-        parts: [{ type: "file", url: "data:text/plain;base64,aGVsbG8=", filename: "note.txt" }],
+        parts: [
+          { type: "file", url: "data:text/plain;base64,aGVsbG8=", filename: "note.txt" },
+          {
+            type: "text",
+            text: "Uploaded file: a.txt",
+            metadata: { arenaAttachment: { label: "a.txt", kind: "file" } },
+          },
+        ],
         metadata: { [ARENA_SENT_AT]: 1_700_000_000_123 },
       })
       expect(yield* arena.messages({ sessionID: session.id })).toEqual([])
@@ -1183,6 +1190,13 @@ describe("Arena V2 native session storage", () => {
       const delivered = yield* arena.messages({ sessionID: session.id })
       expect(delivered.map((entry) => entry.info.id)).toEqual([two])
       expect(delivered[0]?.parts[0]).toMatchObject({ type: "text", text: "STEER-TWO" })
+      // The attachment keeps its label, so the thread shows a chip instead of the text the model reads.
+      for (const entry of [queued[1], delivered[0]])
+        expect(entry?.parts.at(-1)).toMatchObject({
+          type: "text",
+          text: "Uploaded file: a.txt",
+          metadata: { arenaAttachment: { label: "a.txt", kind: "file" } },
+        })
       // Core stamps the delivery time on the row; the thread shows when the user sent it.
       expect(delivered[0]?.info.time.created).toBe(1_700_000_000_123)
 

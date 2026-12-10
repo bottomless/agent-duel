@@ -14,7 +14,12 @@ import type {
 
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
-import { renderPromptAttachmentAsText } from "../../../prompt-attachments.js";
+import {
+  attachmentMetadata,
+  buildPromptInput,
+  withoutPrefix,
+  type PromptInput,
+} from "./attachments.js";
 
 import { usageFromV2 } from "./mapping.js";
 
@@ -221,7 +226,7 @@ export class SessionTurns {
     await this.stopping;
     if (this.options.signal.aborted) throw new Error("OpenCode session is closed");
     if (this.turn) throw new Error("OpenCode session already has an active turn");
-    const input = this.promptInput(prompt);
+    const input = buildPromptInput(prompt);
     let accept!: () => void;
     const submitted = new Promise<void>((resolve) => {
       accept = resolve;
@@ -234,7 +239,7 @@ export class SessionTurns {
   }
   private async submit(
     turn: Turn,
-    input: ReturnType<SessionTurns["promptInput"]>,
+    input: PromptInput,
     accept: () => void,
     options?: AgentRunOptions,
   ) {
@@ -454,7 +459,7 @@ export class SessionTurns {
     }
   }
   private async dispatch(
-    input: ReturnType<SessionTurns["promptInput"]>,
+    input: PromptInput,
     options?: AgentRunOptions,
     output?: ReturnType<typeof structuredOutput>,
   ) {
@@ -477,9 +482,12 @@ export class SessionTurns {
       });
       return;
     }
+    const { attachments, ...content } = input;
+    // A skill prompt drops the command from the front of the text.
+    const cut = selected && command?.[2] ? input.text.length - command[2].length : 0;
     await this.options.client().session.prompt({
       sessionID: this.options.id,
-      ...input,
+      ...content,
       ...(selected?.kind === "skill"
         ? {
             skills: [{ id: selected.name }],
@@ -487,35 +495,26 @@ export class SessionTurns {
           }
         : {}),
       metadata: {
+        ...attachmentMetadata(withoutPrefix(attachments, cut)),
         ...(options?.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
         ...(output ? { paseoOutputSchema: output.schema } : {}),
       },
     });
-  }
-  private promptInput(prompt: AgentPromptInput) {
-    if (typeof prompt === "string") return { text: prompt, files: [] };
-    const text: string[] = [];
-    const files: Array<{ uri: string }> = [];
-    for (const part of prompt) {
-      if (part.type === "text") text.push(part.text);
-      else if (part.type === "image")
-        files.push({ uri: `data:${part.mimeType};base64,${part.data}` });
-      else text.push(renderPromptAttachmentAsText(part));
-    }
-    return { text: text.join("\n"), files };
   }
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
+    const { attachments, ...content } = buildPromptInput(prompt);
     await this.options.client().session.prompt({
       sessionID: this.options.id,
-      ...this.promptInput(prompt),
+      ...content,
       delivery: "steer",
-      metadata: options.clientMessageId
-        ? { paseoClientMessageId: options.clientMessageId }
-        : undefined,
+      metadata: {
+        ...attachmentMetadata(attachments),
+        ...(options.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
+      },
     });
     if (options.clearPendingPermissions) await this.options.clearPermissions();
     return { status: "accepted" };

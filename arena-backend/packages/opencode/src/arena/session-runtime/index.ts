@@ -35,6 +35,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
+import { joinPrompt, replaceWords } from "./message-attachments"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
@@ -378,16 +379,6 @@ const partFiles = (parts: readonly ArenaPromptPart[] | undefined): PromptInput.P
       : [],
   )
 
-const partText = (parts: readonly ArenaPromptPart[] | undefined) =>
-  parts
-    ?.flatMap((part) => {
-      if (part.type === "text") return [part.text]
-      if (part.type === "subtask") return [`${part.description}\n${part.prompt}`]
-      if (part.type === "agent") return [`Continue with the ${part.name} agent.`]
-      return []
-    })
-    .join("\n\n")
-
 const formQuestion = (field: Form.Field): ArenaQuestion => {
   const header = field.title ?? field.key
   const question = field.description ? `${header}: ${field.description}` : header
@@ -417,11 +408,6 @@ const formRequest = (form: Form.Info): ArenaQuestionRequest => ({
   sessionID: String(form.sessionID),
   questions: form.fields.map(formQuestion),
 })
-
-const promptText = (input: ArenaPromptInput) =>
-  [input.text, partText(input.parts)]
-    .filter((value): value is string => value !== undefined && value.length > 0)
-    .join("\n\n")
 
 function replaceCanonicalPart(
   current: SessionMessage.AssistantContent,
@@ -707,7 +693,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           for (const part of parts) {
             const index = position(part)
             if (part.type === "text" && index === 0) {
-              next = { ...next, text: part.text }
+              next = { ...next, ...replaceWords(next.text, next.metadata, part.text) }
             } else if (part.type === "file" && index > 0) {
               const files = [...(next.files ?? [])]
               const comma = part.url.indexOf(",")
@@ -998,8 +984,10 @@ const promptLayer: Layer.Layer<
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.
     const admit = Effect.fn("ArenaSessionPrompt.admit")(function* (input: ArenaPromptInput, wake: boolean) {
+      const prompt = joinPrompt(input.text, input.parts)
       const metadata = {
         ...(input.metadata ?? {}),
+        ...prompt.metadata,
         ...(input.system !== undefined ? { arenaSystem: input.system } : {}),
       }
       const location = yield* directory.ref()
@@ -1032,7 +1020,7 @@ const promptLayer: Layer.Layer<
       yield* sessions.prompt({
         sessionID: input.sessionID,
         id: input.messageID ? currentMessageID(input.messageID) : undefined,
-        text: promptText(input),
+        text: prompt.text,
         files: [...(promptFiles(input.files) ?? []), ...(partFiles(input.parts) ?? [])],
         agents: input.agents,
         skills: input.skills,

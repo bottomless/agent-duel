@@ -1,7 +1,10 @@
 import { stat } from "node:fs/promises";
 import { basename, relative, resolve, sep } from "node:path";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import { renderPromptAttachmentAsText } from "../agent/prompt-attachments.js";
+import {
+  labeledPromptAttachment,
+  renderPromptAttachmentAsText,
+} from "../agent/prompt-attachments.js";
 
 /**
  * A battle attachment as the Arena engine takes it: pasted images as bytes, context rendered to
@@ -29,7 +32,7 @@ export async function buildArenaPromptAttachments(input: {
         ? uploadedFile(attachment, input.paseoHome)
         : Promise.resolve<ArenaPromptAttachment>({
             type: "text",
-            label: attachmentLabel(attachment),
+            label: labeledPromptAttachment(attachment).label,
             text: renderPromptAttachmentAsText(attachment),
           }),
     ),
@@ -55,18 +58,4 @@ async function uploadedFile(
   }
   const { size } = await stat(path);
   return { type: "file", path, name: attachment.fileName, mimeType: attachment.mimeType, size };
-}
-
-function attachmentLabel(attachment: Exclude<AgentAttachment, UploadedFile>): string {
-  switch (attachment.type) {
-    case "text":
-      return attachment.title?.trim() || "Text";
-    case "review":
-      return "Review comments";
-    case "forge_change_request":
-    case "github_pr":
-    case "forge_issue":
-    case "github_issue":
-      return `#${attachment.number} ${attachment.title}`;
-  }
 }
