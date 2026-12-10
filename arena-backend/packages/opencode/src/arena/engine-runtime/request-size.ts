@@ -196,7 +196,9 @@ function fixedBytes(message: Message, carriage: MediaCarriage) {
         return ""
       }
     }
-    if (key === "providerMetadata") return sentMetadata(this, value)
+    // Hooks see provider metadata as `providerMetadata`; a part rebuilt with the `@opencode/ai` constructors (as
+    // `replayToolCalls` and `reasoningContext` do) carries it as `native`, its name since OpenCode 2.5.
+    if (key === "providerMetadata" || key === "native") return sentMetadata(this, value)
     return value
   })
   return { wire: Buffer.byteLength(json) + wire + MEDIA_PART_BYTES, media }

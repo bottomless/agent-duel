@@ -143,7 +143,9 @@ function stripMedia(value: unknown): { readonly value: unknown; readonly media: 
   const result: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(source)) {
     // Sealed replay state is duplicated across parts, not model-visible prompt content.
-    if (["providerState", "providerResultState", "providerMetadata", "providerOptions"].includes(key)) continue
+    // `native` is the name `@opencode/ai` gives provider metadata and options since OpenCode 2.5.
+    if (["providerState", "providerResultState", "providerMetadata", "providerOptions", "native"].includes(key))
+      continue
     if (payload?.has(key)) continue
     if (key === "input" || key === "arguments" || (type === "json" && key === "value")) {
       result[key] = item
