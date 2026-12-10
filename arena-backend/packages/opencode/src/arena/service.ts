@@ -302,6 +302,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
+import { busySlotError, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -3490,8 +3491,19 @@ export const layer: Layer.Layer<
     /** Put a worktree nothing vouches for in the trash with its host, without asking git about either. */
     const retireSlot = Effect.fnUntraced(function* (chat: SlotOwner, directory: string) {
       yield* forgetSlot(directory)
-      // The folder's services go first: its MCP servers run inside it, and Windows cannot remove a
-      // directory a live process works in. Best effort, so a failed close never keeps the retire from running.
+      yield* releaseSlot(directory)
+      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(
+        Effect.mapError(error),
+        Effect.catch(explainBusySlot(directory)),
+      )
+    })
+
+    /**
+     * Stop what runs in a slot about to be cleared: Windows cannot remove a directory a live process
+     * works in. Its MCP servers go first, then anything a contestant left running there
+     * (`stopSlotLeftovers`). Best effort, so a failed stop never keeps the clear from running.
+     */
+    const releaseSlot = Effect.fnUntraced(function* (directory: string) {
       yield* instances
         .disposeDirectory(directory)
         .pipe(
@@ -3499,8 +3511,26 @@ export const layer: Layer.Layer<
             Effect.logWarning("Arena could not close a retired worktree's services", { directory, cause }),
           ),
         )
-      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(Effect.mapError(error))
+      const stopped = yield* Effect.tryPromise(() => stopSlotLeftovers(directory)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not stop what was left running in a worktree", { directory, cause }).pipe(
+            Effect.as([] as string[]),
+          ),
+        ),
+      )
+      if (stopped.length > 0) {
+        yield* Effect.logInfo("Arena stopped processes left running in a worktree", {
+          directory,
+          processes: stopped.join(", "),
+        })
+      }
     })
+
+    /** A slot that could not be cleared fails naming the programs working in it, if any. */
+    const explainBusySlot = (directory: string) => (failure: Error) =>
+      Effect.promise(() => slotHolderNames(directory)).pipe(
+        Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
+      )
 
     /**
      * Empty the trash a chat's worktrees, their hosts and discarded ignored roots are moved into.
@@ -4353,7 +4383,9 @@ export const layer: Layer.Layer<
       readonly baseTree: string
       readonly metadataFingerprint: string
     }) {
-      yield* forgetSlot(join(isolatedRoot(input.chat.repository.root), input.name))
+      const planned = join(isolatedRoot(input.chat.repository.root), input.name)
+      yield* forgetSlot(planned)
+      yield* releaseSlot(planned)
       const info = yield* inDirectory(
         input.chat.repository.root,
         worktrees.reclaimWorktreeInfo({
@@ -4363,7 +4395,7 @@ export const layer: Layer.Layer<
           freshHost: true,
           baseTree: input.baseTree,
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.mapError(error), Effect.catch(explainBusySlot(planned)))
       yield* forgetSlot(info.directory)
       yield* inDirectory(input.chat.repository.root, worktrees.attachAt(info, input.head, { reset: true })).pipe(
         Effect.mapError(error),

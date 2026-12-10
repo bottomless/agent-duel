@@ -68,6 +68,35 @@ export async function discardTree(target: string, trash = trashFor(target)): Pro
 }
 
 /**
+ * Empty a directory that cannot itself be moved, leaving it standing.
+ *
+ * Windows will not move or remove a directory a process works in, such as a terminal opened
+ * there or a server started there, but what is inside it moves like anything else. Everything
+ * goes into one grave, by rename. Returns the grave, which holds whatever moved, and whether the
+ * directory is empty now; undefined when it could not be read or the grave could not be made.
+ */
+export async function discardContents(
+  target: string,
+  trash = trashFor(target),
+): Promise<{ readonly grave: string; readonly emptied: boolean } | undefined> {
+  const entries = await readdir(target).catch(() => undefined)
+  if (!entries) return undefined
+  const grave = path.join(trash, `${path.basename(target)}-${randomUUID()}`)
+  const made = await mkdir(grave, { recursive: true }).then(
+    () => true,
+    () => false,
+  )
+  if (!made) return undefined
+  let emptied = true
+  for (const entry of entries) {
+    await rename(path.join(target, entry), path.join(grave, entry)).catch(() => {
+      emptied = false
+    })
+  }
+  return { grave, emptied }
+}
+
+/**
  * Finish deletions an earlier process did not, under one trash directory.
  *
  * Everything here is already detached from git and from any live path, so there is nothing

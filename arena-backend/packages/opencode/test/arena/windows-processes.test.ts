@@ -7,6 +7,7 @@ import path from "node:path"
 import { captureOwnedServices, SERVICE_OWNER_ENV, serviceOwnerID, stopOwnedServices } from "@/arena/services"
 import {
   commandListeners,
+  directoryHolders,
   groupListeners,
   groupMembers,
   isSessionShell,
@@ -16,7 +17,12 @@ import {
   type WindowsProcessRow,
 } from "@/arena/windows-processes"
 
-const row = (pid: number, ppid: number, created: number, extra: Partial<WindowsProcessRow> = {}): WindowsProcessRow => ({
+const row = (
+  pid: number,
+  ppid: number,
+  created: number,
+  extra: Partial<WindowsProcessRow> = {},
+): WindowsProcessRow => ({
   pid,
   ppid,
   created: BigInt(created),
@@ -134,13 +140,17 @@ describe("Windows process groups", () => {
   test("tells a terminal's shell from a one-shot shell command", () => {
     expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe --login -i" })).toBe(true)
     expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe -l -c "ls"' })).toBe(false)
-    expect(isSessionShell({ image: "powershell.exe", commandLine: "powershell.exe -NoProfile -Command ls" })).toBe(false)
+    expect(isSessionShell({ image: "powershell.exe", commandLine: "powershell.exe -NoProfile -Command ls" })).toBe(
+      false,
+    )
     expect(isSessionShell({ image: "cmd.exe", commandLine: "cmd.exe /c dir" })).toBe(false)
     expect(isSessionShell({ image: "cmd.exe", commandLine: "cmd.exe" })).toBe(true)
     expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe -l" })).toBe(true)
     expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe --rcfile init.sh -i" })).toBe(true)
     expect(isSessionShell({ image: "bash.exe", commandLine: "bash.exe -o vi" })).toBe(true)
-    expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe "/c/Program Files/nodejs/npm" start' })).toBe(false)
+    expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe "/c/Program Files/nodejs/npm" start' })).toBe(
+      false,
+    )
     expect(isSessionShell({ image: "sh.exe", commandLine: "sh.exe -e ./build.sh" })).toBe(false)
     expect(isSessionShell({ image: "bash.exe", commandLine: 'bash.exe -lc "npm run dev"' })).toBe(false)
     expect(isSessionShell({ image: "node.exe", commandLine: "node.exe" })).toBe(false)
@@ -154,6 +164,36 @@ describe("Windows process groups", () => {
       "3000",
     ])
     expect(splitWindowsCommandLine('a "b c" d\\"e "f\\\\"')).toEqual(["a", "b c", 'd"e', "f\\"])
+  })
+})
+
+describe("directoryHolders", () => {
+  // explorer(1) > app(2) > daemon(3) > engine(10), with the engine's MCP server(11); two contestant
+  // servers(30, 31) whose shell exited; the user's terminals(40, 42) and an editor(41) in a sibling.
+  const slot = String.raw`C:\repo\.agent-duel\worktrees\0123456789abcdef\generation-2-a`
+  const rows = [
+    row(1, 0, 1, { image: "explorer.exe" }),
+    row(2, 1, 2, { image: "Agent Duel.exe" }),
+    row(3, 2, 3, { cwd: slot }),
+    row(10, 3, 4, { image: "agent-duel-arena.exe", cwd: String.raw`C:\repo` }),
+    row(11, 10, 5, { image: "mcp.exe", cwd: `${slot}\\` }),
+    row(30, 29, 6, { cwd: slot.toUpperCase(), commandID: "cmd-1" }),
+    row(31, 29, 7, { cwd: `${slot}\\web`, ownerID: "a".repeat(64) }),
+    row(40, 1, 8, { image: "WindowsTerminal.exe", cwd: `${slot}\\src` }),
+    row(41, 1, 9, { image: "Code.exe", cwd: `${slot}-other` }),
+    row(42, 1, 10, { image: "pwsh.exe", cwd: slot }),
+  ]
+
+  test("parts the Arena's own processes in a directory from everyone else's", () => {
+    const { leftovers, others } = directoryHolders(rows, slot, 10)
+    expect(leftovers.map((item) => item.pid).toSorted()).toEqual([11, 30, 31])
+    // A sibling whose name starts the same is not inside, and the daemon above the engine is never listed.
+    expect(others.map((item) => item.pid)).toEqual([40, 42])
+  })
+
+  test("a pid the engine's child once had, now a younger stranger's, is not the engine's", () => {
+    const reused = [...rows.filter((item) => item.pid !== 11), row(11, 10, 1, { image: "notepad.exe", cwd: slot })]
+    expect(directoryHolders(reused, slot, 10).others.map((item) => item.pid)).toContain(11)
   })
 })
 

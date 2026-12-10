@@ -19,7 +19,14 @@ import {
   staleTemporaryPacks,
 } from "./git-state"
 import { renameRetrying } from "../util/rename-retry"
-import { discardTree, removeTree, sweepTrash as sweepTrashDir, TRASH_DIRNAME, trashFor } from "../util/discard-tree"
+import {
+  discardContents,
+  discardTree,
+  removeTree,
+  sweepTrash as sweepTrashDir,
+  TRASH_DIRNAME,
+  trashFor,
+} from "../util/discard-tree"
 import { GlobalBus } from "@/bus/global"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
@@ -1178,6 +1185,39 @@ export const layer: Layer.Layer<
       if (!(yield* discardDirectory(target))) yield* cleanDirectory(target)
     })
 
+    /**
+     * Clear a worktree's own directory for a tree at the same path, which `git worktree add`
+     * accepts empty. Out of the way by rename when it can be. On Windows a process working in
+     * the directory itself, like a terminal opened there or a server a contestant left, keeps
+     * the directory from being moved or removed, but not what is in it: the contents go to the
+     * trash and the empty directory stays. Deleted in place when even that fails.
+     */
+    const vacateDirectory = Effect.fnUntraced(function* (target: string) {
+      if (!(yield* present(target))) return
+      if (yield* discardDirectory(target)) return
+      if (process.platform === "win32" && (yield* emptyDirectory(target))) return
+      yield* cleanDirectory(target)
+    })
+
+    /** Move everything out of a directory that stays; true when nothing is left in it. */
+    const emptyDirectory = Effect.fnUntraced(function* (target: string) {
+      const found = yield* Effect.promise(() => lstat(target).catch(() => undefined))
+      if (!found?.isDirectory()) return false
+      yield* realTrash(trashFor(target))
+      const moved = yield* Effect.promise(() => discardContents(target))
+      if (!moved) return false
+      yield* cleanDirectory(moved.grave).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("worktree discard could not delete", { directory: moved.grave, cause }),
+        ),
+        Effect.forkIn(scope),
+      )
+      if (moved.emptied) {
+        yield* Effect.logInfo("worktree directory emptied in place: a process works in it", { directory: target })
+      }
+      return moved.emptied
+    })
+
     /** Shared by both removal paths, which differ only in how the directory went. */
     const deleteBranch = Effect.fnUntraced(function* (
       entry: { readonly branch?: string },
@@ -1354,15 +1394,17 @@ export const layer: Layer.Layer<
           // Renamed out of the way rather than unlinked here: reclaiming is the first thing a
           // turn does, so the caller is a user waiting on a prompt, and the tree being cleared
           // is the previous turn's — a hundred thousand files they have no reason to wait for.
-          if (!(yield* discardDirectory(entry.path))) {
+          // A directory a process works in stays, emptied; the prune below drops its registration.
+          const cleared =
+            (yield* discardDirectory(entry.path)) ||
+            (process.platform === "win32" && (yield* emptyDirectory(entry.path)))
+          if (!cleared) {
             yield* git(["worktree", "remove", "--force", entry.path], { cwd: repo })
           }
         }
       }
 
-      if (yield* fs.exists(directory).pipe(Effect.orDie)) {
-        if (!(yield* discardDirectory(directory))) yield* cleanDirectory(directory)
-      }
+      yield* vacateDirectory(directory)
       yield* git(["worktree", "prune"], { cwd: repo })
       if (host) yield* git(["worktree", "prune"], { cwd: ctx.worktree })
       yield* unregister(directory, key)
@@ -1773,7 +1815,8 @@ export const layer: Layer.Layer<
      *
      * For a worktree nothing vouches for: a crash leftover, a tree whose `.git` link a
      * contestant broke, a host without its tree. Both go to the trash by rename and are
-     * deleted in the background; only what cannot be renamed is deleted in place.
+     * deleted in the background; only what cannot be renamed is deleted in place. A worktree
+     * directory a process works in on Windows stays behind, emptied (`vacateDirectory`).
      */
     const retire = Effect.fn("Worktree.retire")(function* (directory: string) {
       const target = pathSvc.resolve(directory)
@@ -1786,7 +1829,7 @@ export const layer: Layer.Layer<
       yield* store.disposeDirectory(directory)
       yield* stopFsmonitor(target)
       const host = hostRepoPath(target)
-      yield* discardEntry(target)
+      yield* vacateDirectory(target)
       yield* discardEntry(host)
       yield* discardEntry(`${host}.partial`)
       yield* unregister(directory, key)
