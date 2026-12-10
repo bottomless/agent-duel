@@ -183,6 +183,25 @@ describe("Arena fork on native sessions", () => {
     expect((await fork({}, [], false, native)).canonical).toEqual([expect.objectContaining({ type: "user" })])
     expect(JSON.stringify(native)).toBe(before)
   })
+  test("keeps the note of the copy's own move into a worktree under the repository", async () => {
+    // Since OpenCode 2.5 an idle session's move writes its note at once, so the copy already holds it.
+    const worktree = "/repo/.agent-duel/worktrees/abc/generation-2-a"
+    const note = Schema.decodeUnknownSync(SessionMessage.LocationSwitched)({
+      id: "msg_13",
+      type: "location-switched",
+      location: { directory: worktree },
+      previous: { location: { directory: "/repo" } },
+      time: { created: 0 },
+    })
+    const result = await fork({ destination: worktree, roots: { canonical: "/repo", worktree } }, [], false, note)
+    expect(result.canonical.filter((message) => (message as { type?: string }).type === "location-switched")).toEqual(
+      [],
+    )
+    // An older note that names the repository is still localized, as before.
+    const older = { ...note, location: { directory: "/repo/src" } }
+    const localized = await fork({ destination: worktree, roots: { canonical: "/repo", worktree } }, [], false, older)
+    expect(localized.canonical.at(-1)).toMatchObject({ location: { directory: `${worktree}/src` } })
+  })
   test("keeps battle prompts and output while retargeting executable paths", async () => {
     const result = await fork({ pathMode: "transcript" }, [
       text("Keep /repo/src/index.ts exactly"),

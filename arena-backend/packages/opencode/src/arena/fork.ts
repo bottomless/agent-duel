@@ -140,6 +140,7 @@ export const forkSessionInto = Effect.fn("ArenaFork.forkSessionInto")(function* 
   // rewrite changed is written, since each write re-encodes the whole message.
   const canonicalMessages = yield* sessions.canonicalMessages(forked.id)
   const transformed = canonicalMessages.map((message) => {
+    if (namesWorktree(message, roots.worktree)) return message
     const localized = localizeEmbeddedPaths(input.expireReasoning ? expireCopiedReasoning(message) : message, roots)
     // A user's prompt is input, not generated transcript text.  Keep its exact bytes while
     // still localizing file attachments and any other embedded paths.
@@ -189,6 +190,18 @@ export const forkSessionInto = Effect.fn("ArenaFork.forkSessionInto")(function* 
   yield* sessions.updateParts(changed, bases)
   return forked
 })
+
+/**
+ * Since OpenCode 2.5 an idle session applies a move at once, so the note of the copy's own move is already
+ * in the copy, naming the worktree. A worktree sits under the canonical root, so localizing that note
+ * would nest its path (`<worktree>/.agent-duel/worktrees/…`) and tell the contestant a folder that does
+ * not exist. Older notes still name canonical paths and are localized like everything else.
+ */
+function namesWorktree(message: SessionMessage.Info, worktree: string) {
+  if (message.type !== "location-switched") return false
+  const relative = path.relative(worktree, message.location.directory)
+  return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative))
+}
 
 /**
  * Deep equality that stops at the first shared reference, which most of a rewritten part keeps. A key
