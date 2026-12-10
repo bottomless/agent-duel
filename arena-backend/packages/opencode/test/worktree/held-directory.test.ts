@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
 import { $ } from "bun"
 import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, readdirSync, renameSync } from "node:fs"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { existsSync, readdirSync, renameSync, symlinkSync } from "node:fs"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect } from "effect"
@@ -24,6 +24,27 @@ async function release(holder: ChildProcess) {
   const exited = new Promise((resolve) => holder.once("exit", resolve))
   holder.kill()
   await exited
+}
+
+async function gitCheckout() {
+  const checkout = await mkdtemp(path.join(tmpdir(), "held-worktree-")).then(realpath)
+  await $`git init -q`.cwd(checkout).quiet()
+  await $`git config user.email arena@example.test`.cwd(checkout).quiet()
+  await $`git config user.name Arena`.cwd(checkout).quiet()
+  await writeFile(path.join(checkout, "README.md"), "arena\n")
+  await $`git add README.md`.cwd(checkout).quiet()
+  await $`git commit -qm initial`.cwd(checkout).quiet()
+  return checkout
+}
+
+/** Until the background deletion of everything moved to `trash` is done. */
+async function trashEmptied(trash: string) {
+  const deadline = Date.now() + 20_000
+  while (Date.now() < deadline) {
+    if (!existsSync(trash) || readdirSync(trash).length === 0) return
+    await new Promise((resolve) => setTimeout(resolve, 200))
+  }
+  throw new Error(`trash not emptied: ${readdirSync(trash).join(", ")}`)
 }
 
 describe.skipIf(process.platform !== "win32")("a worktree directory a process works in", () => {
@@ -72,4 +93,56 @@ describe.skipIf(process.platform !== "win32")("a worktree directory a process wo
       expect(existsSync(path.join(third.directory, ".git"))).toBe(true)
     }).pipe(Effect.scoped, Effect.provide(layer), Effect.runPromise)
   }, 60_000)
+
+  // Emptying lists and moves what is inside a slot. A link must be moved or removed as a link,
+  // never followed into the user's files.
+  test("is emptied without reaching through a junction, inside the slot or in its place", async () => {
+    const layer = LayerNode.compile(LayerNode.group([Worktree.node, InstanceStore.node]), {
+      replacements: [InstanceStore.locationServiceMapNode.replace(buildLocationServiceMap())],
+    })
+    await Effect.gen(function* () {
+      const checkout = yield* Effect.acquireRelease(
+        Effect.promise(() => gitCheckout()),
+        (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+      )
+      const outside = yield* Effect.acquireRelease(
+        Effect.promise(() => mkdtemp(path.join(tmpdir(), "users-project-")).then(realpath)),
+        (directory) => Effect.promise(() => rm(directory, { recursive: true, force: true })),
+      )
+      yield* Effect.promise(() => mkdir(path.join(outside, "src")))
+      yield* Effect.promise(() => writeFile(path.join(outside, "src", "keep.txt"), "mine\n"))
+      yield* Effect.promise(() => writeFile(path.join(outside, "keep.txt"), "mine\n"))
+      const store = yield* InstanceStore.Service
+      const worktrees = yield* Worktree.Service
+      const inCheckout = <A, E, R>(effect: Effect.Effect<A, E, R>) => store.provide({ directory: checkout }, effect)
+      const reclaim = (name: string) =>
+        inCheckout(worktrees.reclaimWorktreeInfo({ name, isolated: true, freshHost: true }))
+      const untouched = async () => {
+        expect(await readFile(path.join(outside, "keep.txt"), "utf8")).toBe("mine\n")
+        expect(await readFile(path.join(outside, "src", "keep.txt"), "utf8")).toBe("mine\n")
+      }
+
+      // A held slot with a junction to the user's project inside it.
+      const first = yield* reclaim("generation-1-a")
+      yield* inCheckout(worktrees.attachAt(first, "HEAD", { reset: true }))
+      symlinkSync(outside, path.join(first.directory, "linked"), "junction")
+      const holder = yield* Effect.promise(() => hold(first.directory))
+      yield* Effect.addFinalizer(() => Effect.promise(() => release(holder)))
+      const second = yield* reclaim("generation-1-a")
+      expect(readdirSync(second.directory)).toEqual([])
+      yield* Effect.promise(() => trashEmptied(path.join(path.dirname(second.directory), ".trash")))
+      yield* Effect.promise(untouched)
+
+      // A junction to the user's project standing where the next slot goes.
+      const slot = path.join(path.dirname(first.directory), "generation-2-a")
+      symlinkSync(outside, slot, "junction")
+      const third = yield* reclaim("generation-2-a")
+      expect(third.directory).toBe(slot)
+      yield* inCheckout(worktrees.attachAt(third, "HEAD", { reset: true }))
+      expect(existsSync(path.join(slot, ".git"))).toBe(true)
+      expect(existsSync(path.join(slot, "keep.txt"))).toBe(false)
+      yield* Effect.promise(() => trashEmptied(path.join(path.dirname(slot), ".trash")))
+      yield* Effect.promise(untouched)
+    }).pipe(Effect.scoped, Effect.provide(layer), Effect.runPromise)
+  }, 90_000)
 })

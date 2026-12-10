@@ -539,19 +539,36 @@ export async function terminateWindowsGroup(group: number) {
   await terminateWindowsProcesses(groupMembers(await readWindowsProcesses(), group))
 }
 
-/** Terminate each process by pid. One that exits first is what was asked for. */
-export async function terminateWindowsProcesses(pids: readonly number[]) {
+/**
+ * Terminate each process by pid. One that exits first is what was asked for. A target given with
+ * its start time is stopped only if the pid still names that process: between the read that chose
+ * it and this call it may have exited, and Windows may have handed its pid to another program.
+ */
+export async function terminateWindowsProcesses(
+  targets: readonly (number | { readonly pid: number; readonly created: bigint })[],
+) {
   const w = await api()
   if (!w) throw new Error("the Win32 API is unavailable")
   const k = w.kernel32
-  for (const pid of pids) {
-    const handle = k.OpenProcess(PROCESS_TERMINATE, 0, pid)
+  for (const target of targets) {
+    const pid = typeof target === "number" ? target : target.pid
+    const expected = typeof target === "number" ? undefined : target.created
+    const handle = k.OpenProcess(
+      expected === undefined ? PROCESS_TERMINATE : PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+      0,
+      pid,
+    )
     if (!handle) {
       const error = k.GetLastError()
       if (error === ERROR_INVALID_PARAMETER) continue
       throw new Error(`cannot open process ${pid} to stop it (Win32 error ${error})`)
     }
     try {
+      if (expected !== undefined) {
+        const times = new BigUint64Array(4)
+        const read = k.GetProcessTimes(handle, times.subarray(0, 1), times.subarray(1, 2), times.subarray(2, 3), times.subarray(3, 4))
+        if (expected === 0n || !read || times[0] !== expected) continue
+      }
       if (!k.TerminateProcess(handle, 1)) {
         const error = k.GetLastError()
         // Access is denied to a process that is already exiting.

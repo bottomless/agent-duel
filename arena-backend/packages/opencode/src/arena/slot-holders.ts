@@ -19,7 +19,7 @@ const LEFTOVER_EXIT_POLL_MS = 100
 export type SlotHolderSystem = {
   readonly platform: NodeJS.Platform
   readonly read: () => Promise<readonly WindowsProcessRow[]>
-  readonly terminate: (pids: readonly number[]) => Promise<void>
+  readonly terminate: (targets: readonly { readonly pid: number; readonly created: bigint }[]) => Promise<void>
   readonly sleep: (ms: number) => Promise<void>
 }
 
@@ -42,7 +42,7 @@ export async function stopSlotLeftovers(directory: string, system: SlotHolderSys
   if (!(await lstat(directory).catch(() => undefined))) return []
   const { leftovers } = directoryHolders(await system.read(), directory)
   if (leftovers.length === 0) return []
-  await system.terminate(leftovers.map((row) => row.pid))
+  await system.terminate(leftovers.map((row) => ({ pid: row.pid, created: row.created })))
   // TerminateProcess returns before the process is gone, and the directory is held until it is.
   const stopped = new Map(leftovers.map((row) => [row.pid, row.created]))
   const deadline = Date.now() + LEFTOVER_EXIT_WAIT_MS

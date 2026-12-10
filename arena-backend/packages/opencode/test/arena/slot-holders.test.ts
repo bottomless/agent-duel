@@ -45,8 +45,8 @@ function fakeSystem(rows: WindowsProcessRow[], exitAfter = 1) {
       if (terminated.length > 0 && --exitAfter < 0) left = left.filter((item) => !terminated.includes(item.pid))
       return left
     },
-    terminate: async (pids) => {
-      terminated.push(...pids)
+    terminate: async (targets) => {
+      terminated.push(...targets.map((target) => target.pid))
     },
     sleep: async () => {},
   }

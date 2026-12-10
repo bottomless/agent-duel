@@ -1199,10 +1199,15 @@ export const layer: Layer.Layer<
       yield* cleanDirectory(target)
     })
 
-    /** Move everything out of a directory that stays; true when nothing is left in it. */
+    /**
+     * Move everything out of a directory that stays; true when nothing is left in it. Only a
+     * directory itself, not a link to one, and only a slot under the checkout's isolated root:
+     * this lists and moves what is inside, so a wrong path here would empty someone's files.
+     */
     const emptyDirectory = Effect.fnUntraced(function* (target: string) {
       const found = yield* Effect.promise(() => lstat(target).catch(() => undefined))
       if (!found?.isDirectory()) return false
+      if (!(yield* insideIsolatedRoot(target))) return false
       yield* realTrash(trashFor(target))
       const moved = yield* Effect.promise(() => discardContents(target))
       if (!moved) return false
