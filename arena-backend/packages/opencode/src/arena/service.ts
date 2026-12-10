@@ -11301,6 +11301,10 @@ export const layer: Layer.Layer<
         chats,
         (chat) =>
           Effect.gen(function* () {
+            // An earlier pass that failed on another chat left this chat's apply running. It owns the
+            // chat until it ends, cleanup included: a second recovery would reset the checkout under
+            // it, apply again, or clear the warm pair it is preparing.
+            if (backgroundApplies.has(chat._id)) return
             // An archive the previous process did not finish leaves worktrees or trash in the pool.
             // In the background: nothing waits on an archived chat, and recovery gates every call.
             if (chat.status === "archived") {
@@ -11470,8 +11474,14 @@ export const layer: Layer.Layer<
               ).pipe(Effect.mapError(error))
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
+              // In the background, as after a vote: recovery gates every call, so applying here left
+              // the reopened chat with nothing of its battle until the apply finished.
               if (claimed.claimed) {
-                yield* promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true)
+                yield* applyInBackground(
+                  store,
+                  turn,
+                  promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true),
+                )
               }
               return
             }
@@ -12150,33 +12160,43 @@ export const layer: Layer.Layer<
       }
     })
 
+    // Chats whose apply runs in the background in this process, from before the fork until it ends.
+    const backgroundApplies = new Set<string>()
     /**
      * Runs a resolution's apply after the request has been answered. On a large checkout the plan
      * and the write take minutes, longer than a client waits for an answer, so the caller answers
      * with the turn already `applying` and the battle card follows the rest. A failure the apply
      * did not record itself still parks the turn, so it never stays in a working state.
      */
-    const applyInBackground = (store: Store, turnID: string, application: Effect.Effect<unknown, Error>) =>
-      application.pipe(
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const current = yield* promise(() => store.turn(turnID))
-            if (current?.state === "applying") {
-              yield* promise(() =>
-                store.updateTurn(turnID, {
-                  gitApplication: { state: "failed", reason: Cause.pretty(cause) },
-                }),
-              )
-              yield* promise(() => store.transitionTurn(turnID, "application_failed"))
-            }
-            if (current?.state === "canonicalizing") {
-              yield* promise(() => store.transitionTurn(turnID, "canonicalization_failed"))
-            }
-            yield* Effect.logError("Arena background application failed", { turnID, cause })
-          }),
-        ),
-        Effect.forkIn(scope),
-      )
+    const applyInBackground = (
+      store: Store,
+      { _id: turnID, chatID }: Pick<TurnDocument, "_id" | "chatID">,
+      application: Effect.Effect<unknown, Error>,
+    ) =>
+      Effect.suspend(() => {
+        backgroundApplies.add(chatID)
+        return application.pipe(
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              const current = yield* promise(() => store.turn(turnID))
+              if (current?.state === "applying") {
+                yield* promise(() =>
+                  store.updateTurn(turnID, {
+                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                  }),
+                )
+                yield* promise(() => store.transitionTurn(turnID, "application_failed"))
+              }
+              if (current?.state === "canonicalizing") {
+                yield* promise(() => store.transitionTurn(turnID, "canonicalization_failed"))
+              }
+              yield* Effect.logError("Arena background application failed", { turnID, cause })
+            }),
+          ),
+          Effect.ensuring(Effect.sync(() => backgroundApplies.delete(chatID))),
+          Effect.forkIn(scope),
+        )
+      })
 
     const promoteImpl = Effect.fn("Arena.promote")(function* (
       store: Store,
@@ -12229,7 +12249,7 @@ export const layer: Layer.Layer<
         const acknowledged = yield* respond(store, turn.chatID)
         yield* applyInBackground(
           store,
-          turn._id,
+          turn,
           promote(store, recorded.turn, side, resolution, vote, true, rawParticipantID),
         )
         return acknowledged
@@ -12916,7 +12936,7 @@ export const layer: Layer.Layer<
       const acknowledged = yield* respond(store, turn.chatID)
       yield* applyInBackground(
         store,
-        turn._id,
+        turn,
         promote(
           store,
           reviewAnswers ? { ...turn, reviewAnswers } : turn,
