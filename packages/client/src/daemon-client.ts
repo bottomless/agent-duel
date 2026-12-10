@@ -47,6 +47,7 @@ import type {
   ArenaComparisonFileDiff,
   ArenaEnvironmentStatus,
   ArenaEnvironmentTrim,
+  ArenaProjectCloudSync,
   ArenaReplyTarget,
   ArenaSingleAgentVote,
   ArenaReviewEvent,
@@ -4308,6 +4309,19 @@ export class DaemonClient {
       });
     if (!payload.status) throw new Error(payload.error ?? "Storage status is unavailable");
     return payload.status;
+  }
+
+  /** The cloud sync client that syncs a project's folder, or null when none does. */
+  async getArenaProjectCloudSync(
+    cwd: string,
+    requestId?: string,
+  ): Promise<ArenaProjectCloudSync | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.project.get_cloud_sync.response">({
+        requestId,
+        message: { type: "arena.project.get_cloud_sync.request", cwd },
+      });
+    return payload.cloudSync;
   }
 
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {

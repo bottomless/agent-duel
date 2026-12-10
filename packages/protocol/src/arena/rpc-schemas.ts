@@ -1047,7 +1047,30 @@ export const ArenaEnvironmentsGetStatusResponseSchema = z.object({
   }),
 });
 
+/** A project whose folder a cloud sync client syncs, on Windows; battles there fail or run slowly. */
+export const ArenaProjectCloudSyncSchema = z.object({
+  /** What the sync client calls itself (`OneDrive - Personal`); null when it names nothing. */
+  provider: z.string().nullable(),
+  /** A folder on the daemon's computer to suggest moving the project into. */
+  suggestedFolder: z.string(),
+});
+export const ArenaProjectGetCloudSyncRequestSchema = z.object({
+  type: z.literal("arena.project.get_cloud_sync.request"),
+  requestId: z.string(),
+  cwd: z.string(),
+});
+export const ArenaProjectGetCloudSyncResponseSchema = z.object({
+  type: z.literal("arena.project.get_cloud_sync.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    /** Null when nothing syncs the folder, or when the daemon cannot tell. */
+    cloudSync: ArenaProjectCloudSyncSchema.nullable(),
+  }),
+});
+
 export type ArenaSnapshot = z.infer<typeof ArenaSnapshotSchema>;
+export type ArenaProjectCloudSync = z.infer<typeof ArenaProjectCloudSyncSchema>;
 export type ArenaEnvironmentStatus = z.infer<typeof ArenaEnvironmentStatusSchema>;
 export type ArenaEnvironmentTrim = z.infer<typeof ArenaEnvironmentTrimSchema>;
 export type ArenaRun = z.infer<typeof ArenaRunSchema>;

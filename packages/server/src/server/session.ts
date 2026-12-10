@@ -3409,9 +3409,29 @@ export class Session {
         return this.runArenaRequest(msg);
       case "arena.run.get_part.request":
         return this.handleArenaRunGetPart(msg, source);
+      case "arena.project.get_cloud_sync.request":
+        return this.handleArenaProjectCloudSyncRequest(msg);
       default:
         return undefined;
     }
+  }
+
+  private async handleArenaProjectCloudSyncRequest(
+    msg: Extract<SessionInboundMessage, { type: "arena.project.get_cloud_sync.request" }>,
+  ): Promise<void> {
+    // Never fails: the agent manager logs a failed check and answers null, and the app shows nothing.
+    const provider = await this.agentManager.getCloudSyncProvider(msg.cwd);
+    this.emit({
+      type: "arena.project.get_cloud_sync.response",
+      payload: {
+        requestId: msg.requestId,
+        cwd: msg.cwd,
+        cloudSync:
+          provider === null
+            ? null
+            : { provider: provider || null, suggestedFolder: join(homedir(), "dev") },
+      },
+    });
   }
 
   private dispatchArenaRunMessage(msg: SessionInboundMessage): Promise<void> | undefined {

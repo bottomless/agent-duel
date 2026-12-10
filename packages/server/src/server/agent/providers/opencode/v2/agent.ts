@@ -258,6 +258,16 @@ export class OpenCodeV2AgentClient implements AgentClient {
     });
     if (!response.ok) throw new Error(`Arena worktree seed failed: ${response.status}`);
   }
+  async getCloudSyncProvider(cwd: string): Promise<string | null> {
+    // Only Windows has Cloud Files sync roots; macOS sync clients skip `.agent-duel` by its xattr.
+    if (!this.arenaMode || process.platform !== "win32") return null;
+    const response = await this.arenaRequest("/arena/projects/cloud-sync", cwd, {
+      method: "POST",
+      body: { root: cwd },
+    });
+    if (!response.ok) throw new Error(`Arena cloud sync check failed: ${response.status}`);
+    return z.object({ provider: z.string().nullable() }).parse(await response.json()).provider;
+  }
   async writeGitMetadata(
     cwd: string,
     request: GitMetadataRequest,
