@@ -2755,9 +2755,9 @@ export const ptBR: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Skills, comandos e servidores MCP dos plugins que você instalou no Claude Code e no Codex.",
+      "Skills, comandos e servidores MCP dos plugins que você instalou no Claude Code, no Codex e no OpenCode.",
     callout: {
-      title: "Use seus plugins do Claude Code e do Codex",
+      title: "Use seus plugins do Claude Code, do Codex e do OpenCode",
       description_one: "O Agent Duel encontrou {{count}} plugin que pode carregar nos seus chats.",
       description_other:
         "O Agent Duel encontrou {{count}} plugins que pode carregar nos seus chats.",
@@ -2768,7 +2768,7 @@ export const ptBR: TranslationResources = {
       descriptionBoth: "O Agent Duel encontrou plugins e skills que pode carregar nos seus chats.",
       review: "Revisar plugins",
     },
-    added: "Adicionados do Claude Code e do Codex: {{names}}",
+    added: "Adicionados do Claude Code, do Codex e do OpenCode: {{names}}",
     manage: "Gerenciar",
     sheet: {
       globalTitle: "Seus plugins",
@@ -2800,6 +2800,7 @@ export const ptBR: TranslationResources = {
     plugin: {
       repositoryClaude: "Configuração do Claude Code deste projeto",
       repositoryCodex: "Configuração do Codex deste projeto",
+      openCodeSetup: "Sua configuração do OpenCode",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
       commands_one: "{{count}} comando",
@@ -2810,6 +2811,7 @@ export const ptBR: TranslationResources = {
       runs: "Executa {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Usuário",
       importFailed: "Não foi possível importar: {{reason}}",
     },
@@ -2828,7 +2830,7 @@ export const ptBR: TranslationResources = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "Nenhum instalado no Claude Code ou no Codex neste computador.",
+      empty: "Nenhum instalado no Claude Code, no Codex ou no OpenCode neste computador.",
       notReviewed: "Escolha quais plugins o Agent Duel carrega nos seus chats.",
       review: "Revisar",
       scan: "Procurar novamente",

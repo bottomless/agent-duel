@@ -2737,9 +2737,9 @@ export const ja: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Claude Code と Codex にインストールしたプラグインのスキル、コマンド、MCP サーバー。",
+      "Claude Code、Codex、OpenCode にインストールしたプラグインのスキル、コマンド、MCP サーバー。",
     callout: {
-      title: "Claude Code と Codex のプラグインを使う",
+      title: "Claude Code、Codex、OpenCode のプラグインを使う",
       description_one: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
       description_other: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
       descriptionSkills_one: "Agent Duel がチャットで読み込めるスキルを {{count}} 件見つけました。",
@@ -2748,7 +2748,7 @@ export const ja: TranslationResources = {
       descriptionBoth: "Agent Duel がチャットで読み込めるプラグインとスキルを見つけました。",
       review: "プラグインを確認",
     },
-    added: "Claude Code と Codex から追加: {{names}}",
+    added: "Claude Code、Codex、OpenCode から追加: {{names}}",
     manage: "管理",
     sheet: {
       globalTitle: "あなたのプラグイン",
@@ -2780,6 +2780,7 @@ export const ja: TranslationResources = {
     plugin: {
       repositoryClaude: "このプロジェクトの Claude Code 設定",
       repositoryCodex: "このプロジェクトの Codex 設定",
+      openCodeSetup: "あなたの OpenCode の設定",
       skills_one: "スキル {{count}} 件",
       skills_other: "スキル {{count}} 件",
       commands_one: "コマンド {{count}} 件",
@@ -2790,6 +2791,7 @@ export const ja: TranslationResources = {
       runs: "{{command}} を実行",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "ユーザー",
       importFailed: "インポートできませんでした: {{reason}}",
     },
@@ -2808,7 +2810,8 @@ export const ja: TranslationResources = {
     },
     settings: {
       sectionTitle: "プラグイン",
-      empty: "このコンピューターの Claude Code や Codex にインストールされたものはありません。",
+      empty:
+        "このコンピューターの Claude Code、Codex、OpenCode にインストールされたものはありません。",
       notReviewed: "Agent Duel がチャットで読み込むプラグインを選択してください。",
       review: "確認",
       scan: "再スキャン",

@@ -173,10 +173,10 @@ export const Plugin = define({
         return unavailable ? Instructions.unavailable : files
       })
 
-      // Agent Duel's switches also cover the files config names: the user's OpenCode config follows the
-      // global switch, and config the upward walk found (`config/discovery.ts`) follows the project's.
-      // That walk passes the root, so a battle slot under `<checkout>/.agent-duel/` also loads the
-      // checkout's config. Config from anywhere else, such as OPENCODE_CONFIG, keeps loading its files.
+      // Agent Duel's switches also cover the files config names: the user's OpenCode config, where `userConfig`
+      // lets it load, follows the global switch, and config the upward walk found (`config/discovery.ts`) follows
+      // the project's. A battle slot walks its checkout, which contains the slot. Config from anywhere else, such
+      // as an explicit config file, keeps loading its files.
       const followsSwitches = Effect.fn("ConfigInstructionPlugin.followsSwitches")(function* (
         file: string | undefined,
         setup: ConfigImportedSetup.Setup | undefined,

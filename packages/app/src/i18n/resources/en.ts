@@ -2733,9 +2733,9 @@ export const en = {
   },
   agentPlugins: {
     description:
-      "Skills, commands and MCP servers from the plugins you installed in Claude Code and Codex.",
+      "Skills, commands and MCP servers from the plugins you installed in Claude Code, Codex and OpenCode.",
     callout: {
-      title: "Use your Claude Code and Codex plugins",
+      title: "Use your Claude Code, Codex and OpenCode plugins",
       description_one: "Agent Duel found {{count}} plugin it can load in your chats.",
       description_other: "Agent Duel found {{count}} plugins it can load in your chats.",
       descriptionSkills_one: "Agent Duel found {{count}} skill it can load in your chats.",
@@ -2743,7 +2743,7 @@ export const en = {
       descriptionBoth: "Agent Duel found plugins and skills it can load in your chats.",
       review: "Review plugins",
     },
-    added: "Added from Claude Code and Codex: {{names}}",
+    added: "Added from Claude Code, Codex and OpenCode: {{names}}",
     manage: "Manage",
     sheet: {
       globalTitle: "Your plugins",
@@ -2774,6 +2774,7 @@ export const en = {
     plugin: {
       repositoryClaude: "This project's Claude Code setup",
       repositoryCodex: "This project's Codex setup",
+      openCodeSetup: "Your OpenCode setup",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
       commands_one: "{{count}} command",
@@ -2784,6 +2785,7 @@ export const en = {
       runs: "Runs {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "User",
       importFailed: "Couldn't import: {{reason}}",
     },
@@ -2802,7 +2804,7 @@ export const en = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "None installed in Claude Code or Codex on this computer.",
+      empty: "None installed in Claude Code, Codex or OpenCode on this computer.",
       notReviewed: "Choose which plugins Agent Duel loads in your chats.",
       review: "Review",
       scan: "Scan again",

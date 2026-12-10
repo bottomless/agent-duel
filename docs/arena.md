@@ -741,6 +741,13 @@ anything else in the pool goes to the trash, when a pair is prepared after a vot
 a turn's contestants start (`sweepSlotPool`), since a retained winner answering a follow-up can
 leave one after the pair was prepared.
 
+A slot loads its checkout's OpenCode config, never its own or the pool's (`slots` in
+`routeOptions`, `opencode/src/server/server.ts`). A contestant can write an `opencode.json` or a
+`.opencode/plugin` into its worktree, and the engine would load it mid-battle and run the plugin in
+its own process. Both sides load the same config. The user's own OpenCode config never reaches the
+engine; the daemon imports what a battle can use from it
+([imported plugins](agent-plugins.md#what-gets-imported)).
+
 On macOS, Arena and the daemon set the `com.apple.fileprovider.ignore#P` extended attribute on
 `.agent-duel` whenever they create or reuse it, so iCloud Drive and other File Provider sync clients
 skip the pool. Synced, the pool's renamed slots and re-cloned ignored files came back as numbered

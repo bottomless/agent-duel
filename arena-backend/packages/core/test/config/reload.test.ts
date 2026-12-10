@@ -228,7 +228,7 @@ describe("config plugin reloads", () => {
               yield* waitUntil(
                 references.list().pipe(Effect.map((items) => items.length === 1 && items[0]?.name === "next")),
               )
-            }).pipe(Effect.provide(liveConfig(project)))
+            }).pipe(Effect.provide(liveConfig(project, undefined, undefined, tmp.path)))
           }),
         ),
       ),
@@ -481,11 +481,24 @@ describe("config plugin reloads", () => {
   )
 })
 
-function liveConfig(directory: string, native?: Watcher.NativeInterface, options: Config.Options = { global: false }) {
+function liveConfig(
+  directory: string,
+  native?: Watcher.NativeInterface,
+  options: Config.Options = { global: false },
+  projectDirectory = directory,
+) {
   return AppNodeBuilder.build(LayerNode.group([Config.node, Bus.node, Reference.node, Global.node, Location.node]), [
     Config.node.replace(Config.configured(options)),
     Location.node.replace(
-      Layer.succeed(Location.Service, Location.Service.of(location({ directory: AbsolutePath.make(directory) }))),
+      Layer.succeed(
+        Location.Service,
+        Location.Service.of(
+          location(
+            { directory: AbsolutePath.make(directory) },
+            { projectDirectory: AbsolutePath.make(projectDirectory) },
+          ),
+        ),
+      ),
     ),
     Global.node.replace(
       Global.layerWith({ config: path.join(directory, "global"), home: path.join(directory, "home") }),

@@ -2743,9 +2743,10 @@ export const ru: TranslationResources = {
     },
   },
   agentPlugins: {
-    description: "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code и Codex.",
+    description:
+      "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code, Codex и OpenCode.",
     callout: {
-      title: "Используйте плагины из Claude Code и Codex",
+      title: "Используйте плагины из Claude Code, Codex и OpenCode",
       description_one: "Agent Duel нашёл {{count}} плагин, который можно загрузить в ваши чаты.",
       description_other:
         "Agent Duel нашёл плагины, которые можно загрузить в ваши чаты: {{count}}.",
@@ -2756,7 +2757,7 @@ export const ru: TranslationResources = {
       descriptionBoth: "Agent Duel нашёл плагины и навыки, которые можно загрузить в ваши чаты.",
       review: "Просмотреть плагины",
     },
-    added: "Добавлено из Claude Code и Codex: {{names}}",
+    added: "Добавлено из Claude Code, Codex и OpenCode: {{names}}",
     manage: "Управлять",
     sheet: {
       globalTitle: "Ваши плагины",
@@ -2788,6 +2789,7 @@ export const ru: TranslationResources = {
     plugin: {
       repositoryClaude: "Настройка Claude Code этого проекта",
       repositoryCodex: "Настройка Codex этого проекта",
+      openCodeSetup: "Ваша настройка OpenCode",
       skills_one: "{{count}} навык",
       skills_other: "Навыков: {{count}}",
       commands_one: "{{count}} команда",
@@ -2798,6 +2800,7 @@ export const ru: TranslationResources = {
       runs: "Запускает {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Пользователь",
       importFailed: "Не удалось импортировать: {{reason}}",
     },
@@ -2816,7 +2819,7 @@ export const ru: TranslationResources = {
     },
     settings: {
       sectionTitle: "Плагины",
-      empty: "На этом компьютере в Claude Code и Codex ничего не установлено.",
+      empty: "На этом компьютере в Claude Code, Codex и OpenCode ничего не установлено.",
       notReviewed: "Выберите, какие плагины Agent Duel загружает в ваши чаты.",
       review: "Просмотреть",
       scan: "Искать снова",

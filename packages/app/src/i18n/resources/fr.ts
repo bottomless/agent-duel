@@ -2785,9 +2785,9 @@ export const fr: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Skills, commandes et serveurs MCP des plugins que vous avez installés dans Claude Code et Codex.",
+      "Skills, commandes et serveurs MCP des plugins que vous avez installés dans Claude Code, Codex et OpenCode.",
     callout: {
-      title: "Utilisez vos plugins Claude Code et Codex",
+      title: "Utilisez vos plugins Claude Code, Codex et OpenCode",
       description_one:
         "Agent Duel a trouvé {{count}} plugin qu’il peut charger dans vos discussions.",
       description_other:
@@ -2800,7 +2800,7 @@ export const fr: TranslationResources = {
         "Agent Duel a trouvé des plugins et des skills qu’il peut charger dans vos discussions.",
       review: "Examiner les plugins",
     },
-    added: "Ajoutés depuis Claude Code et Codex : {{names}}",
+    added: "Ajoutés depuis Claude Code, Codex et OpenCode : {{names}}",
     manage: "Gérer",
     sheet: {
       globalTitle: "Vos plugins",
@@ -2832,6 +2832,7 @@ export const fr: TranslationResources = {
     plugin: {
       repositoryClaude: "Configuration Claude Code de ce projet",
       repositoryCodex: "Configuration Codex de ce projet",
+      openCodeSetup: "Votre configuration OpenCode",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
       commands_one: "{{count}} commande",
@@ -2842,6 +2843,7 @@ export const fr: TranslationResources = {
       runs: "Exécute {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Utilisateur",
       importFailed: "Impossible d’importer : {{reason}}",
     },
@@ -2860,7 +2862,7 @@ export const fr: TranslationResources = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "Aucun installé dans Claude Code ou Codex sur cet ordinateur.",
+      empty: "Aucun installé dans Claude Code, Codex ou OpenCode sur cet ordinateur.",
       notReviewed: "Choisissez les plugins qu’Agent Duel charge dans vos discussions.",
       review: "Examiner",
       scan: "Analyser à nouveau",

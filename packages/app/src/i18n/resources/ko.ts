@@ -2715,9 +2715,9 @@ export const ko: TranslationResources = {
     },
   },
   agentPlugins: {
-    description: "Claude Code와 Codex에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
+    description: "Claude Code, Codex, OpenCode에 설치한 플러그인의 스킬, 명령, MCP 서버입니다.",
     callout: {
-      title: "Claude Code와 Codex 플러그인 사용하기",
+      title: "Claude Code, Codex, OpenCode 플러그인 사용하기",
       description_one: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
       description_other: "Agent Duel이 채팅에서 불러올 수 있는 플러그인 {{count}}개를 찾았습니다.",
       descriptionSkills_one: "Agent Duel이 채팅에서 불러올 수 있는 스킬 {{count}}개를 찾았습니다.",
@@ -2726,7 +2726,7 @@ export const ko: TranslationResources = {
       descriptionBoth: "Agent Duel이 채팅에서 불러올 수 있는 플러그인과 스킬을 찾았습니다.",
       review: "플러그인 검토",
     },
-    added: "Claude Code와 Codex에서 추가됨: {{names}}",
+    added: "Claude Code, Codex, OpenCode에서 추가됨: {{names}}",
     manage: "관리",
     sheet: {
       globalTitle: "내 플러그인",
@@ -2757,6 +2757,7 @@ export const ko: TranslationResources = {
     plugin: {
       repositoryClaude: "이 프로젝트의 Claude Code 설정",
       repositoryCodex: "이 프로젝트의 Codex 설정",
+      openCodeSetup: "내 OpenCode 설정",
       skills_one: "스킬 {{count}}개",
       skills_other: "스킬 {{count}}개",
       commands_one: "명령 {{count}}개",
@@ -2767,6 +2768,7 @@ export const ko: TranslationResources = {
       runs: "{{command}} 실행",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "사용자",
       importFailed: "가져오지 못함: {{reason}}",
     },
@@ -2785,7 +2787,7 @@ export const ko: TranslationResources = {
     },
     settings: {
       sectionTitle: "플러그인",
-      empty: "이 컴퓨터의 Claude Code 또는 Codex에 설치된 항목이 없습니다.",
+      empty: "이 컴퓨터의 Claude Code, Codex 또는 OpenCode에 설치된 항목이 없습니다.",
       notReviewed: "Agent Duel이 채팅에서 불러올 플러그인을 선택하세요.",
       review: "검토",
       scan: "다시 검색",
