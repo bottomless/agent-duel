@@ -147,16 +147,15 @@ part (ahead). A signed-out engine renews nothing, so its queued jobs block no on
 at most two minutes for its staged inputs to freeze, without polling; after that its inventory
 names the missing frozen tree.
 
-The first available capture in a chat is a checkpoint. For a follow-up, the worker compares the
-current frozen tree with an earlier retained starting tree or the applied winner. A user edit
-between prompts belongs to the new starting tree. The worker can send a verified difference,
-reuse Git history already captured, and reference unchanged ignored or external file contents.
-For ignored and external files, a desktop can look up retained content by SHA-256 within the
-same desktop source, project and chat, even after its local cache is cleared. The lookup sends hashes of eligible files. A match lets the worker package
-only the missing file contents. When a verified local Git checkpoint matches a retained donor,
-the worker can reuse its history or pack only the new objects reachable from the frozen refs.
-If a donor disappears before upload, the worker rebuilds a standalone capture from its frozen source.
-The two contestants still have independent ending patches.
+Across chats on one desktop, the same account, project and exclusion policy can share verified
+Git checkpoints, frozen ignored roots and external file contents. The inventory and each side's
+read log belong to their battle. Deleting a battle releases its references. Other battles that
+captured the same bytes can still restore them. Large lists of ignored roots or external files
+are packed in ordered groups to stay within the restore protocol's dependency limit.
+
+Within a chat, a follow-up can still use a Git patch against an earlier starting tree or the applied
+winner, and a history pack containing only new objects. Each contestant keeps its own ending patch.
+Older captures without project fingerprints remain readable through their original format.
 
 On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
 control plane which captures the account still needs and resumes from its local queue on restart.

@@ -1180,3 +1180,113 @@ describe("research snapshot upload scheduling", () => {
     expect(bodies[0]).toBeInstanceOf(ReadableStream)
   })
 })
+
+test("a staged recipe whose unit file is gone is rebuilt, and the recipe names the unit object", async () => {
+  await using repo = await tmpdir()
+  git(repo.path, ["init", "-q"])
+  const readme = git(repo.path, ["hash-object", "-w", "--stdin"], Buffer.from("hello\n"))
+  const tree = git(repo.path, ["mktree"], Buffer.from(`100644 blob ${readme}\tREADME.md\n`))
+  const commit = git(repo.path, [
+    "-c",
+    "user.name=Test",
+    "-c",
+    "user.email=test@localhost",
+    "commit-tree",
+    tree,
+    "-m",
+    "start",
+  ])
+  const ref = "refs/battles/test/base"
+  git(repo.path, ["update-ref", ref, commit])
+  await using home = await tmpdir()
+  const directory = path.join(home.path, "snapshots")
+  const scope = { partition: "test", accountID: "a", destination: "https://plane.example", exportDelayMs: 0 }
+  const local = await connectLocalStore({
+    directory: path.join(home.path, "arena"),
+    researchPartition: scope.partition,
+    researchSnapshots: scope,
+  })
+  const jobs = local.snapshotJobs!
+  const policy = {
+    enabled: true,
+    projectUnitsVersion: 1 as const,
+    inventoryVersion: 1 as const,
+    incrementalVersion: 1 as const,
+    limits,
+    deniedPaths: [".env"],
+  }
+  const unitObject = "c".repeat(64)
+  const begins: Record<string, unknown>[] = []
+  let unitBegins = 0
+  const transfer = new SnapshotTransfer({
+    url: scope.destination,
+    token: "test",
+    fetch: async (_url, init) => {
+      const request = JSON.parse(String(init.body))
+      if (request.action === "policy") return Response.json(policy)
+      if (request.action === "candidates" || request.action === "incrementalCandidates")
+        return Response.json({ candidates: [] })
+      if (request.action === "abort") return Response.json({ status: "aborted" })
+      if (request.action !== "begin") return Response.json({ candidates: [] })
+      if (request.kind !== "inventory") begins.push(request)
+      if (request.projectUnit) {
+        unitBegins++
+        // The first time, storage no longer holds the unit: the collector must upload it, but its file is gone.
+        if (unitBegins === 1)
+          return Response.json({ status: "uploading", captureID: "u1", parts: [], partBytes: 1 << 20 })
+        return Response.json({
+          status: "ready",
+          captureID: unitObject,
+          objectID: unitObject,
+          parts: [],
+          partBytes: 1 << 20,
+        })
+      }
+      return Response.json({ status: "ready", captureID: "r", objectID: "d".repeat(64), parts: [], partBytes: 1 << 20 })
+    },
+  })
+  await local.chats.insertOne({ _id: "c", userId: "a", repository: { projectID: "p", root: repo.path } } as never)
+  await local.turns.insertOne({
+    _id: "t",
+    chatID: "c",
+    state: "creating",
+    frozenBaseSHA: commit,
+    baseSnapshot: { tree, permanentRef: ref },
+  } as never)
+  const job = jobs.get(baseJobID("t"))!
+  const exclusions = effectiveLimits(policy, [])!.deniedPaths
+  const policyDigest = createHash("sha256")
+    .update(JSON.stringify(["projected-v1", ...[...exclusions].sort()]))
+    .digest("hex")
+  const staging = path.join(directory, "staging")
+  await mkdir(staging, { recursive: true })
+  const recipe = Buffer.from(
+    JSON.stringify({
+      format: "agent-duel-project-archive",
+      version: 1,
+      kind: "base",
+      frames: [{ sha256: "e".repeat(64), bytes: 1234, fingerprint: "f".repeat(64) }],
+    }),
+  )
+  const stagedPath = path.join(staging, "checkpoint.project")
+  await writeFile(stagedPath, recipe)
+  jobs.update(job.jobID, job.epoch, {
+    state: "staged",
+    stagedPath,
+    stagedBytes: recipe.length,
+    stagedSha256: createHash("sha256").update(recipe).digest("hex"),
+    stagedMeta: JSON.stringify({ policyDigest }),
+  })
+  const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, warn() {} })
+  try {
+    for (let i = 0; i < 4; i++) await collector.flush()
+    const final = jobs.get(job.jobID)
+    expect(final?.state).toBe("done")
+    const last = begins.at(-1)!
+    expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
+    expect(unitBegins).toBe(2)
+  } finally {
+    await collector.close()
+    await local.close()
+  }
+})
