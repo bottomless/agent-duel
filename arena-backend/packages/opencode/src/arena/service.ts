@@ -11475,12 +11475,13 @@ export const layer: Layer.Layer<
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left
-              // the reopened chat with nothing of its battle until the apply finished.
+              // the reopened chat with nothing of its battle until the apply finished. Recovery's Git
+              // limit ends with recovery, so the apply has none, as after a vote.
               if (claimed.claimed) {
                 yield* applyInBackground(
                   store,
                   turn,
-                  promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true),
+                  promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
                 )
               }
               return
