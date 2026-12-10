@@ -1,8 +1,10 @@
+import { projectRecipe, type ProjectFrame } from "./inputs-archive"
+import { ProjectFrameCache } from "./project-frame-cache"
 import { fileInventory, inventoryKind } from "./inventory"
 import type { MigrationWorkers } from "./migration-workers"
 import { createReadStream } from "node:fs"
 import { createHash } from "node:crypto"
-import { mkdir, readdir, rm, rmdir, stat } from "node:fs/promises"
+import { mkdir, readFile, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
@@ -127,6 +129,7 @@ function stagedMetadata(job: SnapshotJob) {
  * in again. Nothing here runs on the battle-start path: admission only records a row.
  */
 export class SnapshotCollector {
+  private readonly frameCache = new ProjectFrameCache()
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Infinity
   private nextLockAttempt = 0
@@ -239,6 +242,10 @@ export class SnapshotCollector {
   private async removeStaged(file: string | null) {
     if (!file) return
     await rm(file, { force: true }).catch(() => undefined)
+    if (path.dirname(file) === this.staging && file.endsWith(".project")) {
+      const full = file.slice(0, -".project".length)
+      await Promise.all([rm(full, { force: true }), rm(full + ".units", { recursive: true, force: true })])
+    }
     if (file.endsWith(".delta") && path.dirname(file) === this.staging) {
       await rm(file.slice(0, -".delta".length), { force: true }).catch(() => undefined)
     }
@@ -255,7 +262,14 @@ export class SnapshotCollector {
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
     // a crash left half written, goes.
     const keep = this.options.jobs.referencedStagingFiles()
-    for (const file of [...keep]) if (file.endsWith(".delta")) keep.add(file.slice(0, -".delta".length))
+    for (const file of [...keep]) {
+      if (file.endsWith(".delta")) keep.add(file.slice(0, -".delta".length))
+      if (file.endsWith(".project")) {
+        const full = file.slice(0, -".project".length)
+        keep.add(full)
+        keep.add(full + ".units")
+      }
+    }
     for (const name of await readdir(this.staging).catch(() => [] as string[])) {
       const file = path.join(this.staging, name)
       if (!keep.has(file)) await rm(file, { recursive: true, force: true }).catch(() => undefined)
@@ -614,16 +628,22 @@ export class SnapshotCollector {
             ? exportInputsArchive({
                 source: inputsSource(this.options.directory, job.turnID),
                 baseTree: job.baseTree,
-                limits: physicalLimits,
+                limits: policy.projectUnitsVersion ? stagingLimits : physicalLimits,
+                frameCache: policy.projectUnitsVersion && !stagedMetadata(job).forceProjectBytes ? this.frameCache : undefined,
+                frameScope: JSON.stringify([job.projectID, policyDigest]),
                 encoder,
+                projectUnits: policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
                 destination,
                 engine,
               })
             : exportReadsArchive({
                 source: readsSource(this.options.directory, job.turnID, job.side ?? "a"),
                 side: job.side ?? "a",
-                limits: physicalLimits,
+                limits: policy.projectUnitsVersion ? stagingLimits : physicalLimits,
+                frameCache: policy.projectUnitsVersion && !stagedMetadata(job).forceProjectBytes ? this.frameCache : undefined,
+                frameScope: JSON.stringify([job.projectID, policyDigest]),
                 encoder,
+                projectUnits: policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
                 destination,
                 engine,
               })).catch(error => {
@@ -717,6 +737,26 @@ export class SnapshotCollector {
         await rm(output, { force: true })
       }
     }
+    if (policy.projectUnitsVersion && !stagedMetadata(job).forceFull) {
+      const project = await projectRecipe(full.path, job.kind, [
+        {
+          sha256: full.sha256,
+          bytes: full.bytes,
+          fingerprint: createHash("sha256")
+            .update(
+              JSON.stringify(
+                job.kind === "base"
+                  ? [job.kind, fullMeta.retainedBaseTree ?? job.baseTree, job.engine]
+                  : [job.kind, fullMeta.refsDigest, fullMeta.head],
+              ),
+            )
+            .digest("hex"),
+        },
+      ])
+      if (!this.stageRecorded(job, project.path, project.bytes, project.sha256, fullMeta))
+        await this.removeStaged(project.path)
+      return
+    }
     if (!this.stageRecorded(job, full.path, full.bytes, full.sha256, fullMeta)) await this.removeStaged(full.path)
   }
 
@@ -762,7 +802,69 @@ export class SnapshotCollector {
       return
     }
     this.shutdown.signal.throwIfAborted()
-    const { transport, ...meta } = stagedMetadata(job)
+    let { transport, ...meta } = stagedMetadata(job)
+    if (job.stagedPath.endsWith(".project")) {
+      const frames = JSON.parse(await readFile(job.stagedPath, "utf8")).frames as ProjectFrame[]
+      const full = job.stagedPath.slice(0, -".project".length)
+      const dependencies = new Set<string>()
+      for (const [index, frame] of frames.entries()) {
+        if ("inline" in frame) continue
+        const begin = await this.options.transfer.begin({
+          ...identity(job, this.options.sourceID),
+          projectUnit: frame.fingerprint,
+          inventoryVersion: 1,
+          inventorySha256: job.inventorySha256 ?? undefined,
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
+          diagnostics: { policyDigest: meta.policyDigest },
+          engine: {},
+          bytes: frame.bytes,
+          sha256: frame.sha256,
+        })
+        let objectID = begin.objectID
+        if (begin.status !== "ready") {
+          const file = job.kind === "base" || job.kind === "repo" ? full : path.join(full + ".units", String(index))
+          if (!this.options.jobs.update(job.jobID, job.epoch, { state: "uploading", captureID: begin.captureID }))
+            return
+          if ((await stat(file).catch(() => undefined))?.size !== frame.bytes) {
+            // A cached fingerprint survived local eviction or cloud retention. Rebuild from the
+            // frozen source, also after an interrupted staging write.
+            await this.options.transfer.abort(begin.captureID)
+            if (
+              this.options.jobs.update(job.jobID, job.epoch, {
+                state: "pending",
+                stagedPath: null,
+                stagedSha256: null,
+                stagedBytes: null,
+                stagedMeta: JSON.stringify({ forceProjectBytes: true }),
+                captureID: null,
+                parts: null,
+              })
+            ) {
+              await this.removeStaged(job.stagedPath)
+            }
+            return
+          }
+          const parts = await this.options.transfer.uploadParts({
+            captureID: begin.captureID,
+            file,
+            bytes: frame.bytes,
+            partBytes: begin.partBytes,
+            done: begin.parts,
+            background: job.kind === "inputs",
+            signal: this.shutdown.signal,
+            onPart: () => {},
+            yieldAfterPart: () => this.shouldYieldUpload(job),
+          })
+          if (!this.uploadActive(job) || parts.length < Math.ceil(frame.bytes / begin.partBytes)) return
+          objectID = (await this.options.transfer.complete({ captureID: begin.captureID, parts }))?.objectID
+        }
+        if (!objectID) throw new Error("Storage did not confirm the project unit")
+        this.options.jobs.update(job.jobID, job.epoch, { captureID: null, parts: null })
+        dependencies.add(objectID)
+        if (this.shouldYieldUpload(job)) return
+      }
+      transport = { dependencies: [...dependencies], lazy: true }
+    }
     const verification =
       job.kind === "side" && typeof meta.appliedTree === "string"
         ? { applied: meta.appliedTree === (meta.retainedEndTree ?? job.endTree), resultTree: meta.appliedTree }
@@ -789,14 +891,7 @@ export class SnapshotCollector {
       background: job.kind === "inputs",
       // Yield only to work ranked strictly ahead: in this partition, or a live engine waiting for the
       // shared lock. A job that only polls for its base does not count.
-      yieldAfterPart: () => {
-        if (!this.uploadActive(job)) return true
-        const now = this.now()
-        const rank = uploadRank(job)
-        const ahead = this.options.jobs.nextRank(now, Boolean(this.options.migrationWorkers))
-        return (ahead !== undefined && ahead < rank) ||
-          (Boolean(this.options.migrationWorkers) && this.options.jobs.demandAhead(rank, now))
-      },
+      yieldAfterPart: ()=>this.shouldYieldUpload(job),
       signal: this.shutdown.signal,
       onPart: (uploaded: readonly UploadedPart[]) => {
         this.options.jobs.update(job.jobID, job.epoch, { parts: JSON.stringify(uploaded) })
@@ -809,8 +904,8 @@ export class SnapshotCollector {
   }
 
   private async finish(job: SnapshotJob, policy: CollectionPolicy, objectID?: string) {
-    if (objectID && job.stagedPath) {
-      const fullPath = job.stagedPath.replace(/\.delta$/, "")
+    if (objectID && job.stagedPath && !(job.stagedPath.endsWith(".project") && (job.kind === "inputs" || job.kind === "reads"))) {
+      const fullPath = job.stagedPath.replace(/\.(?:delta|project)$/, "")
       const supplemental = job.kind === "inputs" || job.kind === "reads"
       if (supplemental && policy.incrementalVersion === 1) {
         const contentIndex = { objectID, page: 0, failures: 0 }
@@ -874,6 +969,17 @@ export class SnapshotCollector {
       this.options.warn({ jobID: job.jobID, state: "done", reason: "content_index_unavailable" })
     }
     return this.markDone(job)
+  }
+
+  private shouldYieldUpload(job: SnapshotJob) {
+    if (!this.uploadActive(job)) return true
+    const rank = uploadRank(job)
+    const now = this.now()
+    const ahead = this.options.jobs.nextRank(now, Boolean(this.options.migrationWorkers))
+    return (
+      (ahead !== undefined && ahead < rank) ||
+      (Boolean(this.options.migrationWorkers) && this.options.jobs.demandAhead(rank, now))
+    )
   }
 
   private uploadActive(job: SnapshotJob) {

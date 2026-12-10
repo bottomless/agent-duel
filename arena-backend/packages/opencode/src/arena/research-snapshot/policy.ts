@@ -8,6 +8,7 @@ import { z } from "zod"
  */
 export const collectionPolicySchema = z.object({
   enabled: z.boolean(),
+  projectUnitsVersion: z.literal(1).optional(),
   inventoryVersion: z.literal(1).optional(),
   incrementalVersion: z.literal(1).optional(),
   battleBytes: z.number().int().positive().optional(),

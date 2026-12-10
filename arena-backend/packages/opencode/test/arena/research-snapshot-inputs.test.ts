@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { zstdDecompressSync } from "node:zlib"
+import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import { SnapshotSkip } from "../../src/arena/research-snapshot/archive"
 import {
   exportInputsArchive,
@@ -130,6 +131,98 @@ async function whole(file: string): Promise<ReadChunk[]> {
 }
 
 describe("staged inputs", () => {
+  test("skips empty project groups and bounds the combined staging bytes before upload", async () => {
+    await using dir = await tmpdir()
+    const tree = path.join(dir.path, "ignored")
+    await mkdir(tree)
+    const roots = [
+      { path: "a", type: "symlink" },
+      { path: "b", type: "symlink" },
+      { path: "one", type: "file" },
+      { path: "two", type: "file" },
+    ]
+    for (const { path: name, type } of roots) {
+      if (type === "symlink") await symlink("/outside", path.join(tree, name))
+      else await writeFile(path.join(tree, name), randomBytes(3000))
+    }
+    await writeFile(
+      path.join(dir.path, "frozen.json"),
+      JSON.stringify({
+        format: "agent-duel-frozen-inputs",
+        formatVersion: 1,
+        frozenAt: "test",
+        roots: roots.map((root) => ({ ...root, method: "copy" })),
+        omitted: [],
+        notStaged: [],
+      }),
+    )
+    const options = { source: dir.path, baseTree: "0".repeat(40), engine: {}, projectUnits: true }
+    const dest = path.join(dir.path, "budget")
+    await expect(
+      exportInputsArchive({ ...options, destination: dest, limits: { ...limits, maxArchiveBytes: 5000 } }),
+    ).rejects.toMatchObject({ reason: "archive_too_large" })
+    expect(await lstat(dest + ".units").catch(() => null)).toBeNull()
+    expect(await lstat(dest + ".project").catch(() => null)).toBeNull()
+    const staged = await exportInputsArchive({ ...options, destination: dest, limits })
+    const recipe = JSON.parse(await readFile(staged.path, "utf8"))
+    expect(recipe.frames.filter((frame: { fingerprint?: string }) => frame.fingerprint)).toHaveLength(2)
+    expect(staged.diagnostics.omittedByReason.absolute_symlink).toBe(2)
+  })
+
+  test("reuses a verified frozen folder and invalidates it for same-size edits or a permission change", async () => {
+    await using dir = await tmpdir()
+    const source = path.join(dir.path, "ignored/cache")
+    await mkdir(source, { recursive: true })
+    const file = path.join(source, "value")
+    await writeFile(file, "one")
+    await writeFile(
+      path.join(dir.path, "frozen.json"),
+      JSON.stringify({
+        format: "agent-duel-frozen-inputs",
+        formatVersion: 1,
+        frozenAt: "2026-12-10",
+        roots: [{ path: "cache", type: "directory", method: "test-copy" }],
+        omitted: [],
+        notStaged: [],
+      }),
+    )
+    const frameCache = new ProjectFrameCache()
+    async function run(name: string, frozen = dir.path) {
+      const destination = path.join(dir.path, name)
+      const staged = await exportInputsArchive({
+        source: frozen,
+        baseTree: "0".repeat(40),
+        limits,
+        engine: {},
+        projectUnits: true,
+        frameCache,
+        frameScope: "project-a",
+        destination,
+      })
+      const frame = JSON.parse(await readFile(staged.path, "utf8")).frames[1]
+      const packaged = await lstat(path.join(destination + ".units", "1")).then(
+        () => true,
+        () => false,
+      )
+      return { fingerprint: frame.fingerprint, digest: staged.diagnostics.contentDigest, packaged }
+    }
+    const first = await run("a")
+    expect(first.packaged).toBe(true)
+    expect(await run("b")).toEqual({ ...first, packaged: false })
+    await using clone = await tmpdir()
+    await cp(path.join(dir.path, "ignored"), path.join(clone.path, "ignored"), { recursive: true })
+    await cp(path.join(dir.path, "frozen.json"), path.join(clone.path, "frozen.json"))
+    expect(await run("clone", clone.path)).toEqual({ ...first, packaged: false })
+    await writeFile(file, "two")
+    const changed = await run("c")
+    expect(changed.packaged).toBe(true)
+    expect(changed.fingerprint).not.toBe(first.fingerprint)
+    await chmod(file, 0o755)
+    const mode = await run("d")
+    expect(mode.fingerprint).not.toBe(changed.fingerprint)
+    expect(mode.packaged).toBe(true)
+  })
+
   test("historical archives describe only the files they retain under the current policy", async () => {
     await using dir = await tmpdir()
     const files = ["local.csv", "excluded.csv"]

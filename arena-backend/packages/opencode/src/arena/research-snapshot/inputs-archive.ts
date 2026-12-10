@@ -1,6 +1,7 @@
+import type { ProjectFrameCache } from "./project-frame-cache"
 import { createHash } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
-import { lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
+import { mkdir, writeFile, lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
 import path from "node:path"
 import type { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
@@ -301,7 +302,8 @@ async function scanRoot(input: {
       }
       files++
       if (files > input.remainingFiles) refused = "too_many_files"
-      else entries.push({ path: relative, absolute, kind: "symlink", mode: "120000", size: 0, link: Buffer.from(target) })
+      else
+        entries.push({ path: relative, absolute, kind: "symlink", mode: "120000", size: 0, link: Buffer.from(target) })
       return
     }
     if (stats.isDirectory()) {
@@ -333,9 +335,25 @@ async function scanRoot(input: {
     files++
     bytes += size
     if (files > input.remainingFiles) refused = "too_many_files"
-    else entries.push({ path: relative, absolute, kind: "file", mode: (0o100000 | permissions).toString(8), size,
-      ...(input.captureIdentity ? { identity: { dev: String(stats.dev), ino: String(stats.ino), size, mtimeNs: String(stats.mtimeNs), ctimeNs: String(stats.ctimeNs) } } : {}),
-    })
+    else
+      entries.push({
+        path: relative,
+        absolute,
+        kind: "file",
+        mode: (0o100000 | permissions).toString(8),
+        size,
+        ...(input.captureIdentity
+          ? {
+              identity: {
+                dev: String(stats.dev),
+                ino: String(stats.ino),
+                size,
+                mtimeNs: String(stats.mtimeNs),
+                ctimeNs: String(stats.ctimeNs),
+              },
+            }
+          : {}),
+      })
   }
   await visit(input.root)
   return { entries, omitted, files, bytes, refused }
@@ -390,6 +408,98 @@ async function stageSupplemental(
     }
   }
   return { path: input.destination + ".delta", bytes: delta.bytes, sha256: delta.sha256, delta }
+}
+
+export type ProjectFrame = { sha256: string; bytes: number; fingerprint: string } | { inline: string }
+
+export async function projectRecipe(destination: string, kind: string, frames: ProjectFrame[], limit = Infinity) {
+  const file = destination + ".project"
+  const body = Buffer.from(JSON.stringify({ format: "agent-duel-project-archive", version: 1, kind, frames }))
+  if (body.length > limit)
+    throw new SnapshotSkip("archive_too_large", "project archive exceeds the remaining staging budget")
+  if (body.length > 64 * 1024 * 1024)
+    throw new SnapshotSkip("archive_too_large", "project archive metadata exceeds the reader limit")
+  await writeFile(file + ".partial", body, { mode: 0o600 })
+  await rename(file + ".partial", file)
+  return { path: file, bytes: body.length, sha256: createHash("sha256").update(body).digest("hex") }
+}
+
+// Each frame decompresses to consecutive records of the original tar stream. Only the
+// per-battle metadata stays inline. Each ignored root or external blob has its own frame.
+type ContentFrame = Extract<ProjectFrame, { sha256: string }>
+interface FrameGroup {
+  stream: AsyncGenerator<Buffer>
+  cached?: () => ContentFrame | undefined | Promise<ContentFrame | undefined>
+  remember?: (frame: ContentFrame) => void
+}
+function frameBatches<T>(entries: readonly T[]) {
+  const width = Math.max(1, Math.ceil(entries.length / 128))
+  const batches: T[][] = []
+  for (let i = 0; i < entries.length; i += width) batches.push(entries.slice(i, i + width))
+  return batches
+}
+
+async function stageFrames(
+  destination: string,
+  kind: string,
+  limit: number,
+  groups: FrameGroup[],
+  prefix: AsyncGenerator<Buffer>,
+  suffix: AsyncGenerator<Buffer>,
+) {
+  const dir = destination + ".units"
+  await rm(dir, { recursive: true, force: true })
+  await mkdir(dir, { recursive: true, mode: 0o700 })
+  try {
+    let remaining = limit
+    const frames: ProjectFrame[] = []
+    for (const [index, group] of [{ stream: prefix }, ...groups, { stream: suffix }].entries()) {
+      const file = path.join(dir, String(index))
+      const cached = await group.cached?.()
+      if (cached) {
+        await rm(file, { force: true })
+        frames.push(cached)
+        continue
+      }
+      const stream = group.stream
+      const digest = createHash("sha256")
+      async function* measured() {
+        const blockSize = 64 * 1024
+        let block = Buffer.allocUnsafe(blockSize)
+        let used = 0
+        for await (const bytes of stream) {
+          digest.update(bytes)
+          let offset = 0
+          while (offset < bytes.length) {
+            const copied = bytes.copy(block, used, offset, offset + blockSize - used)
+            used += copied
+            offset += copied
+            if (used === blockSize) {
+              yield block
+              block = Buffer.allocUnsafe(blockSize)
+              used = 0
+            }
+          }
+        }
+        if (used) yield block.subarray(0, used)
+      }
+      const unit = await writeArchive(measured(), file, remaining)
+      if (index === 0 || index === groups.length + 1) {
+        frames.push({ inline: (await readFile(file)).toString("base64") })
+        await rm(file)
+      } else {
+        remaining -= unit.bytes
+        const frame = { ...unit, fingerprint: digest.digest("hex") }
+        frames.push(frame)
+        group.remember?.(frame)
+      }
+    }
+    return await projectRecipe(destination, kind, frames, remaining)
+  } catch (error) {
+    await rm(dir, { recursive: true, force: true })
+    await rm(destination + ".project.partial", { force: true })
+    throw error
+  }
 }
 
 /** One entry of an archive in this container, as `readArchive` yields it. */
@@ -558,7 +668,7 @@ export async function readFrozenRecord(source: string) {
   }
 }
 
-export async function frozenLayout(input: { source: string; limits: EffectiveLimits; encoder?: SupplementalEncoder | undefined }) {
+export async function frozenLayout(input: { frameCache?: ProjectFrameCache | undefined; source: string; limits: EffectiveLimits; encoder?: SupplementalEncoder | undefined }) {
   const record = await readFrozenRecord(input.source)
   if (!record) throw new SnapshotSkip("inputs_not_frozen", "the turn's staged inputs were not frozen")
   const limits = withLocalDeniedPaths(input.limits)
@@ -583,7 +693,7 @@ export async function frozenLayout(input: { source: string; limits: EffectiveLim
       denied,
       limits,
       remainingFiles: limits.maxFiles - files,
-      captureIdentity: Boolean(input.encoder && record.recovery),
+      captureIdentity: Boolean(input.frameCache || (input.encoder && record.recovery)),
     })
     if (scanned.refused) {
       omitted.push({ path: root.path, reason: scanned.refused })
@@ -611,6 +721,9 @@ export async function exportInputsArchive(input: {
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  readonly frameCache?: ProjectFrameCache | undefined
+  readonly frameScope?: string
+  readonly projectUnits?: boolean
   readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedInputs> {
   const started = performance.now()
@@ -683,9 +796,8 @@ export async function exportInputsArchive(input: {
   const digest = createHash("sha256")
   let contentDigest = ""
   const prefix = `${FROZEN_TREE_DIRNAME}/`
-  async function* tar(): AsyncGenerator<Buffer> {
-    yield* metaEntry(INPUTS_META_NAME, meta)
-    for (const entry of entries) {
+  async function* body(selected: readonly ScannedEntry[]): AsyncGenerator<Buffer> {
+    for (const entry of selected) {
       const archived = Buffer.from(prefix + entry.path)
       const line = (letter: string, content: string) =>
         digest.update(
@@ -720,14 +832,67 @@ export async function exportInputsArchive(input: {
       if (read !== entry.size) throw new Error("A frozen input changed size while it was packaged")
       yield padding(entry.size)
       const sha256 = hash.digest("hex")
-      if (input.encoder) hashes.set(entry.path, sha256)
+      if (input.encoder || input.frameCache) hashes.set(entry.path, sha256)
       line("f", sha256)
     }
+  }
+  async function* prefixFrame() {
+    yield* metaEntry(INPUTS_META_NAME, meta)
+  }
+  async function* suffixFrame() {
     contentDigest = digest.digest("hex")
     yield* metaEntry(INPUTS_DIGEST_NAME, { contentDigest, entries: entries.length, bytes: totalBytes })
     yield Buffer.alloc(1024)
   }
-  const staged = await stageSupplemental(input, layout, tar)
+  async function* tar() {
+    yield* prefixFrame()
+    yield* body(entries)
+    yield* suffixFrame()
+  }
+  const staged =
+    input.projectUnits && entries.length > 0
+      ? {
+          ...(await stageFrames(
+            input.destination,
+            "inputs",
+            input.limits.maxArchiveBytes,
+            frameBatches(accepted.filter((root) => root.entries.length > 0)).map((roots) => {
+              const entries = roots.flatMap((root) => root.entries)
+              const key = input.frameCache?.key(input.frameScope ?? "", entries)
+              const layoutKey = input.frameCache?.key(input.frameScope ?? "", entries, true)
+              const files = entries.filter((entry) => entry.kind === "file")
+              return {
+                stream: body(entries),
+                async cached() {
+                  const prior = input.frameCache?.get(key) ?? (await input.frameCache?.matchCopy(layoutKey, files))
+                  if (!prior) return
+                  input.frameCache?.remember(key, prior.frame, prior.hashes)
+                  let index = 0
+                  for (const entry of entries) {
+                    const letter = entry.kind === "file" ? "f" : entry.kind === "directory" ? "d" : "l"
+                    const hash =
+                      entry.kind === "file"
+                        ? prior.hashes[index++]
+                        : entry.link
+                          ? createHash("sha256").update(entry.link).digest("hex")
+                          : ""
+                    digest.update(`${letter} ${entry.mode} ${entry.path}\0${hash}\n`)
+                  }
+                  return prior.frame
+                },
+                remember(frame) {
+                  const digests = files.map((entry) => hashes.get(entry.path)!)
+                  input.frameCache?.remember(key, frame, digests)
+                  input.frameCache?.remember(layoutKey, frame, digests)
+                },
+              }
+            }),
+            prefixFrame(),
+            suffixFrame(),
+          )),
+          delta: undefined,
+        }
+      : await stageSupplemental(input, layout, tar)
   if (staged.delta) contentDigest = staged.delta.contentDigest!
   return {
     ...staged,
@@ -840,6 +1005,9 @@ export async function exportReadsArchive(input: {
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  readonly frameCache?: ProjectFrameCache | undefined
+  readonly frameScope?: string
+  readonly projectUnits?: boolean
   readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedReads> {
   const started = performance.now()
@@ -859,9 +1027,8 @@ export async function exportReadsArchive(input: {
     engine: input.engine,
     ...(recovery ? { recovered: true, recovery } : {}),
   }
-  async function* tar(): AsyncGenerator<Buffer> {
-    yield* metaEntry(READS_META_NAME, meta)
-    for (const [sha256, size] of blobs) {
+  async function* body(selected: Iterable<[string, number]>): AsyncGenerator<Buffer> {
+    for (const [sha256, size] of selected) {
       const archived = Buffer.from(`${READS_BLOBS_DIRNAME}/${sha256}`)
       yield* paxEntry([paxRecord("path", archived), ...sizeRecords(size), modeRecord("100644")])
       yield header({ name: asciiName(archived), mode: 0o644, size, type: "0" })
@@ -879,14 +1046,52 @@ export async function exportReadsArchive(input: {
       if (read !== size || hash.digest("hex") !== sha256) throw new Error("A recorded input does not match its version")
       yield padding(size)
     }
+  }
+  async function* prefixFrame() {
+    yield* metaEntry(READS_META_NAME, meta)
+  }
+  async function* suffixFrame() {
     yield Buffer.alloc(1024)
   }
-  const layout: SupplementalLayout = {
-    kind: "reads", meta,
-    entries: [...blobs].map(([sha256, size]) => ({ path: sha256, absolute: path.join(input.source, READS_BLOBS_DIRNAME, sha256), mode: "100644", kind: "file", size })),
-    hashes: new Map([...blobs.keys()].map(sha256 => [sha256, sha256])),
+  async function* tar() {
+    yield* prefixFrame()
+    yield* body(blobs)
+    yield* suffixFrame()
   }
-  const staged = await stageSupplemental(input, layout, tar)
+  const layout: SupplementalLayout = {
+    kind: "reads",
+    meta,
+    entries: [...blobs].map(([sha256, size]) => ({
+      path: sha256,
+      absolute: path.join(input.source, READS_BLOBS_DIRNAME, sha256),
+      mode: "100644",
+      kind: "file",
+      size,
+    })),
+    hashes: new Map([...blobs.keys()].map((sha256) => [sha256, sha256])),
+  }
+  const staged =
+    input.projectUnits && blobs.size > 0
+      ? {
+          ...(await stageFrames(
+            input.destination,
+            "reads",
+            input.limits.maxArchiveBytes,
+            frameBatches([...blobs]).map((batch) => {
+              // The recorder named the blob with the digest of the actual bytes read by this side.
+              const key = JSON.stringify([input.frameScope, "read", batch])
+              return {
+                stream: body(batch),
+                cached: () => input.frameCache?.get(key)?.frame,
+                remember: (frame) => input.frameCache?.remember(key, frame, []),
+              }
+            }),
+            prefixFrame(),
+            suffixFrame(),
+          )),
+          delta: undefined,
+        }
+      : await stageSupplemental(input, layout, tar)
   return {
     ...staged,
     diagnostics: {

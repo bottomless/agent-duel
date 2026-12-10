@@ -303,6 +303,7 @@ export class SnapshotTransfer {
   begin(input: Omit<CaptureIdentity, "kind"> & {
     readonly kind: CaptureIdentity["kind"] | "inventory" | "sideInventory" | "readsInventory" | "inputsInventory" | "repoInventory"
     readonly inventoryVersion?: 1
+    readonly projectUnit?: string
     readonly inventoryGeneration?: number
     readonly inventorySha256?: string
     readonly incremental?: { readonly version: 1; readonly dependencies: string[] }
