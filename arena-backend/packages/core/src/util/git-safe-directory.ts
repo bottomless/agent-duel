@@ -38,11 +38,21 @@ export function safeDirectoryEnv(directory: string, env: Record<string, string |
 
 /**
  * The path as git compares it before 2.46, which matched the value as written: resolved through
- * links, as git resolves the repository it found, and with `/` on Windows, as git writes it there.
+ * links, as git resolves the repository it found.
  */
 function gitPath(directory: string) {
-  const resolved = realpath(path.resolve(directory))
-  return process.platform === "win32" ? resolved.replaceAll("\\", "/") : resolved
+  return safeDirectoryValue(realpath(path.resolve(directory)))
+}
+
+/**
+ * On Windows git writes paths with `/`. A network path (`\\server\share`, `\\wsl.localhost\...`)
+ * then starts with `//`, which some Git for Windows versions read as a path inside Git's own install
+ * folder, so it gets the `%(prefix)/` form that git's own message gives for such a path.
+ */
+export function safeDirectoryValue(directory: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32") return directory
+  const value = directory.replaceAll("\\", "/")
+  return value.startsWith("//") ? `%(prefix)/${value}` : value
 }
 
 function realpath(directory: string) {

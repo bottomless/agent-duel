@@ -3,7 +3,7 @@ import { spawnSync } from "child_process"
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
-import { safeDirectory, safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
+import { safeDirectory, safeDirectoryEnv, safeDirectoryValue } from "@opencode/core/util/git-safe-directory"
 
 describe("Git safe.directory", () => {
   test("names the directory as git resolves it", () => {
@@ -19,6 +19,15 @@ describe("Git safe.directory", () => {
 
   test("adds nothing without a directory", () => {
     expect(safeDirectory(undefined)).toEqual([])
+  })
+
+  test("writes a Windows network path the way git's own message does", () => {
+    expect(safeDirectoryValue("\\\\wsl.localhost\\Ubuntu\\root\\app", "win32")).toBe(
+      "%(prefix)///wsl.localhost/Ubuntu/root/app"
+    )
+    expect(safeDirectoryValue("\\\\nas\\share\\app", "win32")).toBe("%(prefix)///nas/share/app")
+    expect(safeDirectoryValue("X:\\outer\\app", "win32")).toBe("X:/outer/app")
+    expect(safeDirectoryValue("//srv/app", "linux")).toBe("//srv/app")
   })
 
   // What a contestant's shell gets: git there runs from commands the engine does not build.

@@ -3,6 +3,7 @@ import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import type { ProjectGitState } from "@getpaseo/protocol/messages";
+import { safeDirectoryValue } from "../utils/git-safe-directory.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 
 type RunGit = typeof runGitCommand;
@@ -93,9 +94,10 @@ export async function trustProjectRepository(
     cwd: directory,
     acceptExitCodes: [0, 1],
   });
-  const trusted = listed.stdout.split(/\r?\n/).map((line) => line.trim());
-  if (!trusted.includes(repository)) {
-    await runGit(["config", "--global", "--add", "safe.directory", repository], { cwd: directory });
+  const trusted = new Set(listed.stdout.split(/\r?\n/).map((line) => line.trim()));
+  const value = safeDirectoryValue(repository);
+  if (!trusted.has(value) && !trusted.has(repository)) {
+    await runGit(["config", "--global", "--add", "safe.directory", value], { cwd: directory });
   }
   return repository;
 }

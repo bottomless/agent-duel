@@ -12,8 +12,20 @@ import path from "node:path";
  */
 export function gitSafeDirectoryArgs(cwd: string | undefined): string[] {
   if (!cwd) return [];
-  const resolved = path.resolve(cwd);
-  // Git writes the path with `/` on Windows.
-  const value = process.platform === "win32" ? resolved.replaceAll("\\", "/") : resolved;
-  return ["-c", `safe.directory=${value}`];
+  return ["-c", `safe.directory=${safeDirectoryValue(path.resolve(cwd))}`];
+}
+
+/**
+ * The `safe.directory` value for a directory, written as git compares it. On Windows git writes
+ * paths with `/`. A network path (`\\server\share`, `\\wsl.localhost\...`) then starts with `//`,
+ * which some Git for Windows versions read as a path inside Git's own install folder, so it gets
+ * the `%(prefix)/` form that git's own message gives for such a path.
+ */
+export function safeDirectoryValue(
+  directory: string,
+  platform: NodeJS.Platform = process.platform,
+): string {
+  if (platform !== "win32") return directory;
+  const value = directory.replaceAll("\\", "/");
+  return value.startsWith("//") ? `%(prefix)/${value}` : value;
 }
