@@ -503,6 +503,7 @@ type ArenaClientExtensions = Pick<
   | "seedWorktreeIgnoredContent"
   | "writeGitMetadata"
   | "refreshProjectDirectory"
+  | "prewarmProject"
 >;
 
 interface ArenaClientExtensionsInput {
@@ -541,6 +542,7 @@ function wrapArenaClientExtensions(input: ArenaClientExtensionsInput): ArenaClie
     seedWorktreeIgnoredContent: inner.seedWorktreeIgnoredContent?.bind(inner),
     writeGitMetadata: inner.writeGitMetadata?.bind(inner),
     refreshProjectDirectory: inner.refreshProjectDirectory?.bind(inner),
+    prewarmProject: inner.prewarmProject?.bind(inner),
   };
 }
 

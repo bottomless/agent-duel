@@ -279,6 +279,23 @@ export class OpenCodeV2AgentClient implements AgentClient {
       ])
       .parse(await response.json());
   }
+  /**
+   * The Arena backend keeps spare contestant worktrees per repository where it has no
+   * copy-on-write clone; asking for them when a project is added lets its first battle adopt
+   * them. The backend answers at once and decides whether this platform keeps spares.
+   */
+  async prewarmProject(cwd: string): Promise<void> {
+    if (!this.arenaMode) return;
+    const response = await this.arenaRequest("/arena/projects/prewarm", cwd, {
+      method: "POST",
+      body: { root: cwd },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Arena project prewarm failed with status ${response.status}: ${text}`);
+    }
+  }
   async refreshProjectDirectory(cwd: string): Promise<void> {
     if (!this.arenaMode) return;
     const response = await this.arenaRequest("/api/location/reload", cwd, { method: "POST" });
