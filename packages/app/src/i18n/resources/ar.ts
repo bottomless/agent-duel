@@ -2087,6 +2087,11 @@ export const ar: TranslationResources = {
     declined: "تحتاج المعركة إلى commit في Git.",
     failed: "تعذّر إنشاء الـ commit الأول: {{error}}",
     inspectFailed: "تعذّر التحقق من حالة Git للمجلد: {{error}}",
+    untrustedTitle: "لا يثق Git بهذا المستودع",
+    untrustedMessage:
+      "هذا المجلد داخل المستودع {{repository}}. لا يفتحه Git لأن مستخدمًا آخر يملكه، أو لأن محرك الأقراص الخاص به لا يسجّل مالكي الملفات. الوثوق به يضيفه إلى إعدادات Git لديك (safe.directory)، فيتمكن Git وAgent Duel من استخدامه.",
+    trustConfirm: "الوثوق بالمستودع",
+    trustFailed: "تعذّر الوثوق بالمستودع: {{error}}",
   },
   desktop: {
     windowControls: {

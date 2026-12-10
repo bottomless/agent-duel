@@ -2056,6 +2056,11 @@ export const zhCN: TranslationResources = {
     declined: "对战需要一个 Git 提交。",
     failed: "无法创建初始提交：{{error}}",
     inspectFailed: "无法检查文件夹的 Git 状态：{{error}}",
+    untrustedTitle: "Git 不信任此仓库",
+    untrustedMessage:
+      "此文件夹位于仓库 {{repository}} 中。Git 不会打开它，因为它属于其他用户，或者其所在驱动器不记录文件所有者。信任它会将其添加到你的 Git 设置 (safe.directory) 中，这样 Git 和 Agent Duel 就能使用它。",
+    trustConfirm: "信任仓库",
+    trustFailed: "无法信任仓库：{{error}}",
   },
   desktop: {
     windowControls: {

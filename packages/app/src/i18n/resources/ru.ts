@@ -2122,6 +2122,11 @@ export const ru: TranslationResources = {
     declined: "Для битвы нужен коммит Git.",
     failed: "Не удалось создать первый коммит: {{error}}",
     inspectFailed: "Не удалось проверить состояние Git папки: {{error}}",
+    untrustedTitle: "Git не доверяет этому репозиторию",
+    untrustedMessage:
+      "Эта папка находится внутри репозитория {{repository}}. Git не открывает его, потому что он принадлежит другому пользователю или диск не хранит владельцев файлов. Если доверять ему, он будет добавлен в настройки Git (safe.directory), и Git и Agent Duel смогут с ним работать.",
+    trustConfirm: "Доверять репозиторию",
+    trustFailed: "Не удалось доверять репозиторию: {{error}}",
   },
   desktop: {
     windowControls: {

@@ -129,6 +129,7 @@ import type {
   ProjectCreateDirectoryResponse,
   ProjectGitInitializeResponse,
   ProjectGitInspectResponse,
+  ProjectGitTrustResponse,
   ProjectRecentListResponse,
   OpenProjectResponseMessage,
   WorkspaceGithubSearchRepositoriesResponse,
@@ -957,6 +958,7 @@ export type ProjectCreateDirectoryPayload = ProjectCreateDirectoryResponse["payl
 export type ProjectGitInspectPayload = ProjectGitInspectResponse["payload"];
 export type ProjectRecentListPayload = ProjectRecentListResponse["payload"];
 export type ProjectGitInitializePayload = ProjectGitInitializeResponse["payload"];
+export type ProjectGitTrustPayload = ProjectGitTrustResponse["payload"];
 export type WorkspaceGithubSearchRepositoriesPayload =
   WorkspaceGithubSearchRepositoriesResponse["payload"];
 type ProjectGithubClonePayload = ProjectGithubCloneResponse["payload"];
@@ -3635,6 +3637,14 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"project.git.initialize.response">({
       requestId,
       message: { type: "project.git.initialize.request", cwd },
+    });
+  }
+
+  /** Trust the repository Git refused for `cwd`, in the user's global Git configuration. */
+  async trustProjectGit(cwd: string, requestId?: string): Promise<ProjectGitTrustPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"project.git.trust.response">({
+      requestId,
+      message: { type: "project.git.trust.request", cwd },
     });
   }
 

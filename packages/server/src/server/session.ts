@@ -354,7 +354,12 @@ import {
   createProjectDirectory,
   ProjectDirectoryRequestError,
 } from "./project-directory-service.js";
-import { initializeProjectGit, inspectProjectGit } from "./project-git-service.js";
+import {
+  initializeProjectGit,
+  inspectProjectGit,
+  trustProjectRepository,
+  UntrustedRepositoryError,
+} from "./project-git-service.js";
 import { discoverRecentProjects } from "./recent-projects.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
@@ -3804,6 +3809,8 @@ export class Session {
         return this.handleProjectRecentListRequest(msg);
       case "project.git.initialize.request":
         return this.handleProjectGitInitializeRequest(msg);
+      case "project.git.trust.request":
+        return this.handleProjectGitTrustRequest(msg);
       default:
         return undefined;
     }
@@ -8753,6 +8760,40 @@ export class Session {
           cwd: request.cwd,
           state: null,
           error: error instanceof Error ? error.message : "Failed to inspect project Git",
+          ...(error instanceof UntrustedRepositoryError
+            ? { untrustedRepository: error.repository }
+            : {}),
+        },
+      });
+    }
+  }
+
+  private async handleProjectGitTrustRequest(
+    request: Extract<SessionInboundMessage, { type: "project.git.trust.request" }>,
+  ): Promise<void> {
+    try {
+      const directory = expandTilde(request.cwd);
+      const repository = await trustProjectRepository(directory);
+      if (repository) {
+        this.sessionLogger.info({ cwd: request.cwd, repository }, "Trusted project repository");
+        await this.agentManager.refreshProjectDirectory(directory);
+      }
+      this.emit({
+        type: "project.git.trust.response",
+        payload: { requestId: request.requestId, cwd: request.cwd, repository, error: null },
+      });
+    } catch (error) {
+      this.sessionLogger.error(
+        { err: error, cwd: request.cwd },
+        "Failed to trust project repository",
+      );
+      this.emit({
+        type: "project.git.trust.response",
+        payload: {
+          requestId: request.requestId,
+          cwd: request.cwd,
+          repository: null,
+          error: error instanceof Error ? error.message : "Failed to trust the repository",
         },
       });
     }

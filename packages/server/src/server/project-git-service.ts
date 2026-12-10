@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { readdir, rm, stat } from "node:fs/promises";
+import { readdir, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import type { ProjectGitState } from "@getpaseo/protocol/messages";
 import { runGitCommand } from "../utils/run-git-command.js";
 
@@ -34,6 +34,73 @@ async function explainMissingGit(cause: unknown, directory: string): Promise<unk
 }
 
 /**
+ * Git refused the repository that holds the folder: another user owns it, or its drive records
+ * no owner (FAT32, exFAT). The daemon already trusts a repository rooted at the folder it runs
+ * in, so this is one Git found above it. The user can trust it, as VS Code and GitHub Desktop
+ * offer: `trustProjectRepository`.
+ */
+export class UntrustedRepositoryError extends Error {
+  constructor(
+    readonly repository: string,
+    reason: string,
+  ) {
+    super(`Git can't open this folder. ${reason}`.trim());
+    this.name = "UntrustedRepositoryError";
+  }
+}
+
+const OWNERSHIP_REFUSAL = "detected dubious ownership in repository at '";
+
+/**
+ * The repository root Git named when it refused, matched against the folder and the folders
+ * above it rather than parsed out of the message, since a folder name can hold quotes or line
+ * breaks. Git writes it with `/` on Windows, in the case the file system gives.
+ */
+async function refusedRepository(directory: string, stderr: string): Promise<string | null> {
+  if (!stderr.includes(OWNERSHIP_REFUSAL)) return null;
+  const windows = process.platform === "win32";
+  const haystack = windows ? stderr.toLowerCase() : stderr;
+  let candidate = await realpath(directory).catch(() => resolve(directory));
+  for (;;) {
+    const gitPath = windows ? candidate.replaceAll("\\", "/") : candidate;
+    const needle = `${OWNERSHIP_REFUSAL}${gitPath}'`;
+    if (haystack.includes(windows ? needle.toLowerCase() : needle)) return gitPath;
+    const parent = dirname(candidate);
+    if (parent === candidate) return null;
+    candidate = parent;
+  }
+}
+
+/**
+ * Trust the repository Git refused for this folder, the way Git's own message says to: one
+ * `safe.directory` entry in the user's global configuration, so their own Git works there too.
+ * Only a repository Git named for this folder, never a path the caller chose. Resolves to the
+ * trusted repository, or null when Git already opens the folder.
+ */
+export async function trustProjectRepository(
+  directory: string,
+  runGit: RunGit = runGitCommand,
+): Promise<string | null> {
+  let repository: string;
+  try {
+    await inspectProjectGit(directory, runGit);
+    return null;
+  } catch (error) {
+    if (!(error instanceof UntrustedRepositoryError)) throw error;
+    repository = error.repository;
+  }
+  const listed = await runGit(["config", "--global", "--get-all", "safe.directory"], {
+    cwd: directory,
+    acceptExitCodes: [0, 1],
+  });
+  const trusted = listed.stdout.split(/\r?\n/).map((line) => line.trim());
+  if (!trusted.includes(repository)) {
+    await runGit(["config", "--global", "--add", "safe.directory", repository], { cwd: directory });
+  }
+  return repository;
+}
+
+/**
  * Exit 128 is any fatal Git error. Only "not a git repository" means no Git, and only when the
  * folder's own `.git` is missing or empty: a broken `.git` gets the same message and may still
  * hold history, which the bootstrap's rollback would delete. Any other error, such as a
@@ -52,6 +119,8 @@ async function notGitOrRefused(directory: string, stderr: string): Promise<"not_
   });
   const reason = stderr.trim();
   if (!reason.includes("not a git repository")) {
+    const repository = await refusedRepository(directory, reason);
+    if (repository) throw new UntrustedRepositoryError(repository, reason);
     throw new Error(`Git can't open this folder. ${reason}`.trim());
   }
   if (!entries.includes(".git")) return "not_git";

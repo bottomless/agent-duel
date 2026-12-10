@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { runGitCommand } from "../utils/run-git-command.js";
-import { initializeProjectGit, inspectProjectGit } from "./project-git-service.js";
+import {
+  initializeProjectGit,
+  inspectProjectGit,
+  trustProjectRepository,
+  UntrustedRepositoryError,
+} from "./project-git-service.js";
 
 describe("project Git bootstrap", () => {
   const roots: string[] = [];
@@ -228,6 +233,42 @@ describe("project Git bootstrap", () => {
     await expect(access(join(nested, ".git"))).rejects.toThrow();
 
     expect(await git(["log", "--format=%s"])).toBe("work");
+  });
+
+  // The user can trust the repository above, as Git's own message says to: once, in the global
+  // configuration. The daemon names the repository from what Git refused, not from the caller.
+  it("trusts the repository Git refused above a folder when asked", async () => {
+    const { root, folder, runGit, git } = await createSandbox();
+    await git(["init", "--template="]);
+    await git([
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.test",
+      "commit",
+      "--allow-empty",
+      "-m",
+      "work",
+    ]);
+    const refusingGit: typeof runGitCommand = (args, options) =>
+      runGit(args, {
+        ...options,
+        envOverlay: { ...options.envOverlay, GIT_TEST_ASSUME_DIFFERENT_OWNER: "1" },
+      });
+    const nested = join(folder, "nested");
+    await mkdir(nested);
+    const repository = (await git(["rev-parse", "--show-toplevel"])).trim();
+
+    const refused = await inspectProjectGit(nested, refusingGit).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(UntrustedRepositoryError);
+    expect((refused as UntrustedRepositoryError).repository).toBe(repository);
+
+    await expect(trustProjectRepository(nested, refusingGit)).resolves.toBe(repository);
+    await expect(inspectProjectGit(nested, refusingGit)).resolves.toBe("ready");
+    // Asking again changes nothing, and the entry is written once.
+    await expect(trustProjectRepository(nested, refusingGit)).resolves.toBeNull();
+    const global = await readFile(join(root, "global.gitconfig"), "utf8");
+    expect(global.match(/^\s*directory = /gm)).toHaveLength(1);
   });
 
   // Git says "not a git repository" for a `.git` without HEAD, the same as for no `.git` at all.
