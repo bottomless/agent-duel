@@ -85,6 +85,43 @@ describe("sherpa model downloader", () => {
     }
   });
 
+  test("an abort stops tar itself, so nothing extracts after the daemon stops", async () => {
+    const root = makeTmpDir();
+    const modelsDir = path.join(root, "models");
+    const spec = getSherpaOnnxModelSpec("kokoro-en-v0_19");
+    const sourceDir = path.join(root, "source", spec.extractedDir);
+    const downloadsDir = path.join(modelsDir, ".downloads");
+    const archive = path.join(downloadsDir, path.basename(new URL(spec.archiveUrl).pathname));
+    try {
+      // Enough small files that extraction is still running when the abort comes.
+      mkdirSync(path.join(sourceDir, "many"), { recursive: true });
+      for (let i = 0; i < 4_000; i++) {
+        writeFileSync(path.join(sourceDir, "many", `f${i}.bin`), Buffer.alloc(4_096, i % 251));
+      }
+      mkdirSync(downloadsDir, { recursive: true });
+      execFileSync("tar", ["cf", archive, "-C", path.dirname(sourceDir), spec.extractedDir]);
+
+      const controller = new AbortController();
+      const install = ensureSherpaOnnxModel({
+        modelsDir,
+        modelId: spec.id,
+        logger,
+        signal: controller.signal,
+        onProgress: (progress) => {
+          if (progress.phase === "extracting") setTimeout(() => controller.abort(), 200);
+        },
+      });
+
+      await expect(install).rejects.toThrow(/abort/i);
+      // tar is gone: its folder was removed and nothing writes a new one.
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(readdirSync(downloadsDir)).toEqual([path.basename(archive)]);
+      expect(existsSync(getSherpaOnnxModelDir(modelsDir, spec.id))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+
   test("getSherpaOnnxModelDir maps modelId to extractedDir", () => {
     const modelsDir = "/tmp/models";
     expect(getSherpaOnnxModelDir(modelsDir, "parakeet-tdt-0.6b-v2-int8")).toContain(
