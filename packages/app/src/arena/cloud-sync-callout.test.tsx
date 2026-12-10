@@ -151,8 +151,8 @@ describe("ProjectCloudSyncCallout", () => {
     expect(callout.textContent).toContain("This project is in OneDrive");
     expect(callout.textContent).toContain(
       "Battles write thousands of files that OneDrive syncs, which can make them fail or run " +
-        "slowly. Move the project to a folder OneDrive doesn't sync, such as C:\\Users\\me\\dev, " +
-        "and open it from there.",
+        "slowly. Quit Agent Duel, move the project to a folder OneDrive doesn't sync, such as " +
+        "C:\\Users\\me\\dev, then open it from there.",
     );
     expect(screen.getByTestId("cloud-sync-callout-continue").textContent).toBe("Continue anyway");
     expect(screen.queryByTestId("cloud-sync-callout-dismiss")).toBeNull();

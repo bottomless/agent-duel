@@ -2720,9 +2720,9 @@ export const en = {
       title: "This project is in {{provider}}",
       titleUnnamed: "This project is in a cloud-synced folder",
       description:
-        "Battles write thousands of files that {{provider}} syncs, which can make them fail or run slowly. Move the project to a folder {{provider}} doesn't sync, such as {{folder}}, and open it from there.",
+        "Battles write thousands of files that {{provider}} syncs, which can make them fail or run slowly. Quit Agent Duel, move the project to a folder {{provider}} doesn't sync, such as {{folder}}, then open it from there.",
       descriptionUnnamed:
-        "Battles write thousands of files that get synced, which can make them fail or run slowly. Move the project to a folder that isn't synced, such as {{folder}}, and open it from there.",
+        "Battles write thousands of files that get synced, which can make them fail or run slowly. Quit Agent Duel, move the project to a folder that isn't synced, such as {{folder}}, then open it from there.",
       continueAnyway: "Continue anyway",
     },
   },

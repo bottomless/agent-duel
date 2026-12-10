@@ -761,8 +761,10 @@ anyway" hides it for that project. The engine asks `CfGetSyncRootInfoByPath` thr
 (`util/cloud-sync-root.ts`), which covers every OneDrive account, SharePoint library and other
 Cloud Files client; a failed call shows nothing. The engine starts only once the user signs in or
 adds a key, so until then the app gets an error and asks again the next time the project is on
-screen. Moving `.agent-duel` out of the project instead
-was tried and dropped: a state folder whose place depends on the project changes how contestants
+screen. The card tells the user to quit Agent Duel before moving: on Windows the daemon holds every
+registered project folder open, so moving one while the app runs fails with "access denied" and
+can leave a half-copied folder behind. Moving `.agent-duel` out of the project instead was tried
+and dropped: a state folder whose place depends on the project changes how contestants
 reach the main repository, outlives a deleted project, can fill C:, and needs a migration with many
 edge cases. Moving the project also stops its own `.git` from syncing.
 

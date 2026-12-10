@@ -2742,9 +2742,9 @@ export const ptBR: TranslationResources = {
       title: "Este projeto está no {{provider}}",
       titleUnnamed: "Este projeto está em uma pasta sincronizada na nuvem",
       description:
-        "As batalhas gravam milhares de arquivos que o {{provider}} sincroniza, o que pode fazê-las falhar ou ficar lentas. Mova o projeto para uma pasta que o {{provider}} não sincronize, como {{folder}}, e abra-o de lá.",
+        "As batalhas gravam milhares de arquivos que o {{provider}} sincroniza, o que pode fazê-las falhar ou ficar lentas. Feche o Agent Duel, mova o projeto para uma pasta que o {{provider}} não sincronize, como {{folder}}, e abra-o de lá.",
       descriptionUnnamed:
-        "As batalhas gravam milhares de arquivos que são sincronizados, o que pode fazê-las falhar ou ficar lentas. Mova o projeto para uma pasta que não seja sincronizada, como {{folder}}, e abra-o de lá.",
+        "As batalhas gravam milhares de arquivos que são sincronizados, o que pode fazê-las falhar ou ficar lentas. Feche o Agent Duel, mova o projeto para uma pasta que não seja sincronizada, como {{folder}}, e abra-o de lá.",
       continueAnyway: "Continuar mesmo assim",
     },
   },
