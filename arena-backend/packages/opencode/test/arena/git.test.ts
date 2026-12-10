@@ -294,6 +294,33 @@ const vanishingFileGit = (input: { readonly worktree: string; readonly file: str
   })
 
 describe("ArenaGit", () => {
+  const permissionTest = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
+  permissionTest("can inspect a checkout whose Git exclude file is read-only", () =>
+    Effect.gen(function* () {
+      const { path: root } = yield* scopedTmpdir({ git: true })
+      const exclude = path.join(root, ".git", "info", "exclude")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(exclude, "my-cache\n")
+        await fs.mkdir(path.join(root, ".agent-duel"))
+        await fs.writeFile(path.join(root, ".agent-duel", "private.txt"), "private")
+        await fs.chmod(exclude, 0o444)
+      })
+      yield* Effect.addFinalizer(() => Effect.promise(() => fs.chmod(exclude, 0o644)))
+      const inspection = yield* inspectCanonical(root)
+      expect(inspection.clean).toBe(true)
+      expect(inspection.head).toBe((yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(root).quiet().text())).trim())
+      yield* Effect.promise(() => fs.writeFile(path.join(root, "answer.txt"), "answer"))
+      expect((yield* inspectCanonical(root)).clean).toBe(false)
+      yield* Effect.promise(() => fs.unlink(path.join(root, "answer.txt")))
+      yield* Effect.promise(() => $`git add -- .agent-duel/private.txt`.cwd(root).quiet())
+      expect((yield* inspectCanonical(root)).clean).toBe(false)
+      expect(yield* Effect.promise(() => fs.readFile(exclude, "utf8"))).toBe("my-cache\n")
+      const snapshot = yield* Effect.exit(snapshotBase({ canonical: root }))
+      expect(Exit.isFailure(snapshot)).toBe(true)
+      if (Exit.isFailure(snapshot)) expect(Cause.squash(snapshot.cause)).toMatchObject({ operation: "exclude_local_state" })
+    }),
+  )
+
   it.live("ignores Arena state before the first scan in a fresh or linked checkout", () =>
     Effect.gen(function* () {
       const checkout = yield* scopedTmpdir({ git: true })
@@ -368,6 +395,7 @@ describe("ArenaGit", () => {
           if (installed || args[0] !== "add" || !args.includes(":(exclude,literal).agent-duel")) {
             return real.run(args, opts)
           }
+          expect(opts.env?.LC_ALL).toBe("C")
           installed = true
           return Effect.promise(() => fs.appendFile(path.join(cwd, ".git/info/exclude"), "\n/.agent-duel/\n")).pipe(
             Effect.andThen(real.run(args, opts)),
