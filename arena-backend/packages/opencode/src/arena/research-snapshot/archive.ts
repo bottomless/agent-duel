@@ -45,6 +45,7 @@ export type SkipReason =
   | "repo_not_frozen"
   | "repo_shallow"
   | "repo_changed"
+  | "repo_invalid_bundle"
   | "repo_unsupported_ref"
   | "battle_budget_exceeded"
 
