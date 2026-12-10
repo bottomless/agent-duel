@@ -1661,6 +1661,8 @@ function ComposerContentImpl({
   const isCancellingAgent = useSessionStore(
     (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
   );
+  // A battle applying its winner keeps the composer queueing, but the agent has no turn yet, so
+  // Stop and its shortcut wait for one. Cancelling now would reach an idle agent and do nothing.
   const isAgentRunning = hasActiveTurn || queueWhileBusy;
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
@@ -2020,7 +2022,7 @@ function ComposerContentImpl({
     const cancellation = cancelComposerAgent({
       client,
       agentId: targetAgentId,
-      isAgentRunning,
+      isAgentRunning: hasActiveTurn,
       isCancellingAgent,
       isConnected,
     });
@@ -2037,7 +2039,7 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, hasActiveTurn, isCancellingAgent, isConnected, serverId]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2502,7 +2504,7 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
+  const submitLoadingPressHandler = hasActiveTurn ? handleCancelAgent : undefined;
   const sendErrorNode = useMemo(
     () =>
       sendError ? (
@@ -2521,7 +2523,7 @@ function ComposerContentImpl({
       <ComposerKeyboardRegistration
         handlerId={keyboardHandlerIdRef.current}
         messageInputRef={messageInputRef}
-        isAgentRunning={isAgentRunning}
+        isAgentRunning={hasActiveTurn}
         isCancellingAgent={isCancellingAgent}
         isConnected={isConnected}
         handleCancelAgent={handleCancelAgent}
@@ -2591,7 +2593,7 @@ function ComposerContentImpl({
                   disabled={disabled || isSubmitLoading}
                   leftContent={leftContent}
                   beforeVoiceContent={beforeVoiceContent}
-                  activeActionContent={activeActionContent}
+                  activeActionContent={hasActiveTurn ? activeActionContent : undefined}
                   voiceServerId={serverId}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
