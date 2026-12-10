@@ -1,5 +1,14 @@
-/** Engine refusals the app words itself, so its text can be translated and carries no request details. */
-const ARENA_REFUSAL_CODES = new Set(["arena_side_closing", "arena_low_disk_space"]);
+/**
+ * Engine refusals the app words itself, so its text can be translated and carries no request
+ * details. A battle limit's notice and vote dialog come from the turn, so its refused reply shows
+ * no error at all.
+ */
+const ARENA_REFUSAL_CODES = new Set([
+  "arena_side_closing",
+  "arena_low_disk_space",
+  "battle_spend_limit",
+  "battle_follow_up_limit",
+]);
 
 /** A terminal engine error response, or a failure preparing the request before dispatch. */
 export class SettledArenaRequestError extends Error {}
