@@ -2122,6 +2122,11 @@ export const ru: TranslationResources = {
     declined: "Для битвы нужен коммит Git.",
     failed: "Не удалось создать первый коммит: {{error}}",
     inspectFailed: "Не удалось проверить состояние Git папки: {{error}}",
+    untrustedTitle: "Git не доверяет этому репозиторию",
+    untrustedMessage:
+      "Эта папка находится внутри репозитория {{repository}}. Git не открывает его, потому что он принадлежит другому пользователю или диск не хранит владельцев файлов. Если доверять ему, он будет добавлен в настройки Git (safe.directory), и Git и Agent Duel смогут с ним работать.",
+    trustConfirm: "Доверять репозиторию",
+    trustFailed: "Не удалось доверять репозиторию: {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2726,10 +2731,22 @@ export const ru: TranslationResources = {
   sidebarCallout: {
     dismiss: "Закрыть",
   },
-  agentPlugins: {
-    description: "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code и Codex.",
+  cloudSync: {
     callout: {
-      title: "Используйте плагины из Claude Code и Codex",
+      title: "Этот проект находится в {{provider}}",
+      titleUnnamed: "Этот проект находится в папке, синхронизируемой с облаком",
+      description:
+        "Битвы записывают тысячи файлов, которые синхронизирует {{provider}}, из-за чего они могут завершаться ошибкой или работать медленно. Закройте Agent Duel, переместите проект в папку, которую {{provider}} не синхронизирует, например {{folder}}, и откройте его оттуда.",
+      descriptionUnnamed:
+        "Битвы записывают тысячи файлов, которые синхронизируются, из-за чего они могут завершаться ошибкой или работать медленно. Закройте Agent Duel, переместите проект в папку без синхронизации, например {{folder}}, и откройте его оттуда.",
+      continueAnyway: "Всё равно продолжить",
+    },
+  },
+  agentPlugins: {
+    description:
+      "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code, Codex и OpenCode.",
+    callout: {
+      title: "Используйте плагины из Claude Code, Codex и OpenCode",
       description_one: "Agent Duel нашёл {{count}} плагин, который можно загрузить в ваши чаты.",
       description_other:
         "Agent Duel нашёл плагины, которые можно загрузить в ваши чаты: {{count}}.",
@@ -2740,7 +2757,7 @@ export const ru: TranslationResources = {
       descriptionBoth: "Agent Duel нашёл плагины и навыки, которые можно загрузить в ваши чаты.",
       review: "Просмотреть плагины",
     },
-    added: "Добавлено из Claude Code и Codex: {{names}}",
+    added: "Добавлено из Claude Code, Codex и OpenCode: {{names}}",
     manage: "Управлять",
     sheet: {
       globalTitle: "Ваши плагины",
@@ -2772,6 +2789,7 @@ export const ru: TranslationResources = {
     plugin: {
       repositoryClaude: "Настройка Claude Code этого проекта",
       repositoryCodex: "Настройка Codex этого проекта",
+      openCodeSetup: "Ваша настройка OpenCode",
       skills_one: "{{count}} навык",
       skills_other: "Навыков: {{count}}",
       commands_one: "{{count}} команда",
@@ -2782,6 +2800,7 @@ export const ru: TranslationResources = {
       runs: "Запускает {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Пользователь",
       importFailed: "Не удалось импортировать: {{reason}}",
     },
@@ -2800,7 +2819,7 @@ export const ru: TranslationResources = {
     },
     settings: {
       sectionTitle: "Плагины",
-      empty: "На этом компьютере в Claude Code и Codex ничего не установлено.",
+      empty: "На этом компьютере в Claude Code, Codex и OpenCode ничего не установлено.",
       notReviewed: "Выберите, какие плагины Agent Duel загружает в ваши чаты.",
       review: "Просмотреть",
       scan: "Искать снова",

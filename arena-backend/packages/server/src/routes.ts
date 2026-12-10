@@ -229,6 +229,8 @@ function makeRoutes<A = never, E = never, R = never>(
         file: options.config?.file,
         content: options.config?.content,
         imported: options.config?.imported,
+        userConfig: options.config?.userConfig,
+        slots: options.config?.slots,
       }),
     ),
     InstructionDiscovery.node.replace(

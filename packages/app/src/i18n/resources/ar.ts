@@ -2087,6 +2087,11 @@ export const ar: TranslationResources = {
     declined: "تحتاج المعركة إلى commit في Git.",
     failed: "تعذّر إنشاء الـ commit الأول: {{error}}",
     inspectFailed: "تعذّر التحقق من حالة Git للمجلد: {{error}}",
+    untrustedTitle: "لا يثق Git بهذا المستودع",
+    untrustedMessage:
+      "هذا المجلد داخل المستودع {{repository}}. لا يفتحه Git لأن مستخدمًا آخر يملكه، أو لأن محرك الأقراص الخاص به لا يسجّل مالكي الملفات. الوثوق به يضيفه إلى إعدادات Git لديك (safe.directory)، فيتمكن Git وAgent Duel من استخدامه.",
+    trustConfirm: "الوثوق بالمستودع",
+    trustFailed: "تعذّر الوثوق بالمستودع: {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2675,10 +2680,22 @@ export const ar: TranslationResources = {
   sidebarCallout: {
     dismiss: "رفض",
   },
-  agentPlugins: {
-    description: "المهارات والأوامر وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex.",
+  cloudSync: {
     callout: {
-      title: "استخدم إضافاتك من Claude Code وCodex",
+      title: "هذا المشروع موجود في {{provider}}",
+      titleUnnamed: "هذا المشروع موجود في مجلد متزامن مع السحابة",
+      description:
+        "تكتب المعارك آلاف الملفات التي يزامنها {{provider}}، مما قد يؤدي إلى فشلها أو بطئها. أغلق Agent Duel، ثم انقل المشروع إلى مجلد لا يزامنه {{provider}}، مثل {{folder}}، وافتحه من هناك.",
+      descriptionUnnamed:
+        "تكتب المعارك آلاف الملفات التي تتم مزامنتها، مما قد يؤدي إلى فشلها أو بطئها. أغلق Agent Duel، ثم انقل المشروع إلى مجلد غير متزامن، مثل {{folder}}، وافتحه من هناك.",
+      continueAnyway: "المتابعة على أي حال",
+    },
+  },
+  agentPlugins: {
+    description:
+      "المهارات والأوامر وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex وOpenCode.",
+    callout: {
+      title: "استخدم إضافاتك من Claude Code وCodex وOpenCode",
       description_one: "عثر Agent Duel على {{count}} إضافة يمكنه تحميلها في دردشاتك.",
       description_other: "عثر Agent Duel على {{count}} إضافات يمكنه تحميلها في دردشاتك.",
       descriptionSkills_one: "عثر Agent Duel على {{count}} مهارة يمكنه تحميلها في دردشاتك.",
@@ -2686,7 +2703,7 @@ export const ar: TranslationResources = {
       descriptionBoth: "عثر Agent Duel على إضافات ومهارات يمكنه تحميلها في دردشاتك.",
       review: "مراجعة الإضافات",
     },
-    added: "أُضيفت من Claude Code وCodex: {{names}}",
+    added: "أُضيفت من Claude Code وCodex وOpenCode: {{names}}",
     manage: "إدارة",
     sheet: {
       globalTitle: "إضافاتك",
@@ -2717,6 +2734,7 @@ export const ar: TranslationResources = {
     plugin: {
       repositoryClaude: "إعداد Claude Code في هذا المشروع",
       repositoryCodex: "إعداد Codex في هذا المشروع",
+      openCodeSetup: "إعداد OpenCode الخاص بك",
       skills_one: "{{count}} مهارة",
       skills_other: "{{count}} مهارات",
       commands_one: "{{count}} أمر",
@@ -2727,6 +2745,7 @@ export const ar: TranslationResources = {
       runs: "يشغّل {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "المستخدم",
       importFailed: "تعذّر الاستيراد: {{reason}}",
     },
@@ -2745,7 +2764,7 @@ export const ar: TranslationResources = {
     },
     settings: {
       sectionTitle: "الإضافات",
-      empty: "لا شيء مثبّت في Claude Code أو Codex على هذا الكمبيوتر.",
+      empty: "لا شيء مثبّت في Claude Code أو Codex أو OpenCode على هذا الكمبيوتر.",
       notReviewed: "اختر الإضافات التي يحمّلها Agent Duel في دردشاتك.",
       review: "مراجعة",
       scan: "البحث مرة أخرى",

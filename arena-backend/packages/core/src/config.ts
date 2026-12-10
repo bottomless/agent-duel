@@ -92,6 +92,10 @@ export const Options = Schema.Struct({
   // false skips the system and global config dirs, ~/.claude, and ~/.agents;
   // wellknown, file, and content entries still load.
   global: Schema.optional(Schema.Boolean),
+  // Agent Duel vendor patch: false skips the system config dir, MDM managed preferences, and the global config dir
+  // (`opencode.json`, plugins, agents, commands, skills). Unlike `global`, the imported global dir, ~/.claude,
+  // ~/.agents, and the global AGENTS.md (read by path in the instruction plugin) still load.
+  userConfig: Schema.optional(Schema.Boolean),
   system: Schema.optional(Schema.Union([Schema.Boolean, Schema.String])),
   // false skips ~/.claude and project .claude dirs.
   claude: Schema.optional(Schema.Boolean),
@@ -100,6 +104,9 @@ export const Options = Schema.Struct({
   // Root of the config dirs Agent Duel imports from Claude Code and Codex plugins.
   imported: Schema.optional(Schema.String),
   debounce: Schema.optional(Schema.DurationFromString),
+  // Agent Duel vendor patch: regular expression source for a battle slot's path below its checkout. A location inside a
+  // slot walks the checkout for project config instead of the slot (`ConfigDiscovery.slotCheckout`).
+  slots: Schema.optional(Schema.String),
 })
 export type Options = typeof Options.Type
 

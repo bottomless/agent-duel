@@ -237,7 +237,7 @@ describe("Config", () => {
                 [...compatibility.claude, ...compatibility.agents].filter((directory) => inFixture(home, directory)),
               ).toHaveLength(2)
               expect(compatibility.agents).toContain(AbsolutePath.make(path.join(tmp.path, ".agents")))
-            }).pipe(Effect.provide(testLayer(project, global))),
+            }).pipe(Effect.provide(testLayer(project, global, tmp.path))),
           ),
           Effect.andThen(
             // Home-level directories are global config however the walk
@@ -256,7 +256,7 @@ describe("Config", () => {
               ).toEqual([])
             }).pipe(
               Effect.provide(
-                testLayer(project, global, project, undefined, undefined, undefined, undefined, { global: false }),
+                testLayer(project, global, tmp.path, undefined, undefined, undefined, undefined, { global: false }),
               ),
             ),
           ),
@@ -946,7 +946,7 @@ describe("Config", () => {
               ).toEqual([])
             }).pipe(
               Effect.provide(
-                testLayer(project, global, project, undefined, undefined, undefined, undefined, { global: false }),
+                testLayer(project, global, tmp.path, undefined, undefined, undefined, undefined, { global: false }),
               ),
             ),
           ),
@@ -2283,7 +2283,8 @@ describe("Config", () => {
     ),
   )
 
-  it.live("loads global and ancestor configuration across the project boundary", () =>
+  // Agent Duel vendor patch: the project walk ends at the project root, so `outside` above it never loads.
+  it.live("loads global and project configuration but nothing above the project root", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
         const global = path.join(tmp.path, "global")
@@ -2341,7 +2342,6 @@ describe("Config", () => {
             ])
             expect(documents.map((document) => document.info.$schema)).toEqual([
               "global",
-              "outside",
               "root",
               "parent",
               "directory",
@@ -2351,7 +2351,6 @@ describe("Config", () => {
             expect(entries.map((entry) => (entry.type === "document" ? entry.info.$schema : entry.path))).toEqual([
               "global",
               AbsolutePath.make(global),
-              "outside",
               "root",
               "parent",
               "directory",

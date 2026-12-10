@@ -113,11 +113,15 @@ export const VotePayload = Schema.Struct({
   vote: Schema.Literals(["a", "b", "tie"]),
   participantID: Schema.optional(Schema.String),
   acceptFailed: Schema.optional(Schema.Boolean),
+  /** Opaque to the engine; passed to the reveal. */
+  token: Schema.optional(Schema.String),
 })
 export const SingleAgentVotePayload = Schema.Struct({
   ratingID: Schema.String,
   vote: Schema.Literals(["up", "down"]),
   participantID: Schema.optional(Schema.String),
+  /** Opaque to the engine; passed to the reveal. */
+  token: Schema.optional(Schema.String),
 })
 export const RetryResolutionPayload = Schema.Struct({
   /**
@@ -131,6 +135,8 @@ export const RetryResolutionPayload = Schema.Struct({
 export const StopResolutionPayload = Schema.Struct({
   resolution: Schema.Literals(["discard", "apply_a", "apply_b"]),
   discardReason: Schema.optional(Schema.Literals(DiscardReason)),
+  /** Opaque to the engine; passed to the reveal when a side is kept. */
+  token: Schema.optional(Schema.String),
 })
 export const PermissionReplyPayload = Schema.Struct({ response: PermissionV1.Reply })
 export const SeedWorktreePayload = Schema.Struct({
@@ -155,6 +161,14 @@ export const MetadataResult = Schema.Union([
 ])
 export const CheckoutCleanupPayload = Schema.Struct({ root: Schema.String })
 export const ProjectPrewarmPayload = Schema.Struct({ root: Schema.String })
+export const ProjectCloudSyncPayload = Schema.Struct({ root: Schema.String })
+export const ProjectCloudSyncResult = Schema.Struct({
+  /**
+   * The sync client Windows names for the folder, empty when it names none; null when the folder is
+   * not synced or Windows could not say.
+   */
+  provider: Schema.NullOr(Schema.String),
+})
 export const CheckoutCleanupResult = Schema.Struct({
   eligible: Schema.Boolean,
   lastActivityAt: Schema.NullOr(Schema.String),
@@ -703,6 +717,21 @@ const group = HttpApiGroup.make("arena")
         summary: "Prepare a project's first battle",
         description:
           "Build the repository's spare contestant worktrees in the background, so its first battle adopts them instead of copying every ignored root. Returns at once, and does nothing where spares are off.",
+      }),
+    ),
+  )
+  .add(
+    HttpApiEndpoint.post("projectCloudSync", "/arena/projects/cloud-sync", {
+      query: WorkspaceRoutingQuery,
+      payload: ProjectCloudSyncPayload,
+      success: ProjectCloudSyncResult,
+      error: ArenaApiError,
+    }).annotateMerge(
+      OpenApi.annotations({
+        identifier: "arena.project.cloudSync",
+        summary: "Tell whether a cloud sync client syncs a project's folder",
+        description:
+          "On Windows, whether the folder is under a Cloud Files sync root such as OneDrive, and the client's name. Null off Windows and when Windows cannot say.",
       }),
     ),
   )

@@ -416,7 +416,11 @@ function installOpenRouterStub(options?: {
   /** Contestants whose first request fails with a retryable 503 the engine will not wait out. */
   readonly failFirstOrdinals?: ReadonlyArray<number>
   /** Runs once the control plane holds a newly resolved decision, before the engine reads the answer. */
-  readonly afterResolve?: (resolved: { readonly scopeID: string; readonly decision?: string }) => Promise<void> | void
+  readonly afterResolve?: (resolved: {
+    readonly scopeID: string
+    readonly decision?: string
+    readonly token?: string | null
+  }) => Promise<void> | void
   /** Answers a difference-summary request in place of the stub's report; undefined keeps the report. */
   readonly utilityResponse?: () => Promise<Response | undefined>
   /** Scripts a contestant reply outright, subagent requests included; undefined falls back to the rules above. */
@@ -461,6 +465,7 @@ function installOpenRouterStub(options?: {
         kind: "battle" | "single"
         scopeID: string
         decision?: string
+        token?: string | null
       }
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
@@ -499,7 +504,7 @@ function installOpenRouterStub(options?: {
         })
       }
       assignmentSets.set(key, { ...set, decision: body.decision })
-      await options?.afterResolve?.({ scopeID: body.scopeID, decision: body.decision })
+      await options?.afterResolve?.({ scopeID: body.scopeID, decision: body.decision, token: body.token })
       return Response.json({
         decision: body.decision,
         assignments: set.assignments.map(({ assignmentID, model }) => ({ assignmentID, model: model.displayName })),
@@ -2821,7 +2826,14 @@ describe("Arena service vertical slice", () => {
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure single-agent rating fixture"`.cwd(directory.path).quiet()
     const memory = memoryStore()
-    const router = installOpenRouterStub({ delayedOrdinal: 2, delayMs: 500 })
+    const resolvedTokens: Array<string | null | undefined> = []
+    const router = installOpenRouterStub({
+      delayedOrdinal: 2,
+      delayMs: 500,
+      afterResolve: ({ token }) => {
+        resolvedTokens.push(token)
+      },
+    })
     process.env.OPENCODE_ARENA = "1"
     setStoreForTest(memory.store)
     const headers = {
@@ -2886,10 +2898,12 @@ describe("Arena service vertical slice", () => {
             ratingID: firstRating._id,
             vote: "up",
             participantID: "cid_single-agent-voter",
+            token: "opaque-token",
           }),
         }),
       )
       expect(revealed.singleAgent).toMatchObject({ id: firstRating._id, revealed: true, vote: "up" })
+      expect(resolvedTokens).toEqual(["opaque-token"])
       expect(revealed.singleAgent?.identity).toEqual({ name: "GPT Luna 5.6 Xhigh" })
 
       const secondRequestBoundary = router.contestantRequests.length

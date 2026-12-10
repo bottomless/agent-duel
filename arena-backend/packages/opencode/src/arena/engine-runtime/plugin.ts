@@ -34,6 +34,7 @@ import {
 } from "./request"
 import { ArenaPorts } from "../ports"
 import { ArenaEngineSandbox, previewEnvironment } from "./sandbox"
+import { safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 import type { ToolExecutionGate } from "./gate"
 import { getArenaAutoAccept } from "./auto-accept"
 import { askOutsideProject, isTrusted, shellOutsideDirectories } from "./outside-project"
@@ -269,7 +270,13 @@ function install(context: Context, options: InstalledOptions) {
       )
     }
 
+    // Arena's provider is the only one the engine keeps. A key in the user's login shell environment (the packaged
+    // app copies it into the daemon) or an OpenCode sign-in in the shared `auth.json` connects that provider, and tools
+    // that run on any model of a type, such as image and video generation, would then bill the user's account
+    // outside Arena's proxy. Providers a project's own opencode.json defines are added after this plugin runs, so the
+    // tool blocks above stay.
     yield* context.provider.transform((editor) => {
+      for (const record of editor.list()) if (record.provider.id !== PROVIDER_ID) editor.remove(record.provider.id)
       if (editor.get(String(PROVIDER_ID))) return
       editor.add({ info: ArenaEngineModels.provider, models: ArenaEngineModels.models })
     })
@@ -671,6 +678,9 @@ function install(context: Context, options: InstalledOptions) {
         const assignment = options.assignments.assignments.get(sessionID)
         const owner = assignment?.telemetry ? assignment.rootSessionID : sessionID
         Object.assign(event.env, options.previewEnvironment?.(owner, event.cwd) ?? previewEnvironment(owner))
+        // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
+        // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
+        Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
         if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()

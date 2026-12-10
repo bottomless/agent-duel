@@ -17,12 +17,14 @@ describe("isDiskFull", () => {
     expect(
       isDiskFull(new AggregateError([new Error("timeout"), Object.assign(new Error("x"), { code: "ENOSPC" })])),
     ).toBe(true)
+    expect(isDiskFull({ stderr: "fatal: sha1 file 'index.lock' write error. Out of diskspace" })).toBe(true)
     expect(isDiskFull({ stderr: "error: disk quota exceeded" })).toBe(true)
   })
 
   test("leaves every other failure alone", () => {
     expect(isDiskFull(new Error("ECONNRESET"))).toBe(false)
     expect(isDiskFull(new Error("fatal: not a git repository"))).toBe(false)
+    expect(isDiskFull(new Error("fatal: unable to write new index file"))).toBe(false)
     expect(isDiskFull(undefined)).toBe(false)
     const loop: { cause?: unknown; message: string } = { message: "loop" }
     loop.cause = loop

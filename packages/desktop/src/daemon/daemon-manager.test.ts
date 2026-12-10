@@ -45,6 +45,7 @@ const HOSTED_DEPLOYMENT_CONFIG = {
   controlPlaneUrl: "https://control.agentduel.test",
   sessionPublicKey: "test-session-public-key",
   updatesEnabled: false,
+  debuggingAllowed: false,
   arenaBuildSha: "0123456789abcdef0123456789abcdef01234567",
 };
 

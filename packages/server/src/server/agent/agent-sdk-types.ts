@@ -842,6 +842,7 @@ export interface AgentSession {
       ratingId: string,
       vote: "up" | "down",
       participantId: string,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     archive(options?: { onlyIfEmpty: true }): Promise<ArenaSnapshot | null>;
     snapshot(chatId: string): Promise<ArenaSnapshot>;
@@ -867,6 +868,7 @@ export interface AgentSession {
       vote: ArenaVote,
       participantId: string,
       acceptFailed?: boolean,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the
@@ -884,6 +886,7 @@ export interface AgentSession {
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
       discardReason?: ArenaDiscardReason,
+      token?: string,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;
     retryResolution(
@@ -1073,6 +1076,12 @@ export interface AgentClient {
    * machinery implements it.
    */
   prewarmProject?(cwd: string): Promise<void>;
+  /**
+   * The cloud sync client that syncs a project's folder on Windows (`OneDrive - Personal`, or empty
+   * when it names none), or null when none does or Windows cannot say. Only the provider that runs
+   * Arena implements it, since its engine makes the Win32 call.
+   */
+  getCloudSyncProvider?(cwd: string): Promise<string | null>;
   /** Drop what the provider cached about a directory's repository after Git changed under it. */
   refreshProjectDirectory?(cwd: string): Promise<void>;
   importSession?(

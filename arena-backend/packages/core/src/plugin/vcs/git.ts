@@ -15,6 +15,7 @@ import { Location } from "../../location.js"
 import type { Adapter, BranchOptions, DiffOptions, Untracked } from "../../vcs.js"
 import { DiffError } from "../../vcs.js"
 import { gitExecutable } from "../../util/git-executable.js"
+import { safeDirectory } from "../../util/git-safe-directory.js"
 import {
   chunksByFile,
   emptyPatch,
@@ -209,7 +210,7 @@ function makeGit(proc: AppProcess.Interface, env?: Record<string, string>) {
   const run = Effect.fnUntraced(
     function* (args: string[], opts: { cwd: string; maxOutputBytes?: number }) {
       const result = yield* proc.run(
-        ChildProcess.make(gitExecutable(), [...cfg, ...args], {
+        ChildProcess.make(gitExecutable(), [...cfg, ...safeDirectory(opts.cwd), ...args], {
           cwd: opts.cwd,
           env,
           extendEnv: true,

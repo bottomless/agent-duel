@@ -1,0 +1,210 @@
+import { $ } from "bun"
+import { afterEach, expect, test } from "bun:test"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import { connectLocalStore } from "@/arena/local-store"
+import type { TurnDocument } from "@/arena/records"
+import { registry, setStoreForTest } from "@/arena/runtime"
+import { arenaRequest, installOpenRouterStub, json, type PublicSnapshot, waitForTurn } from "./harness"
+
+afterEach(() => {
+  delete process.env.OPENCODE_ARENA
+  setStoreForTest(undefined)
+  registry.assignments.clear()
+})
+
+type Store = Awaited<ReturnType<typeof connectLocalStore>>
+
+const headers = { "content-type": "application/json" }
+/** The engine routes a request to the project its `directory` query names. */
+const inProject = (route: string, root: string) =>
+  `${route}${route.includes("?") ? "&" : "?"}directory=${encodeURIComponent(root)}`
+
+async function repository() {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-")))
+  await $`git init`.cwd(root).quiet()
+  await $`git config commit.gpgsign false`.cwd(root).quiet()
+  await $`git config user.email "test@opencode.test"`.cwd(root).quiet()
+  await $`git config user.name "Test"`.cwd(root).quiet()
+  await writeFile(
+    path.join(root, "opencode.json"),
+    JSON.stringify({ formatter: false, lsp: false, watcher: { ignore: [".git"] } }),
+  )
+  await $`git add opencode.json`.cwd(root).quiet()
+  await $`git commit -m "test: apply recovery fixture"`.cwd(root).quiet()
+  return root
+}
+
+/** Holds the store's moves of a turn into `state` until `release`, and lists every move it is asked for. */
+function holdTransition(store: Store, state: string) {
+  const transition = store.transitionTurn.bind(store)
+  const moves: string[] = []
+  let release = () => {}
+  const released = new Promise<void>((resolve) => (release = resolve))
+  let reach = () => {}
+  const reached = new Promise<void>((resolve) => (reach = resolve))
+  store.transitionTurn = (async (...args: Parameters<Store["transitionTurn"]>) => {
+    moves.push(`${args[0]} ${args[1]}`)
+    if (args[1] === state) {
+      reach()
+      await released
+    }
+    return transition(...args)
+  }) as Store["transitionTurn"]
+  return { moves, reached, release }
+}
+
+const contestant = (side: string) => ({
+  assignmentID: `replay-${side}`,
+  model: `Model ${side.toUpperCase()}`,
+  requestedReasoning: {},
+  enforcedReasoning: {},
+})
+
+/** A battle of `chatID` voted for a, in `state`, as the app left it when it quit. */
+async function seedTurn(store: Store, root: string, chatID: string, state: string, extra: object = {}) {
+  const turnID = `${chatID}|turn-0`
+  const at = new Date()
+  await store.turns.insertOne({
+    _id: turnID,
+    chatID,
+    turnIndex: 0,
+    state,
+    userPrompt: "Fix the bug.",
+    frozenBaseSHA: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),
+    comparisonState: "skipped",
+    placement: { a: contestant("a"), b: contestant("b") },
+    runIDs: {},
+    resolution: { kind: "vote", vote: "a", appliedSide: "a" },
+    vote: "a",
+    appliedSide: "a",
+    voteAt: at,
+    revealAt: at,
+    createdAt: at,
+    updatedAt: at,
+    transitionTimestamps: { awaiting_vote: at, [state]: at },
+    ...extra,
+  } as unknown as TurnDocument)
+  await store.updateChat({ _id: chatID }, { $set: { status: "battle_active", activeTurnID: turnID, turnCount: 1 } })
+  return turnID
+}
+
+async function openChat(root: string, title: string) {
+  const { data: source } = await json<{ data: { id: string } }>(
+    await arenaRequest(inProject("/api/session", root), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ title, location: { directory: root } }),
+    }),
+  )
+  const attached = await json<PublicSnapshot>(
+    await arenaRequest(inProject(`/arena/sessions/${source.id}`, root), { headers }),
+  )
+  return attached.chat.id
+}
+
+// Quitting while the winner is applied leaves the apply to startup recovery, and every request waits
+// for recovery. The chat answered nothing, not even the battle on screen, until the apply finished.
+test("a chat reopened while its winner is applied answers before the apply finishes", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    const chatID = await openChat(root, "Apply after restart")
+    // The app quit while the winner was being applied.
+    const turnID = await seedTurn(store, root, chatID, "applying")
+    await store.close()
+
+    // Reopened. Recovery takes the apply up again, held as soon as it starts.
+    store = await connectLocalStore({ directory: dataDir })
+    const resumed = holdTransition(store, "applying")
+    release = resumed.release
+    setStoreForTest(store)
+    const opened = arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers }).then((response) =>
+      json<PublicSnapshot>(response),
+    )
+    const answer = await Promise.race([
+      opened.then((snapshot) => snapshot.turn?.state),
+      resumed.reached.then(() => Bun.sleep(3_000)).then(() => "no answer while the winner was applied"),
+    ])
+    expect(answer).toBe("applying")
+
+    // The apply goes on after the answer. This winner holds no result, so it ends asking what to do.
+    resumed.release()
+    expect((await waitForTurn(store, turnID, "application_failed")).gitApplication?.state).toBe("blocked")
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+// A chat that fails recovery fails the whole pass, and the next call runs recovery again. The apply
+// the first pass left running owns its chat until it ends: it is not reset under itself, started a
+// second time, or robbed of the warm pair it prepares once the turn is complete.
+test("recovery run again leaves the apply an earlier pass started alone", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    await openChat(root, "First")
+    await openChat(root, "Second")
+    // Recovery takes chats in the store's order: the first is applying, the second cannot recover.
+    const [applyingChat, brokenChat] = (await store.chats.find({}).toArray()).map((chat) => chat._id)
+    const turnID = await seedTurn(store, root, applyingChat, "applying")
+    // Its winner's run is gone, so recovery fails for this chat.
+    await seedTurn(store, root, brokenChat, "cleanup_pending", {
+      resultingCanonicalSHA: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),
+      canonicalUserMessageID: "message-gone",
+    })
+    await store.close()
+
+    store = await connectLocalStore({ directory: dataDir })
+    const resumed = holdTransition(store, "applying")
+    release = resumed.release
+    setStoreForTest(store)
+    const open = () => arenaRequest(inProject(`/arena/chats/${applyingChat}`, root), { headers })
+    expect((await open()).ok).toBe(false)
+    await Promise.race([resumed.reached, Bun.sleep(5_000).then(() => Promise.reject(new Error("no apply started")))])
+    const firstPass = [...resumed.moves]
+    expect(firstPass).toEqual([`${turnID} application_failed`, `${turnID} applying`])
+
+    // Recovery runs again while the apply is still held.
+    expect((await open()).ok).toBe(false)
+    await Bun.sleep(500)
+    expect(resumed.moves.filter((move) => move.startsWith(turnID))).toEqual(firstPass)
+
+    // As at the end of the apply. The turn is complete and the chat ready, and the apply prepares the
+    // next warm pair. Recovery run again would take that pair for one a quit interrupted and clear it.
+    await store.turns.updateOne(
+      { _id: turnID },
+      { $set: { state: "complete", warmPreparation: { generation: 1, state: "pending", worktrees: {} } } },
+    )
+    await store.updateChat({ _id: applyingChat }, { $set: { status: "ready" }, $unset: { activeTurnID: "" } })
+    expect((await open()).ok).toBe(false)
+    expect((await store.turn(turnID))?.warmPreparation?.state).toBe("pending")
+
+    // Back as the held apply left them, so it goes on once released.
+    await store.turns.updateOne({ _id: turnID }, { $set: { state: "applying" }, $unset: { warmPreparation: "" } })
+    await store.updateChat({ _id: applyingChat }, { $set: { status: "battle_active", activeTurnID: turnID } })
+    resumed.release()
+    expect((await waitForTurn(store, turnID, "application_failed")).gitApplication?.state).toBe("blocked")
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)

@@ -159,10 +159,16 @@ export const Plugin = define({
 
 // Integration documents are left out: their providers authenticate with the integration's connection, so they add no
 // integration or method, and the integration's own plugin applies them earlier in the provider chain (`integrate`).
+// Agent Duel vendor patch: Agent Duel's engine registers this provider through the SDK, and every chat and battle runs
+// on it. A project's opencode.json can come from a contestant's winning edit, so no config may rewrite its settings,
+// headers or models.
+const ARENA_PROVIDER = "arena"
+
 function configuredProviders(entries: readonly Entry[]) {
   return entries
     .filter((entry): entry is Document => entry.type === "document" && !(entry instanceof ConfigIntegration.Document))
     .flatMap((file) => Object.entries(file.info.providers ?? {}))
+    .filter(([id]) => id !== ARENA_PROVIDER)
 }
 
 /**

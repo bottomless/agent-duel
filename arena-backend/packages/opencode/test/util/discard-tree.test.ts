@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs"
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "fs"
 import { readdir } from "fs/promises"
 import os from "os"
 import path from "path"
@@ -70,5 +70,18 @@ describe("sweepTrash", () => {
 
   test("says nothing was cleared when the trash has never been used", async () => {
     expect(await sweepTrash(path.join(workspace(), TRASH_DIRNAME))).toBe(0)
+  })
+
+  // Git writes its objects read-only. On a FAT32 or exFAT drive Bun's rm refuses those (EPERM).
+  test("clears a tree whose files are read-only, as git leaves its objects", async () => {
+    const root = workspace()
+    const host = tree(root, "generation-1-a.git")
+    const object = path.join(host, "nested", "object")
+    writeFileSync(object, "blob")
+    chmodSync(object, 0o444)
+    const grave = await discardTree(host)
+
+    expect(await sweepTrash(trashFor(host))).toBe(1)
+    expect(existsSync(grave!)).toBe(false)
   })
 })

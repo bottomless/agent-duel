@@ -12,6 +12,7 @@ import { FileDiff } from "@opencode/schema/file-diff"
 import { KeyedMutex } from "./effect/keyed-mutex.js"
 import { VcsPatch } from "./vcs/patch.js"
 import { gitExecutable } from "./util/git-executable.js"
+import { safeDirectory } from "./util/git-safe-directory.js"
 import { stat } from "fs/promises"
 import { GitLayout } from "./git-layout.js"
 
@@ -224,7 +225,10 @@ const layer = Layer.effect(
       const key = yield* Effect.promise(() => GitLayout.layoutKey(dotgit))
       const known = key === undefined ? undefined : layouts.get(key)
       if (known) return known
-      const git = (args: string[]) => run(cwd, proc, args)
+      // Trusted only where the user opened it: a repository found above that folder still has to
+      // pass git's ownership check, which is the case that check is for.
+      const trusted = path.resolve(cwd) === path.resolve(input)
+      const git = (args: string[]) => run(cwd, proc, args, trusted)
       // One process where the checkout has a working tree, which is every case but a bare
       // repository or a cwd inside `.git`: each process start costs tens of milliseconds on
       // Windows, and every instance and snapshot location asks.
@@ -1418,7 +1422,13 @@ const layer = Layer.effect(
       cwd = repository.worktree,
     ) {
       const result = yield* proc
-        .run(ChildProcess.make(gitExecutable(), args, { cwd, extendEnv: true, stdin: "ignore" }))
+        .run(
+          ChildProcess.make(gitExecutable(), [...safeDirectory(cwd), ...args], {
+            cwd,
+            extendEnv: true,
+            stdin: "ignore",
+          }),
+        )
         .pipe(
           Effect.mapError(
             (cause) => new WorktreeError({ operation, directory: worktreeDirectory, message: cause.message, cause }),
@@ -1526,14 +1536,14 @@ function commandFailure(
   })
 }
 
-function run(cwd: string, proc: AppProcess.Interface, args: string[]) {
-  return execute(cwd, proc, args).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
+function run(cwd: string, proc: AppProcess.Interface, args: string[], trusted = true) {
+  return execute(cwd, proc, args, trusted).pipe(Effect.orElseSucceed(() => ({ exitCode: 1, text: "", stderr: "" })))
 }
 
-function execute(cwd: string, proc: AppProcess.Interface, args: string[]) {
+function execute(cwd: string, proc: AppProcess.Interface, args: string[], trusted = true) {
   return proc
     .run(
-      ChildProcess.make(gitExecutable(), args, {
+      ChildProcess.make(gitExecutable(), [...(trusted ? safeDirectory(cwd) : []), ...args], {
         cwd,
         extendEnv: true,
         stdin: "ignore",

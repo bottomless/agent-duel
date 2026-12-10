@@ -424,6 +424,7 @@ export function installOpenRouterStub(options?: {
   const assignmentsByScope = new Map<string, TestAssignment>()
   const assignmentsByID = new Map<string, TestAssignment>()
   let assignmentSequence = 0
+  const resolvedTokens: Array<string | null | undefined> = []
   const execute = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
     const authorization = new Headers(init?.headers).get("Authorization")
@@ -436,6 +437,7 @@ export function installOpenRouterStub(options?: {
         kind: "battle" | "single"
         scopeID: string
         decision?: string
+        token?: string | null
       }
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
@@ -474,6 +476,7 @@ export function installOpenRouterStub(options?: {
         })
       }
       assignmentSets.set(key, { ...set, decision: body.decision })
+      resolvedTokens.push(body.token)
       return Response.json({
         decision: body.decision,
         assignments: set.assignments.map(({ assignmentID, model }) => ({ assignmentID, model: model.displayName })),
@@ -555,6 +558,8 @@ export function installOpenRouterStub(options?: {
   return {
     calls,
     contestantRequests,
+    /** The `token` each first reveal carried. */
+    resolvedTokens,
     modelForAssignment: (assignmentID: string) => assignmentsByID.get(assignmentID)?.model.slug,
     utilityCalls: () => utilityCalls,
     /** Utility requests other than the chat's title alone; anything unrecognized counts as a report. */

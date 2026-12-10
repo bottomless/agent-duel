@@ -1,7 +1,9 @@
 import path from "path"
+import { existsSync } from "fs"
 import fs from "fs/promises"
 import { describe, expect } from "bun:test"
 import { Effect, Layer } from "effect"
+import type { Options } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Location } from "@opencode/core/location"
@@ -25,6 +27,7 @@ function discoverWith(
   projectDirectory = directory,
   wrapFs?: (base: FSUtil.Interface) => Partial<FSUtil.Interface>,
   imported?: string,
+  options?: Pick<Options, "userConfig" | "slots">,
 ) {
   const globalDir = path.join(root, "global")
   const fsLayer = wrapFs
@@ -34,7 +37,7 @@ function discoverWith(
       ).pipe(Layer.provide(AppNodeBuilder.build(FSUtil.node)))
     : AppNodeBuilder.build(FSUtil.node)
 
-  return ConfigDiscovery.discover({ system: false, imported }).pipe(
+  return ConfigDiscovery.discover({ system: false, imported, ...options }).pipe(
     Effect.provide(
       Layer.mergeAll(
         fsLayer,
@@ -82,6 +85,121 @@ describe("ConfigDiscovery.discover", () => {
             path: ConfigDiscovery.importedProjectDirectory(imported, slot),
             present: false,
           })
+        }),
+      ),
+    ),
+  )
+
+  // Agent Duel vendor patch: the walk ends at the project root, and a battle slot walks its checkout.
+  it.live("walks no further than the project root", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const outer = path.join(root, "home")
+          const repo = path.join(outer, "repo")
+          const nested = path.join(repo, "packages", "app")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(outer, ".opencode"), { recursive: true })
+            await fs.writeFile(path.join(outer, "opencode.json"), "{}")
+            await fs.mkdir(path.join(repo, ".opencode"), { recursive: true })
+            await fs.mkdir(nested, { recursive: true })
+          })
+
+          const sources = yield* discoverWith(root, nested, repo)
+
+          expect(sources.direct).toContain(AbsolutePath.make(path.join(repo, "opencode.json")))
+          expect(sources.direct).not.toContain(AbsolutePath.make(path.join(outer, "opencode.json")))
+          expect(sources.project).toContainEqual({
+            path: AbsolutePath.make(path.join(repo, ".opencode")),
+            present: true,
+          })
+          expect(sources.project.map((entry) => entry.path)).not.toContain(
+            AbsolutePath.make(path.join(outer, ".opencode")),
+          )
+        }),
+      ),
+    ),
+  )
+
+  it.live("loads a battle slot's checkout config instead of the slot's own", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const checkout = path.join(root, "repo")
+          const state = path.join(checkout, ".agent-duel")
+          const pool = path.join(state, "worktrees", "0123456789abcdef")
+          const slot = path.join(pool, "generation-1-a")
+          const newWorktree = path.join(state, "worktrees", "feature")
+          yield* Effect.promise(async () => {
+            for (const directory of [checkout, state, pool, slot, newWorktree]) {
+              await fs.mkdir(path.join(directory, ".opencode", "plugin"), { recursive: true })
+              await fs.writeFile(path.join(directory, "opencode.json"), "{}")
+            }
+            await fs.mkdir(path.join(slot, "packages", "app"), { recursive: true })
+            await fs.mkdir(path.join(checkout, "packages", "app"), { recursive: true })
+          })
+          const slots = String.raw`\.agent-duel/worktrees/[0-9a-f]{16}/(?:generation-[1-9][0-9]*-[ab]|spare-[0-9a-f]{8})`
+          const configs = (sources: ConfigDiscovery.Sources) => [
+            ...sources.direct.filter((item) => existsSync(item)),
+            ...sources.project.filter((entry) => entry.present).map((entry) => entry.path),
+          ]
+
+          expect(configs(yield* discoverWith(root, slot, slot, undefined, undefined, { slots }))).toEqual([
+            AbsolutePath.make(path.join(checkout, "opencode.json")),
+            AbsolutePath.make(path.join(checkout, ".opencode")),
+          ])
+          // A directory inside the slot maps onto the same directory in the checkout.
+          const inner = yield* discoverWith(root, path.join(slot, "packages", "app"), slot, undefined, undefined, {
+            slots,
+          })
+          expect(inner.project.map((entry) => entry.path)).toContain(
+            AbsolutePath.make(path.join(checkout, "packages", "app", ".opencode")),
+          )
+          expect(configs(inner)).toEqual([
+            AbsolutePath.make(path.join(checkout, "opencode.json")),
+            AbsolutePath.make(path.join(checkout, ".opencode")),
+          ])
+          // A Battle off New worktree is not a slot: it loads its own config, as a checkout does.
+          expect(configs(yield* discoverWith(root, newWorktree, newWorktree, undefined, undefined, { slots }))).toEqual(
+            [
+              AbsolutePath.make(path.join(newWorktree, "opencode.json")),
+              AbsolutePath.make(path.join(newWorktree, ".opencode")),
+            ],
+          )
+        }),
+      ),
+    ),
+  )
+
+  it.live("skips the user's own, system and MDM config without dropping imports or personal roots", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) =>
+        Effect.gen(function* () {
+          const root = yield* Effect.promise(() => fs.realpath(tmp.path))
+          const imported = path.join(root, "agent-plugins")
+          const project = path.join(root, "repo")
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(root, "global"), { recursive: true })
+            await fs.writeFile(path.join(root, "global", "opencode.json"), "{}")
+            await fs.mkdir(path.join(imported, "global"), { recursive: true })
+            await fs.mkdir(project, { recursive: true })
+          })
+
+          const included = yield* discoverWith(root, project, project, undefined, imported)
+          expect(included.global).toBe(AbsolutePath.make(path.join(root, "global")))
+
+          const sources = yield* discoverWith(root, project, project, undefined, imported, { userConfig: false })
+          expect(sources.global).toBeUndefined()
+          expect(sources.system).toBeUndefined()
+          expect(sources.preferences).toBeUndefined()
+          expect(sources.imported?.global).toEqual({
+            path: AbsolutePath.make(path.join(imported, "global")),
+            present: true,
+          })
+          expect(sources.claudeGlobal).toBe(AbsolutePath.make(path.join(root, "global", "home", ".claude")))
+          expect(sources.agentsGlobal).toBe(AbsolutePath.make(path.join(root, "global", "home", ".agents")))
         }),
       ),
     ),
@@ -162,7 +280,7 @@ describe("ConfigDiscovery.discover", () => {
             await fs.mkdir(project, { recursive: true })
           })
 
-          const sources = yield* discoverWith(root, project, project, (base) => ({
+          const sources = yield* discoverWith(root, project, guarded, (base) => ({
             readDirectory: (target, options) =>
               target === guarded
                 ? base.readDirectory(path.join(target, "unreadable-missing"), options)

@@ -258,6 +258,16 @@ export class OpenCodeV2AgentClient implements AgentClient {
     });
     if (!response.ok) throw new Error(`Arena worktree seed failed: ${response.status}`);
   }
+  async getCloudSyncProvider(cwd: string): Promise<string | null> {
+    // Only Windows has Cloud Files sync roots; macOS sync clients skip `.agent-duel` by its xattr.
+    if (!this.arenaMode || process.platform !== "win32") return null;
+    const response = await this.arenaRequest("/arena/projects/cloud-sync", cwd, {
+      method: "POST",
+      body: { root: cwd },
+    });
+    if (!response.ok) throw new Error(`Arena cloud sync check failed: ${response.status}`);
+    return z.object({ provider: z.string().nullable() }).parse(await response.json()).provider;
+  }
   async writeGitMetadata(
     cwd: string,
     request: GitMetadataRequest,
@@ -278,6 +288,23 @@ export class OpenCodeV2AgentClient implements AgentClient {
         z.object({ title: z.string().min(1) }),
       ])
       .parse(await response.json());
+  }
+  /**
+   * The Arena backend keeps spare contestant worktrees per repository where it has no
+   * copy-on-write clone; asking for them when a project is added lets its first battle adopt
+   * them. The backend answers at once and decides whether this platform keeps spares.
+   */
+  async prewarmProject(cwd: string): Promise<void> {
+    if (!this.arenaMode) return;
+    const response = await this.arenaRequest("/arena/projects/prewarm", cwd, {
+      method: "POST",
+      body: { root: cwd },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (!response.ok) {
+      const text = await response.text().catch(() => "");
+      throw new Error(`Arena project prewarm failed with status ${response.status}: ${text}`);
+    }
   }
   async refreshProjectDirectory(cwd: string): Promise<void> {
     if (!this.arenaMode) return;

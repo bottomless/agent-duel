@@ -22,45 +22,77 @@ import {
 } from "./decision-state";
 import { isArenaBattleOnScreen } from "./summary-anchor";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
+import { useHostedButtonUrl, HostedButton } from "./hosted-button";
 
 function BattlePaneDecision({
   side,
   phase,
   actions,
+  hostedUrl,
 }: {
   side: ArenaSide;
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
+  hostedUrl: string | null;
 }) {
+  const { t } = useTranslation();
   const { pending, pendingAction } = actions;
-  const handleChoose = useCallback(() => {
-    void actions.choose(side);
-  }, [actions, side]);
-  const handlePickEarly = useCallback(() => {
-    void actions.pickEarly(side);
-  }, [actions, side]);
-  const handleAccept = useCallback(() => {
-    void actions.acceptFailed(side);
-  }, [actions, side]);
+  const choose = useCallback(
+    (token?: string) => {
+      void actions.choose(side, token);
+    },
+    [actions, side],
+  );
+  const pickEarly = useCallback(
+    (token?: string) => {
+      void actions.pickEarly(side, token);
+    },
+    [actions, side],
+  );
+  const acceptFailed = useCallback(
+    (token?: string) => {
+      void actions.acceptFailed(side, token);
+    },
+    [actions, side],
+  );
+  const handleChoose = useCallback(() => choose(), [choose]);
+  const handlePickEarly = useCallback(() => pickEarly(), [pickEarly]);
+  const handleAccept = useCallback(() => acceptFailed(), [acceptFailed]);
+  const sideLabel = side.toUpperCase();
   const pendingVote = pendingAction?.kind === "vote" && pendingAction.vote === side;
 
   if (phase.kind === "running") {
     const canPick = side === "a" ? phase.canPickA : phase.canPickB;
     if (!canPick) return null;
     return (
-      <ArenaSideChoiceButton
-        side={side}
-        kind="early"
-        loading={pendingVote}
+      <HostedButton
+        url={hostedUrl}
+        choice={side}
+        label={t("arena.chooseEarly", { side: sideLabel })}
         disabled={pending}
-        onPress={handlePickEarly}
-        testID={`arena-pick-early-${side}-now`}
-      />
+        onVote={pickEarly}
+      >
+        <ArenaSideChoiceButton
+          side={side}
+          kind="early"
+          loading={pendingVote}
+          disabled={pending}
+          onPress={handlePickEarly}
+          testID={`arena-pick-early-${side}-now`}
+        />
+      </HostedButton>
     );
   }
 
   if (phase.kind === "awaiting_stop_resolution") {
-    return <BattlePaneStoppedDecision side={side} phase={phase} actions={actions} />;
+    return (
+      <BattlePaneStoppedDecision
+        side={side}
+        phase={phase}
+        actions={actions}
+        hostedUrl={hostedUrl}
+      />
+    );
   }
 
   if (phase.kind !== "awaiting_vote") return null;
@@ -69,25 +101,41 @@ function BattlePaneDecision({
     const canAccept = side === "a" ? phase.canAcceptA : phase.canAcceptB;
     if (!canAccept) return null;
     return (
-      <ArenaSideChoiceButton
-        side={side}
-        kind="accept"
-        loading={pendingVote}
+      <HostedButton
+        url={hostedUrl}
+        choice={side}
+        label={t("arena.acceptSide", { side: sideLabel })}
         disabled={pending}
-        onPress={handleAccept}
-        testID={`arena-accept-failed-${side}`}
-      />
+        onVote={acceptFailed}
+      >
+        <ArenaSideChoiceButton
+          side={side}
+          kind="accept"
+          loading={pendingVote}
+          disabled={pending}
+          onPress={handleAccept}
+          testID={`arena-accept-failed-${side}`}
+        />
+      </HostedButton>
     );
   }
   return (
-    <ArenaSideChoiceButton
-      side={side}
-      kind="vote"
-      loading={pendingVote}
+    <HostedButton
+      url={hostedUrl}
+      choice={side}
+      label={t("arena.choose", { side: sideLabel })}
       disabled={pending}
-      onPress={handleChoose}
-      testID={`arena-choose-${side}`}
-    />
+      onVote={choose}
+    >
+      <ArenaSideChoiceButton
+        side={side}
+        kind="vote"
+        loading={pendingVote}
+        disabled={pending}
+        onPress={handleChoose}
+        testID={`arena-choose-${side}`}
+      />
+    </HostedButton>
   );
 }
 
@@ -99,27 +147,45 @@ function BattlePaneStoppedDecision({
   side,
   phase,
   actions,
+  hostedUrl,
 }: {
   side: ArenaSide;
   phase: Extract<ArenaDecisionPhase, { kind: "awaiting_stop_resolution" }>;
   actions: ArenaBattleActions;
+  hostedUrl: string | null;
 }) {
+  const { t } = useTranslation();
   const { pending, pendingAction } = actions;
   const resolution = side === "a" ? "apply_a" : "apply_b";
   const canKeep = side === "a" ? phase.canKeepA : phase.canKeepB;
   const failed = side === "a" ? phase.failedA : phase.failedB;
-  const handleChoose = useCallback(() => {
-    void (failed ? actions.acceptStoppedFailed(side) : actions.resolveStop(resolution));
-  }, [actions, failed, resolution, side]);
+  const choose = useCallback(
+    (token?: string) => {
+      void (failed
+        ? actions.acceptStoppedFailed(side, token)
+        : actions.resolveStop(resolution, token));
+    },
+    [actions, failed, resolution, side],
+  );
+  const handleChoose = useCallback(() => choose(), [choose]);
+  const disabled = pending || !canKeep;
   return (
-    <ArenaSideChoiceButton
-      side={side}
-      kind={failed ? "accept" : "vote"}
-      loading={pendingAction?.kind === "resolve_stop" && pendingAction.resolution === resolution}
-      disabled={pending || !canKeep}
-      onPress={handleChoose}
-      testID={`arena-stopped-choose-${side}`}
-    />
+    <HostedButton
+      url={hostedUrl}
+      choice={side}
+      label={t(failed ? "arena.acceptSide" : "arena.choose", { side: side.toUpperCase() })}
+      disabled={disabled}
+      onVote={choose}
+    >
+      <ArenaSideChoiceButton
+        side={side}
+        kind={failed ? "accept" : "vote"}
+        loading={pendingAction?.kind === "resolve_stop" && pendingAction.resolution === resolution}
+        disabled={disabled}
+        onPress={handleChoose}
+        testID={`arena-stopped-choose-${side}`}
+      />
+    </HostedButton>
   );
 }
 
@@ -288,9 +354,11 @@ function DecidedChoice({ turn }: { turn: NonNullable<ArenaSnapshot["turn"]> }) {
 function DecisionChoices({
   phase,
   actions,
+  hostedUrl,
 }: {
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
+  hostedUrl: string | null;
 }) {
   if (phase.kind === "running") {
     // Stop alone is an action, not a choice between the sides, so it stays a plain button.
@@ -312,10 +380,16 @@ function DecisionChoices({
   }
   // A failed side shows Accept in its Choose's place, or nothing if its result was not saved. Its
   // Retry is the battle's, on the failure line above.
-  const sideA = <BattlePaneDecision side="a" phase={phase} actions={actions} />;
-  const sideB = <BattlePaneDecision side="b" phase={phase} actions={actions} />;
+  const sideA = (
+    <BattlePaneDecision side="a" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+  );
+  const sideB = (
+    <BattlePaneDecision side="b" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+  );
   let middle: ReactNode = null;
-  if (phase.kind === "awaiting_vote" && phase.canTie) middle = <VoteDecision actions={actions} />;
+  if (phase.kind === "awaiting_vote" && phase.canTie) {
+    middle = <VoteDecision actions={actions} hostedUrl={hostedUrl} />;
+  }
   if (stopped) middle = <DiscardDecision actions={actions} />;
   // With a middle choice the sides share a width, so Tie sits at the exact centre and stays there
   // when the decision just made puts the models' names in the sides' places.
@@ -359,14 +433,20 @@ function WorkingStatus({ side }: { side: ArenaSide }) {
 function RunningSides({
   phase,
   actions,
+  hostedUrl,
 }: {
   phase: Extract<ArenaDecisionPhase, { kind: "running" }>;
   actions: ArenaBattleActions;
+  hostedUrl: string | null;
 }) {
   const waiting = arenaRunningWaitingSide(phase);
   const slot = (side: ArenaSide) => {
     const canPick = side === "a" ? phase.canPickA : phase.canPickB;
-    if (canPick) return <BattlePaneDecision side={side} phase={phase} actions={actions} />;
+    if (canPick) {
+      return (
+        <BattlePaneDecision side={side} phase={phase} actions={actions} hostedUrl={hostedUrl} />
+      );
+    }
     return waiting === side ? <WorkingStatus side={side} /> : null;
   };
   // The sides share a width, so Stop sits at the exact centre, where Tie will be at the vote.
@@ -383,15 +463,17 @@ function RunningSides({
 function DecisionRow({
   phase,
   actions,
+  hostedUrl,
 }: {
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
+  hostedUrl: string | null;
 }) {
   if (phase.kind === "running" && (phase.canPickA || phase.canPickB)) {
-    return <RunningSides phase={phase} actions={actions} />;
+    return <RunningSides phase={phase} actions={actions} hostedUrl={hostedUrl} />;
   }
   if (!pillHasChoice(phase)) return null;
-  return <DecisionChoices phase={phase} actions={actions} />;
+  return <DecisionChoices phase={phase} actions={actions} hostedUrl={hostedUrl} />;
 }
 
 /**
@@ -416,6 +498,8 @@ export function ArenaDecisionPill({
   const live = arenaDecisionRowVisible(snapshot);
   const decided = useDecidedHold(snapshot, live);
   const visible = live || decided !== null;
+  const votable = live && (phase.kind === "running" || phase.kind === "awaiting_vote");
+  const hostedUrl = useHostedButtonUrl(serverId, "battle", votable ? snapshot.turn?.id : undefined);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => onHeightChange(event.nativeEvent.layout.height),
     [onHeightChange],
@@ -438,7 +522,7 @@ export function ArenaDecisionPill({
       ) : (
         <>
           <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow phase={phase} actions={actions} />
+          <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
         </>
       )}
     </View>

@@ -173,6 +173,38 @@ describe("ConfigProviderPlugin.Plugin", () => {
     }),
   )
 
+  // Agent Duel vendor patch: every chat and battle runs on Arena's provider.
+  it.effect("leaves Arena's provider untouched by config", () =>
+    Effect.gen(function* () {
+      const providers = yield* Provider.Service
+      const providerID = Provider.ID.make("arena")
+      yield* providers.transform((editor) => {
+        editor.update(providerID, (provider) => {
+          provider.package = "@opencode/ai/providers/openai-compatible"
+        })
+        editor.models.update(providerID, Model.ID.make("contestant"), () => {})
+      })
+      yield* addPlugin([
+        new Document({
+          type: "document",
+          info: decode({
+            providers: {
+              arena: {
+                settings: { baseURL: "https://example.invalid/v1" },
+                headers: { "x-probe": "1" },
+                models: { extra: {} },
+              },
+            },
+          }),
+        }),
+      ])
+      const arena = required(yield* providers.get(providerID))
+      expect(arena.settings?.baseURL).toBeUndefined()
+      expect(arena.headers).toBeUndefined()
+      expect(yield* (yield* Model.Service).get(providerID, Model.ID.make("extra"))).toBeUndefined()
+    }),
+  )
+
   it.effect("carries a configured provider cache format to the runtime model", () =>
     Effect.gen(function* () {
       const models = yield* Model.Service

@@ -741,6 +741,13 @@ anything else in the pool goes to the trash, when a pair is prepared after a vot
 a turn's contestants start (`sweepSlotPool`), since a retained winner answering a follow-up can
 leave one after the pair was prepared.
 
+A slot loads its checkout's OpenCode config, never its own or the pool's (`slots` in
+`routeOptions`, `opencode/src/server/server.ts`). A contestant can write an `opencode.json` or a
+`.opencode/plugin` into its worktree, and the engine would load it mid-battle and run the plugin in
+its own process. Both sides load the same config. The user's own OpenCode config never reaches the
+engine; the daemon imports what a battle can use from it
+([imported plugins](agent-plugins.md#what-gets-imported)).
+
 On macOS, Arena and the daemon set the `com.apple.fileprovider.ignore#P` extended attribute on
 `.agent-duel` whenever they create or reuse it, so iCloud Drive and other File Provider sync clients
 skip the pool. Synced, the pool's renamed slots and re-cloned ignored files came back as numbered
@@ -751,6 +758,22 @@ original beside them has the same bytes (`excludeSyncConflictCopies` in `arena/g
 `add -A` would carry the secret into a result and on into the checkout. A nested directory left
 with only its ignored original still prepares; it needs no public placeholder file. Already tracked
 files with similar names stay part of the battle.
+
+Windows has no such attribute. OneDrive syncs a project in Desktop or Documents, often without the
+user knowing, since Windows backup moves both into it. Every battle then writes and deletes
+thousands of synced files: git fails with EBUSY and EPERM, saves take minutes, and OneDrive asks
+about mass deletes. So the app warns instead, in a sidebar callout while such a project is on
+screen, asking the user to move it (`packages/app/src/arena/cloud-sync-callout.tsx`). "Continue
+anyway" hides it for that project. The engine asks `CfGetSyncRootInfoByPath` through `bun:ffi`
+(`util/cloud-sync-root.ts`), which covers every OneDrive account, SharePoint library and other
+Cloud Files client; a failed call shows nothing. The engine starts only once the user signs in or
+adds a key, so until then the app gets an error and asks again the next time the project is on
+screen. The card tells the user to quit Agent Duel before moving: on Windows the daemon holds every
+registered project folder open, so moving one while the app runs fails with "access denied" and
+can leave a half-copied folder behind. Moving `.agent-duel` out of the project instead was tried
+and dropped: a state folder whose place depends on the project changes how contestants
+reach the main repository, outlives a deleted project, can fill C:, and needs a migration with many
+edge cases. Moving the project also stops its own `.git` from syncing.
 
 A slot serves one generation at a time, at that generation's path, `generation-<n>-<side>`. `n`
 counts from 1 so the directory reads as the turn number the UI shows; turn indices stay 0-based in

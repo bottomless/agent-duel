@@ -109,6 +109,8 @@ import {
 import {
   ArenaByokKeySetRequestSchema,
   ArenaByokKeySetResponseSchema,
+  ArenaHostedButtonGetRequestSchema,
+  ArenaHostedButtonGetResponseSchema,
   ArenaByokStatusGetRequestSchema,
   ArenaByokStatusGetResponseSchema,
   ArenaSessionResolveRequestSchema,
@@ -157,6 +159,8 @@ import {
   ArenaEnvironmentsTrimResponseSchema,
   ArenaEnvironmentsGetStatusRequestSchema,
   ArenaEnvironmentsGetStatusResponseSchema,
+  ArenaProjectGetCloudSyncRequestSchema,
+  ArenaProjectGetCloudSyncResponseSchema,
 } from "./arena/rpc-schemas.js";
 import { BrowserAutomationHostCapabilitySchema } from "./browser-automation/capabilities.js";
 import {
@@ -1839,10 +1843,10 @@ export const AgentSkillsImportLegacySelectionRequestSchema = z
   })
   .strict();
 
-// Plugins the user installed in Claude Code or Codex, imported into the engine's OpenCode config
-// (`packages/server/src/server/agent-plugins/`). Global plugins are decided once; project plugins are
-// decided per project, from the banner above the composer.
-export const AgentPluginSourceSchema = z.enum(["claude-code", "codex"]);
+// Plugins the user installed in Claude Code or Codex, and the user's own OpenCode setup, imported into
+// the engine's OpenCode config (`packages/server/src/server/agent-plugins/`). Global plugins are
+// decided once; project plugins are decided per project, from the banner above the composer.
+export const AgentPluginSourceSchema = z.enum(["claude-code", "codex", "opencode"]);
 export type AgentPluginSource = z.infer<typeof AgentPluginSourceSchema>;
 
 /**
@@ -3179,6 +3183,13 @@ export const ProjectGitInitializeRequestSchema = z.object({
   requestId: z.string(),
 });
 
+// Trusts the repository Git refused for `cwd` (`untrustedRepository` of the inspect response).
+export const ProjectGitTrustRequestSchema = z.object({
+  type: z.literal("project.git.trust.request"),
+  cwd: z.string(),
+  requestId: z.string(),
+});
+
 export const GithubRepositorySchema = z.object({
   id: z.string().min(1),
   name: z.string().min(1),
@@ -3766,6 +3777,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ArenaStreamAckRequestSchema,
   ArenaByokStatusGetRequestSchema,
   ArenaByokKeySetRequestSchema,
+  ArenaHostedButtonGetRequestSchema,
   ArenaSessionResolveRequestSchema,
   ArenaSingleAgentVoteRequestSchema,
   ArenaSnapshotGetRequestSchema,
@@ -3789,6 +3801,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ArenaRunPermissionReplyRequestSchema,
   ArenaEnvironmentsTrimRequestSchema,
   ArenaEnvironmentsGetStatusRequestSchema,
+  ArenaProjectGetCloudSyncRequestSchema,
   VoiceAudioChunkMessageSchema,
   AbortRequestMessageSchema,
   AudioPlayedMessageSchema,
@@ -3946,6 +3959,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ProjectCreateDirectoryRequestSchema,
   ProjectGitInspectRequestSchema,
   ProjectGitInitializeRequestSchema,
+  ProjectGitTrustRequestSchema,
   ProjectRecentListRequestSchema,
   WorkspaceGithubSearchRepositoriesRequestSchema,
   ProjectGithubCloneRequestSchema,
@@ -5197,6 +5211,9 @@ export const ProjectGitInspectResponseSchema = z.object({
     cwd: z.string(),
     state: ProjectGitStateSchema.nullable(),
     error: z.string().nullable(),
+    // With an error: the repository above the folder that Git refuses as another user's (or on
+    // a drive that records no owner), which the user can trust.
+    untrustedRepository: z.string().optional(),
   }),
 });
 
@@ -5225,6 +5242,17 @@ export const ProjectGitInitializeResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     cwd: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const ProjectGitTrustResponseSchema = z.object({
+  type: z.literal("project.git.trust.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    // The repository now trusted, or null when Git already opened the folder.
+    repository: z.string().nullable(),
     error: z.string().nullable(),
   }),
 });
@@ -7680,6 +7708,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArenaStreamUpdateSchema,
   ArenaByokStatusGetResponseSchema,
   ArenaByokKeySetResponseSchema,
+  ArenaHostedButtonGetResponseSchema,
   ArenaSessionResolveResponseSchema,
   ArenaSingleAgentVoteResponseSchema,
   ArenaSnapshotGetResponseSchema,
@@ -7703,6 +7732,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArenaRunPermissionReplyResponseSchema,
   ArenaEnvironmentsTrimResponseSchema,
   ArenaEnvironmentsGetStatusResponseSchema,
+  ArenaProjectGetCloudSyncResponseSchema,
   PluginCatalogGetResponseSchema,
   PluginListResponseSchema,
   PluginLogsGetResponseSchema,
@@ -7771,6 +7801,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectCreateDirectoryResponseSchema,
   ProjectGitInspectResponseSchema,
   ProjectGitInitializeResponseSchema,
+  ProjectGitTrustResponseSchema,
   ProjectRecentListResponseSchema,
   OpenProjectResponseMessageSchema,
   WorkspaceGithubSearchRepositoriesResponseSchema,
@@ -7985,6 +8016,7 @@ export type ProjectAddResponse = z.infer<typeof ProjectAddResponseSchema>;
 export type ProjectCreateDirectoryResponse = z.infer<typeof ProjectCreateDirectoryResponseSchema>;
 export type ProjectGitInspectResponse = z.infer<typeof ProjectGitInspectResponseSchema>;
 export type ProjectGitInitializeResponse = z.infer<typeof ProjectGitInitializeResponseSchema>;
+export type ProjectGitTrustResponse = z.infer<typeof ProjectGitTrustResponseSchema>;
 export type ProjectRecentListResponse = z.infer<typeof ProjectRecentListResponseSchema>;
 export type ScriptStatusUpdateMessage = z.infer<typeof ScriptStatusUpdateMessageSchema>;
 export type OpenProjectResponseMessage = z.infer<typeof OpenProjectResponseMessageSchema>;
@@ -8324,6 +8356,7 @@ export type ProjectCreateDirectoryRequest = z.infer<typeof ProjectCreateDirector
 export type ProjectCreateDirectoryErrorCode = z.infer<typeof ProjectCreateDirectoryErrorCodeSchema>;
 export type ProjectGitInspectRequest = z.infer<typeof ProjectGitInspectRequestSchema>;
 export type ProjectGitInitializeRequest = z.infer<typeof ProjectGitInitializeRequestSchema>;
+export type ProjectGitTrustRequest = z.infer<typeof ProjectGitTrustRequestSchema>;
 export type ProjectRecentListRequest = z.infer<typeof ProjectRecentListRequestSchema>;
 export type RecentProject = z.infer<typeof RecentProjectSchema>;
 export type RecentProjectSource = z.infer<typeof RecentProjectSourceSchema>;

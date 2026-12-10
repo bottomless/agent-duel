@@ -70,6 +70,7 @@ import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
 import { isRecord } from "@/util/record"
 import { generate as generateComparison, skip as skipComparison } from "./comparison"
@@ -91,6 +92,8 @@ import {
   createBattleAssignments,
   createSingleAssignment,
   resolveAssignments,
+  submittedVote,
+  type CastVote,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
 import { battleLimitMessage, confirmedBattleLimit } from "./spending-limit"
@@ -688,8 +691,8 @@ function assignmentDecision(
   return "discard"
 }
 
-async function resolvedPlacement(turn: TurnDocument, decision: BattleAssignmentDecision) {
-  const resolved = await resolveAssignments("battle", turn._id, decision)
+async function resolvedPlacement(turn: TurnDocument, decision: BattleAssignmentDecision, vote?: CastVote) {
+  const resolved = await resolveAssignments("battle", turn._id, decision, vote)
   const models = new Map(resolved.assignments.map((value) => [value.assignmentID, value.model]))
   const a = models.get(turn.placement.a.assignmentID)
   const b = models.get(turn.placement.b.assignmentID)
@@ -1445,6 +1448,7 @@ export interface Interface {
     ratingID: string,
     vote: SingleAgentVote,
     participantID?: string,
+    token?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly startTurn: (
     chatID: string,
@@ -1476,6 +1480,7 @@ export interface Interface {
     participantID?: string,
     /** The voter is taking a failed side's work on purpose; see `canAcceptFailed`. */
     acceptFailed?: boolean,
+    token?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly recordReview: (
     turnID: string,
@@ -1496,6 +1501,7 @@ export interface Interface {
     turnID: string,
     resolution: StopResolution,
     discardReason?: DiscardReason,
+    token?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
 }
 
@@ -4921,6 +4927,7 @@ export const layer: Layer.Layer<
       ratingID: string,
       vote: SingleAgentVote,
       rawParticipantID?: string,
+      token?: string,
     ) {
       const store = yield* available()
       const chat = yield* promise(() => store.chatForSession(rawSessionID))
@@ -4933,7 +4940,9 @@ export const layer: Layer.Layer<
       const rating = yield* promise(() => store.singleAgentRatingByID(rawSessionID, ratingID))
       if (!rating) return yield* Effect.fail(new Error("Arena single-agent rating does not belong to this session"))
       if (!rating.completedAt) return yield* Effect.fail(new Error("Arena single-agent pass is not complete"))
-      const resolved = yield* promise(() => resolveAssignments("single", ratingID, `rate:${vote}`))
+      const resolved = yield* promise(() =>
+        resolveAssignments("single", ratingID, `rate:${vote}`, submittedVote(token)),
+      )
       const committedVote = resolved.decision === "rate:up" ? "up" : "down"
       const model = resolved.assignments[0]?.model
       if (!model) return yield* Effect.fail(new Error("Arena single-agent reveal is invalid"))
@@ -6454,6 +6463,9 @@ export const layer: Layer.Layer<
       const sourceID = SessionID.make(turn.sourceCanonicalSessionID)
       const source = yield* sessions.get(sourceID).pipe(Effect.mapError(error))
       const agent = source.agent ?? "build"
+      // A persisted turn can resume setup without taking another base snapshot.
+      const commonGitDir = yield* withGit(repositoryKey(chat.repository.root))
+      yield* ensureLocalStateExcluded(commonGitDir).pipe(Effect.mapError((failure) => error(failure.cause)))
       const copyManifest = yield* copyManifestForTurn(store, turn)
       const contestantSnapshot = {
         frozenHead: turn.baseSnapshot?.canonicalHead ?? turn.frozenBaseSHA,
@@ -11289,6 +11301,10 @@ export const layer: Layer.Layer<
         chats,
         (chat) =>
           Effect.gen(function* () {
+            // An earlier pass that failed on another chat left this chat's apply running. It owns the
+            // chat until it ends, cleanup included: a second recovery would reset the checkout under
+            // it, apply again, or clear the warm pair it is preparing.
+            if (backgroundApplies.has(chat._id)) return
             // An archive the previous process did not finish leaves worktrees or trash in the pool.
             // In the background: nothing waits on an archived chat, and recovery gates every call.
             if (chat.status === "archived") {
@@ -11458,8 +11474,15 @@ export const layer: Layer.Layer<
               ).pipe(Effect.mapError(error))
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
+              // In the background, as after a vote: recovery gates every call, so applying here left
+              // the reopened chat with nothing of its battle until the apply finished. Recovery's Git
+              // limit ends with recovery, so the apply has none, as after a vote.
               if (claimed.claimed) {
-                yield* promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true)
+                yield* applyInBackground(
+                  store,
+                  turn,
+                  promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
+                )
               }
               return
             }
@@ -12138,33 +12161,43 @@ export const layer: Layer.Layer<
       }
     })
 
+    // Chats whose apply runs in the background in this process, from before the fork until it ends.
+    const backgroundApplies = new Set<string>()
     /**
      * Runs a resolution's apply after the request has been answered. On a large checkout the plan
      * and the write take minutes, longer than a client waits for an answer, so the caller answers
      * with the turn already `applying` and the battle card follows the rest. A failure the apply
      * did not record itself still parks the turn, so it never stays in a working state.
      */
-    const applyInBackground = (store: Store, turnID: string, application: Effect.Effect<unknown, Error>) =>
-      application.pipe(
-        Effect.catchCause((cause) =>
-          Effect.gen(function* () {
-            const current = yield* promise(() => store.turn(turnID))
-            if (current?.state === "applying") {
-              yield* promise(() =>
-                store.updateTurn(turnID, {
-                  gitApplication: { state: "failed", reason: Cause.pretty(cause) },
-                }),
-              )
-              yield* promise(() => store.transitionTurn(turnID, "application_failed"))
-            }
-            if (current?.state === "canonicalizing") {
-              yield* promise(() => store.transitionTurn(turnID, "canonicalization_failed"))
-            }
-            yield* Effect.logError("Arena background application failed", { turnID, cause })
-          }),
-        ),
-        Effect.forkIn(scope),
-      )
+    const applyInBackground = (
+      store: Store,
+      { _id: turnID, chatID }: Pick<TurnDocument, "_id" | "chatID">,
+      application: Effect.Effect<unknown, Error>,
+    ) =>
+      Effect.suspend(() => {
+        backgroundApplies.add(chatID)
+        return application.pipe(
+          Effect.catchCause((cause) =>
+            Effect.gen(function* () {
+              const current = yield* promise(() => store.turn(turnID))
+              if (current?.state === "applying") {
+                yield* promise(() =>
+                  store.updateTurn(turnID, {
+                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                  }),
+                )
+                yield* promise(() => store.transitionTurn(turnID, "application_failed"))
+              }
+              if (current?.state === "canonicalizing") {
+                yield* promise(() => store.transitionTurn(turnID, "canonicalization_failed"))
+              }
+              yield* Effect.logError("Arena background application failed", { turnID, cause })
+            }),
+          ),
+          Effect.ensuring(Effect.sync(() => backgroundApplies.delete(chatID))),
+          Effect.forkIn(scope),
+        )
+      })
 
     const promoteImpl = Effect.fn("Arena.promote")(function* (
       store: Store,
@@ -12177,11 +12210,12 @@ export const layer: Layer.Layer<
       vote?: Vote,
       retry?: boolean,
       rawParticipantID?: string,
+      castVote?: CastVote,
     ) {
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       if (!retry) {
-        const revealed = yield* promise(() => resolvedPlacement(turn, assignmentDecision(resolution)))
+        const revealed = yield* promise(() => resolvedPlacement(turn, assignmentDecision(resolution), castVote))
         resolution = committedResolution(resolution, revealed.decision)
         if (!resolution.appliedSide) {
           yield* discardCommitted(store, turn._id, revealed)
@@ -12216,7 +12250,7 @@ export const layer: Layer.Layer<
         const acknowledged = yield* respond(store, turn.chatID)
         yield* applyInBackground(
           store,
-          turn._id,
+          turn,
           promote(store, recorded.turn, side, resolution, vote, true, rawParticipantID),
         )
         return acknowledged
@@ -12668,6 +12702,7 @@ export const layer: Layer.Layer<
       vote?: Vote,
       retry?: boolean,
       rawParticipantID?: string,
+      castVote?: CastVote,
     ) => Effect.Effect<ReturnType<typeof project>, Error> = (
       store,
       turn,
@@ -12676,15 +12711,19 @@ export const layer: Layer.Layer<
       vote,
       retry,
       rawParticipantID,
-    ) => promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID).pipe(Effect.mapError(error))
+      castVote,
+    ) =>
+      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote).pipe(Effect.mapError(error))
 
     const vote = Effect.fn("Arena.vote")(function* (
       id: string,
       selected: Vote,
       rawParticipantID?: string,
       acceptFailed?: boolean,
+      token?: string,
     ) {
       const store = yield* available()
+      const castVote = submittedVote(token)
       const votingParticipantID = yield* Effect.try({
         try: () => participantID(rawParticipantID),
         catch: error,
@@ -12696,7 +12735,7 @@ export const layer: Layer.Layer<
         // A Retry from another window can reopen the side between the press and this request.
         if (acceptFailed) return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
         if (selected === "tie") return yield* Effect.fail(new Error("Arena ties require both contestant results"))
-        const revealed = yield* promise(() => resolvedPlacement(turn, `select:${selected}`))
+        const revealed = yield* promise(() => resolvedPlacement(turn, `select:${selected}`, castVote))
         const committed = committedResolution(earlyResolution(selected), revealed.decision)
         if (!committed.appliedSide) {
           yield* discardCommitted(store, turn._id, revealed)
@@ -12736,7 +12775,16 @@ export const layer: Layer.Layer<
       }
       if (turn.state === "awaiting_stop_resolution" && selected === "tie") {
         const resolved = voteResolution(selected)
-        return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID)
+        return yield* promote(
+          store,
+          turn,
+          resolved.appliedSide,
+          resolved,
+          selected,
+          false,
+          votingParticipantID,
+          castVote,
+        )
       }
       if (turn.state !== "awaiting_vote") return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
       const runs = yield* promise(() => store.runsForTurn(turn._id))
@@ -12753,7 +12801,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error("Arena can only choose a result that finished"))
       }
       const resolved = voteResolution(selected)
-      return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID)
+      return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID, castVote)
     })
 
     const recordReview = Effect.fn("Arena.recordReview")(function* (
@@ -12889,7 +12937,7 @@ export const layer: Layer.Layer<
       const acknowledged = yield* respond(store, turn.chatID)
       yield* applyInBackground(
         store,
-        turn._id,
+        turn,
         promote(
           store,
           reviewAnswers ? { ...turn, reviewAnswers } : turn,
@@ -13096,8 +13144,11 @@ export const layer: Layer.Layer<
       id: string,
       selected: StopResolution,
       discardReason?: DiscardReason,
+      token?: string,
     ) {
-      if (selected !== "discard") return yield* resolveStopNow(id, selected)
+      if (selected !== "discard") {
+        return yield* resolveStopNow(id, selected, undefined, undefined, submittedVote(token))
+      }
       const request: DiscardRequest = { state: "open" }
       const fiber = yield* resolveStopNow(id, selected, discardReason, request).pipe(Effect.forkIn(scope))
       // One synchronous step with the check in `recordDiscard`, so the request cannot give up on a
@@ -13134,6 +13185,7 @@ export const layer: Layer.Layer<
       selected: StopResolution,
       discardReason?: DiscardReason,
       request?: DiscardRequest,
+      castVote?: CastVote,
     ) {
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
@@ -13149,7 +13201,7 @@ export const layer: Layer.Layer<
         if (runs.find((run) => run.side === side)?.applicability === "blocked") {
           return yield* Effect.fail(new Error("Arena side cannot be chosen because its environment setup failed"))
         }
-        return yield* promote(store, turn, side, resolved)
+        return yield* promote(store, turn, side, resolved, undefined, undefined, undefined, castVote)
       }
 
       yield* discardCommitted(store, turn._id, undefined, discardReason, request)
@@ -13849,14 +13901,14 @@ export const layer: Layer.Layer<
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
       retryBattle,
-      vote: (turnID, selected, participantID, acceptFailed) =>
-        vote(turnID, selected, participantID, acceptFailed).pipe(Effect.mapError(error)),
+      vote: (turnID, selected, participantID, acceptFailed, token) =>
+        vote(turnID, selected, participantID, acceptFailed, token).pipe(Effect.mapError(error)),
       recordReview,
       retryResolution,
       retryComparison,
       stop: (turnID) => stop(turnID).pipe(Effect.mapError(error)),
-      resolveStop: (turnID, resolution, discardReason) =>
-        resolveStop(turnID, resolution, discardReason).pipe(Effect.mapError(error)),
+      resolveStop: (turnID, resolution, discardReason, token) =>
+        resolveStop(turnID, resolution, discardReason, token).pipe(Effect.mapError(error)),
     })
   }),
 )

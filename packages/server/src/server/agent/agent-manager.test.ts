@@ -15041,3 +15041,46 @@ test("workspace archive preserves a loaded history agent stamp and stamps cascad
     rmSync(workdir, { recursive: true, force: true });
   }
 });
+
+class CloudSyncAgentClient extends TestAgentClient {
+  readonly asked: string[] = [];
+  private readonly answer: (cwd: string) => Promise<string | null>;
+
+  constructor(answer: (cwd: string) => Promise<string | null>) {
+    super("opencode");
+    this.answer = answer;
+  }
+
+  async getCloudSyncProvider(cwd: string): Promise<string | null> {
+    this.asked.push(cwd);
+    return this.answer(cwd);
+  }
+}
+
+test("asks the Arena client which cloud sync client syncs a project", async () => {
+  const arena = new CloudSyncAgentClient(async () => "OneDrive - Personal");
+  const manager = new AgentManager({
+    clients: { codex: new TestAgentClient(), opencode: arena },
+    logger,
+  });
+
+  await expect(manager.getCloudSyncProvider("C:\\project")).resolves.toBe("OneDrive - Personal");
+  expect(arena.asked).toEqual(["C:\\project"]);
+});
+
+test("passes a failed cloud sync check through instead of answering not synced", async () => {
+  const arena = new CloudSyncAgentClient(async () => {
+    throw new Error("Arena credentials are unavailable");
+  });
+  const manager = new AgentManager({ clients: { opencode: arena }, logger });
+
+  await expect(manager.getCloudSyncProvider("C:\\project")).rejects.toThrow(
+    "Arena credentials are unavailable",
+  );
+});
+
+test("answers not synced when no client can check cloud sync", async () => {
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
+
+  await expect(manager.getCloudSyncProvider("C:\\project")).resolves.toBeNull();
+});
