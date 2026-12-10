@@ -498,8 +498,8 @@ export function ArenaDecisionPill({
   const live = arenaDecisionRowVisible(snapshot);
   const decided = useDecidedHold(snapshot, live);
   const visible = live || decided !== null;
-  const votable = live && (phase.kind === "running" || phase.kind === "awaiting_vote");
-  const hostedUrl = useHostedButtonUrl(serverId, "battle", votable ? snapshot.turn?.id : undefined);
+  // An early pick, the vote and the choice after a stop all use the hosted buttons.
+  const hostedUrl = useHostedButtonUrl(serverId, "battle", live ? snapshot.turn?.id : undefined);
   const handleLayout = useCallback(
     (event: LayoutChangeEvent) => onHeightChange(event.nativeEvent.layout.height),
     [onHeightChange],

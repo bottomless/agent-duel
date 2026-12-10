@@ -34,9 +34,11 @@ vi.mock("./use-battle-actions", () => ({
 }));
 
 // No daemon serves a hosted button unless a test sets one, so every button takes its own click.
+// As with the real hook, a pill that names no turn gets none.
 vi.mock("./hosted-button", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./hosted-button")>()),
-  useHostedButtonUrl: () => testMocks.hostedUrl,
+  useHostedButtonUrl: (_serverId: string, _kind: string, scopeId: string | undefined) =>
+    scopeId === undefined ? null : testMocks.hostedUrl,
 }));
 
 import {
@@ -348,6 +350,12 @@ describe("ArenaDecisionPill", () => {
       testMocks.hostedUrl = null;
     });
 
+    function framedChoices(view: ReturnType<typeof render>) {
+      return [...view.container.querySelectorAll("iframe")].map((frame) =>
+        new URL(frame.src).searchParams.get("choice"),
+      );
+    }
+
     function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
       const frames = [...view.container.querySelectorAll("iframe")];
       const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
@@ -355,6 +363,12 @@ describe("ArenaDecisionPill", () => {
       const data = { channel: "agent-duel-hosted-button", type: "submit", token };
       fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
     }
+
+    it("lays the hosted buttons over both sides' Choose, as at the vote, and none over Discard", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill(run({ runState: "stopped" })));
+      expect(framedChoices(view)).toEqual(["a", "b"]);
+    });
 
     it("keeps a side without a token when the app's own button takes the click", () => {
       const view = render(pill(run({ runState: "stopped" })));
