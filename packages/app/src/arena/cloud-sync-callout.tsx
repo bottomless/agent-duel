@@ -42,7 +42,8 @@ export function ProjectCloudSyncCallout({
   const query = useFetchQuery<ArenaProjectCloudSync | null>({
     queryKey: ["arena", "project", "cloud-sync", serverId, projectRoot],
     dataShape: "value",
-    // Where a folder sits does not change while it is open; a moved project is another path.
+    // Where a folder sits does not change while it is open; a moved project is another path. A
+    // failed ask holds no answer, so the next mount asks again, after the user signs in say.
     immutableWhen: () => true,
     queryFn: () => {
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));

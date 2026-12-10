@@ -4311,7 +4311,10 @@ export class DaemonClient {
     return payload.status;
   }
 
-  /** The cloud sync client that syncs a project's folder, or null when none does. */
+  /**
+   * The cloud sync client that syncs a project's folder, or null when none does. Rejects when the
+   * daemon could not ask, such as before the engine can start.
+   */
   async getArenaProjectCloudSync(
     cwd: string,
     requestId?: string,
@@ -4321,6 +4324,7 @@ export class DaemonClient {
         requestId,
         message: { type: "arena.project.get_cloud_sync.request", cwd },
       });
+    if (payload.error) throw new Error(payload.error);
     return payload.cloudSync;
   }
 

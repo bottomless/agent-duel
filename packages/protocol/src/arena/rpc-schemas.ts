@@ -1064,8 +1064,10 @@ export const ArenaProjectGetCloudSyncResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     cwd: z.string(),
-    /** Null when nothing syncs the folder, or when the daemon cannot tell. */
+    /** Null when nothing syncs the folder, or when Windows cannot tell. */
     cloudSync: ArenaProjectCloudSyncSchema.nullable(),
+    /** Set when the engine could not be asked, such as before the user signs in; ask again later. */
+    error: z.string().nullable(),
   }),
 });
 

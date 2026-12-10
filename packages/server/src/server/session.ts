@@ -3419,19 +3419,36 @@ export class Session {
   private async handleArenaProjectCloudSyncRequest(
     msg: Extract<SessionInboundMessage, { type: "arena.project.get_cloud_sync.request" }>,
   ): Promise<void> {
-    // Never fails: the agent manager logs a failed check and answers null, and the app shows nothing.
-    const provider = await this.agentManager.getCloudSyncProvider(msg.cwd);
-    this.emit({
-      type: "arena.project.get_cloud_sync.response",
-      payload: {
-        requestId: msg.requestId,
-        cwd: msg.cwd,
-        cloudSync:
-          provider === null
-            ? null
-            : { provider: provider || null, suggestedFolder: join(homedir(), "dev") },
-      },
-    });
+    try {
+      const provider = await this.agentManager.getCloudSyncProvider(msg.cwd);
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync:
+            provider === null
+              ? null
+              : { provider: provider || null, suggestedFolder: join(homedir(), "dev") },
+          error: null,
+        },
+      });
+    } catch (error) {
+      // The app shows no warning and asks again the next time the project is on screen.
+      this.sessionLogger.warn(
+        { err: error, cwd: msg.cwd },
+        "session: arena.project.get_cloud_sync.request failed",
+      );
+      this.emit({
+        type: "arena.project.get_cloud_sync.response",
+        payload: {
+          requestId: msg.requestId,
+          cwd: msg.cwd,
+          cloudSync: null,
+          error: getErrorMessageOr(error, "The project's cloud sync could not be checked"),
+        },
+      });
+    }
   }
 
   private dispatchArenaRunMessage(msg: SessionInboundMessage): Promise<void> | undefined {

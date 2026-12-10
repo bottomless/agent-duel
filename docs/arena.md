@@ -759,7 +759,9 @@ about mass deletes. So the app warns instead, in a sidebar callout while such a 
 screen, asking the user to move it (`packages/app/src/arena/cloud-sync-callout.tsx`). "Continue
 anyway" hides it for that project. The engine asks `CfGetSyncRootInfoByPath` through `bun:ffi`
 (`util/cloud-sync-root.ts`), which covers every OneDrive account, SharePoint library and other
-Cloud Files client; a failed call shows nothing. Moving `.agent-duel` out of the project instead
+Cloud Files client; a failed call shows nothing. The engine starts only once the user signs in or
+adds a key, so until then the app gets an error and asks again the next time the project is on
+screen. Moving `.agent-duel` out of the project instead
 was tried and dropped: a state folder whose place depends on the project changes how contestants
 reach the main repository, outlives a deleted project, can fill C:, and needs a migration with many
 edge cases. Moving the project also stops its own `.git` from syncing.

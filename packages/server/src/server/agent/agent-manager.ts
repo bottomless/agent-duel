@@ -1306,17 +1306,12 @@ export class AgentManager {
 
   /**
    * The cloud sync client that syncs a project's folder, through the first provider that can tell.
-   * A failure is logged and answers null: a missed warning costs less than a wrong one.
+   * Rejects when that provider could not be asked, such as an engine that cannot start before the
+   * user signs in, so the caller asks again rather than remember "not synced".
    */
   async getCloudSyncProvider(cwd: string): Promise<string | null> {
-    for (const [provider, client] of this.clients.entries()) {
-      if (!client.getCloudSyncProvider) continue;
-      try {
-        return await client.getCloudSyncProvider(cwd);
-      } catch (error) {
-        this.logger.warn({ err: error, provider, cwd }, "Failed to check the project's cloud sync");
-        return null;
-      }
+    for (const client of this.clients.values()) {
+      if (client.getCloudSyncProvider) return await client.getCloudSyncProvider(cwd);
     }
     return null;
   }
