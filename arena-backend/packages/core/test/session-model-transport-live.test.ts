@@ -1,17 +1,12 @@
 import { describe, expect, test } from "bun:test"
 import { AI, ai, AIError, Message } from "@opencode/ai/effect"
-import {
-  RequestExecutor,
-  WebSocketTransport,
-  type ChannelObservation,
-  type WebSocketChannelExchange,
-} from "@opencode/ai/route"
-import { configure } from "@opencode/ai/providers/openai"
+import { WebSocketTransport, type ChannelObservation, type WebSocketChannelExchange } from "@opencode/ai/internal"
+import { model as openai } from "@opencode/ai/providers/openai"
 import { SessionModelTransport } from "@opencode/core/session/model-transport"
 import { WebSocketConstructor } from "@opencode/core/effect/websocket-constructor"
 import { Session } from "@opencode/schema/session"
 import { Effect, Fiber, Layer, Stream } from "effect"
-import { Headers } from "effect/http"
+import { Headers, HttpClient } from "effect/http"
 import { Socket } from "effect/socket"
 import { makeWebSocketServer, type WebSocketServerFixture, type WebSocketServerOptions } from "./lib/websocket-server"
 
@@ -106,16 +101,16 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
+          })
           const client = AI.Service
           const layer = AI.layer.pipe(
             Layer.provide(
               Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP request") }),
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("Unexpected HTTP request")),
               ),
             ),
           )
@@ -186,15 +181,15 @@ describe("SessionModelTransport local WebSocket server", () => {
         Effect.gen(function* () {
           const transport = yield* SessionModelTransport.Service
           const executor = transport.bind(sessionID)
-          const model = configure({
+          const model = openai("gpt-5.2", {
             baseURL: server.url.replace(/^ws/, "http").replace(/responses$/, ""),
             apiKey: "local",
-          }).responses("gpt-5.2")
+          })
           const layer = AI.layer.pipe(
             Layer.provide(
               Layer.succeed(
-                RequestExecutor.Service,
-                RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP request") }),
+                HttpClient.HttpClient,
+                HttpClient.make(() => Effect.die("Unexpected HTTP request")),
               ),
             ),
           )

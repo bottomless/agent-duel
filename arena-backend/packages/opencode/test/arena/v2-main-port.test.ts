@@ -2,9 +2,8 @@ import { afterEach, expect, test } from "bun:test"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpServer } from "effect/http"
 import { LanguageModel, Message } from "@opencode/ai"
-import { OpenAIChat } from "@opencode/ai/protocols/openai-chat"
-import { RequestExecutor } from "@opencode/ai/route"
-import { requestExecutor } from "@opencode/core/effect/app-node-platform"
+import { ChatCompletions } from "@opencode/ai/apis"
+import { AIHttpClient, aiHttpClient } from "@opencode/core/effect/app-node-platform"
 import { createRoutes } from "@opencode/server/routes"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
 import { MAX_STEPS_PROMPT } from "@opencode/core/session/runner/max-steps"
@@ -86,7 +85,7 @@ async function runner(
     const model = LanguageModel.make({
       id: "contestant",
       provider: "arena",
-      route: OpenAIChat.route.with({ endpoint: { baseURL: "http://test.invalid/v1" } }),
+      api: ChatCompletions.with({ baseURL: "http://test.invalid/v1" }),
     })
     const models = makeLocationNode({
       service: SessionRunnerModel.Service,
@@ -119,7 +118,7 @@ async function runner(
         )
       }),
     ).pipe(Layer.provide(FetchHttpClient.layer))
-    const transport = RequestExecutor.layer.pipe(Layer.provide(http))
+    const transport = Layer.effect(AIHttpClient, Effect.service(HttpClient.HttpClient)).pipe(Layer.provide(http))
     const context = await Effect.runPromise(
       Layer.buildWithScope(
         createRoutes(
@@ -130,7 +129,7 @@ async function runner(
             models: { fetch: false },
           },
           () => [],
-          [SessionRunnerModel.node.replace(models), requestExecutor.replace(transport)],
+          [SessionRunnerModel.node.replace(models), aiHttpClient.replace(transport)],
           extension,
         ).pipe(Layer.provide(HttpServer.layerServices)),
         scope,

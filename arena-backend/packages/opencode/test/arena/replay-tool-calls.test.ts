@@ -57,7 +57,7 @@ test("changes the inline result of a provider-executed call without changing its
     name: call.name,
     result: { type: "text" as const, value: "ok" },
     providerExecuted: true,
-    providerMetadata: { openrouter: { signature: "replay" } },
+    native: { openrouter: { signature: "replay" } },
   }
   const message = Message.assistant([call, result])
   const second = replayToolCalls([message, message])[1]

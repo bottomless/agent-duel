@@ -1,4 +1,4 @@
-import { AssistantMessage, type Message, type ProviderMetadata } from "@opencode/ai"
+import { AssistantMessage, type Message, type NativeMetadata } from "@opencode/ai"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 
@@ -46,7 +46,7 @@ export function expireCopiedReasoning(message: SessionMessage.Info): SessionMess
 }
 
 /** The same object when nothing expired, so an unchanged part needs no copy. */
-function expireMetadata(metadata: ProviderMetadata | undefined): ProviderMetadata | undefined {
+function expireMetadata(metadata: NativeMetadata | undefined): NativeMetadata | undefined {
   if (metadata === undefined) return undefined
   const entries = Object.entries(metadata)
   const cleaned = entries.map(([provider, state]) => [provider, expireState(state)] as const)
@@ -62,11 +62,25 @@ type AssistantPart = AssistantMessage["content"][number]
 function expiredContent(content: AssistantMessage["content"]): AssistantMessage["content"] {
   const kept = content.flatMap((part): AssistantPart[] => {
     if (part.type === "reasoning" && part.text.replaceAll(REDACTED_THINKING, "").trim() === "") return []
-    if (!("providerMetadata" in part)) return [part]
-    const providerMetadata = expireMetadata(part.providerMetadata)
-    return [providerMetadata === part.providerMetadata ? part : { ...part, providerMetadata }]
+    return [expirePart(part)]
   })
   return kept.length === content.length && kept.every((part, index) => part === content[index]) ? content : kept
+}
+
+// Request hooks see provider metadata as `providerMetadata` (Core's `SessionHookMessage`); a part rebuilt with the
+// `@opencode/ai` constructors carries it as `native`. Either key is cleaned.
+function expirePart(part: AssistantPart): AssistantPart {
+  const view = part as AssistantPart & { readonly native?: NativeMetadata; readonly providerMetadata?: NativeMetadata }
+  let next: AssistantPart = part
+  if ("native" in view) {
+    const native = expireMetadata(view.native)
+    if (native !== view.native) next = { ...next, native } as AssistantPart
+  }
+  if ("providerMetadata" in view) {
+    const providerMetadata = expireMetadata(view.providerMetadata)
+    if (providerMetadata !== view.providerMetadata) next = { ...next, providerMetadata } as AssistantPart
+  }
+  return next
 }
 
 /** Battle-off changes scope on each prompt. Do not mutate its canonical rows or transcript hash. */

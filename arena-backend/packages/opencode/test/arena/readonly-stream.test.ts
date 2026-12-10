@@ -1,7 +1,6 @@
 import { expect } from "bun:test"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import { ai, AI } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
 import { AISDK } from "@opencode/core/aisdk"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
@@ -24,6 +23,7 @@ import { Money } from "@opencode/schema/money"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { eq } from "drizzle-orm"
 import { Effect, Layer, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import { withHeldToolCalls } from "../../src/arena/engine-runtime/tool-stream"
 import { testEffect } from "../../../core/test/lib/effect"
 
@@ -32,9 +32,10 @@ const layer = Layer.mergeAll(
   AISDK.locationLayer,
   AI.layer.pipe(
     Layer.provide(
-      Layer.succeed(RequestExecutor.Service, {
-        execute: () => Effect.die("Unexpected network request"),
-      }),
+      Layer.succeed(
+        HttpClient.HttpClient,
+        HttpClient.make(() => Effect.die("Unexpected network request")),
+      ),
     ),
   ),
 )
@@ -120,11 +121,11 @@ for (const [id, late] of [
         assistantMessageID,
         agent: Agent.defaultID,
         model: { id: model.id, providerID: model.providerID },
-        providerMetadataKey: "openrouter",
+        metadataKey: "openrouter",
         started: 0,
       })
       const resolved = yield* aisdk.model(model)
-      yield* AI.stream(ai.request({ model: resolved, prompt: "Wait for the child" })).pipe(
+      yield* ai.stream(ai.request({ model: resolved, prompt: "Wait for the child" })).pipe(
         Stream.runForEach((event) =>
           publisher.publish(event).pipe(
             Effect.tap(() =>

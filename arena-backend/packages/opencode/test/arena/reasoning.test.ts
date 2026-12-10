@@ -67,7 +67,7 @@ function lowered(message: SessionMessage.Assistant, from?: string) {
 function restored(messages: Message[]) {
   const reasoning = messages.flatMap((message) =>
     message.content.flatMap((part) =>
-      part.type === "reasoning" ? (part.providerMetadata?.openrouter?.reasoning_details ?? []) : [],
+      part.type === "reasoning" ? (part.native?.openrouter?.reasoning_details ?? []) : [],
     ),
   )
   return createReasoningRedactor(key, binding).restore({
