@@ -903,12 +903,11 @@ export const layer = (options?: Options) =>
 
       const makeEntry = (name: ServerName, config: Mcp.ServerConfig, started: number): ServerEntry => {
         const identity = identityOf(config)
-        // Remote servers share unless they opt out. Local servers run on this Location's execution plane, so
-        // only Locations on the host share them, and only when they opt in. A server that uses an identity is never
-        // shared: the same identity name can stand for another account elsewhere.
-        // Agent Duel vendor patch: never share. Both sides of a battle run in one engine, and a shared connection
-        // would carry one side's MCP session state into the other side and the user's other chats. Each Location
-        // gets its own connection, as before OpenCode 2.5, whatever a config's `pool` says.
+        // Agent Duel vendor patch: no server is shared. Upstream shares remote servers unless they opt out with
+        // `pool: false`, and local ones that opt in. Both sides of a battle run in one engine, so a shared
+        // connection would carry one side's MCP session state into the other side and the user's other chats.
+        // Each Location gets its own connection, as before OpenCode 2.5. Keep this through a sync, even where a
+        // conflict here offers upstream's expression back.
         const pooled = false
         const base: Omit<McpConnection.Input, "endpointLoads" | "shared" | "spec"> = {
           authProvider: Effect.suspend(() =>

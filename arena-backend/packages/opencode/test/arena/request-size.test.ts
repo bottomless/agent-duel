@@ -314,6 +314,18 @@ describe("request size", () => {
     expect(bound(messages).report?.removed).toBeGreaterThan(0)
   })
 
+  test("a tool call's input counts in full, even a field named like provider metadata", () => {
+    const messages = [user("Review the renders")]
+    for (let index = 0; index < 12; index++) {
+      const [assistant, ...rest] = step([[`render-${index + 1}.jpg`, 0.05]])
+      const part = assistant.content[0] as ToolCallPart
+      const input = { ...(part.input as object), native: "N".repeat(200_000), providerMetadata: "P".repeat(200_000) }
+      messages.push(Message.assistant([ToolCallPart.make({ ...part, input })]), ...rest)
+    }
+    // 12 x 400 KB inputs pass the body limit only if they count.
+    expect(bound(messages).report?.removed).toBeGreaterThan(0)
+  })
+
   test("the user's pasted images are removed only as far as it takes to fit", () => {
     // 18 MB: dropping one attachment fits (13.5 MB); trimming to the tool-image target would drop two.
     const messages = [

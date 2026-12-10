@@ -177,6 +177,7 @@ const wireBytes = (encoded: number, carriage: MediaCarriage) =>
 function fixedBytes(message: Message, carriage: MediaCarriage) {
   let wire = 0
   let media = 0
+  const parts = new Set<unknown>(message.content)
   const json = JSON.stringify(message, function (key, value) {
     // Core hands hooks each stored message's metadata and strips it before the request is sent.
     if (key === "metadata" && this === message) return undefined
@@ -197,8 +198,10 @@ function fixedBytes(message: Message, carriage: MediaCarriage) {
       }
     }
     // Hooks see provider metadata as `providerMetadata`; a part rebuilt with the `@opencode/ai` constructors (as
-    // `replayToolCalls` and `reasoningContext` do) carries it as `native`, its name since OpenCode 2.5.
-    if (key === "providerMetadata" || key === "native") return sentMetadata(this, value)
+    // `replayToolCalls` and `reasoningContext` do) carries it as `native`, its name since OpenCode 2.5. Only the
+    // message's and its parts' own keys hold it: a tool call's input or result can have a field by either name.
+    if ((key === "providerMetadata" || key === "native") && (this === message || parts.has(this)))
+      return sentMetadata(this, value)
     return value
   })
   return { wire: Buffer.byteLength(json) + wire + MEDIA_PART_BYTES, media }
