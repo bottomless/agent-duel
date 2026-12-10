@@ -38,7 +38,7 @@ export function isDiskFull(cause: unknown): boolean {
 }
 
 const DISK_FULL =
-  /ENOSPC|no space left on device|SQLITE_FULL|database or disk is full|not enough space on the disk|disk quota exceeded|EDQUOT/i
+  /ENOSPC|out of disk ?space\b|no space left on device|SQLITE_FULL|database or disk is full|not enough space on the disk|disk quota exceeded|EDQUOT/i
 
 /** The bytes a git object listing (`ls-tree -r -l -z`) says the tracked files hold. */
 export function trackedBytesFromListing(listing: string) {
