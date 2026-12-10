@@ -736,6 +736,7 @@ export async function createPaseoDaemon(
   dependencies: PaseoDaemonDependencies = {},
 ): Promise<PaseoDaemon> {
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
+  OpenCodeServerManager.reopenAfterShutdown();
   const logger = rootLogger.child({ module: "bootstrap" });
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
@@ -1984,6 +1985,12 @@ export async function createPaseoDaemon(
     await idleRuntimeCleanup.close();
     // Freeze both ingress and registration before taking the agent closure snapshot.
     wsServer?.prepareForShutdown();
+    // The Arena activity poll asks for the engine every second; stop it before the engine goes.
+    await withTimeout({
+      promise: wsServer?.closeArenaActivity() ?? Promise.resolve(),
+      timeoutMs: AGENT_CLOSE_TIMEOUT_MS,
+      label: "close Arena activity",
+    }).catch((error) => logger.warn({ err: error }, "Arena activity did not close"));
     await finishSubscriptions.close();
     await wsServer?.agentMessages.close();
     agentManager.prepareForShutdown();
@@ -1997,6 +2004,8 @@ export async function createPaseoDaemon(
     await agentManager.flushForShutdown().catch(() => undefined);
     detachAgentStoragePersistence();
     await agentStorage.flush().catch(() => undefined);
+    // Releasing the providers' engine references can stop the engine; nothing may start it again.
+    OpenCodeServerManager.refuseNewStarts();
     await agentProviderRuntime.shutdown();
     await OpenCodeServerManager.shutdownInstance();
     await pluginRuntime.stopAllPlugins();
