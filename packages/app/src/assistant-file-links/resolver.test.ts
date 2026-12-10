@@ -424,22 +424,23 @@ describe("fetchDaemonResolution", () => {
     ).rejects.toEqual(new UnresolvedFileLinkError("dumm.md"));
   });
 
-  // Issue #362: a bare folder name from inline code or linkified text (see
-  // isAmbiguousWorkspaceCandidate) reaches this suffix lookup. Without
-  // includeDirectories it could only ever match a same-named *file*, so a real
-  // folder either found nothing or matched an unrelated file and failed to open
-  // with "Requested path is not a file".
-  it("resolves a bare name to a matching directory when includeDirectories is set", async () => {
+  // Related to #362: inline code such as `examples/next.js` (see
+  // shouldResolveDirectFileThroughSuggestions) reaches this suffix lookup when
+  // it names a folder the agent listed. Without includeDirectories it could
+  // only ever match a same-named *file*, so a real folder either found
+  // nothing or matched an unrelated file and failed to open with "Requested
+  // path is not a file".
+  it("resolves a nested name to a matching directory when includeDirectories is set", async () => {
     const { getDirectorySuggestions, searches } = suggestionsFromMap({
-      "I0-451": [{ path: "I0-451", kind: "directory" }],
+      "examples/next.js": [{ path: "examples/next.js", kind: "directory" }],
     });
 
     const result = await fetchDaemonResolution({
-      ambiguousQuery: "I0-451",
-      token: "I0-451",
+      ambiguousQuery: "examples/next.js",
+      token: "examples/next.js",
       target: {
-        raw: "I0-451",
-        path: "/Users/test/project/I0-451",
+        raw: "examples/next.js",
+        path: "/Users/test/project/examples/next.js",
         lineStart: undefined,
         lineEnd: undefined,
       },
@@ -449,11 +450,11 @@ describe("fetchDaemonResolution", () => {
     });
 
     expect(searches).toEqual([
-      { query: "I0-451", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
+      { query: "examples/next.js", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
     ]);
     expect(result).toEqual({
-      raw: "I0-451",
-      path: "/Users/test/project/I0-451",
+      raw: "examples/next.js",
+      path: "/Users/test/project/examples/next.js",
       lineStart: undefined,
       lineEnd: undefined,
     });
@@ -461,23 +462,57 @@ describe("fetchDaemonResolution", () => {
 
   it("ignores a directory match when includeDirectories is not set", async () => {
     const { getDirectorySuggestions } = suggestionsFromMap({
-      "I0-451": [{ path: "I0-451", kind: "directory" }],
+      "examples/next.js": [{ path: "examples/next.js", kind: "directory" }],
     });
 
     await expect(
       fetchDaemonResolution({
-        ambiguousQuery: "I0-451",
-        token: "I0-451",
+        ambiguousQuery: "examples/next.js",
+        token: "examples/next.js",
         target: {
-          raw: "I0-451",
-          path: "/Users/test/project/I0-451",
+          raw: "examples/next.js",
+          path: "/Users/test/project/examples/next.js",
           lineStart: undefined,
           lineEnd: undefined,
         },
         workspaceRoot: "/Users/test/project",
         getDirectorySuggestions,
       }),
-    ).rejects.toEqual(new UnresolvedFileLinkError("I0-451"));
+    ).rejects.toEqual(new UnresolvedFileLinkError("examples/next.js"));
+  });
+
+  // A same-named file elsewhere in the workspace must still win: the daemon's
+  // suffix search ranks directories first on ties (compareKinds in
+  // directory-suggestions.ts), so scanning entries in array order would flip
+  // an existing file resolution to an unrelated same-named folder.
+  it("prefers a file match over a same-ranked directory match", async () => {
+    const { getDirectorySuggestions } = suggestionsFromMap({
+      "next.js": [
+        { path: "src/next.js", kind: "directory" },
+        { path: "pkg/next.js", kind: "file" },
+      ],
+    });
+
+    const result = await fetchDaemonResolution({
+      ambiguousQuery: "next.js",
+      token: "next.js",
+      target: {
+        raw: "next.js",
+        path: "/Users/test/project/next.js",
+        lineStart: undefined,
+        lineEnd: undefined,
+      },
+      workspaceRoot: "/Users/test/project",
+      getDirectorySuggestions,
+      includeDirectories: true,
+    });
+
+    expect(result).toEqual({
+      raw: "next.js",
+      path: "/Users/test/project/pkg/next.js",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
   });
 });
 

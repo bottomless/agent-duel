@@ -100,9 +100,15 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
-  const match = suggestions.entries.find(
-    (entry) => entry.kind === "file" || (includeDirectories && entry.kind === "directory"),
-  );
+  // A file match always wins over a directory match at the same rank: the
+  // daemon's suffix search puts directories first on ties (compareKinds in
+  // directory-suggestions.ts), so scanning entries in order would flip an
+  // existing file resolution to an unrelated same-named folder.
+  const match =
+    suggestions.entries.find((entry) => entry.kind === "file") ??
+    (includeDirectories
+      ? suggestions.entries.find((entry) => entry.kind === "directory")
+      : undefined);
   if (!match || suggestions.error) {
     throw new UnresolvedFileLinkError(token);
   }

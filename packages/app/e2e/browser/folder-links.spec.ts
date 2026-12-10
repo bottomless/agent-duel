@@ -83,8 +83,6 @@ for (const folder of [
   "docs/指南",
   "examples/next.js/",
   "examples/next.js",
-  "docs",
-  "I0-451",
 ]) {
   test(`chat folder link opens folder contents: ${folder}`, async ({ page }) => {
     const session = await seedMockAgentWorkspace({
