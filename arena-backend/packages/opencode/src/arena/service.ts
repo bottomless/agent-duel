@@ -96,7 +96,7 @@ import {
   type CastVote,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
-import { battleLimitMessage, confirmedBattleLimit } from "./spending-limit"
+import { BattleLimitError, confirmedBattleLimit } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -8009,7 +8009,7 @@ export const layer: Layer.Layer<
       if (limit) {
         if (!confirmed)
           yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
-        return yield* Effect.fail(new Error(battleLimitMessage(limit)))
+        return yield* Effect.fail(new BattleLimitError(limit))
       }
       const selectedRuns = selected as RunDocument[]
       // A reply to both while one side still works and the other has finished goes to each the way

@@ -455,7 +455,8 @@ battles. Each battle also has its own limit on pre-vote follow-up spend. Both co
 finish or retry their opening answers even when follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Once both contestants have
 settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
-user continue with the selected history.
+user continue with the selected history. A reply the limit refuses shows only that notice and
+dialog, never a failed action, and its text stays in the composer for after the vote.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a
