@@ -391,9 +391,10 @@ async function prepareNativePrompt(
 }
 
 /**
- * Stop on a session outside a battle also ends the background subagents and shells its turn
- * started (`stopNormalTurn`), before the route interrupts the session itself. The guard has
- * already refused an interrupt of a contestant or of a chat with an active battle.
+ * Stop on a session outside a battle also ends the background subagents its turn started and holds
+ * the results of its background work (`stopNormalTurn`), before the route interrupts the session
+ * itself. The guard has already refused an interrupt of a contestant or of a chat with an active
+ * battle.
  */
 async function stopNormalTurnWork(request: Request, requestPath: string, context: Context.Context<never>) {
   if (request.method !== "POST" || !ArenaRuntime.enabled()) return
@@ -402,6 +403,22 @@ async function stopNormalTurnWork(request: Request, requestPath: string, context
   const arena = Context.getUnsafe(context, ArenaService.Service)
   await Effect.runPromise(
     Effect.provideContext(arena.stopNormalTurn(decodeURIComponent(match[1]) as SessionID), context),
+  )
+}
+
+/** A command or a compaction the user starts after Stop ends its hold, as a prompt does (`beginNormalTurn`). */
+async function releaseStoppedWork(
+  request: Request,
+  requestPath: string,
+  response: Response,
+  context: Context.Context<never>,
+) {
+  if (request.method !== "POST" || !response.ok || !ArenaRuntime.enabled()) return
+  const match = /^\/api\/session\/([^/]+)\/(?:command|compact)$/.exec(requestPath)
+  if (!match) return
+  const arena = Context.getUnsafe(context, ArenaService.Service)
+  await Effect.runPromise(
+    Effect.provideContext(arena.releaseStoppedWork(decodeURIComponent(match[1]) as SessionID), context),
   )
 }
 
@@ -432,6 +449,7 @@ async function boundary(
   if (prepared instanceof Response) return prepared
   const preparedRequest = prepared instanceof Request ? prepared : prepared.request
   const response = await handler(preparedRequest)
+  await releaseStoppedWork(request, requestPath, response, context)
   if (!(prepared instanceof Request) && prepared.admission && !response.ok) {
     try {
       const arena = Context.getUnsafe(context, ArenaService.Service)

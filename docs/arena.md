@@ -1493,7 +1493,7 @@ and the engine log, and let the battle reach a decision. Do not show a countdown
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a
 cancelled result in the parent's history: it was promised a notification, and Send now or Retry
-resumes it. Hold the parent's wake (`SubagentJob.hold`) until its next prompt or loop so cancellation
+resumes it. Hold the parent's wake (`SubagentHold.hold`) until its next prompt or loop so cancellation
 cannot spend another model request after Stop. Wait for cancelled children before finalization
 (`settleChildren`), or a late result can arrive after the final Git state was captured. See
 [Gotchas](#gotchas) for crash recovery limits.
@@ -2058,11 +2058,13 @@ usable, including after an engine restart. Keep the failure and any partial work
 the contestant's identity stays hidden. Previously saved failures must not keep the gate closed.
 
 A turn the user stops has an optional rating. The dialog offers Skip, and the next turn replaces
-it. Stop also ends the background subagents and shells the turn started, and holds their results
-until the next prompt (`stopNormalTurn` in `arena/service.ts`), as a battle's Stop does for a side.
-Each result would otherwise wake the agent again, and the session never went idle. The daemon sends
-every Stop press and ends the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record so analysis can separate votes on stopped turns from votes on
-finished ones.
+it. Stop also ends the background subagents the turn started, but leaves its background commands
+running: they run in the user's own checkout, and one may be their dev server. Results of either
+wait for the user's next prompt, command or compaction (`stopNormalTurn` in `arena/service.ts`,
+`SubagentHold` in Core). Each result would otherwise wake the agent again, and the session never
+went idle. A battle's Stop ends a side's commands too. The daemon sends every Stop press and ends
+the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record
+so analysis can separate votes on stopped turns from votes on finished ones.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain
