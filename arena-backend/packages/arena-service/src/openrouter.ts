@@ -10,8 +10,8 @@ import {
   contentFilterError,
   contentFilterRefusal,
   filteredStreamChunk,
-  inspectionFailed,
-  inspectionFailedError,
+  providerContentRefusal,
+  providerContentError,
   isContextOverflow,
   networkUnavailableError,
   refusalUsage,
@@ -129,7 +129,7 @@ function usage(value: unknown, latencyMs: number): UsageTotals | undefined {
 
 function finishReason(value: unknown) {
   if (!record(value)) return undefined
-  if (inspectionFailedError(value)) return "content_filter"
+  if (providerContentError(value)) return "content_filter"
   if (record(value.error) && value.error.type === "content_filter") return "content_filter"
   if (typeof value.status === "string" && ["completed", "incomplete", "failed"].includes(value.status)) {
     return value.status
@@ -642,7 +642,7 @@ async function logKeepAlive(response: Response | undefined, startedAt: number) {
   const text = await response?.text().catch(() => undefined)
   if (!response?.ok || text === undefined) {
     console.warn("[arena-service] Keep-alive ping failed", JSON.stringify({ status: response?.status ?? "unsent" }))
-    return response !== undefined && text !== undefined && inspectionFailed(response.status, text)
+    return response !== undefined && text !== undefined && providerContentRefusal(response.status, text)
   }
   const metrics = metricsCollector("keep-alive", startedAt)
   const values = (response.headers.get("content-type") ?? "").includes("text/event-stream")
@@ -714,7 +714,7 @@ async function sanitizeAssignedResponse(
     // only place the provider's reason is kept.
     logRefusal(refusal, response.status, upstream)
     const provider = refusedProvider(upstream)
-    const filtered = inspectionFailed(response.status, upstream)
+    const filtered = providerContentRefusal(response.status, upstream)
     await Promise.all([
       capture?.finish("failed"),
       recordCall({
@@ -1109,7 +1109,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
     for (let retries = 0; retries < 4 && retry; retries++) {
-      if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
+      if (providerContentRefusal(response.status, retry.refusal) || request.signal.aborted) break
       fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
