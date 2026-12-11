@@ -86,13 +86,20 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
+  // The daemon's suffix search ranks directories ahead of same-rank files
+  // (compareKinds in directory-suggestions.ts) and the app asks for a single
+  // result, so a single includeDirectories request can return only the
+  // folder even when a same-named file also matches — the file entry never
+  // reaches the client to prefer. Ask for a file match first; only widen the
+  // search to directories when no file matches, so an existing file always
+  // wins without depending on the daemon's tie order or limit.
   let suggestions: DirectorySuggestionResult;
   try {
     suggestions = await getDirectorySuggestions({
       query: ambiguousQuery,
       cwd: trimmedRoot,
       includeFiles: true,
-      includeDirectories,
+      includeDirectories: false,
       matchMode: "suffix",
       limit: 1,
     });
@@ -100,15 +107,22 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
-  // A file match always wins over a directory match at the same rank: the
-  // daemon's suffix search puts directories first on ties (compareKinds in
-  // directory-suggestions.ts), so scanning entries in order would flip an
-  // existing file resolution to an unrelated same-named folder.
-  const match =
-    suggestions.entries.find((entry) => entry.kind === "file") ??
-    (includeDirectories
-      ? suggestions.entries.find((entry) => entry.kind === "directory")
-      : undefined);
+  let match = suggestions.entries.find((entry) => entry.kind === "file");
+  if (!match && includeDirectories) {
+    try {
+      suggestions = await getDirectorySuggestions({
+        query: ambiguousQuery,
+        cwd: trimmedRoot,
+        includeFiles: true,
+        includeDirectories: true,
+        matchMode: "suffix",
+        limit: 1,
+      });
+    } catch {
+      throw new UnresolvedFileLinkError(token);
+    }
+    match = suggestions.entries.find((entry) => entry.kind === "directory");
+  }
   if (!match || suggestions.error) {
     throw new UnresolvedFileLinkError(token);
   }

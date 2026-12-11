@@ -449,7 +449,10 @@ describe("fetchDaemonResolution", () => {
       includeDirectories: true,
     });
 
+    // One request asking for a file, then a second widening to directories
+    // once the first comes back empty.
     expect(searches).toEqual([
+      { query: "examples/next.js", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
       { query: "examples/next.js", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
     ]);
     expect(result).toEqual({
@@ -481,17 +484,43 @@ describe("fetchDaemonResolution", () => {
     ).rejects.toEqual(new UnresolvedFileLinkError("examples/next.js"));
   });
 
-  // A same-named file elsewhere in the workspace must still win: the daemon's
-  // suffix search ranks directories first on ties (compareKinds in
-  // directory-suggestions.ts), so scanning entries in array order would flip
-  // an existing file resolution to an unrelated same-named folder.
-  it("prefers a file match over a same-ranked directory match", async () => {
-    const { getDirectorySuggestions } = suggestionsFromMap({
-      "next.js": [
-        { path: "src/next.js", kind: "directory" },
-        { path: "pkg/next.js", kind: "file" },
-      ],
-    });
+  // lokicik's review on #384: the app asks the daemon for a single result, and
+  // the daemon's own suffix search ranks a directory ahead of a same-rank file
+  // (compareKinds in directory-suggestions.ts), so one combined request can
+  // return only the folder — the file entry never reaches the client to
+  // prefer. This stub mirrors that: it filters by the requested kinds and
+  // sorts directories first, exactly like the real daemon.
+  function suggestionsFromPool(pool: DirectorySuggestionEntry[]): {
+    getDirectorySuggestions: GetDirectorySuggestions;
+    searches: Array<{ query: string; includeDirectories: boolean; limit: number }>;
+  } {
+    const searches: Array<{ query: string; includeDirectories: boolean; limit: number }> = [];
+    const getDirectorySuggestions: GetDirectorySuggestions = async (input) => {
+      searches.push({
+        query: input.query,
+        includeDirectories: input.includeDirectories,
+        limit: input.limit,
+      });
+      const matching = pool.filter((entry) => entry.path.endsWith(input.query));
+      const allowed = matching.filter(
+        (entry) =>
+          (entry.kind === "file" && input.includeFiles) ||
+          (entry.kind === "directory" && input.includeDirectories),
+      );
+      const ranked = [...allowed].sort((a, b) => {
+        if (a.kind === b.kind) return 0;
+        return a.kind === "directory" ? -1 : 1;
+      });
+      return resolvedSuggestions(ranked.slice(0, input.limit));
+    };
+    return { getDirectorySuggestions, searches };
+  }
+
+  it("asks for a file before widening to directories, so a same-named file still wins", async () => {
+    const { getDirectorySuggestions, searches } = suggestionsFromPool([
+      { path: "src/next.js", kind: "directory" },
+      { path: "pkg/next.js", kind: "file" },
+    ]);
 
     const result = await fetchDaemonResolution({
       ambiguousQuery: "next.js",
@@ -513,6 +542,10 @@ describe("fetchDaemonResolution", () => {
       lineStart: undefined,
       lineEnd: undefined,
     });
+    // A single combined request would hand the daemon's directory-first tie
+    // order a limit of 1 and truncate straight to the folder, so the file
+    // never reaches this client. Asking file-only first finds it in one call.
+    expect(searches).toEqual([{ query: "next.js", includeDirectories: false, limit: 1 }]);
   });
 });
 

@@ -196,8 +196,11 @@ describe("useFileLink", () => {
   });
 
   it("does not cache unresolved lookups forever", async () => {
+    // A not-found attempt costs two calls: a file-only lookup, then the
+    // directory-widened retry fetchDaemonResolution makes when that's empty.
     const getDirectorySuggestions = vi
       .fn()
+      .mockResolvedValueOnce(resolvedSuggestions([]))
       .mockResolvedValueOnce(resolvedSuggestions([]))
       .mockResolvedValueOnce(resolvedSuggestions([{ path: "docs/dumm.md", kind: "file" }]));
     const openedFiles: OpenedFile[] = [];
@@ -236,7 +239,7 @@ describe("useFileLink", () => {
         },
       ]);
     });
-    expect(getDirectorySuggestions).toHaveBeenCalledTimes(2);
+    expect(getDirectorySuggestions).toHaveBeenCalledTimes(3);
   });
 
   // Related to #362: inline code naming a folder (e.g. `examples/next.js`)
