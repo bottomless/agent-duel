@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
@@ -8,10 +8,14 @@ import { createRoutes } from "@opencode/server/routes"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { Model } from "@opencode/core/model"
+import { Integration } from "@opencode/core/integration"
 import { Provider } from "@opencode/core/provider"
 import { Session as CoreSession } from "@opencode/core/session"
 import { AssignmentRegistry } from "@/arena/proxy"
 import { createArenaEnginePlugin } from "@/arena/engine-runtime"
+import { routeOptions } from "@/server/server"
+
+type ServerOptions = Parameters<typeof routeOptions>[0]
 
 const reply =
   'data: {"id":"r","choices":[{"index":0,"delta":{"content":"catalog reply"},"finish_reason":null}]}\n\n' +
@@ -29,9 +33,10 @@ afterEach(() => {
   }
 })
 
-async function catalog() {
+async function catalog(input: { models?: ServerOptions["models"]; config?: unknown } = {}) {
   Object.assign(process.env, keys)
   const directory = await mkdtemp(path.join(tmpdir(), "arena-provider-catalog-"))
+  if (input.config) await writeFile(path.join(directory, "opencode.json"), JSON.stringify(input.config))
   let requests = 0
   const contestantFetch = async () => {
     requests++
@@ -50,12 +55,12 @@ async function catalog() {
     const context = await Effect.runPromise(
       Layer.buildWithScope(
         createRoutes(
-          {
+          routeOptions({
             app: { version: "test" },
             database: { path: ":memory:" },
             fs: { filewatcher: false },
-            models: { fetch: false },
-          },
+            models: input.models,
+          }),
           () => [],
           [],
           extension,
@@ -75,11 +80,15 @@ async function catalog() {
       Effect.gen(function* () {
         const providers = yield* Provider.Service
         const models = yield* Model.Service
+        const integrations = yield* Integration.Service
+        const anthropic = yield* integrations.get(Integration.ID.make("anthropic"))
+        const available = yield* providers.available()
+        const listed = yield* models.available(["chat", "image", "video", "decision"])
         return {
-          providers: (yield* providers.available()).map((provider) => String(provider.id)).sort(),
-          models: (yield* models.available(["chat", "image", "video", "decision"])).map(
-            (model) => `${model.providerID}/${model.id}`,
-          ),
+          providers: available.map((provider) => String(provider.id)).sort(),
+          models: listed.map((model) => `${model.providerID}/${model.id}`).sort(),
+          anthropicKeys: anthropic?.connections.map((connection) => connection.type) ?? [],
+          details: JSON.parse(JSON.stringify({ available, listed, chosen: yield* models.default() })),
         }
       }).pipe(Effect.provide(locations.get({ directory })), Effect.scoped),
     )
@@ -97,4 +106,27 @@ describe("the engine's provider catalog", () => {
     expect(result.providers).toEqual(["arena"])
     expect(result.models.every((model) => model.startsWith("arena/"))).toBe(true)
   }, 30_000)
+
+  // `routeOptions` leaves the bundled models.dev list out to save its memory. An OpenCode sync that starts to need it
+  // for a chat or battle shows up here.
+  it("resolves the same models without the bundled models.dev list", async () => {
+    const bundled = await catalog({ models: { snapshot: true } })
+    const engine = await catalog()
+    expect(engine.details).toEqual(bundled.details)
+    expect(engine.details.chosen).toMatchObject({ providerID: "arena", id: "contestant" })
+  }, 60_000)
+
+  it("connects a project's own provider to the key its config names", async () => {
+    const provider = { npm: "@ai-sdk/anthropic", models: { "claude-sonnet-5": {} } }
+    const unnamed = await catalog({ config: { provider: { anthropic: provider } } })
+    const named = await catalog({
+      config: { provider: { anthropic: { ...provider, env: ["ANTHROPIC_API_KEY"] } } },
+    })
+    for (const result of [unnamed, named]) {
+      expect(result.models).toContain("anthropic/claude-sonnet-5")
+      expect(result.details.chosen).toMatchObject({ providerID: "arena", id: "contestant" })
+    }
+    expect(unnamed.anthropicKeys).toEqual([])
+    expect(named.anthropicKeys).toEqual(["env"])
+  }, 60_000)
 })
