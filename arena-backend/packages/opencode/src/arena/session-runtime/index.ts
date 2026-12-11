@@ -35,6 +35,7 @@ import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
+import { joinPrompt, replaceWords } from "./message-attachments"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
@@ -199,6 +200,8 @@ export interface PromptInterface {
   readonly cancel: (sessionID: SessionSchema.ID, options?: CancelOptions) => Effect.Effect<void, Error>
   /** Child results stop starting runs of these sessions until the next `prompt` or `loop` of each. */
   readonly holdChildResults: (sessionIDs: readonly SessionSchema.ID[]) => Effect.Effect<void, Error>
+  /** Lets child results start runs of these sessions again, for a prompt that does not go through `prompt` or `loop`. */
+  readonly releaseChildResults: (sessionIDs: readonly SessionSchema.ID[]) => Effect.Effect<void, Error>
   /** Whether the session has a run, a running job, or a job result that has not reached its parent. */
   readonly working: (sessionID: SessionSchema.ID) => Effect.Effect<boolean, Error>
   /** The session's background shell commands whose result has not reached it: running, or being delivered. */
@@ -264,6 +267,18 @@ const modelRef = (value: ArenaModel): Model.Ref => ({
 const epoch = (value: number) => DateTime.makeUnsafe(value)
 
 const currentSessionID = (value: string) => SessionSchema.ID.make(String(value))
+/**
+ * A queued steer the runner delivered before it could be withdrawn. The app reads `code` and lets
+ * the message move into the thread instead of reporting a failed delete.
+ */
+export class SteerDeliveredError extends Error {
+  readonly code = "arena_steer_delivered"
+  constructor() {
+    super("Arena pending steer was already consumed")
+    this.name = "SteerDeliveredError"
+  }
+}
+
 const currentMessageID = (value: string) => SessionMessage.ID.make(String(value))
 const wireMessageID = (value: string) => SessionV1.MessageID.make(String(value))
 
@@ -364,16 +379,6 @@ const partFiles = (parts: readonly ArenaPromptPart[] | undefined): PromptInput.P
       : [],
   )
 
-const partText = (parts: readonly ArenaPromptPart[] | undefined) =>
-  parts
-    ?.flatMap((part) => {
-      if (part.type === "text") return [part.text]
-      if (part.type === "subtask") return [`${part.description}\n${part.prompt}`]
-      if (part.type === "agent") return [`Continue with the ${part.name} agent.`]
-      return []
-    })
-    .join("\n\n")
-
 const formQuestion = (field: Form.Field): ArenaQuestion => {
   const header = field.title ?? field.key
   const question = field.description ? `${header}: ${field.description}` : header
@@ -403,11 +408,6 @@ const formRequest = (form: Form.Info): ArenaQuestionRequest => ({
   sessionID: String(form.sessionID),
   questions: form.fields.map(formQuestion),
 })
-
-const promptText = (input: ArenaPromptInput) =>
-  [input.text, partText(input.parts)]
-    .filter((value): value is string => value !== undefined && value.length > 0)
-    .join("\n\n")
 
 function replaceCanonicalPart(
   current: SessionMessage.AssistantContent,
@@ -578,8 +578,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
                 .filter((item) => pendingMessage(item) !== undefined)
                 .map((item) => item.id),
             )
-            if (ids.some((id) => !pending.has(id)))
-              return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+            if (ids.some((id) => !pending.has(id))) return yield* Effect.fail(new SteerDeliveredError())
             yield* Effect.forEach(
               ids,
               (inboxID) => bus.publish(SessionEvent.InboxCancelled, { sessionID: input.sessionID, inboxID }),
@@ -694,7 +693,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           for (const part of parts) {
             const index = position(part)
             if (part.type === "text" && index === 0) {
-              next = { ...next, text: part.text }
+              next = { ...next, ...replaceWords(next.text, next.metadata, part.text) }
             } else if (part.type === "file" && index > 0) {
               const files = [...(next.files ?? [])]
               const comma = part.url.indexOf(",")
@@ -985,8 +984,10 @@ const promptLayer: Layer.Layer<
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.
     const admit = Effect.fn("ArenaSessionPrompt.admit")(function* (input: ArenaPromptInput, wake: boolean) {
+      const prompt = joinPrompt(input.text, input.parts)
       const metadata = {
         ...(input.metadata ?? {}),
+        ...prompt.metadata,
         ...(input.system !== undefined ? { arenaSystem: input.system } : {}),
       }
       const location = yield* directory.ref()
@@ -1019,7 +1020,7 @@ const promptLayer: Layer.Layer<
       yield* sessions.prompt({
         sessionID: input.sessionID,
         id: input.messageID ? currentMessageID(input.messageID) : undefined,
-        text: promptText(input),
+        text: prompt.text,
         files: [...(promptFiles(input.files) ?? []), ...(partFiles(input.parts) ?? [])],
         agents: input.agents,
         skills: input.skills,
@@ -1056,6 +1057,8 @@ const promptLayer: Layer.Layer<
         ),
       holdChildResults: (sessionIDs) =>
         Effect.forEach(sessionIDs, (sessionID) => SubagentHold.hold(sessionID), { discard: true }),
+      releaseChildResults: (sessionIDs) =>
+        Effect.forEach(sessionIDs, (sessionID) => SubagentHold.release(sessionID), { discard: true }),
       working: (sessionID) =>
         Effect.gen(function* () {
           if ((yield* sessions.active).has(sessionID)) return true

@@ -36,6 +36,7 @@ import {
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiToolResultRetry } from "./gemini-tool-results"
+import { providerFallbackRetry, refusedProvider } from "./provider-fallback"
 import {
   fileInputRetry,
   hasFileInput,
@@ -294,23 +295,6 @@ function sanitizeLine(
       error: { message: "Arena contestant stream failed", type: "arena_stream_error" },
     })}`
   }
-}
-
-// OpenRouter names the provider that refused a call in the error's metadata, as `provider` or
-// `provider_name`.
-function refusedProvider(body: string) {
-  let payload: unknown
-  try {
-    payload = JSON.parse(body) as unknown
-  } catch {
-    payload = undefined
-  }
-  if (record(payload) && record(payload.error) && record(payload.error.metadata)) {
-    for (const value of [payload.error.metadata.provider, payload.error.metadata.provider_name]) {
-      if (typeof value === "string" && value) return value
-    }
-  }
-  return undefined
 }
 
 /** Writes the call's one row. */
@@ -1099,22 +1083,32 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     }
     const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
     // After each refusal, try every fix that has not run yet: a file-input refusal can take two
-    // (without encrypted reasoning, then OCR), and the request they produce can still need Gemini's
-    // tool-result rewrite. Each fix runs at most once, so this ends after three retries.
+    // (without encrypted reasoning, then OCR), the request they produce can still need Gemini's
+    // tool-result rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
+    // Each fix runs at most once, so this ends after four retries.
     let toolResultsRewritten = false
+    let providerLeftOut = false
     const nextRetry = async (): Promise<
       { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
     > => {
       if (request.signal.aborted) return undefined
       const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
-      if (file || endpoint !== "chat" || toolResultsRewritten) return file
-      const toolResults = await geminiToolResultRetry(budget.request, response)
-      if (toolResults) toolResultsRewritten = true
-      return toolResults
+      if (file) return file
+      if (endpoint === "chat" && !toolResultsRewritten) {
+        const toolResults = await geminiToolResultRetry(budget.request, response)
+        if (toolResults) {
+          toolResultsRewritten = true
+          return toolResults
+        }
+      }
+      if (providerLeftOut) return undefined
+      const fallback = await providerFallbackRetry(budget.request, response, routeAssignment.model)
+      if (fallback) providerLeftOut = true
+      return fallback
     }
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
-    for (let retries = 0; retries < 3 && retry; retries++) {
+    for (let retries = 0; retries < 4 && retry; retries++) {
       if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
       fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)

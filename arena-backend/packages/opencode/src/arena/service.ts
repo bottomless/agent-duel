@@ -5,6 +5,7 @@ import {
   Permission,
   Question,
   MoveSessionService,
+  SteerDeliveredError,
   abandonedAttempts,
   messagesToGraft,
   type CancelOptions,
@@ -1441,6 +1442,14 @@ export interface Interface {
     model?: { readonly providerID: ProviderV2.ID; readonly modelID: ModelV2.ID }
   }) => Effect.Effect<NormalTurnStart | undefined, Error>
   readonly recordNormalTurn: (input: { sessionID: SessionID; messageID: MessageID }) => Effect.Effect<void>
+  /**
+   * Stop for a session outside a battle (Battle off), before the engine interrupts it: ends its
+   * child agents, and holds their results and those of its background commands, which would
+   * otherwise wake it again.
+   */
+  readonly stopNormalTurn: (sessionID: SessionID) => Effect.Effect<void>
+  /** Lifts that hold. A prompt lifts it on its own; a command or a compaction is not an Arena turn. */
+  readonly releaseStoppedWork: (sessionID: SessionID) => Effect.Effect<void>
   /** A rewind of a chat's canonical session committed; its removed battle turns leave the chat. */
   readonly recordRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly singleAgentVote: (
@@ -1576,9 +1585,14 @@ function promptCompleted(promptExit: Exit.Exit<SessionV1.WithParts | void, unkno
   )
 }
 
+// The turn's last answer. Replies to messages delivered mid-turn (a background result, a steer)
+// belong to it too, so the answer is the last assistant message after the prompt.
 function singleAgentResponse(transcript: readonly SessionV1.WithParts[], messageID: string) {
-  const last = transcript.findLast(
-    (message) => message.info.role === "assistant" && message.info.parentID === messageID,
+  const start = transcript.findIndex((message) => message.info.id === messageID)
+  const last = (
+    start < 0
+      ? transcript.findLast((message) => message.info.role === "assistant" && message.info.parentID === messageID)
+      : transcript.slice(start + 1).findLast((message) => message.info.role === "assistant")
   )?.info
   if (last?.role !== "assistant") return "failed"
   if (last.error?.name === "MessageAbortedError") return "stopped"
@@ -2330,14 +2344,18 @@ export const layer: Layer.Layer<
     // so the read starts at the prompt instead of decoding every earlier turn and its images; until
     // the prompt is written (`null`) the thread is empty. An older run without a boundary and the
     // archive, which keeps the whole chat, pass `undefined` and read it all.
-    const steerTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
-      if (from === null) return []
+    // `queued` names the messages still in the inbox, read in the same pass: a delivered steer has no
+    // answer until the model streams one, so the transcript cannot tell the app it left the queue.
+    const queuedTranscript = Effect.fnUntraced(function* (sessionID: SessionID, from: string | undefined | null) {
+      if (from === null) return { messages: [], queued: [] }
       const [messages, pending] = yield* Effect.all([
         sessions.messages({ sessionID, ...(from === undefined ? {} : { from: MessageID.make(from) }) }),
         sessions.pending({ sessionID }),
       ])
-      return [...messages, ...pending]
+      return { messages: [...messages, ...pending], queued: pending.map((message) => message.info.id) }
     })
+    const steerTranscript = (sessionID: SessionID, from: string | undefined | null) =>
+      queuedTranscript(sessionID, from).pipe(Effect.map((transcript) => transcript.messages))
 
     const hydrateRuns = Effect.fn("Arena.hydrateRuns")(function* (
       projected: ReturnType<typeof project>,
@@ -2391,26 +2409,39 @@ export const layer: Layer.Layer<
                         // The root's queued steers show at the end of its thread.
                         (id) =>
                           id === run.rootSessionID
-                            ? steerTranscript(sessionID, promptBoundary(run))
-                            : sessions.messages({ sessionID: SessionID.make(id) }),
+                            ? queuedTranscript(sessionID, promptBoundary(run))
+                            : sessions
+                                .messages({ sessionID: SessionID.make(id) })
+                                .pipe(Effect.map((messages) => ({ messages, queued: [] as string[] }))),
                         { concurrency: 4 },
                       ).pipe(
-                        Effect.map((transcripts) =>
+                        Effect.map((transcripts) => ({
                           // `fromPrompt` stays as the guard: an older run reads the whole root, and a
                           // row written after the prompt can still sort before it.
-                          ArenaTranscript.withinBudget(
+                          ...ArenaTranscript.withinBudget(
                             ArenaTranscript.fromPrompt(
-                              ArenaTranscript.project(transcripts.flat()),
+                              ArenaTranscript.project(transcripts.flatMap((transcript) => transcript.messages)),
                               run.rootSessionID,
                               promptBoundary(run),
                             ),
                             run.rootSessionID,
                             promptBoundary(run),
                           ),
-                        ),
+                          queuedMessageIDs: transcripts.flatMap((transcript) => transcript.queued),
+                        })),
                         Effect.mapError(error),
                       ),
                     ),
+                // The stream sends the thread as live changes and the rest of the run as controls-only
+                // reads, so a steer leaving the inbox reaches the app through this list.
+                queued:
+                  controlsOnly && run.runState === "pending" && promptBoundary(run) !== null
+                    ? bestEffort(
+                        sessions
+                          .pending({ sessionID })
+                          .pipe(Effect.map((pending) => pending.map((message) => message.info.id))),
+                      )
+                    : Effect.succeed({ available: false as const }),
                 status: bestEffort(
                   inDirectory(run.worktree, statuses.get(sessionID)).pipe(Effect.map(ArenaPrivacy.status)),
                 ),
@@ -2442,6 +2473,7 @@ export const layer: Layer.Layer<
               key: run._id,
               value: {
                 ...(live.messages.available ? live.messages.value : {}),
+                ...(live.queued.available ? { queuedMessageIDs: live.queued.value } : {}),
                 ...(live.status.available ? { status: live.status.value } : {}),
                 ...(live.permissions.available ? { permissions: live.permissions.value } : {}),
                 ...(live.questions.available ? { questions: live.questions.value } : {}),
@@ -4789,6 +4821,8 @@ export const layer: Layer.Layer<
         requestedModelSize,
         input.clientMessageID,
       ).pipe(
+        // The prompt is admitted: background work it starts may wake the session again.
+        Effect.tap(() => releaseStoppedWork(input.sessionID)),
         Effect.map(
           (rating): NormalTurnStart => ({
             model: {
@@ -4912,6 +4946,30 @@ export const layer: Layer.Layer<
       if (turn?.gitApplication?.state !== "review") return
       yield* retryResolution(turn._id)
     })
+    // A battle's Stop does the same for a side (`cancelRun`). Without it a Battle off agent that had
+    // started background subagents or shells ran on after Stop: each result woke it again, so the
+    // session never went idle and Stop never ended the turn. Held until the user's next prompt,
+    // command or compaction. Unlike a side's, the chat's background commands keep running: they run
+    // in the user's own checkout, and one may be their dev server.
+    const stopNormalTurn = (sessionID: SessionID) =>
+      Effect.gen(function* () {
+        if (!enabled()) return
+        const children = yield* descendants(sessionID)
+        // Before the cancel, whose results would wake the parents.
+        yield* prompts.holdChildResults([sessionID, ...children])
+        yield* Effect.forEach(
+          [sessionID, ...children],
+          (id) => prompts.cancel(id).pipe(Effect.andThen(Effect.sync(() => forgetScheduledRetry(id)))),
+          { concurrency: 4, discard: true },
+        )
+      }).pipe(Effect.catchCause((cause) => Effect.logError("Arena could not stop a normal turn's work", { cause })))
+
+    const releaseStoppedWork = (sessionID: SessionID) =>
+      descendants(sessionID).pipe(
+        Effect.flatMap((children) => prompts.releaseChildResults([sessionID, ...children])),
+        Effect.catchCause((cause) => Effect.logDebug("Arena could not release a stopped turn's work", { cause })),
+      )
+
     const recordNormalTurn = (input: { sessionID: SessionID; messageID: MessageID }) =>
       reconcileNormalTurn(input).pipe(
         Effect.catchCause((cause) => Effect.logError("Arena normal-turn reconciliation failed", { cause })),
@@ -5971,7 +6029,7 @@ export const layer: Layer.Layer<
         return parentIndex >= expectedIndex
       })
       if (consumesExpected) {
-        return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+        return yield* Effect.fail(new SteerDeliveredError())
       }
       // A background subagent's result arrives as a user message of synthetic text only. It goes
       // out with the steer, so it does not make the steer stale.
@@ -6055,7 +6113,7 @@ export const layer: Layer.Layer<
               return assistant.index > index && parentIndex >= index
             })
           ) {
-            return yield* Effect.fail(new Error("Arena pending steer was already consumed"))
+            return yield* Effect.fail(new SteerDeliveredError())
           }
         }
         // Only a steer still in Core's inbox can be withdrawn, and the messages go together or not
@@ -13904,6 +13962,8 @@ export const layer: Layer.Layer<
       rejectQuestion,
       beginNormalTurn,
       recordNormalTurn,
+      stopNormalTurn,
+      releaseStoppedWork,
       recordRevert,
       singleAgentVote,
       startTurn,

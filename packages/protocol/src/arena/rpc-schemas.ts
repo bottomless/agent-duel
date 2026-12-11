@@ -407,6 +407,8 @@ export const ArenaRunSchema = z
     identity: ArenaIdentitySchema.optional(),
     messages: z.array(z.unknown()).optional(),
     parts: z.record(z.string(), z.array(z.unknown())).optional(),
+    /** The steers the model has not received yet. They are in `messages` too, at the end. */
+    queuedMessageIDs: z.array(z.string()).optional(),
     /** How many of the thread's oldest messages the engine left out to keep the battle loadable. */
     activityOmitted: z.number().optional(),
     status: z.unknown().optional(),

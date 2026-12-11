@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { ArenaActivity } from "@getpaseo/protocol/arena/activity";
+import { arenaActivityStatus, type ArenaActivity } from "@getpaseo/protocol/arena/activity";
 import { isWorkspaceActionableForDesktopBadge } from "@/utils/desktop-badge-state";
 
 export type ArenaActivityHosts = Record<string, ReadonlyMap<string, ArenaActivity>>;
@@ -40,6 +40,19 @@ export const useArenaActivityStore = create<ActivityStore>((set) => ({
       return { hosts };
     }),
 }));
+
+/**
+ * Whether quitting would interrupt this battle: a side working or waiting on the user's answer, or
+ * the engine still applying or discarding after the decision. Navigation shows the latter as done,
+ * so it is checked here. A result parked for the user (a conflict, a review) is `application_failed`
+ * and keeps until the next launch.
+ */
+export function isArenaActivityInterruptible(activity: ArenaActivity): boolean {
+  const { bucket } = arenaActivityStatus(activity);
+  if (bucket === "running" || activity.runs.some((run) => run.needsInput)) return true;
+  if (activity.stale || !activity.resolved || bucket === "failed") return false;
+  return activity.state !== null && activity.state !== "complete" && activity.state !== "discarded";
+}
 
 interface BadgeWorkspace {
   id: string;

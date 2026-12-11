@@ -1,7 +1,7 @@
 import { useCallback, useContext, useMemo } from "react";
 import { AssistantMarkdown } from "@/components/message";
 import type { InlinePathTarget } from "@/assistant-file-links/parse";
-import { normalizeWorkspaceFileLocation, type OpenFileDisposition } from "@/workspace/file-open";
+import type { OpenFileDisposition } from "@/workspace/file-open";
 import { ArenaPartSourceContext } from "./full-tool-part";
 import { retargetWorktreePaths, type ArenaReplyFiles } from "./reply-files";
 
@@ -36,7 +36,7 @@ export function ArenaAssistantMessage({
   // Without a client nothing is read from disk, so a removed side's images say they are
   // unavailable instead of reporting a missing directory.
   const client = removed ? null : sessionClient;
-  const onOpenWorkspaceFile = source?.onOpenWorkspaceFile;
+  const openPath = source?.openPath;
   const toast = source?.toast;
   const openFile = useCallback(
     (target: InlinePathTarget, disposition: OpenFileDisposition) => {
@@ -44,11 +44,9 @@ export function ArenaAssistantMessage({
         toast?.error(REMOVED_WORKTREE_FILE);
         return;
       }
-      // The resolver anchors relative paths to this contestant before the workspace opens them.
-      const location = normalizeWorkspaceFileLocation(target);
-      if (location) onOpenWorkspaceFile?.({ location, disposition });
+      openPath?.(target, disposition);
     },
-    [onOpenWorkspaceFile, removed, toast],
+    [openPath, removed, toast],
   );
 
   return (

@@ -4684,6 +4684,13 @@ describe("Arena service vertical slice", () => {
         await Bun.sleep(10)
       }
       if (!pendingMessageID) throw new Error("Arena did not persist the queued steer")
+      // The snapshot names the steer as queued while it waits in the inbox (#10).
+      const queuedIDs = async () => {
+        const snapshot = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
+        const run = snapshot.runs.find((candidate) => candidate.id === target!._id)
+        return (run as { queuedMessageIDs?: string[] } | undefined)?.queuedMessageIDs ?? []
+      }
+      expect(await queuedIDs()).toContain(pendingMessageID)
 
       const requestBoundary = router.contestantRequests.length
       const interrupted = await request(
@@ -4708,6 +4715,8 @@ describe("Arena service vertical slice", () => {
       if (resumedTurn?.state !== "running" || resumedRun?.runState !== "pending") {
         throw new Error("Arena did not keep the resumed contestant running for a second interruption")
       }
+      // Delivered, and the model has not answered it yet: it is no longer queued.
+      expect(await queuedIDs()).not.toContain(pendingMessageID)
       expect(
         (
           await request(`/arena/turns/${turnID}/reply`, {
