@@ -208,3 +208,159 @@ test("recovery run again leaves the apply an earlier pass started alone", async 
     await rm(dataDir, { recursive: true, force: true })
   }
 }, 60_000)
+
+/** Reopens the app over `dataDir` with the turn's move into `held` paused, and opens the chat. */
+async function reopenHeld(dataDir: string, root: string, chatID: string, held: string) {
+  const store = await connectLocalStore({ directory: dataDir })
+  const resumed = holdTransition(store, held)
+  setStoreForTest(store)
+  const opened = arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers }).then((response) =>
+    json<PublicSnapshot>(response),
+  )
+  const answer = await Promise.race([
+    opened.then((snapshot) => snapshot.turn?.state),
+    resumed.reached.then(() => Bun.sleep(3_000)).then(() => "no answer while recovery held the chat"),
+  ])
+  return { store, resumed, answer }
+}
+
+// Recovery also finished these by applying the winner inline: a Keep the quit interrupted, a conflict
+// the developer resolved while the app was closed, and a winner applied but not yet recorded. Each held
+// every chat until it ended, as the apply #404 moved did.
+test.each([
+  {
+    name: "a Keep",
+    state: "awaiting_stop_resolution",
+    extra: { resolution: { kind: "stopped", resolution: "apply_a", appliedSide: "a" }, vote: undefined },
+    shown: "awaiting_stop_resolution",
+    ends: "application_failed",
+  },
+  {
+    name: "a resolved conflict",
+    state: "application_failed",
+    extra: { gitApplication: { state: "conflicted", conflicts: [] } },
+    shown: "applying",
+    ends: "application_failed",
+  },
+  {
+    name: "a winner applied but not recorded",
+    state: "applying",
+    extra: (head: string) => ({
+      gitApplication: { state: "applied", resultCommit: head },
+      resultingCanonicalSHA: head,
+    }),
+    // Claimed as a Retry claims it, so the chat offers no second Retry while it runs.
+    shown: "canonicalizing",
+    // This fixture's winner holds no result, so the retry fails and the turn waits for one.
+    ends: "canonicalization_failed",
+  },
+])(
+  "a chat reopened during $name answers before recovery applies its winner",
+  async ({ state, extra, shown, ends }) => {
+    const root = await repository()
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    let release = () => {}
+    try {
+      const chatID = await openChat(root, "Recovery in the background")
+      const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+      const turnID = await seedTurn(store, root, chatID, state, typeof extra === "function" ? extra(head) : extra)
+      await store.close()
+
+      const reopened = await reopenHeld(dataDir, root, chatID, "applying")
+      store = reopened.store
+      release = reopened.resumed.release
+      expect(reopened.answer).toBe(shown)
+      // The chat answers while the winner is applied, so nothing on it may start a second apply.
+      const retried = await arenaRequest(
+        inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root),
+        { method: "POST", headers, body: JSON.stringify({}) },
+      )
+      expect(retried.ok).toBe(false)
+
+      reopened.resumed.release()
+      await Bun.sleep(500)
+      expect((await store.turn(turnID))?.state).toBe(ends)
+    } finally {
+      release()
+      router.restore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+// Quitting during the later part of "Applying selected result", once the winner is written, leaves the
+// cleanup to recovery: stop the loser, record the transcript, then prepare the next warm pair. Recovery
+// ran all of it inline, so every chat waited for it.
+test("a chat reopened during the cleanup after its winner is applied answers before the cleanup finishes", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  const worktree = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-side-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    const chatID = await openChat(root, "Cleanup after restart")
+    const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+    const turnID = await seedTurn(store, root, chatID, "cleanup_pending", {
+      resultingCanonicalSHA: head,
+      canonicalUserMessageID: "message-a",
+      gitApplication: { state: "applied", resultCommit: head },
+    })
+    // The winner's run, its transcript already archived, as the apply left it.
+    await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
+    await store.artifacts.insertOne({ _id: "artifact-a" } as never)
+    await store.runs.insertOne({
+      _id: "run-a",
+      turnID,
+      side: "a",
+      worktree,
+      rootSessionID: "ses_run_a",
+      descendantSessionIDs: [],
+      sourceCanonicalSessionID: "ses_canonical",
+      assignment: contestant("a"),
+      worktreeName: path.basename(worktree),
+      portAliases: {},
+      services: [],
+      retention: "none",
+      runState: "complete",
+      durationMs: 1_000,
+      selectable: true,
+      retries: [],
+      permissionOutcomes: [],
+      questionOutcomes: [],
+      toolCount: 0,
+      testCommands: [],
+      createdAt: new Date(),
+      updatedAt: new Date(),
+      finalCommit: head,
+      archiveComplete: true,
+      transcriptArchiveID: "archive-a",
+    } as never)
+    await store.close()
+
+    const reopened = await reopenHeld(dataDir, root, chatID, "complete")
+    store = reopened.store
+    release = reopened.resumed.release
+    expect(reopened.answer).toBe("cleanup_pending")
+
+    // The cleanup goes on after the answer, through the next warm pair.
+    reopened.resumed.release()
+    await waitForTurn(store, turnID, "complete", (turn) => turn.warmPreparation?.state !== "pending")
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+    await rm(worktree, { recursive: true, force: true })
+  }
+}, 60_000)
