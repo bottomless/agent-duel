@@ -4395,38 +4395,30 @@ describe("SessionRunnerLLM", () => {
     expect(s.requests).toHaveLength(1)
   })
 
-  scenario("trims older media on payload-too-large and falls back to compaction when no media remains", function* (s) {
+  // Agent Duel vendor patch (`runner/step.ts`): a 413 fails the side as it did before v2.5.1.
+  scenario("fails on payload-too-large without trimming media or compacting", function* (s) {
     const img = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
     const countImages = (request: LLMRequest) =>
       request.messages.reduce((sum, message) => sum + message.content.filter((part) => part.type === "media").length, 0)
     s.currentModel = testModel("byte-capped", { context: 200_000, output: 8_000 })
-    yield* s.llm.push(
-      TestLLM.text("Answer 1", "a1"),
-      TestLLM.text("Answer 2", "a2"),
-      TestLLM.text("Answer 3", "a3"),
-      Stream.fail(payloadTooLarge()),
-      TestLLM.text("Answer 4 after trim", "a4"),
-    )
-    for (const idx of [1, 2, 3, 4]) {
+    yield* s.llm.push(TestLLM.text("Answer 1", "a1"), TestLLM.text("Answer 2", "a2"), Stream.fail(payloadTooLarge()))
+    for (const idx of [1, 2, 3]) {
       yield* s.session.prompt({
         sessionID,
         text: `Turn ${idx}`,
         files: [{ uri: `data:image/png;base64,${img}` }],
         resume: false,
       })
-      yield* s.resume
+      const exit = yield* Effect.exit(s.resume)
+      expect(Exit.isFailure(exit)).toBe(idx === 3)
     }
-    expect(s.requests.map(countImages)).toEqual([1, 2, 3, 4, 1])
+    expect(s.requests.map(countImages)).toEqual([1, 2, 3])
 
-    // Text-only payload-too-large after no media remains falls back to overflow compaction.
-    yield* s.llm.push(
-      Stream.fail(payloadTooLarge()),
-      Stream.fail(payloadTooLarge()),
-      TestLLM.text("## Objective\n- Compacted", "summary"),
-      TestLLM.text("After compact", "a5"),
-    )
-    yield* s.runPrompt("Turn 5 " + "x".repeat(4_000))
-    expect((yield* s.context).some((message) => message.type === "compaction")).toBeTrue()
+    yield* s.llm.push(Stream.fail(payloadTooLarge()))
+    const exit = yield* Effect.exit(s.runPrompt("Turn 4 " + "x".repeat(4_000)))
+    expect(Exit.isFailure(exit)).toBeTrue()
+    expect(s.requests).toHaveLength(4)
+    expect((yield* s.context).some((message) => message.type === "compaction")).toBeFalse()
   })
 
   scenario("strips media reactively when compaction fails with media-limit", function* (s) {

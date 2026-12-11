@@ -244,10 +244,14 @@ export const make = Effect.gen(function* () {
           return yield* Effect.interrupt
 
         const recorded = publisher.record()
+        // Agent Duel vendor patch: a 413 (`payload-too-large`) fails the side as it did before v2.5.1, rather than
+        // trimming older images or summarizing and retrying. Contestants re-read the trimmed images, and on Claude each
+        // trim rewrote the whole cached prompt (about 4x the battle's cost in a real-model run). Arena's own trim keeps
+        // requests under the limit, and its compaction ask arrives as `context_length_exceeded`, so it still compacts.
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          (streamFailure.details.kind === "media-limit" || streamFailure.details.kind === "payload-too-large") &&
+          streamFailure.details.kind === "media-limit" &&
           input.recoverMedia !== undefined &&
           (yield* restore(input.recoverMedia(streamFailure, input.prepared.request)))
         ) {
@@ -263,7 +267,7 @@ export const make = Effect.gen(function* () {
         if (
           !recorded.outputStarted &&
           streamFailure instanceof AIError &&
-          (streamFailure.details.kind === "context-overflow" || streamFailure.details.kind === "payload-too-large") &&
+          streamFailure.details.kind === "context-overflow" &&
           (yield* restore(input.recoverOverflow(streamFailure)))
         ) {
           yield* Effect.logWarning("provider rejected the request as too long; compacting", {
