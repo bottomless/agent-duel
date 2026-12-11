@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { View, type LayoutChangeEvent } from "react-native";
+import { View, type FocusEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useBottomOverlayClearance } from "@/agent-stream/bottom-overlay-inset";
 import { useHoldStreamPosition } from "@/agent-stream/hold-position";
@@ -63,7 +63,7 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   const holdStreamPosition = useHoldStreamPosition();
   const stickyTop = useArenaStickyTop();
   const bottomClearance = useBottomOverlayClearance();
-  // Set by the button, so only the reader's own unfolding moves the chat.
+  // Set as the reader unfolds it, so nothing else moves the chat.
   const revealOnOpen = useRef(false);
   const showAll = useCallback(() => {
     const body = bodyRef.current;
@@ -73,6 +73,18 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
     }
     setVerdictExpanded(turnId, true);
   }, [holdStreamPosition, setVerdictExpanded, turnId]);
+  // Nothing past the cut can be scrolled to, so focus reaching a link there opens the rest.
+  const proseRef = useRef<View>(null);
+  const openOnFocus = useCallback(
+    (event: FocusEvent) => {
+      const prose = proseRef.current;
+      const target: unknown = event.target;
+      if (!isWeb || !(prose instanceof HTMLElement) || !(target instanceof HTMLElement)) return;
+      const cut = prose.getBoundingClientRect().top + FOLDED_HEIGHT;
+      if (target.getBoundingClientRect().top >= cut) showAll();
+    },
+    [showAll],
+  );
   // The rest opens below the fold, where the decision row and the composer cover the chat's
   // bottom. The chat scrolls just far enough to bring the summary's end above them, but never so
   // far that the band where the fold cut it leaves the top: the reader carries on from there.
@@ -105,10 +117,15 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   const capped = !full && (proseHeight === null || folded);
   return (
     <View ref={bodyRef} collapsable={false} style={styles.body} testID="arena-verdict-body">
-      <View style={capped ? styles.folded : null}>
+      <View style={capped ? styles.folded : null} onFocus={folded ? openOnFocus : undefined}>
         {/* The prose keeps its natural height and the fold clips it; a bare
             max-height would let flex shrink every block until they overlap. */}
-        <View style={styles.prose} onLayout={onProseLayout} testID="arena-verdict-prose">
+        <View
+          ref={proseRef}
+          style={styles.prose}
+          onLayout={onProseLayout}
+          testID="arena-verdict-prose"
+        >
           {children}
         </View>
       </View>
@@ -128,12 +145,13 @@ const styles = StyleSheet.create((theme) => ({
   body: {
     gap: theme.spacing[1],
   },
-  // The fold scrolls inside its cap, the way the diff does below it, so the
-  // wheel reveals the rest before the button is needed; the cap keeps the
-  // changes and the decision bar within reach.
+  // The cap keeps the changes and the decision bar within reach. No scroll of its own: inside the
+  // chat that made two scrolls to manage, and the wheel stopped on the summary. Clipped rather
+  // than hidden on the web, where focus would scroll a hidden box.
   folded: {
     maxHeight: FOLDED_HEIGHT,
-    ...(isWeb ? { overflowY: "auto" as const } : { overflow: "hidden" as const }),
+    overflow: "hidden",
+    _web: { overflow: "clip" },
   },
   prose: {
     flexShrink: 0,

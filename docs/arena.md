@@ -381,8 +381,9 @@ the code changed after the last check is one fact for the side, not one per kind
 composite command such as `pnpm verify` covers more kinds than it names. Show it whole unless it exceeds a screen of the card, when
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
 Markdown one; the columns once skipped the fold and a long report pushed the vote out of view.
-Unfolding scrolls the rest above the decision row and the composer, which cover the chat's end,
-but keeps the cut in view. Do not trim the requested report to make it fit:
+Like an open diff, the fold has no scroll of its own: the button opens the rest, and so does Tab
+reaching a link past the cut. Unfolding scrolls the rest above the decision row and the composer,
+which cover the chat's end, but keeps the cut in view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that
 the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
 only Changes.
