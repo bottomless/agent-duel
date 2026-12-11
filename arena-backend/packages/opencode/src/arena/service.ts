@@ -295,6 +295,7 @@ import {
   sameServices,
   sharedProcessTable,
   stopOwnedServices,
+  servicesInUse,
   terminalOpenUnder,
   type ServiceAdapter,
 } from "./services"
@@ -425,7 +426,9 @@ class ArenaLowDiskSpaceError extends Error {
   readonly code = "arena_low_disk_space"
 
   constructor(volume: string) {
-    super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
+    super(
+      `The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`,
+    )
   }
 }
 
@@ -946,6 +949,13 @@ const initialWarmEnabled = () => process.env.OPENCODE_ARENA_INITIAL_WARM === "1"
  * loaded OpenCode instance until that chat's next send. Tests shorten it.
  */
 const idleUnloadMs = () => Number(process.env.OPENCODE_ARENA_IDLE_UNLOAD_MS) || 5 * 60_000
+
+/**
+ * How long the servers agents left running in a chat's contestant worktrees outlive the chat going
+ * unwatched. Each can hold hundreds of megabytes, and an unvoted battle keeps two sides'. Tests
+ * shorten it.
+ */
+const unwatchedServersMs = () => Number(process.env.OPENCODE_ARENA_UNWATCHED_SERVERS_MS) || 60 * 60_000
 
 /**
  * How long a battle may remain in `stopping` before the watchdog interrupts its stuck fibers and
@@ -1858,6 +1868,8 @@ export const layer: Layer.Layer<
     // restarted engine has loaded nothing.
     const watchedChats = new Map<string, number>()
     const unwatchedSince = new Map<string, number>()
+    /** The unwatched spell in which a chat's left-over servers were stopped, so each is looked for once. */
+    const serversStopped = new Map<string, number>()
     // Sends waiting for a chat's start lock, so an environment release holding it can stand down.
     const waitingStarts = new Map<string, number>()
     let idleUnloadStarted = false
@@ -8434,6 +8446,69 @@ export const layer: Layer.Layer<
       }
     })
 
+    /**
+     * Stop the servers agents left running in a chat nobody has watched for `unwatchedServersMs`:
+     * both sides' of a battle waiting for its vote, or the retained winner's after one. A server
+     * something is still connected to, such as a preview open in a browser, keeps running, and so does
+     * everything in a chat with a terminal open in one of its worktrees. Nothing else changes: the
+     * vote and a reply work as before, and the side's Preview goes away with its server.
+     */
+    const stopUnwatchedServers = Effect.fn("Arena.stopUnwatchedServers")(function* (store: Store, chatID: string) {
+      const wanted = () => watchedChats.has(chatID) || waitingStarts.has(chatID)
+      // A battle no client has opened since the engine started has waited since it finished.
+      const since = unwatchedSince.get(chatID) ?? 0
+      const chat = yield* promise(() => store.chat(chatID))
+      if (!chat || chat.status === "archived" || chat.checkoutEvicted || wanted()) return
+      if (activeNormalTurns.active(chat.canonicalSessionID)) return
+      const turn = chat.activeTurnID ? yield* promise(() => store.turn(chat.activeTurnID!)) : undefined
+      if (chat.activeTurnID) {
+        const waiting = turn ? ArenaUnvotedRelease.waitingSince(turn, since) : undefined
+        if (waiting === undefined || Date.now() - waiting < unwatchedServersMs()) return
+      }
+      const retained = chat.retainedWinner ? yield* promise(() => store.run(chat.retainedWinner!.runID)) : undefined
+      const runs = turn ? yield* promise(() => store.runsForTurn(turn._id)) : retained ? [retained] : []
+      const pool = slotPool(chat)
+      const real = yield* Effect.promise(() => realpath(pool).catch(() => resolvePath(pool)))
+      if (yield* Effect.promise(() => terminalOpenUnder([resolvePath(pool), real]))) return
+      let settled = true
+      for (const run of runs) {
+        if (run.worktreeRemovedAt || run.filesReleasedAt) continue
+        const services = yield* captureRunServices(store, run)
+        if (!services.some((service) => service.kind === "owned_process")) continue
+        if (yield* Effect.promise(() => servicesInUse(services))) {
+          settled = false
+          continue
+        }
+        if (wanted()) return
+        const stopped = yield* stopRunServices(store, run)
+        if (stopped.some((record) => record.status === "failed" || !record.verified)) settled = false
+        yield* captureRunServices(store, run)
+        yield* Effect.logInfo("Arena stopped an unwatched chat's servers", { chatID, runID: run._id })
+      }
+      if (settled) serversStopped.set(chatID, since)
+    })
+
+    const stopAllUnwatchedServers = Effect.fnUntraced(function* () {
+      const store = yield* getStore
+      const chats = yield* promise(() =>
+        store.chats
+          .find({ $or: [{ activeTurnID: { $exists: true } }, { retainedWinner: { $exists: true } }] })
+          .toArray(),
+      )
+      for (const { _id: chatID, status } of chats) {
+        const since = unwatchedSince.get(chatID) ?? (status === "ready" ? undefined : 0)
+        if (since === undefined || watchedChats.has(chatID) || serversStopped.get(chatID) === since) continue
+        if (Date.now() - since < unwatchedServersMs()) continue
+        yield* turnStartLock(chatID)
+          .withPermits(1)(stopUnwatchedServers(store, chatID))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not stop an unwatched chat's servers", { chatID, cause }),
+            ),
+          )
+      }
+    })
+
     const checkoutRootIdentities = (root: string) => {
       const absolute = resolvePath(root)
       const identities = new Set([absolute])
@@ -11686,6 +11761,8 @@ export const layer: Layer.Layer<
         lastPass = Date.now()
         return unloadIdleChats().pipe(
           Effect.catchCause((cause) => Effect.logWarning("Arena could not unload idle chats", { cause })),
+          Effect.andThen(stopAllUnwatchedServers()),
+          Effect.catchCause((cause) => Effect.logWarning("Arena could not stop unwatched servers", { cause })),
         )
       }).pipe(Effect.andThen(Effect.sleep("1 second")), Effect.forever, unlimitGit, Effect.forkIn(scope))
     })
