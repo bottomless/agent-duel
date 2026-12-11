@@ -13,6 +13,8 @@ module.exports = function (api) {
   return {
     presets: [expoPreset],
     plugins: [
+      "./babel/lucide-imports.cjs",
+      "./babel/lazy-grammars.cjs",
       [
         "react-native-unistyles/plugin",
         {
