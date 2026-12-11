@@ -32,7 +32,6 @@ export interface FakeDesktopBridge extends DesktopSettingsBridge {
 
 const DEFAULT_DESKTOP: DesktopSettings = {
   releaseChannel: "stable",
-  hardwareAcceleration: true,
   notifications: {
     agentFinished: true,
     battleReady: true,

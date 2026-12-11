@@ -417,16 +417,6 @@ frames non-stop, pinning ProMotion displays at 120Hz forever and draining the
 battery while the app is idle — so do not re-add it. The probe's visibility
 guards already prevent throttling from causing a false stall.
 
-### Desktop graphics acceleration
-
-Settings → General → Graphics turns Chromium's GPU drawing off (`hardwareAcceleration` in
-`desktop-settings.json`). Chromium takes the choice only before the app is ready, so `main.ts` reads
-it synchronously and a change needs a restart. Three GPU process crashes within a day turn it off at
-the next start and save that as the setting (`features/graphics-acceleration.ts`). Each crash is
-written to `gpu-crashes.json` at once, because Chromium ends the whole app when it can no longer
-start a GPU process. The watchdog's own restarts and a process something outside ended do not count.
-Turning it back on starts from zero.
-
 ### Desktop Linux hidden-window fallback
 
 On Wayland (seen on ChromeOS Linux) a window created with `show: false` can sit

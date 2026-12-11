@@ -13,7 +13,6 @@ import {
   startSystemStateSampling,
 } from "@getpaseo/server/crash-reports";
 import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
-import { recordGraphicsCrash } from "./features/graphics-acceleration.js";
 import {
   isExpectedGpuRestart,
   onGpuRestartsFailed,
@@ -163,8 +162,6 @@ export function startCrashReporting(): void {
     let when = "";
     if (details.type === "GPU") {
       gpuExits += 1;
-      // Something outside ending it, such as macOS reclaiming memory, is not the GPU's fault.
-      if (!endedFromOutside(details.reason)) recordGraphicsCrash(app.getPath("userData"));
       const sinceStart = Date.now() - startedAt;
       if (
         gpuExits === 1 &&
