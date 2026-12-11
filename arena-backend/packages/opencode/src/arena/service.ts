@@ -274,6 +274,7 @@ import {
 import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
+  differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -4059,6 +4060,7 @@ export const layer: Layer.Layer<
             rewroteAll: rewrite,
           },
           reasons: { ...plan.reasons, ...applied.unpatched },
+          leftOut: applied.leftOut,
         }
       })
       return { removedPaths: plan.discard, complete }
@@ -6535,12 +6537,21 @@ export const layer: Layer.Layer<
       const previewWorktrees = new Set<string>()
       const environmentSetups = new Map<
         Side,
-        { readonly removedPaths: readonly string[]; readonly complete: Effect.Effect<SlotSyncTimings, Error> }
+        {
+          readonly removedPaths: readonly string[]
+          readonly complete: Effect.Effect<{ timings: SlotSyncTimings; leftOut: readonly string[] }, Error>
+        }
       >()
       const executionGates = new Map<Side, ReturnType<typeof gateToolExecution>>()
       const environmentSettled = {
         a: yield* Deferred.make<void>(),
         b: yield* Deferred.make<void>(),
+      }
+      // The ignored roots each side's copy left out, once that copy is done; undefined for a side
+      // that copied nothing now or whose copy failed. See `sameLeftOut`.
+      const sideLeftOut = {
+        a: yield* Deferred.make<readonly string[] | undefined>(),
+        b: yield* Deferred.make<readonly string[] | undefined>(),
       }
       const copyStop = new AbortController()
       environmentCopyStops.set(turn._id, copyStop)
@@ -6844,9 +6855,10 @@ export const layer: Layer.Layer<
               Effect.map((synced) => ({
                 timings: { syncPath, syncMs: Math.round(performance.now() - started), adoptMs, ...synced.timings },
                 reasons: synced.reasons,
+                leftOut: synced.leftOut,
               })),
               Effect.tap((synced) => logSlotSync(context, staged.directory, synced.timings, synced.reasons)),
-              Effect.map((synced) => synced.timings),
+              Effect.map((synced) => ({ timings: synced.timings, leftOut: synced.leftOut })),
             )
             return { info: staged, removedPaths: pending.removedPaths, complete, syncPath, adoptMs }
           })
@@ -7087,6 +7099,26 @@ export const layer: Layer.Layer<
           )
         }
       })
+      /**
+       * A side whose copy went without some ignored roots waits for the other side's copy, and fails
+       * when that one went without different roots. The two copies run at once, and a build that
+       * empties and fills its output folder between them leaves only one side without it: the
+       * battle would compare contestants who did not start from the same files. A side that left
+       * nothing out does not wait; should the other side have left something out, that side finds
+       * the difference, and its failure stops both.
+       */
+      const sameLeftOut = Effect.fnUntraced(function* (side: Side, own: readonly string[]) {
+        if (own.length === 0) return
+        const other = yield* Deferred.await(sideLeftOut[side === "a" ? "b" : "a"])
+        if (other === undefined) return
+        const differing = differentlyLeftOut(own, other)
+        if (differing.length === 0) return
+        return yield* Effect.fail(
+          new Error(
+            `Arena sides went without different ignored content while it was copied: ${differing.slice(0, 20).join(", ")}`,
+          ),
+        )
+      })
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7094,6 +7126,7 @@ export const layer: Layer.Layer<
             Effect.gen(function* () {
               const setup = environmentSetups.get(run.side)
               if (!setup) {
+                yield* Deferred.succeed(sideLeftOut[run.side], undefined)
                 yield* settleEnvironment(run, Exit.void)
                 return { side: run.side, outcome: Exit.void }
               }
@@ -7104,10 +7137,13 @@ export const layer: Layer.Layer<
                   side: run.side,
                   directory: run.worktree.directory,
                 }),
-                Effect.tap((sync) =>
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sideLeftOut[run.side], Exit.isSuccess(exit) ? exit.value.leftOut : undefined),
+                ),
+                Effect.tap(({ timings }) =>
                   Effect.sync(() => {
                     const timing = sideTimings.get(run.side)
-                    if (timing) sideTimings.set(run.side, { ...timing, ...sync })
+                    if (timing) sideTimings.set(run.side, { ...timing, ...timings })
                     const state = slotStates.get(slotKey(run.worktree.directory))
                     if (state) {
                       const { stoppedAt: _stoppedAt, ...running } = state
@@ -7115,9 +7151,12 @@ export const layer: Layer.Layer<
                     }
                   }),
                 ),
+                Effect.flatMap(({ leftOut }) => sameLeftOut(run.side, leftOut)),
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
+              // Never left unset, should the copy not have run at all: the other side may wait on it.
+              yield* Deferred.succeed(sideLeftOut[run.side], undefined)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),

@@ -8,6 +8,7 @@ import {
   clearIgnoredSeed,
   copyIgnoredSeed,
   createIgnoredContentSnapshot,
+  differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -1286,6 +1287,15 @@ describe("Arena ignored content another process is changing", () => {
     expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).toBe(fingerprint)
     await mkdir(join(b, "dist"))
     expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).not.toBe(fingerprint)
+  })
+
+  test("tells two sides that went without different roots apart", () => {
+    expect(differentlyLeftOut([], [])).toEqual([])
+    expect(differentlyLeftOut(["dev.db", "dist"], ["dist", "dev.db"])).toEqual([])
+    // A build emptied dist between the two copies: only one side went without it.
+    expect(differentlyLeftOut(["dist"], [])).toEqual(["dist"])
+    expect(differentlyLeftOut(["dev.db"], ["dist", "dev.db"])).toEqual(["dist"])
+    expect(differentlyLeftOut(["out"], ["dist"])).toEqual(["dist", "out"])
   })
 
   test.skipIf(process.platform !== "win32")("goes without an ignored file a running program holds", async () => {

@@ -898,6 +898,16 @@ async function seedEntry(
   return "copied" as const
 }
 
+/**
+ * The roots one side's copy left out and the other's did not (`leftOut`), sorted. Empty when two
+ * sides went without the same roots, and so start from the same files.
+ */
+export function differentlyLeftOut(left: readonly string[], right: readonly string[]) {
+  const a = new Set(left)
+  const b = new Set(right)
+  return [...a.symmetricDifference(b)].sort()
+}
+
 /** Clone the recorded roots from the checkout into one contestant directory. */
 export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyResult> {
   const canonical = input.manifest.canonicalRoot
