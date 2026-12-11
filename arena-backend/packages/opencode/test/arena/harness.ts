@@ -433,12 +433,14 @@ export function installOpenRouterStub(options?: {
     }
     if (url.pathname === "/api/arena/assignments") {
       const body = JSON.parse(String(init?.body)) as {
-        action: "create" | "resolve"
+        action: "create" | "resolve" | "check_follow_up"
         kind: "battle" | "single"
         scopeID: string
         decision?: string
         token?: string | null
       }
+      // No spending limit: a reply may always go out.
+      if (body.action === "check_follow_up") return Response.json({ assignments: [] })
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
       if (body.action === "create") {

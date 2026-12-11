@@ -248,6 +248,8 @@ import {
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
+import { PersistentPty } from "@opencode/core/persistent-pty"
+import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
 import { workedMs } from "./user-wait"
@@ -5835,6 +5837,38 @@ export const layer: Layer.Layer<
       return yield* settlePromptExit(store, turn, run, promptExit, environmentSettled, stoppedBySibling)
     })
 
+    /**
+     * Close a finished side's folder, which ends the MCP and language servers it started: they would
+     * otherwise run until the vote. A reply opens the folder again. This runs before the side is marked
+     * finalized, which a reply waits for, so the two never meet. The side's own commands, such as its
+     * dev server, live in the process daemon and run on; where there is no daemon they belong to the
+     * folder, and one still running keeps it open.
+     */
+    const releaseFinishedSide = Effect.fn("Arena.releaseFinishedSide")(
+      function* (run: SideRuntime) {
+        const directory = run.worktree.directory
+        if (!(yield* instances.loaded(directory))) return
+        if (!PersistentPty.available) {
+          const running = yield* inDirectory(
+            directory,
+            Effect.gen(function* () {
+              return (yield* (yield* Shell.Service).list()).some((info) => info.status === "running")
+            }),
+          )
+          if (running) return
+        }
+        // The folder stops taking work at once; a server slow to exit must not hold up the vote.
+        const closing = yield* instances.disposeDirectory(directory, { keepShells: true }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not release a finished side's folder", { runID: run.runID, cause }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+        yield* Fiber.join(closing).pipe(Effect.timeoutOption(Duration.millis(500)))
+      },
+      Effect.catchCause((cause) => Effect.logWarning("Arena could not release a finished side", { cause })),
+    )
+
     const settleExit = Effect.fn("Arena.settlePromptExit")(function* (
       store: Store,
       turn: TurnDocument,
@@ -5905,6 +5939,7 @@ export const layer: Layer.Layer<
       })
       // The run's state now routes a reply, so the closing mark has done its job.
       closingRuns.delete(run.runID)
+      yield* releaseFinishedSide(run)
       if (Exit.isSuccess(outcome)) {
         const settled = yield* promise(() => store.run(run.runID))
         const selectable =

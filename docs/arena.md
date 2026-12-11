@@ -1577,6 +1577,13 @@ omitted or zero, and an explicit positive timeout is honored up to the ten-minut
 foreground command that outlives its timeout to the background, where the side waits for it like any
 other.
 
+Once a side's result is saved, the engine closes its folder (`releaseFinishedSide`), which ends the
+MCP and language servers the contestant started instead of leaving them until the vote. Its dev server
+runs in the process daemon and stays for Preview. A reply opens the folder again, so an MCP server
+starts afresh for it and keeps nothing from before. This happens before the side is marked finalized,
+which a reply waits for. On Windows a running command belongs to the folder, so one still running
+keeps the folder open until the vote.
+
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
 vote's [review](#the-review): `baseIsAncestor` only records whether the contestant's `HEAD`
