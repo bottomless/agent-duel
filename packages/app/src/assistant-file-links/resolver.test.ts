@@ -423,6 +423,130 @@ describe("fetchDaemonResolution", () => {
       }),
     ).rejects.toEqual(new UnresolvedFileLinkError("dumm.md"));
   });
+
+  // Related to #362: inline code such as `examples/next.js` (see
+  // shouldResolveDirectFileThroughSuggestions) reaches this suffix lookup when
+  // it names a folder the agent listed. Without includeDirectories it could
+  // only ever match a same-named *file*, so a real folder either found
+  // nothing or matched an unrelated file and failed to open with "Requested
+  // path is not a file".
+  it("resolves a nested name to a matching directory when includeDirectories is set", async () => {
+    const { getDirectorySuggestions, searches } = suggestionsFromMap({
+      "examples/next.js": [{ path: "examples/next.js", kind: "directory" }],
+    });
+
+    const result = await fetchDaemonResolution({
+      ambiguousQuery: "examples/next.js",
+      token: "examples/next.js",
+      target: {
+        raw: "examples/next.js",
+        path: "/Users/test/project/examples/next.js",
+        lineStart: undefined,
+        lineEnd: undefined,
+      },
+      workspaceRoot: "/Users/test/project",
+      getDirectorySuggestions,
+      includeDirectories: true,
+    });
+
+    // One request asking for a file, then a second widening to directories
+    // once the first comes back empty.
+    expect(searches).toEqual([
+      { query: "examples/next.js", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
+      { query: "examples/next.js", cwd: "/Users/test/project", matchMode: "suffix", limit: 1 },
+    ]);
+    expect(result).toEqual({
+      raw: "examples/next.js",
+      path: "/Users/test/project/examples/next.js",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+  });
+
+  it("ignores a directory match when includeDirectories is not set", async () => {
+    const { getDirectorySuggestions } = suggestionsFromMap({
+      "examples/next.js": [{ path: "examples/next.js", kind: "directory" }],
+    });
+
+    await expect(
+      fetchDaemonResolution({
+        ambiguousQuery: "examples/next.js",
+        token: "examples/next.js",
+        target: {
+          raw: "examples/next.js",
+          path: "/Users/test/project/examples/next.js",
+          lineStart: undefined,
+          lineEnd: undefined,
+        },
+        workspaceRoot: "/Users/test/project",
+        getDirectorySuggestions,
+      }),
+    ).rejects.toEqual(new UnresolvedFileLinkError("examples/next.js"));
+  });
+
+  // lokicik's review on #384: the app asks the daemon for a single result, and
+  // the daemon's own suffix search ranks a directory ahead of a same-rank file
+  // (compareKinds in directory-suggestions.ts), so one combined request can
+  // return only the folder — the file entry never reaches the client to
+  // prefer. This stub mirrors that: it filters by the requested kinds and
+  // sorts directories first, exactly like the real daemon.
+  function suggestionsFromPool(pool: DirectorySuggestionEntry[]): {
+    getDirectorySuggestions: GetDirectorySuggestions;
+    searches: Array<{ query: string; includeDirectories: boolean; limit: number }>;
+  } {
+    const searches: Array<{ query: string; includeDirectories: boolean; limit: number }> = [];
+    const getDirectorySuggestions: GetDirectorySuggestions = async (input) => {
+      searches.push({
+        query: input.query,
+        includeDirectories: input.includeDirectories,
+        limit: input.limit,
+      });
+      const matching = pool.filter((entry) => entry.path.endsWith(input.query));
+      const allowed = matching.filter(
+        (entry) =>
+          (entry.kind === "file" && input.includeFiles) ||
+          (entry.kind === "directory" && input.includeDirectories),
+      );
+      const ranked = [...allowed].sort((a, b) => {
+        if (a.kind === b.kind) return 0;
+        return a.kind === "directory" ? -1 : 1;
+      });
+      return resolvedSuggestions(ranked.slice(0, input.limit));
+    };
+    return { getDirectorySuggestions, searches };
+  }
+
+  it("asks for a file before widening to directories, so a same-named file still wins", async () => {
+    const { getDirectorySuggestions, searches } = suggestionsFromPool([
+      { path: "src/next.js", kind: "directory" },
+      { path: "pkg/next.js", kind: "file" },
+    ]);
+
+    const result = await fetchDaemonResolution({
+      ambiguousQuery: "next.js",
+      token: "next.js",
+      target: {
+        raw: "next.js",
+        path: "/Users/test/project/next.js",
+        lineStart: undefined,
+        lineEnd: undefined,
+      },
+      workspaceRoot: "/Users/test/project",
+      getDirectorySuggestions,
+      includeDirectories: true,
+    });
+
+    expect(result).toEqual({
+      raw: "next.js",
+      path: "/Users/test/project/pkg/next.js",
+      lineStart: undefined,
+      lineEnd: undefined,
+    });
+    // A single combined request would hand the daemon's directory-first tie
+    // order a limit of 1 and truncate straight to the folder, so the file
+    // never reaches this client. Asking file-only first finds it in one call.
+    expect(searches).toEqual([{ query: "next.js", includeDirectories: false, limit: 1 }]);
+  });
 });
 
 describe("resolveMissingNestedRelativeFile", () => {
