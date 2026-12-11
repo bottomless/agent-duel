@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { submitAgentInput } from "./submit";
+import { RefusalShownElsewhereError, submitAgentInput } from "./submit";
 
 function createDeferredPromise<T>() {
   let resolve!: (value: T | PromiseLike<T>) => void;
@@ -181,6 +181,43 @@ describe("submitAgentInput", () => {
     expect(setSendError).toHaveBeenNthCalledWith(2, "No host selected");
     expect(setIsProcessing).toHaveBeenNthCalledWith(1, true);
     expect(setIsProcessing).toHaveBeenNthCalledWith(2, false);
+    expect(clearDraft).not.toHaveBeenCalled();
+  });
+
+  it("restores the draft without error text or a log when the refusal is shown elsewhere", async () => {
+    const setUserInput = vi.fn();
+    const setAttachments = vi.fn();
+    const setSendError = vi.fn();
+    const setIsProcessing = vi.fn();
+    const onSubmitError = vi.fn();
+    const clearDraft = vi.fn();
+    const attachments = [{ id: "img-1" }];
+
+    await expect(
+      submitAgentInput({
+        message: "  one more question  ",
+        attachments,
+        isAgentRunning: false,
+        canSubmit: true,
+        queueMessage: vi.fn(),
+        submitMessage: async () => {
+          throw new RefusalShownElsewhereError("Vote to continue the chat.");
+        },
+        clearDraft,
+        setUserInput,
+        setAttachments,
+        setSendError,
+        setIsProcessing,
+        onSubmitError,
+      }),
+    ).resolves.toBe("failed");
+
+    expect(setUserInput).toHaveBeenLastCalledWith("one more question");
+    expect(setAttachments).toHaveBeenLastCalledWith(attachments);
+    expect(setSendError).toHaveBeenCalledTimes(1);
+    expect(setSendError).toHaveBeenCalledWith(null);
+    expect(onSubmitError).not.toHaveBeenCalled();
+    expect(setIsProcessing).toHaveBeenLastCalledWith(false);
     expect(clearDraft).not.toHaveBeenCalled();
   });
 

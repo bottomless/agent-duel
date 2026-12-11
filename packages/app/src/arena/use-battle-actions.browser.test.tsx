@@ -1,6 +1,6 @@
 import React, { act, useCallback } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ToastApi } from "@/components/toast-host";
@@ -12,6 +12,11 @@ import {
   selectActiveConfirmDialog,
   useConfirmDialogStore,
 } from "@/utils/confirm-dialog";
+import {
+  arenaTurnActionError,
+  arenaTurnMutationKey,
+  type ArenaTurnAction,
+} from "./use-arena-session";
 import { useArenaBattleActions } from "./use-battle-actions";
 
 vi.mock("react-native", async (importOriginal) => ({
@@ -62,6 +67,76 @@ function runningTurn(): Turn {
     updatedAt: "2026-11-02T00:00:00.000Z",
   };
 }
+
+/** The daemon client's error for a reply the engine refused with `code`: the code beside the text. */
+function replyRefused(code: string) {
+  const text =
+    code === "handler_error"
+      ? "Request failed: Arena reply target is unavailable"
+      : "Vote to continue the chat.";
+  return Object.assign(new Error(`${text} code=${code}`), { code });
+}
+
+function ReplyBanner({ code }: { code: string }) {
+  const actions = useArenaBattleActions("server", "agent", runningTurn());
+  // The battle action mutation's own error mapping, without a daemon to send it.
+  const reply = useMutation({
+    mutationKey: arenaTurnMutationKey("server", "agent"),
+    mutationFn: async (action: ArenaTurnAction) => {
+      throw arenaTurnActionError(action, replyRefused(code));
+    },
+  });
+  const { mutate } = reply;
+  const send = useCallback(
+    () => mutate({ kind: "reply", turnId: "turn-1", prompt: "One more question", target: "both" }),
+    [mutate],
+  );
+  return (
+    <>
+      <button type="button" onClick={send}>
+        Reply
+      </button>
+      <p>{reply.isError ? (actions.actionError ?? "no banner") : "pending"}</p>
+    </>
+  );
+}
+
+describe("battle action banner", () => {
+  it.each([
+    ["shows nothing for a reply refused by a battle limit", "battle_follow_up_limit", "no banner"],
+    [
+      "shows nothing for a reply refused by the per-battle limit",
+      "battle_spend_limit",
+      "no banner",
+    ],
+    ["shows a reply that failed", "handler_error", "Arena reply target is unavailable"],
+  ])("%s", async (_name, code, banner) => {
+    vi.stubGlobal("React", React);
+    await i18n.changeLanguage("en");
+    const queryClient = new QueryClient();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+      act(() =>
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <ToastApiProvider api={toast}>
+              <ReplyBanner code={code} />
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+      await act(async () => container.querySelector("button")!.click());
+      expect(container.querySelector("p")!.textContent).toContain(banner);
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      queryClient.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+});
 
 describe("early-pick confirmation lifetime", () => {
   it.each(["awaiting_vote", "awaiting_stop_resolution", "applying"] as const)(

@@ -10,6 +10,7 @@ import {
   type ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useToast } from "@/contexts/toast-context";
+import { RefusalShownElsewhereError } from "@/composer/submit";
 import { confirmDialog, confirmDialogWithChoice } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { DISCARD_WINNER_CONFIRMATION } from "./review";
@@ -34,6 +35,23 @@ function sideLabel(side: ArenaSide): string {
 }
 
 /**
+ * The failed battle action this turn's card reports. A refusal shown elsewhere, such as a reply
+ * past a battle limit, has its own notice.
+ */
+function battleActionError(
+  feedback: ReturnType<typeof useArenaTurnFeedback>,
+  turnCreatedAt: string | undefined,
+): string | null {
+  if (feedback?.status !== "error") return null;
+  const belongsToTurn = !turnCreatedAt || (feedback.submittedAt ?? 0) >= Date.parse(turnCreatedAt);
+  if (!belongsToTurn) return null;
+  const kind = feedback.action?.kind;
+  if (kind === "interrupt_steer" || kind === "discard_steer") return null;
+  if (feedback.error instanceof RefusalShownElsewhereError) return null;
+  return toErrorMessage(feedback.error);
+}
+
+/**
  * The one home for everything a voter can do to a battle turn.
  *
  * The battle card (question and permission replies, summary retry) and the
@@ -54,14 +72,7 @@ export function useArenaBattleActions(
   const feedback = useArenaTurnFeedback(serverId, agentId);
   const pendingAction: ArenaTurnAction | null =
     feedback?.status === "pending" ? (feedback.action ?? null) : null;
-  const belongsToTurn =
-    !turn?.createdAt || (feedback?.submittedAt ?? 0) >= Date.parse(turn.createdAt);
-  const errorBelongsToBattle =
-    belongsToTurn &&
-    feedback?.action?.kind !== "interrupt_steer" &&
-    feedback?.action?.kind !== "discard_steer";
-  const actionError =
-    errorBelongsToBattle && feedback?.status === "error" ? toErrorMessage(feedback.error) : null;
+  const actionError = battleActionError(feedback, turn?.createdAt);
   const turnId = turn?.id;
   const turnState = turn?.state;
   const earlyConfirmation = useRef<AbortController | null>(null);

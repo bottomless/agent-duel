@@ -17,6 +17,20 @@ export function battleLimitMessage(limit: BattleLimit) {
     : "You’ve used your battle follow-up allowance. Vote to continue the chat."
 }
 
+/**
+ * A reply refused because the battle reached a limit. `code` names the limit, so the app shows its
+ * own limit notice and vote dialog for it instead of a failed send.
+ */
+export class BattleLimitError extends Error {
+  readonly code: BattleLimit
+
+  constructor(limit: BattleLimit) {
+    super(battleLimitMessage(limit))
+    this.name = "BattleLimitError"
+    this.code = limit
+  }
+}
+
 export function responseBattleLimit(body?: string) {
   if (!body) return
   try {

@@ -85,6 +85,7 @@ interface FakeAgentSessionOptions {
   steerActiveTurn?: AgentSession["steerActiveTurn"];
   onInterrupt?: () => void;
   historyEvents?: readonly AgentStreamEvent[];
+  beforeStreamHistory?: () => Promise<void>;
 }
 
 export interface TestAgentClientOptions {
@@ -97,6 +98,8 @@ export interface TestAgentClientOptions {
   onInterrupt?: () => void;
   supportsMcpServers?: boolean;
   historyEvents?: readonly AgentStreamEvent[];
+  /** Runs before a session replays its history, so a test can hold a load mid-way. */
+  beforeStreamHistory?: () => Promise<void>;
 }
 
 function createDeferred<T>(): Deferred<T> {
@@ -373,6 +376,7 @@ class FakeAgentSession implements AgentSession {
   private readonly onStartTurn: TestAgentClientOptions["onStartTurn"];
   private readonly beforeTurnComplete: ((prompt: AgentPromptInput) => Promise<void>) | undefined;
   private readonly historyEvents: readonly AgentStreamEvent[] | undefined;
+  private readonly beforeStreamHistory: (() => Promise<void>) | undefined;
 
   constructor(options: FakeAgentSessionOptions) {
     this.capabilities = {
@@ -389,6 +393,7 @@ class FakeAgentSession implements AgentSession {
     this.onStartTurn = options.onStartTurn;
     this.beforeTurnComplete = options.beforeTurnComplete;
     this.historyEvents = options.historyEvents;
+    this.beforeStreamHistory = options.beforeStreamHistory;
     this.historyPath = path.join(
       tmpdir(),
       "paseo-fake-provider-history",
@@ -851,6 +856,7 @@ class FakeAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    await this.beforeStreamHistory?.();
     if (this.historyEvents) {
       yield* this.historyEvents;
       return;
@@ -1265,6 +1271,7 @@ class FakeAgentClient implements AgentClient {
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       historyEvents: this.options.historyEvents,
+      beforeStreamHistory: this.options.beforeStreamHistory,
     });
   }
 
@@ -1295,6 +1302,7 @@ class FakeAgentClient implements AgentClient {
       steerActiveTurn: this.options.steerActiveTurn,
       onInterrupt: this.options.onInterrupt,
       historyEvents: this.options.historyEvents,
+      beforeStreamHistory: this.options.beforeStreamHistory,
     });
   }
 

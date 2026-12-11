@@ -39,6 +39,7 @@ import { arenaRunAccountWait } from "./run-stats";
 import { neutralBattleStartError } from "./battle-start-error";
 import { encodeArenaPromptAttachments } from "./prompt-attachments";
 import { arenaSteerRefusalOr } from "./steer-refusal";
+import { battleLimitRefusalOr } from "./limit-refusal";
 import { startingPromptImages } from "./prompt-images";
 import type { UserMessageImageAttachment } from "@/types/stream";
 
@@ -293,6 +294,16 @@ export function useArenaTurnPending(serverId: string, agentId: string): boolean 
   return useIsMutating({ mutationKey: arenaTurnMutationKey(serverId, agentId) }) > 0;
 }
 
+/** A failed battle action as its callers get it, with the refusals the app words itself. */
+export function arenaTurnActionError(action: ArenaTurnAction, error: unknown): unknown {
+  const sized = arenaSizeErrorOr(error);
+  return noticeAccountSessionRejection(
+    action.kind === "reply"
+      ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
+      : sized,
+  );
+}
+
 export function useArenaTurnMutation(serverId: string, agentId: string) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -306,10 +317,7 @@ export function useArenaTurnMutation(serverId: string, agentId: string) {
       try {
         return await runArenaTurnAction(client, agentId, action);
       } catch (error) {
-        const sized = arenaSizeErrorOr(error);
-        throw noticeAccountSessionRejection(
-          action.kind === "reply" ? arenaSteerRefusalOr(sized, action.target) : sized,
-        );
+        throw arenaTurnActionError(action, error);
       }
     },
     onSuccess: (snapshot) =>

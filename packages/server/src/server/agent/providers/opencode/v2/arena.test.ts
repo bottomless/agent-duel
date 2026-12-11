@@ -138,6 +138,13 @@ test("an engine refusal the app words itself keeps its code; other failures do n
         code: "arena_side_closing",
       },
     },
+    {
+      name: "ArenaApiError",
+      data: {
+        message: "You’ve used your battle follow-up allowance. Vote to continue the chat.",
+        code: "battle_follow_up_limit",
+      },
+    },
     { name: "ArenaApiError", data: { message: "Cannot write file", code: "ENOENT" } },
   ];
   const server = createServer((_request, response) => {
@@ -160,6 +167,10 @@ test("an engine refusal the app words itself keeps its code; other failures do n
     code: "arena_side_closing",
     message: "Agent B is finishing its turn. Send your message again.",
   });
+  // A reply past a battle limit: the app shows its limit notice for the code.
+  const limited = await api.reply("turn", "steer", "both", []).catch((error: unknown) => error);
+  expect(limited).toBeInstanceOf(ArenaRefusalError);
+  expect(limited).toMatchObject({ code: "battle_follow_up_limit" });
   const failed = await api.reply("turn", "steer", "b", []).catch((error: unknown) => error);
   expect(failed).not.toBeInstanceOf(ArenaRefusalError);
   expect(failed).toBeInstanceOf(SettledArenaRequestError);

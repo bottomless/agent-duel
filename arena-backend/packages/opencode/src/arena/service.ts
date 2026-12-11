@@ -96,7 +96,7 @@ import {
   type CastVote,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
-import { battleLimitMessage, confirmedBattleLimit } from "./spending-limit"
+import { BattleLimitError, confirmedBattleLimit } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -4482,10 +4482,21 @@ export const layer: Layer.Layer<
       runError?: string,
     ) {
       const ids = [run.sessionID, ...(yield* descendants(run.sessionID))]
-      const [pendingPermissions, pendingQuestions] = yield* inDirectory(
-        run.worktree.directory,
-        Effect.all([permissions.list(), questions.list()]),
+      // A battle that failed while it was being created can leave a side without its folder.
+      // Opening a missing folder fails, and nothing can be waiting in one, so its archive holds
+      // no pending requests. Before this, the discard failed there and the battle stayed
+      // `discarding`, and startup recovery failed on it after every restart.
+      const present = yield* promise(() =>
+        lstat(run.worktree.directory).then(
+          () => true,
+          (cause: NodeJS.ErrnoException) => cause.code !== "ENOENT",
+        ),
       )
+      const pending = present
+        ? yield* inDirectory(run.worktree.directory, Effect.all([permissions.list(), questions.list()]))
+        : undefined
+      const pendingPermissions = pending?.[0] ?? []
+      const pendingQuestions = pending?.[1] ?? []
       const archived: ArchivedSessionPayload[] = []
       for (const id of ids) {
         const [info, messages] = yield* Effect.all([
@@ -7998,7 +8009,7 @@ export const layer: Layer.Layer<
       if (limit) {
         if (!confirmed)
           yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
-        return yield* Effect.fail(new Error(battleLimitMessage(limit)))
+        return yield* Effect.fail(new BattleLimitError(limit))
       }
       const selectedRuns = selected as RunDocument[]
       // A reply to both while one side still works and the other has finished goes to each the way
