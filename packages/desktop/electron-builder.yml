@@ -9,10 +9,8 @@ protocols:
       - paseo
 afterPack: ./scripts/after-pack.js
 afterSign: ./scripts/after-sign.js
-# RunAsNode stays on because the daemon and CLI run on this binary.
-electronFuses:
-  enableNodeCliInspectArguments: false
-  resetAdHocDarwinSignature: true
+# Electron fuses are flipped in scripts/after-pack.js. electron-builder's electronFuses runs after
+# afterPack, when the Linux launcher script has taken the binary's name.
 directories:
   output: release
 files:

@@ -17,6 +17,10 @@ import {
 import { useArenaTurnMutation, useArenaTurnPending } from "./use-arena-session";
 
 const ThemedClock = withUnistyles(Clock);
+
+function isSteerDelivered(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "arena_steer_delivered";
+}
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 /**
@@ -38,12 +42,15 @@ export function ArenaQueuedSteers({
   const mutation = useArenaTurnMutation(serverId, agentId);
   const pending = useArenaTurnPending(serverId, agentId);
   const latestId = queued.at(-1)?.id;
+  // Delivery can beat a delete or Send now by a moment. The steer then moves into the thread on the
+  // next snapshot, which is what the user wanted, so it is not reported as a failure.
+  const failed = mutation.isError && !isSteerDelivered(mutation.error);
   const interruptFailed =
-    mutation.isError &&
+    failed &&
     mutation.variables?.kind === "interrupt_steer" &&
     mutation.variables.messageId === latestId;
   const discardFailed =
-    mutation.isError &&
+    failed &&
     mutation.variables?.kind === "discard_steer" &&
     mutation.variables.messageIds.some((id) => queued.some((message) => message.id === id));
   const interrupting = mutation.isPending && mutation.variables?.kind === "interrupt_steer";

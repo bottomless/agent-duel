@@ -167,6 +167,7 @@ import type {
   AgentManagerEvent,
   AgentTimelineCursor,
   AgentTimelineFetchDirection,
+  AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   CreateAgentOptions,
   ManagedAgent,
@@ -393,6 +394,9 @@ type ProviderSubagentManagerEvent = Extract<
 const LEGACY_PROVIDER_IDS = new Set(["claude", "codex", "opencode"]);
 const MIN_VERSION_ALL_PROVIDERS = "0.1.45";
 const MIN_VERSION_EXPLICIT_WORKSPACE_RECOVERY = "0.1.105";
+// Unarchiving can replace a loaded agent twice in a row: the unarchive closes a history load,
+// then the refresh reloads the agent loaded in its place.
+const TIMELINE_READ_LOAD_ATTEMPTS = 3;
 function rpcFailure(error: Error) {
   // An engine that cannot start on this listener fails every Arena request the same way, wrapped or not.
   const err = findArenaLoopbackRequired(error) ?? error;
@@ -9710,6 +9714,39 @@ export class Session {
     });
   }
 
+  /**
+   * Loads the agent and reads its timeline. A reload or unarchive that runs while the agent's
+   * payload is built unregisters the agent until its replacement starts: after a restart,
+   * Unarchive's refresh reloads the agent this read has just resumed. The read then loads the
+   * replacement, which waits for that operation, instead of failing with "Unknown agent".
+   */
+  private async readAgentTimeline(
+    agentId: string,
+    options: AgentTimelineFetchOptions,
+  ): Promise<{
+    snapshot: ManagedAgent;
+    agentPayload: AgentSnapshotPayload;
+    timeline: AgentTimelineFetchResult;
+  }> {
+    for (let attempt = 1; ; attempt += 1) {
+      const snapshot = await ensureAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+        purpose: "history",
+      });
+      const agentPayload = await this.buildAgentPayload(snapshot);
+      const replaced = this.agentManager.getAgent(agentId)?.session !== snapshot.session;
+      if (!replaced || attempt === TIMELINE_READ_LOAD_ATTEMPTS) {
+        return {
+          snapshot,
+          agentPayload,
+          timeline: this.agentManager.fetchTimeline(agentId, options),
+        };
+      }
+    }
+  }
+
   private async handleFetchAgentTimelineRequest(
     msg: Extract<SessionInboundMessage, { type: "fetch_agent_timeline_request" }>,
     source?: object,
@@ -9724,15 +9761,11 @@ export class Session {
       : undefined;
 
     try {
-      const snapshot = await ensureAgentLoaded(msg.agentId, {
-        agentManager: this.agentManager,
-        agentStorage: this.agentStorage,
-        logger: this.sessionLogger,
-        purpose: "history",
-      });
-      const agentPayload = await this.buildAgentPayload(snapshot);
-
-      const fetchedControlTimeline = this.agentManager.fetchTimeline(msg.agentId, {
+      const {
+        snapshot,
+        agentPayload,
+        timeline: fetchedControlTimeline,
+      } = await this.readAgentTimeline(msg.agentId, {
         direction,
         cursor,
         limit: msg.limit,

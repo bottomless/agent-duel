@@ -12421,7 +12421,7 @@ test("authoritative timeline records a daemon-handled submitted prompt before it
   }
 });
 
-test("authoritative timeline keeps a submitted prompt's images", async () => {
+test("authoritative timeline keeps a submitted prompt's images and attachments", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-submitted-images-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
@@ -12467,18 +12467,27 @@ test("authoritative timeline keeps a submitted prompt's images", async () => {
       [
         { type: "text", text: "What color is this?" },
         { type: "image", mimeType: "image/png", data: "aW1hZ2U=" },
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "notes.txt",
+          mimeType: "text/plain",
+          size: 5,
+          path: "/uploads/upload_1/notes.txt",
+        },
       ],
       logger,
       { runOptions: { clientMessageId: "msg-client-image" } },
     );
     await commandCompleted.promise;
 
-    // A reload reads the message back from here, so it must still carry the image.
+    // A reload reads the message back from here, so it must still carry the image and the file.
     const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 20 }).rows;
     expect(timeline[0]?.item).toEqual({
       type: "user_message",
       text: "What color is this?",
       images: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
+      labeledAttachments: [{ label: "notes.txt", kind: "file" }],
       clientMessageId: "msg-client-image",
     });
   } finally {

@@ -3,6 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { $ } from "bun"
+import { SubagentHold } from "@opencode/core/session/subagent-hold"
 
 type Completion = {
   readonly side: string
@@ -18,14 +19,36 @@ const stream = (delta: object, finish: string) =>
 
 const text = (content: string) => stream({ role: "assistant", content }, "stop")
 
-const subagentCall = () =>
+/** A child's result in JSON-encoded messages. The subagent tool's own answer names the tag without a session. */
+const childResult = /<background-result kind=\\"subagent\\" sessionID/
+
+/** A background command's result in JSON-encoded messages. */
+const shellResult = /<background-result kind=\\"shell\\" id=/
+
+const shellCall = (command: string) =>
   stream(
     {
       role: "assistant",
       tool_calls: [
         {
           index: 0,
-          id: "call_child",
+          id: "call_shell",
+          type: "function",
+          function: { name: "shell", arguments: JSON.stringify({ command, background: true }) },
+        },
+      ],
+    },
+    "tool_calls",
+  )
+
+const subagentCall = (id = "call_child") =>
+  stream(
+    {
+      role: "assistant",
+      tool_calls: [
+        {
+          index: 0,
+          id,
           type: "function",
           function: {
             name: "subagent",
@@ -93,6 +116,10 @@ describe("Arena background child agents", () => {
       const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
       if (url.origin !== "https://control.test") return originalFetch!(input, init)
       const request = new Request(input, init)
+      if (url.pathname === "/api/research") {
+        const batch = (await request.json()) as { records: unknown[] }
+        return Response.json({ received: batch.records.length, stored: batch.records.length })
+      }
       if (url.pathname === "/api/arena/assignments") {
         const body = (await request.json()) as { action: string; kind: string; decision?: string }
         if (body.action === "create") {
@@ -130,11 +157,11 @@ describe("Arena background child agents", () => {
         return text("child finished")
       }
       if (side === options.answerAtOnce) return text("answered without a child")
-      if (messages.includes("Reply while the child works.") && !messages.includes("<subagent sessionID")) {
+      if (messages.includes("Reply while the child works.") && !childResult.test(messages)) {
         completions.push({ side, role: "parent-reply", messages })
         return text("answered the reply")
       }
-      if (messages.includes("<subagent sessionID")) {
+      if (childResult.test(messages)) {
         completions.push({ side, role: "parent-woken", messages })
         return text("final answer after the child")
       }
@@ -152,6 +179,8 @@ describe("Arena background child agents", () => {
       token: "test-token",
       controlPlaneUrl: "https://control.test",
       controlTokenHash: credentials.hashArenaControlToken(controlToken),
+      researchAccountID: "test-account",
+      researchPartition: "test-partition",
     })
     process.env.PASEO_HOME = home
     process.env.OPENCODE_ARENA = "1"
@@ -316,5 +345,266 @@ describe("Arena background child agents", () => {
     await Bun.sleep(1_000)
     expect(completions.filter((completion) => completion.role === "parent-woken")).toEqual([])
     expect(after.runs?.find((run) => run.side === "b")?.runState).toBe("stopped")
+  }, 60_000)
+
+  type ChatMessage = { readonly role: string; readonly content?: unknown; readonly tool_calls?: readonly unknown[] }
+  type SingleCompletion = {
+    readonly role: "parent-start" | "parent-working" | "parent-idle" | "parent-woken" | "child"
+    readonly messages: string
+  }
+
+  /**
+   * A chat with Battle off, prompted the way the daemon prompts it, against a scripted model. Each
+   * prompt (marked `PROMPT-`) starts one background child. While `parentWorks` is set, the parent's
+   * request after that call stays open until it is aborted, as a parent still at work; otherwise
+   * the parent ends its response. A child's request stays open until `releaseChildren` or an
+   * abort. An interrupt here does not abort the open request, so releasing it after Stop shows
+   * whether the child still runs.
+   */
+  const chatWithBattleOff = async ({ background = "subagent" }: { background?: "subagent" | "shell" } = {}) => {
+    const [{ Server }, credentials] = await Promise.all([import("@/server/server"), import("@/arena/credentials")])
+    home = await mkdtemp(path.join(os.tmpdir(), "agent-duel-v2-single-children-home-"))
+    const shellRelease = path.join(home, "shell-release")
+    const directory = await mkdtemp(path.join(home, "workspace-"))
+    await $`git init`.cwd(directory).quiet()
+    await $`git config user.email test@example.com`.cwd(directory).quiet()
+    await $`git config user.name test`.cwd(directory).quiet()
+    await writeFile(path.join(directory, "README.md"), "arena\n")
+    await writeFile(
+      path.join(directory, "opencode.json"),
+      JSON.stringify({ commands: { again: { template: "PROMPT-2 Start another child and end your response." } } }),
+    )
+    await $`git add README.md opencode.json`.cwd(directory).quiet()
+    await $`git commit -m initial`.cwd(directory).quiet()
+
+    const completions: SingleCompletion[] = []
+    const script = { parentWorks: true }
+    let releaseChildren = () => {}
+    const childrenReleased = new Promise<void>((resolve) => {
+      releaseChildren = resolve
+    })
+    let spawned = 0
+    let assignmentCount = 0
+    const aborted = (signal: AbortSignal | null | undefined) =>
+      new Promise<never>((_, reject) => {
+        if (signal?.aborted) return reject(signal.reason)
+        signal?.addEventListener("abort", () => reject(signal.reason))
+      })
+    originalFetch = globalThis.fetch
+    globalThis.fetch = (async (input, init) => {
+      const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+      if (url.origin !== "https://control.test") return originalFetch!(input, init)
+      const request = new Request(input, init)
+      if (url.pathname === "/api/research") {
+        const batch = (await request.json()) as { records: unknown[] }
+        return Response.json({ received: batch.records.length, stored: batch.records.length })
+      }
+      if (url.pathname === "/api/arena/assignments") {
+        const body = (await request.json()) as { action: string; decision?: string }
+        if (body.action === "create") {
+          assignmentCount++
+          return Response.json({ assignments: [{ assignmentID: `s-${assignmentCount}` }], decided: false })
+        }
+        return Response.json({
+          decision: body.decision,
+          assignments: [{ assignmentID: `s-${assignmentCount}`, model: "model-s" }],
+        })
+      }
+      if (url.pathname !== "/api/openrouter/api/v1/chat/completions") return originalFetch!(input, init)
+      const body = (await request.json()) as { messages?: readonly ChatMessage[]; tools?: readonly unknown[] }
+      // Native root sessions also request a title, which carries no tools.
+      if (!body.tools?.length) return text("Chat title")
+      const list = body.messages ?? []
+      const messages = JSON.stringify(list)
+      if (messages.includes("You are a subagent spawned by another session")) {
+        completions.push({ role: "child", messages })
+        await Promise.race([childrenReleased, aborted(request.signal)])
+        return text("child finished")
+      }
+      const turn = list.slice(
+        list.findLastIndex((message) => message.role === "user" && JSON.stringify(message).includes("PROMPT-")) + 1,
+      )
+      const call = turn.findLastIndex((message) => message.role === "assistant" && message.tool_calls?.length)
+      if (call < 0) {
+        completions.push({ role: "parent-start", messages })
+        if (background === "shell")
+          return shellCall(`while [ ! -f '${shellRelease}' ]; do sleep 0.05; done; echo shell finished`)
+        return subagentCall(`call_child_${++spawned}`)
+      }
+      const results = turn.slice(call + 1).map((message) => JSON.stringify(message))
+      // A stopped child's cancelled result can arrive just after the next prompt. Only the result of
+      // a child this turn started, which its tool answer names, is the wake under test.
+      const answers = turn.filter((message) => message.role === "tool").map((message) => JSON.stringify(message))
+      const ownChildResult = (message: string) => {
+        const child = message.match(/<background-result kind=\\"subagent\\" sessionID=\\"(ses_\w+)/)?.[1]
+        return child !== undefined && answers.some((answer) => answer.includes(child))
+      }
+      if (results.some((message) => ownChildResult(message) || shellResult.test(message))) {
+        completions.push({ role: "parent-woken", messages })
+        return text("final answer after the child")
+      }
+      if (script.parentWorks) {
+        completions.push({ role: "parent-working", messages })
+        return aborted(request.signal)
+      }
+      completions.push({ role: "parent-idle", messages })
+      return text("I started a child and will wait for its report.")
+    }) as typeof globalThis.fetch
+
+    const controlToken = "v2-single-children-token"
+    credentials.setArenaCredentials({
+      mode: "hosted",
+      token: "test-token",
+      controlPlaneUrl: "https://control.test",
+      controlTokenHash: credentials.hashArenaControlToken(controlToken),
+      researchAccountID: "test-account",
+      researchPartition: "test-partition",
+    })
+    process.env.PASEO_HOME = home
+    process.env.OPENCODE_ARENA = "1"
+    const app = Server.Default().app
+    const call = (route: string, init?: RequestInit) =>
+      app.request(route, {
+        ...init,
+        headers: {
+          "content-type": "application/json",
+          "x-paseo-control-token": controlToken,
+          "x-opencode-directory": directory,
+          ...(init?.headers ?? {}),
+        },
+      })
+    const created = await call("/api/session", {
+      method: "POST",
+      body: JSON.stringify({ location: { directory }, model: { providerID: "arena", id: "medium" } }),
+    })
+    expect(created.status).toBe(200)
+    const sessionID = ((await created.json()).data as { id: string }).id
+    const attached = await call(`/arena/sessions/${sessionID}`)
+    expect(attached.status).toBe(200)
+    await attached.text()
+
+    const count = (role: SingleCompletion["role"]) =>
+      completions.filter((completion) => completion.role === role).length
+    const until = async (done: () => boolean | Promise<boolean>, what: string, timeout = 30_000) => {
+      const deadline = Date.now() + timeout
+      while (Date.now() < deadline && !(await done())) await Bun.sleep(50)
+      if (!(await done()))
+        throw new Error(`Timed out waiting for ${what}: ${JSON.stringify(completions.map((c) => c.role))}`)
+    }
+    const idle = async () => {
+      const active = await call("/api/session/active")
+      expect(active.status).toBe(200)
+      return !((await active.json()) as { data: Record<string, unknown> }).data[sessionID]
+    }
+    const prompt = async (text: string) => {
+      const sent = await call(`/api/session/${sessionID}/prompt`, { method: "POST", body: JSON.stringify({ text }) })
+      expect(sent.status).toBe(200)
+      await sent.text()
+    }
+    const stop = async () => {
+      // Core's own interrupt route, which the daemon calls; the engine adds `stopNormalTurn` to it.
+      const stopped = await call(`/api/session/${sessionID}/interrupt`, { method: "POST", body: "{}" })
+      expect(stopped.ok).toBe(true)
+      await stopped.text()
+    }
+    /** Stop while the parent and its child both work. */
+    const stopWhileBothWork = async () => {
+      await prompt("PROMPT-1 Start a background child, then keep working yourself.")
+      await until(
+        () => (background === "shell" || count("child") === 1) && count("parent-working") === 1,
+        "the parent and its background work to run",
+      )
+      await stop()
+      await until(idle, "the stopped chat to go idle")
+    }
+    const releaseShell = () => writeFile(shellRelease, "")
+    const post = async (action: "command" | "compact", body: Record<string, unknown>) => {
+      const sent = await call(`/api/session/${sessionID}/${action}`, { method: "POST", body: JSON.stringify(body) })
+      expect(sent.ok).toBe(true)
+      await sent.text()
+    }
+    const held = () => SubagentHold.isHeld(sessionID as Parameters<typeof SubagentHold.isHeld>[0])
+    return {
+      completions,
+      count,
+      held,
+      idle,
+      post,
+      prompt,
+      releaseChildren,
+      releaseShell,
+      script,
+      stopWhileBothWork,
+      until,
+    }
+  }
+
+  test("Stop in a chat with Battle off cancels its child without waking the chat", async () => {
+    const { count, idle, releaseChildren, stopWhileBothWork } = await chatWithBattleOff()
+    await stopWhileBothWork()
+    // The child's open request answers now. A child that missed the cancel would ask the model
+    // again, and its result would wake the chat.
+    releaseChildren()
+    await Bun.sleep(1_500)
+    expect(count("child")).toBe(1)
+    expect(count("parent-woken")).toBe(0)
+    expect(await idle()).toBe(true)
+  }, 60_000)
+
+  test("the next prompt after Stop delivers the cancelled result and lets a new child wake the chat", async () => {
+    const { completions, count, idle, prompt, releaseChildren, script, stopWhileBothWork, until } =
+      await chatWithBattleOff()
+    await stopWhileBothWork()
+    script.parentWorks = false
+    await prompt("PROMPT-2 Start another child and end your response.")
+    await until(() => count("child") === 2 && count("parent-idle") === 1, "the second child to start")
+    // Only a wake can start the chat again once it is idle; a running chat takes the result anyway.
+    await until(idle, "the chat to go idle while its child works")
+    releaseChildren()
+    await until(() => count("parent-woken") === 1, "the second child's result to wake the chat")
+    const second = completions.filter((completion) => completion.role === "parent-start")[1]
+    // The cancelled child's result, held at Stop, goes out with the next prompt.
+    expect(second?.messages).toContain('state=\\"cancelled\\"')
+    expect(count("child")).toBe(2)
+    // The model can send the stopped child follow-up work, so its hold ends with the chat's.
+    const stoppedChild = second?.messages.match(/sessionID: (ses_\w+)/)?.[1]
+    expect(stoppedChild).toBeDefined()
+    expect(SubagentHold.isHeld(stoppedChild as Parameters<typeof SubagentHold.isHeld>[0])).toBe(false)
+  }, 60_000)
+
+  test("a command after Stop lets a child it starts wake the chat", async () => {
+    const { count, idle, post, releaseChildren, script, stopWhileBothWork, until } = await chatWithBattleOff()
+    await stopWhileBothWork()
+    script.parentWorks = false
+    await post("command", { name: "again", text: "" })
+    await until(() => count("child") === 2 && count("parent-idle") === 1, "the second child to start")
+    await until(idle, "the chat to go idle while its child works")
+    releaseChildren()
+    await until(() => count("parent-woken") === 1, "the second child's result to wake the chat")
+  }, 60_000)
+
+  test("a compaction after Stop ends the hold", async () => {
+    const { held, post, stopWhileBothWork } = await chatWithBattleOff()
+    await stopWhileBothWork()
+    expect(held()).toBe(true)
+    await post("compact", {})
+    expect(held()).toBe(false)
+  }, 60_000)
+
+  test("a background command keeps running after Stop and its result waits for the chat's next prompt", async () => {
+    const { completions, count, idle, prompt, releaseShell, script, stopWhileBothWork, until } =
+      await chatWithBattleOff({ background: "shell" })
+    await stopWhileBothWork()
+    await releaseShell()
+    await Bun.sleep(1_500)
+    expect(count("parent-woken")).toBe(0)
+    expect(await idle()).toBe(true)
+    script.parentWorks = false
+    await prompt("PROMPT-2 Start another command and end your response.")
+    await until(() => count("parent-start") === 2, "the next prompt to start")
+    const next = completions.filter((completion) => completion.role === "parent-start")[1]?.messages
+    expect(next).toMatch(shellResult)
+    // Stop left the command running, so it ended on its own.
+    expect(next).toMatch(/<background-result kind=\\"shell\\"[^>]*state=\\"completed\\"/)
   }, 60_000)
 })

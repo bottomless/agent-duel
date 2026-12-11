@@ -455,7 +455,8 @@ battles. Each battle also has its own limit on pre-vote follow-up spend. Both co
 finish or retry their opening answers even when follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Once both contestants have
 settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
-user continue with the selected history.
+user continue with the selected history. A reply the limit refuses shows only that notice and
+dialog, never a failed action, and its text stays in the composer for after the vote.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a
@@ -490,8 +491,13 @@ the running work and resumes the stored messages; unlike Stop, it must not submi
 finish the contestant's battle run. Paseo's ordinary queue waits for an entire run, so the battle
 owns delivery. OpenCode 2 keeps a queued steer in the session inbox, not the transcript, until a step
 boundary delivers it under the same ID, so the run's thread, delete, and Send now read both
-(`steerTranscript` in `arena/service.ts`). Delete cancels its messages together and fails, cancelling
-none, once one was delivered. Core stamps a delivered steer with the delivery time; the thread and
+(`steerTranscript` in `arena/service.ts`). The app shows as queued only the IDs the run's
+`queuedMessageIDs` names, read from that inbox. Do not infer delivery from the thread: no answer names
+a delivered steer until the model streams its first event, and a queue read that way offered a delete
+that could only fail. The stream sends the thread as live changes and the rest of the run as
+controls-only reads, so those reads carry the list too. Delete cancels its messages together and
+fails, cancelling none, once one was delivered; that refusal carries `arena_steer_delivered`, and the
+app shows no error because the message is about to appear in the thread. Core stamps a delivered steer with the delivery time; the thread and
 the daemon's chat timeline (`opencode/v2/timeline.ts`) show the send time (`ARENA_SENT_AT`), which
 `lastTurnStart` also needs to tell a steer from a new prompt.
 A steer can arrive as a side's answer ends, after the runner's last boundary check. The side's
@@ -1331,7 +1337,9 @@ reply takes the same attachments as a chat message, and both contestants get ide
 - After the vote the chat's history is the winner's session, which holds the images. The daemon's
   replay keeps them with the user message, and each attachment text part carries its label under
   the `arenaAttachment` metadata key, the one text metadata `ArenaPrivacy` keeps, so the history
-  shows a chip instead of gluing that text onto the prompt. A history page names each image
+  shows a chip instead of gluing that text onto the prompt. OpenCode stores a message as one text,
+  so the `arenaAttachments` message metadata holds where each attachment lies in it. The engine and
+  the daemon each write and read that shape, so change both together. A history page names each image
   (`imageRefs`) instead of carrying it, and the app fetches one when it shows it
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.
@@ -1485,7 +1493,7 @@ and the engine log, and let the battle reach a decision. Do not show a countdown
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a
 cancelled result in the parent's history: it was promised a notification, and Send now or Retry
-resumes it. Hold the parent's wake (`SubagentJob.hold`) until its next prompt or loop so cancellation
+resumes it. Hold the parent's wake (`SubagentHold.hold`) until its next prompt or loop so cancellation
 cannot spend another model request after Stop. Wait for cancelled children before finalization
 (`settleChildren`), or a late result can arrive after the final Git state was captured. See
 [Gotchas](#gotchas) for crash recovery limits.
@@ -1620,12 +1628,17 @@ field. Each layer has its own file:
   single-agent chat draws an assignment per message, so it keys on a hash of the account and session
   that stays the same across the chat. The same refusal rule applies to both fields, and the catalog
   check cannot see it: run `probeRouting` (`arena-service/src/openrouter.ts`) on a pool before it
-  ships. OpenRouter can leave an unavailable provider. When a Gemini continuation replays signed
-  reasoning, restrict it to the provider that issued the signature: Vertex rejects signatures from
-  Google AI Studio. Seal the signer from the upstream response with the reasoning.
-  A rate limit on the signer follows the usual retry path; it must not send that signature to the
-  other provider. If no replayed signature has a recognized signer, keep the assignment's routing
-  policy. This also applies to envelopes issued before signer tracking.
+  ships. When a Gemini continuation replays signed reasoning, restrict it to the provider that
+  issued the signature: Vertex rejects signatures from Google AI Studio. Seal the signer from the
+  upstream response with the reasoning. If no replayed signature has a recognized signer, keep the
+  assignment's routing policy. This also applies to envelopes issued before signer tracking. A
+  history signed by both providers keeps only the newest signer's signatures and pins to it.
+  Both pins leave OpenRouter nowhere to fall back: `session_id` holds a side on the provider that
+  first answered, even when that provider's shared pool answers 429 for minutes while the model's
+  other providers are idle. So a 429 or 503 from the provider a call went to gets one retry with
+  that provider in `provider.ignore`, without Gemini signatures (`arena-service/src/provider-fallback.ts`).
+  OpenRouter then holds the session on the provider that answered, so the side's later calls stay on it
+  and off the busy one. The engine's retry path takes any refusal after that.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
@@ -1637,8 +1650,7 @@ field. Each layer has its own file:
   remembers it (`arenaFileInputSteps`), so that side's later file requests start there instead of
   paying for the refused attempts again; a remembered OCR step is never replaced by the earlier one.
   The parser's `file` annotations never reach the engine, since only a side whose PDF was parsed
-  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. A file request whose history holds signatures from two Gemini providers drops them up
-  front instead of failing with the 400. The assigned model and attachments stay unchanged, and
+  gets them. Stored history keeps its envelopes, and requests without file parts keep their pins. The assigned model and attachments stay unchanged, and
   clients still cannot enable plugins themselves. Do not use this fallback for an already enabled
   OCR parser, a content refusal, or an error in model output.
   Gemini Carbon on Google AI Studio sometimes refuses a request that
@@ -2036,15 +2048,23 @@ an in-stream rating dialog below the response, with both thumbs and no dismiss a
 composer’s tooltip points to that dialog. A failed save stays in the dialog and leaves the gate
 closed for retry. The gate belongs to the persisted result, so changing the local preference,
 reconnecting, or starting a battle cannot bypass it. If an older frontier result still needs a
-rating, surface that result first.
+rating, surface that result first. Background shell and subagent results, steers and notices reach
+the session as messages of their own while the turn runs. They belong to the turn: its rating stays
+with the prompt, and its outcome is its last answer (`singleAgentResponse` in `arena/service.ts`).
+Keying the turn on the newest message left finished turns unrated with the composer locked.
 
 A failed or incomplete response asks for no rating and leaves the composer and its settings
 usable, including after an engine restart. Keep the failure and any partial work in the chat;
 the contestant's identity stays hidden. Previously saved failures must not keep the gate closed.
 
 A turn the user stops has an optional rating. The dialog offers Skip, and the next turn replaces
-it. Keep `stoppedAt` on the record so analysis can separate votes on stopped turns from votes on
-finished ones.
+it. Stop also ends the background subagents the turn started, but leaves its background commands
+running: they run in the user's own checkout, and one may be their dev server. Results of either
+wait for the user's next prompt, command or compaction (`stopNormalTurn` in `arena/service.ts`,
+`SubagentHold` in Core). Each result would otherwise wake the agent again, and the session never
+went idle. A battle's Stop ends a side's commands too. The daemon sends every Stop press and ends
+the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record
+so analysis can separate votes on stopped turns from votes on finished ones.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain
@@ -2087,7 +2107,11 @@ before resolution aborts the battle at once (`abortUnresolved` in `arena/service
 sides are cancelled and settled, so no pane keeps reading as working, its worktrees go, and the chat
 is ready again. A turn startup finds in `creation_failed`, because the previous process stopped
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
-pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle.
+pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle. Quitting the
+desktop stops its daemon, so a quit while an agent or a side is working, or a decided battle is still
+being applied, asks first; Keep running leaves the daemon to finish, and the next launch takes it
+over (`quit-lifecycle.ts` in desktop). An apply cut off in `canonicalizing` is not resumed at
+startup: it waits in `canonicalization_failed` for the user's retry.
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
 tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its
@@ -2472,7 +2496,7 @@ Background import does not extend startup or send deadlines. Old-table removal w
 
 If recovery needs a new migration, stop the app **and its daemon** before preserving the affected
 home's current engine database, `arena/arena.sqlite`, their WAL and SHM files, and `arena/artifacts/`.
-Quitting alone can leave the daemon running when Keep running after quit is on. Never delete a WAL:
+Quitting alone can leave the daemon running, when the quit kept running work. Never delete a WAL:
 after a crash, it can hold committed tables and turns that have not reached the main file.
 Keep using 2.0 while recovery is investigated; recreating a `session` table does not make 1.x safe.
 

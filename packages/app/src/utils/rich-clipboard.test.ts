@@ -66,6 +66,19 @@ describe("createMarkdownClipboardContent", () => {
     expect(content.html).toContain('class="language-ts"');
   });
 
+  it("copies a file name as text, not as a link to a website", () => {
+    const content = createMarkdownClipboardContent("run build.sh, then read filename.md");
+
+    expect(content.html).toContain("<p>run build.sh, then read filename.md</p>");
+  });
+
+  it("links full URLs and written links", () => {
+    const content = createMarkdownClipboardContent("https://example.com/a [docs](docs/a.md)");
+
+    expect(content.html).toContain('<a href="https://example.com/a">https://example.com/a</a>');
+    expect(content.html).toContain('<a href="docs/a.md">docs</a>');
+  });
+
   it("escapes raw html instead of placing it on the rich clipboard", () => {
     const content = createMarkdownClipboardContent(
       '<script>alert("x")</script>\n\n[jump](javascript:alert("x"))',

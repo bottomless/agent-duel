@@ -54,7 +54,7 @@ interface TestClient {
     query: string;
     cwd: string;
     includeFiles: true;
-    includeDirectories: false;
+    includeDirectories: boolean;
     matchMode: "suffix";
     limit: number;
   }) => Promise<DirectorySuggestionResult>;
@@ -196,8 +196,11 @@ describe("useFileLink", () => {
   });
 
   it("does not cache unresolved lookups forever", async () => {
+    // A not-found attempt costs two calls: a file-only lookup, then the
+    // directory-widened retry fetchDaemonResolution makes when that's empty.
     const getDirectorySuggestions = vi
       .fn()
+      .mockResolvedValueOnce(resolvedSuggestions([]))
       .mockResolvedValueOnce(resolvedSuggestions([]))
       .mockResolvedValueOnce(resolvedSuggestions([{ path: "docs/dumm.md", kind: "file" }]));
     const openedFiles: OpenedFile[] = [];
@@ -236,7 +239,52 @@ describe("useFileLink", () => {
         },
       ]);
     });
-    expect(getDirectorySuggestions).toHaveBeenCalledTimes(2);
+    expect(getDirectorySuggestions).toHaveBeenCalledTimes(3);
+  });
+
+  // Related to #362: inline code naming a folder (e.g. `examples/next.js`)
+  // reaches fetchDaemonResolution through shouldResolveDirectFileThroughSuggestions.
+  // Dropping includeDirectories from the useFileLink call sites makes this
+  // fail with the "No file found" toast instead of opening the folder.
+  it("opens a folder named by inline code", async () => {
+    const getDirectorySuggestions = vi.fn(async (input: { query: string }) =>
+      input.query === "examples/next.js"
+        ? resolvedSuggestions([{ path: "examples/next.js", kind: "directory" }])
+        : resolvedSuggestions([]),
+    );
+    const openedFiles: OpenedFile[] = [];
+    const { result } = renderHook(
+      () =>
+        useFileLink({
+          href: "examples/next.js",
+          text: "examples/next.js",
+          sourceType: "inline-code",
+        }),
+      {
+        wrapper: createWrapper({
+          client: { getDirectorySuggestions },
+          openedFiles,
+        }),
+      },
+    );
+
+    act(() => {
+      result.current.onPress();
+    });
+
+    await waitFor(() => {
+      expect(openedFiles).toEqual([
+        {
+          target: {
+            raw: "examples/next.js",
+            path: "/Users/test/project/examples/next.js",
+            lineStart: undefined,
+            lineEnd: undefined,
+          },
+          disposition: "preferred",
+        },
+      ]);
+    });
   });
 
   it("click retries after hover prefetch fails", async () => {

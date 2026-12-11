@@ -35,6 +35,7 @@ import { NonNegativeInt } from "../../schema.js"
 import { Session } from "../../session.js"
 import { SessionMessage } from "../../session/message.js"
 import { SessionSchema } from "../../session/schema.js"
+import { SubagentHold } from "../../session/subagent-hold.js"
 import { Shell } from "../../shell.js"
 import { ShellPermissions } from "../../shell/permissions.js"
 import { ShellSelect } from "../../shell/select.js"
@@ -232,7 +233,9 @@ const notify = Effect.fnUntraced(function* (
         ...(info.notificationID ? { id: info.notificationID } : {}),
         sessionID: input.sessionID,
         description: input.command,
-        ...(input.worker ? { resume: false } : {}),
+        // Agent Duel vendor patch: a command that ends after the user stopped its session waits in the inbox for the
+        // next prompt instead of starting the session again (`SubagentHold`).
+        ...(input.worker || SubagentHold.isHeld(input.sessionID) ? { resume: false } : {}),
         ...ShellResult.notification({
           jobID: input.id,
           shellID: input.shellID,

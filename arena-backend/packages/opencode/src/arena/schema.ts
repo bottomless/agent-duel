@@ -303,6 +303,8 @@ const PublicRun = Schema.Struct({
   identity: Schema.optional(Identity),
   messages: Schema.optional(Schema.Array(Schema.Unknown)),
   parts: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.Unknown))),
+  // The steers still waiting in the contestant's inbox, in `messages` with the rest.
+  queuedMessageIDs: Schema.optional(Schema.Array(Schema.String)),
   // How many of the thread's oldest messages were left out to keep the snapshot loadable.
   activityOmitted: Schema.optional(Schema.Number),
   status: Schema.optional(Schema.Unknown),

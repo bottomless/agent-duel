@@ -1,6 +1,8 @@
 const fs = require("fs");
 const path = require("path");
 
+const { FuseV1Options, FuseVersion } = require("@electron/fuses");
+
 const { smokePackagedDesktopApp } = require("../e2e/packaged-app-smoke.js");
 
 const { installLinuxLauncher } = require("./linux-sandbox");
@@ -117,6 +119,9 @@ exports.default = async function afterPack(context) {
 
   pruneNativeModules(context.appOutDir, platform, arch);
 
+  // Before installLinuxLauncher, which moves the Electron binary to `<name>.bin`.
+  await flipElectronFuses(context);
+
   if (platform === "linux") {
     installLinuxLauncher(context.appOutDir, context.packager.executableName);
   }
@@ -131,6 +136,16 @@ exports.default = async function afterPack(context) {
     }
   }
 };
+
+// A release build refuses debuggers (src/features/debugging.ts); this fuse also stops `--inspect`
+// before any app code runs. RunAsNode stays on because the daemon and CLI run on this binary.
+async function flipElectronFuses(context) {
+  await context.packager.addElectronFuses(context, {
+    version: FuseVersion.V1,
+    resetAdHocDarwinSignature: true,
+    [FuseV1Options.EnableNodeCliInspectArguments]: false,
+  });
+}
 
 async function smokeUnpackedAppIfRequested(appOutDir) {
   if (process.env.PASEO_DESKTOP_SMOKE !== "1") {

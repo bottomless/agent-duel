@@ -2,6 +2,17 @@ import { i18n } from "@/i18n/i18next";
 
 export type AgentInputSubmitResult = "noop" | "queued" | "submitted" | "failed";
 
+/**
+ * A send refused for a reason the screen already shows, such as a battle's limit notice. The
+ * draft comes back with no error text, and nothing is logged.
+ */
+export class RefusalShownElsewhereError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "RefusalShownElsewhereError";
+  }
+}
+
 export interface AgentInputSubmitActionInput<TAttachment> {
   message: string;
   attachments: TAttachment[];
@@ -65,16 +76,19 @@ export async function submitAgentInput<TAttachment>(
     input.setIsProcessing(false);
     return "submitted";
   } catch (error) {
-    input.onSubmitError?.(error);
+    const shownElsewhere = error instanceof RefusalShownElsewhereError;
+    if (!shownElsewhere) input.onSubmitError?.(error);
     if (shouldClearOnSubmit) {
       input.setUserInput(trimmedMessage);
       input.setAttachments(attachments);
     }
-    input.setSendError(
-      error instanceof Error
-        ? error.message
-        : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
-    );
+    if (!shownElsewhere) {
+      input.setSendError(
+        error instanceof Error
+          ? error.message
+          : (input.failedToSendMessage ?? i18n.t("composer.errors.failedToSend")),
+      );
+    }
     input.setIsProcessing(false);
     return "failed";
   }

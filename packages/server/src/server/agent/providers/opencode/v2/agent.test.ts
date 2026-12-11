@@ -1267,6 +1267,40 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
+  test("ends a stopped turn whose session keeps working, and sends every Stop press", async () => {
+    const harness = new V2Harness();
+    harness.autoComplete = false;
+    let interruptions = 0;
+    // A session that a background job's result keeps waking never goes idle after Stop.
+    harness.interrupt = async () => {
+      interruptions += 1;
+      return { interrupted: true };
+    };
+    const client = new OpenCodeV2AgentClient({
+      logger: createTestLogger(),
+      runtime: harness.runtime,
+    });
+    const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      await session.startTurn("first");
+      await expect.poll(() => harness.prompts).toEqual(["first"]);
+      const first = session.interrupt();
+      await expect.poll(() => interruptions).toBe(1);
+      const second = session.interrupt();
+      await expect.poll(() => interruptions).toBe(2);
+      await Promise.all([first, second]);
+      expect(events.filter((event) => event.type === "turn_canceled")).toHaveLength(1);
+      harness.autoComplete = true;
+      harness.finishExecution("interrupted");
+      await session.startTurn("next");
+      await expect.poll(() => harness.prompts).toEqual(["first", "next"]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("refuses replacement work after a failed stop until Stop succeeds", async () => {
     const harness = new V2Harness();
     harness.autoComplete = false;
@@ -1704,7 +1738,7 @@ describe("OpenCode v2 session lifecycle", () => {
     }
   });
 
-  test("stops fast-polling during Stop after its bounded window when OpenCode stays active", async () => {
+  test("ends the turn and stops fast-polling when OpenCode stays active past the Stop limit", async () => {
     vi.useFakeTimers();
     const harness = new V2Harness();
     harness.autoComplete = false;
@@ -1726,22 +1760,17 @@ describe("OpenCode v2 session lifecycle", () => {
         await session.interrupt();
         settled = true;
       })();
-      // Exhaust the 80 x 25ms polling budget while OpenCode stays active.
-      await vi.advanceTimersByTimeAsync(2_100);
+      await vi.advanceTimersByTimeAsync(900);
       expect(settled).toBe(false);
-      const readsAfterBudget = harness.activeReads;
-      expect(readsAfterBudget).toBeGreaterThanOrEqual(80);
+      expect(harness.activeReads).toBeGreaterThanOrEqual(30);
 
-      // No further polling reads before the 5s recovery timer fires.
-      await vi.advanceTimersByTimeAsync(2_000);
-      expect(harness.activeReads).toBe(readsAfterBudget);
-
-      // Once OpenCode clears active, the recovery timer settles the pending Stop.
-      harness.finishExecution("interrupted", false);
-      await vi.advanceTimersByTimeAsync(3_000);
+      await vi.advanceTimersByTimeAsync(200);
       await stop;
-      expect(settled).toBe(true);
       expect(terminalEvents(events)).toEqual([expect.objectContaining({ type: "turn_canceled" })]);
+
+      const readsAfterLimit = harness.activeReads;
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(harness.activeReads - readsAfterLimit).toBeLessThanOrEqual(1);
     } finally {
       await session.close();
       vi.useRealTimers();

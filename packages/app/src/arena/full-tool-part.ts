@@ -3,7 +3,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useFetchQueries } from "@/data/query";
 import { arenaSizeErrorOr, isArenaSizeError } from "./chat-too-large";
-import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
+import type { InlinePathTarget } from "@/assistant-file-links/parse";
+import type { OpenFileDisposition } from "@/workspace/file-open";
 import type { ToastApi } from "@/components/toast-host";
 
 type UnknownRecord = Record<string, unknown>;
@@ -19,7 +20,12 @@ interface ArenaPartSource {
   client: DaemonClient | null;
   /** The chat's workspace, where the applied side's files are once its worktree is gone. */
   workspaceRoot?: string;
-  onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
+  /**
+   * Opens a path an answer links to. One opener serves every row, as `client` does. A side's links
+   * arrive absolute inside its worktree, which sits under the chat's workspace, so they open as a
+   * normal chat's do: a folder in the Files panel, a file in a tab.
+   */
+  openPath?: (target: InlinePathTarget, disposition: OpenFileDisposition) => void;
   toast?: ToastApi;
 }
 

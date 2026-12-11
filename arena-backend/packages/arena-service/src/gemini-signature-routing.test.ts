@@ -77,10 +77,15 @@ test("independent loops in one assignment follow their own signatures; a sibling
   ])
   expect(sent[3]?.messages).toEqual([{ role: "assistant", reasoning_details: [textWithSignature] }, tool])
   expect(sent[4]?.messages).toEqual([{ role: "assistant" }, tool])
-  // No single provider can serve both. Never send either signature to the other endpoint.
+  // No single provider accepts both. The newest signer's signatures go to it; the older ones are dropped.
   const mixed = await invoke({ messages: [first, second, tool] })
-  expect(mixed.status).toBe(400)
-  expect(sent).toHaveLength(5)
+  expect(mixed.status).toBe(200)
+  expect(sent[5]?.provider).toEqual({ ...routing, only: ["google-vertex/global"] })
+  expect(sent[5]?.messages).toEqual([
+    { role: "assistant" },
+    { role: "assistant", reasoning_details: [textWithSignature] },
+    tool,
+  ])
 })
 
 test.each([

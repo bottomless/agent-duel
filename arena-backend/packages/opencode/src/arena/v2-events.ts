@@ -135,7 +135,10 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
     const tools = new Map<string, Map<string, ContentPart>>()
     const allocations = new Map<string, Map<string, number>>()
     const toolTimes = new Map<string, number>()
-    const pendingNormalTurns = new Map<string, string>()
+    // Every message the inbox delivered to a session since its execution started. A turn's own
+    // prompt is not always the last: a background shell or subagent result, a changed-instructions
+    // notice or a steer can arrive mid-turn, and the turn's rating belongs to the prompt.
+    const pendingNormalTurns = new Map<string, Set<string>>()
 
     const keyFor = (session: string, message: string) => `${session}\u0000${message}`
 
@@ -254,7 +257,7 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
         const data = record(event.data) ? event.data : {}
         if (event.type === "session.inbox.enqueued" || event.type === "session.inbox.delivered") {
           const inboxID = stringField(data, "inboxID")
-          if (inboxID) pendingNormalTurns.set(id, inboxID)
+          if (inboxID) pendingNormalTurns.set(id, (pendingNormalTurns.get(id) ?? new Set()).add(inboxID))
         }
         // A steer waits in Core's inbox until a step boundary delivers it. Publish it as the user
         // message it becomes, under the same ID, so the thread can show it queued, and drop it when
@@ -282,12 +285,14 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
           event.type === "session.execution.failed" ||
           event.type === "session.execution.interrupted"
         ) {
-          const messageID = pendingNormalTurns.get(id)
-          if (messageID && arena) {
+          const delivered = pendingNormalTurns.get(id)
+          if (delivered && arena) {
             pendingNormalTurns.delete(id)
-            yield* arena
-              .recordNormalTurn({ sessionID: id as SessionID, messageID: messageID as MessageID })
-              .pipe(Effect.catch(() => Effect.void))
+            // Only a prompt Arena admitted has a rating; the rest return at once.
+            for (const messageID of delivered)
+              yield* arena
+                .recordNormalTurn({ sessionID: id as SessionID, messageID: messageID as MessageID })
+                .pipe(Effect.catch(() => Effect.void))
           }
         }
         // The projection has deleted the reverted messages by the time subscribers see the event.

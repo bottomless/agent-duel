@@ -293,7 +293,11 @@ describe("Arena v2 battle integration", () => {
         body: JSON.stringify({ target: "both", prompt: "One more question." }),
       })
       expect(blocked.ok).toBe(false)
-      expect(await blocked.text()).toContain("Vote to continue")
+      // The code lets the app show its limit notice instead of a failed send.
+      expect(await blocked.json()).toMatchObject({
+        name: "ArenaApiError",
+        data: { code: "battle_spend_limit", message: expect.stringContaining("Vote to continue") },
+      })
     }
     // A first turn has no warm pair, so both sides are cold. Each must run its first step in its own
     // worktree: Core gives tools, the shell, and child agents the session's location at that step.
@@ -356,7 +360,10 @@ describe("Arena v2 battle integration", () => {
       expect(current.turn).toMatchObject({ state: "awaiting_vote", spendingLimit: "battle_follow_up_limit" })
       const blocked = await reply()
       expect(blocked.ok).toBe(false)
-      expect(await blocked.text()).toContain("Vote to continue")
+      expect(await blocked.json()).toMatchObject({
+        name: "ArenaApiError",
+        data: { code: "battle_follow_up_limit", message: expect.stringContaining("Vote to continue") },
+      })
     }
     const voted = await request(`/arena/turns/${turnID}/vote`, {
       method: "POST",
