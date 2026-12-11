@@ -107,6 +107,7 @@ import {
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
 import { startCrashReporting } from "./crash-reports.js";
+import { clearGraphicsCrashes, graphicsStart } from "./features/graphics-acceleration.js";
 import { registerBrowserAutomationIpc } from "./features/browser-automation/ipc.js";
 import { BrowserKeyboard } from "./features/browser-keyboard/index.js";
 import { installAppUpdateOnQuit } from "./features/auto-updater.js";
@@ -369,6 +370,13 @@ if (electronFlags) {
   log.info("[electron-flags]", electronFlags);
 }
 refuseDebuggersInRelease();
+
+// Must run before app.whenReady(), and after userData has its final path.
+const graphics = graphicsStart(app.getPath("userData"));
+if (graphics !== "accelerated") {
+  app.disableHardwareAcceleration();
+  log.warn(`[graphics] acceleration is off: ${graphics}`);
+}
 
 if (process.platform === "linux") {
   // Keep the desktop/dock identity independent of the wrapped Electron filename.
@@ -963,6 +971,18 @@ async function bootstrap(): Promise<void> {
 
   await app.whenReady();
   startCrashReporting();
+  if (graphics !== "accelerated") {
+    try {
+      // Saved as the setting, so Settings shows it off and turning it on again is the user's choice.
+      if (graphics === "crashed") {
+        await getDesktopSettingsStore().patch({ hardwareAcceleration: false });
+      }
+      // Turning it on again starts without the crashes that led here.
+      clearGraphicsCrashes(app.getPath("userData"));
+    } catch (error) {
+      log.warn("[graphics] could not save the fallback", error);
+    }
+  }
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, (request) => {

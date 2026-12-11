@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -9,6 +9,8 @@ import type { AppReleaseChannel } from "../features/auto-updater.js";
 
 export interface DesktopSettings {
   releaseChannel: AppReleaseChannel;
+  /** Whether Chromium draws with the GPU. Read at start, so a change needs a restart. */
+  hardwareAcceleration: boolean;
   notifications: {
     agentFinished: boolean;
     battleReady: boolean;
@@ -22,6 +24,7 @@ export interface DesktopSettings {
 
 interface DesktopSettingsPatch {
   releaseChannel?: AppReleaseChannel;
+  hardwareAcceleration?: boolean;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
 }
@@ -34,6 +37,7 @@ export interface DesktopSettingsStore {
 
 export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   releaseChannel: "stable",
+  hardwareAcceleration: true,
   notifications: {
     agentFinished: true,
     battleReady: true,
@@ -67,6 +71,7 @@ const DaemonSchema = z
 const DesktopSettingsSchema = z
   .looseObject({
     releaseChannel: ReleaseChannelSchema.catch(DEFAULT_DESKTOP_SETTINGS.releaseChannel),
+    hardwareAcceleration: z.boolean().catch(DEFAULT_DESKTOP_SETTINGS.hardwareAcceleration),
     notifications: NotificationsSchema,
     daemon: DaemonSchema,
   })
@@ -113,6 +118,7 @@ function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 function buildDefaultSettings(): StoredDesktopSettings {
   return {
     releaseChannel: DEFAULT_DESKTOP_SETTINGS.releaseChannel,
+    hardwareAcceleration: DEFAULT_DESKTOP_SETTINGS.hardwareAcceleration,
     notifications: { ...DEFAULT_DESKTOP_SETTINGS.notifications },
     daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon },
   };
@@ -132,6 +138,7 @@ function buildDefaultDocument(): PersistedDesktopSettingsDocument {
 function toDesktopSettings(stored: StoredDesktopSettings): DesktopSettings {
   return {
     releaseChannel: stored.releaseChannel,
+    hardwareAcceleration: stored.hardwareAcceleration,
     notifications: {
       agentFinished: stored.notifications.agentFinished,
       battleReady: stored.notifications.battleReady,
@@ -154,6 +161,9 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
   if (releaseChannel) {
     patch.releaseChannel = releaseChannel;
   }
+
+  const hardwareAcceleration = coerceBoolean(input.hardwareAcceleration);
+  if (hardwareAcceleration !== null) patch.hardwareAcceleration = hardwareAcceleration;
 
   if (isRecord(input.notifications)) {
     const notifications: Partial<DesktopSettings["notifications"]> = {};
@@ -210,6 +220,7 @@ function mergeDesktopSettings(
   return {
     ...current,
     releaseChannel: patch.releaseChannel ?? current.releaseChannel,
+    hardwareAcceleration: patch.hardwareAcceleration ?? current.hardwareAcceleration,
     notifications: { ...current.notifications, ...patch.notifications },
     daemon: { ...current.daemon, ...patch.daemon },
   };
@@ -245,6 +256,16 @@ function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
  */
 export function desktopSettingsFileExists(userDataPath: string): boolean {
   return existsSync(path.join(userDataPath, DESKTOP_SETTINGS_FILENAME));
+}
+
+/** The saved graphics choice, read synchronously because Chromium needs it before the app is ready. */
+export function readHardwareAcceleration(userDataPath: string): boolean {
+  try {
+    const raw = readFileSync(path.join(userDataPath, DESKTOP_SETTINGS_FILENAME), "utf8");
+    return coerceDocument(JSON.parse(raw)).settings.hardwareAcceleration;
+  } catch {
+    return DEFAULT_DESKTOP_SETTINGS.hardwareAcceleration;
+  }
 }
 
 export function createDesktopSettingsStore({

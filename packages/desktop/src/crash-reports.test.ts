@@ -2,7 +2,8 @@ import path from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
-  app: { getVersion: () => "merge-test", on: vi.fn() },
+  app: { getVersion: () => "merge-test", getPath: () => "/tmp/arena-merge-user", on: vi.fn() },
+  graphicsCrash: vi.fn(),
   record: vi.fn(),
   release: vi.fn(),
   sessionEnding: vi.fn(),
@@ -30,8 +31,12 @@ vi.mock("./crash-report-electron.js", () => ({
   startElectronStateSampling: vi.fn(),
 }));
 
+vi.mock("./features/graphics-acceleration.js", () => ({
+  recordGraphicsCrash: mocks.graphicsCrash,
+}));
+
 import { startCrashReporting } from "./crash-reports.js";
-import { noteGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
+import { noteGpuRestart, noteGpuRestartsFailed } from "./window/compositor-watchdog/gpu-restart.js";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
@@ -43,6 +48,7 @@ beforeEach(() => {
   mocks.release.mockClear();
   mocks.sessionEnding.mockClear();
   mocks.warn.mockClear();
+  mocks.graphicsCrash.mockClear();
 });
 
 afterEach(() => {
@@ -279,4 +285,30 @@ test("on macOS a child process's exit reads as the signal or the code in Electro
   } finally {
     on.mockRestore();
   }
+});
+
+test("only a GPU process that ended on its own counts toward turning acceleration off", () => {
+  // Past any watchdog restart an earlier case announced.
+  vi.useFakeTimers({ now: Date.now() + 60_000 });
+  startCrashReporting();
+  const childGone = appListener("child-process-gone");
+  childGone({}, { type: "GPU", reason: "killed", exitCode: 9 });
+  childGone({}, { type: "Utility", reason: "crashed", exitCode: 1 });
+  expect(mocks.graphicsCrash).not.toHaveBeenCalled();
+  childGone({}, { type: "GPU", reason: "crashed", exitCode: 34 });
+  expect(mocks.graphicsCrash).toHaveBeenCalledExactlyOnceWith("/tmp/arena-merge-user");
+});
+
+test("a window the GPU restarts did not bring back is reported", () => {
+  startCrashReporting();
+  noteGpuRestartsFailed(3);
+  expect(mocks.record).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      crash: expect.objectContaining({
+        process: "window",
+        message:
+          "A window stopped drawing, and restarting the GPU process 3 times did not bring it back",
+      }),
+    }),
+  );
 });
