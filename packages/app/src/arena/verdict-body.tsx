@@ -170,5 +170,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   more: {
     flexDirection: "row",
+    justifyContent: "center",
   },
 }));
