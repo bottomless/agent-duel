@@ -1,7 +1,11 @@
 import os from "node:os";
 import { app } from "electron";
 import { z } from "zod";
-import { formatBytes, formatDuration, type CrashReportSection } from "@getpaseo/server";
+import {
+  formatBytes,
+  formatDuration,
+  type CrashReportSection,
+} from "@getpaseo/server/crash-reports";
 
 // What Electron knows that the daemon cannot: Windows' commit charge, the memory of each Chromium
 // process, and the GPU. A dead process's memory is gone by the time its exit is reported, so the
