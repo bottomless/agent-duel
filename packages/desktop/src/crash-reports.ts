@@ -11,7 +11,7 @@ import {
   releaseRunningMarker,
   resolvePaseoHome,
   startSystemStateSampling,
-} from "@getpaseo/server";
+} from "@getpaseo/server/crash-reports";
 import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
 import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
 
