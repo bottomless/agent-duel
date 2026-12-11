@@ -1,7 +1,7 @@
 import pino from "pino";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
-import { describe, expect, test, vi } from "vitest";
+import { beforeAll, describe, expect, test, vi } from "vitest";
 import type {
   ProviderEvent,
   ProviderRegistration,
@@ -27,6 +27,9 @@ import {
   type ProviderSnapshotManagerOptions,
 } from "./provider-snapshot-manager.js";
 import { OpenCodeAgentClient } from "./providers/opencode-agent.js";
+import { loadAllProviderClientModules } from "./provider-clients.js";
+
+beforeAll(loadAllProviderClientModules);
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -1100,6 +1103,7 @@ describe("ProviderSnapshotManager public surface", () => {
     });
     try {
       const diagnosticRequest = manager.getProviderDiagnostic("codex");
+      await vi.advanceTimersByTimeAsync(0);
       expect(diagnosticStarted).toBe(true);
 
       const diagnosticOrBlocked = Promise.race([

@@ -395,19 +395,19 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
 
 ### 3. Add the factory to the provider registry
 
-In `packages/server/src/server/agent/provider-registry.ts`, import your class and add a factory entry to `PROVIDER_CLIENT_FACTORIES`:
+Add your module to `CLIENT_MODULES` in `packages/server/src/server/agent/provider-clients.ts`. It
+loads when the provider is enabled, not when the daemon starts, so nothing the daemon loads at startup
+may import it:
 
 ```ts
-import { MyProviderACPAgentClient } from "./providers/my-provider-agent.js";
+  "my-provider": () => import("./providers/my-provider-agent.js"),
+```
 
-const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
-  // ... existing factories ...
+Then add a factory entry to `PROVIDER_CLIENT_FACTORIES` in `provider-registry.ts`:
+
+```ts
   "my-provider": (logger, runtimeSettings) =>
-    new MyProviderACPAgentClient({
-      logger,
-      runtimeSettings,
-    }),
-};
+    new (providerClientModule("my-provider").MyProviderACPAgentClient)({ logger, runtimeSettings }),
 ```
 
 The factory is invoked with `(logger, runtimeSettings, options)`; `options.workspaceGitService` is also available if you need it (see the `codex` factory for an example). The registry already passes the per-provider runtime settings slice through, so you don't index into the map yourself.

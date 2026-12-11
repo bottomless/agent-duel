@@ -13,6 +13,10 @@ export function attachMutableProviderConfigOwner(options: {
 }): () => void {
   let commitPendingProviderChange: (() => void) | null = null;
 
+  const unsubscribePrepare = options.store.onPrepare(async (config, previous) => {
+    if (equal(config.providers, previous.providers)) return;
+    await options.providerSnapshotManager.loadConfiguredProviders(config.providers);
+  });
   const unsubscribeApply = options.store.onApply((config, previous, details) => {
     if (equal(config.providers, previous.providers)) return () => undefined;
 
@@ -45,6 +49,7 @@ export function attachMutableProviderConfigOwner(options: {
   });
 
   return () => {
+    unsubscribePrepare();
     unsubscribeApply();
     unsubscribeChange();
   };
