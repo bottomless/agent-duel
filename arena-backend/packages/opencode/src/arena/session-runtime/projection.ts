@@ -13,6 +13,7 @@ import { DateTime } from "effect"
 import { BATTLE_RESUME_MESSAGE_PREFIX } from "../resume-note"
 import type { ArenaPart, ArenaToolState, ArenaTranscriptEntry, ArenaTranscript } from "./schema"
 import { ArenaResponseRecovery } from "../response-recovery"
+import { splitMessage } from "./message-attachments"
 
 type CanonicalMessage = SessionMessage.Info
 
@@ -220,7 +221,7 @@ const userEntry = (
   model: Model.Ref | undefined,
   agent: Agent.ID | undefined,
 ): ArenaTranscriptEntry => {
-  const text = message.text
+  const { words, attachments } = splitMessage(message.text, message.metadata)
   const wireModel = model
     ? {
         providerID: model.providerID,
@@ -244,18 +245,25 @@ const userEntry = (
       ? { system: message.metadata.arenaSystem }
       : {}),
   }
+  const files = message.type === "user" ? (message.files ?? []) : []
   const parts: ArenaPart[] = [
     {
       id: partID(message.id, 0),
       sessionID: wireSessionID(sessionID),
       messageID: wireMessageID(message.id),
       type: "text",
-      text,
+      text: words,
       ...(message.type === "synthetic" ? { synthetic: true } : {}),
     },
+    ...files.map((file, index) => canonicalFile(info.sessionID, message.id, file, index + 1)),
+    ...attachments.map((attachment, index) => ({
+      id: partID(message.id, files.length + 1 + index),
+      sessionID: wireSessionID(sessionID),
+      messageID: wireMessageID(message.id),
+      type: "text" as const,
+      ...attachment,
+    })),
   ]
-  if (message.type === "user" && message.files)
-    parts.push(...message.files.map((file, index) => canonicalFile(info.sessionID, message.id, file, index + 1)))
   return { info, parts }
 }
 

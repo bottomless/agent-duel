@@ -28,9 +28,20 @@ interface DeferredUpdateQuit {
   resolve(): void;
 }
 
+/** What the user chose when quitting while an agent or a battle side was working. */
+export type RunningWorkQuitChoice = "keep-running" | "stop";
+
+/**
+ * What quit did with the daemon: stopped it, kept it because the user chose to keep its work
+ * running, or left it because it is not the desktop's to stop or the settings keep it running.
+ */
+export type DaemonQuitOutcome = "stopped" | "kept" | "left";
+
 export interface StopOnQuitDeps {
   settingsStore: Pick<DesktopSettingsStore, "get">;
   isDesktopManagedDaemonRunning: () => boolean;
+  hasRunningWork: () => boolean;
+  askAboutRunningWork: () => Promise<RunningWorkQuitChoice>;
   stopDaemon: () => Promise<unknown>;
   showShutdownFeedback: () => void;
 }
@@ -56,21 +67,30 @@ export function shouldStopDesktopManagedDaemonOnQuit(settings: QuitLifecycleSett
   return !settings.daemon.keepRunningAfterQuit;
 }
 
+/**
+ * Stopping the daemon interrupts every agent and battle side it runs, so quit asks first while any
+ * is working. A kept daemon finishes that work, and the next launch takes it over
+ * (`startDaemon` in `daemon-manager.ts`).
+ */
 export async function stopDesktopManagedDaemonOnQuitIfNeeded(
   deps: StopOnQuitDeps,
-): Promise<boolean> {
+): Promise<DaemonQuitOutcome> {
   const settings = await deps.settingsStore.get();
   if (!shouldStopDesktopManagedDaemonOnQuit(settings)) {
-    return false;
+    return "left";
   }
 
   if (!deps.isDesktopManagedDaemonRunning()) {
-    return false;
+    return "left";
+  }
+
+  if (deps.hasRunningWork() && (await deps.askAboutRunningWork()) === "keep-running") {
+    return "kept";
   }
 
   deps.showShutdownFeedback();
   await deps.stopDaemon();
-  return true;
+  return "stopped";
 }
 
 function waitForUpdateDeadline(signal: AbortSignal): Promise<boolean> {
@@ -102,7 +122,7 @@ export function createQuitLifecycle({
 }: {
   app: BeforeQuitApp;
   closeTransportSessions: () => void;
-  stopDesktopManagedDaemonIfNeeded: () => Promise<boolean>;
+  stopDesktopManagedDaemonIfNeeded: () => Promise<DaemonQuitOutcome>;
   installAppUpdateOnQuit: (signal: AbortSignal) => Promise<boolean>;
   createUpdateDeadlineSignal: () => AbortSignal;
   onStopError: (error: unknown) => void;
@@ -128,10 +148,19 @@ export function createQuitLifecycle({
     event.preventDefault();
 
     void (async () => {
+      let outcome: DaemonQuitOutcome = "left";
       try {
-        await stopDesktopManagedDaemonIfNeeded();
+        outcome = await stopDesktopManagedDaemonIfNeeded();
       } catch (error) {
         onStopError(error);
+      }
+
+      // Installing an update stops the daemon (on Windows before the installer, elsewhere when the
+      // new version starts), which would interrupt the work the user just kept running. The update
+      // installs on a later quit.
+      if (outcome === "kept") {
+        app.exit(0);
+        return;
       }
 
       const signal = createUpdateDeadlineSignal();
