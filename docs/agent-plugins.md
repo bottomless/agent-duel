@@ -147,7 +147,7 @@ folder itself, because the engine's watch is on the folder.
   it for the child.
 - `${CLAUDE_PLUGIN_ROOT}/x` becomes `./x` on import, which is right for repackaging a plugin and
   wrong for running it. The builder anchors those paths at the install folder.
-- rulesync pins its own zod. The root `overrides` keep the workspace on zod 4.4.3, because 4.6
-  breaks the protocol's message type inference, and give rulesync its own copy.
+- rulesync pins its own zod. The root `overrides` keep the workspace on that same version, so there
+  is one copy.
 - Bump `IMPORT_FORMAT` in `import/build.ts` whenever a build's output changes, or existing imports
   stay as the old daemon wrote them.
