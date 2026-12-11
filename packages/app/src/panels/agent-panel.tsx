@@ -1455,6 +1455,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         failed={showHistorySyncError}
         isRetrying={isRetryingHistorySync}
         onRetry={retryTimelineSync}
+        bottomInset={decisionPillHeight}
       />
     </View>
   );
@@ -1560,6 +1561,7 @@ function ChatHistorySyncError({
   failed,
   isRetrying,
   onRetry,
+  bottomInset,
 }: {
   serverId: string;
   agentId: string;
@@ -1567,6 +1569,7 @@ function ChatHistorySyncError({
   failed: boolean;
   isRetrying: boolean;
   onRetry: () => void;
+  bottomInset: number;
 }) {
   const loopbackHidesError = useArenaLoopbackHidesHistoryError({
     serverId,
@@ -1575,19 +1578,27 @@ function ChatHistorySyncError({
     retryHistory: onRetry,
   });
   if (!failed || loopbackHidesError) return null;
-  return <TimelineSyncErrorCallout isRetrying={isRetrying} onRetry={onRetry} />;
+  return (
+    <TimelineSyncErrorCallout isRetrying={isRetrying} onRetry={onRetry} bottomInset={bottomInset} />
+  );
 }
 
+/**
+ * The battle's decision pill floats over the space just above the composer, where this callout
+ * sits, so `bottomInset` (the pill's height) lifts the callout clear of it.
+ */
 function TimelineSyncErrorCallout({
   isRetrying,
   onRetry,
+  bottomInset,
 }: {
   isRetrying: boolean;
   onRetry: () => void;
+  bottomInset: number;
 }) {
   const { t } = useTranslation();
   return (
-    <View style={styles.timelineSyncCalloutRail}>
+    <View style={[styles.timelineSyncCalloutRail, { marginBottom: bottomInset }]}>
       <View style={styles.timelineSyncCalloutContent}>
         <View style={styles.timelineSyncCallout} testID="agent-timeline-sync-error">
           <Text style={styles.timelineSyncCalloutText}>
