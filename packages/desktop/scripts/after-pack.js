@@ -77,6 +77,16 @@ function pruneSharpLibvips(nodeModules, platform, arch) {
   }
 }
 
+/** The macOS speech library ships twice, 35 MB each. Everything links the copy whose name has a version. */
+function pruneDuplicateOnnxRuntime(nodeModules, platform, arch) {
+  const directory = path.join(nodeModules, `sherpa-onnx-${platform}-${arch}`);
+  if (platform !== "darwin" || !fs.existsSync(directory)) return;
+  const versioned = fs
+    .readdirSync(directory)
+    .some((entry) => /^libonnxruntime\.\d[\d.]*\.dylib$/.test(entry));
+  if (versioned) rmSafe(path.join(directory, "libonnxruntime.dylib"));
+}
+
 function pruneNativeModules(appOutDir, platform, arch) {
   const resourcesDir =
     platform === "darwin"
@@ -91,6 +101,7 @@ function pruneNativeModules(appOutDir, platform, arch) {
   pruneClaudeAgentSdk(nodeModules, platform, arch);
   pruneNodePty(nodeModules, platform, arch);
   pruneSharpLibvips(nodeModules, platform, arch);
+  pruneDuplicateOnnxRuntime(nodeModules, platform, arch);
 
   const after = dirSizeSync(nodeModules);
   const savedMB = ((before - after) / 1024 / 1024).toFixed(1);

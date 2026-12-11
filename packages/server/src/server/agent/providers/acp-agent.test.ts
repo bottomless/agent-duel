@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   AgentSideConnection,
   ClientSideConnection,
@@ -59,6 +59,7 @@ import type {
   ProviderRefreshContext,
 } from "../agent-sdk-types.js";
 import { buildProviderRegistry } from "../provider-registry.js";
+import { loadAllProviderClientModules } from "../provider-clients.js";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { buildStringCommandShellInvocation } from "../../../utils/string-command-shell.js";
 import { asInternals } from "../../test-utils/class-mocks.js";
@@ -5093,6 +5094,8 @@ describe("ACP idle runtime cleanup", () => {
 });
 
 describe("custom ACP provider with configured models", () => {
+  beforeAll(loadAllProviderClientModules);
+
   let dir: string;
   let agentScript: string;
   let session: AgentSession | null = null;

@@ -106,6 +106,7 @@ const run = (id: Environment.ID, workspaceID?: Workspace.ID) =>
           Effect.succeed({
             get: () => undefined,
             list: () => [],
+            forgetFinished: () => Effect.void,
             create: (input) =>
               Effect.sync(() => daemonCommands.push(input.info.command)).pipe(
                 Effect.andThen(Effect.fail(new PersistentPty.UnavailableError({ message: "recording only" }))),

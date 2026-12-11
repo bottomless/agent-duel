@@ -18,7 +18,7 @@ vi.mock("electron", () => ({
     on: mocks.on,
   },
 }));
-vi.mock("@getpaseo/server", () => ({
+vi.mock("@getpaseo/server/crash-reports", () => ({
   formatBytes: (bytes: number) => `${bytes / 1024 ** 2} MiB`,
   formatDuration: (seconds: number) => `${seconds}s`,
 }));

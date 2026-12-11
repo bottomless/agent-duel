@@ -1,5 +1,4 @@
 import { createElement, type ComponentType, type ReactElement } from "react";
-import * as LucideIcons from "lucide-react-native";
 import type { LucideIcon } from "lucide-react-native";
 import {
   findSvgIconProblem,
@@ -10,6 +9,7 @@ import {
 import type { PluginIcon } from "@getpaseo/plugin/client";
 import type { IconProps } from "@getpaseo/plugin/client/ui";
 import { SvgIcon } from "@/components/provider-icons";
+import { allLucideIcons } from "./all-lucide-icons";
 
 /** Host surfaces may thin a Lucide stroke; SVG and plugin components ignore it. */
 type HostIconProps = PluginIconProps & { strokeWidth?: number };
@@ -20,8 +20,9 @@ const lucideIconComponents = new Map<string, HostIcon>();
 const svgIconComponents = new Map<string, HostIcon>();
 
 function findLucideIcon(name: string): LucideIcon | null {
-  const candidate = Reflect.get(LucideIcons, name);
-  if (candidate === LucideIcons.Icon || candidate === LucideIcons.createLucideIcon) return null;
+  const icons = allLucideIcons();
+  const candidate = Reflect.get(icons, name);
+  if (candidate === icons.Icon || candidate === icons.createLucideIcon) return null;
   return isComponent(candidate) ? (candidate as LucideIcon) : null;
 }
 

@@ -486,7 +486,9 @@ export function routeOptions(options: ServerOptions): ServerOptions {
     // Arena supplies its two opaque models through the Arena provider. Avoid the
     // upstream models.dev fetch, which adds latency and can fail before the daemon
     // reaches its authenticated native boundary. Explicit test/CLI options may opt in.
-    models: { fetch: false, ...options.models },
+    // Skip the bundled copy too: Arena removes every provider it lists, and the parsed
+    // list stays in memory for the engine's life.
+    models: { fetch: false, snapshot: false, ...options.models },
     // OpenCode 2.3 falls back to CLAUDE.md in a directory without an AGENTS.md and to
     // ~/.claude/CLAUDE.md without a global AGENTS.md. With imports, the user's switches decide
     // whether a project's or their own files load (`config/imported-setup.ts` in core); without

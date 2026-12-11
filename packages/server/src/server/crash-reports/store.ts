@@ -21,7 +21,7 @@ import {
   feedbackLogLineMaximumLength,
   feedbackLogTailMaximumLines,
   type CrashReport,
-} from "@getpaseo/protocol/feedback/schemas";
+} from "@getpaseo/protocol/feedback/crash-report";
 import { describeSystemState } from "./system-state.js";
 
 // Crash reports are written synchronously where the crash happens, often in a process about to

@@ -374,6 +374,26 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("forgets finished commands at once when asked, keeping their files and the running ones", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const running = yield* shell.create({ shell: "/bin/sh", command: "sleep 60" })
+          const finished = yield* shell.create({ shell: "/bin/sh", command: "echo done" })
+          env.daemon.output(2, "done\n")
+          env.daemon.exit(2, 0)
+          yield* shell.wait(finished.id)
+          yield* shell.forgetFinished()
+          expect(env.daemon.processes.map((process) => process.id)).toEqual([1])
+          expect(yield* shell.get(finished.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+          expect(existsSync(finished.file)).toBe(true)
+          expect((yield* shell.get(running.id)).status).toBe("running")
+        }),
+      )
+    }),
+  )
+
   it.live("takes its commands back after a restart and leaves other Locations' alone", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()

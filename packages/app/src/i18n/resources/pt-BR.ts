@@ -206,6 +206,7 @@ export const ptBR: TranslationResources = {
     diskFullDetail:
       "O Agent Duel não consegue salvar esta batalha até que o disco tenha espaço. Libere algum espaço, por exemplo com Liberar em Configurações, e ela termina sozinha.",
     lowDisk: "Pouco espaço em disco",
+    lowMemory: "Pouca memória",
     lowDiskDetail:
       "Esta batalha precisa de cerca de {{needed}} livres e o disco tem {{free}}. Se o disco encher, a batalha espera por espaço em vez de falhar.",
     mergeConflicts: "Alguns arquivos têm conflitos de mesclagem",
