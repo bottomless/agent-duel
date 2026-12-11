@@ -15,7 +15,7 @@ vi.mock("electron-log/main", () => ({
     warn: mocks.warn,
   },
 }));
-vi.mock("@getpaseo/server", () => ({
+vi.mock("@getpaseo/server/crash-reports", () => ({
   resolvePaseoHome: () => "/tmp/arena-merge-desktop",
   claimRunningMarker: () => null,
   describeError: (error: Error) => error.message,
