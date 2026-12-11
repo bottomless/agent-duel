@@ -637,6 +637,7 @@ describe("loadSettingsFromStorage", () => {
       isElectron: true,
       settings: {
         releaseChannel: "beta",
+        hardwareAcceleration: true,
         notifications: { agentFinished: true, battleReady: true, playSound: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
       },

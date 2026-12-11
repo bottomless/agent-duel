@@ -3207,6 +3207,13 @@ export const ar: TranslationResources = {
     },
     general: {
       title: "عام",
+      graphics: {
+        title: "الرسومات",
+        label: "تسريع الرسومات",
+        description:
+          "أوقفه إذا كانت النافذة تومض أو تتجمد أو تصبح فارغة. يتوقف تلقائيًا بعد أعطال رسومات متكررة.",
+        restart: "أعد تشغيل Agent Duel لتطبيق التغيير.",
+      },
       openRouterKey: {
         title: "مفتاح OpenRouter",
         configured: "تمت إضافة المفتاح",

@@ -6,6 +6,7 @@ import {
   formatDuration,
   type CrashReportSection,
 } from "@getpaseo/server/crash-reports";
+import { describeGpuRestarts } from "./window/compositor-watchdog/gpu-restart.js";
 
 // What Electron knows that the daemon cannot: Windows' commit charge, the memory of each Chromium
 // process, and the GPU. A dead process's memory is gone by the time its exit is reported, so the
@@ -185,6 +186,7 @@ export function describeElectronState(now = Date.now()): CrashReportSection {
           : null,
       ),
       ...gpuLines,
+      ...attempt(() => describeGpuRestarts(now)),
       ...attempt(() =>
         gpuHasReported() ? describeGpuFeatures() : "gpu features: not reported yet",
       ),
