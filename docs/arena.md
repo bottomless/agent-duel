@@ -1657,8 +1657,10 @@ field. Each layer has its own file:
   ends on plain-text tool results with a bare 400 `INVALID_ARGUMENT`, and accepts the same text in
   an object. On that exact refusal the proxy wraps each plain-text result in the pending tool batch
   as `{"output": …}` and sends the request once more, before anything reaches the desktop
-  (`arena-service/src/gemini-tool-results.ts`). It can follow a file-input retry; each fix runs at
-  most once. Other tool-result errors do not get this retry.
+  (`arena-service/src/gemini-request-retry.ts`). AI Studio also rejects a request that ends in an
+  assistant answer. On that refusal the proxy keeps the answer and its signed reasoning and adds a
+  user continuation to the outgoing request. An assistant with pending tool calls still needs its
+  tool results. Either correction can follow a file-input retry and runs at most once.
   Resolution disables further routing without deleting the assignment.
 - **Keep-alive** (`arena/keep-alive.ts`) — preserve Anthropic's five-minute prompt cache during long
   tool, permission and child-agent waits by pinging waiting sessions every four minutes, for at most

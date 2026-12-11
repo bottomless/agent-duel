@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { geminiToolResultRetry } from "./gemini-tool-results"
+import { geminiRequestRetry } from "./gemini-request-retry"
 
 const providerError = {
   error: { code: 400, status: "INVALID_ARGUMENT", message: "Request contains an invalid argument." },
@@ -49,7 +49,7 @@ describe("Gemini tool-result retry", () => {
     }
     const snapshot = structuredClone(input)
     const response = Response.json(errorBody, { status: 400 })
-    const retry = await geminiToolResultRetry(input, response)
+    const retry = await geminiRequestRetry(input, response)
     expect(retry?.request).toEqual({
       ...input,
       messages: [...history, { ...tool, content: JSON.stringify({ output: tool.content }) }, ...untouched],
@@ -57,7 +57,7 @@ describe("Gemini tool-result retry", () => {
     expect(input).toEqual(snapshot)
     expect(await response.json()).toEqual(errorBody)
     // The transformed batch is already JSON, so it cannot be wrapped a second time.
-    expect(await geminiToolResultRetry(retry!.request, Response.json(errorBody, { status: 400 }))).toBeUndefined()
+    expect(await geminiRequestRetry(retry!.request, Response.json(errorBody, { status: 400 }))).toBeUndefined()
   })
 
   test.each([
@@ -113,7 +113,7 @@ describe("Gemini tool-result retry", () => {
   ])("does not change handling of $label", async ({ status, body, model }) => {
     const response = Response.json(body, { status })
     expect(
-      await geminiToolResultRetry({ model, messages: [{ role: "tool", content: "output" }] }, response),
+      await geminiRequestRetry({ model, messages: [{ role: "tool", content: "output" }] }, response),
     ).toBeUndefined()
     expect(await response.json()).toEqual(body)
   })
@@ -127,6 +127,53 @@ describe("Gemini tool-result retry", () => {
     [{ role: "tool", content: '{"output":"already JSON"}' }],
     [{ role: "tool", content: [{ type: "text", text: "error" }] }],
   ])("does not retry when the final batch has no eligible text: %j", async (...messages) => {
-    expect(await geminiToolResultRetry({ model, messages }, Response.json(errorBody, { status: 400 }))).toBeUndefined()
+    expect(await geminiRequestRetry({ model, messages }, Response.json(errorBody, { status: 400 }))).toBeUndefined()
+  })
+})
+
+describe("Gemini assistant-prefill refusal", () => {
+  const upstream = {
+    error: { code: 400, status: "INVALID_ARGUMENT", message: "Requests ending with a model turn are not supported." },
+  }
+  const refusal = () =>
+    Response.json(
+      {
+        error: {
+          code: 400,
+          metadata: {
+            provider_name: "Google AI Studio",
+            raw:
+              "This Gemini model does not support assistant prefill: the last message must be a user or tool message, not an assistant message. Upstream error: " +
+              JSON.stringify(upstream),
+          },
+        },
+      },
+      { status: 400 },
+    )
+
+  test("continues the rejected assistant turn without changing history or signatures", async () => {
+    const input = {
+      model,
+      messages: [
+        { role: "user", content: "Review the file" },
+        {
+          role: "assistant",
+          content: "First finding",
+          reasoning_details: [{ type: "reasoning.encrypted", data: "opaque" }],
+        },
+      ],
+    }
+    const original = structuredClone(input)
+    const retry = await geminiRequestRetry(input, refusal())
+    expect(retry?.request.messages).toEqual([
+      ...original.messages,
+      { role: "user", content: "Continue the previous response." },
+    ])
+    expect(input).toEqual(original)
+    expect(await geminiRequestRetry(retry!.request, refusal())).toBeUndefined()
+  })
+  test("never asks the model to continue over a pending tool call", async () => {
+    const input = { model, messages: [{ role: "assistant", content: "I'll check", tool_calls: [{ id: "pending" }] }] }
+    expect(await geminiRequestRetry(input, refusal())).toBeUndefined()
   })
 })
