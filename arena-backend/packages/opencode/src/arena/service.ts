@@ -11637,13 +11637,9 @@ export const layer: Layer.Layer<
               const runs = yield* ensureArchives(store, turn)
               const winner = runs.find((run) => run.side === turn.appliedSide)
               if (!winner) return yield* Effect.fail(new Error("Arena recovery could not find the selected run"))
-              // The rest stops the loser, reads Git and prepares the next warm pair. In the background,
-              // as after a vote: recovery gates every call.
-              yield* applyInBackground(
-                store,
-                turn,
+              const finish = (found: typeof runs, selected: NonNullable<typeof winner>) =>
                 Effect.gen(function* () {
-                  const loser = yield* retainWinnerAndStopLoser(store, chat, turn, winner, runs)
+                  const loser = yield* retainWinnerAndStopLoser(store, chat, turn, selected, found)
                   const messages = yield* sessions
                     .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                     .pipe(Effect.mapError(error))
@@ -11663,9 +11659,45 @@ export const layer: Layer.Layer<
                       completedAt: new Date(),
                     }),
                   )
-                  if (loser) yield* removeLoserWorktree(store, chat, turn, loser)
-                  const refreshedTurn = yield* promise(() => store.turn(turn._id))
-                  if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
+                  return loser
+                })
+              // The rest stops the loser, reads Git and prepares the next warm pair. In the background,
+              // as after a vote: recovery gates every call.
+              yield* applyInBackground(
+                store,
+                turn,
+                Effect.gen(function* () {
+                  // Until the turn completes, a cleanup that fails (the project folder moved away while
+                  // it ran) is tried again, as a failed worktree removal is. The turn has no failed state
+                  // to offer a Retry from, so it waited for a restart even once the folder was back.
+                  let delay = failedCleanupRetryMs()
+                  let attempt = finish(runs, winner)
+                  while (true) {
+                    const finished = yield* Effect.exit(attempt)
+                    if (Exit.isSuccess(finished)) {
+                      if (finished.value) yield* removeLoserWorktree(store, chat, turn, finished.value)
+                      const refreshedTurn = yield* promise(() => store.turn(turn._id))
+                      if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
+                      return
+                    }
+                    // Stopped with the engine, as the failed worktree removals are.
+                    if (Cause.hasInterruptsOnly(finished.cause)) return
+                    yield* Effect.logWarning("Arena will try a failed cleanup again", {
+                      turnID: turn._id,
+                      cause: finished.cause,
+                    })
+                    yield* Effect.sleep(Duration.millis(delay))
+                    delay = Math.min(Math.max(failedCleanupRetryMs(), FAILED_CLEANUP_RETRY_MAX_MS), delay * 2)
+                    const current = yield* promise(() => store.turn(turn._id))
+                    const currentChat = yield* promise(() => store.chat(chat._id))
+                    if (current?.state !== "cleanup_pending" || !currentChat || currentChat.status === "archived")
+                      return
+                    const found = yield* promise(() => store.runsForTurn(turn._id))
+                    const selected = found.find((run) => run.side === turn.appliedSide)
+                    if (!selected)
+                      return yield* Effect.fail(new Error("Arena recovery could not find the selected run"))
+                    attempt = finish(found, selected)
+                  }
                 }).pipe(unlimitGit),
               )
               return
