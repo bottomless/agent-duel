@@ -484,7 +484,7 @@ describe("fetchDaemonResolution", () => {
     ).rejects.toEqual(new UnresolvedFileLinkError("examples/next.js"));
   });
 
-  // lokicik's review on #384: the app asks the daemon for a single result, and
+  // #384: the app asks the daemon for a single result, and
   // the daemon's own suffix search ranks a directory ahead of a same-rank file
   // (compareKinds in directory-suggestions.ts), so one combined request can
   // return only the folder — the file entry never reaches the client to
