@@ -1,7 +1,7 @@
 import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises"
 import path from "path"
 import { cloneTree } from "../util/copy-tree"
-import { renameRetrying } from "../util/rename-retry"
+import { renameRetrying, transientCopyError } from "../util/rename-retry"
 
 export type CopyGitStateInput = {
   /** Canonical common git directory, absolute. */
@@ -15,7 +15,14 @@ export type CopyGitStateInput = {
   readonly excludeRefPrefixes?: readonly string[]
   /** Override the clone for filesystems without copy-on-write support in tests. */
   readonly clone?: typeof cloneTree
+  /** How many times the copy is tried; see `copyGitState`. */
+  readonly attempts?: number
+  /** The wait before the second attempt, growing by as much before each later one. */
+  readonly retryDelayMs?: number
 }
+
+const COPY_ATTEMPTS = 5
+const COPY_RETRY_DELAY_MS = 200
 
 /**
  * True for a top-level git directory entry that must not reach a host copy: the
@@ -115,8 +122,27 @@ export async function countLooseObjects(gitDir: string) {
  * directory still holds hundreds of refs and logs, and copying them file by file cost
  * 0.6-1.1 s a side on a 320 MB Next.js checkout against 0.2 s for the clone. Where that clone
  * is not a faithful copy, only `objects` is cloned and the rest copied through the filter.
+ *
+ * The source is a live git directory. A ref `git pack-refs` folds in, or a loose object a repack
+ * removes, can go between the listing and the read, and on Windows an antivirus or an editor can
+ * hold a file open without sharing it; robocopy then gives up on the file and `cp` fails with
+ * ENOENT or EBUSY. Either ended the battle. Each attempt starts again from an empty `.partial`,
+ * so the copy is run again for about two seconds before the error stands.
  */
 export async function copyGitState(input: CopyGitStateInput) {
+  const attempts = input.attempts ?? COPY_ATTEMPTS
+  const delayMs = input.retryDelayMs ?? COPY_RETRY_DELAY_MS
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await copyGitStateOnce(input)
+    } catch (error) {
+      if (attempt >= attempts || !transientCopyError(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt))
+    }
+  }
+}
+
+async function copyGitStateOnce(input: CopyGitStateInput) {
   const partial = `${input.target}.partial`
   const clone = input.clone ?? cloneTree
   await rm(partial, { recursive: true, force: true })

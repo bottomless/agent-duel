@@ -2,7 +2,28 @@ import { describe, expect, test } from "bun:test"
 import { mkdtemp, readFile, rm, stat, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import path from "path"
-import { renameRetrying } from "../../src/util/rename-retry"
+import { renameRetrying, transientCopyError } from "../../src/util/rename-retry"
+
+describe("transientCopyError", () => {
+  const error = (code: string) => Object.assign(new Error(code), { code })
+
+  test("a file that went away is worth another try everywhere", () => {
+    expect(transientCopyError(error("ENOENT"), "linux")).toBe(true)
+    expect(transientCopyError(error("ENOENT"), "win32")).toBe(true)
+  })
+
+  test("a held file is worth another try only on Windows", () => {
+    for (const code of ["EBUSY", "EPERM", "EACCES"]) {
+      expect(transientCopyError(error(code), "win32")).toBe(true)
+      expect(transientCopyError(error(code), "darwin")).toBe(false)
+    }
+  })
+
+  test("anything else stands", () => {
+    expect(transientCopyError(error("ENOSPC"), "win32")).toBe(false)
+    expect(transientCopyError(new Error("git config failed"), "win32")).toBe(false)
+  })
+})
 
 function failing(code: string, times: number) {
   const calls: Array<[string, string]> = []

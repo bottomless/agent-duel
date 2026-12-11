@@ -234,6 +234,13 @@ export type IgnoredResyncResult = {
   readonly patchedPaths: number
   /** Roots the plan patched that were cloned whole instead, and why. */
   readonly unpatched: Readonly<Record<string, string>>
+  /**
+   * Copied roots this copy left out whole: one a build took out of the checkout while it was
+   * read, or one this process could not read at all, as a database file another program holds.
+   * The worktree goes without them, so a check of it must not count them as missing, even once
+   * the checkout holds them again.
+   */
+  readonly leftOut: readonly string[]
 }
 
 type Stats = Awaited<ReturnType<typeof lstat>>
@@ -305,13 +312,17 @@ async function openable(path: string, type: CopyManifestEntry["type"]) {
 }
 
 /**
- * `undefined` for an entry refused for permissions, which trying again does not change: a
- * root-owned file a `sudo` run left, or a folder a container wrote as another user. Anything
- * else is thrown again.
+ * `undefined` for an entry this process cannot read now and need not wait for: one refused for
+ * permissions, which trying again does not change (a root-owned file a `sudo` run left, or a
+ * folder a container wrote as another user); on Windows, a file another process holds open without
+ * sharing it, as Visual Studio holds `.vs/` and Unity its `Library/` while they run; and an entry
+ * that went away while the tree was read, as a build or dev server rewrites its output. Each of the
+ * last two ended the battle. Anything else is thrown again.
  */
 function unlessRefused(cause: unknown): undefined {
   const code = (cause as NodeJS.ErrnoException | null)?.code
-  if (code === "EACCES" || code === "EPERM") return undefined
+  if (code === "EACCES" || code === "EPERM" || code === "ENOENT") return undefined
+  if (code === "EBUSY" && process.platform === "win32") return undefined
   throw cause
 }
 
@@ -880,7 +891,21 @@ async function seedEntry(
     unreadable = await copyReadable({ ...readable, target })
   }
   console.warn("[arena] left out ignored entries this process cannot read", source, unreadable)
+  // Nothing of the root was copied: it went away while it was read, as a build that empties its
+  // output folder first takes it away, or it could not be read at all, as a database file another
+  // program holds. The contestant goes without it, and the caller must know it did.
+  if (!(await lstat(target).catch(() => undefined))) return "left-out" as const
   return "copied" as const
+}
+
+/**
+ * The roots one side's copy left out and the other's did not (`leftOut`), sorted. Empty when two
+ * sides went without the same roots, and so start from the same files.
+ */
+export function differentlyLeftOut(left: readonly string[], right: readonly string[]) {
+  const a = new Set(left)
+  const b = new Set(right)
+  return [...a.symmetricDifference(b)].sort()
 }
 
 /** Clone the recorded roots from the checkout into one contestant directory. */
@@ -960,14 +985,22 @@ export async function fingerprintCopiedContent(input: CopiedContentFingerprintIn
     if (!pathInside(targetRoot, parent)) {
       throw new Error(`Copied-content parent escaped the worktree: ${entry.relativePath}`)
     }
-    const stats = await lstat(target)
+    fingerprint.update(entry.relativePath)
+    fingerprint.update("\0")
+    // A root the copy left out (`leftOut`) is part of what the worktree holds: its absence, which
+    // two sides copied from one checkout share, and which a root written there later changes.
+    const stats = await lstat(target).catch((cause: unknown) => {
+      if ((cause as NodeJS.ErrnoException | null)?.code === "ENOENT") return undefined
+      throw cause
+    })
+    if (!stats) {
+      fingerprint.update("absent\0\0")
+      continue
+    }
     const actualType = entryType(stats)
     if (actualType !== entry.type) {
       throw new Error(`Copied-content type changed for ${entry.relativePath}`)
     }
-
-    fingerprint.update(entry.relativePath)
-    fingerprint.update("\0")
     fingerprint.update(actualType)
     fingerprint.update("\0")
     fingerprint.update(String(stats.mode & 0o7777))
@@ -1460,6 +1493,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
   )
   const patched = new Map<string, SlotRootRecord>()
   const unpatched: Record<string, string> = {}
+  const leftOut: string[] = []
   let patchedPaths = 0
   // One root at a time, each spreading its entries over the concurrency: roots rarely number
   // more than a few, and entries under one root can be hundreds.
@@ -1516,7 +1550,10 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       input.manifest.scan && entry.type === "directory"
         ? (entry.sourceTree ?? (await treeDigest(source).catch(unlessRefused)))
         : undefined
-    await seedEntry(source, target, entry, clone, trash, input.signal)
+    if ((await seedEntry(source, target, entry, clone, trash, input.signal)) === "left-out") {
+      leftOut.push(entry.relativePath)
+      return undefined
+    }
     const stats = await lstat(target)
     if (entryType(stats) !== entry.type) throw new Error(`Copied-content type changed for ${entry.relativePath}`)
     return await slotRootRecord(entry, stats, target, sourceTree)
@@ -1538,6 +1575,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     patched: patched.size,
     patchedPaths,
     unpatched,
+    leftOut: leftOut.toSorted(),
   }
 }
 

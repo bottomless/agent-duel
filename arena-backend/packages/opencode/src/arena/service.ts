@@ -275,6 +275,7 @@ import {
 import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
+  differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -302,6 +303,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
+import { busySlotError, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -3521,8 +3523,19 @@ export const layer: Layer.Layer<
     /** Put a worktree nothing vouches for in the trash with its host, without asking git about either. */
     const retireSlot = Effect.fnUntraced(function* (chat: SlotOwner, directory: string) {
       yield* forgetSlot(directory)
-      // The folder's services go first: its MCP servers run inside it, and Windows cannot remove a
-      // directory a live process works in. Best effort, so a failed close never keeps the retire from running.
+      yield* releaseSlot(directory)
+      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(
+        Effect.mapError(error),
+        Effect.catch(explainBusySlot(directory)),
+      )
+    })
+
+    /**
+     * Stop what runs in a slot about to be cleared: Windows cannot remove a directory a live process
+     * works in. Its MCP servers go first, then anything a contestant left running there
+     * (`stopSlotLeftovers`). Best effort, so a failed stop never keeps the clear from running.
+     */
+    const releaseSlot = Effect.fnUntraced(function* (directory: string) {
       yield* instances
         .disposeDirectory(directory)
         .pipe(
@@ -3530,8 +3543,26 @@ export const layer: Layer.Layer<
             Effect.logWarning("Arena could not close a retired worktree's services", { directory, cause }),
           ),
         )
-      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(Effect.mapError(error))
+      const stopped = yield* Effect.tryPromise(() => stopSlotLeftovers(directory)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not stop what was left running in a worktree", { directory, cause }).pipe(
+            Effect.as([] as string[]),
+          ),
+        ),
+      )
+      if (stopped.length > 0) {
+        yield* Effect.logInfo("Arena stopped processes left running in a worktree", {
+          directory,
+          processes: stopped.join(", "),
+        })
+      }
     })
+
+    /** A slot that could not be cleared fails naming the programs working in it, if any. */
+    const explainBusySlot = (directory: string) => (failure: Error) =>
+      Effect.promise(() => slotHolderNames(directory)).pipe(
+        Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
+      )
 
     /**
      * Empty the trash a chat's worktrees, their hosts and discarded ignored roots are moved into.
@@ -4019,10 +4050,11 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const { extra, missing } = ignoredRootsMismatch(
-          yield* promise(() => listIgnoredRoots(input.directory)),
-          input.manifest,
-        )
+        const mismatch = ignoredRootsMismatch(yield* promise(() => listIgnoredRoots(input.directory)), input.manifest)
+        const extra = mismatch.extra
+        // A root the copy left out is missing here for that reason, whatever the checkout holds now.
+        const leftOut = new Set(applied.leftOut)
+        const missing = mismatch.missing.filter((root) => !leftOut.has(root))
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -4060,6 +4092,7 @@ export const layer: Layer.Layer<
             rewroteAll: rewrite,
           },
           reasons: { ...plan.reasons, ...applied.unpatched },
+          leftOut: applied.leftOut,
         }
       })
       return { removedPaths: plan.discard, complete }
@@ -4380,7 +4413,9 @@ export const layer: Layer.Layer<
       readonly baseTree: string
       readonly metadataFingerprint: string
     }) {
-      yield* forgetSlot(join(isolatedRoot(input.chat.repository.root), input.name))
+      const planned = join(isolatedRoot(input.chat.repository.root), input.name)
+      yield* forgetSlot(planned)
+      yield* releaseSlot(planned)
       const info = yield* inDirectory(
         input.chat.repository.root,
         worktrees.reclaimWorktreeInfo({
@@ -4390,7 +4425,7 @@ export const layer: Layer.Layer<
           freshHost: true,
           baseTree: input.baseTree,
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.mapError(error), Effect.catch(explainBusySlot(planned)))
       yield* forgetSlot(info.directory)
       yield* inDirectory(input.chat.repository.root, worktrees.attachAt(info, input.head, { reset: true })).pipe(
         Effect.mapError(error),
@@ -6571,12 +6606,21 @@ export const layer: Layer.Layer<
       const previewWorktrees = new Set<string>()
       const environmentSetups = new Map<
         Side,
-        { readonly removedPaths: readonly string[]; readonly complete: Effect.Effect<SlotSyncTimings, Error> }
+        {
+          readonly removedPaths: readonly string[]
+          readonly complete: Effect.Effect<{ timings: SlotSyncTimings; leftOut: readonly string[] }, Error>
+        }
       >()
       const executionGates = new Map<Side, ReturnType<typeof gateToolExecution>>()
       const environmentSettled = {
         a: yield* Deferred.make<void>(),
         b: yield* Deferred.make<void>(),
+      }
+      // The ignored roots each side's copy left out, once that copy is done; undefined for a side
+      // that copied nothing now or whose copy failed. See `sameLeftOut`.
+      const sideLeftOut = {
+        a: yield* Deferred.make<readonly string[] | undefined>(),
+        b: yield* Deferred.make<readonly string[] | undefined>(),
       }
       const copyStop = new AbortController()
       environmentCopyStops.set(turn._id, copyStop)
@@ -6880,9 +6924,10 @@ export const layer: Layer.Layer<
               Effect.map((synced) => ({
                 timings: { syncPath, syncMs: Math.round(performance.now() - started), adoptMs, ...synced.timings },
                 reasons: synced.reasons,
+                leftOut: synced.leftOut,
               })),
               Effect.tap((synced) => logSlotSync(context, staged.directory, synced.timings, synced.reasons)),
-              Effect.map((synced) => synced.timings),
+              Effect.map((synced) => ({ timings: synced.timings, leftOut: synced.leftOut })),
             )
             return { info: staged, removedPaths: pending.removedPaths, complete, syncPath, adoptMs }
           })
@@ -7123,6 +7168,26 @@ export const layer: Layer.Layer<
           )
         }
       })
+      /**
+       * A side whose copy went without some ignored roots waits for the other side's copy, and fails
+       * when that one went without different roots. The two copies run at once, and a build that
+       * empties and fills its output folder between them leaves only one side without it: the
+       * battle would compare contestants who did not start from the same files. A side that left
+       * nothing out does not wait; should the other side have left something out, that side finds
+       * the difference, and its failure stops both.
+       */
+      const sameLeftOut = Effect.fnUntraced(function* (side: Side, own: readonly string[]) {
+        if (own.length === 0) return
+        const other = yield* Deferred.await(sideLeftOut[side === "a" ? "b" : "a"])
+        if (other === undefined) return
+        const differing = differentlyLeftOut(own, other)
+        if (differing.length === 0) return
+        return yield* Effect.fail(
+          new Error(
+            `Arena sides went without different ignored content while it was copied: ${differing.slice(0, 20).join(", ")}`,
+          ),
+        )
+      })
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7130,6 +7195,7 @@ export const layer: Layer.Layer<
             Effect.gen(function* () {
               const setup = environmentSetups.get(run.side)
               if (!setup) {
+                yield* Deferred.succeed(sideLeftOut[run.side], undefined)
                 yield* settleEnvironment(run, Exit.void)
                 return { side: run.side, outcome: Exit.void }
               }
@@ -7140,10 +7206,13 @@ export const layer: Layer.Layer<
                   side: run.side,
                   directory: run.worktree.directory,
                 }),
-                Effect.tap((sync) =>
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sideLeftOut[run.side], Exit.isSuccess(exit) ? exit.value.leftOut : undefined),
+                ),
+                Effect.tap(({ timings }) =>
                   Effect.sync(() => {
                     const timing = sideTimings.get(run.side)
-                    if (timing) sideTimings.set(run.side, { ...timing, ...sync })
+                    if (timing) sideTimings.set(run.side, { ...timing, ...timings })
                     const state = slotStates.get(slotKey(run.worktree.directory))
                     if (state) {
                       const { stoppedAt: _stoppedAt, ...running } = state
@@ -7151,9 +7220,12 @@ export const layer: Layer.Layer<
                     }
                   }),
                 ),
+                Effect.flatMap(({ leftOut }) => sameLeftOut(run.side, leftOut)),
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
+              // Never left unset, should the copy not have run at all: the other side may wait on it.
+              yield* Deferred.succeed(sideLeftOut[run.side], undefined)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),
