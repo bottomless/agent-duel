@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
@@ -511,6 +511,9 @@ import {
   createAllClients,
 } from "./provider-registry.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
+import { loadAllProviderClientModules } from "./provider-clients.js";
+
+beforeAll(loadAllProviderClientModules);
 
 const logger = createTestLogger();
 
@@ -538,13 +541,14 @@ test("includes mock provider only for development builds", () => {
 });
 
 test("built-in override applies command", () => {
-  buildProviderRegistry(logger, {
+  const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       claude: {
         command: ["/opt/custom-claude", "--verbose"],
       },
     },
   });
+  registry.claude.createClient(logger);
 
   expect(mockState.constructorArgs.claude[0]).toEqual({
     runtimeSettings: {
@@ -558,7 +562,7 @@ test("built-in override applies command", () => {
 });
 
 test("built-in override applies env", () => {
-  buildProviderRegistry(logger, {
+  const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       claude: {
         env: {
@@ -567,6 +571,7 @@ test("built-in override applies env", () => {
       },
     },
   });
+  registry.claude.createClient(logger);
 
   expect(mockState.constructorArgs.claude[0]).toEqual({
     runtimeSettings: {
@@ -730,14 +735,6 @@ test("new provider extending acp uses GenericACPAgentClient", () => {
       providerId: "my-agent",
       label: "My Agent",
     },
-    {
-      command: ["my-agent", "--acp"],
-      env: {
-        ACP_TOKEN: "secret",
-      },
-      providerId: "my-agent",
-      label: "My Agent",
-    },
   ]);
 });
 
@@ -825,12 +822,6 @@ test("cursor provider extending acp uses CursorACPAgentClient", () => {
         CURSOR_AGENT_LOG: "debug",
       },
     },
-    {
-      command: ["cursor-agent", "acp"],
-      env: {
-        CURSOR_AGENT_LOG: "debug",
-      },
-    },
   ]);
   expect(mockState.constructorArgs.genericAcp).toEqual([]);
 });
@@ -890,10 +881,6 @@ test("traecli provider extending acp uses TraeACPAgentClient", () => {
       command: ["traecli", "acp", "serve"],
       env: undefined,
     },
-    {
-      command: ["traecli", "acp", "serve"],
-      env: undefined,
-    },
   ]);
   expect(mockState.constructorArgs.genericAcp).toEqual([]);
 });
@@ -911,10 +898,6 @@ test("kimi provider extending acp uses KimiACPAgentClient", () => {
 
   expect(registry.kimi.createClient(logger).provider).toBe("kimi");
   expect(mockState.constructorArgs.kimi).toEqual([
-    {
-      command: ["kimi", "acp"],
-      env: undefined,
-    },
     {
       command: ["kimi", "acp"],
       env: undefined,
@@ -970,8 +953,8 @@ test("enabled: false keeps provider metadata in registry", () => {
   expect(registry.opencode.enabled).toBe(true);
 });
 
-test("enabled: false still produces a client (enabled gate is enforced elsewhere)", () => {
-  const clients = createAllClients(logger, {
+test("enabled: false still produces a client (enabled gate is enforced elsewhere)", async () => {
+  const clients = await createAllClients(logger, {
     providerOverrides: {
       claude: {
         enabled: false,
@@ -1000,13 +983,14 @@ test("provider override command can be PATH-resolved and still report available"
 });
 
 test("disallowedTools flows through to runtime settings", () => {
-  buildProviderRegistry(logger, {
+  const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       claude: {
         disallowedTools: ["WebSearch", "WebFetch"],
       },
     },
   });
+  registry.claude.createClient(logger);
 
   expect(mockState.constructorArgs.claude[0]).toEqual({
     runtimeSettings: {
@@ -1018,7 +1002,7 @@ test("disallowedTools flows through to runtime settings", () => {
 });
 
 test("derived provider inherits and merges disallowedTools from base", () => {
-  buildProviderRegistry(logger, {
+  const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       claude: {
         disallowedTools: ["WebSearch"],
@@ -1030,6 +1014,7 @@ test("derived provider inherits and merges disallowedTools from base", () => {
       },
     },
   });
+  registry.zai.createClient(logger);
 
   const zaiArgs = mockState.constructorArgs.claude.find((entry) => {
     const disallowedTools: string[] | undefined =
@@ -1047,7 +1032,7 @@ test("derived provider inherits and merges disallowedTools from base", () => {
 });
 
 test("extension inherits base override — override claude command, zai extends claude gets overridden command", () => {
-  buildProviderRegistry(logger, {
+  const registry = buildProviderRegistry(logger, {
     providerOverrides: {
       claude: {
         command: ["/opt/custom-claude"],
@@ -1058,6 +1043,8 @@ test("extension inherits base override — override claude command, zai extends 
       },
     },
   });
+  registry.claude.createClient(logger);
+  registry.zai.createClient(logger);
 
   expect(mockState.constructorArgs.claude).toHaveLength(2);
   expect(

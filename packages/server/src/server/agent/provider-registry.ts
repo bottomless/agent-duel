@@ -34,23 +34,16 @@ import type {
   ProviderProfileModel,
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
-import { ClaudeAgentClient } from "./providers/claude/agent.js";
-import { CodexAppServerAgentClient } from "./providers/codex-app-server-agent.js";
-import { CopilotACPAgentClient } from "./providers/copilot-acp-agent.js";
-import { CursorACPAgentClient } from "./providers/cursor-acp-agent.js";
-import { GenericACPAgentClient } from "./providers/generic-acp-agent.js";
-import { KimiACPAgentClient } from "./providers/kimi-acp-agent.js";
-import { KiroACPAgentClient } from "./providers/kiro-acp-agent.js";
 import { isOpenCodeArenaBackendConfigured } from "./providers/opencode-agent.js";
 import { OpenCodeRuntimeClient } from "./providers/opencode/runtime-client.js";
 import { OpenCodeV2AgentClient } from "./providers/opencode/v2/agent.js";
 import type { OpenCodeBridge } from "./providers/opencode/bridge.js";
-import { OmpAgentClient } from "./providers/omp/agent.js";
 import type { OmpRuntime } from "./providers/omp/runtime.js";
-import { PiRpcAgentClient } from "./providers/pi/agent.js";
-import { TraeACPAgentClient } from "./providers/trae-acp-agent.js";
-import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
-import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
+import {
+  loadProviderClientModule,
+  providerClientModule,
+  type ProviderClientModule,
+} from "./provider-clients.js";
 import { convertLegacyOptions } from "./option-controls.js";
 import { ToolPolicyUnsupportedError, mergeProviderOptions } from "./provider-options.js";
 import {
@@ -71,7 +64,7 @@ export { AGENT_PROVIDER_DEFINITIONS, getAgentProviderDefinition };
 
 export interface ProviderDefinition extends AgentProviderDefinition {
   /** Effective inputs after overrides and inheritance; plugin registrations are owned separately. */
-  configuration: Omit<ResolvedProvider, "createBaseClient" | "contract"> | null;
+  configuration: Omit<ResolvedProvider, "loadClient" | "createBaseClient" | "contract"> | null;
   iconSvg?: string;
   enabled: boolean;
   /**
@@ -85,6 +78,8 @@ export interface ProviderDefinition extends AgentProviderDefinition {
     config: AgentSessionConfig,
     toolPolicy: ToolPolicy | undefined,
   ) => AgentSessionConfig;
+  /** Loads the provider's code. Await it before `createClient`, or before enabling the provider. */
+  loadClient: () => Promise<void>;
   createClient: (logger: Logger) => AgentClient;
   resolveCreateConfig: (input: ResolveAgentCreateConfigInput) => ResolveAgentCreateConfigResult;
   isCreateConfigUnattended: (input: AgentCreateConfigUnattendedInput) => boolean;
@@ -148,6 +143,7 @@ interface ResolvedProvider {
   enabled: boolean;
   derivedFromProviderId: string | null;
   providerOptions?: ProviderOptions;
+  loadClient: () => Promise<void>;
   createBaseClient: (logger: Logger) => AgentClient;
   contract: ProviderContract;
 }
@@ -169,22 +165,22 @@ const UNSUPPORTED_PROVIDER_CONTRACT: ProviderContract = {
 
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
   claude: (logger, runtimeSettings) =>
-    new ClaudeAgentClient({
+    new (providerClientModule("claude").ClaudeAgentClient)({
       logger,
       runtimeSettings,
     }),
   codex: (logger, runtimeSettings, options) =>
-    new CodexAppServerAgentClient(logger, runtimeSettings, {
+    new (providerClientModule("codex").CodexAppServerAgentClient)(logger, runtimeSettings, {
       workspaceGitService: options?.workspaceGitService,
       customProvider: options?.customProvider,
     }),
   copilot: (logger, runtimeSettings) =>
-    new CopilotACPAgentClient({
+    new (providerClientModule("copilot").CopilotACPAgentClient)({
       logger,
       runtimeSettings,
     }),
   cursor: (logger, runtimeSettings) =>
-    new CursorACPAgentClient({
+    new (providerClientModule("cursor").CursorACPAgentClient)({
       logger,
       command: getCursorACPCommand(runtimeSettings),
       env: runtimeSettings?.env,
@@ -209,19 +205,37 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       : new OpenCodeRuntimeClient(logger, runtimeSettings, openCodeOptions);
   },
   pi: (logger, runtimeSettings) =>
-    new PiRpcAgentClient({
+    new (providerClientModule("pi").PiRpcAgentClient)({
       logger,
       runtimeSettings,
     }),
   omp: (logger, runtimeSettings, options) =>
-    new OmpAgentClient({
+    new (providerClientModule("omp").OmpAgentClient)({
       logger,
       runtimeSettings,
       runtime: options?.ompRuntime,
     }),
-  mock: (logger) => new MockLoadTestAgentClient(logger),
-  "mock-slow": () => new MockSlowProviderClient(),
+  mock: (logger) => new (providerClientModule("mock").MockLoadTestAgentClient)(logger),
+  "mock-slow": () => new (providerClientModule("mock-slow").MockSlowProviderClient)(),
 };
+
+/** OpenCode loads with the daemon, because the Arena runs on it. */
+async function loadBuiltinClient(provider: string): Promise<void> {
+  if (provider !== "opencode") await loadProviderClientModule(provider as ProviderClientModule);
+}
+
+const ACP_CLIENT_MODULES: ReadonlySet<string> = new Set<ProviderClientModule>([
+  "cursor",
+  "kimi",
+  "kiro",
+  "traecli",
+]);
+
+async function loadACPClient(providerId: string): Promise<void> {
+  await loadProviderClientModule(
+    ACP_CLIENT_MODULES.has(providerId) ? (providerId as ProviderClientModule) : "acp",
+  );
+}
 
 function getCursorACPCommand(
   runtimeSettings: ProviderRuntimeSettings | undefined,
@@ -689,11 +703,7 @@ function wrapClientProvider(
   };
 }
 
-function createRegistryEntry(
-  logger: Logger,
-  provider: AgentProvider,
-  resolved: ResolvedProvider,
-): ProviderDefinition {
+function createModelSource(logger: Logger, provider: AgentProvider, resolved: ResolvedProvider) {
   const modelClient = createResolvedProviderClient(logger, provider, resolved);
   const profileModels = resolveConfiguredModels(provider, modelClient, resolved.profileModels);
   const additionalModels = resolveConfiguredModels(
@@ -705,6 +715,16 @@ function createRegistryEntry(
   const replacementModels = hasReplacementModels
     ? profileModels.map((model) => mapModel(provider, model))
     : [];
+  return { modelClient, profileModels, additionalModels, hasReplacementModels, replacementModels };
+}
+
+function createRegistryEntry(
+  logger: Logger,
+  provider: AgentProvider,
+  resolved: ResolvedProvider,
+): ProviderDefinition {
+  let model: ReturnType<typeof createModelSource> | undefined;
+  const modelSource = () => (model ??= createModelSource(logger, provider, resolved));
 
   const decorateModes = (modes: AgentMode[]): AgentMode[] =>
     modes.map((mode) => {
@@ -719,7 +739,12 @@ function createRegistryEntry(
 
   const hasStaticModes = resolved.definition.modes.length > 0;
 
-  const { createBaseClient: _createBaseClient, contract: _contract, ...configuration } = resolved;
+  const {
+    loadClient,
+    createBaseClient: _createBaseClient,
+    contract: _contract,
+    ...configuration
+  } = resolved;
   return {
     ...resolved.definition,
     configuration,
@@ -737,16 +762,27 @@ function createRegistryEntry(
           : undefined,
       };
     },
+    loadClient,
     createClient: (providerLogger: Logger) =>
       createResolvedProviderClient(providerLogger, provider, resolved),
-    resolveCreateConfig: modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig,
-    isCreateConfigUnattended:
-      modelClient.isCreateConfigUnattended ?? isDefaultAgentCreateConfigUnattended,
+    resolveCreateConfig: (input) =>
+      (modelSource().modelClient.resolveCreateConfig ?? resolveDefaultAgentCreateConfig)(input),
+    isCreateConfigUnattended: (input) =>
+      (modelSource().modelClient.isCreateConfigUnattended ?? isDefaultAgentCreateConfigUnattended)(
+        input,
+      ),
     fetchCatalog: async (
       options: FetchCatalogOptions,
       client?: AgentClient,
       context?: ProviderRefreshContext,
     ) => {
+      const {
+        modelClient,
+        profileModels,
+        additionalModels,
+        hasReplacementModels,
+        replacementModels,
+      } = modelSource();
       const catalogClient = client ?? modelClient;
       if (hasReplacementModels) {
         // Replacement models skip runtime model discovery, but additionalModels
@@ -808,6 +844,7 @@ function createResolvedProviderClient(
 
 interface RegisteredProvider {
   definition: AgentProviderDefinition;
+  loadClient: () => Promise<void>;
   createClient: ProviderClientFactory;
   contract: ProviderContract;
   runtimeSettings?: ProviderRuntimeSettings;
@@ -826,6 +863,7 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
     enabled: override?.enabled ?? definition.enabledByDefault ?? true,
     derivedFromProviderId: null,
     providerOptions: configuredProviderOptions(override),
+    loadClient: input.loadClient,
     createBaseClient: (logger) => input.createClient(logger, runtimeSettings),
     contract,
   };
@@ -860,6 +898,7 @@ function buildResolvedBuiltinProviders(
         definition,
         override,
         runtimeSettings: runtimeSettings?.[definition.id],
+        loadClient: () => loadBuiltinClient(definition.id),
         createClient: (logger, settings) =>
           factory(logger, settings, {
             workspaceGitService: options.workspaceGitService,
@@ -918,6 +957,7 @@ function addDerivedProviders(
         enabled: override.enabled !== false,
         derivedFromProviderId: null,
         providerOptions: configuredProviderOptions(override),
+        loadClient: () => loadACPClient(providerId),
         createBaseClient: (logger) => {
           const acpOptions = {
             logger,
@@ -927,18 +967,18 @@ function addDerivedProviders(
             label: override.label ?? providerId,
           };
           if (providerId === "cursor") {
-            return new CursorACPAgentClient(acpOptions);
+            return new (providerClientModule("cursor").CursorACPAgentClient)(acpOptions);
           }
           if (providerId === "kimi") {
-            return new KimiACPAgentClient(acpOptions);
+            return new (providerClientModule("kimi").KimiACPAgentClient)(acpOptions);
           }
           if (providerId === "kiro") {
-            return new KiroACPAgentClient(acpOptions);
+            return new (providerClientModule("kiro").KiroACPAgentClient)(acpOptions);
           }
           if (providerId === "traecli") {
-            return new TraeACPAgentClient(acpOptions);
+            return new (providerClientModule("traecli").TraeACPAgentClient)(acpOptions);
           }
-          return new GenericACPAgentClient(acpOptions);
+          return new (providerClientModule("acp").GenericACPAgentClient)(acpOptions);
         },
         contract: UNSUPPORTED_PROVIDER_CONTRACT,
       });
@@ -972,6 +1012,7 @@ function addDerivedProviders(
       enabled: override.enabled ?? baseDefinition.enabledByDefault ?? true,
       derivedFromProviderId: baseProviderId,
       providerOptions,
+      loadClient: baseProvider.loadClient,
       createBaseClient: (logger) =>
         baseFactory(logger, mergedRuntimeSettings, {
           managedProcesses: options.managedProcesses,
@@ -1031,6 +1072,7 @@ export function buildProviderRegistry(
         definition,
         override,
         runtimeSettings: runtimeSettings?.[provider],
+        loadClient: async () => undefined,
         createClient: definition.createClient,
         contract: {
           supportsExactMcpPreapproval: definition.supportsExactMcpPreapproval,
@@ -1061,11 +1103,13 @@ export function getProviderIds(
 export const PROVIDER_REGISTRY: Record<AgentProvider, ProviderDefinition> =
   null as unknown as Record<AgentProvider, ProviderDefinition>;
 
-export function createAllClients(
+export async function createAllClients(
   logger: Logger,
   options?: BuildProviderRegistryOptions,
-): Record<AgentProvider, AgentClient> {
-  return createClientsFromRegistry(buildProviderRegistry(logger, options), logger);
+): Promise<Record<AgentProvider, AgentClient>> {
+  const registry = buildProviderRegistry(logger, options);
+  await Promise.all(Object.values(registry).map((definition) => definition.loadClient()));
+  return createClientsFromRegistry(registry, logger);
 }
 
 export function createClientsFromRegistry(
@@ -1084,7 +1128,7 @@ export async function shutdownProviders(
   logger: Logger,
   options?: BuildProviderRegistryOptions,
 ): Promise<void> {
-  const clients = createAllClients(logger, options);
+  const clients = await createAllClients(logger, options);
   await shutdownAgentClients(Object.values(clients), logger);
 }
 
