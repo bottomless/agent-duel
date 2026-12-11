@@ -1,5 +1,6 @@
-import { describe, expect, it } from "bun:test"
+import { describe, expect, it, spyOn } from "bun:test"
 import { mkdtempSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
+import * as fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { Permission } from "@opencode/core/permission"
@@ -18,6 +19,7 @@ import { AssignmentRegistry } from "@/arena/proxy"
 import { createArenaEnginePlugin, permissionRules, sandboxForSession } from "@/arena/engine-runtime"
 import {
   askOutsideProject,
+  isNetworkPath,
   isTrusted,
   shellOutsideDirectories,
   shellPaths,
@@ -832,5 +834,99 @@ describe("a command Core's shell scanner cannot read", () => {
     expect((await ask("alias p=true; p")).effect).toBe("ask")
     expect((await ask("ls -la")).effect).toBe("allow")
     expect((await (await install("auto"))("alias p=true; p")).effect).toBe("allow")
+  })
+})
+
+describe("URLs and network shares (2026-12 engine freeze)", () => {
+  const share = (...parts: string[]) =>
+    process.platform === "win32"
+      ? path.win32.join("\\\\srv.invalid\\share", ...parts)
+      : path.posix.join("/srv.invalid/share", ...parts)
+  // Every path the checks look up on disk. A network one would wait on the host, on the engine's only thread.
+  async function lookups<T>(run: () => Promise<T>) {
+    const network = (value: unknown) => typeof value === "string" && /^[\\/]{2}[^\\/]/.test(value)
+    const looked: string[] = []
+    const realpath = fs.realpathSync
+    const stat = fs.statSync
+    const realpathSpy = spyOn(fs, "realpathSync").mockImplementation(((target: string, ...rest: unknown[]) => {
+      looked.push(target)
+      if (network(target)) throw Object.assign(new Error("network lookup"), { code: "UNKNOWN" })
+      return (realpath as (...args: unknown[]) => string)(target, ...rest)
+    }) as typeof fs.realpathSync)
+    const statSpy = spyOn(fs, "statSync").mockImplementation(((target: string, ...rest: unknown[]) => {
+      looked.push(target)
+      if (network(target)) throw Object.assign(new Error("network lookup"), { code: "UNKNOWN" })
+      return (stat as (...args: unknown[]) => unknown)(target, ...rest)
+    }) as typeof fs.statSync)
+    try {
+      const result = await run()
+      return { result, network: looked.filter(network) }
+    } finally {
+      realpathSpy.mockRestore()
+      statSpy.mockRestore()
+    }
+  }
+
+  it.each([
+    [`node -e "fetch('https://example.invalid/api/path')"`],
+    [`python3 -c "import urllib.request; urllib.request.urlopen('http://example.invalid/x/y')"`],
+    [`curl -H "Authorization: Bearer x" --url=https://example.invalid/a/b`],
+    [`npm config set registry=https://registry.example.invalid/npm/`],
+    [`pip install --index-url=https://user:secret@example.invalid:8443/simple/ x`],
+    [`node -e "fetch('https://[::1]:3000/api')"`],
+    [`sh -c "curl -s --url=https://example.invalid/a"`],
+    // Several URLs in one script: each was a lookup, and each unreachable host a 21 s wait (2026-12-11).
+    [
+      `node -e "const u=['https://a.example.invalid/v0/1.json','https://b.example.invalid/v0/2.json',{url:'https://c.example.invalid/x?id=1,2'}]"`,
+    ],
+  ])("reads no URL in %s as a path", async (command) => {
+    for (const access of ["all", "read", "write"] as const) {
+      const { result, network } = await lookups(() => shellPaths(command, project, access))
+      expect(network).toEqual([])
+      expect(
+        result.filter((target) => target.includes("example.invalid") && !target.startsWith(path.resolve(project))),
+      ).toEqual([])
+    }
+    const { result, network } = await lookups(() => outside(command))
+    expect(network).toEqual([])
+    expect(result).toEqual([])
+  })
+
+  it("keeps a URL piece that climbs out with `..`, a file URL, and a drive", async () => {
+    const climb = await shellPaths("cat --in=https://h/../../../outside/dir/x", project, "read")
+    expect(climb.some((target) => /outside[\\/]dir[\\/]x$/.test(target))).toBe(true)
+    const file = await shellPaths("cat --in=file:///outside/dir/x", project, "read")
+    expect(file.some((target) => /outside[\\/]dir[\\/]x$/.test(target))).toBe(true)
+    const drive = await shellPaths("cat --in=C://outside/dir/x", project, "read")
+    expect(drive.some((target) => /outside[\\/]dir[\\/]x$/.test(target))).toBe(true)
+  })
+
+  it.each([
+    ["touch //srv.invalid/share/x"],
+    ["echo a > //srv.invalid/share/x"],
+    ["cp a.txt //srv.invalid/share/x"],
+    ["cat --in=file://srv.invalid/share/x a.txt > //srv.invalid/share/x"],
+  ])("asks for a network share in %s without asking the network", async (command) => {
+    const { result, network } = await lookups(() => outside(command))
+    if (process.platform === "win32") expect(network).toEqual([])
+    expect(result).toEqual([path.join(share(), "*")])
+    const writes = await lookups(() => shellPaths(command, project, "write"))
+    if (process.platform === "win32") expect(writes.network).toEqual([])
+    expect(writes.result).toContain(share("x"))
+  })
+
+  it("tells a Windows network path by how Windows reads it", () => {
+    for (const target of [
+      "//srv/share",
+      "//srv/share/x",
+      "\\\\srv\\share\\x",
+      "\\\\?\\UNC\\srv\\share\\x",
+      "//srv/share/../x",
+    ])
+      expect([target, isNetworkPath(target, "win32")]).toEqual([target, true])
+    for (const target of ["//srv", "///etc/x", "/c/x", "C:\\x", "\\\\?\\C:\\x", "\\\\.\\pipe\\x", "a/b"])
+      expect([target, isNetworkPath(target, "win32")]).toEqual([target, false])
+    expect(isNetworkPath("//srv/share/x", "linux")).toBe(false)
+    expect(isNetworkPath("//srv/share/x", "darwin")).toBe(false)
   })
 })
