@@ -3,6 +3,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -36,6 +37,7 @@ import { MessageOuterSpacingProvider, UserMessage } from "@/components/message";
 import { ArenaBattleDiskCallout } from "./readiness-strip";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { ArenaRunThread } from "./run-thread";
+import { ArenaThreadWindowProvider, useArenaThreadWindow } from "./thread-window";
 import { ArenaWorkingInRow } from "./working-in-row";
 import { ArenaRunTaskFooter } from "./task-progress-card";
 import { openArenaWorktreeChanges } from "./explorer-selection";
@@ -376,6 +378,18 @@ const BattlePane = memo(function BattlePane({
   const contentHeightRef = useRef(0);
   const scrollOffsetRef = useRef(0);
   const viewportHeightRef = useRef(0);
+  const {
+    window: threadWindow,
+    hold: holdThreadRows,
+    follow: followThreadRows,
+    hasEarlier: hasEarlierRows,
+    showEarlier: showEarlierRows,
+    showAll: showAllRows,
+  } = useArenaThreadWindow();
+  const heightAtTopRef = useRef<number | null>(null);
+  // A jump to a row that is not drawn yet, held until the thread has scrolled to it. Until then the
+  // thread is still at its end, which does not mean the reader went back to the latest output.
+  const pendingJumpRef = useRef<{ messageId: string | null } | null>(null);
   const threadAreaRef = useRef<View>(null);
   const messageAnchorsRef = useRef(new Map<string, View>());
   const registerMessageAnchor = useCallback((messageId: string, node: View | null) => {
@@ -391,36 +405,76 @@ const BattlePane = memo(function BattlePane({
     autoScrollEnabledRef.current = true;
     userScrollActiveRef.current = false;
     contentHeightRef.current = 0;
+    pendingJumpRef.current = null;
     setAwayFromLatest(false);
+    followThreadRows();
     scrollToLatest();
-  }, [run?.id, scrollToLatest]);
+  }, [followThreadRows, run?.id, scrollToLatest]);
+  // A scroll view reports scrolling late, and rows added above move the offset with no report yet.
+  const readScrollOffset = useCallback(() => {
+    const node: unknown = threadScrollRef.current?.getScrollableNode();
+    if (isWeb && node instanceof HTMLElement) scrollOffsetRef.current = node.scrollTop;
+    return scrollOffsetRef.current;
+  }, []);
+  const setFollowing = useCallback(
+    (following: boolean) => {
+      autoScrollEnabledRef.current = following;
+      setAwayFromLatest(!following);
+      if (following) followThreadRows();
+      else holdThreadRows();
+    },
+    [followThreadRows, holdThreadRows],
+  );
+  // Earlier rows are drawn while there is still a screen of thread left to scroll up through. The
+  // browser keeps what the reader sees in place as they arrive, except at the very top.
+  const fillAbove = useCallback(
+    (above: number) => {
+      if (!hasEarlierRows() || above >= viewportHeightRef.current) return;
+      if (above < 1) heightAtTopRef.current = contentHeightRef.current;
+      showEarlierRows();
+    },
+    [hasEarlierRows, showEarlierRows],
+  );
+  // At the very top it does not, and the reader would end up above everything just added.
+  useLayoutEffect(() => {
+    const height = heightAtTopRef.current;
+    heightAtTopRef.current = null;
+    const node: unknown = threadScrollRef.current?.getScrollableNode();
+    if (height === null || !(isWeb && node instanceof HTMLElement) || node.scrollTop > 1) return;
+    node.scrollTop += node.scrollHeight - height;
+  }, [threadWindow]);
   // Content or a pane that resizes while following is paused does not scroll, so no scroll event
   // says where the reader now is. Closing history again can leave them at the bottom.
   const resyncPausedFollow = useCallback(() => {
     if (autoScrollEnabledRef.current) return;
     const distanceFromBottom =
-      contentHeightRef.current - viewportHeightRef.current - scrollOffsetRef.current;
-    const atLatest = distanceFromBottom <= 24;
-    autoScrollEnabledRef.current = atLatest;
-    setAwayFromLatest(!atLatest);
-  }, []);
+      contentHeightRef.current - viewportHeightRef.current - readScrollOffset();
+    setFollowing(distanceFromBottom <= 24 && !pendingJumpRef.current);
+  }, [readScrollOffset, setFollowing]);
   const handleContentSizeChange = useCallback(
     (_width: number, height: number) => {
       contentHeightRef.current = height;
       if (autoScrollEnabledRef.current) scrollToLatest();
       else resyncPausedFollow();
+      fillAbove(
+        autoScrollEnabledRef.current ? height - viewportHeightRef.current : readScrollOffset(),
+      );
     },
-    [resyncPausedFollow, scrollToLatest],
+    [fillAbove, readScrollOffset, resyncPausedFollow, scrollToLatest],
   );
   const pauseFollow = useCallback(() => {
     autoScrollEnabledRef.current = false;
-  }, []);
+    holdThreadRows();
+  }, [holdThreadRows]);
   const handleThreadLayout = useCallback(
     (event: LayoutChangeEvent) => {
       viewportHeightRef.current = event.nativeEvent.layout.height;
       resyncPausedFollow();
+      if (autoScrollEnabledRef.current) {
+        fillAbove(contentHeightRef.current - viewportHeightRef.current);
+      }
     },
-    [resyncPausedFollow],
+    [fillAbove, resyncPausedFollow],
   );
   const handleScrollBeginDrag = useCallback(() => {
     userScrollActiveRef.current = true;
@@ -448,17 +502,15 @@ const BattlePane = memo(function BattlePane({
         0,
         contentSize.height - layoutMeasurement.height - contentOffset.y,
       );
-      const atLatest = distanceFromBottom <= 24;
-      autoScrollEnabledRef.current = atLatest;
-      setAwayFromLatest(!atLatest);
+      setFollowing(distanceFromBottom <= 24 && !pendingJumpRef.current);
+      fillAbove(contentOffset.y);
     },
-    [scrollToLatest],
+    [fillAbove, scrollToLatest, setFollowing],
   );
   const jumpToLatest = useCallback(() => {
-    autoScrollEnabledRef.current = true;
-    setAwayFromLatest(false);
+    setFollowing(true);
     scrollToLatest();
-  }, [scrollToLatest]);
+  }, [scrollToLatest, setFollowing]);
   // A reply shows at the end of the thread it was sent to, wherever the reader had scrolled to.
   useEffect(() => {
     if (!turnId) return;
@@ -469,23 +521,40 @@ const BattlePane = memo(function BattlePane({
   // Scrolls the thread so the message sits just below its top, and stops following the latest
   // output. A null message is the turn's prompt, which shows above both panes rather than in the
   // thread, so the first turn starts at the top of the thread.
-  const jumpToMessage = useCallback((messageId: string | null) => {
-    const scrollTo = (y: number) => {
-      autoScrollEnabledRef.current = false;
-      setAwayFromLatest(true);
-      threadScrollRef.current?.scrollTo({ y: Math.max(0, y), animated: true });
-    };
-    if (messageId === null) {
-      scrollTo(0);
-      return;
-    }
-    const anchor = messageAnchorsRef.current.get(messageId);
-    const threadArea = threadAreaRef.current;
-    if (!anchor || !threadArea) return;
-    measureTopWithin(threadArea, anchor, (top) => {
-      scrollTo(scrollOffsetRef.current + top - JUMP_TO_MESSAGE_INSET);
-    });
-  }, []);
+  const jumpToMessage = useCallback(
+    (messageId: string | null) => {
+      const anchor = messageId === null ? undefined : messageAnchorsRef.current.get(messageId);
+      if (!anchor && hasEarlierRows()) {
+        setFollowing(false);
+        pendingJumpRef.current = { messageId };
+        showAllRows();
+        return;
+      }
+      const scrollTo = (y: number) => {
+        setFollowing(false);
+        const animated = pendingJumpRef.current === null;
+        threadScrollRef.current?.scrollTo({ y: Math.max(0, y), animated });
+        pendingJumpRef.current = null;
+      };
+      if (messageId === null) {
+        scrollTo(0);
+        return;
+      }
+      const threadArea = threadAreaRef.current;
+      if (!anchor || !threadArea) {
+        pendingJumpRef.current = null;
+        return;
+      }
+      measureTopWithin(threadArea, anchor, (top) => {
+        scrollTo(readScrollOffset() + top - JUMP_TO_MESSAGE_INSET);
+      });
+    },
+    [hasEarlierRows, readScrollOffset, setFollowing, showAllRows],
+  );
+  useEffect(() => {
+    const jump = pendingJumpRef.current;
+    if (jump && !hasEarlierRows()) jumpToMessage(jump.messageId);
+  }, [hasEarlierRows, jumpToMessage, threadWindow]);
   const handleQuestionResponse = useCallback(
     (question: ArenaPendingQuestion, response: AgentPermissionResponse) => {
       if (run) onQuestionResponse(run, question, response);
@@ -538,6 +607,24 @@ const BattlePane = memo(function BattlePane({
       ) : null,
     [showWorkingIn, worktree, serverId, workspaceId, agentId, side],
   );
+  const thread = dispatched ? (
+    <ArenaMessageAnchorProvider value={registerMessageAnchor}>
+      <ArenaThreadWindowProvider value={threadWindow}>
+        <ArenaPauseFollowProvider value={pauseFollow}>
+          <ArenaRunThread
+            run={dispatched}
+            leading={workingIn}
+            stoppedByEarlyPick={stoppedByEarlyPick}
+            queuedSteers={queuedSteers}
+            respondingQuestionId={respondingQuestionId}
+            respondingPermissionId={respondingPermissionId}
+            onQuestionResponse={handleQuestionResponse}
+            onPermissionResponse={handlePermissionResponse}
+          />
+        </ArenaPauseFollowProvider>
+      </ArenaThreadWindowProvider>
+    </ArenaMessageAnchorProvider>
+  ) : null;
   // The sticky header row above both panes reaches this pane's thread through the ref.
   useEffect(() => {
     jumpRef.current = jumpToMessage;
@@ -581,22 +668,7 @@ const BattlePane = memo(function BattlePane({
             onLayout={handleThreadLayout}
             testID={`arena-thread-${side}`}
           >
-            {dispatched ? (
-              <ArenaMessageAnchorProvider value={registerMessageAnchor}>
-                <ArenaPauseFollowProvider value={pauseFollow}>
-                  <ArenaRunThread
-                    run={dispatched}
-                    leading={workingIn}
-                    stoppedByEarlyPick={stoppedByEarlyPick}
-                    queuedSteers={queuedSteers}
-                    respondingQuestionId={respondingQuestionId}
-                    respondingPermissionId={respondingPermissionId}
-                    onQuestionResponse={handleQuestionResponse}
-                    onPermissionResponse={handlePermissionResponse}
-                  />
-                </ArenaPauseFollowProvider>
-              </ArenaMessageAnchorProvider>
-            ) : null}
+            {thread}
           </ScrollView>
           {awayFromLatest ? (
             <View style={styles.latestOverlay} pointerEvents="box-none">
