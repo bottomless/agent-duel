@@ -9,7 +9,6 @@ import {
   copyIgnoredSeed,
   createIgnoredContentSnapshot,
   fingerprintCopiedContent,
-  goneFromCheckout,
   ignoredRootsMismatch,
   listIgnoredRoots,
   matchesIgnoredContentSnapshot,
@@ -1247,37 +1246,81 @@ describe("Arena ignored content another process is changing", () => {
     expect(ignoredRootsMismatch(await listIgnoredRoots(target), manifest)).toEqual({ extra: [], missing: [] })
   })
 
-  test("goes without an ignored folder a build takes away while it is copied", async () => {
+  test("goes without an ignored folder a build empties and fills again while it is copied", async () => {
     const root = await repository("dist/\n*.secret\n")
     await mkdir(join(root, "dist", "assets"), { recursive: true })
     await writeFile(join(root, "dist", "assets", "app.js"), "app\n")
     await writeFile(join(root, "config.secret"), "secret\n")
     const manifest = await createIgnoredContentSnapshot({ canonical: root })
     expect(manifest.entries.map((entry) => entry.relativePath)).toEqual(["config.secret", "dist"])
-    const directory = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), "slot")
-    await $`git clone -q ${root} ${directory}`
+    const slots = await Promise.all(
+      ["a", "b"].map(async (side) => {
+        const directory = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), side)
+        await $`git clone -q ${root} ${directory}`
+        return directory
+      }),
+    )
     // The build empties its output folder just as the copy reaches it.
     const build = async (source: string) => {
       if (source.endsWith("dist")) await rm(source, { recursive: true, force: true })
       return undefined
     }
 
-    const decided = await plan(directory, manifest, new Map())
-    const applied = await applyIgnoredResync({ targetRoot: directory, manifest, plan: decided, clone: build })
+    for (const directory of slots) {
+      await mkdir(join(root, "dist"), { recursive: true })
+      const decided = await plan(directory, manifest, new Map())
+      const applied = await applyIgnoredResync({ targetRoot: directory, manifest, plan: decided, clone: build })
+      expect(applied.leftOut).toEqual(["dist"])
+      expect([...applied.records.keys()]).toEqual(["config.secret"])
+    }
+    // ... and fills it again before the copy is checked.
+    await mkdir(join(root, "dist"), { recursive: true })
+    await writeFile(join(root, "dist", "app.js"), "rebuilt\n")
 
-    expect([...applied.records.keys()]).toEqual(["config.secret"])
-    expect(await exists(join(directory, "dist"))).toBe(false)
-    expect(await readFile(join(directory, "config.secret"), "utf8")).toBe("secret\n")
-    const { missing } = ignoredRootsMismatch(await listIgnoredRoots(directory), manifest)
-    expect(missing).toEqual(["dist"])
-    expect(await goneFromCheckout(manifest, missing)).toEqual(new Set(["dist"]))
+    const [a, b] = slots as [string, string]
+    expect(await exists(join(a, "dist"))).toBe(false)
+    expect(await readFile(join(a, "config.secret"), "utf8")).toBe("secret\n")
+    expect(ignoredRootsMismatch(await listIgnoredRoots(a), manifest).missing).toEqual(["dist"])
+    // Both sides went without it alike, and a fingerprint says so rather than failing.
+    const fingerprint = await fingerprintCopiedContent({ targetRoot: a, manifest })
+    expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).toBe(fingerprint)
+    await mkdir(join(b, "dist"))
+    expect(await fingerprintCopiedContent({ targetRoot: b, manifest })).not.toBe(fingerprint)
   })
 
-  test("still counts a root the checkout holds as missing", async () => {
-    const root = await repository("dist/\n")
-    await mkdir(join(root, "dist"), { recursive: true })
-    await writeFile(join(root, "dist", "app.js"), "app\n")
+  test.skipIf(process.platform !== "win32")("goes without an ignored file a running program holds", async () => {
+    const root = await repository("*.db\n")
+    await writeFile(join(root, "dev.db"), "rows\n")
     const manifest = await createIgnoredContentSnapshot({ canonical: root })
-    expect(await goneFromCheckout(manifest, ["dist"])).toEqual(new Set())
+    const directory = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), "slot")
+    await $`git clone -q ${root} ${directory}`
+    const decided = await plan(directory, manifest, new Map())
+    const holder = await holdOpen(join(root, "dev.db"), 10_000)
+    try {
+      const applied = await applyIgnoredResync({ targetRoot: directory, manifest, plan: decided })
+      expect(applied.leftOut).toEqual(["dev.db"])
+    } finally {
+      holder.kill()
+      await holder.exited
+    }
+    expect(await exists(join(directory, "dev.db"))).toBe(false)
+    expect(await fingerprintCopiedContent({ targetRoot: directory, manifest })).toMatch(/^sha256:/)
+  })
+
+  test.skipIf(cannotDenyReads)("goes without an ignored file this process cannot read", async () => {
+    const root = await repository("*.db\n")
+    await writeFile(join(root, "dev.db"), "rows\n")
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const directory = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), "slot")
+    await $`git clone -q ${root} ${directory}`
+    const decided = await plan(directory, manifest, new Map())
+    await chmod(join(root, "dev.db"), 0o000)
+    try {
+      const applied = await applyIgnoredResync({ targetRoot: directory, manifest, plan: decided })
+      expect(applied.leftOut).toEqual(["dev.db"])
+    } finally {
+      await chmod(join(root, "dev.db"), 0o644)
+    }
+    expect(await exists(join(directory, "dev.db"))).toBe(false)
   })
 })
