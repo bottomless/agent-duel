@@ -3,7 +3,7 @@ export * as ReadTool from "./read.js"
 import type { Context } from "@opencode/plugin/effect/plugin"
 import { dirname, extname, isAbsolute, join, relative } from "path"
 import { ToolFailure } from "@opencode/ai/effect"
-import { Effect, Schema } from "effect"
+import { Context as EffectContext, Effect, Schema } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
 import { Flag } from "../../flag.js"
 import { FileAccess } from "../../file-access.js"
@@ -27,6 +27,33 @@ const LocationInput = Schema.Struct({
   }),
 })
 export const Input = LocationInput
+
+/**
+ * Agent Duel vendor patch. One answer of a file read made for the read tool: the bytes at `offset`
+ * and the file's size at that moment. The observer is called with the tool's own buffer, after the
+ * read and before the tool renders anything from it. It must not throw or keep the tool waiting.
+ */
+export type ReadObserver = (read: {
+  readonly path: string
+  readonly offset: number
+  readonly bytes: Uint8Array
+  readonly size: number
+}) => void
+export const Observer = EffectContext.Reference<ReadObserver | undefined>("@opencode/ReadTool/Observer", {
+  defaultValue: (): ReadObserver | undefined => undefined,
+})
+
+const observed = (files: Environment.Files, observer: ReadObserver): Environment.Files =>
+  // The prototype keeps every other operation, whatever shape the environment's files have.
+  Object.assign(Object.create(files) as Environment.Files, {
+    read: ((path, range) =>
+      files.read(path, range).pipe(
+        Effect.tap((result) =>
+          Effect.sync(() => observer({ path, offset: range?.offset ?? 0, bytes: result.bytes, size: result.info.size })),
+        ),
+      )) satisfies Environment.Files["read"],
+  })
+
 type Missing = { input: string; requested: FileAccess.Target; context: FileAccess.Invocation }
 
 const description = (codemode: boolean) =>
@@ -125,11 +152,15 @@ export const Plugin = {
                 return { output, path: input.path }
               }
 
+              // Agent Duel vendor patch: an observer sees the bytes each file read returns, as the tool reads them.
+              const observer = yield* Observer
               const read = (target: FileAccess.Target) =>
-                ReadToolFileSystem.read(target.environment.files, target.absolute, target.resource, {
-                  offset: input.offset,
-                  limit: input.limit,
-                })
+                ReadToolFileSystem.read(
+                  observer ? observed(target.environment.files, observer) : target.environment.files,
+                  target.absolute,
+                  target.resource,
+                  { offset: input.offset, limit: input.limit },
+                )
 
               const requested = yield* access.authorizeRead(input.path, context)
               const result = yield* read(requested).pipe(

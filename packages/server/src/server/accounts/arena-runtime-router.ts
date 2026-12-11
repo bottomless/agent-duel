@@ -30,6 +30,7 @@ const allowedRoutes = new Set([
   // A contestant's or a chat's web search (arena-service `websearch.ts`).
   "/api/arena/websearch",
   "/api/research",
+  "/api/research/snapshots",
   "/api/openrouter/api/v1/chat/completions",
   "/api/openrouter/api/v1/responses",
   // A contestant stream whose connection died fetches its recorded response here
@@ -170,7 +171,7 @@ const sessionRejectedType = "arena_session_rejected";
 // forwarding the token again, in the engine's error shapes. Research uploads retry on their own
 // schedule, so they do not count as a refusal of the user's request.
 function refuseRejectedSession(res: express.Response, path: string): void {
-  if (path !== "/api/research") noteArenaSessionRefusal();
+  if (path !== "/api/research" && path !== "/api/research/snapshots") noteArenaSessionRefusal();
   res
     .status(401)
     .json(
