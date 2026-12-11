@@ -875,6 +875,10 @@ describe("URLs and network shares (2026-12 engine freeze)", () => {
     [`pip install --index-url=https://user:secret@example.invalid:8443/simple/ x`],
     [`node -e "fetch('https://[::1]:3000/api')"`],
     [`sh -c "curl -s --url=https://example.invalid/a"`],
+    // Several URLs in one script: each was a lookup, and each unreachable host a 21 s wait (2026-12-11).
+    [
+      `node -e "const u=['https://a.example.invalid/v0/1.json','https://b.example.invalid/v0/2.json',{url:'https://c.example.invalid/x?id=1,2'}]"`,
+    ],
   ])("reads no URL in %s as a path", async (command) => {
     for (const access of ["all", "read", "write"] as const) {
       const { result, network } = await lookups(() => shellPaths(command, project, access))
