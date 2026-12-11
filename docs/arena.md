@@ -1102,6 +1102,17 @@ contestant wrote, such as installed packages or a build, and its running servers
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
 record its whole result keeps its files.
 
+Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
+has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
+sides' servers in a battle waiting for its vote, or the retained winner's after one
+(`stopUnwatchedServers`). A battle still running keeps them, and the hour starts when it finishes if
+that is later than the chat was closed. A server something else is connected to keeps running, such as
+a preview open in a browser, whose hot-reload socket stays open (`servicesInUse` in
+`arena/services.ts`); Windows reports no connections, so there it stops. So does everything in a chat
+with a terminal open in one of its worktrees. Worktrees, files and the vote are untouched; the side's
+Preview goes away, and a reply can ask the agent to start the server again. A single-agent chat's
+servers run in the user's own checkout and are never stopped this way.
+
 The limit counts only the chats a store knows, and only the store whose chat owns a pool releases or
 archives it, at the path the chat recorded when it was made. Nothing updates that path. So a pool is
 left for good when its store is gone (its home was deleted or reset), when its checkout was moved or
