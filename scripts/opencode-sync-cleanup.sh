@@ -25,12 +25,12 @@ AB=arena-backend
 }
 
 # What we keep from upstream OpenCode, relative to arena-backend/. Our own packages
-# (arena-service, effect-sqlite-node, llm, opencode, sdk/js) are listed so the rule never drops them.
+# (arena-service, effect-sqlite-node, kondo-detector, llm, opencode, sdk/js) are listed so the rule never drops them.
 KEEP_RE='^arena-backend/('
 KEEP_RE+='\.editorconfig|\.gitattributes|\.gitignore|\.oxlintrc\.json|\.prettierignore|'
 KEEP_RE+='AGENTS\.md|CONTEXT\.md|LICENSE|README\.md|bun\.lock|bunfig\.toml|package\.json|tsconfig\.json|turbo\.json|'
 KEEP_RE+='patches/.*|script/.*|'
-KEEP_RE+='packages/(ai|arena-service|client|codemode|core|effect-drizzle-sqlite|effect-sqlite-node|http-recorder|httpapi-codegen|llm|opencode|plugin|plugin-browser|protocol|schema|script|server|simulation|util)/.*|'
+KEEP_RE+='packages/(ai|arena-service|client|codemode|core|effect-drizzle-sqlite|effect-sqlite-node|http-recorder|kondo-detector|httpapi-codegen|llm|opencode|plugin|plugin-browser|protocol|schema|script|server|simulation|util)/.*|'
 KEEP_RE+='packages/sdk/js/.*'
 KEEP_RE+=')$'
 

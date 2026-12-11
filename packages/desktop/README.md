@@ -23,6 +23,7 @@ The build packages:
 - the exported `packages/app` renderer;
 - the local CLI and shared client/protocol dependencies;
 - a compiled Arena executable built from `arena-backend/packages/opencode`;
+- the `agent-duel-kondo` helper built with `cargo` from `arena-backend/packages/kondo-detector`;
 - the public control-plane URL and session-verification public key.
 
 It does not package the control plane or any OpenRouter, database, OAuth,

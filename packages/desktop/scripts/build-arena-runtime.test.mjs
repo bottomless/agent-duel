@@ -85,6 +85,17 @@ console.log(JSON.stringify(await resolveBuildMetadata()));
   });
 });
 
+// The shell's redirection creates the probe file before `tty` writes to it, so an existing file can
+// still be empty. Waits up to five seconds for the whole line; returns what is there at the deadline.
+async function ttyProbe(file) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const written = existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (written.endsWith("\n") || Date.now() >= deadline) return written;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 test("the compiled engine starts with its native assets outside the checkout", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "agent-duel-engine-package-"));
   const executableName = process.platform === "win32" ? "agent-duel-arena.exe" : "agent-duel-arena";
@@ -107,10 +118,35 @@ test("the compiled engine starts with its native assets outside the checkout", a
           "opencode-pty",
           "libfff_c.dylib",
           process.arch === "arm64" ? "librust_pty_arm64.dylib" : "librust_pty.dylib",
+          "agent-duel-kondo",
         ]),
       );
     }
     for (const asset of assets) copyFileSync(path.join(arena, asset), path.join(directory, asset));
+    if (process.platform === "darwin") {
+      // The helper as shipped, run from beside the engine where the engine looks for it: it names
+      // the pinned upstream Kondo and answers a plain Node project with Kondo's own rule.
+      const helper = path.join(directory, "agent-duel-kondo");
+      expect(JSON.parse(execFileSync(helper, ["--version"], { encoding: "utf8" }))).toEqual({
+        tool: "agent-duel-kondo",
+        version: "0.1.0",
+        protocol: 1,
+        kondoLib: "0.9.0",
+        followSymlinks: false,
+        sameFileSystem: true,
+      });
+      const probes = path.join(directory, "kondo-probes");
+      mkdirSync(path.join(probes, "0"), { recursive: true });
+      writeFileSync(path.join(probes, "0", "package.json"), "");
+      const lines = execFileSync(helper, ["detect", probes], { encoding: "utf8" })
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line));
+      expect(lines).toHaveLength(3);
+      expect(lines[1]).toMatchObject({ probe: "0", projectType: "Node" });
+      expect(lines[1].artifactDirs).toContain("node_modules");
+      expect(lines[2]).toEqual({ done: true, probes: 1, errors: 0 });
+    }
     // Bun extracts a native file it embedded into TMPDIR; the hardened runtime refuses that copy.
     const temp = path.join(directory, "tmp");
     mkdirSync(temp);
@@ -128,7 +164,9 @@ test("the compiled engine starts with its native assets outside the checkout", a
         env: {
           ...process.env,
           PASEO_HOME: path.join(directory, "paseo"),
-          XDG_DATA_HOME: path.join(directory, "data"),
+          // A home other than ~/.paseo must hold its engine database (verifyDatabaseOwnership in
+          // arena/database-upgrade.ts), so the engine's data directory sits inside it.
+          XDG_DATA_HOME: path.join(directory, "paseo", "data"),
           XDG_CACHE_HOME: path.join(directory, "cache"),
           XDG_CONFIG_HOME: path.join(directory, "config"),
           XDG_STATE_HOME: path.join(directory, "state"),
@@ -198,12 +236,7 @@ test("the compiled engine starts with its native assets outside the checkout", a
         }),
       });
       expect(terminal.status).toBe(200);
-      const probe = path.join(directory, "pty-probe.txt");
-      const deadline = Date.now() + 5_000;
-      while (!existsSync(probe) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(readFileSync(probe, "utf8")).toMatch(/^\/dev\/tty/);
+      expect(await ttyProbe(path.join(directory, "pty-probe.txt"))).toMatch(/^\/dev\/tty/);
       await fetch(new URL("/api/experimental/persistent-pty/shutdown", url), {
         method: "POST",
         headers: { "x-paseo-control-token": token },
@@ -233,12 +266,7 @@ test("the compiled engine starts with its native assets outside the checkout", a
         }),
       });
       expect(pty.status).toBe(200);
-      const bunPtyProbe = path.join(directory, "bun-pty-probe.txt");
-      const ptyDeadline = Date.now() + 5_000;
-      while (!existsSync(bunPtyProbe) && Date.now() < ptyDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(readFileSync(bunPtyProbe, "utf8")).toMatch(/^\/dev\/tty/);
+      expect(await ttyProbe(path.join(directory, "bun-pty-probe.txt"))).toMatch(/^\/dev\/tty/);
 
       expect(readdirSync(temp).filter((name) => name.startsWith(".bun-"))).toEqual([]);
       expect(output).not.toContain("watcher backend not supported");

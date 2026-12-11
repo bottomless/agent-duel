@@ -96,7 +96,7 @@ function blocked(relative: string, denied: ReturnType<typeof deniedPathMatcher>)
     !safeRelativePath(relative) || relative.toLowerCase().split("/").includes(LOCAL_STATE_DIRNAME) || !!denied(relative)
   )
 }
-function timestampMs(value: unknown) {
+export function timestampMs(value: unknown) {
   const time =
     value instanceof Date
       ? value.getTime()

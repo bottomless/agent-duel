@@ -90,7 +90,7 @@ test("accepted input catalogs resume on the next digest page after a desktop res
   const limits = { maxArchiveBytes: 5_000_000, maxFiles: 1000, maxPatchBytes: 1_000_000, deniedPaths: [] }
   const policy = { enabled: true, incrementalVersion: 1 as const, formatVersions: { archive: 1, patch: 1, inputs: 1 }, limits }
   const exclusions = effectiveLimits(policy, [])!.deniedPaths
-  const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...exclusions].sort()])).digest("hex")
+  const policyDigest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...[...exclusions].sort()])).digest("hex")
   const captureObject = "d".repeat(64)
   const pages: { page: number; hashes: string[] }[] = []
   const expectedHashes: string[] = []

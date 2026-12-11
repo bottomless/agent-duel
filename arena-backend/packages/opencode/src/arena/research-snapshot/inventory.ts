@@ -87,7 +87,7 @@ async function* records(job: SnapshotJob, directory: string, limits: EffectiveLi
     }
   }
   if (job.kind === "base" || job.kind === "inputs") {
-    const layout = await frozenLayout({ source: inputsSource(directory, job.turnID), limits }).catch((error) => {
+    const layout = await frozenLayout({ baseTree: job.baseTree, regenerable: { repository: repo }, source: inputsSource(directory, job.turnID), limits }).catch((error) => {
       if (job.kind === "base" || error?.reason === "inputs_not_frozen") return undefined
       throw error
     })

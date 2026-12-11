@@ -80,7 +80,7 @@ export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
  * are built before any policy answer is at hand, so the floor is local. The control plane's list
  * and the per-project exclusions are added to it when an artifact is packaged.
  */
-const ENVIRONMENT_PATHS = [".env", ".env.*", ".envrc"] as const
+export const ENVIRONMENT_PATHS = [".env", ".env.*", ".envrc"] as const
 
 export const LOCAL_DENIED_PATHS: readonly string[] = [
   ...ENVIRONMENT_PATHS,
