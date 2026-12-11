@@ -359,9 +359,6 @@ export interface OpenCodeServerManagerOptions {
 export class OpenCodeServerManager implements OpenCodeServerManagerLike {
   private static instance: OpenCodeServerManager | null = null;
   private static exitHandlerRegistered = false;
-  private static closing = false;
-  /** Set when the daemon stops; unlike `shutdown()` (a key or settings restart), it is final. */
-  private closed = false;
   private currentServer: OpenCodeServerGeneration | null = null;
   private retiredServers = new Set<OpenCodeServerGeneration>();
   private startPromise: Promise<OpenCodeServerGeneration> | null = null;
@@ -421,9 +418,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         ...options,
       });
       OpenCodeServerManager.registerExitHandler();
-      if (OpenCodeServerManager.closing) {
-        OpenCodeServerManager.instance.closed = true;
-      }
     } else if (OpenCodeServerManager.instance.runtimeSettingsKey !== nextSettingsKey) {
       logger.warn(
         {
@@ -436,34 +430,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return OpenCodeServerManager.instance;
   }
 
-  /**
-   * The daemon is stopping: from here on no engine starts. Engines already running keep serving
-   * until they are stopped. Callers that still hold the manager, such as an in-flight apply or
-   * the Arena activity poll, then fail at once instead of starting a new engine mid-shutdown.
-   */
-  static refuseNewStarts(): void {
-    OpenCodeServerManager.closing = true;
-    if (OpenCodeServerManager.instance) {
-      OpenCodeServerManager.instance.closed = true;
-    }
-  }
-
-  /**
-   * Stops the engine for good. The closed manager stays the instance, so a caller that asks
-   * for it while the daemon stops gets one that refuses to start an engine.
-   */
   static async shutdownInstance(): Promise<void> {
-    OpenCodeServerManager.refuseNewStarts();
-    await OpenCodeServerManager.instance?.shutdown();
-  }
-
-  /** A daemon created later in the same process (tests) starts with a fresh manager. */
-  static reopenAfterShutdown(): void {
-    if (!OpenCodeServerManager.closing) {
-      return;
-    }
-    OpenCodeServerManager.closing = false;
+    const instance = OpenCodeServerManager.instance;
     OpenCodeServerManager.instance = null;
+    await instance?.shutdown();
   }
 
   /** Stops Arena with its current credential while keeping manager identity stable. */
@@ -593,7 +563,6 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     this.newServerPromise = Promise.resolve()
       .then(async () => {
         // Before the rotation, so a postponed start leaves the current engine running.
-        this.ensureOpen();
         this.ensureStartupRetryAllowed();
         await this.rotateCurrentServer();
         const server = await this.startServer();
@@ -672,18 +641,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     return isArenaLaunch ? withoutInheritedOpenCodeEnv(this.baseEnv ?? process.env) : this.baseEnv;
   }
 
-  private ensureOpen(): void {
-    if (this.closed) {
-      throw new Error("The engine is not started because the daemon is shutting down");
-    }
-  }
-
   private async startServer(launchEnv?: Record<string, string>): Promise<OpenCodeServerGeneration> {
-    this.ensureOpen();
     if (this.shutdownPromise) {
       await this.shutdownPromise;
     }
-    this.ensureOpen();
     const lifecycleGeneration = this.lifecycleGeneration;
     const ensureCurrentGeneration = () => {
       if (this.lifecycleGeneration !== lifecycleGeneration) {

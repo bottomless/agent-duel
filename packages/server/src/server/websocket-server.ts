@@ -1326,10 +1326,6 @@ export class VoiceAssistantWebSocketServer {
     this.connectionLifecycle = "stopping";
   }
 
-  public closeArenaActivity(): Promise<void> {
-    return this.arenaActivity.close();
-  }
-
   public beginAcceptingConnections(): void {
     if (this.connectionLifecycle === "starting") {
       this.connectionLifecycle = "accepting";

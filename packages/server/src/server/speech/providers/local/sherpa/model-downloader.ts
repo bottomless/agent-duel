@@ -92,23 +92,14 @@ async function extractTarArchive(
   await mkdir(destDir, { recursive: true });
 
   await new Promise<void>((resolve, reject) => {
-    // No shell: on Windows a bare "tar" would run under cmd.exe, and an abort would stop only
-    // cmd.exe while tar kept extracting after the daemon quit.
     const child = spawnProcess("tar", ["xf", archivePath, "-C", destDir], {
       stdio: "inherit",
       signal,
-      shell: false,
     });
-    let failure: Error | null = null;
-    child.on("error", (error) => {
-      failure = error;
-      // A tar that never started has no exit to wait for.
-      if (child.pid === undefined) reject(error);
-    });
-    // Settle only once tar is gone, so the caller's cleanup does not race files tar still holds.
+    child.on("error", reject);
     child.on("exit", (code) => {
-      if (code === 0 && !failure) resolve();
-      else reject(failure ?? new Error(`tar exited with code ${code}`));
+      if (code === 0) resolve();
+      else reject(new Error(`tar exited with code ${code}`));
     });
   });
 }
