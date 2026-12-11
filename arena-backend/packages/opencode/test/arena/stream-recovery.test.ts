@@ -83,10 +83,9 @@ function openRouterAnswer(rest: Promise<void>) {
 }
 
 /**
- * A connection that dies silently after its first event: the control plane keeps writing, as the
- * hosted function did, and the desktop never sees another byte or a close.
+ * Interrupt delivery after the first event while the hosted function keeps recording the response.
  */
-function dyingConnection(response: Response, heartbeatMs: string) {
+function dyingConnection(response: Response, heartbeatMs: string, failure: "stall" | "read" = "stall") {
   const source = response.body!.getReader()
   let first = true
   const drained = async () => {
@@ -96,6 +95,10 @@ function dyingConnection(response: Response, heartbeatMs: string) {
     async pull(controller) {
       if (!first) {
         void drained()
+        if (failure === "read") {
+          controller.error(new TypeError("Connection reset"))
+          return
+        }
         return new Promise<void>(() => {})
       }
       first = false
@@ -131,48 +134,51 @@ async function answerOf(fetch: (input: string | URL | Request, init?: RequestIni
 }
 
 describe("contestant stream recovery", () => {
-  test("replays a response whose connection died, without repeating what the model call received", async () => {
-    const registry = new AssignmentRegistry()
-    registry.assign("session-root", assignment)
-    const store = memoryDb()
-    let releaseRest!: () => void
-    const rest = new Promise<void>((resolve) => (releaseRest = resolve))
-    let openRouterCalls = 0
-    const service = createArenaService({
-      resolveCaller: async () => ({ id: "user-1" }),
-      db: async () => store.db,
-      pool: [],
-      openRouterApiKey: "server-secret",
-      fetch: async () => {
-        openRouterCalls++
-        return openRouterAnswer(rest)
-      },
-    })
-    const paths: string[] = []
-    const { answer, error } = await answerOf((_input, init) =>
-      proxy(arenaRequest(init?.body), registry, {
-        upstream: "https://control.test/api/openrouter",
-        fetch: async (input, init) => {
-          const path = new URL(String(input)).pathname
-          paths.push(path)
-          const response = await service.openrouter(new Request(input, init))
-          if (path.endsWith(REPLAY_PATH)) return response
-          // The answer finishes upstream only after the desktop has given up on the connection.
-          setTimeout(releaseRest, 200)
-          return dyingConnection(response, "20")
+  test.each(["stall", "read"] as const)(
+    "replays after a %s failure without repeating delivered text or calling the model again",
+    async (failure) => {
+      const registry = new AssignmentRegistry()
+      registry.assign("session-root", assignment)
+      const store = memoryDb()
+      let releaseRest!: () => void
+      const rest = new Promise<void>((resolve) => (releaseRest = resolve))
+      let openRouterCalls = 0
+      const service = createArenaService({
+        resolveCaller: async () => ({ id: "user-1" }),
+        db: async () => store.db,
+        pool: [],
+        openRouterApiKey: "server-secret",
+        fetch: async () => {
+          openRouterCalls++
+          return openRouterAnswer(rest)
         },
-      }),
-    )
+      })
+      const paths: string[] = []
+      const { answer, error } = await answerOf((_input, init) =>
+        proxy(arenaRequest(init?.body), registry, {
+          upstream: "https://control.test/api/openrouter",
+          fetch: async (input, init) => {
+            const path = new URL(String(input)).pathname
+            paths.push(path)
+            const response = await service.openrouter(new Request(input, init))
+            if (path.endsWith(REPLAY_PATH)) return response
+            // The answer finishes upstream only after the desktop has given up on the connection.
+            setTimeout(releaseRest, 200)
+            return dyingConnection(response, "20", failure)
+          },
+        }),
+      )
 
-    expect(error).toBeUndefined()
-    expect(answer).toBe("Hello world")
-    expect(openRouterCalls).toBe(1)
-    expect(paths).toEqual(["/api/openrouter/api/v1/chat/completions", `/api/openrouter${REPLAY_PATH}`])
-    expect(store.replays()).toMatchObject([{ state: "complete" }])
-    const progress = streamProgress("session-root")
-    expect(progress?.replayedMsAgo).toBeGreaterThanOrEqual(0)
-    expect(progress?.failure).toBeUndefined()
-  })
+      expect(error).toBeUndefined()
+      expect(answer).toBe("Hello world")
+      expect(openRouterCalls).toBe(1)
+      expect(paths).toEqual(["/api/openrouter/api/v1/chat/completions", `/api/openrouter${REPLAY_PATH}`])
+      expect(store.replays()).toMatchObject([{ state: "complete" }])
+      const progress = streamProgress("session-root")
+      expect(progress?.replayedMsAgo).toBeGreaterThanOrEqual(0)
+      expect(progress?.failure).toBeUndefined()
+    },
+  )
 
   test("fails a dead stream as retryable when nothing was recorded", async () => {
     const registry = new AssignmentRegistry()

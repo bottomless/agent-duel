@@ -458,6 +458,8 @@ describe("OpenRouter proxy", () => {
   })
 
   test.each([
+    [{ code: 403, metadata: { error_type: "content_policy_violation", provider_code: "SAFETY" } }, true],
+    [{ code: 403, metadata: { error_type: "access_denied" } }, false],
     [{ code: "data_inspection_failed", message: "private detail" }, true],
     [
       {
@@ -503,7 +505,7 @@ describe("OpenRouter proxy", () => {
     ],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
-    "returns a blinded terminal error only for a structured inspection refusal: %j",
+    "returns a blinded terminal error only for a structured policy refusal: %j",
     async (error, blocked) => {
       const db = fakeDb({
         assignmentSets: () => [
@@ -519,7 +521,7 @@ describe("OpenRouter proxy", () => {
         db: async () => db,
         fetch: async () => {
           calls++
-          return Response.json({ error }, { status: 400 })
+          return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
         },
       })
       const response = await proxy(
@@ -532,7 +534,7 @@ describe("OpenRouter proxy", () => {
           }),
         }),
       )
-      expect(response.status).toBe(400)
+      expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
       expect(await response.json()).toEqual({
         error: blocked
           ? { type: "content_filter", message: "A content filter blocked this response." }
@@ -543,6 +545,18 @@ describe("OpenRouter proxy", () => {
   )
 
   test.each([
+    [
+      {
+        code: 403,
+        message: "Gemini blocked the request: SAFETY.",
+        metadata: { error_type: "content_policy_violation", provider_code: "SAFETY" },
+      },
+      true,
+    ],
+    [
+      { code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } },
+      false,
+    ],
     [
       {
         code: 400,
@@ -571,7 +585,7 @@ describe("OpenRouter proxy", () => {
     ],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
-    "rewrites an HTTP 200 SSE structured inspection refusal into a content_filter finish: %j",
+    "rewrites an HTTP 200 SSE structured policy refusal into a content_filter finish: %j",
     async (error, blocked) => {
       const recorded: Record<string, unknown>[] = []
       const db = fakeDb({
@@ -615,6 +629,7 @@ describe("OpenRouter proxy", () => {
       expect(response.status).toBe(200)
       const body = await response.text()
       expect(body).not.toContain("Alibaba")
+      expect(body).not.toContain("Gemini blocked")
       expect(body).not.toContain("inappropriate content")
       expect(body).not.toContain("data_inspection_failed")
       const events = body
@@ -3567,7 +3582,23 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("records only the final call of the Gemini tool-result retry", async () => {
+  test.each([
+    {
+      label: "tool result",
+      messages: [{ role: "tool", content: "plain result" }],
+      refusal: "Request contains an invalid argument.",
+      retriedMessages: [{ role: "tool", content: '{"output":"plain result"}' }],
+    },
+    {
+      label: "assistant continuation",
+      messages: [{ role: "assistant", content: "Prior answer" }],
+      refusal: "Requests ending with a model turn are not supported.",
+      retriedMessages: [
+        { role: "assistant", content: "Prior answer" },
+        { role: "user", content: "Continue the previous response." },
+      ],
+    },
+  ])("records one completed generation after a Gemini $label retry", async ({ messages, refusal, retriedMessages }) => {
     const written: Record<string, unknown>[] = []
     const db = fakeDb({
       assignmentSets: () => [
@@ -3591,8 +3622,10 @@ describe("OpenRouter proxy", () => {
     try {
       const response = await openrouter({
         db: async () => db,
-        fetch: async () => {
+        fetch: async (_url, init) => {
           calls++
+          const sent = JSON.parse(await new Response(init?.body).text())
+          expect(sent.messages).toEqual(calls === 1 ? messages : retriedMessages)
           if (calls === 1) {
             return Response.json(
               {
@@ -3604,7 +3637,7 @@ describe("OpenRouter proxy", () => {
                       error: {
                         code: 400,
                         status: "INVALID_ARGUMENT",
-                        message: "Request contains an invalid argument.",
+                        message: refusal,
                       },
                     }),
                   },
@@ -3631,7 +3664,7 @@ describe("OpenRouter proxy", () => {
           },
           body: JSON.stringify({
             model: "contestant",
-            messages: [{ role: "tool", content: "plain result" }],
+            messages,
             stream: false,
           }),
         }),

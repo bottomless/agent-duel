@@ -11482,8 +11482,13 @@ export const layer: Layer.Layer<
             if (turn.state === "awaiting_stop_resolution") {
               // A Keep is recorded before the turn leaves this state, and Keep refuses a turn that
               // already holds a resolution, so a restart in between is finished here.
+              // In the background, like the apply below: recovery gates every call.
               if (turn.resolution?.kind === "stopped" && turn.appliedSide) {
-                yield* promote(store, turn, turn.appliedSide, turn.resolution, undefined, true)
+                yield* applyInBackground(
+                  store,
+                  turn,
+                  promote(store, turn, turn.appliedSide, turn.resolution, undefined, true).pipe(unlimitGit),
+                )
                 return
               }
               yield* reopenParkedInterruptedTurn(store, turn)
@@ -11495,7 +11500,11 @@ export const layer: Layer.Layer<
               if (!turn.resolution || turn.resolution.kind === "aborted" || !turn.appliedSide) return
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               if (claimed.claimed) {
-                yield* promote(store, claimed.turn, turn.appliedSide, turn.resolution, turn.vote, true)
+                yield* applyInBackground(
+                  store,
+                  turn,
+                  promote(store, claimed.turn, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
+                )
               }
               return
             }
@@ -11516,7 +11525,18 @@ export const layer: Layer.Layer<
                 yield* promise(() => store.transitionTurn(turn._id, "canonicalization_failed"))
                 const retry = yield* promise(() => store.turn(turn._id))
                 if (!retry) return yield* Effect.fail(new Error(`Arena turn not found: ${turn._id}`))
-                yield* promote(store, retry, turn.appliedSide, turn.resolution, turn.vote, true)
+                // Claimed first, as a Retry claims it: the chat answers while this runs, and a turn left
+                // `canonicalization_failed` would offer a Retry that starts a second one.
+                const claimed = yield* promise(() =>
+                  store.claimTransition(turn._id, "canonicalization_failed", "canonicalizing"),
+                )
+                if (claimed.claimed) {
+                  yield* applyInBackground(
+                    store,
+                    turn,
+                    promote(store, retry, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
+                  )
+                }
                 return
               }
               if (
@@ -11567,29 +11587,37 @@ export const layer: Layer.Layer<
               const runs = yield* ensureArchives(store, turn)
               const winner = runs.find((run) => run.side === turn.appliedSide)
               if (!winner) return yield* Effect.fail(new Error("Arena recovery could not find the selected run"))
-              const loser = yield* retainWinnerAndStopLoser(store, chat, turn, winner, runs)
-              const messages = yield* sessions
-                .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
-                .pipe(Effect.mapError(error))
-              yield* recordCanonicalTranscript(store, chat._id, messages)
-              const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
-              yield* promise(() => store.transitionTurn(turn._id, "complete"))
-              yield* promise(() =>
-                store.completeTurn({
-                  chatID: chat._id,
-                  turnID: turn._id,
-                  canonicalSHA: canonical.head,
-                  canonicalSessionID: chat.canonicalSessionID,
-                  ...(canonical.branch ? { branch: canonical.branch } : {}),
-                  detached: canonical.detached,
-                  indexTree: canonical.indexTree,
-                  trunkConflicts: canonical.conflicts,
-                  completedAt: new Date(),
-                }),
+              // The rest stops the loser, reads Git and prepares the next warm pair. In the background,
+              // as after a vote: recovery gates every call.
+              yield* applyInBackground(
+                store,
+                turn,
+                Effect.gen(function* () {
+                  const loser = yield* retainWinnerAndStopLoser(store, chat, turn, winner, runs)
+                  const messages = yield* sessions
+                    .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
+                    .pipe(Effect.mapError(error))
+                  yield* recordCanonicalTranscript(store, chat._id, messages)
+                  const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
+                  yield* promise(() => store.transitionTurn(turn._id, "complete"))
+                  yield* promise(() =>
+                    store.completeTurn({
+                      chatID: chat._id,
+                      turnID: turn._id,
+                      canonicalSHA: canonical.head,
+                      canonicalSessionID: chat.canonicalSessionID,
+                      ...(canonical.branch ? { branch: canonical.branch } : {}),
+                      detached: canonical.detached,
+                      indexTree: canonical.indexTree,
+                      trunkConflicts: canonical.conflicts,
+                      completedAt: new Date(),
+                    }),
+                  )
+                  if (loser) yield* removeLoserWorktree(store, chat, turn, loser)
+                  const refreshedTurn = yield* promise(() => store.turn(turn._id))
+                  if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
+                }).pipe(unlimitGit),
               )
-              if (loser) yield* removeLoserWorktree(store, chat, turn, loser)
-              const refreshedTurn = yield* promise(() => store.turn(turn._id))
-              if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
               return
             }
 

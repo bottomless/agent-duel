@@ -652,22 +652,26 @@ function sanitizeStream(
   }
   // The connection died without a close. Fetch the recorded response once, from a new connection.
   const replay = async () => {
-    if (!recovery || replayed) return false
+    if (!recovery || replayed || settled || signal?.aborted) return false
     replayed = true
     recovery.abandon()
     void reader.cancel().catch(() => undefined)
     const response = await recovery.replay().catch(() => undefined)
+    if (settled || signal?.aborted) {
+      await response?.body?.cancel().catch(() => undefined)
+      return false
+    }
     const type = response?.headers.get("content-type") ?? ""
     if (!response?.ok || !response.body || !type.includes("text/event-stream")) {
       await response?.body?.cancel().catch(() => undefined)
-      console.warn("[arena-proxy] Contestant stream went quiet and could not be replayed", {
+      console.warn("[arena-proxy] Interrupted contestant stream could not be replayed", {
         generationID,
         status: response?.status,
         delivered,
       })
       return false
     }
-    console.warn("[arena-proxy] Contestant stream went quiet; replaying its response", { generationID, delivered })
+    console.warn("[arena-proxy] Replaying interrupted contestant stream", { generationID, delivered })
     tracked.replayedAt = Date.now()
     // The replay keeps its own heartbeats while it waits for the original response to finish.
     stallMs = stallDeadline(response.headers)
@@ -684,7 +688,14 @@ function sanitizeStream(
         // A pull that emits nothing may never be called again. Keep reading a fragmented SSE line.
         while (true) {
           reading = true
-          const next = await readWithin(reader, stallMs)
+          let next: Awaited<ReturnType<typeof readWithin>>
+          try {
+            next = await readWithin(reader, stallMs)
+          } catch (error) {
+            // The hosted call can finish after its client socket resets. Replay the same generation.
+            if (await replay()) continue
+            throw error
+          }
           reading = false
           if (settled) return
           if (next === "stalled") {

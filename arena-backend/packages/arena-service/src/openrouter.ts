@@ -10,8 +10,8 @@ import {
   contentFilterError,
   contentFilterRefusal,
   filteredStreamChunk,
-  inspectionFailed,
-  inspectionFailedError,
+  providerContentRefusal,
+  providerContentError,
   isContextOverflow,
   networkUnavailableError,
   refusalUsage,
@@ -35,7 +35,7 @@ import {
   type GenerationCapture,
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
-import { geminiToolResultRetry } from "./gemini-tool-results"
+import { geminiRequestRetry } from "./gemini-request-retry"
 import { providerFallbackRetry, refusedProvider } from "./provider-fallback"
 import {
   fileInputRetry,
@@ -129,7 +129,7 @@ function usage(value: unknown, latencyMs: number): UsageTotals | undefined {
 
 function finishReason(value: unknown) {
   if (!record(value)) return undefined
-  if (inspectionFailedError(value)) return "content_filter"
+  if (providerContentError(value)) return "content_filter"
   if (record(value.error) && value.error.type === "content_filter") return "content_filter"
   if (typeof value.status === "string" && ["completed", "incomplete", "failed"].includes(value.status)) {
     return value.status
@@ -642,7 +642,7 @@ async function logKeepAlive(response: Response | undefined, startedAt: number) {
   const text = await response?.text().catch(() => undefined)
   if (!response?.ok || text === undefined) {
     console.warn("[arena-service] Keep-alive ping failed", JSON.stringify({ status: response?.status ?? "unsent" }))
-    return response !== undefined && text !== undefined && inspectionFailed(response.status, text)
+    return response !== undefined && text !== undefined && providerContentRefusal(response.status, text)
   }
   const metrics = metricsCollector("keep-alive", startedAt)
   const values = (response.headers.get("content-type") ?? "").includes("text/event-stream")
@@ -714,7 +714,7 @@ async function sanitizeAssignedResponse(
     // only place the provider's reason is kept.
     logRefusal(refusal, response.status, upstream)
     const provider = refusedProvider(upstream)
-    const filtered = inspectionFailed(response.status, upstream)
+    const filtered = providerContentRefusal(response.status, upstream)
     await Promise.all([
       capture?.finish("failed"),
       recordCall({
@@ -1084,9 +1084,9 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
     // After each refusal, try every fix that has not run yet: a file-input refusal can take two
     // (without encrypted reasoning, then OCR), the request they produce can still need Gemini's
-    // tool-result rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
+    // Gemini request rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
     // Each fix runs at most once, so this ends after four retries.
-    let toolResultsRewritten = false
+    let geminiRequestRewritten = false
     let providerLeftOut = false
     const nextRetry = async (): Promise<
       { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
@@ -1094,11 +1094,11 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       if (request.signal.aborted) return undefined
       const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
       if (file) return file
-      if (endpoint === "chat" && !toolResultsRewritten) {
-        const toolResults = await geminiToolResultRetry(budget.request, response)
-        if (toolResults) {
-          toolResultsRewritten = true
-          return toolResults
+      if (endpoint === "chat" && !geminiRequestRewritten) {
+        const rewritten = await geminiRequestRetry(budget.request, response)
+        if (rewritten) {
+          geminiRequestRewritten = true
+          return rewritten
         }
       }
       if (providerLeftOut) return undefined
@@ -1109,7 +1109,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
     for (let retries = 0; retries < 4 && retry; retries++) {
-      if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
+      if (providerContentRefusal(response.status, retry.refusal) || request.signal.aborted) break
       fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)

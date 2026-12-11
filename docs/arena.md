@@ -1657,8 +1657,10 @@ field. Each layer has its own file:
   ends on plain-text tool results with a bare 400 `INVALID_ARGUMENT`, and accepts the same text in
   an object. On that exact refusal the proxy wraps each plain-text result in the pending tool batch
   as `{"output": …}` and sends the request once more, before anything reaches the desktop
-  (`arena-service/src/gemini-tool-results.ts`). It can follow a file-input retry; each fix runs at
-  most once. Other tool-result errors do not get this retry.
+  (`arena-service/src/gemini-request-retry.ts`). AI Studio also rejects a request that ends in an
+  assistant answer. On that refusal the proxy keeps the answer and its signed reasoning and adds a
+  user continuation to the outgoing request. An assistant with pending tool calls still needs its
+  tool results. Either correction can follow a file-input retry and runs at most once.
   Resolution disables further routing without deleting the assignment.
 - **Keep-alive** (`arena/keep-alive.ts`) — preserve Anthropic's five-minute prompt cache during long
   tool, permission and child-agent waits by pinging waiting sessions every four minutes, for at most
@@ -2368,7 +2370,7 @@ A connection can also die without closing. On some mobile networks the hosted fu
 response while the desktop never receives another byte or a close, and only the 330-second silence deadline
 ends the wait. The control plane writes a heartbeat comment into any contestant stream that is quiet
 for 10 seconds and says so with `x-arena-heartbeat-ms`; the engine's proxy treats three missed
-heartbeats as a dead connection (`arena/proxy.ts`). It ends that request and fetches the same
+heartbeats or a failed stream read as a dead connection (`arena/proxy.ts`). It ends that request and fetches the same
 generation from `/api/openrouter/api/v1/arena/replay`. The control plane records the bytes of every
 stream it sends, without heartbeats, for 15 minutes, and a replay of one still streaming waits up to
 two minutes for it (`arena-service/src/stream-recovery.ts`). The engine skips the data lines the
