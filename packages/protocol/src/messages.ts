@@ -372,8 +372,7 @@ import type {
   JsonValue,
 } from "./agent-types.js";
 
-// WebSocket payloads have already crossed JSON serialization. Keeping this as
-// unknown avoids zod-aot's recursive z.json() object-codegen regression.
+// WebSocket payloads have already crossed JSON serialization, so this does not walk them again.
 const JsonWireValueSchema = z.unknown() as z.ZodType<JsonValue>;
 
 /** Plugin-owned data on an agent or workspace. Paseo stores it and never reads a key. */
@@ -832,8 +831,6 @@ export const AgentTimelineImageRefSchema = z.object({
   byteSize: z.number().int().nonnegative(),
 });
 
-// zod-aot 0.20.4 miscompiles this as a nested discriminated union by omitting
-// the inner tool_call branch from the generated outer dispatch.
 export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknown> = z.union([
   z.object({
     type: z.literal("user_message"),
@@ -5945,8 +5942,6 @@ export const SetDaemonConfigResponseMessageSchema = z.object({
 
 export const ReadProjectConfigResponseMessageSchema = z.object({
   type: z.literal("read_project_config_response"),
-  // zod-aot 0.2.0 miscompiles boolean discriminators as string options
-  // (`"true"`/`"false"`), so keep this sequential until upstream fixes it.
   payload: z.union([
     z.object({
       requestId: z.string(),
@@ -5967,8 +5962,6 @@ export const ReadProjectConfigResponseMessageSchema = z.object({
 
 export const WriteProjectConfigResponseMessageSchema = z.object({
   type: z.literal("write_project_config_response"),
-  // zod-aot 0.2.0 miscompiles boolean discriminators as string options
-  // (`"true"`/`"false"`), so keep this sequential until upstream fixes it.
   payload: z.union([
     z.object({
       requestId: z.string(),
