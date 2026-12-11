@@ -41,7 +41,7 @@ import { HoldStreamPositionProvider, type HoldStreamPosition } from "@/agent-str
 import { BattleReview } from "./battle-review";
 import { useArenaReviewStore } from "./review-state";
 import { useArenaDiffLayoutStore } from "./diff-layout";
-import { verdictFolds } from "./verdict-body";
+import { verdictFolds } from "./summary-fold";
 import { arenaChangesRows } from "./changes-rows";
 import { comparisonDiff, shortConflict, threeWayFile } from "./review-fixtures.test-helpers";
 

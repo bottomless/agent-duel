@@ -1,5 +1,13 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { View, type FocusEvent, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useBottomOverlayClearance } from "@/agent-stream/bottom-overlay-inset";
@@ -7,24 +15,14 @@ import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { useArenaReviewState, useArenaReviewStore } from "./review-state";
 import { scrollerBounds, scrollingAncestor } from "./scrolling-ancestor";
 import { useArenaStickyTop } from "./sticky-top";
+import { foldCut, FOLDED_HEIGHT, verdictFolds } from "./summary-fold";
 
-// About fourteen lines of the judge's prose: the opening and the first table,
-// which is where the decision usually is. The rest is one tap away.
-const FOLDED_HEIGHT = 360;
-// The fold's cut band: what showed last before the cut, and stays in view as the rest opens.
-const FADE_HEIGHT = 40;
-// A report up to this tall shows whole. The judge is asked for a short report
-// (the opening and the differences table), and a fold that hides one row of
-// that table costs the reader more than the extra height.
-const FOLDS_FROM = 480;
-
-/** Whether a report of this height folds; unmeasured prose does not. */
-export function verdictFolds(proseHeight: number | null): boolean {
-  return proseHeight !== null && proseHeight > FOLDS_FROM;
-}
+// What showed last before the cut, and stays in view as the rest opens.
+const CUT_BAND = 40;
 
 /** The judge's verdict as Markdown, inside the fold. */
 export function VerdictBody({
@@ -57,6 +55,8 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   const setVerdictFolded = useArenaReviewStore((state) => state.setVerdictFolded);
   const full = useArenaReviewState(turnId).verdictExpanded === true;
   const [proseHeight, setProseHeight] = useState<number | null>(null);
+  const [cut, setCut] = useState(FOLDED_HEIGHT);
+  const proseRef = useRef<View>(null);
   // The summary holds its place as it unfolds. With the chat at its end, the extra height would
   // push the text up instead, and the summary's bottom edge would move down by only the button.
   const bodyRef = useRef<View>(null);
@@ -74,16 +74,15 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
     setVerdictExpanded(turnId, true);
   }, [holdStreamPosition, setVerdictExpanded, turnId]);
   // Nothing past the cut can be scrolled to, so focus reaching a link there opens the rest.
-  const proseRef = useRef<View>(null);
   const openOnFocus = useCallback(
     (event: FocusEvent) => {
       const prose = proseRef.current;
       const target: unknown = event.target;
       if (!isWeb || !(prose instanceof HTMLElement) || !(target instanceof HTMLElement)) return;
-      const cut = prose.getBoundingClientRect().top + FOLDED_HEIGHT;
-      if (target.getBoundingClientRect().top >= cut) showAll();
+      const past = target.getBoundingClientRect().top - prose.getBoundingClientRect().top;
+      if (past >= cut) showAll();
     },
-    [showAll],
+    [cut, showAll],
   );
   // The rest opens below the fold, where the decision row and the composer cover the chat's
   // bottom. The chat scrolls just far enough to bring the summary's end above them, but never so
@@ -97,13 +96,15 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
     const view = scrollerBounds(scroller);
     const box = body.getBoundingClientRect();
     const covered = box.bottom - (view.bottom - bottomClearance);
-    const room = box.top + FOLDED_HEIGHT - FADE_HEIGHT - (view.top + stickyTop);
+    const room = box.top + cut - CUT_BAND - (view.top + stickyTop);
     const delta = Math.min(covered, room);
     if (delta > 0) scroller.scrollTop += delta;
     holdStreamPosition?.(body);
-  }, [bottomClearance, full, holdStreamPosition, stickyTop]);
+  }, [bottomClearance, cut, full, holdStreamPosition, stickyTop]);
   const onProseLayout = useCallback((event: LayoutChangeEvent) => {
     setProseHeight(event.nativeEvent.layout.height);
+    const prose = proseRef.current;
+    if (isWeb && prose instanceof HTMLElement) setCut(foldCut(prose));
   }, []);
   const folded = !full && verdictFolds(proseHeight);
   // Record that a fold was on offer, whether or not the reader takes it. A
@@ -115,9 +116,17 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
   // Until the prose is measured the cap stays on without the button, so a
   // long report never shows tall for a frame before it folds.
   const capped = !full && (proseHeight === null || folded);
+  const boxStyle = useMemo(
+    () => [
+      capped && styles.capped,
+      capped && inlineUnistylesStyle({ maxHeight: cut }),
+      folded && styles.cut,
+    ],
+    [capped, cut, folded],
+  );
   return (
     <View ref={bodyRef} collapsable={false} style={styles.body} testID="arena-verdict-body">
-      <View style={capped ? styles.folded : null} onFocus={folded ? openOnFocus : undefined}>
+      <View style={boxStyle} onFocus={folded ? openOnFocus : undefined}>
         {/* The prose keeps its natural height and the fold clips it; a bare
             max-height would let flex shrink every block until they overlap. */}
         <View
@@ -129,7 +138,6 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
           {children}
         </View>
       </View>
-      {folded ? <View style={styles.fade} pointerEvents="none" /> : null}
       {folded ? (
         <View style={styles.more}>
           <Button size="sm" variant="ghost" onPress={showAll} testID="arena-verdict-more">
@@ -148,21 +156,15 @@ const styles = StyleSheet.create((theme) => ({
   // The cap keeps the changes and the decision bar within reach. No scroll of its own: inside the
   // chat that made two scrolls to manage, and the wheel stopped on the summary. Clipped rather
   // than hidden on the web, where focus would scroll a hidden box.
-  folded: {
-    maxHeight: FOLDED_HEIGHT,
+  capped: {
     overflow: "hidden",
     _web: { overflow: "clip" },
   },
   prose: {
     flexShrink: 0,
   },
-  fade: {
-    position: "absolute",
-    left: 0,
-    right: 0,
-    top: FOLDED_HEIGHT - FADE_HEIGHT,
-    height: FADE_HEIGHT,
-    // A hairline where the prose is cut, so the fold reads as a fold.
+  // A hairline where the prose is cut, so the fold reads as a fold.
+  cut: {
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
   },

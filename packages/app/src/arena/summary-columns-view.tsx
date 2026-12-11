@@ -9,6 +9,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { LIVE_SUMMARY_STACKED_BREAKPOINT, summaryColumnsStacked } from "./battle-layout";
 import { PaneIconAction } from "./pane-icon-action";
 import type { SummaryBrief, SummaryColumns, SummaryRow, SummarySides } from "./summary-columns";
+import { FOLD_ROW_DATASET } from "./summary-fold";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 
 const ThemedFileDiff = withUnistyles(FileDiff);
@@ -182,6 +183,7 @@ function SideColumn({
       {rows.map((shown, index) => (
         <View
           key={shown.id}
+          dataSet={FOLD_ROW_DATASET}
           style={[
             styles.row,
             index > 0 && styles.stackedRow,
@@ -228,6 +230,7 @@ function SideBySideRows({
       {rows.map((shown, index) => (
         <View
           key={shown.id}
+          dataSet={FOLD_ROW_DATASET}
           style={[
             styles.pair,
             index > 0 && styles.rowPair,
