@@ -231,6 +231,26 @@ describe("Arena canonical path", () => {
       )
     })
 
+    test("names the temp directory once where a refusal gave $TMPDIR with its path", async () => {
+      const own = `${TEMP}/ses_ecc459383ffesdiw7QdDMWaRmj`
+      const cases = [
+        [
+          `Arena contestants can read the main checkout but write only in their own worktree and their own $TMPDIR (${own}). /x is outside them.`,
+          "Arena contestants can read the main checkout but write only in their own worktree and their own $TMPDIR. /x is outside them.",
+        ],
+        [`Use the same name under $TMPDIR (/private${own}) instead.`, "Use the same name under $TMPDIR instead."],
+        [
+          `Arena contestants can use only their own temp directory, $TMPDIR (${own}), not /tmp/x.`,
+          "Arena contestants can use only their own temp directory, $TMPDIR, not /tmp/x.",
+        ],
+        [`cp ${own}/a.txt $TMPDIR/b.txt`, "cp $TMPDIR/a.txt $TMPDIR/b.txt"],
+      ] as const
+      for (const [before, after] of cases) {
+        const part = tool("bash", { input: { command: "x" }, output: before })
+        expect((await canonicalizeTranscriptPaths(part, paths, "assistant")).state.output).toBe(after)
+      }
+    })
+
     test("leaves the pool's own directory, the user's typed text and image bytes as they are", async () => {
       const listing = tool("bash", { input: { command: "ls" }, output: `${pool}/` })
       expect(await canonicalizeTranscriptPaths(listing, paths, "assistant")).toEqual(listing)

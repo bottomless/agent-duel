@@ -254,9 +254,11 @@ function arenaReferences(input: ArenaRoots): (text: string) => string {
     const git = `${canonical}${WINDOWS && canonical.includes("\\") ? "\\" : "/"}.git`
     return (text: string) => text.replace(slot, (_match, host?: string) => (host ? git : canonical))
   })
-  const temps = [input.temp, ...bashSpellings(input.temp)].map(
-    (temp) => new RegExp(`${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`, flags),
-  )
+  // A refusal names the directory as `$TMPDIR (<directory>)`; that becomes one `$TMPDIR`, not two.
+  const temps = [input.temp, ...bashSpellings(input.temp)].map((temp) => {
+    const directory = `${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`
+    return new RegExp(`\\$TMPDIR \\(${directory}\\)|${directory}`, flags)
+  })
   return (text) =>
     temps.reduce(
       (value, temp) => value.replace(temp, () => "$TMPDIR"),

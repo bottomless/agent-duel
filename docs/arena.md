@@ -1366,7 +1366,8 @@ tool, tool inputs and errors, reasoning, and text the engine adds to a user mess
 user messages are rewritten too, since its parent wrote them with `task`. Only text the user typed
 and image bytes keep their bytes. A slot of the checkout's pool, from any turn, either
 side or a spare, becomes the checkout; its host repository, `<slot>.git`, becomes the checkout's
-`.git`; and a contestant temp directory becomes `$TMPDIR`, since it is deleted with its run. They are
+`.git`; and a contestant temp directory becomes `$TMPDIR`, since it is deleted with its run (a
+refusal's `$TMPDIR (<directory>)` becomes one `$TMPDIR`). They are
 matched in every spelling a tool prints: after `file://`, under `/private`, behind `../`, and from
 `~` or `$HOME`. A slot is matched by the names Arena gives slots (`SLOT_PATH_PATTERN` in
 `arena/domain.ts`), not by reading up to the next separator, which swallowed a sentence's closing
