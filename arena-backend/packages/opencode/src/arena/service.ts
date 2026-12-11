@@ -465,6 +465,17 @@ const GitLimited = Context.Reference<boolean>("@opencode/Arena/GitLimited", { de
 const limitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, GitLimited, true)
 const unlimitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, GitLimited, false)
 
+/** The chat a call shows or starts work in, by whichever ID the call has. */
+type ChatTarget = { readonly chatID: string } | { readonly turnID: string } | { readonly sessionID: string }
+/**
+ * The chat the app's call is about, for `available` to hold back one recovery could not recover.
+ * Set where the app's calls come in, so the engine's own calls (an archive stopping its battle from
+ * inside the chat's lock) never wait on a try of their chat. Work the call forks keeps it.
+ */
+const CallChat = Context.Reference<ChatTarget | undefined>("@opencode/Arena/CallChat", {
+  defaultValue: () => undefined,
+})
+
 /**
  * Whether this fiber saves a side that ended on its own, finished or failed, before any Stop cut
  * it off. A Stop does not bound that save: on a large or synced repository it can take minutes,
@@ -1862,7 +1873,7 @@ export const layer: Layer.Layer<
     const waitingStarts = new Map<string, number>()
     let idleUnloadStarted = false
     const reconciledComparisonStores = new WeakSet<Store>()
-    let recoverInterrupted: (store: Store) => Effect.Effect<void, Error> = () => Effect.void
+    let recoverInterrupted: (store: Store, only?: ChatDocument) => Effect.Effect<void, Error> = () => Effect.void
 
     // On stderr, which the daemon keeps in its log: a process stopped at startup needs a trace.
     const orphanShells = promise(() => stopOrphanShells(shellLedgerDirectory())).pipe(
@@ -1909,12 +1920,43 @@ export const layer: Layer.Layer<
       }),
     )
 
+    // Recovery goes on past a chat it cannot recover, so one broken chat no longer takes every chat's
+    // battles with it. The app's calls that show that chat or start work in it (`CallChat`) fail, as
+    // every call did before, until it recovers, and try it again, alone, first. Nothing starts in the
+    // chat meanwhile, so a later try never finds live work it would take for interrupted.
+    const unrecovered = new Set<string>()
+    const recoveryRetry = Semaphore.makeUnsafe(1)
+    const recovered = Effect.fn("Arena.recovered")(function* (store: Store, target: ChatTarget) {
+      if (unrecovered.size === 0) return
+      const chatID =
+        "chatID" in target
+          ? target.chatID
+          : "turnID" in target
+            ? (yield* promise(() => store.turn(target.turnID)))?.chatID
+            : (yield* promise(() => store.chatForSession(target.sessionID)))?._id
+      if (chatID === undefined || !unrecovered.has(chatID)) return
+      yield* recoveryRetry.withPermits(1)(
+        Effect.gen(function* () {
+          if (!unrecovered.has(chatID)) return
+          const chat = yield* promise(() => store.chat(chatID))
+          if (!chat) return void unrecovered.delete(chatID)
+          yield* recoverInterrupted(store, chat).pipe(limitGit, Effect.provideService(CallChat, undefined))
+        }),
+      )
+      if (unrecovered.has(chatID))
+        return yield* Effect.fail(new Error(`Arena startup recovery failed for chat ${chatID}`))
+    })
+
     const available = Effect.fn("Arena.available")(function* () {
       if (!enabled()) return yield* Effect.fail(new Error("Arena mode is disabled"))
       const store = yield* getStore
       yield* promise(() => recoverOnce(() => Effect.runPromise(recoverInterrupted(store).pipe(limitGit))))
+      const target = yield* Effect.service(CallChat)
+      if (target) yield* recovered(store, target)
       return store
     })
+    const forChat = <A, E, R>(target: ChatTarget, effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, CallChat, target)
 
     const revealTelemetry = (turn: TurnDocument, metrics: Awaited<ReturnType<typeof resolvedPlacement>>["metrics"]) =>
       promise(() => telemetry?.reveal?.({ runIDs: Object.values(turn.runIDs), metrics }) ?? Promise.resolve())
@@ -10402,7 +10444,8 @@ export const layer: Layer.Layer<
       const latest = chats
         .filter((chat) => chat.status !== "archived")
         .toSorted((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0]
-      if (!latest || !(yield* restartedWarmPair(store, latest))) return
+      // A chat that did not recover warms nothing until it does.
+      if (!latest || unrecovered.has(latest._id) || !(yield* restartedWarmPair(store, latest))) return
       const chatID = latest._id
       yield* Effect.sleep(Duration.millis(RESTART_REWARM_DELAY_MS))
       yield* turnStartLock(chatID)
@@ -11335,7 +11378,8 @@ export const layer: Layer.Layer<
       yield* Effect.logInfo("Arena rebuilt battle metrics", { rebuilt, of: stale.length })
     })
 
-    recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store) {
+    /** The part of startup recovery that is not one chat's. It returns every chat. */
+    const beginRecovery = Effect.fn("Arena.beginRecovery")(function* (store: Store) {
       // First, so a shell the last engine left running cannot write into a worktree this recovery
       // commits, and no Resume can start while it still runs.
       const stopped = yield* stopOrphanShellsOnce
@@ -11366,11 +11410,17 @@ export const layer: Layer.Layer<
           ),
         { discard: true },
       )
+      return chats
+    })
+
+    // With `only`, that chat's part alone, so nothing else of the pass reruns while the app is in use.
+    recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store, only?: ChatDocument) {
+      const chats = only ? [only] : yield* beginRecovery(store)
       yield* Effect.forEach(
         chats,
         (chat) =>
           Effect.gen(function* () {
-            // An earlier pass that failed on another chat left this chat's apply running. It owns the
+            // An earlier pass that failed after this chat left its apply running. It owns the
             // chat until it ends, cleanup included: a second recovery would reset the checkout under
             // it, apply again, or clear the warm pair it is preparing.
             if (backgroundApplies.has(chat._id)) return
@@ -11669,16 +11719,18 @@ export const layer: Layer.Layer<
             }
           }).pipe(
             Effect.tap(() => reconcileRewoundTurns(store, chat._id)),
+            Effect.tap(() => Effect.sync(() => unrecovered.delete(chat._id))),
             Effect.catchCause((cause) =>
               Effect.logError("Arena startup recovery failed", {
                 chatID: chat._id,
                 detail: Cause.pretty(cause),
                 cause,
-              }).pipe(Effect.andThen(Effect.fail(new Error(`Arena startup recovery failed for chat ${chat._id}`)))),
+              }).pipe(Effect.andThen(Effect.sync(() => void unrecovered.add(chat._id)))),
             ),
           ),
         { concurrency: 1, discard: true },
       )
+      if (only) return
       // In the background: recovery gates every call, and a failure only leaves the send to refresh.
       yield* rewarmLatestPair(store).pipe(
         Effect.catchCause((cause) =>
@@ -13965,8 +14017,9 @@ export const layer: Layer.Layer<
 
     return Service.of({
       activity,
-      stream,
-      session: (sessionID, userID) => ensureChat(sessionID, userID).pipe(Effect.mapError(error)),
+      stream: (sessionID, turnID, userID) => forChat({ sessionID }, stream(sessionID, turnID, userID)),
+      session: (sessionID, userID) =>
+        forChat({ sessionID }, ensureChat(sessionID, userID)).pipe(Effect.mapError(error)),
       recordFork: (input) => recordFork(input).pipe(Effect.mapError(error)),
       archiveSession: (sessionID, options) => archiveSession(sessionID, options).pipe(Effect.mapError(error)),
       unarchiveSession,
@@ -13976,8 +14029,8 @@ export const layer: Layer.Layer<
       trimEnvironments,
       removeOrphanPools,
       prewarmProject,
-      snapshot,
-      turn: turnSnapshot,
+      snapshot: (chatID, afterSequence) => forChat({ chatID }, snapshot(chatID, afterSequence)),
+      turn: (turnID, afterSequence) => forChat({ turnID }, turnSnapshot(turnID, afterSequence)),
       runPart,
       diff: comparisonDiff,
       fileDiff: comparisonFileDiff,
@@ -13988,26 +14041,26 @@ export const layer: Layer.Layer<
       setAutoAccept,
       replyQuestion,
       rejectQuestion,
-      beginNormalTurn,
+      beginNormalTurn: (input) => forChat({ sessionID: input.sessionID }, beginNormalTurn(input)),
       recordNormalTurn,
       stopNormalTurn,
       releaseStoppedWork,
       recordRevert,
       singleAgentVote,
-      startTurn,
-      reply,
+      startTurn: (chatID, ...rest) => forChat({ chatID }, startTurn(chatID, ...rest)),
+      reply: (turnID, ...rest) => forChat({ turnID }, reply(turnID, ...rest)),
       interruptSteer: (runID, expectedMessageID) =>
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
-      retryBattle,
+      retryBattle: (turnID) => forChat({ turnID }, retryBattle(turnID)),
       vote: (turnID, selected, participantID, acceptFailed, token) =>
-        vote(turnID, selected, participantID, acceptFailed, token).pipe(Effect.mapError(error)),
+        forChat({ turnID }, vote(turnID, selected, participantID, acceptFailed, token)).pipe(Effect.mapError(error)),
       recordReview,
-      retryResolution,
+      retryResolution: (turnID, ...rest) => forChat({ turnID }, retryResolution(turnID, ...rest)),
       retryComparison,
-      stop: (turnID) => stop(turnID).pipe(Effect.mapError(error)),
+      stop: (turnID) => forChat({ turnID }, stop(turnID)).pipe(Effect.mapError(error)),
       resolveStop: (turnID, resolution, discardReason, token) =>
-        resolveStop(turnID, resolution, discardReason, token).pipe(Effect.mapError(error)),
+        forChat({ turnID }, resolveStop(turnID, resolution, discardReason, token)).pipe(Effect.mapError(error)),
     })
   }),
 )
