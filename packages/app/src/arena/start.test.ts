@@ -82,32 +82,37 @@ describe("resolveAndStartArenaTurn", () => {
   });
 });
 
-it("shows the drive and reserve in a dismissible low-disk dialog and preserves the refusal for draft recovery", async () => {
-  const unregister = registerConfirmDialogHost();
-  const message =
-    "The project drive needs at least 512 MiB free to start a battle. Free some space and try again.";
-  const error = Object.assign(new Error("transport details"), {
-    code: "arena_low_disk_space",
-    userMessage: message,
-  });
-  try {
-    const start = startArenaTurn(
-      { arenaStart: vi.fn().mockRejectedValue(error) },
-      "agent",
-      "chat",
-      "prompt",
-    );
-    await Promise.resolve();
-    const dialog = selectActiveConfirmDialog(useConfirmDialogStore.getState());
-    expect(dialog).toMatchObject({
-      title: "Low disk space",
-      message,
-      confirmLabel: "Dismiss",
-      cancelLabel: null,
+it.each([
+  ["arena_low_disk_space", "Low disk space"],
+  ["arena_low_memory", "Low memory"],
+])(
+  "shows %s in a dismissible dialog and preserves the refusal for draft recovery",
+  async (code, title) => {
+    const unregister = registerConfirmDialogHost();
+    const message = "The project drive needs at least 512 MiB free to start a battle.";
+    const error = Object.assign(new Error("transport details"), {
+      code,
+      userMessage: message,
     });
-    answerConfirmDialog(dialog!.id, true);
-    await expect(start).rejects.toBe(error);
-  } finally {
-    unregister();
-  }
-});
+    try {
+      const start = startArenaTurn(
+        { arenaStart: vi.fn().mockRejectedValue(error) },
+        "agent",
+        "chat",
+        "prompt",
+      );
+      await Promise.resolve();
+      const dialog = selectActiveConfirmDialog(useConfirmDialogStore.getState());
+      expect(dialog).toMatchObject({
+        title,
+        message,
+        confirmLabel: "Dismiss",
+        cancelLabel: null,
+      });
+      answerConfirmDialog(dialog!.id, true);
+      await expect(start).rejects.toBe(error);
+    } finally {
+      unregister();
+    }
+  },
+);

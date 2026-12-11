@@ -13,6 +13,12 @@ interface ArenaStartClient {
   ): Promise<ArenaSnapshot>;
 }
 
+/** Refusals that name something to fix on this computer before the same message can be sent again. */
+const DIALOG_TITLES: Readonly<Record<string, string>> = {
+  arena_low_disk_space: "arena.lowDisk",
+  arena_low_memory: "arena.lowMemory",
+};
+
 export async function startArenaTurn(
   client: Pick<ArenaStartClient, "arenaStart">,
   ...args: Parameters<ArenaStartClient["arenaStart"]>
@@ -20,16 +26,17 @@ export async function startArenaTurn(
   try {
     return await client.arenaStart(...args);
   } catch (error) {
+    const title =
+      error instanceof Error && "code" in error ? DIALOG_TITLES[String(error.code)] : undefined;
     if (
+      title &&
       error instanceof Error &&
-      "code" in error &&
-      error.code === "arena_low_disk_space" &&
       "userMessage" in error &&
       typeof error.userMessage === "string" &&
       useConfirmDialogStore.getState().hostCount > 0
     ) {
       await confirmDialog({
-        title: i18n.t("arena.lowDisk"),
+        title: i18n.t(title),
         message: error.userMessage,
         confirmLabel: i18n.t("common.actions.dismiss"),
         cancelLabel: null,

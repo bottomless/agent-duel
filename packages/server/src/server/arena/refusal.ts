@@ -6,6 +6,7 @@
 const ARENA_REFUSAL_CODES = new Set([
   "arena_side_closing",
   "arena_low_disk_space",
+  "arena_low_memory",
   "battle_spend_limit",
   "battle_follow_up_limit",
   "arena_steer_delivered",

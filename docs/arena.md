@@ -2152,6 +2152,13 @@ other. If it is still short, the battle starts anyway with `lowDiskSpace` on the
 warns how much it needs. The headroom covers what contestants write, a build or an install, which
 nothing can estimate.
 
+A send is also refused when another chat's battle is still running and the computer has no memory left
+for a second one (`arena/memory-space.ts`): macOS reports critical memory pressure, or Linux and
+Windows have less than 1 GiB available. The engine first closes idle chats' folders, without waiting
+for their usual five minutes, and checks again. A battle on its own always starts, since there would
+be nothing to wait for. The refusal carries `arena_low_memory`, and the app shows it as a dialog and
+keeps the draft.
+
 A battle already awaiting its vote keeps its prompt, both results and vote controls after an engine
 restart. Reopen the workspace after signing back in; no daemon restart is required. Sign-out and
 account changes [restart the engine](accounts.md#how-the-session-travels), but the
