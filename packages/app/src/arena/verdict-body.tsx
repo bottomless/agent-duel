@@ -143,7 +143,7 @@ export function VerdictFold({ turnId, children }: { turnId: string; children: Re
 
 const styles = StyleSheet.create((theme) => ({
   body: {
-    gap: theme.spacing[1],
+    gap: theme.spacing[3],
   },
   // The cap keeps the changes and the decision bar within reach. No scroll of its own: inside the
   // chat that made two scrolls to manage, and the wheel stopped on the summary. Clipped rather
