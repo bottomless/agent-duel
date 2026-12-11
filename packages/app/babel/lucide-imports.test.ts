@@ -10,7 +10,7 @@ function importsOf(source: string): string[] {
   const code = transformSync(source, {
     babelrc: false,
     configFile: false,
-    filename: "example.ts",
+    filename: path.join(import.meta.dirname, "example.ts"),
     presets: ["@babel/preset-typescript"],
     plugins: [plugin],
   })?.code;
@@ -30,10 +30,12 @@ it("imports each icon from its own module, by any of its names", () => {
   for (const line of imports) expect(() => resolve(line.split('"')[1])).not.toThrow();
 });
 
-it("takes the provider from the module the icons read it from", () => {
+it("takes the provider from the module the icons read it from, by a path any checkout can use", () => {
   const [line] = importsOf(`
     import { LucideProvider } from "lucide-react-native";
     export { LucideProvider };
   `);
-  expect(line).toMatch(/lucide-react-native\/dist\/esm\/context\.mjs/);
+  const target = line.split('"')[1];
+  expect(target).toMatch(/^\.\.?\/.*lucide-react-native\/dist\/esm\/context\.mjs$/);
+  expect(() => resolve(target)).not.toThrow();
 });

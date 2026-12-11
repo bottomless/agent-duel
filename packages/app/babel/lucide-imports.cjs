@@ -3,14 +3,28 @@ const path = require("node:path");
 
 const PACKAGE = "lucide-react-native";
 
+function lucideIndex() {
+  const commonjsIndex = require.resolve(PACKAGE, { paths: [__dirname] });
+  return path.join(path.dirname(commonjsIndex), "../esm", `${PACKAGE}.mjs`);
+}
+
+/**
+ * The import for a file the package does not export. Relative, because Metro's cache is shared by
+ * every checkout on the computer and an absolute path would lead into whichever one filled it.
+ */
+function relativeImport(from, file) {
+  const relative = path.relative(fs.realpathSync(path.dirname(from)), file);
+  return relative.split(path.sep).join("/");
+}
+
 /**
  * Where each named export lives. Read from the package's own index, so aliases such as `Home` for
  * `House` resolve to the icon they name.
  */
 function readExportPaths() {
-  const commonjsIndex = require.resolve(PACKAGE, { paths: [__dirname] });
-  const directory = path.join(path.dirname(commonjsIndex), "../esm");
-  const source = fs.readFileSync(path.join(directory, `${PACKAGE}.mjs`), "utf8");
+  const index = lucideIndex();
+  const directory = path.dirname(index);
+  const source = fs.readFileSync(index, "utf8");
   const paths = new Map();
   for (const [, names, file] of source.matchAll(/export \{([^}]*)\} from '([^']+)'/g)) {
     for (const entry of names.split(",")) {
@@ -34,7 +48,7 @@ module.exports = function lucideImports({ types: t }) {
   return {
     name: "lucide-imports",
     visitor: {
-      ImportDeclaration(declaration) {
+      ImportDeclaration(declaration, state) {
         const { node } = declaration;
         if (node.source.value !== PACKAGE || node.importKind === "type") return;
         if (!node.specifiers.every((specifier) => t.isImportSpecifier(specifier))) return;
@@ -47,7 +61,11 @@ module.exports = function lucideImports({ types: t }) {
           if (!found) return t.importDeclaration([specifier], node.source);
           return t.importDeclaration(
             [t.importSpecifier(specifier.local, t.identifier(found.imported))],
-            t.stringLiteral(found.target),
+            t.stringLiteral(
+              path.isAbsolute(found.target)
+                ? relativeImport(state.filename, found.target)
+                : found.target,
+            ),
           );
         });
         declaration.replaceWithMultiple(imports);
@@ -55,3 +73,5 @@ module.exports = function lucideImports({ types: t }) {
     },
   };
 };
+
+module.exports.lucideIndex = lucideIndex;
