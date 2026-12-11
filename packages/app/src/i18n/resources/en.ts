@@ -196,6 +196,7 @@ export const en = {
     diskFullDetail:
       "Agent Duel can't save this battle until the disk has room. Free some space, for example with Free up in Settings, and it finishes by itself.",
     lowDisk: "Low disk space",
+    lowMemory: "Low memory",
     lowDiskDetail:
       "This battle needs about {{needed}} free and the disk has {{free}}. If the disk fills up, the battle waits for space instead of failing.",
     mergeConflicts: "Some files have merge conflicts",

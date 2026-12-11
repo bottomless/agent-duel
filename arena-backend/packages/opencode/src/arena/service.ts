@@ -69,6 +69,7 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
+import { ArenaMemorySpace } from "./memory-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
@@ -424,7 +425,9 @@ class ArenaLowDiskSpaceError extends Error {
   readonly code = "arena_low_disk_space"
 
   constructor(volume: string) {
-    super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
+    super(
+      `The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`,
+    )
   }
 }
 
@@ -7348,6 +7351,35 @@ export const layer: Layer.Layer<
 
     const criticalVolume = (root: string) => Effect.promise(() => ArenaDiskSpace.criticalVolume(root, arenaDirectory()))
 
+    /**
+     * Whether a battle in this chat would join another one still running on a computer with no memory
+     * left. Idle chats' folders are closed first, without waiting for their usual idle time. A battle
+     * on its own always starts: refusing it would leave nothing to wait for.
+     */
+    const lacksMemoryForAnotherBattle = Effect.fn("Arena.lacksMemoryForAnotherBattle")(function* (
+      store: Store,
+      chatID: string,
+    ) {
+      const running = yield* promise(() =>
+        store.turns.findOne({ chatID: { $ne: chatID }, state: { $in: ["creating", "running", "finalizing"] } }),
+      )
+      if (!running || !(yield* Effect.promise(() => ArenaMemorySpace.low()))) return false
+      const chats = yield* promise(() => store.chats.find({ status: "ready", _id: { $ne: chatID } }).toArray())
+      for (const chat of chats) {
+        // Not waited for: a send holding that chat's lock is about to use its folders.
+        yield* turnStartLock(chat._id)
+          .withPermitsIfAvailable(1)(unloadChat(store, chat._id))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not unload an idle chat for its memory", { chatID: chat._id, cause }),
+            ),
+          )
+      }
+      const low = yield* Effect.promise(() => ArenaMemorySpace.low())
+      yield* Effect.logWarning("Arena is low on memory while another battle runs", { chatID, refused: low })
+      return low
+    })
+
     const startTurnUnlocked = Effect.fn("Arena.startTurnUnlocked")(function* (
       store: Store,
       id: string,
@@ -7370,6 +7402,7 @@ export const layer: Layer.Layer<
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
       const lowVolume = yield* criticalVolume(storedChat.repository.root)
       if (lowVolume) return yield* Effect.fail(new ArenaLowDiskSpaceError(lowVolume))
+      if (yield* lacksMemoryForAnotherBattle(store, id)) return yield* Effect.fail(new ArenaMemorySpace.ArenaLowMemoryError())
       const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))
