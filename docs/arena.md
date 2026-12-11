@@ -105,13 +105,15 @@ for the base and is skipped with it, and a control plane that does not name its 
   nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
   check of the root before and after a copy does not see a write to a file below it. Without
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
-  that does not fit is left out whole and named.
-- **`repo`**, one per battle: a Git bundle of every branch, tag, remote-tracking ref and HEAD. The
+  that does not fit is left out whole and named. Kondo identifies ignored dependency and build
+  directories from frozen project markers. The archive lists each omission and keeps candidates
+  when detection fails. Live captures include OS, CPU, detected tool versions and variable names
+  from staged dotenv files. Historical recovery leaves unavailable machine details unknown.
+- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
   refs are recorded from the host repository during the same gated step. The worker pins their
-  Git objects locally so retries can still restore the capture after the checkout changes. A shallow
-  clone is skipped. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
+  Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
-  descendants and tags that point to them. Branches keep their names and merge topology. A ref
+  descendants and tags that point to them. Branches keep their names. A merge at the cutoff retains its in-window parents. A ref
   pointing directly or through tags to a standalone blob is omitted because it has no file path to
   check. The restore verifies the retained refs. The local object store stays on the desktop.
 - **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads

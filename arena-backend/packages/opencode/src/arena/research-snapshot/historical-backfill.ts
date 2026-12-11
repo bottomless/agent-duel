@@ -1,3 +1,4 @@
+import { timestampMs } from "./historical-inputs"
 import type { MigrationTask, MigrationWorkers } from "./migration-workers"
 import type { Database } from "bun:sqlite"
 import { createHash, randomUUID } from "node:crypto"
@@ -882,7 +883,7 @@ export class HistoricalBackfill {
       oid(record(turn.baseSnapshot) ? turn.baseSnapshot.canonicalHead : undefined) ?? oid(turn.frozenBaseSHA)
     if (!settled.has("repo")) {
       if (signal.aborted) return
-      const history = await this.history({ resolved, turnID, startCommit, sides })
+      const history = await this.history({ resolved, turnID, startCommit, sides, battleTime: timestampMs(turn.createdAt) })
       admissions.push({
         ...anchored,
         kind: "repo",
@@ -1117,6 +1118,7 @@ export class HistoricalBackfill {
   private async history(input: {
     readonly resolved: ResolvedRepository
     readonly turnID: string
+    readonly battleTime: number | undefined
     readonly startCommit: string | undefined
     readonly sides: readonly { runID: string; run: Record<string, unknown> }[]
   }): Promise<{
@@ -1177,7 +1179,7 @@ export class HistoricalBackfill {
         },
         ...(recorded ? { alternates: [recorded.objects] } : {}),
         destination,
-        now: new Date(this.options.worklist.now()).toISOString(),
+        now: new Date(input.battleTime ?? this.options.worklist.now()).toISOString(),
       })
       return { source, details: recorded ? { refs: recorded.refs.length, symbolicRefs: "not_recorded" } : details }
     } catch (error) {

@@ -1,5 +1,6 @@
+import type { BattleEnvironment } from "./environment"
 import type { ProjectFrameCache } from "./project-frame-cache"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
 import { mkdir, writeFile, lstat, readdir, readFile, readlink, rename, rm } from "node:fs/promises"
 import path from "node:path"
@@ -7,7 +8,17 @@ import type { Transform } from "node:stream"
 import { pipeline } from "node:stream/promises"
 import * as zlib from "node:zlib"
 import { asciiName, header, Meter, padding, paxEntry, paxRecord, SnapshotSkip, syncFile, zstdCompressor } from "./archive"
-import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import type { SnapshotRepository } from "./git-objects"
+import {
+  classifyRegenerable,
+  listedReport,
+  REGENERABLE_OMISSION_REASON,
+  reportSummary,
+  settleEvidence,
+  type IgnoredPath,
+  type KondoDetector,
+} from "./regenerable"
+import { ENVIRONMENT_PATHS, deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
 /**
  * The two artifacts that extend a turn's base tree and side patches to everything a contestant
@@ -95,6 +106,8 @@ export interface InputOmission {
 export interface FrozenRecord {
   readonly format: "agent-duel-frozen-inputs"
   readonly formatVersion: 1
+  readonly environment?: BattleEnvironment
+  readonly kinds?: Readonly<Record<string, "file" | "directory" | "symlink" | "special">>
   readonly frozenAt: string
   /** The staged roots that were frozen, by their path in the project, and how each was copied. */
   readonly roots: readonly { readonly path: string; readonly type: "file" | "directory" | "symlink"; readonly method: string }[]
@@ -173,6 +186,7 @@ export interface StagedInputs {
   readonly bytes: number
   readonly sha256: string
   readonly diagnostics: {
+    readonly regenerable?: ReturnType<typeof reportSummary>
     readonly roots: number
     readonly entries: number
     readonly files: number
@@ -668,7 +682,7 @@ export async function readFrozenRecord(source: string) {
   }
 }
 
-export async function frozenLayout(input: { frameCache?: ProjectFrameCache | undefined; source: string; limits: EffectiveLimits; encoder?: SupplementalEncoder | undefined }) {
+export async function frozenLayout(input: { baseTree?: string; readonly regenerable?: { readonly repository: SnapshotRepository; readonly detector?: KondoDetector | undefined } | undefined; frameCache?: ProjectFrameCache | undefined; source: string; limits: EffectiveLimits; encoder?: SupplementalEncoder | undefined }) {
   const record = await readFrozenRecord(input.source)
   if (!record) throw new SnapshotSkip("inputs_not_frozen", "the turn's staged inputs were not frozen")
   const limits = withLocalDeniedPaths(input.limits)
@@ -678,6 +692,34 @@ export async function frozenLayout(input: { frameCache?: ProjectFrameCache | und
   const accepted: { readonly root: FrozenRecord["roots"][number]; readonly entries: readonly ScannedEntry[] }[] = []
   let files = 0
   let totalBytes = 0
+  // Decided before anything is packaged, from the frozen copy and the pinned base tree alone.
+  const usable = record.roots.filter((root) => safeRelativePath(root.path) && !denied(root.path))
+  const unstaged = [...record.omitted, ...(Array.isArray(record.notStaged) ? record.notStaged : [])]
+  // A record from before `kinds`, or a path it does not name, is of unknown kind: its directory is kept.
+  const kinds: Readonly<Record<string, unknown>> = typeof record.kinds === "object" && record.kinds !== null ? record.kinds : {}
+  const kindOf = (file: string): IgnoredPath["type"] => {
+    const kind = Object.hasOwn(kinds, file) ? kinds[file] : undefined
+    return kind === "file" || kind === "directory" || kind === "symlink" || kind === "special" ? kind : "unknown"
+  }
+  // A missing subtree could contain a nested repository or files only the user can restore.
+  const canClassify = (root: string) =>
+    !record.recovery || !record.omitted.some(entry => !entry.path || entry.path === root || entry.path.startsWith(root + "/"))
+  const classified = input.regenerable && input.baseTree
+    ? await classifyRegenerable({
+        repository: input.regenerable.repository,
+        baseTree: input.baseTree,
+        frozen: base,
+        candidates: usable.filter(root => root.type === "directory" && canClassify(root.path)).map(root => root.path),
+        ignored: [
+          ...usable.map((root): IgnoredPath => ({ path: root.path, type: root.type })),
+          ...unstaged.flatMap((entry): IgnoredPath[] => (safeRelativePath(entry.path) ? [{ path: entry.path, type: kindOf(entry.path) }] : [])),
+        ],
+        denied,
+        scratch: `${input.source}.kondo-${randomUUID()}`,
+        detector: input.regenerable.detector,
+      })
+    : undefined
+  const regenerable = new Map(classified?.omitted.map((entry) => [entry.path, entry]))
   for (const root of [...record.roots].sort((left, right) => byBytes(left.path, right.path))) {
     if (!safeRelativePath(root.path)) {
       omitted.push({ path: "", reason: "unsafe_path" })
@@ -685,6 +727,11 @@ export async function frozenLayout(input: { frameCache?: ProjectFrameCache | und
     }
     if (denied(root.path)) {
       omitted.push({ path: root.path, reason: "denied_path" })
+      continue
+    }
+    const dropped = regenerable.get(root.path)
+    if (dropped) {
+      omitted.push({ path: root.path, reason: REGENERABLE_OMISSION_REASON, bytes: dropped.inventory.bytes })
       continue
     }
     const scanned = await scanRoot({
@@ -705,7 +752,10 @@ export async function frozenLayout(input: { frameCache?: ProjectFrameCache | und
     accepted.push({ root, entries: scanned.entries })
   }
   const entries = accepted.flatMap((root) => root.entries)
-  return { record, omitted, accepted, entries, totalBytes }
+  // An ignored project file or lockfile counts as captured only when this archive holds it.
+  const archivedFiles = new Set(accepted.flatMap(({ root, entries: own }) => (own.some((entry) => entry.path === root.path && entry.kind === "file") ? [root.path] : [])))
+  const report = classified && settleEvidence(classified, (file) => archivedFiles.has(file))
+  return { record, omitted, accepted, entries, totalBytes, report }
 }
 
 /**
@@ -715,6 +765,7 @@ export async function frozenLayout(input: { frameCache?: ProjectFrameCache | und
  * from the omissions it names. Throws `SnapshotSkip` when nothing was frozen.
  */
 export async function exportInputsArchive(input: {
+  readonly regenerable?: { readonly repository: SnapshotRepository; readonly detector?: KondoDetector | undefined } | undefined
   /** The directory `inputsSource` names, holding `frozen.json` and the frozen roots. */
   readonly source: string
   readonly baseTree: string
@@ -727,7 +778,7 @@ export async function exportInputsArchive(input: {
   readonly encoder?: SupplementalEncoder | undefined
 }): Promise<StagedInputs> {
   const started = performance.now()
-  const { record, omitted, accepted, entries, totalBytes } = await frozenLayout(input)
+  const { record, omitted, accepted, entries, totalBytes, report } = await frozenLayout(input)
   const directories = entries.filter((entry) => entry.kind === "directory").length
   const symlinks = entries.filter((entry) => entry.kind === "symlink").length
   const omittedByReason = countBy(omitted.map((omission) => omission.reason))
@@ -739,11 +790,14 @@ export async function exportInputsArchive(input: {
       files: recovery.files.filter((file) => file && typeof file.path === "string" && retained.has(file.path)),
     }
   }
+  const excludeEnvMetadata = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths.filter(pattern => !ENVIRONMENT_PATHS.includes(pattern as typeof ENVIRONMENT_PATHS[number])))
   const meta = {
     format: "agent-duel-staged-inputs",
     formatVersion: INPUTS_FORMAT_VERSION,
     baseTree: input.baseTree,
     frozenAt: record.frozenAt,
+    ...(record.environment ? { environment: { ...record.environment, envFiles: record.environment.envFiles.filter(file => !excludeEnvMetadata(file.path)) } } : {}),
+    ...(report ? { regenerable: listedReport(report) } : {}),
     roots: accepted.map(({ root }) => root),
     entries: entries.length,
     files: entries.length - directories - symlinks,
@@ -897,6 +951,7 @@ export async function exportInputsArchive(input: {
   return {
     ...staged,
     diagnostics: {
+      ...(report ? { regenerable: reportSummary(report) } : {}),
       roots: accepted.length,
       entries: entries.length,
       files: meta.files,

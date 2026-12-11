@@ -1,0 +1,25 @@
+[package]
+name = "agent-duel-kondo"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Read-only project detection for Agent Duel research snapshots, answered by upstream kondo-lib"
+
+[[bin]]
+name = "agent-duel-kondo"
+path = "src/main.rs"
+
+[dependencies]
+# Pinned exactly: the version is part of every decision the engine records. src/main.rs reads this
+# line to report it, so keep it on one line in this form.
+kondo-lib = "=0.9.0"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# Not a member of any Cargo workspace above it.
+[workspace]

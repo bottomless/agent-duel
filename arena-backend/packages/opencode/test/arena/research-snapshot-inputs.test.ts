@@ -4,7 +4,6 @@ import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/p
 import path from "node:path"
 import { zstdDecompressSync } from "node:zlib"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
-import { SnapshotSkip } from "../../src/arena/research-snapshot/archive"
 import {
   exportInputsArchive,
   exportReadsArchive,
@@ -258,7 +257,9 @@ describe("staged inputs", () => {
     await symlink("run.sh", path.join(staged, "node_modules", "pkg", "link"))
     await writeFile(path.join(staged, "node_modules", "pkg", "server.pem"), "nested secret\n")
     await writeFile(path.join(staged, "local.db"), "db\n")
-    await writeFile(path.join(staged, ".env"), "TOKEN=1\n")
+    await writeFile(path.join(staged, ".env"), 'TOKEN="secret-value\nFAKE=not_a_key\n"\nexport API_URL=secret-url\n')
+    await writeFile(path.join(staged, "node_modules/pkg/.ENV.local"), "INNER=secret-inner\n")
+    await symlink(path.join(staged, ".env"), path.join(staged, "node_modules/pkg/.env.link"))
 
     const jobs = fakeJobs(root)
     // No copy-on-write here: the roots are copied byte for byte within the turn's allowance.
@@ -301,10 +302,16 @@ describe("staged inputs", () => {
     expect(entries.some((item) => item.path.includes(".env") || item.path.endsWith(".pem") || item.path.includes("moved"))).toBe(false)
 
     const meta = JSON.parse(byPath.get(INPUTS_META_NAME)!.data.toString())
+    expect(meta.environment.envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]},{path:"node_modules/pkg/.ENV.local", variables:["INNER"]}])
+    expect(meta.environment.os.platform).toBe(process.platform)
+    expect(meta.environment.processor.logicalCores).toBeGreaterThan(0)
+    expect(meta.environment.tools.git).toMatch(/^\d+\.\d+/)
+    expect(JSON.stringify(meta.environment)).not.toContain("secret-")
+    expect(await readFile(path.join(inputsSource(directory,"turn-1"), "ignored/node_modules/pkg/.ENV.local"), "utf8")).toBe("")
     const reasons = Object.fromEntries(meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
     expect(reasons[".env"]).toBe("denied_path")
     expect(reasons["moved.cache"]).toBe("not_in_staged_worktree")
-    expect(meta.roots.map((frozen: { method: string }) => frozen.method)).toEqual(["copy", "copy"])
+    expect(meta.roots.map((frozen: { method: string }) => frozen.method)).toEqual(["copy", "filtered_copy"])
     expect(reasons["node_modules/pkg/server.pem"]).toBe("denied_path")
     expect(meta.notStaged).toEqual([{ path: "huge", reason: "ignored_total_limit" }])
     expect(JSON.stringify(meta)).not.toContain(dir.path)
@@ -418,7 +425,7 @@ describe("history bundle", () => {
     git(root, ["tag", "-a", "outer", "-m", "outer notes", "after-merge"])
     const originalHead = git(root, ["rev-parse", "HEAD"])
     const source = path.join(dir.path, "repo-source")
-    const record = await freezeRepository({ repository: { root }, destination: source, now: "now" })
+    const record = await freezeRepository({ repository: { root }, destination: source, now: new Date().toISOString() })
     const scratch = path.join(dir.path, "scratch")
     await mkdir(scratch)
     const staged = await verifyRepoBundle({ source, limits: { ...limits, deniedPaths: ["*.pem", ".env.*"] }, scratch })
@@ -454,7 +461,7 @@ describe("history bundle", () => {
     const source = path.join(dir.path, "source")
     const scratch = path.join(dir.path, "scratch")
     await mkdir(scratch)
-    await freezeRepository({ repository: { root }, destination: source, now: "now" })
+    await freezeRepository({ repository: { root }, destination: source, now: new Date().toISOString() })
     const result = await verifyRepoBundle({ source, limits, scratch })
     expect(result.diagnostics.omittedRefs).toBe(1)
     const fresh = path.join(dir.path, "fresh.git")
@@ -472,7 +479,7 @@ describe("history bundle", () => {
     git(root, ["commit", "-q", "-m", "large key"])
     const source = path.join(dir.path, "source")
     const original = await freezeRepository({
-      repository: { root }, destination: source, now: "now",
+      repository: { root }, destination: source, now: new Date().toISOString(),
       frozen: { objectFormat: "sha1", shallow: false, head: { oid: git(root, ["rev-parse", "HEAD"]), ref: null }, refs: [] },
     })
     expect(original.bundleBytes).toBeGreaterThan(32_768)
@@ -487,24 +494,49 @@ describe("history bundle", () => {
       .rejects.toMatchObject({ reason: "archive_too_large" })
   })
 
-  test("does not bundle a shallow clone, and the recorder reports why", async () => {
-    const { dir, root } = await fixture()
+  test("retains the available history of an already shallow checkout", async () => {
+    const {dir, root} = await fixture()
     const shallow = path.join(dir.path, "shallow")
     git(dir.path, ["clone", "-q", "--depth", "1", "--branch", "main", `file://${root}`, shallow])
-    const error = await freezeRepository({ repository: { root: shallow }, destination: path.join(dir.path, "s"), now: "now" }).catch(
-      (caught) => caught,
-    )
-    expect((error as SnapshotSkip).reason).toBe("repo_shallow")
-
-    const jobs = fakeJobs(shallow)
-    const directory = path.join(dir.path, "snapshots")
-    const inputs = new SnapshotInputs({ directory, jobs, clone: copyClone })
-    git(dir.path, ["clone", "-q", "--bare", `file://${root}`, path.join(dir.path, "wt.git")])
-    await inputs.freeze({ turnID: "turn-1", stagedRoot: path.join(dir.path, "wt"), entries: [] })
-    await inputs.flush()
-    expect(jobs.admitted.find((job) => job.kind === "repo")?.skip?.reason).toBe("repo_shallow")
-    expect(await readRepoRecord(repoSource(directory, "turn-1"))).toBeUndefined()
+    const source = path.join(dir.path, "s")
+    await freezeRepository({repository: {root:shallow}, destination:source, now:new Date().toISOString()})
+    const scratch = path.join(dir.path, "check")
+    await mkdir(scratch)
+    const result = await verifyRepoBundle({source, limits, scratch})
+    expect(result.diagnostics.shallowCount).toBe(1)
   })
+
+  test("drops old branch and tag tips and transports a genuine one-year shallow boundary", async () => {
+    const dir = await tmpdir()
+    const root = dir.path
+    git(root, ["init", "-q", "-b", "main"])
+    const tree = git(root, ["mktree"], Buffer.alloc(0))
+    // Use plumbing so the boundary can be checked to the second without relying on the machine clock.
+    const object = (date: string, parent?: string) => {
+      const ident = "Fixture <fixture@localhost> " + Date.parse(date) / 1000 + " +0000"
+      return git(root, ["hash-object", "-w", "-t", "commit", "--stdin"], Buffer.from(
+        "tree " + tree + "\n" + (parent ? "parent " + parent + "\n" : "") + "author " + ident + "\ncommitter " + ident + "\n\nrevision\n"))
+    }
+    const old = object("2024-12-31T23:59:59Z")
+    const boundary = object("2025-01-01T00:00:00Z", old)
+    const tip = object("2025-04-02T00:00:00Z", boundary)
+    git(root, ["update-ref", "refs/heads/main", tip])
+    git(root, ["update-ref", "refs/heads/legacy", old])
+    git(root, ["tag", "-a", "old-tag", "-m", "old", old])
+    const source = path.join(root, "frozen")
+    await freezeRepository({repository:{root}, destination:source, now:"2026-01-01T00:00:00Z"})
+    const scratch = path.join(root, "verification")
+    await mkdir(scratch)
+    const result = await verifyRepoBundle({source, limits, scratch})
+    const restored = path.join(scratch, "verified.git")
+    expect(result.diagnostics.shallowCount).toBe(1)
+    expect(result.diagnostics.omittedRefs).toBe(2)
+    expect(git(restored, ["rev-parse", "--is-shallow-repository"])).toBe("true")
+    expect(git(restored, ["rev-list", "--all", "--count"])).toBe("2")
+    expect(() => git(restored, ["cat-file", "-e", old])).toThrow()
+    expect(git(restored, ["fsck", "--full"])).not.toContain("missing")
+  })
+
 })
 
 describe("external reads", () => {

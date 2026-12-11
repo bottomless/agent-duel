@@ -57,6 +57,9 @@ export PATH="$ROOT_DIR/node_modules/.bin:$PATH"
 # Build before touching runtime state so a failed build cannot leave a half-started stack.
 npm --prefix "$ROOT_DIR" run build:server
 npm --prefix "$DESKTOP_DIR" run build:main
+# The source engine reads the Kondo helper from the crate's target directory. Without Rust the
+# stack still starts, and staged-inputs archives keep every ignored directory.
+node "$SCRIPT_DIR/build-kondo-detector.mjs" --optional
 
 DEV_ROOT="${PASEO_DEV_ROOT:-$(default_dev_paseo_root)}"
 export PASEO_DEV_ROOT="$DEV_ROOT"

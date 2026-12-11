@@ -639,7 +639,7 @@ describe("research snapshot collector", () => {
       baseSnapshot: { tree, permanentRef: ref } } as never)
     const job = jobs.get(baseJobID("t"))!
     const exclusions = effectiveLimits(policy, [])!.deniedPaths
-    const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...exclusions].sort()])).digest("hex")
+    const policyDigest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...[...exclusions].sort()])).digest("hex")
     jobs.update(job.jobID, job.epoch, { state: "staged", stagedPath: fullPath + ".delta", stagedBytes: delta.length,
       stagedSha256: sha(delta), stagedMeta: JSON.stringify({ policyDigest, transport: { version: 1, dependencies: [donor], ...(lazy ? { lazy: true } : { fullBytes: full.length, fullSha256: sha(full) }) } }) })
     const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, transfer, directory, warn() {} })
@@ -1256,7 +1256,7 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
   const job = jobs.get(baseJobID("t"))!
   const exclusions = effectiveLimits(policy, [])!.deniedPaths
   const policyDigest = createHash("sha256")
-    .update(JSON.stringify(["projected-v1", ...[...exclusions].sort()]))
+    .update(JSON.stringify(["projected-kondo-year-v2", ...[...exclusions].sort()]))
     .digest("hex")
   const staging = path.join(directory, "staging")
   await mkdir(staging, { recursive: true })

@@ -20,7 +20,7 @@ import {
 import type { SnapshotJob } from "./jobs"
 import { applyInIsolation } from "./patch"
 import { deniedBytesMatcher, type EffectiveLimits } from "./policy"
-import { fileDigest, installRefs, openPinnedHistory, projectHistory, readRepoRecord as readFrozenRecord, refsDigest, type FrozenRef } from "./repo-bundle"
+import { fileDigest, historyCutoff, installRefs, openPinnedHistory, projectHistory, readRepoRecord as readFrozenRecord, refsDigest, type FrozenRef } from "./repo-bundle"
 import { readHistoryProjection, saveHistoryProjection } from "./history-checkpoint"
 
 /**
@@ -835,12 +835,17 @@ export async function makePinnedRepoDelta(input: {
 }) {
   if (input.job.kind !== "repo" || input.maxBytes <= 0) return undefined
   const record = await readFrozenRecord(input.source)
-  if (!record?.pinned) return undefined
+  if (!record?.pinned || record.sourceShallow?.length) return undefined
   await rm(input.output, { force: true })
   const work = await mkdtemp(path.join(path.dirname(input.output), "repo-delta-"))
   const started = performance.now()
   try {
     const source = await openPinnedHistory(input.source, record)
+    // Re-evaluate the rolling cutoff even if all branch tips still match yesterday's capture.
+    if (await gitText(source.repository, "check_history_window", ["rev-list", "-1", "--before=" + historyCutoff(record.frozenAt), "--all"], { env: source.env })) return undefined
+    const targetTypes = await gitText(source.repository, "check_dated_refs", ["for-each-ref", "--format=%(objecttype):%(*objecttype)"], { env: source.env })
+    // Tree tags have their own clock and nested tags require peeling. Use the full projector for those.
+    if (targetTypes.split("\n").some(type => type !== "commit:" && type !== "tag:commit" && type !== "")) return undefined
     const candidates = input.candidates.filter(
       (c) => c.kind === "repo" && eligible(c, input.job) && c.turnID !== input.job.turnID,
     )

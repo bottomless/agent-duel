@@ -49,6 +49,7 @@ export interface CollectorWarning {
 }
 
 export interface CollectorOptions {
+  readonly detector?: import("./regenerable").KondoDetector
   readonly historicalProgress?: () => void
   readonly migrationWorkers?: MigrationWorkers
   readonly jobs: SnapshotJobs
@@ -396,7 +397,7 @@ export class SnapshotCollector {
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
-      const policyDigest = createHash("sha256").update(JSON.stringify(["projected-v1", ...[...limits.deniedPaths].sort()])).digest("hex")
+      const policyDigest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...[...limits.deniedPaths].sort()])).digest("hex")
       const staged = stagedMetadata(job)
       // Legacy storage cannot reopen a previously skipped non-side slot at a newer epoch.
       // Keep the recovered job queued for the cloud upgrade, within normal local retention.
@@ -627,6 +628,7 @@ export class SnapshotCollector {
           job.kind === "inputs"
             ? exportInputsArchive({
                 source: inputsSource(this.options.directory, job.turnID),
+                regenerable: { repository: repository(job), detector: this.options.detector },
                 baseTree: job.baseTree,
                 limits: policy.projectUnitsVersion ? stagingLimits : physicalLimits,
                 frameCache: policy.projectUnitsVersion && !stagedMetadata(job).forceProjectBytes ? this.frameCache : undefined,
@@ -712,7 +714,7 @@ export class SnapshotCollector {
   ) {
     const output = full.path + ".delta"
     const cacheDirectory = this.cacheDirectory
-    if (this.canStageDelta(job, policy)) {
+    if (this.canStageDelta(job, policy) && !(job.kind === "repo" && fullMeta.shallowCount)) {
       const input = { job, fullPath: full.path, fullMeta, output, limits, cacheDirectory }
       const offered = await this.options.transfer.incrementalCandidates(identity(job, this.options.sourceID), []).catch(() => ({ candidates: [] }))
       // A delta can carry deleted bytes or keep an older object alive. Never reuse a donor
@@ -747,7 +749,7 @@ export class SnapshotCollector {
               JSON.stringify(
                 job.kind === "base"
                   ? [job.kind, fullMeta.retainedBaseTree ?? job.baseTree, job.engine]
-                  : [job.kind, fullMeta.refsDigest, fullMeta.head],
+                  : [job.kind, fullMeta.refsDigest, fullMeta.head, fullMeta.boundaryDigest],
               ),
             )
             .digest("hex"),

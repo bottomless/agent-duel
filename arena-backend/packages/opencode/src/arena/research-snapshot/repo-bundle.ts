@@ -58,6 +58,7 @@ export interface RepoRecord {
   readonly refs: readonly FrozenRef[]
   /** SHA-256 over `<oid> <name>\n` for every ref and `HEAD`, in byte order of the names. */
   readonly refsDigest: string
+  readonly sourceShallow?: readonly string[]
   readonly pinned?: true
   readonly bundleBytes: number
   readonly bundleSha256: string
@@ -70,6 +71,9 @@ export interface StagedRepo {
   readonly diagnostics: {
     readonly frozenAt: string
     readonly refsDigest: string
+    readonly historyCutoff: string
+    readonly boundaryDigest: string
+    readonly shallowCount: number
     readonly head: RepoRecord["head"]
     readonly refs: number
     readonly excludedPaths: number
@@ -89,6 +93,14 @@ export function refsDigest(refs: readonly FrozenRef[], head: string | null) {
     Buffer.compare(Buffer.from(left.name), Buffer.from(right.name)),
   )
   return createHash("sha256").update(all.map((ref) => `${ref.oid} ${ref.name}\n`).join("")).digest("hex")
+}
+
+export function historyCutoff(frozenAt: string) {
+  const date = new Date(frozenAt)
+  const month = date.getUTCMonth()
+  date.setUTCFullYear(date.getUTCFullYear() - 1)
+  if (date.getUTCMonth() !== month) date.setUTCDate(0)
+  return date.toISOString()
 }
 
 function parseRefs(text: string): FrozenRef[] {
@@ -174,7 +186,13 @@ export async function freezeRepository(input: {
   const checkout = { root: input.repository.root }
   const { objectFormat, head, refs, shallow } =
     input.frozen ?? (await readFrozenRefs({ refsFrom: checkout, checkout, head: input.head }))
-  if (shallow) throw new SnapshotSkip("repo_shallow", "a shallow clone's history is not bundled")
+  const sourceShallow = shallow
+    ? (await readFile(await gitText(checkout, "read_shallow_path", ["rev-parse", "--path-format=absolute", "--git-path", "shallow"]), "utf8")).trim().split("\n")
+    : []
+  if (sourceShallow.some(oid => !(objectFormat === "sha256" ? /^[0-9a-f]{64}$/ : /^[0-9a-f]{40}$/).test(oid))) throw new SnapshotSkip("repo_changed", "invalid shallow boundary")
+  const installShallow = async (gitDir: string) => {
+    if (sourceShallow.length) await writeFile(path.join(gitDir, "shallow"), sourceShallow.join("\n") + "\n")
+  }
   if (!refs.length && !head.oid) throw new SnapshotSkip("repo_not_frozen", "the repository has no commit")
   const common =
     input.repository.gitDir ??
@@ -190,6 +208,7 @@ export async function freezeRepository(input: {
       alternates: [path.join(common, "objects"), ...(input.alternates ?? [])],
     })
     const { repository, env } = isolated
+    await installShallow(repository.gitDir)
     await installRefs(isolated, refs, head)
     if (input.pinObjects) {
       try {
@@ -205,6 +224,7 @@ export async function freezeRepository(input: {
           [path.join(common, "objects"), ...(input.alternates ?? [])],
           loose,
         )
+        await installShallow(pinned.repository.gitDir)
         await installRefs(pinned, refs, head)
         // The source is independent of the checkout. An in-flight repack or missing alternate takes the old path.
         await gitBytes(
@@ -217,6 +237,7 @@ export async function freezeRepository(input: {
           format: "agent-duel-frozen-repo",
           formatVersion: 1,
           frozenAt: input.now,
+      ...(sourceShallow.length ? { sourceShallow } : {}),
           objectFormat,
           head,
           refs,
@@ -240,6 +261,7 @@ export async function freezeRepository(input: {
       format: "agent-duel-frozen-repo",
       formatVersion: 1,
       frozenAt: input.now,
+      ...(sourceShallow.length ? { sourceShallow } : {}),
       objectFormat,
       head,
       refs,
@@ -338,14 +360,20 @@ export async function openPinnedHistory(source: string, record: RepoRecord): Pro
 
 async function fetchBundle(isolated: IsolatedRepository, bundle: string, expected: string) {
   const { repository, env } = isolated
-  const listed = parseRefs(await gitText(repository, "bundle_heads", ["bundle", "list-heads", bundle], { env }))
+  const advertised = parseRefs(await gitText(repository, "bundle_heads", ["bundle", "list-heads", bundle], { env }))
+  const markers = advertised.filter(ref => ref.name.startsWith("refs/agent-duel-shallow/"))
+  const listed = advertised.filter(ref => !ref.name.startsWith("refs/agent-duel-shallow/"))
+  for (const ref of markers) {
+    if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(ref.oid) || ref.name !== "refs/agent-duel-shallow/" + ref.oid) throw new Error("Invalid shallow boundary")
+  }
+  if (markers.length) await writeFile(path.join(repository.gitDir, "shallow"), markers.map(ref => ref.oid).join("\n") + "\n", { flag: "wx" })
   const head = listed.find((ref) => ref.name === "HEAD")?.oid ?? null
   const refs = listed.filter((ref) => ref.name !== "HEAD")
   if (refsDigest(refs, head) !== expected) throw new SnapshotSkip("repo_changed", "the bundle does not hold its expected refs")
   await gitBytes(repository, "bundle_fetch", [
     // Historical trees can spell the same octal mode with leading zeros. Preserve their object IDs.
     "-c", "fetch.fsckObjects=true", "-c", "fetch.fsck.zeroPaddedFilemode=warn", "fetch", "--quiet", "--no-tags", bundle,
-    ...(refs.length ? ["+refs/*:refs/*"] : []),
+    ...(refs.length ? ["+refs/*:refs/*", "^refs/agent-duel-shallow/*"] : []),
     ...(head ? ["+HEAD:refs/agent-duel-frozen/HEAD"] : []),
   ], { env }).catch(() => {
     throw new SnapshotSkip("repo_invalid_bundle", "Git could not import and verify the history bundle")
@@ -392,22 +420,31 @@ export async function projectHistory(
         return false
       },
     })
+    const shallow = new Set<string>()
+    const cutoff = historyCutoff(record.frozenAt)
     const commits = new Map<string, string>(prior?.commits)
     for await (const line of gitLines(
       source.repository,
       "ordered_commits",
-      ["rev-list", "--reverse", "--topo-order", "--all", ...(prior?.boundaries ?? []).map((oid) => "^" + oid)],
+      ["rev-list", "--since=" + cutoff, "--reverse", "--topo-order", "--all", ...(prior?.boundaries ?? []).map((oid) => "^" + oid)],
       source.env,
     )) {
       const original = line.toString("ascii")
       const { headers, message } = metadata(await reader.read(original, "commit"))
       let changed = false
+      const missingParents = headers.filter(h => h.startsWith("parent ") && !commits.has(h.slice(7)))
+      const boundary = missingParents.length > 0 && !headers.some(h => h.startsWith("parent ") && commits.has(h.slice(7)))
       for (let i = 0; i < headers.length; i++) {
         const header = headers[i]!
         if (!header.startsWith("tree ") && !header.startsWith("parent ")) continue
         const [key, oid] = header.split(" ")
         const mapped = key === "tree" ? (await projector.project(oid!)).oid : commits.get(oid!)
-        if (!mapped) throw new Error("History is missing a parent commit")
+        if (!mapped) {
+          if (key !== "parent") throw new Error("History is missing a tree")
+          // A shallow marker cuts every parent. For a merge straddling the cutoff, retain the recent parents.
+          if (!boundary) { headers.splice(i--, 1); changed = true }
+          continue
+        }
         if (oid !== mapped) {
           headers[i] = `${key} ${mapped}`
           changed = true
@@ -415,24 +452,27 @@ export async function projectHistory(
       }
       // Signatures and embedded merge tags authenticate the *old* object or parent.
       const unsigned = changed && headers.filter((field) => !/^(?:gpgsig(?:-sha256)?|mergetag) /.test(field))
-      commits.set(original, unsigned ? await write("commit", encodeMetadata(unsigned, message)) : original)
+      const retained = unsigned ? await write("commit", encodeMetadata(unsigned, message)) : original
+      commits.set(original, retained)
+      if (boundary) shallow.add(retained)
     }
     const tags = new Map<string, string | null>()
-    async function target(oid: string): Promise<string | null> {
+    async function target(oid: string, datedTree = false): Promise<string | null> {
       const commit = commits.get(oid)
       if (commit) return commit
       const tag = tags.get(oid)
       if (tag !== undefined) return tag
       const { type } = await reader.info(oid)
-      if (type === "tree") return (await projector.project(oid)).oid
+      if (type === "tree") return datedTree ? (await projector.project(oid)).oid : null
       // A detached blob has no path against which a file exclusion could be checked.
-      if (type === "blob") return null
+      if (type === "blob" || type === "commit") return null
       if (type !== "tag") throw new Error("Unexpected history ref target")
       const { headers, message } = metadata(await reader.read(oid, "tag"))
       const first = headers[0]
       if (!first?.startsWith("object ")) throw new Error("Invalid annotated tag")
       const oldTarget = first.slice(7)
-      const retained = await target(oldTarget)
+      const tagTime = headers.find(field => field.startsWith("tagger "))?.match(/ (\d+) [+-]\d{4}$/)?.[1]
+      const retained = await target(oldTarget, Number(tagTime) * 1000 >= Date.parse(cutoff))
       let mapped = retained === null ? null : oid
       if (retained !== null && oldTarget !== retained) {
         headers[0] = `object ${retained}`
@@ -449,9 +489,16 @@ export async function projectHistory(
       if (oid) refs.push({ name: ref.name, oid })
     }
     const head = { ...record.head, oid: record.head.oid ? await target(record.head.oid) : null }
-    if (!head.oid && !refs.length) throw new SnapshotSkip("repo_unsupported_ref", "no ref has a commit or a tree to retain")
+    if (!head.oid) head.ref = null
+    if (!head.oid && !refs.length) throw new SnapshotSkip("repo_unsupported_ref", "no ref has history to retain within the one-year window")
+    if (shallow.size) {
+      await writeFile(path.join(output.repository.gitDir, "shallow"), [...shallow].sort().join("\n") + "\n")
+      // Bundle v2/v3 has no shallow header. These reserved refs carry native Git shallow boundaries.
+      const boundaries = [...shallow].map(oid => ({ name: "refs/agent-duel-shallow/" + oid, oid }))
+      await installRefs(output, boundaries, { ref: null, oid: null })
+    }
     await installRefs(output, refs, head)
-    return { refs, head, commits, excludedPaths: projector.dropped, submodules, attributes }
+    return { refs, head, commits, shallow, cutoff, excludedPaths: projector.dropped, submodules, attributes }
   } finally {
     await reader.close()
   }
@@ -518,7 +565,10 @@ export async function verifyRepoBundle(input: {
       directory: path.join(input.scratch, "source.git"),
       objectFormat: record.objectFormat,
     }))
-  if (!pinned) await fetchBundle(frozen, bundle, record.refsDigest)
+  if (!pinned) {
+    if (record.sourceShallow?.length) await writeFile(path.join(frozen.repository.gitDir, "shallow"), record.sourceShallow.join("\n") + "\n")
+    await fetchBundle(frozen, bundle, record.refsDigest)
+  }
   const retained = await createIsolatedRepository({
     directory: path.join(input.scratch, "retained.git"), objectFormat: record.objectFormat,
     alternates: [path.join(frozen.repository.gitDir, "objects")],
@@ -540,12 +590,14 @@ export async function verifyRepoBundle(input: {
     const staged = {
       path: destination, ...packed,
       diagnostics: {
+        historyCutoff: result.cutoff, shallowCount: result.shallow.size,
+        boundaryDigest: createHash("sha256").update([...result.shallow].sort().join("\n")).digest("hex"),
         frozenAt: record.frozenAt, refsDigest: digest, head: result.head, refs: result.refs.length,
         branches: count("refs/heads/"), tags: count("refs/tags/"), remotes: count("refs/remotes/"),
         excludedPaths: result.excludedPaths, omittedRefs, objects,
         gaps: [
           ...(result.excludedPaths ? ["history: excluded paths were removed; affected commits and tags have new object IDs"] : []),
-          ...(omittedRefs ? ["history: refs to standalone blobs without a file path were omitted"] : []),
+          ...(omittedRefs ? ["history: refs outside the retention window or without a retained target were omitted"] : []),
           ...(result.submodules ? ["submodules: the commits submodules point at are not in the bundle"] : []),
           ...(result.attributes ? ["attributes: LFS objects and other filtered content are stored as committed, not as checked out"] : []),
           "host_repository: config, hooks, index, reflogs, stash and unreachable objects are not in the bundle",
@@ -553,7 +605,7 @@ export async function verifyRepoBundle(input: {
       },
       exportMs: Math.round(performance.now() - started),
     }
-    if (input.rememberProjection && result.commits.size <= 70_000) {
+    if (input.rememberProjection && !result.shallow.size && result.commits.size <= 70_000) {
       await saveHistoryProjection(input.source, verified, {
         raw: { digest: record.refsDigest },
         commits: [...result.commits],

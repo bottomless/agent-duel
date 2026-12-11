@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { buildKondoDetector } from "./build-kondo-detector.mjs";
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const desktopDir = path.resolve(scriptDir, "..");
@@ -47,6 +48,16 @@ function buildArenaRuntime() {
     console.error(
       `${executable} was compiled without ${binding}; run bun install in arena-backend`,
     );
+    process.exit(1);
+  }
+
+  // The Kondo helper ships beside the engine, which looks for it there, and is signed with the app.
+  // macOS is the release target and must have it. Elsewhere a host without Rust still builds, and
+  // that engine keeps every ignored directory in its staged-inputs archives.
+  try {
+    buildKondoDetector({ optional: process.platform !== "darwin", out: outputDir });
+  } catch (error) {
+    console.error(`[kondo-detector] ${error instanceof Error ? error.message : String(error)}`);
     process.exit(1);
   }
 }

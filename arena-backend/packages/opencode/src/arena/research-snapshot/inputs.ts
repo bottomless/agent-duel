@@ -10,6 +10,7 @@ import { tmpDirectory } from "../contestant"
 import type { CopyManifestEntry } from "../copy-snapshot"
 import { SnapshotSkip } from "./archive"
 import { gitBytes, GitCommandError, type SnapshotRepository } from "./git-objects"
+import { captureEnvironment, isEnvironmentFile } from "./environment"
 import { freezeRepository, readFrozenRefs, REPO_RECORD_NAME, type FrozenRefs } from "./repo-bundle"
 import {
   FROZEN_RECORD_NAME,
@@ -280,12 +281,13 @@ export class SnapshotInputs {
     const frozen = await readFrozenRefs({ refsFrom: staged, checkout: { root: repository.root }, head: input.head }).catch(
       (error: unknown) => (error instanceof Error ? error : new Error("refs")),
     )
-    this.background = this.background.then(() => this.freezeHistory(input.turnID, repository, frozen, staged.gitDir))
+    const frozenAt = this.now()
+    this.background = this.background.then(() => this.freezeHistory(input.turnID, repository, frozen, staged.gitDir, frozenAt))
     return outcome
   }
 
   /** Bundles the frozen refs, once per turn. A failure is the `repo` job's skip. */
-  private async freezeHistory(turnID: string, repository: SnapshotRepository, frozen: FrozenRefs | Error, stagedGitDir: string) {
+  private async freezeHistory(turnID: string, repository: SnapshotRepository, frozen: FrozenRefs | Error, stagedGitDir: string, frozenAt: string) {
     const target = repoSource(this.options.directory, turnID)
     if (await stat(path.join(target, REPO_RECORD_NAME)).then(() => true, () => false)) return
     let skip: { readonly reason: string; readonly detail: string } | undefined
@@ -297,7 +299,7 @@ export class SnapshotInputs {
         repository,
         frozen,
         destination: target,
-        now: this.now(),
+        now: frozenAt,
         // Objects are immutable, so either store serves the frozen refs' history.
         alternates: [path.join(stagedGitDir, "objects")],
       })
@@ -325,6 +327,8 @@ export class SnapshotInputs {
       const roots: FrozenRecord["roots"][number][] = []
       const omitted: InputOmission[] = []
       const notStaged: InputOmission[] = []
+      // Null-prototype: a path is a key here, and `__proto__` is a legal file name.
+      const kinds: Record<string, FreezeEntry["type"]> = Object.create(null)
       // One allowance for every root that has to be copied byte for byte, so a filesystem without
       // copy-on-write costs a battle a bounded amount of disk and time before its tools open.
       const allowance = this.options.plainCopy ?? { bytes: PLAIN_COPY_BYTES, files: PLAIN_COPY_FILES, ms: PLAIN_COPY_MS }
@@ -332,6 +336,7 @@ export class SnapshotInputs {
       const entries = [...input.entries].sort((left, right) =>
         Buffer.compare(Buffer.from(left.relativePath), Buffer.from(right.relativePath)),
       )
+      const envPaths = new Set<string>()
       for (const entry of entries) {
         const relative = posix(entry.relativePath)
         if (!safeRelativePath(relative)) {
@@ -339,10 +344,12 @@ export class SnapshotInputs {
           ;(entry.state === "copied" ? omitted : notStaged).push({ path: "", reason: "unsafe_path" })
           continue
         }
+        kinds[relative] = entry.type
         if (entry.state !== "copied") {
           notStaged.push({ path: relative, reason: entry.omissionReason ?? "omitted" })
           continue
         }
+        if (isEnvironmentFile(relative)) envPaths.add(relative)
         if (this.denied(relative)) {
           omitted.push({ path: relative, reason: "denied_path" })
           continue
@@ -363,20 +370,41 @@ export class SnapshotInputs {
           omitted.push({ path: relative, reason: kind === "missing" ? "not_in_staged_worktree" : "special_file" })
           continue
         }
-        const method = await this.freezeRoot(source, destination, entry.type, budget)
+        const splits = new Set<string>()
+        if (entry.type === "directory") {
+          // A whole-directory clone would also persist nested dotenv values. Split only affected
+          // directories and keep the fast subtree clone for their unaffected siblings.
+          const inspect = async (dir: string): Promise<void> => {
+            for (const child of await readdir(dir, { withFileTypes: true })) {
+              const file = path.join(dir, child.name)
+              if (isEnvironmentFile(child.name) || child.name.toLowerCase() === ".git") {
+                if (isEnvironmentFile(child.name)) envPaths.add(posix(path.relative(input.stagedRoot, file)))
+                for (let cursor = dir; !splits.has(cursor); cursor = path.dirname(cursor)) {
+                  splits.add(cursor)
+                  if (cursor === source) break
+                }
+              } else if (child.isDirectory()) await inspect(file)
+            }
+          }
+          try { await inspect(source) } catch { omitted.push({path:relative, reason:"unreadable_directory"}); continue }
+        }
+        const method = await this.freezeRoot(source, destination, entry.type, budget, splits)
         if (typeof method !== "string") {
           omitted.push({ path: relative, reason: method.reason })
           continue
         }
         roots.push({ path: relative, type: entry.type, method })
       }
+      const environment = await captureEnvironment(input.stagedRoot, [...envPaths], this.denied).catch(() => undefined)
       const frozen: FrozenRecord = {
+        ...(environment ? { environment } : {}),
         format: "agent-duel-frozen-inputs",
         formatVersion: 1,
         frozenAt: this.now(),
         roots,
         omitted,
         notStaged,
+        kinds,
       }
       await writeFile(path.join(partial, FROZEN_RECORD_NAME), `${JSON.stringify(frozen)}\n`, { mode: 0o600 })
       await mkdir(path.dirname(target), { recursive: true, mode: 0o700 })
@@ -405,11 +433,30 @@ export class SnapshotInputs {
     destination: string,
     type: "file" | "directory" | "symlink",
     budget: CopyBudget,
+    splits?: ReadonlySet<string>,
   ): Promise<string | { readonly reason: string }> {
     await mkdir(path.dirname(destination), { recursive: true })
     if (type === "symlink") {
       await symlink(await readlink(source), destination)
       return "symlink"
+    }
+    if (splits?.has(source)) {
+      await mkdir(destination, { mode: 0o700 })
+      for (const child of await readdir(source, {withFileTypes:true})) {
+        const from = path.join(source, child.name)
+        const to = path.join(destination, child.name)
+        if (isEnvironmentFile(child.name) || child.name.toLowerCase() === ".git") {
+          // Keep the entry for omission reporting and Kondo's nested-repository check.
+          if (child.isDirectory()) await mkdir(to)
+          else await writeFile(to, "", {mode:0o600})
+          continue
+        }
+        const kind = child.isDirectory() ? "directory" : child.isSymbolicLink() ? "symlink" : child.isFile() ? "file" : undefined
+        const result = kind ? await this.freezeRoot(from, to, kind, budget, splits) : {reason:"special_file"}
+        if (typeof result !== "string") { await rm(destination, {recursive:true, force:true}); return result }
+      }
+      await chmod(destination, (await lstat(source)).mode & 0o777)
+      return "filtered_copy"
     }
     const cloned = await this.clone(source, destination, type).catch(() => undefined)
     if (cloned) return cloned
