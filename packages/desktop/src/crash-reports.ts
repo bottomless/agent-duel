@@ -13,7 +13,11 @@ import {
   startSystemStateSampling,
 } from "@getpaseo/server";
 import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
-import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
+import { recordGraphicsCrash } from "./features/graphics-acceleration.js";
+import {
+  isExpectedGpuRestart,
+  onGpuRestartsFailed,
+} from "./window/compositor-watchdog/gpu-restart.js";
 
 type CrashInput = Parameters<typeof recordCrashReport>[0]["crash"];
 
@@ -140,6 +144,15 @@ export function startCrashReporting(): void {
       external: endedFromOutside(details.reason),
     });
   });
+  onGpuRestartsFailed((attempts) => {
+    record({
+      process: "window",
+      kind: "exit",
+      message: `A window stopped drawing, and restarting the GPU process ${attempts} times did not bring it back`,
+      exitCode: null,
+      signal: null,
+    });
+  });
   app.on("child-process-gone", (_event, details) => {
     if (details.reason === "clean-exit" || quitting) return;
     // The macOS compositor watchdog SIGKILLs the GPU process to unfreeze a window. That is the
@@ -150,6 +163,8 @@ export function startCrashReporting(): void {
     let when = "";
     if (details.type === "GPU") {
       gpuExits += 1;
+      // Something outside ending it, such as macOS reclaiming memory, is not the GPU's fault.
+      if (!endedFromOutside(details.reason)) recordGraphicsCrash(app.getPath("userData"));
       const sinceStart = Date.now() - startedAt;
       if (
         gpuExits === 1 &&

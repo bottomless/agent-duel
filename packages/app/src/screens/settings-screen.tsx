@@ -48,6 +48,7 @@ import { AboutSection } from "@/screens/settings/about-section";
 import { AgentPluginsSection } from "@/agent-plugins/settings-section";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifications-section";
+import { GraphicsSection } from "@/desktop/components/graphics-section";
 import { BrowserDataSection } from "@/desktop/browser/settings/browser-data-section";
 import { isElectronRuntime } from "@/desktop/host";
 import { AccountSection } from "@/accounts/account-section";
@@ -160,6 +161,7 @@ function matchesSectionSearch(query: string, item: SidebarSectionItem, t: TFunct
   if (item.id === "general")
     keys = [
       "settings.general.language",
+      "settings.general.graphics",
       "settings.general.account",
       "settings.general.openRouterKey",
       "settings.about.title",
@@ -659,6 +661,14 @@ export default function SettingsScreen({ view }: SettingsScreenProps) {
               t("settings.general.language", { returnObjects: true }),
             ) ? (
               <GeneralSection settings={settings} handleLanguageChange={handleLanguageChange} />
+            ) : null}
+            {isDesktopApp &&
+            matchesSettingsSearch(
+              search,
+              t("settings.general.graphics", { returnObjects: true }),
+              "gpu hardware acceleration",
+            ) ? (
+              <GraphicsSection />
             ) : null}
             {matchesSettingsSearch(
               search,

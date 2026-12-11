@@ -184,7 +184,8 @@ The daemon password and account session are separate credentials; a remote clien
   message before a release sends it; an older one drops it without an error. Electron's `killed`
   reason also covers a process the app ends itself, so a caller that does must say so: the macOS
   compositor watchdog announces its GPU restart before it kills (`noteGpuRestart`), and that end
-  is not reported.
+  is not reported. Every later report lists those restarts (`describeGpuRestarts`), and a window that
+  three of them did not bring back is reported once.
 - Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
   the app's first minute goes only to the desktop log; one sooner, a second, or one after which no
   new GPU process starts (`launch-failed`) is reported (`GPU_EXIT_STARTUP_MS`). Its message has no

@@ -3274,6 +3274,13 @@ export const fr: TranslationResources = {
     },
     general: {
       title: "Général",
+      graphics: {
+        title: "Graphismes",
+        label: "Accélération graphique",
+        description:
+          "Désactivez-la si la fenêtre scintille, se fige ou devient blanche. Elle se désactive d'elle-même après plusieurs plantages graphiques.",
+        restart: "Redémarrez Agent Duel pour appliquer ce changement.",
+      },
       openRouterKey: {
         title: "Clé OpenRouter",
         configured: "Clé ajoutée",

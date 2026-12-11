@@ -3195,6 +3195,13 @@ export const ko: TranslationResources = {
     },
     general: {
       title: "일반",
+      graphics: {
+        title: "그래픽",
+        label: "그래픽 가속",
+        description:
+          "창이 깜박이거나 멈추거나 빈 화면이 되면 끄세요. 그래픽 충돌이 반복되면 자동으로 꺼집니다.",
+        restart: "변경 사항을 적용하려면 Agent Duel을 다시 시작하세요.",
+      },
       openRouterKey: {
         title: "OpenRouter 키",
         configured: "키 추가됨",

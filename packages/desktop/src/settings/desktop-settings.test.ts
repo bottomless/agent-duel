@@ -159,6 +159,7 @@ describe("desktop-settings", () => {
 
     expect(settings).toEqual({
       releaseChannel: "stable",
+      hardwareAcceleration: true,
       notifications: { agentFinished: true, battleReady: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
@@ -175,12 +176,14 @@ describe("desktop-settings", () => {
     await store.get();
     const next = await store.patch({
       releaseChannel: "beta",
+      hardwareAcceleration: true,
       daemon: { keepRunningAfterQuit: false },
     });
     const files = await readdir(userDataPath);
 
     expect(next).toEqual({
       releaseChannel: "beta",
+      hardwareAcceleration: true,
       notifications: { agentFinished: true, battleReady: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: true,
@@ -242,6 +245,7 @@ describe("desktop-settings", () => {
     const migrated = await store.migrateLegacyRendererSettings({
       manageBuiltInDaemon: true,
       releaseChannel: "beta",
+      hardwareAcceleration: true,
     });
     const persisted = JSON.parse(await readFile(settingsFilePath(userDataPath), "utf8")) as {
       migrations: { legacyRendererSettingsImported: boolean };
@@ -348,6 +352,7 @@ describe("desktop-settings", () => {
 
     expect(migrated).toEqual({
       releaseChannel: "beta",
+      hardwareAcceleration: true,
       notifications: { agentFinished: true, battleReady: true, playSound: true },
       daemon: {
         manageBuiltInDaemon: false,
@@ -393,7 +398,8 @@ describe("desktop-settings", () => {
     expect(persisted.settings.releaseChannel).toBe("beta");
     expect(next).toEqual({
       releaseChannel: "beta",
-      notifications: { playSound: false },
+      hardwareAcceleration: true,
+      notifications: { agentFinished: true, battleReady: true, playSound: false },
       daemon: { manageBuiltInDaemon: true, keepRunningAfterQuit: false },
     });
   });

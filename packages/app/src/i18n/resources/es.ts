@@ -3255,6 +3255,13 @@ export const es: TranslationResources = {
     },
     general: {
       title: "General",
+      graphics: {
+        title: "Gráficos",
+        label: "Aceleración gráfica",
+        description:
+          "Desactívala si la ventana parpadea, se congela o se queda en blanco. Se desactiva sola tras varios fallos gráficos.",
+        restart: "Reinicia Agent Duel para aplicar el cambio.",
+      },
       openRouterKey: {
         title: "Clave de OpenRouter",
         configured: "Clave añadida",

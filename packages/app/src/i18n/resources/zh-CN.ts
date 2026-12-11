@@ -3126,6 +3126,12 @@ export const zhCN: TranslationResources = {
     },
     general: {
       title: "通用",
+      graphics: {
+        title: "图形",
+        label: "图形加速",
+        description: "如果窗口闪烁、卡住或变成空白，请关闭此项。图形多次崩溃后会自动关闭。",
+        restart: "重启 Agent Duel 以应用更改。",
+      },
       openRouterKey: {
         title: "OpenRouter 密钥",
         configured: "已添加密钥",
