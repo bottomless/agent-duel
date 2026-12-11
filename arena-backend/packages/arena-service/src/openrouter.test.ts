@@ -3567,7 +3567,23 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("records only the final call of the Gemini tool-result retry", async () => {
+  test.each([
+    {
+      label: "tool result",
+      messages: [{ role: "tool", content: "plain result" }],
+      refusal: "Request contains an invalid argument.",
+      retriedMessages: [{ role: "tool", content: '{"output":"plain result"}' }],
+    },
+    {
+      label: "assistant continuation",
+      messages: [{ role: "assistant", content: "Prior answer" }],
+      refusal: "Requests ending with a model turn are not supported.",
+      retriedMessages: [
+        { role: "assistant", content: "Prior answer" },
+        { role: "user", content: "Continue the previous response." },
+      ],
+    },
+  ])("records one completed generation after a Gemini $label retry", async ({ messages, refusal, retriedMessages }) => {
     const written: Record<string, unknown>[] = []
     const db = fakeDb({
       assignmentSets: () => [
@@ -3591,8 +3607,10 @@ describe("OpenRouter proxy", () => {
     try {
       const response = await openrouter({
         db: async () => db,
-        fetch: async () => {
+        fetch: async (_url, init) => {
           calls++
+          const sent = JSON.parse(await new Response(init?.body).text())
+          expect(sent.messages).toEqual(calls === 1 ? messages : retriedMessages)
           if (calls === 1) {
             return Response.json(
               {
@@ -3604,7 +3622,7 @@ describe("OpenRouter proxy", () => {
                       error: {
                         code: 400,
                         status: "INVALID_ARGUMENT",
-                        message: "Request contains an invalid argument.",
+                        message: refusal,
                       },
                     }),
                   },
@@ -3631,7 +3649,7 @@ describe("OpenRouter proxy", () => {
           },
           body: JSON.stringify({
             model: "contestant",
-            messages: [{ role: "tool", content: "plain result" }],
+            messages,
             stream: false,
           }),
         }),
