@@ -3231,13 +3231,6 @@ export const ru: TranslationResources = {
     },
     general: {
       title: "Основные",
-      graphics: {
-        title: "Графика",
-        label: "Аппаратное ускорение",
-        description:
-          "Отключите, если окно мерцает, зависает или становится пустым. После нескольких сбоев графики отключается само.",
-        restart: "Перезапустите Agent Duel, чтобы применить изменение.",
-      },
       openRouterKey: {
         title: "Ключ OpenRouter",
         configured: "Ключ добавлен",

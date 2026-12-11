@@ -3314,13 +3314,6 @@ export const en = {
     },
     general: {
       title: "General",
-      graphics: {
-        title: "Graphics",
-        label: "Graphics acceleration",
-        description:
-          "Turn this off if the window flickers, freezes or goes blank. It turns off by itself after repeated graphics crashes.",
-        restart: "Restart Agent Duel to apply this.",
-      },
       openRouterKey: {
         title: "OpenRouter key",
         configured: "Key added",

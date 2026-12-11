@@ -3241,13 +3241,6 @@ export const ptBR: TranslationResources = {
     },
     general: {
       title: "Geral",
-      graphics: {
-        title: "Gráficos",
-        label: "Aceleração gráfica",
-        description:
-          "Desative se a janela piscar, travar ou ficar em branco. Ela se desativa sozinha após várias falhas gráficas.",
-        restart: "Reinicie o Agent Duel para aplicar a mudança.",
-      },
       openRouterKey: {
         title: "Chave do OpenRouter",
         configured: "Chave adicionada",

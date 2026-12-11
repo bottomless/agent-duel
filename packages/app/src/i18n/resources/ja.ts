@@ -3221,13 +3221,6 @@ export const ja: TranslationResources = {
     },
     general: {
       title: "一般",
-      graphics: {
-        title: "グラフィックス",
-        label: "グラフィックスアクセラレーション",
-        description:
-          "ウィンドウがちらつく、固まる、真っ白になるときはオフにしてください。グラフィックスのクラッシュが続くと自動でオフになります。",
-        restart: "変更を適用するには Agent Duel を再起動してください。",
-      },
       openRouterKey: {
         title: "OpenRouter キー",
         configured: "キーを追加済み",
