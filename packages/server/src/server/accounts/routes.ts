@@ -3,6 +3,10 @@ import {
   appOpenedRequestSchema,
   claimSignInFlowRequestSchema,
   acceptTermsRequestSchema,
+  CONTROL_PLANE_UNAVAILABLE_CODE,
+  CONTROL_PLANE_UNAVAILABLE_MESSAGE,
+  CONTROL_PLANE_UNREACHABLE_CODE,
+  CONTROL_PLANE_UNREACHABLE_MESSAGE,
   openSignInFlowRequestSchema,
   sendMagicLinkRequestSchema,
   SESSION_HEADER,
@@ -11,7 +15,13 @@ import type { AccountsService } from "./service.js";
 import { AccountsBackendUnavailableError, AccountsRequestError } from "./backend.js";
 import { isValidEmail, normalizeEmail } from "./email-address.js";
 
-const SERVICE_UNAVAILABLE = "The accounts service is unavailable. Try again in a moment.";
+// The daemon answered, so the app must not send the user to check it: the code names the server
+// and says whether it gave no answer or an error (`accounts/unreachable.ts` in the app).
+function unavailableBody(error: AccountsBackendUnavailableError) {
+  return error.reason === "unavailable"
+    ? { error: CONTROL_PLANE_UNAVAILABLE_MESSAGE, code: CONTROL_PLANE_UNAVAILABLE_CODE }
+    : { error: CONTROL_PLANE_UNREACHABLE_MESSAGE, code: CONTROL_PLANE_UNREACHABLE_CODE };
+}
 
 export function readSessionToken(req: Request): string | null {
   const header = req.header(SESSION_HEADER);
@@ -26,7 +36,7 @@ function route(handler: AsyncRouteHandler): RequestHandler {
       await handler(req, res);
     } catch (error) {
       if (error instanceof AccountsBackendUnavailableError) {
-        res.status(503).json({ error: SERVICE_UNAVAILABLE });
+        res.status(503).json(unavailableBody(error));
         return;
       }
       if (error instanceof AccountsRequestError) {

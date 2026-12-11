@@ -2111,6 +2111,8 @@ export const ja: TranslationResources = {
   },
   battleStart: {
     failed: "バトルを開始できませんでした。もう一度お試しください。",
+    unreachable:
+      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
   },
   battleRepository: {
     title: "Agent Duel にはコミットが必要です",

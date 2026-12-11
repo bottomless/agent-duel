@@ -28,7 +28,8 @@ import {
 } from "./session-store";
 import { recheckAccountSession } from "./session-rejected";
 import { SignInScreen } from "./sign-in-screen";
-import { DaemonUnreachable } from "./daemon-unreachable";
+import { UnreachableScreen } from "./unreachable-screen";
+import { unreachableCause, type UnreachableCause } from "./unreachable";
 import { GateWindowChrome } from "./gate-window-chrome";
 import { TermsAcceptanceModal } from "./terms-acceptance-modal";
 import { UpdateRequired } from "./update-required";
@@ -198,6 +199,10 @@ export function AccountGate({ children }: { children: ReactNode }): ReactNode {
       session={session}
       expired={expired}
       documents={documents}
+      unreachable={unreachableCause({
+        error: methodsQuery.error,
+        answered: methodsQuery.status === "success",
+      })}
       onRetry={retryMethods}
     >
       {children}
@@ -219,6 +224,8 @@ interface AccountGateContentProps {
   session: AccountSession | null;
   expired: boolean;
   documents: LegalDocuments | null | undefined;
+  /** Who did not answer, for the unreachable screen. */
+  unreachable?: UnreachableCause;
   onRetry: () => void;
   children: ReactNode;
 }
@@ -231,6 +238,7 @@ export function AccountGateContent({
   session,
   expired,
   documents,
+  unreachable = "daemon",
   onRetry,
   children,
 }: AccountGateContentProps) {
@@ -248,7 +256,15 @@ export function AccountGateContent({
   if (!endpoint) {
     return app;
   }
-  const screen = renderGateScreen({ gate, endpoint, session, expired, documents, onRetry });
+  const screen = renderGateScreen({
+    gate,
+    endpoint,
+    session,
+    expired,
+    documents,
+    unreachable,
+    onRetry,
+  });
   if (!screen) {
     return app;
   }
@@ -262,9 +278,11 @@ function renderGateScreen({
   session,
   expired,
   documents,
+  unreachable,
   onRetry,
-}: Omit<AccountGateContentProps, "children" | "endpoint"> & {
+}: Omit<AccountGateContentProps, "children" | "endpoint" | "unreachable"> & {
   endpoint: AccountsEndpoint;
+  unreachable: UnreachableCause;
 }): ReactNode {
   if (gate.kind === "signed-out" && documents) {
     return (
@@ -281,7 +299,7 @@ function renderGateScreen({
     return <UpdateRequired />;
   }
   if (gate.kind === "unreachable") {
-    return <DaemonUnreachable endpoint={endpoint.baseUrl} onRetry={onRetry} />;
+    return <UnreachableScreen cause={unreachable} endpoint={endpoint.baseUrl} onRetry={onRetry} />;
   }
   if (gate.kind === "checking") {
     return (

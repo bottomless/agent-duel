@@ -23,6 +23,20 @@ describe("neutralBattleStartError", () => {
     expect(shown.cause).toBe(failed);
   });
 
+  it("says to check the network when the battle's assignment request got no answer", () => {
+    const unreachable = daemonError(
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
+      "control_plane_unreachable",
+    );
+
+    const shown = neutralBattleStartError(unreachable) as Error;
+
+    expect(shown.message).toBe(
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
+    );
+    expect(shown.cause).toBe(unreachable);
+  });
+
   it("keeps the words of every other refusal, without the request details", () => {
     const conflict = daemonError(
       "Request failed: Resolve the conflicts in src/app.ts first",

@@ -2111,6 +2111,8 @@ export const ru: TranslationResources = {
   },
   battleStart: {
     failed: "Не удалось начать битву. Попробуйте ещё раз.",
+    unreachable:
+      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
   },
   battleRepository: {
     title: "Agent Duel нужен коммит",

@@ -138,6 +138,28 @@ export const currentSessionResponseSchema = z.object({
 });
 export type CurrentSessionResponse = z.infer<typeof currentSessionResponseSchema>;
 
+/**
+ * Codes on the daemon's 503 when the control plane did not serve a request the daemon forwarded.
+ * The daemon itself answered, so the app names the server, not the daemon. Unreachable: no answer
+ * at all (offline, DNS, a refused, blocked or timed-out connection), so the network between this
+ * computer and the server is the likely cause. Unavailable: the server answered with its own error,
+ * or with an answer this build does not understand.
+ * A battle start whose assignment request got no answer fails with the unreachable code too.
+ */
+export const CONTROL_PLANE_UNREACHABLE_CODE = "control_plane_unreachable";
+export const CONTROL_PLANE_UNREACHABLE_MESSAGE =
+  "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.";
+export const CONTROL_PLANE_UNAVAILABLE_CODE = "control_plane_unavailable";
+export const CONTROL_PLANE_UNAVAILABLE_MESSAGE =
+  "Agent Duel's server isn't answering right now. Try again in a few minutes.";
+export type ControlPlaneFailureCode =
+  | typeof CONTROL_PLANE_UNREACHABLE_CODE
+  | typeof CONTROL_PLANE_UNAVAILABLE_CODE;
+
+export function isControlPlaneFailureCode(value: unknown): value is ControlPlaneFailureCode {
+  return value === CONTROL_PLANE_UNREACHABLE_CODE || value === CONTROL_PLANE_UNAVAILABLE_CODE;
+}
+
 /** Header the app presents on HTTP requests once it holds a session token. */
 export const SESSION_HEADER = "x-paseo-session";
 

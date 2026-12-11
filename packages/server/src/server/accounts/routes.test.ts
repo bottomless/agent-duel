@@ -74,6 +74,7 @@ function sessionToken(session: TestSession = {}) {
 
 class StubBackend {
   unavailable = false;
+  unavailableReason: "unreachable" | "unavailable" = "unreachable";
   requestError: AccountsRequestError | null = null;
   sent: { email: string; flowId: string } | null = null;
   claim: Awaited<ReturnType<AccountsBackend["claimFlow"]>> = { status: "pending" };
@@ -85,7 +86,9 @@ class StubBackend {
   appOpenedHang: Promise<void> | null = null;
 
   private guard() {
-    if (this.unavailable) throw new AccountsBackendUnavailableError(new Error("offline"));
+    if (this.unavailable) {
+      throw new AccountsBackendUnavailableError(new Error("offline"), this.unavailableReason);
+    }
     if (this.requestError) throw this.requestError;
   }
 
@@ -125,7 +128,13 @@ class StubBackend {
     return this.appOpenedCounted;
   }
 
-  async revokeSession() {}
+  revokeError: Error | null = null;
+  /** Every token the control plane was asked to revoke, in order. */
+  revokedTokens: string[] = [];
+  async revokeSession(token: string) {
+    this.revokedTokens.push(token);
+    if (this.revokeError) throw this.revokeError;
+  }
   /** Sessions the control plane revoked or expired; they still verify locally. */
   revoked = new Set<string>();
   /** Every token whose session was asked for, in order. */
@@ -178,6 +187,9 @@ afterAll(async () => {
 
 beforeEach(() => {
   backend.unavailable = false;
+  backend.unavailableReason = "unreachable";
+  backend.revokeError = null;
+  backend.revokedTokens = [];
   backend.requestError = null;
   backend.sent = null;
   backend.accepted = null;
@@ -672,6 +684,41 @@ describe("account routes", () => {
       headers: { "x-paseo-session": sessionToken() },
     });
     expect(session.status).toBe(503);
+  });
+
+  it("names the server, not the daemon, in a control-plane outage, and whether it answered", async () => {
+    backend.unavailable = true;
+    const unreachable = await fetch(`${baseUrl}/api/auth/methods`);
+    expect(await unreachable.json()).toEqual({
+      error:
+        "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
+      code: "control_plane_unreachable",
+    });
+
+    backend.unavailableReason = "unavailable";
+    const failing = await fetch(`${baseUrl}/api/auth/flow`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ acceptance }),
+    });
+    expect(failing.status).toBe(503);
+    expect(await failing.json()).toEqual({
+      error: "Agent Duel's server isn't answering right now. Try again in a few minutes.",
+      code: "control_plane_unavailable",
+    });
+  });
+
+  it("signs out on this computer even when the control plane cannot hear of it", async () => {
+    const token = sessionToken();
+    await authenticate(token);
+    shutdownCalls = 0;
+    backend.revokeError = new AccountsBackendUnavailableError(new Error("connect timeout"));
+
+    await signOut(token);
+
+    expect(backend.revokedTokens).toEqual([token]);
+    expect(shutdownCalls).toBe(1);
+    expect(readArenaCredentials()).toBeNull();
   });
 
   it("preserves actionable control-plane errors", async () => {

@@ -53,3 +53,16 @@ export function requestNeverReachedControlPlane(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return codesOf(error).some((code) => offlineCodes.has(code) || notConnectedCodes.has(code));
 }
+
+/**
+ * Whether a fetch to the control plane threw without an answer: the request never reached it, or
+ * the connection broke before an answer came (a reset, a TLS failure). Node's fetch reports every
+ * network failure as a `TypeError` whose cause names it. What the user can do is the same for all
+ * of them, so this is for wording a failure; the retry budget goes by the stricter check above.
+ */
+export function controlPlaneGaveNoAnswer(error: unknown): boolean {
+  return (
+    requestNeverReachedControlPlane(error) ||
+    (error instanceof TypeError && error.cause instanceof Error)
+  );
+}
