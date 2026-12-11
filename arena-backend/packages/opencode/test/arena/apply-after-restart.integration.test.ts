@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { connectLocalStore } from "@/arena/local-store"
@@ -88,6 +88,39 @@ async function seedTurn(store: Store, root: string, chatID: string, state: strin
   } as unknown as TurnDocument)
   await store.updateChat({ _id: chatID }, { $set: { status: "battle_active", activeTurnID: turnID, turnCount: 1 } })
   return turnID
+}
+
+/** The winner's run of `turnID`, its transcript already archived, as the apply left it. */
+async function seedWinner(store: Store, turnID: string, worktree: string, head: string) {
+  await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
+  await store.artifacts.insertOne({ _id: "artifact-a" } as never)
+  await store.runs.insertOne({
+    _id: "run-a",
+    turnID,
+    side: "a",
+    worktree,
+    rootSessionID: "ses_run_a",
+    descendantSessionIDs: [],
+    sourceCanonicalSessionID: "ses_canonical",
+    assignment: contestant("a"),
+    worktreeName: path.basename(worktree),
+    portAliases: {},
+    services: [],
+    retention: "none",
+    runState: "complete",
+    durationMs: 1_000,
+    selectable: true,
+    retries: [],
+    permissionOutcomes: [],
+    questionOutcomes: [],
+    toolCount: 0,
+    testCommands: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    finalCommit: head,
+    archiveComplete: true,
+    transcriptArchiveID: "archive-a",
+  } as never)
 }
 
 async function openChat(root: string, title: string) {
@@ -334,36 +367,7 @@ test("a chat reopened during the cleanup after its winner is applied answers bef
       canonicalUserMessageID: "message-a",
       gitApplication: { state: "applied", resultCommit: head },
     })
-    // The winner's run, its transcript already archived, as the apply left it.
-    await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
-    await store.artifacts.insertOne({ _id: "artifact-a" } as never)
-    await store.runs.insertOne({
-      _id: "run-a",
-      turnID,
-      side: "a",
-      worktree,
-      rootSessionID: "ses_run_a",
-      descendantSessionIDs: [],
-      sourceCanonicalSessionID: "ses_canonical",
-      assignment: contestant("a"),
-      worktreeName: path.basename(worktree),
-      portAliases: {},
-      services: [],
-      retention: "none",
-      runState: "complete",
-      durationMs: 1_000,
-      selectable: true,
-      retries: [],
-      permissionOutcomes: [],
-      questionOutcomes: [],
-      toolCount: 0,
-      testCommands: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      finalCommit: head,
-      archiveComplete: true,
-      transcriptArchiveID: "archive-a",
-    } as never)
+    await seedWinner(store, turnID, worktree, head)
     await store.close()
 
     const reopened = await reopenHeld(dataDir, root, chatID, "complete")
@@ -379,6 +383,55 @@ test("a chat reopened during the cleanup after its winner is applied answers bef
     router.restore()
     await store.close()
     await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+    await rm(worktree, { recursive: true, force: true })
+  }
+}, 60_000)
+
+// The cleanup recovery resumes in the background failed while the project folder was away, and nothing
+// tried it again, so the chat stayed on "Applying selected result" until the next restart, even once
+// the folder was back.
+test("a cleanup that fails after a restart is tried again until it finishes", async () => {
+  const root = await repository()
+  const elsewhere = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  const worktree = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-side-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS = "100"
+  setStoreForTest(store)
+  try {
+    const chatID = await openChat(root, "Cleanup while the folder is away")
+    const otherChat = await openChat(elsewhere, "Another project")
+    const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+    const turnID = await seedTurn(store, root, chatID, "cleanup_pending", {
+      resultingCanonicalSHA: head,
+      canonicalUserMessageID: "message-a",
+      gitApplication: { state: "applied", resultCommit: head },
+    })
+    await seedWinner(store, turnID, worktree, head)
+    await store.close()
+
+    // Reopened with the project folder moved away, so the cleanup cannot read its checkout.
+    await rename(root, `${root}-moved`)
+    store = await connectLocalStore({ directory: dataDir })
+    setStoreForTest(store)
+    expect((await arenaRequest(inProject(`/arena/chats/${otherChat}`, elsewhere), { headers })).ok).toBe(true)
+    await Bun.sleep(500)
+    expect((await store.turn(turnID))?.state).toBe("cleanup_pending")
+
+    // Back where it was, the cleanup finishes without another restart.
+    await rename(`${root}-moved`, root)
+    await waitForTurn(store, turnID, "complete")
+    expect((await store.chat(chatID))?.status).toBe("ready")
+  } finally {
+    delete process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS
+    router.restore()
+    await store.close()
+    await rm(`${root}-moved`, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+    await rm(elsewhere, { recursive: true, force: true })
     await rm(dataDir, { recursive: true, force: true })
     await rm(worktree, { recursive: true, force: true })
   }
