@@ -7,7 +7,7 @@ export interface RunningWork {
 }
 
 /**
- * Whether an agent or a battle side is working, as the windows last reported it. Quit asks the
+ * Whether an agent or a battle is working, as the windows last reported it. Quit asks the
  * renderer, not the daemon: the daemon refuses every connection without the renderer's signed-in
  * session. A closed window's report goes with it, except the last window's. On macOS the app
  * outlives its windows, and work that was running when they closed can still be running at quit;

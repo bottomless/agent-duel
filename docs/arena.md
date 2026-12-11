@@ -2108,8 +2108,10 @@ sides are cancelled and settled, so no pane keeps reading as working, its worktr
 is ready again. A turn startup finds in `creation_failed`, because the previous process stopped
 while ending it, is ended the same way rather than parked for Keep or Discard, which would name the
 pair. `interrupted_recovery` is where a turn lands when the daemon dies mid-battle. Quitting the
-desktop stops its daemon, so a quit while an agent or a side is working asks first; Keep running
-leaves the daemon to finish, and the next launch takes it over (`quit-lifecycle.ts` in desktop).
+desktop stops its daemon, so a quit while an agent or a side is working, or a decided battle is still
+being applied, asks first; Keep running leaves the daemon to finish, and the next launch takes it
+over (`quit-lifecycle.ts` in desktop). An apply cut off in `canonicalizing` is not resumed at
+startup: it waits in `canonicalization_failed` for the user's retry.
 
 A full disk does not end a battle (`arena/disk-space.ts`). Saving a side that meets one waits and
 tries again every 15 seconds (`finalizeWhenDiskAllows`): the contestant's work is still in its

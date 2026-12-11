@@ -4,7 +4,11 @@ import { getIsElectronRuntimeMac } from "@/constants/layout";
 import { useAggregatedAgents } from "./use-aggregated-agents";
 import { getDesktopHost } from "@/desktop/host";
 import { useSessionStore } from "@/stores/session-store";
-import { useArenaActivityStore, createArenaDockBadgeSelector } from "@/arena/activity-store";
+import {
+  useArenaActivityStore,
+  createArenaDockBadgeSelector,
+  isArenaActivityInterruptible,
+} from "@/arena/activity-store";
 import { arenaActivityStatus } from "@getpaseo/protocol/arena/activity";
 import { isNative } from "@/constants/platform";
 
@@ -32,20 +36,13 @@ function arenaActivities(arenaHosts: ArenaHosts) {
   return Object.values(arenaHosts).flatMap((host) => Array.from(host.values()));
 }
 
-/**
- * Whether quitting would interrupt anything: an agent working, or a battle side working or waiting
- * on the user's answer to a question or permission.
- */
+/** Whether quitting would interrupt anything: an agent working, or a battle. */
 function deriveRunningWork(
   agents: ReturnType<typeof useAggregatedAgents>["agents"],
   arenaHosts: ArenaHosts,
 ): boolean {
   if (agents.some((agent) => agent.status === "running")) return true;
-  return arenaActivities(arenaHosts).some(
-    (activity) =>
-      arenaActivityStatus(activity).bucket === "running" ||
-      activity.runs.some((run) => run.needsInput),
-  );
+  return arenaActivities(arenaHosts).some(isArenaActivityInterruptible);
 }
 
 function deriveFaviconStatus(

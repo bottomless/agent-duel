@@ -1073,9 +1073,9 @@ const runningWork = createRunningWork();
 async function askAboutRunningWork(): Promise<RunningWorkQuitChoice> {
   const options: Electron.MessageBoxOptions = {
     type: "question",
-    message: "Agents are still working",
+    message: "Agent Duel is still working",
     detail:
-      "Keep them running in the background and Agent Duel shows their results when you open it again. Stop them and they end as interrupted.",
+      "Keep it running in the background to finish, and see the results when you open Agent Duel again. If you stop it, working agents end as interrupted and a result being applied may need a retry.",
     buttons: ["Keep running", "Stop and quit"],
     defaultId: 0,
     // Escape keeps the work: losing it is the choice that cannot be undone.
