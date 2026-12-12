@@ -26,7 +26,8 @@ export function PaneIconAction({
   accessibilityLabel: string;
   onPress: () => void;
   testID: string;
-  children: ReactNode;
+  /** The glyph, or a glyph for the action's state: a muted one brightens on hover. */
+  children: ReactNode | ((state: { hovered?: boolean; pressed: boolean }) => ReactNode);
 }) {
   // An icon alone does not say what it does, so the label shows on hover too. The trigger is
   // the button itself, as the message copy button does, so hover and press stay on one element.

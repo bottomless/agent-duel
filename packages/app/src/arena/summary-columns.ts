@@ -1,9 +1,11 @@
 /**
  * The comparison report split along the battle's two columns, so each side's part sits under that
- * side's answer. The judge is asked for "one or two sentences for Agent A, then one or two for
- * Agent B" and a table with the columns Aspect, Agent A, Agent B (`arena/comparison.ts`); nothing
- * enforces that shape, so anything that does not split cleanly returns null and the report is
- * shown whole.
+ * side's answer. Since `arena-comparison-v17` the judge writes a brief: one lead sentence about
+ * both agents, then a table with the columns Aspect, Agent A, Agent B (`arena/comparison.ts`).
+ * Earlier reports open with each agent's sentences under "What each agent did" and put the table
+ * under "Where they differ". Nothing enforces either shape, so anything that does not split cleanly
+ * returns null and the report is shown whole. The engine counts a brief's rows the same way to link
+ * each value to its change (`arena/comparison-links.ts`), so change both together.
  */
 export interface SummaryRow {
   aspect: string;
@@ -11,7 +13,19 @@ export interface SummaryRow {
   b: string;
 }
 
-export interface SummaryColumns {
+/** A brief: the lead and the note span both columns; each row's values sit under their side. */
+export interface SummaryBrief {
+  kind: "brief";
+  /** The difference most likely to change the choice, written about both agents. */
+  lead: string | null;
+  rows: SummaryRow[];
+  /** A line the judge wrote after the table, though the prompt asks for nothing there. */
+  note: string | null;
+}
+
+/** A report from before the brief: what each agent did, then where they differ. */
+export interface SummarySides {
+  kind: "sides";
   /** What Agent A did, without the "Agent A" subject. */
   a: string;
   b: string;
@@ -20,21 +34,54 @@ export interface SummaryColumns {
   rows: SummaryRow[];
 }
 
+export type SummaryColumns = SummaryBrief | SummarySides;
+
 const DIFFER_HEADING = /(?:^|\n)[ \t]*(?:#+[ \t]*)?(?:\*\*)?where they differ(?:\*\*)?:?[ \t]*/i;
 const DID_HEADING = /^\s*(?:#+[ \t]*)?(?:\*\*)?what each agent did(?:\*\*)?:?\s*/i;
+// A brief's lead and note are prose. Headings, lists, quotes or code blocks around the table mean
+// the judge wrote something else, which reads better whole than squeezed into a sentence.
+const BLOCK_MARKDOWN = /^[ \t]*(?:#|[-*+][ \t]|\d+[.)][ \t]|>|```)/m;
 const OPENING_QUOTES = new Set(['"', "“"]);
 const CLOSING_QUOTES = new Set(['"', "”"]);
 
 export function parseSummaryColumns(report: string): SummaryColumns | null {
   const differ = DIFFER_HEADING.exec(report);
-  if (!differ) return null;
+  if (differ) return parseSides(report, differ);
+  // An earlier report that lost its "Where they differ" heading is not a brief whose lead says
+  // what each agent did.
+  if (DID_HEADING.test(report)) return null;
+  return parseBrief(report);
+}
+
+function parseBrief(report: string): SummaryBrief | null {
+  const lines = report.split("\n");
+  const first = lines.findIndex(isTableLine);
+  if (first === -1) return null;
+  let end = first;
+  while (end < lines.length && isTableLine(lines[end]!)) end += 1;
+  const before = lines.slice(0, first).join("\n").trim();
+  const after = lines.slice(end).join("\n").trim();
+  // One table: a second one is a shape the columns cannot hold.
+  if (lines.slice(end).some(isTableLine)) return null;
+  if (BLOCK_MARKDOWN.test(before) || BLOCK_MARKDOWN.test(after)) return null;
+  const rows = parseRows(lines.slice(first, end));
+  if (!rows) return null;
+  return {
+    kind: "brief",
+    lead: before ? collapse(before) : null,
+    rows,
+    note: after ? collapse(after) : null,
+  };
+}
+
+function parseSides(report: string, differ: RegExpExecArray): SummarySides | null {
   const didText = report.slice(0, differ.index).replace(DID_HEADING, "");
-  const rows = parseRows(report.slice(differ.index + differ[0].length));
+  const rows = parseRows(report.slice(differ.index + differ[0].length).split("\n"));
   if (!rows) return null;
 
   const sides: Record<"a" | "b" | "shared", string[]> = { a: [], b: [], shared: [] };
   let owner: keyof typeof sides | null = null;
-  for (const raw of splitSentences(didText.replace(/\s+/g, " ").trim())) {
+  for (const raw of splitSentences(collapse(didText))) {
     const sentence = raw.replace(/^\*\*(Agent [AB]|Both|Neither)\*\*/, "$1");
     const next = sentenceOwner(sentence);
     owner = next ?? owner;
@@ -43,11 +90,20 @@ export function parseSummaryColumns(report: string): SummaryColumns | null {
   }
   if (sides.a.length === 0 || sides.b.length === 0) return null;
   return {
+    kind: "sides",
     a: sides.a.join(" "),
     b: sides.b.join(" "),
     shared: sides.shared.length > 0 ? sides.shared.join(" ") : null,
     rows,
   };
+}
+
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function isTableLine(line: string): boolean {
+  return line.trim().startsWith("|");
 }
 
 function sentenceOwner(sentence: string): "a" | "b" | "shared" | null {
@@ -89,11 +145,8 @@ function splitSentences(text: string): string[] {
   return sentences;
 }
 
-function parseRows(text: string): SummaryRow[] | null {
-  const lines = text
-    .split("\n")
-    .map((line) => line.trim())
-    .filter((line) => line.startsWith("|"));
+function parseRows(source: readonly string[]): SummaryRow[] | null {
+  const lines = source.map((line) => line.trim()).filter((line) => line.startsWith("|"));
   const header = lines[0] ? cells(lines[0]) : null;
   if (!header || header.length !== 3) return null;
   if (!/agent a/i.test(header[1]!) || !/agent b/i.test(header[2]!)) return null;
@@ -107,10 +160,30 @@ function parseRows(text: string): SummaryRow[] | null {
   return rows;
 }
 
+/**
+ * A row's cells. A pipe inside inline code or escaped as `\|` belongs to its cell: a cell quoting
+ * `a | b` would otherwise split the row and send the whole report to the fallback.
+ */
 function cells(line: string): string[] {
-  return line
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
+  const row = line.replace(/^\|/, "").replace(/(?<!\\)\|$/, "");
+  const result: string[] = [];
+  let current = "";
+  let inCode = false;
+  for (let index = 0; index < row.length; index += 1) {
+    const char = row[index]!;
+    if (char === "\\" && row[index + 1] === "|") {
+      current += "|";
+      index += 1;
+      continue;
+    }
+    if (char === "`") inCode = !inCode;
+    if (char === "|" && !inCode) {
+      result.push(current.trim());
+      current = "";
+      continue;
+    }
+    current += char;
+  }
+  result.push(current.trim());
+  return result;
 }

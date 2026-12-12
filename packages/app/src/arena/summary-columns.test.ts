@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseSummaryColumns } from "./summary-columns";
+import { parseSummaryColumns, type SummarySides } from "./summary-columns";
 
 // Real reports from the comparison prompt (arena-comparison-v12), as stored on the turn.
 const inlineHeadings = `What each agent did: Agent A rewrote the hero headline to "Dream big. Brew bold." with "bold" as the single accent-highlighted word, then started the dev server. Agent B rewrote it to "Don't sleep on this roast" with "sleep" highlighted, then started the dev server.
@@ -37,9 +37,106 @@ const boldParagraphs = `## What each agent did
 | New slogan text | "Dark hours. Bright cups." | "Stay dark. Drink gold." |
 | E2e test updated | Yes — assertion changed to "Bright cups" | No — assertion still expects "night shift" (will fail) |`;
 
-describe("parseSummaryColumns", () => {
+// A brief from the comparison prompt (arena-comparison-v17).
+const brief = `Agent A's import skips a row with a bad date and says which; Agent B's stops at the first one.
+
+| Aspect | Agent A | Agent B |
+|---|---|---|
+| Bad date in a row | Skips it, prints "row 4: bad date" | Stops the import with a stack trace |
+| \`--dry-run\` | Prints the rows it would write | No change |`;
+
+function sides(report: string): SummarySides {
+  const columns = parseSummaryColumns(report);
+  if (columns?.kind !== "sides")
+    throw new Error(`Not an earlier report: ${JSON.stringify(columns)}`);
+  return columns;
+}
+
+describe("parseSummaryColumns: brief", () => {
+  it("splits a brief into its lead and rows", () => {
+    expect(parseSummaryColumns(brief)).toEqual({
+      kind: "brief",
+      lead: "Agent A's import skips a row with a bad date and says which; Agent B's stops at the first one.",
+      rows: [
+        {
+          aspect: "Bad date in a row",
+          a: 'Skips it, prints "row 4: bad date"',
+          b: "Stops the import with a stack trace",
+        },
+        { aspect: "`--dry-run`", a: "Prints the rows it would write", b: "No change" },
+      ],
+      note: null,
+    });
+  });
+
+  it("keeps a line the judge adds after the table", () => {
+    expect(parseSummaryColumns(`${brief}\n\nNeither handles an empty file.`)).toMatchObject({
+      kind: "brief",
+      note: "Neither handles an empty file.",
+    });
+  });
+
+  it("reads a brief with no lead and no closing line", () => {
+    expect(
+      parseSummaryColumns(
+        "| Aspect | Agent A | Agent B |\n|---|---|---|\n| Retry | Three times | Once |",
+      ),
+    ).toEqual({
+      kind: "brief",
+      lead: null,
+      rows: [{ aspect: "Retry", a: "Three times", b: "Once" }],
+      note: null,
+    });
+  });
+
+  it("keeps a pipe inside inline code or escaped in its cell", () => {
+    const columns = parseSummaryColumns(
+      "Lead.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Command | `ls | wc -l` | a \\| b |",
+    );
+    expect(columns).toMatchObject({
+      kind: "brief",
+      rows: [{ aspect: "Command", a: "`ls | wc -l`", b: "a | b" }],
+    });
+  });
+
+  it("falls back when a brief has a second table", () => {
+    expect(
+      parseSummaryColumns(
+        "Lead.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Copy | x | y |\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Tests | a | b |",
+      ),
+    ).toBeNull();
+  });
+
+  it("falls back when headings or lists surround the table", () => {
+    expect(
+      parseSummaryColumns(
+        "## Summary\n\nLead.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Copy | x | y |",
+      ),
+    ).toBeNull();
+    expect(
+      parseSummaryColumns(
+        "Lead.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Copy | x | y |\n\n- one more point\n- and another",
+      ),
+    ).toBeNull();
+  });
+
+  it("falls back for an earlier report that lost its Where they differ heading", () => {
+    expect(
+      parseSummaryColumns(
+        "What each agent did: Agent A added a test. Agent B removed one.\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Tests | Added | Removed |",
+      ),
+    ).toBeNull();
+  });
+
+  it("falls back when the report has no table", () => {
+    expect(parseSummaryColumns("Both agents explained the retry policy the same way.")).toBeNull();
+  });
+});
+
+describe("parseSummaryColumns: earlier reports", () => {
   it("splits an inline-heading report into each side's sentence and rows", () => {
     expect(parseSummaryColumns(inlineHeadings)).toEqual({
+      kind: "sides",
       a: 'Rewrote the hero headline to "Dream big. Brew bold." with "bold" as the single accent-highlighted word, then started the dev server.',
       b: 'Rewrote it to "Don\'t sleep on this roast" with "sleep" highlighted, then started the dev server.',
       shared: null,
@@ -60,17 +157,17 @@ describe("parseSummaryColumns", () => {
   });
 
   it("keeps a sentence about both agents apart from either side", () => {
-    const columns = parseSummaryColumns(markdownHeadings);
-    expect(columns?.a).toBe(
+    const columns = sides(markdownHeadings);
+    expect(columns.a).toBe(
       'Replaced the hero slogan with "Stay sharp after dark," highlighting "dark" with the beam accent, and updated the E2E assertion to match.',
     );
-    expect(columns?.b).toBe(
+    expect(columns.b).toBe(
       'Replaced it with "Dark roast for darker hours," highlighting "hours," and updated the E2E assertion accordingly.',
     );
-    expect(columns?.shared).toBe(
+    expect(columns.shared).toBe(
       "Both made structurally identical changes across the same two files.",
     );
-    expect(columns?.rows[2]).toEqual({
+    expect(columns.rows[2]).toEqual({
       aspect: "E2E assertion target",
       a: "`'after dark'`",
       b: "`'darker hours'`",
@@ -78,22 +175,22 @@ describe("parseSummaryColumns", () => {
   });
 
   it("reads bold agent names and keeps inline code in the sentence", () => {
-    const columns = parseSummaryColumns(boldParagraphs);
-    expect(columns?.a).toBe(
+    const columns = sides(boldParagraphs);
+    expect(columns.a).toBe(
       'Replaced the hero slogan with "Dark hours. Bright cups." and updated the corresponding e2e assertion in `tests/e2e/catalog.spec.ts` to match.',
     );
-    expect(columns?.b).toBe(
+    expect(columns.b).toBe(
       'Replaced the hero slogan with "Stay dark. Drink gold." but left the e2e test unchanged, so the existing assertion still expects "night shift" and will fail.',
     );
-    expect(columns?.rows).toHaveLength(2);
+    expect(columns.rows).toHaveLength(2);
   });
 
   it("keeps a possessive subject instead of cutting it to a fragment", () => {
-    const columns = parseSummaryColumns(
+    const columns = sides(
       "What each agent did: Agent A's change adds a test. Agent B's change removes one.\n\nWhere they differ:\n\n| Aspect | Agent A | Agent B |\n|---|---|---|\n| Tests | Added | Removed |",
     );
-    expect(columns?.a).toBe("Agent A's change adds a test.");
-    expect(columns?.b).toBe("Agent B's change removes one.");
+    expect(columns.a).toBe("Agent A's change adds a test.");
+    expect(columns.b).toBe("Agent B's change removes one.");
   });
 
   it("falls back when a side has no sentence of its own", () => {

@@ -298,7 +298,7 @@ review page. A capped box inside the chat made two scrolls to manage. Instead th
 sticks under the pane headings while its diff is in view, and the diff's header with Expand and
 Back sticks under the row (`sticky-top.ts`). Nothing between them and the chat may clip with
 `overflow: hidden`, which stops sticking; use `clip`. Anything that changes the review's height
-(a row, a tab, the layout, Expand and Back, unfolded lines) holds its place first
+(a row, a tab, the layout, Expand and Back, unfolded lines, `Show full summary`) holds its place first
 (`useHoldStreamPosition`): at the chat's end the chat follows its output, which now means the bottom
 of a long diff. Review telemetry's scroll depth measures each open diff against the chat's height,
 and counts only scrolls that follow the reader's input, since the chat also scrolls on its own. The
@@ -335,12 +335,14 @@ the same head. Do not mark the columns with A and B letters; the owner turned th
 columns sit under their answers.
 
 Everything about one side sits under that side, and only what is about both spans the columns. Each
-column opens with a hairline. The summary puts each side's sentences and its value in each row of
-the differences table under that side's answer (`summary-columns.ts`), each row one cell with the
-aspect above the value: beside it, a fixed label column left a narrow answer's value a few words
-wide. The summary stacks A's part above B's exactly when the answers stack, which it works out from
-its own width (`summaryColumnsStacked` in `battle-layout.ts`); a shown battle wraps its answers on a
-different rule and sets its own breakpoint. Changes heads each column
+column opens with a hairline. The summary's lead spans the columns, being about both; each row of
+the differences table puts each side's value under that side's answer (`summary-columns.ts`), each
+row one cell with the aspect above the value: beside it, a fixed label column left a narrow answer's
+value a few words wide. A line the judge adds after the table spans the width again, muted. A report from before the brief has a
+sentence per side in place of the lead, each under its side. The summary stacks A's part above B's
+exactly when the answers stack, which it works out from its own width (`summaryColumnsStacked` in
+`battle-layout.ts`); a shown battle wraps its answers on a different rule and sets its own
+breakpoint. Changes heads each column
 with that side's file count and total, then gives each file one row: what A did under A, what B did
 under B, "unchanged" on the side that left it alone (`SplitChangesRow` in `changes-list.tsx`).
 An opened file puts A's code in a box under A and B's in a box under B, across the same gutter, with
@@ -351,18 +353,77 @@ changed a file, the engine writes no summary (identical results skip it, `compar
 review would be a lone Changes pill over "No changes" twice: it shows nothing at all
 (`reviewHasNothingToShow` in `battle-review.tsx`). It waits the same way while one side works and the
 other changed nothing. A summary that does exist beside no changes still shows, with each column's
-"No changes" under its own answer; one sentence starting under A read as A's. The judge is asked for that shape, but nothing enforces it, so a report that
-does not split cleanly shows whole, as compact Markdown with flat headings and paragraphs capped at
+"No changes" under its own answer; one sentence starting under A read as A's. The judge is asked for the brief's shape, but nothing enforces it, so a report that
+does not parse as one shows whole, as compact Markdown with flat headings and paragraphs capped at
 `proseMeasure`. The diff layout toggle uses the `xs` tier. [Design](design.md) owns the tokens and
 control conventions.
 
-The judge writes a short report (`arena/comparison.ts`): what each agent did, including shared task
-violations, then a table of differences. Show it whole unless it exceeds a screen of the card, when
+The judge writes a brief (`arena/comparison.ts`): a lead of at most 25 words on the difference most
+likely to change the vote, then a table of one to four differences.
+About 4 in 10 voters open neither Changes nor a file before voting,
+and the report it replaced opened on a recap of work both agents did, a median of 179 words, which
+buried what decided the battle. The target is 60 to 85 words, capped at 95. In a blind grading of
+15 battles, the length each needed ran from 40 to 85 words, a median of 70; the earlier target of
+45 to 75 kept reports near 60 and left out differences the graders wanted. Do not add a closing
+line about both results. Labelled `Both:`, it restated work both agents did, such as checks that
+pass, in 13 of 30 replayed reports; labelled `Neither:`, 2 of the main model's 6 were false.
+Do not add a row of
+check results under the table; the owner
+turned it down. A test, type check, lint or build appears only as one of the differences, when it
+decides between the results. The judge gets each kind of check's last result as a computed fact
+(`checkFacts` in `arena/comparison-activity.ts`), because most of its errors were about what the
+agents ran. A command that runs several checks, such as `npm run lint && npm test`, has one output
+and one exit code, so each check gets only its own part of them (`settle`): a lint failure must not
+mark the tests it stopped before as failed. A check whose part cannot be found has an unclear
+result, and one the chain never reached is left out. A missing program means the shell or
+interpreter found no such program or script, not that a check reported a missing module. Whether
+the code changed after the last check is one fact for the side, not one per kind, because a
+composite command such as `pnpm verify` covers more kinds than it names. Show it whole unless it exceeds a screen of the card, when
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
-Markdown one; the columns once skipped the fold and a long report pushed the vote out of view. Do not trim the requested report to make it fit:
+Markdown one; the columns once skipped the fold and a long report pushed the vote out of view.
+The fold is cut where a row or block starts (`summary-fold.ts`): at a fixed height its line ran
+through a row's text. A new layout marks its rows with `FOLD_ROW_DATASET`.
+Like an open diff, the fold has no scroll of its own: the button opens the rest, and so does Tab
+reaching a link past the cut. Unfolding scrolls the rest above the decision row and the composer,
+which cover the chat's end, but keeps the cut in view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that
 the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
 only Changes.
+
+Each value about an agent's code links to the change it describes. After the table the judge writes
+one `Where` line per such value, a file and one line copied from that agent's base patch; the engine
+takes them off the report and keeps a link only when the line is one of that side's added or removed
+lines (`linkReport` in `arena/comparison-links.ts`). Do not take a model's place on its word: the
+patch is the only check that the file and line exist. Links count rows as `summary-columns.ts` does,
+so a link names the row the app shows. Without a usable Where line, code the value quotes stands in
+when one file of that side changed it, or several files the same line, which opens in the first;
+spread over files otherwise, the lines that name the row's aspect decide. Quoted plain words count
+only inside a string, since a comment can say them too. A named file must hold the code unless
+another file holds it as a whole line: a bare name could be anywhere. Never link an import, which
+opens the top of a file and shows nothing. In a replay of 15 battles, none of the links that landed
+on an import was right. In the same replay the main model linked 34 of 41 rows, and a blind check
+put 43 of its 51 links on the change their value describes; most of the rest opened the right change
+on a less telling line, such as the first line of the block.
+
+A value about code its agent kept where the other changed it, such as "Kept amber `#e8944a`" or a
+"no change" beside that change, gets a `Kept` line in place of `Where`, naming the line the other
+side's patch removes. Its link opens that line, which the agent's column shows unchanged beside the
+change. Without this, a battle where one side changed a palette and the other kept it linked only
+the first side. Only the marker makes a kept link, never the value's words: the report is in the
+user's language, and in the replay the judge placed a value about an agent's own rewrite on a line
+that agent kept, which shows none of it. Both markers stay English in every language. A Kept line
+links only to a line its side kept: in the replay, DeepSeek also wrote Kept on lines either side
+added. A file missing from a cut-short patch may have changed past the cut, so it has no kept lines.
+
+A linked value ends with a file-diff icon. It opens Files changed on that file and highlights the
+linked line alone on that side, across its row, as GitHub highlights a linked line
+(`summary-link.ts`). It brings the line a third of the way down the chat unless the line already
+shows in the top two thirds: the pinned decision row covers the chat's bottom. Marking the run of
+changed lines around the line made two values about one block mark the same block, and a bar alone
+did not show over an addition's tint. The highlight is gray, since accent is for the one call to
+action and A and B colours never colour code: GitHub's yellow would read as B's amber. A link to a
+file Files changed does not list shows no icon. Picking a tab ends the link, so coming back to Files
+changed neither scrolls nor marks again.
 
 On the first turn the judge also returns a `Title:` line, which the engine removes from the report.
 A new chat shows its prompt's first line until that title arrives; any other workspace name stays
@@ -925,7 +986,9 @@ ignored root into both. With a copy-on-write clone that is cheap; Windows has no
 project took 8.7 s per side. There a repository also keeps a spare pair for its next new chat in
 `.agent-duel/worktrees/_spares/` (`ensureProjectSpares`): a battle reaching its vote builds it in
 the background when it is short, synced to that battle's base, and a new chat's first send adopts
-it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). A project gets its
+it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). This pair and a first
+battle's spare start building only once the difference summary's Git step is done: on a slow Windows
+disk, copying alongside it held that step past its time limit and the summary failed. A project gets its
 pair before its first battle too: adding it makes the daemon call `/arena/projects/prewarm`, and the
 engine builds both spares at once from the checkout's index (`prewarmProject`). The app opens a chat
 only when its first prompt is sent, so this is the earliest moment the engine can start. A first
@@ -1726,16 +1789,21 @@ field. Each layer has its own file:
 - **System prompt** (`arena/engine-runtime/plugin.ts`) — every `arena` session, contestant or
   single-agent, gets a fixed identity instruction. Replace upstream model branding before a request
   leaves Core. The text is static because assignment-derived instructions would differ between sides.
-- **The judge** (`arena/comparison-timeline.ts`) — sees narrative text and tool name/status only.
-  Reasoning is excluded deliberately: it dwarfs the visible text and sends the comparison model
-  after differences that exist only in private deliberation.
+- **The judge** (`arena/comparison-activity.ts`) — sees each side's visible text, its developer's
+  messages, and a line per action: commands with their exit codes and up to two result lines, file
+  paths relative to the worktree, never a file's contents. Each assignment ID and model slug is
+  replaced wherever it appears in that text (`hiddenFromJudge` in `arena/service.ts`), since a
+  command, a commit message or an answer can quote them. Reasoning is excluded deliberately: it
+  dwarfs the visible text and sends the comparison model after differences that exist only in
+  private deliberation.
 
 A BYOK build runs the same layers, so the UI, the stored records, and the judge are blinded the
 same way. The user owns the key, routing process, and SQLite mapping, so these layers cannot hide identities
 from them. Treat BYOK blinding as a UI convention, and never upload a BYOK
 vote.
 
-The comparison uses base-to-agent changes, direct A/B differences, and visible timelines. It uses the dedicated
+The comparison uses base-to-agent changes, direct A/B differences, and each side's activity: what it
+did in order, computed facts, its earlier answers and its final answer. It uses the dedicated
 `POST /api/arena/comparison` route, which accepts only the expected single-message payload for an
 unresolved battle scope and picks the model in the service (`arena-service/src/utility-model.ts`):
 Qwen 3.8 27B on Cerebras with low reasoning, and on any failure status or network error, DeepSeek
@@ -1763,13 +1831,13 @@ Keep complete small changes grouped by agent against the base. Do not collapse s
 or add a third A/B view when both base patches fit: extra directions can reverse attribution.
 For large changes, keep base-to-result changes alongside direct A/B differences. The base
 establishes who changed what and exposes shared mistakes; A/B differences keep a small divergence
-visible beside large generated files. The timelines never establish who changed what: from the
+visible beside large generated files. A side's activity and answers never establish who changed what: from the
 second turn on, each contestant's history holds the earlier winners' work as its own, so its text
 can recap code it never touched, and a judge that read the recap as an edit credited that side
 with the previous winner's work. A later turn's request therefore names the files the chat
 changed before it and neither side touched in it, computed from the first turn's base, so a
-recap meets a fact about that file. It repeats the attribution rule after the timelines, because
-they come last and end on each side's own account of its work. Compare complete JSON before
+recap meets a fact about that file. It repeats the attribution rule after the sides' sections,
+because they come last and end on each side's own account of its work. Compare complete JSON before
 budgeting, preserving numeric tokens and duplicate keys. Match array records by id only when both
 arrays have unique scalar ids; otherwise retain positions. A missing excerpt is unknown. File
 equality and equal record counts do not prove correctness or preservation against the task. A

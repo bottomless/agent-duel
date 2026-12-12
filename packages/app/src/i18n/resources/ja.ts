@@ -376,6 +376,7 @@ export const ja: TranslationResources = {
     startingPreview: "{{agent}}のプレビューを起動中",
     showDiff: "{{file}}の差分を表示",
     hideDiff: "{{file}}の差分を非表示",
+    showChange: "{{file}}の変更を表示",
     expandTransition: "環境切り替えの詳細を展開",
     collapseTransition: "環境切り替えの詳細を折りたたむ",
     choseModel: "{{model}}（エージェント{{side}}）を選択",

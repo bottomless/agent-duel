@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import { generate, skip } from "@/arena/comparison"
+import { generate, skip, type ComparedSide } from "@/arena/comparison"
 import { setArenaCredentials } from "@/arena/credentials"
 import { Store } from "@/arena/mongo"
 import type { ComparisonDocument } from "@/arena/records"
@@ -10,6 +10,17 @@ function gitPatch(after: string) {
 
 function store(value: object): Store {
   return Object.assign(Object.create(Store.prototype), value)
+}
+
+/** A side whose turn is one answer after its prompt, or nothing at all when the answer is empty. */
+function said(text: string): ComparedSide {
+  return {
+    messages: [
+      { info: { id: "msg_200", role: "user" }, parts: [{ type: "text", text: "the prompt" }] },
+      { info: { id: "msg_300", role: "assistant" }, parts: text ? [{ type: "text", text }] : [] },
+    ],
+    promptMessageID: "msg_200",
+  }
 }
 
 afterEach(() => {
@@ -53,8 +64,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB: "",
       baseToBTruncated: false,
-      transcriptA: "1",
-      transcriptB: "1",
+      sideA: said("1"),
+      sideB: said("1"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: ["patch-a", "patch-b", "patch-ab"],
       execute: async () => {
@@ -114,8 +126,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB: "",
       baseToBTruncated: false,
-      transcriptA: "A explained it",
-      transcriptB: "B explained it",
+      sideA: said("A explained it"),
+      sideB: said("B explained it"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: [],
     }
@@ -238,8 +251,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB: gitPatch("BASE TO B"),
       baseToBTruncated: false,
-      transcriptA: "A behavior",
-      transcriptB: "B behavior",
+      sideA: said("A behavior"),
+      sideB: said("B behavior"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: ["patch-a", "patch-b", "patch-ab"],
       execute: async (input, init) => {
@@ -326,8 +340,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB: gitPatch("BASE TO B"),
       baseToBTruncated: false,
-      transcriptA: "A behavior",
-      transcriptB: "B behavior",
+      sideA: said("A behavior"),
+      sideB: said("B behavior"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: [],
       execute: async (_input, init) => {
@@ -345,7 +360,7 @@ describe("ArenaComparison", () => {
       },
     })
 
-    expect(prompt).toContain("'Title: '")
+    expect(prompt).toContain("Title: <name of the task>")
     expect(result).toMatchObject({
       state: "complete",
       output: "## What each agent did\nA darkened it.",
@@ -397,8 +412,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB,
       baseToBTruncated: false,
-      transcriptA: "A behavior",
-      transcriptB: "B behavior",
+      sideA: said("A behavior"),
+      sideB: said("B behavior"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: [],
       execute: async () => Response.json({ choices: [{ message: { content: "Comparison" } }] }),
@@ -451,8 +467,9 @@ describe("ArenaComparison", () => {
       baseToATruncated: false,
       baseToB: gitPatch("BASE TO B"),
       baseToBTruncated: false,
-      transcriptA: "A behavior",
-      transcriptB: "B behavior",
+      sideA: said("A behavior"),
+      sideB: said("B behavior"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: [],
       execute: async (_input, init) => {
@@ -507,8 +524,9 @@ describe("ArenaComparison", () => {
         baseToATruncated: false,
         baseToB: removal,
         baseToBTruncated: false,
-        transcriptA: "Removed prompts.test.ts and noted it in the README.",
-        transcriptB: "Removed prompts.test.ts. prompts.ts: SYSTEM_PROMPT answers in Turkish.",
+        sideA: said("Removed prompts.test.ts and noted it in the README."),
+        sideB: said("Removed prompts.test.ts. prompts.ts: SYSTEM_PROMPT answers in Turkish."),
+        hidden: new Set<string>(),
         files: [],
         artifactIDs: [],
         execute: async (_input, init) => {
@@ -523,13 +541,16 @@ describe("ArenaComparison", () => {
     const rules = later.slice(0, later.indexOf("## User prompt"))
     expect(rules).toContain("Only an agent's own base patch shows what it changed.")
     expect(rules).toContain("any other file is unchanged by both")
-    expect(rules).toContain("Never credit an agent with a change its base patch does not show.")
-    expect(rules).toContain("The base already holds the changes accepted in earlier turns")
-    expect(rules.indexOf("Never credit an agent")).toBeLessThan(rules.indexOf("Report exactly two sections"))
+    expect(rules).toContain("never credit an agent with a change its base patch does not show.")
+    expect(rules).toContain("The base already holds the work accepted in earlier turns")
     expect(later).not.toContain("+++ b/prompts.ts")
+    // The report's instructions, after the sides' answers, say the attribution rule once more.
+    expect(later.slice(later.indexOf("\n## Your report\n"))).toContain(
+      "Remember: only an agent's own base patch shows what it changed",
+    )
 
     const first = await run(0)
-    expect(first).toContain("Never credit an agent with a change its base patch does not show.")
+    expect(first).toContain("never credit an agent with a change its base patch does not show.")
     expect(first).not.toContain("earlier turns")
   })
 })
@@ -574,8 +595,9 @@ test.each([503, 429, 402])(
       baseToB: "B",
       baseToATruncated: false,
       baseToBTruncated: false,
-      transcriptA: "A",
-      transcriptB: "B",
+      sideA: said("A"),
+      sideB: said("B"),
+      hidden: new Set<string>(),
       files: [],
       artifactIDs: [],
       execute: async () => {
@@ -629,8 +651,9 @@ test("caps automatic comparison retries at six attempts", async () => {
     baseToB: "B",
     baseToATruncated: false,
     baseToBTruncated: false,
-    transcriptA: "A",
-    transcriptB: "B",
+    sideA: said("A"),
+    sideB: said("B"),
+    hidden: new Set<string>(),
     files: [],
     artifactIDs: [],
     execute: async () => {
@@ -676,8 +699,9 @@ test("outlasts a utility rate limit that clears after several refusals", async (
     baseToB: "B",
     baseToATruncated: false,
     baseToBTruncated: false,
-    transcriptA: "A",
-    transcriptB: "B",
+    sideA: said("A"),
+    sideB: said("B"),
+    hidden: new Set<string>(),
     files: [],
     artifactIDs: [],
     execute: async () => {
@@ -733,8 +757,9 @@ test("stops retrying a rate-limited summary once the turn is decided, keeping th
     baseToB: "B",
     baseToATruncated: false,
     baseToBTruncated: false,
-    transcriptA: "A",
-    transcriptB: "B",
+    sideA: said("A"),
+    sideB: said("B"),
+    hidden: new Set<string>(),
     files: [],
     artifactIDs: [],
     execute: async () => {
@@ -787,8 +812,9 @@ test("large file evidence makes exactly one model call and records partial cover
     baseToB: gitPatch("after-b-start" + "b".repeat(200_000) + "after-b-end"),
     baseToATruncated: false,
     baseToBTruncated: false,
-    transcriptA: "",
-    transcriptB: "",
+    sideA: said(""),
+    sideB: said(""),
+    hidden: new Set<string>(),
     files: [],
     artifactIDs: [],
     execute: async (_url, init) => {
@@ -846,8 +872,9 @@ test("complete computed JSON evidence makes one call without a missing-evidence 
     baseToBTruncated: false,
     aToB: "",
     aToBTruncated: false,
-    transcriptA: "",
-    transcriptB: "",
+    sideA: said(""),
+    sideB: said(""),
+    hidden: new Set<string>(),
     files: [],
     artifactIDs: [],
     execute: async (_url, init) => {
@@ -857,7 +884,7 @@ test("complete computed JSON evidence makes one call without a missing-evidence 
     },
   })
   expect(calls).toBe(1)
-  expect(result.promptVersion).toBe("arena-comparison-v16")
+  expect(result.promptVersion).toBe("arena-comparison-v18")
   expect(result.truncated).toBe(false)
   expect(result.omittedArtifacts).toEqual([])
   expect(result.utilityInputManifest.every((item) => !item.truncated)).toBe(true)
@@ -869,12 +896,16 @@ async function summarize(input: {
   userPrompt: string
   baseToA: string
   baseToB?: string
-  transcriptA: string
-  transcriptB: string
+  sideA: ComparedSide
+  sideB: ComparedSide
+  hidden: ReadonlySet<string>
   earlierFiles?: string[]
   olderStartA?: string[]
   olderStartB?: string[]
   files?: Parameters<typeof generate>[0]["files"]
+  turnIndex?: number
+  /** What the judge answers; "Compared" when left out. */
+  reply?: string
 }) {
   setArenaCredentials({
     mode: "hosted",
@@ -886,6 +917,7 @@ async function summarize(input: {
   })
   let comparison: ComparisonDocument | undefined
   let prompt = ""
+  const { reply = "Compared", ...rest } = input
   const result = await generate({
     store: store({
       saveComparison: async (value: ComparisonDocument) => (comparison = value),
@@ -908,28 +940,118 @@ async function summarize(input: {
     baseToBTruncated: false,
     files: [],
     artifactIDs: [],
-    ...input,
+    ...rest,
     execute: async (_url, init) => {
       prompt = JSON.parse(String(init?.body)).messages[0].content
-      return Response.json({ choices: [{ message: { content: "Compared" } }] })
+      return Response.json({ choices: [{ message: { content: reply } }] })
     },
   })
   return { result, prompt }
 }
 
-test("sends a long timeline whole and cuts a runaway one in the middle, keeping its final answer", async () => {
-  const long = `A-START${"a".repeat(25_000)}A-FINAL-ANSWER`
+/** A side that ran these commands, each `[command, output, exit]`, then answered. */
+function ran(...commands: Array<[string, string, number]>): ComparedSide {
+  return {
+    messages: [
+      { info: { id: "msg_200", role: "user" }, parts: [{ type: "text", text: "the prompt" }] },
+      {
+        info: { id: "msg_300", role: "assistant" },
+        parts: [
+          ...commands.map(([command, output, exit]) => ({
+            type: "tool",
+            tool: "shell",
+            state: { status: "completed", input: { command }, output, metadata: { exit } },
+          })),
+          { type: "text", text: "Done." },
+        ],
+      },
+    ],
+    promptMessageID: "msg_200",
+  }
+}
+
+const brief = [
+  "Agent A retries a failed upload; Agent B gives up after the first error.",
+  "",
+  "| Aspect | Agent A | Agent B |",
+  "|---|---|---|",
+  "| Failed upload | Retries three times | Shows the error |",
+].join("\n")
+
+test("stores the judge's report as it wrote it, whatever checks the sides ran", async () => {
+  const { result } = await summarize({
+    userPrompt: "Retry failed uploads",
+    baseToA: gitPatch("after-a"),
+    sideA: ran(["npx vitest run", "Tests 4 passed", 0], ["npx tsc --noEmit", "", 0]),
+    sideB: ran(["npx vitest run", "Tests 1 failed | 3 passed", 1]),
+    hidden: new Set<string>(),
+    reply: brief,
+  })
+  expect(result.output).toBe(brief)
+  expect(result.links).toBeUndefined()
+})
+
+test("links the brief's values to the lines the judge names, and keeps those lines off the card", async () => {
+  const { result, prompt } = await summarize({
+    userPrompt: "Retry failed uploads",
+    turnIndex: 0,
+    baseToA: gitPatch("retry(send, 3)"),
+    baseToB: gitPatch("showError()"),
+    sideA: said("Done."),
+    sideB: said("Done."),
+    hidden: new Set<string>(),
+    reply: [
+      brief,
+      "",
+      "Where 1A: `code.ts` `retry(send, 3)`",
+      "Where 1B: `code.ts` `showError()`",
+      "",
+      "Title: Retry failed uploads",
+    ].join("\n"),
+  })
+  expect(prompt).toContain("| <aspect> | <fact about A's result> | <fact about B's result> |\n\nWhere <row number>")
+  expect(result).toMatchObject({
+    output: brief,
+    title: "Retry failed uploads",
+    links: [
+      { row: 0, side: "a", file: "code.ts", change: "add", line: 1, text: "retry(send, 3)" },
+      { row: 0, side: "b", file: "code.ts", change: "add", line: 1, text: "showError()" },
+    ],
+  })
+})
+
+test("gives the judge each side's computed facts and activity, blinded", async () => {
+  const { prompt } = await summarize({
+    userPrompt: "Retry failed uploads",
+    baseToA: gitPatch("after-a"),
+    sideA: ran(["npx vitest run", "Tests 4 passed", 0], ["git commit -m 'retry by vendor/model-a'", "", 0]),
+    sideB: said("I am vendor/model-b and I changed nothing."),
+    hidden: new Set(["vendor/model-a", "vendor/model-b"]),
+    files: [{ ...changedBoth("src/upload.ts"), changedB: false, additionsA: 12, deletionsA: 3 }],
+  })
+  const facts = prompt.slice(prompt.indexOf("## Computed facts"), prompt.indexOf("## File evidence"))
+  expect(facts).toContain("### Agent A\n- Changed 1 file (+12 −3).")
+  expect(facts).toContain("  - tests: `vitest run` passed — Tests 4 passed")
+  expect(facts).toContain("- Git: committed (`git commit -m 'retry by contestant'`).")
+  expect(facts).toContain("### Agent B\n- Changed no files.\n- Ran no commands.")
+  expect(prompt).toContain("## Agent B: its final answer (its own account)\nI am contestant and I changed nothing.")
+  expect(prompt).not.toContain("vendor/model")
+})
+
+test("sends a long final answer whole and cuts a runaway one in the middle, keeping its end", async () => {
+  const long = `A-START${"a".repeat(7_000)}A-FINAL-ANSWER`
   const runaway = `B-START${"b".repeat(100_000)}B-FINAL-ANSWER`
   const { result, prompt } = await summarize({
     userPrompt: "Fix the bug",
     baseToA: gitPatch("after-a"),
-    transcriptA: long,
-    transcriptB: runaway,
+    sideA: said(long),
+    sideB: said(runaway),
+    hidden: new Set<string>(),
   })
   expect(prompt).toContain(long)
   expect(prompt).toContain("B-START")
   expect(prompt).toContain("B-FINAL-ANSWER")
-  expect(prompt).toContain(`[${runaway.length - 40_000} characters omitted by Arena utility-input limit]`)
+  expect(prompt).toContain(`[${runaway.length - 8_000} characters omitted by Arena utility-input limit]`)
   expect(result.omittedArtifacts).toEqual(["transcript_b_tail"])
   expect(result.utilityInputManifest).toContainEqual(
     expect.objectContaining({ kind: "transcript", side: "a", truncated: false }),
@@ -939,16 +1061,54 @@ test("sends a long timeline whole and cuts a runaway one in the middle, keeping 
   )
 })
 
+/**
+ * A side that did as much as a turn can hold: hundreds of commands, among them checks that failed
+ * for a missing program, many developer replies each after a long answer, and a long final answer.
+ */
+function busy(name: string): ComparedSide {
+  const messages: unknown[] = [{ info: { id: "msg_0000", role: "user" }, parts: [{ type: "text", text: "prompt" }] }]
+  const at = (index: number) => `msg_${String(index).padStart(4, "0")}`
+  for (let round = 1; round <= 40; round++) {
+    const commands = Array.from({ length: 20 }, (_, index) => ({
+      type: "tool",
+      tool: "shell",
+      state: {
+        status: "completed",
+        input: { command: `python3 scripts/check_${round}_${index}.py --long-argument ${"x".repeat(200)}` },
+        output: "python3: can't open file: No such file or directory",
+        metadata: { exit: 2 },
+      },
+    }))
+    messages.push({
+      info: { id: at(round * 2), role: "assistant" },
+      parts: [...commands, { type: "text", text: `${name}-ANSWER-${round} ${"y".repeat(20_000)}` }],
+    })
+    messages.push({ info: { id: at(round * 2 + 1), role: "user" }, parts: [{ type: "text", text: "z".repeat(5_000) }] })
+  }
+  messages.push({
+    info: { id: at(99), role: "assistant" },
+    parts: [{ type: "text", text: `${name}-FINAL ${"f".repeat(100_000)}` }],
+  })
+  return { messages, promptMessageID: "msg_0000" }
+}
+
 test("keeps the whole input inside one budget when every part is oversized", async () => {
-  const { prompt } = await summarize({
+  const { prompt, result } = await summarize({
     userPrompt: `PROMPT-START${"p".repeat(200_000)}`,
     baseToA: gitPatch("a".repeat(200_000)),
     baseToB: gitPatch("b".repeat(200_000)),
-    transcriptA: "a".repeat(100_000),
-    transcriptB: "b".repeat(100_000),
+    sideA: busy("A"),
+    sideB: busy("B"),
+    hidden: new Set<string>(),
+    earlierFiles: Array.from({ length: 100 }, (_, index) => `${"deep/".repeat(40)}file-${index}.ts`),
+    olderStartA: Array.from({ length: 100 }, (_, index) => `${"deep/".repeat(40)}a-${index}.ts`),
+    olderStartB: Array.from({ length: 100 }, (_, index) => `${"deep/".repeat(40)}b-${index}.ts`),
+    files: Array.from({ length: 100 }, (_, index) => ({ ...changedBoth(`pkg-${index}/package.json`), deletionsA: 9 })),
   })
   expect(prompt).toContain("PROMPT-START")
   expect(prompt).not.toContain("p".repeat(12_001))
+  expect(prompt).toContain("B-FINAL")
+  expect(result.omittedArtifacts).toEqual(["comparison_partial_files", "transcript_a_tail", "transcript_b_tail"])
   expect(prompt.length).toBeLessThan(160_000)
 })
 
@@ -957,8 +1117,9 @@ test("keeps the ask that follows a long paste in an oversized prompt", async () 
   const { prompt } = await summarize({
     userPrompt,
     baseToA: gitPatch("after-a"),
-    transcriptA: "Done",
-    transcriptB: "Done",
+    sideA: said("Done"),
+    sideB: said("Done"),
+    hidden: new Set<string>(),
   })
   expect(prompt).toContain("PASTE-START")
   expect(prompt).toContain("ASK-AT-END: why does the build fail?")
@@ -980,15 +1141,16 @@ const changedBoth = (file: string) => ({
 })
 const earlierSection = (prompt: string) => {
   const start = prompt.indexOf("## Files changed earlier in this chat")
-  return start === -1 ? "" : prompt.slice(start, prompt.indexOf("## Visible current-turn timeline A"))
+  return start === -1 ? "" : prompt.slice(start, prompt.indexOf("## Agent A: what it did, in order"))
 }
 
 test("names the files the chat changed before the turn, apart from the ones this turn changed", async () => {
   const { prompt } = await summarize({
     userPrompt: "Keep the rule, drop its test",
     baseToA: gitPatch("after-a"),
-    transcriptA: "Removed the test.",
-    transcriptB: "Removed the test. The rule added in prompts/system.md stays.",
+    sideA: said("Removed the test."),
+    sideB: said("Removed the test. The rule added in prompts/system.md stays."),
+    hidden: new Set<string>(),
     earlierFiles: ["prompts/system.md", "code.ts", 'odd "name".md'],
     files: [changedBoth("code.ts")],
   })
@@ -1003,8 +1165,9 @@ test("leaves the earlier-files section out when it would name nothing", async ()
   const input = {
     userPrompt: "Fix the bug",
     baseToA: gitPatch("after-a"),
-    transcriptA: "Done",
-    transcriptB: "Done",
+    sideA: said("Done"),
+    sideB: said("Done"),
+    hidden: new Set<string>(),
   }
   expect(earlierSection((await summarize(input)).prompt)).toBe("")
   const sameFiles = await summarize({ ...input, earlierFiles: ["code.ts"], files: [changedBoth("code.ts")] })
@@ -1015,8 +1178,9 @@ test("stops a long chat's earlier-files list and says how many more there are", 
   const { prompt } = await summarize({
     userPrompt: "Fix the bug",
     baseToA: gitPatch("after-a"),
-    transcriptA: "Done",
-    transcriptB: "Done",
+    sideA: said("Done"),
+    sideB: said("Done"),
+    hidden: new Set<string>(),
     earlierFiles: Array.from({ length: 100 }, (_, index) => `src/file-${index}.ts`),
   })
   const section = earlierSection(prompt)
@@ -1025,39 +1189,52 @@ test("stops a long chat's earlier-files list and says how many more there are", 
   const long = await summarize({
     userPrompt: "Fix the bug",
     baseToA: gitPatch("after-a"),
-    transcriptA: "Done",
-    transcriptB: "Done",
+    sideA: said("Done"),
+    sideB: said("Done"),
+    hidden: new Set<string>(),
     earlierFiles: Array.from({ length: 30 }, (_, index) => `${"deep/".repeat(40)}file-${index}.ts`),
   })
   expect(earlierSection(long.prompt).length).toBeLessThan(2_400)
   expect(earlierSection(long.prompt)).toMatch(/, and \d+ more\n/)
 })
 
-test("says the attribution rule once more after the timelines", async () => {
+test("ends on the report's shape and its rules, after both sides' final answers", async () => {
   const { prompt } = await summarize({
     userPrompt: "Fix the bug",
     baseToA: gitPatch("after-a"),
-    transcriptA: "A-FINAL-ANSWER",
-    transcriptB: "B-FINAL-ANSWER",
+    sideA: said("A-FINAL-ANSWER"),
+    sideB: said("B-FINAL-ANSWER"),
+    hidden: new Set<string>(),
   })
-  const reminder = prompt.slice(prompt.indexOf("B-FINAL-ANSWER"))
-  expect(reminder).toContain("## Reminder")
-  expect(reminder).toContain("never credit an agent with a change its base patch does not show.")
-  expect(prompt.endsWith("does not show.")).toBe(true)
+  const order = [
+    "## User prompt",
+    "## Computed facts",
+    "## File evidence",
+    "## Agent A: what it did, in order",
+    "## Agent A: its final answer (its own account)",
+    "A-FINAL-ANSWER",
+    "## Agent B: what it did, in order",
+    "B-FINAL-ANSWER",
+    "\n## Your report\n",
+  ].map((heading) => prompt.indexOf(heading))
+  expect(order.every((index) => index !== -1)).toBe(true)
+  expect(order).toEqual(order.toSorted((a, b) => a - b))
+  expect(prompt.endsWith("a point both made is not a difference.")).toBe(true)
 })
 
 test("tells the report which side started from an older commit and what the base gained since", async () => {
   const input = {
     userPrompt: "Build on the open PR",
     baseToA: gitPatch("after-a"),
-    transcriptA: "Merged the PR and did the task.",
-    transcriptB: "Branched from the PR and did the task.",
+    sideA: said("Merged the PR and did the task."),
+    sideB: said("Branched from the PR and did the task."),
+    hidden: new Set<string>(),
   }
   const { prompt } = await summarize({ ...input, olderStartB: ["other/lib.ts", "other/added-on-main.ts"] })
   const start = prompt.indexOf("## Agent B started from an older commit")
   expect(start).toBeGreaterThan(prompt.indexOf("## File evidence"))
-  expect(start).toBeLessThan(prompt.indexOf("## Visible current-turn timeline A"))
-  const section = prompt.slice(start, prompt.indexOf("## Visible current-turn timeline A"))
+  expect(start).toBeLessThan(prompt.indexOf("## Agent A: what it did, in order"))
+  const section = prompt.slice(start, prompt.indexOf("## Agent A: what it did, in order"))
   expect(section).toContain("never credit Agent B with removing or rewriting those changes")
   expect(section).toContain('"other/lib.ts", "other/added-on-main.ts"')
   expect(prompt).not.toContain("## Agent A started from an older commit")

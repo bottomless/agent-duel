@@ -1,5 +1,6 @@
-import type { ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaSide, ArenaSummaryLink } from "@getpaseo/protocol/arena/rpc-schemas";
 import { create } from "zustand";
+import type { ArenaReviewLink } from "./summary-link";
 
 /**
  * What the voter has chosen while reviewing one battle, held outside the card
@@ -46,6 +47,11 @@ export interface ArenaReviewState {
   readonly verdictFolded?: boolean;
   /** Contestants whose running app the reader opened through the preview proxy. */
   readonly previewsOpened?: readonly ArenaSide[];
+  /**
+   * The summary value's link the reader followed last, which Files changed highlights. Picking a
+   * tab ends it, so going back to the summary and returning does not show it again.
+   */
+  readonly link?: ArenaReviewLink;
 }
 
 interface ArenaReviewStore {
@@ -59,6 +65,10 @@ interface ArenaReviewStore {
   setVerdictExpanded: (turnId: string, expanded: boolean) => void;
   setVerdictFolded: (turnId: string) => void;
   addPreviewOpened: (turnId: string, side: ArenaSide) => void;
+  /** Shows a summary value's change: Files changed, with `files` open. */
+  openLink: (turnId: string, link: ArenaSummaryLink, files: readonly string[]) => void;
+  /** The file's diff brought link `id` into view. */
+  markLinkShown: (turnId: string, id: number) => void;
 }
 
 const EMPTY: ArenaReviewState = {};
@@ -71,7 +81,7 @@ function patch(turnId: string, next: ArenaReviewState) {
 
 export const useArenaReviewStore = create<ArenaReviewStore>((set) => ({
   byTurn: {},
-  setTab: (turnId, tab) => set(patch(turnId, { tab })),
+  setTab: (turnId, tab) => set(patch(turnId, { tab, link: undefined })),
   setFiles: (turnId, files) => set(patch(turnId, { files })),
   setShownTab: (turnId, shownTab) =>
     set((state) => {
@@ -107,6 +117,20 @@ export const useArenaReviewStore = create<ArenaReviewStore>((set) => ({
           [turnId]: { ...state.byTurn[turnId], previewsOpened: [...opened, side] },
         },
       };
+    }),
+  openLink: (turnId, link, files) =>
+    set((state) =>
+      patch(turnId, {
+        tab: "changes",
+        files,
+        link: { ...link, id: (state.byTurn[turnId]?.link?.id ?? 0) + 1, shown: false },
+      })(state),
+    ),
+  markLinkShown: (turnId, id) =>
+    set((state) => {
+      const link = state.byTurn[turnId]?.link;
+      if (!link || link.id !== id || link.shown) return state;
+      return patch(turnId, { link: { ...link, shown: true } })(state);
     }),
   setVerdictFolded: (turnId) =>
     set((state) => {
