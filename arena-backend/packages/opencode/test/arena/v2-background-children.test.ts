@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
 import { mkdtemp, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
@@ -25,7 +26,7 @@ const childResult = /<background-result kind=\\"subagent\\" sessionID/
 /** A background command's result in JSON-encoded messages. */
 const shellResult = /<background-result kind=\\"shell\\" id=/
 
-const shellCall = (command: string) =>
+const shellCall = (command: string, background = true) =>
   stream(
     {
       role: "assistant",
@@ -34,7 +35,7 @@ const shellCall = (command: string) =>
           index: 0,
           id: "call_shell",
           type: "function",
-          function: { name: "shell", arguments: JSON.stringify({ command, background: true }) },
+          function: { name: "shell", arguments: JSON.stringify({ command, background }) },
         },
       ],
     },
@@ -92,8 +93,11 @@ describe("Arena background child agents", () => {
    * A battle against a scripted model. A parent starts one background child and ends its response.
    * The child's model request stays open until `releaseChildren`, so the child is working for as
    * long as a test needs it to be. The parent of `answerAtOnce` starts no child.
+   * In worker tests the same gate holds the model response after the shell tool returns.
    */
-  const battle = async (options: { readonly answerAtOnce?: "a" | "b" } = {}) => {
+  const battle = async (
+    options: { readonly answerAtOnce?: "a" | "b"; readonly manual?: "a" | "b" | "neither" | "both" } = {},
+  ) => {
     const [{ Server }, credentials] = await Promise.all([import("@/server/server"), import("@/arena/credentials")])
     home = await mkdtemp(path.join(os.tmpdir(), "agent-duel-v2-children-home-"))
     const directory = await mkdtemp(path.join(home, "workspace-"))
@@ -148,13 +152,29 @@ describe("Arena background child agents", () => {
       if (!body.tools?.length) return text("Battle title")
       const messages = JSON.stringify(body.messages ?? [])
       const side = /generation-\d+-([ab])/.exec(messages)?.[1] ?? "unknown"
-      if (messages.includes("You are a subagent spawned by another session")) {
-        completions.push({ side, role: "child", messages })
+      const child = messages.includes("You are a subagent spawned by another session")
+      if (options.manual && !completions.some((item) => item.side === side)) {
+        completions.push({ side, role: "parent-start", messages })
+        // Each worker waits for an explicit release, with a finite lifetime even on a failed assertion.
+        const worker = `bash -c '
+          echo $$ > probe-pid
+          touch probe-ready
+          for i in {1..300}; do
+            if test -f probe-release; then echo done > probe-done; exit 0; fi
+            sleep 0.1
+          done
+        '`
+        return side === options.manual || options.manual === "both"
+          ? shellCall(`(nohup ${worker} > probe.log 2>&1 &)`, false)
+          : shellCall(worker)
+      }
+      if (child || options.manual) {
+        completions.push({ side, role: child ? "child" : "parent-idle", messages })
         await Promise.race([
           childrenReleased,
           new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(init.signal?.reason))),
         ])
-        return text("child finished")
+        return text(child ? "child finished" : "done")
       }
       if (side === options.answerAtOnce) return text("answered without a child")
       if (messages.includes("Reply while the child works.") && !childResult.test(messages)) {
@@ -239,6 +259,90 @@ describe("Arena background child agents", () => {
     }
     const running = () => completions.filter((completion) => completion.role === "child").length
     return { call, completions, exportedMessages, releaseChildren, running, snapshot, until }
+  }
+
+  // docs/arena.md documents that a shell child can survive Stop. Characterize that
+  // limitation separately from review and the intentional retention of winner services.
+  // The two flags indicate whether A and B can still write after the action.
+  for (const [manual, action, expected] of [
+    ["a", "stop", [true, false]],
+    ["b", "stop", [false, true]],
+    ["neither", "stop", [false, false]],
+    ["both", "review", [true, true]],
+    ["both", "vote-a", [true, false]],
+    ["both", "vote-b", [false, true]],
+  ] as const) {
+    test.skipIf(process.platform !== "linux")(
+      `worker lifecycle, manual on ${manual}, action ${action}`,
+      async () => {
+        const { call, until, completions, releaseChildren } = await battle({ manual })
+        try {
+          const before = await until(
+            () => completions.filter((x) => x.role === "parent-idle").length === 2,
+            "both shell results",
+          )
+          const ready = new Bun.Glob("workspace-*/.agent-duel/worktrees/*/generation-1-*/probe-ready")
+          const dirs = () =>
+            [...ready.scanSync({ cwd: home!, absolute: true })].map((file) => path.dirname(file)).sort()
+          await until(() => dirs().length === 2, "both worker markers")
+          const roots = dirs()
+          expect(roots.map((root) => path.basename(root))).toEqual(["generation-1-a", "generation-1-b"])
+          const workers = roots.map((root) => {
+            const pid = Number(readFileSync(path.join(root, "probe-pid"), "utf8"))
+            expect(pid).toBeGreaterThan(0)
+            return {
+              root,
+              alive: () => {
+                try {
+                  return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"))
+                } catch (error) {
+                  if (error instanceof Error && "code" in error && error.code === "ENOENT") return false
+                  throw error
+                }
+              },
+              done: Bun.file(path.join(root, "probe-done")),
+            }
+          })
+          expect(workers.map((worker) => worker.alive())).toEqual([true, true])
+          const post = async (target: "stop" | "vote", body: object) => {
+            const response = await call(`/arena/turns/${before.turn?.id}/${target}`, {
+              method: "POST",
+              body: JSON.stringify(body),
+            })
+            expect(response.status).toBe(200)
+            await response.text()
+          }
+          if (action === "stop") {
+            await post("stop", {})
+            await until((s) => s.runs?.filter((r) => r.runState === "stopped").length === 2, "both stopped")
+          } else {
+            releaseChildren()
+            await until(
+              (s) => s.runs?.filter((r) => r.runState === "complete").length === 2 && !!s.turn?.canVote,
+              "review",
+            )
+            if (action !== "review") {
+              await post("vote", { vote: action === "vote-a" ? "a" : "b" })
+            }
+          }
+          // Never create a file in a losing worktree after it has been released.
+          await until(
+            () => workers.every((worker, index) => expected[index] || !worker.alive()),
+            "cancelled workers to exit",
+            5000,
+          )
+          for (const worker of workers) {
+            expect(await worker.done.exists()).toBe(false)
+            if (worker.alive()) await writeFile(path.join(worker.root, "probe-release"), "go")
+          }
+          await until(() => workers.every((worker) => !worker.alive()), "released workers to exit", 5000)
+          expect(await Promise.all(workers.map((worker) => worker.done.exists()))).toEqual([...expected])
+        } finally {
+          releaseChildren()
+        }
+      },
+      45000,
+    )
   }
 
   const occurrences = (text: string, part: string) => text.split(part).length - 1
