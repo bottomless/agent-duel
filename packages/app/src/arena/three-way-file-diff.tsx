@@ -347,18 +347,20 @@ function CandidateColumn({
         })}
       </View>
       <View style={styles.columnScroll}>
-        {rows.map((row, index) => {
-          const cell = which === "a" ? row.a : row.b;
-          const frame = frames[index];
-          return (
-            <View
-              key={row.key}
-              style={[styles.cell, toneStyle(toneOf(cell), frame), framed(frame)]}
-            >
-              {cell ? <CandidateCellText cell={cell} tokens={tokensFor(row, cell)} /> : null}
-            </View>
-          );
-        })}
+        <View style={styles.columnContent}>
+          {rows.map((row, index) => {
+            const cell = which === "a" ? row.a : row.b;
+            const frame = frames[index];
+            return (
+              <View
+                key={row.key}
+                style={[styles.cell, toneStyle(toneOf(cell), frame), framed(frame)]}
+              >
+                {cell ? <CandidateCellText cell={cell} tokens={tokensFor(row, cell)} /> : null}
+              </View>
+            );
+          })}
+        </View>
       </View>
     </View>
   );
@@ -402,22 +404,24 @@ function BaseColumn({
         ))}
       </View>
       <View style={styles.columnScroll}>
-        {rows.map((row, index) => {
-          const frame = frames[index];
-          return (
-            <View
-              key={row.key}
-              style={[styles.cell, toneStyle(row.base ? "base" : "absent", frame), framed(frame)]}
-            >
-              {row.base ? (
-                <BaseCellText
-                  cell={row.base}
-                  tokens={tokensSpelling(tokens?.get(row.base.lineNumber), row.base.content)}
-                />
-              ) : null}
-            </View>
-          );
-        })}
+        <View style={styles.columnContent}>
+          {rows.map((row, index) => {
+            const frame = frames[index];
+            return (
+              <View
+                key={row.key}
+                style={[styles.cell, toneStyle(row.base ? "base" : "absent", frame), framed(frame)]}
+              >
+                {row.base ? (
+                  <BaseCellText
+                    cell={row.base}
+                    tokens={tokensSpelling(tokens?.get(row.base.lineNumber), row.base.content)}
+                  />
+                ) : null}
+              </View>
+            );
+          })}
+        </View>
       </View>
     </View>
   );
@@ -935,6 +939,17 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 0,
     ...(isWeb ? { overflowX: "auto" as const } : null),
   },
+  // Sized to whichever is wider: the viewport (`minWidth: "100%"`) or the widest
+  // row's own content. `alignSelf: "flex-start"` opts out of columnScroll's default
+  // stretch, which would otherwise force this to exactly the viewport width and cap
+  // every row at that width too -- that's why every row's background, not just a
+  // short row's, stopped at the edge of the viewport while the file's longest line
+  // could still be scrolled past it. With that opt-out, this wrapper shrinks to fit
+  // its widest row, and every row then stretches to match it in turn.
+  columnContent: {
+    alignSelf: "flex-start",
+    minWidth: "100%",
+  },
   gutterColumn: {
     // No background of its own: each gutter cell paints the fill for its row, so the
     // band of a change carries through the gutter instead of stopping at it.
@@ -973,7 +988,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   cell: {
     minHeight: diffRowHeight(theme),
-    minWidth: "100%",
     justifyContent: "center",
     // A change bar between the gutter and the code, in the same saturated green and
     // red as the +/- markers. On a dark theme the row fills have to stay faint enough
