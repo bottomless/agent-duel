@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { connectLocalStore } from "@/arena/local-store"
@@ -90,6 +90,39 @@ async function seedTurn(store: Store, root: string, chatID: string, state: strin
   return turnID
 }
 
+/** The winner's run of `turnID`, its transcript already archived, as the apply left it. */
+async function seedWinner(store: Store, turnID: string, worktree: string, head: string) {
+  await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
+  await store.artifacts.insertOne({ _id: "artifact-a" } as never)
+  await store.runs.insertOne({
+    _id: "run-a",
+    turnID,
+    side: "a",
+    worktree,
+    rootSessionID: "ses_run_a",
+    descendantSessionIDs: [],
+    sourceCanonicalSessionID: "ses_canonical",
+    assignment: contestant("a"),
+    worktreeName: path.basename(worktree),
+    portAliases: {},
+    services: [],
+    retention: "none",
+    runState: "complete",
+    durationMs: 1_000,
+    selectable: true,
+    retries: [],
+    permissionOutcomes: [],
+    questionOutcomes: [],
+    toolCount: 0,
+    testCommands: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    finalCommit: head,
+    archiveComplete: true,
+    transcriptArchiveID: "archive-a",
+  } as never)
+}
+
 async function openChat(root: string, title: string) {
   const { data: source } = await json<{ data: { id: string } }>(
     await arenaRequest(inProject("/api/session", root), {
@@ -146,10 +179,11 @@ test("a chat reopened while its winner is applied answers before the apply finis
   }
 }, 60_000)
 
-// A chat that fails recovery fails the whole pass, and the next call runs recovery again. The apply
-// the first pass left running owns its chat until it ends: it is not reset under itself, started a
-// second time, or robbed of the warm pair it prepares once the turn is complete.
-test("recovery run again leaves the apply an earlier pass started alone", async () => {
+// One chat that could not recover failed all of startup recovery, and every call waits for it, so
+// every chat lost its battles for as long as that chat failed. The broken chat is now tried again
+// alone when read, which leaves the others' work alone. The apply the pass left running is not
+// reset, started a second time, or robbed of the warm pair it prepares once the turn is complete.
+test("a chat that cannot recover leaves every other chat answering", async () => {
   const root = await repository()
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
   let store = await connectLocalStore({ directory: dataDir })
@@ -164,7 +198,7 @@ test("recovery run again leaves the apply an earlier pass started alone", async 
     const [applyingChat, brokenChat] = (await store.chats.find({}).toArray()).map((chat) => chat._id)
     const turnID = await seedTurn(store, root, applyingChat, "applying")
     // Its winner's run is gone, so recovery fails for this chat.
-    await seedTurn(store, root, brokenChat, "cleanup_pending", {
+    const brokenTurnID = await seedTurn(store, root, brokenChat, "cleanup_pending", {
       resultingCanonicalSHA: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),
       canonicalUserMessageID: "message-gone",
     })
@@ -174,14 +208,27 @@ test("recovery run again leaves the apply an earlier pass started alone", async 
     const resumed = holdTransition(store, "applying")
     release = resumed.release
     setStoreForTest(store)
-    const open = () => arenaRequest(inProject(`/arena/chats/${applyingChat}`, root), { headers })
-    expect((await open()).ok).toBe(false)
+    const open = (chatID: string) => arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers })
+    expect((await open(applyingChat)).ok).toBe(true)
     await Promise.race([resumed.reached, Bun.sleep(5_000).then(() => Promise.reject(new Error("no apply started")))])
     const firstPass = [...resumed.moves]
     expect(firstPass).toEqual([`${turnID} application_failed`, `${turnID} applying`])
 
-    // Recovery runs again while the apply is still held.
-    expect((await open()).ok).toBe(false)
+    // The broken chat answers nothing, and each read tries it again.
+    const broken = await open(brokenChat)
+    expect(broken.ok).toBe(false)
+    expect(await broken.text()).toContain(`Arena startup recovery failed for chat ${brokenChat}`)
+    expect((await open(brokenChat)).ok).toBe(false)
+    expect((await open(applyingChat)).ok).toBe(true)
+    // Nothing starts in it meanwhile, so a later try cannot find a live battle and take it for one a
+    // quit interrupted.
+    const started = await arenaRequest(inProject(`/arena/chats/${brokenChat}/turns`, root), {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ prompt: "Fix the bug." }),
+    })
+    expect(started.ok).toBe(false)
+    expect(await started.text()).toContain(`Arena startup recovery failed for chat ${brokenChat}`)
     await Bun.sleep(500)
     expect(resumed.moves.filter((move) => move.startsWith(turnID))).toEqual(firstPass)
 
@@ -192,8 +239,13 @@ test("recovery run again leaves the apply an earlier pass started alone", async 
       { $set: { state: "complete", warmPreparation: { generation: 1, state: "pending", worktrees: {} } } },
     )
     await store.updateChat({ _id: applyingChat }, { $set: { status: "ready" }, $unset: { activeTurnID: "" } })
-    expect((await open()).ok).toBe(false)
+    expect((await open(brokenChat)).ok).toBe(false)
     expect((await store.turn(turnID))?.warmPreparation?.state).toBe("pending")
+
+    // Once nothing is left to recover, its next read recovers it.
+    await store.turns.updateOne({ _id: brokenTurnID }, { $set: { state: "complete" } })
+    await store.updateChat({ _id: brokenChat }, { $set: { status: "ready" }, $unset: { activeTurnID: "" } })
+    expect((await open(brokenChat)).ok).toBe(true)
 
     // Back as the held apply left them, so it goes on once released.
     await store.turns.updateOne({ _id: turnID }, { $set: { state: "applying" }, $unset: { warmPreparation: "" } })
@@ -315,36 +367,7 @@ test("a chat reopened during the cleanup after its winner is applied answers bef
       canonicalUserMessageID: "message-a",
       gitApplication: { state: "applied", resultCommit: head },
     })
-    // The winner's run, its transcript already archived, as the apply left it.
-    await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
-    await store.artifacts.insertOne({ _id: "artifact-a" } as never)
-    await store.runs.insertOne({
-      _id: "run-a",
-      turnID,
-      side: "a",
-      worktree,
-      rootSessionID: "ses_run_a",
-      descendantSessionIDs: [],
-      sourceCanonicalSessionID: "ses_canonical",
-      assignment: contestant("a"),
-      worktreeName: path.basename(worktree),
-      portAliases: {},
-      services: [],
-      retention: "none",
-      runState: "complete",
-      durationMs: 1_000,
-      selectable: true,
-      retries: [],
-      permissionOutcomes: [],
-      questionOutcomes: [],
-      toolCount: 0,
-      testCommands: [],
-      createdAt: new Date(),
-      updatedAt: new Date(),
-      finalCommit: head,
-      archiveComplete: true,
-      transcriptArchiveID: "archive-a",
-    } as never)
+    await seedWinner(store, turnID, worktree, head)
     await store.close()
 
     const reopened = await reopenHeld(dataDir, root, chatID, "complete")
@@ -360,6 +383,55 @@ test("a chat reopened during the cleanup after its winner is applied answers bef
     router.restore()
     await store.close()
     await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+    await rm(worktree, { recursive: true, force: true })
+  }
+}, 60_000)
+
+// The cleanup recovery resumes in the background failed while the project folder was away, and nothing
+// tried it again, so the chat stayed on "Applying selected result" until the next restart, even once
+// the folder was back.
+test("a cleanup that fails after a restart is tried again until it finishes", async () => {
+  const root = await repository()
+  const elsewhere = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  const worktree = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-side-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS = "100"
+  setStoreForTest(store)
+  try {
+    const chatID = await openChat(root, "Cleanup while the folder is away")
+    const otherChat = await openChat(elsewhere, "Another project")
+    const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+    const turnID = await seedTurn(store, root, chatID, "cleanup_pending", {
+      resultingCanonicalSHA: head,
+      canonicalUserMessageID: "message-a",
+      gitApplication: { state: "applied", resultCommit: head },
+    })
+    await seedWinner(store, turnID, worktree, head)
+    await store.close()
+
+    // Reopened with the project folder moved away, so the cleanup cannot read its checkout.
+    await rename(root, `${root}-moved`)
+    store = await connectLocalStore({ directory: dataDir })
+    setStoreForTest(store)
+    expect((await arenaRequest(inProject(`/arena/chats/${otherChat}`, elsewhere), { headers })).ok).toBe(true)
+    await Bun.sleep(500)
+    expect((await store.turn(turnID))?.state).toBe("cleanup_pending")
+
+    // Back where it was, the cleanup finishes without another restart.
+    await rename(`${root}-moved`, root)
+    await waitForTurn(store, turnID, "complete")
+    expect((await store.chat(chatID))?.status).toBe("ready")
+  } finally {
+    delete process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS
+    router.restore()
+    await store.close()
+    await rm(`${root}-moved`, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+    await rm(elsewhere, { recursive: true, force: true })
     await rm(dataDir, { recursive: true, force: true })
     await rm(worktree, { recursive: true, force: true })
   }
