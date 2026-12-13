@@ -3618,7 +3618,21 @@ export const layer: Layer.Layer<
       yield* vacateSlotPool(chat)
       yield* sweepSlotTrash(chat, options)
       yield* discardSnapshotRepositories(store, chat._id)
-      if (!options?.wait) return
+      if (!options?.wait) {
+        // Startup recovery of an archive and an eviction do not wait for the background sweep, so the
+        // empty pool is deleted once it ends, unless the chat's start lock is taken then. An eviction
+        // holds every start lock, so its pool may stay; startup retries an archived chat's.
+        yield* removeEmptyPool(chat).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not delete a retired chat's empty worktree directory", {
+              chatID: chat._id,
+              cause,
+            }),
+          ),
+          Effect.forkIn(scope),
+        )
+        return
+      }
       // A drain logs what it cannot delete and goes on, and skips a tree a removal above is still
       // deleting in the background, so wait for the trash to empty and check that nothing is
       // left. An empty pool goes, so the chat no longer holds one; startup retries what remains.
@@ -3647,14 +3661,22 @@ export const layer: Layer.Layer<
      * trash. The empty pool goes only while no send holds the lock, so a pair being built keeps it.
      */
     const drainReleasedPool = Effect.fn("Arena.drainReleasedPool")(function* (store: Store, chat: ChatDocument) {
-      const pool = slotPool(chat)
       yield* sweepSlotTrash(chat, { wait: true })
       yield* discardSnapshotRepositories(store, chat._id)
-      // A removal during the release may still be deleting a tree in the background.
+      yield* removeEmptyPool(chat)
+    })
+
+    /**
+     * Delete a chat's worktree directory once its background deletes are done and nothing else is
+     * in it. A send holding the chat's start lock is building a pair beside the trash, so the pool stays.
+     */
+    const removeEmptyPool = Effect.fn("Arena.removeEmptyPool")(function* (chat: ChatDocument) {
+      const pool = slotPool(chat)
+      // A removal may still be deleting a tree of the chat's trash in the background.
       const deadline = Date.now() + POOL_EMPTY_WAIT_MS
       while ((yield* poolContents(pool)).trash > 0) {
         if (Date.now() >= deadline) {
-          yield* Effect.logWarning("Arena could not empty a released chat's trash", { chatID: chat._id })
+          yield* Effect.logWarning("Arena could not empty a chat's trash", { chatID: chat._id })
           return
         }
         yield* Effect.sleep(Duration.millis(100))

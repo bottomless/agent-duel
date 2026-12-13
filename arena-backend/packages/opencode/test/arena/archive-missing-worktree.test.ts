@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { Snapshot } from "@/arena/schema"
@@ -188,6 +188,15 @@ test("archives a chat whose New worktree folder automatic cleanup removed (#307)
   expect(await Bun.file(path.join(warm.worktrees.a!.directory, "README.md")).exists()).toBe(false)
   expect((await store.turn(turn.id))?.warmPreparation).toBeUndefined()
   expect((await store.chat(chat.id))?.checkoutEvicted).toBe(true)
+  // Its worktree folder goes with the pair once the background sweep emptied the trash, so no empty
+  // `<id>/.trash` folder is left behind.
+  const pool = path.dirname(warm.worktrees.a!.directory)
+  await until("the retired pool to go", () =>
+    stat(pool).then(
+      () => undefined,
+      () => true,
+    ),
+  )
   // Every run's worktree is marked removed too, so archive skips the runs: a warm record is the
   // only thing that could send it back to Git. A chat an earlier build evicted still has one.
   expect((await store.runsForTurn(turn.id)).every((run) => run.worktreeRemovedAt)).toBe(true)
