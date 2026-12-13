@@ -2947,8 +2947,9 @@ export const CheckoutCreateBranchRequestSchema = z.object({
   requestId: z.string(),
 });
 
-// A name for the Create branch dialog to offer, written from the workspace's chat title and its
-// uncommitted changes on Arena's summary model. Null when nothing could write one.
+// A name for the Create branch dialog to offer, written on Arena's summary model from the
+// checkout's uncommitted changes, or from the workspace's chat title when there are none. Null
+// when nothing could write one.
 export const CheckoutSuggestBranchNameRequestSchema = z.object({
   type: z.literal("checkout.suggest_branch_name.request"),
   cwd: z.string(),

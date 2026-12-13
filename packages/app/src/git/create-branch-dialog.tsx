@@ -12,7 +12,7 @@ import { newBranchNameErrorMessage } from "@/screens/new-workspace-new-branch";
 interface GitCreateBranchTarget {
   serverId: string;
   cwd: string;
-  /** The workspace whose chat title the suggested name starts from. */
+  /** The workspace whose chat title names the branch when there are no uncommitted changes. */
   workspaceId?: string;
 }
 
@@ -31,9 +31,10 @@ const useGitCreateBranchDialogStore = create<GitCreateBranchDialogState>()((set)
   close: () => set({ target: null }),
 }));
 
-// The daemon writes the name on Arena's summary model from the chat title and the uncommitted
-// changes, and the project's Branch names instructions. It is only an offer: the dialog opens
-// empty, takes the name if nothing was typed yet, and stays empty when none comes.
+// The daemon writes the name on Arena's summary model from the uncommitted changes (the chat
+// title only when there are none), and the project's Branch names instructions. It is only an
+// offer: the dialog opens empty, takes the name if nothing was typed yet, and stays empty when
+// none comes.
 function useBranchNameSuggestion(target: GitCreateBranchTarget | null, openCount: number) {
   const client = useHostRuntimeClient(target?.serverId ?? "");
   const query = useFetchQuery({
