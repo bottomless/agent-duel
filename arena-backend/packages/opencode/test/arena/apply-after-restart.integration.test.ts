@@ -573,6 +573,79 @@ test("a chat that cannot recover can be archived", async () => {
   }
 }, 60_000)
 
+// Archive takes a chat recovery could not recover as it is, and removes its runs and worktrees. The
+// app still reads the chat meanwhile, and a read tried its recovery again, which could apply or discard
+// under the archive. No try starts while it runs, and none after: the archived chat has nothing left.
+test("no recovery try starts in a chat while it is archived", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  process.env.OPENCODE_ARENA_RECOVERY_RETRY_MS = "0"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    const chatID = await openChat(root, "Cannot recover")
+    // Its winner's run is gone, so recovery fails for this chat.
+    const turnID = await seedTurn(store, root, chatID, "cleanup_pending", {
+      resultingCanonicalSHA: (await $`git rev-parse HEAD`.cwd(root).text()).trim(),
+      canonicalUserMessageID: "message-gone",
+    })
+    await store.close()
+
+    store = await connectLocalStore({ directory: dataDir })
+    setStoreForTest(store)
+    const open = () => arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers })
+    expect((await open()).ok).toBe(false)
+    // A try reads the turn's runs.
+    let tries = 0
+    const runsForTurn = store.runsForTurn.bind(store)
+    store.runsForTurn = (id: string) => {
+      if (id === turnID) tries++
+      return runsForTurn(id)
+    }
+    expect((await open()).ok).toBe(false)
+    expect(tries).toBe(1)
+    // The archive holds once it has taken the turn, before it removes anything.
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let reach = () => {}
+    const reached = new Promise<void>((resolve) => (reach = resolve))
+    const turnsForChat = store.turnsForChat.bind(store)
+    store.turnsForChat = async (id: string) => {
+      if (id === chatID) {
+        reach()
+        await held
+      }
+      return turnsForChat(id)
+    }
+    const { canonicalSessionID } = (await store.chat(chatID))!
+    const archived = arenaRequest(inProject(`/arena/sessions/${canonicalSessionID}/archive`, root), {
+      method: "POST",
+      headers,
+      body: "{}",
+    })
+    await Promise.race([reached, Bun.sleep(5_000).then(() => Promise.reject(new Error("archive never held")))])
+    const during = await Promise.all([open(), open()])
+    expect(during.map((response) => response.ok)).toEqual([false, false])
+    expect(await during[0].text()).toContain(`Arena startup recovery failed for chat ${chatID}`)
+    expect(tries).toBe(1)
+    release()
+    expect((await archived).ok).toBe(true)
+    expect((await store.chat(chatID))?.status).toBe("archived")
+    // The archive read the runs itself. A read of the archived chat runs no try.
+    const afterArchive = tries
+    expect((await open()).ok).toBe(true)
+    expect(tries).toBe(afterArchive)
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
 // Every chat's try waited in one queue, so a broken chat whose try hung kept every other broken chat
 // from answering. Each chat is now tried on its own.
 test("a chat whose recovery try hangs keeps no other chat waiting", async () => {

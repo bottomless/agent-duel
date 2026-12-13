@@ -1941,6 +1941,8 @@ export const layer: Layer.Layer<
     // Each chat is tried on its own: one whose Git hangs keeps no other chat waiting.
     const recoveryTries = new Map<string, Promise<void>>()
     const recoveryTriedAt = new Map<string, number>()
+    // Chats an archive takes as they are (`archiveChat`). A try would apply or discard under it.
+    const archivingUnrecovered = new Set<string>()
     const recovered = Effect.fn("Arena.recovered")(function* (store: Store, target: ChatTarget) {
       if (unrecovered.size === 0) return
       const chatID =
@@ -1951,7 +1953,11 @@ export const layer: Layer.Layer<
             : (yield* promise(() => store.chatForSession(target.sessionID)))?._id
       if (chatID === undefined || !unrecovered.has(chatID)) return
       let attempt = recoveryTries.get(chatID)
-      if (!attempt && Date.now() - (recoveryTriedAt.get(chatID) ?? 0) >= recoveryRetryMs()) {
+      if (
+        !attempt &&
+        !archivingUnrecovered.has(chatID) &&
+        Date.now() - (recoveryTriedAt.get(chatID) ?? 0) >= recoveryRetryMs()
+      ) {
         recoveryTriedAt.set(chatID, Date.now())
         const tried = Effect.gen(function* () {
           const chat = yield* promise(() => store.chat(chatID))
@@ -13776,7 +13782,9 @@ export const layer: Layer.Layer<
               return yield* Effect.fail(new Error("Arena draft already has a turn"))
             }
           }
-          return yield* archiveChat(store, found)
+          return yield* archiveChat(store, found).pipe(
+            Effect.ensuring(Effect.sync(() => archivingUnrecovered.delete(found._id))),
+          )
         }),
       )
     })
@@ -13839,7 +13847,8 @@ export const layer: Layer.Layer<
           break
         } else if (unrecovered.has(chat._id) && !backgroundApplies.has(chat._id) && !recoveryTries.has(chat._id)) {
           // Nothing runs in a chat recovery could not recover, so a turn it left between two steps never
-          // settles either. The archive takes it as it is.
+          // settles either. The archive takes it as it is, and no try starts under it.
+          archivingUnrecovered.add(chat._id)
           break
         }
 
@@ -13933,6 +13942,9 @@ export const layer: Layer.Layer<
           },
         ),
       )
+      // Archive took everything recovery would have, so the chat has nothing left to recover.
+      unrecovered.delete(chat._id)
+      recoveryTriedAt.delete(chat._id)
       return yield* respond(store, chat._id)
     })
 
