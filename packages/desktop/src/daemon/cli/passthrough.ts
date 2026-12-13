@@ -4,12 +4,20 @@ import { resolvePassthroughCliEntrypoint } from "./entrypoints.js";
 const DESKTOP_CLI_ENV = "PASEO_DESKTOP_CLI";
 // Launch arguments added by the OS or an installer, not CLI input. The Windows installer reopens the
 // app with --updated after an in-app update; treating it as CLI input would exit the relaunch at once.
+// Chromium switches (the Wayland, GPU and IME ones Linux users pass) are launch arguments too.
 const IGNORED_ARG_PREFIXES = [
   "-psn_",
   "--class=",
   "--no-sandbox",
   "--remote-debugging-port=",
   "--updated",
+  "--ozone-platform",
+  "--enable-features=",
+  "--disable-features=",
+  "--disable-gpu",
+  "--use-gl=",
+  "--enable-wayland-ime",
+  "--wayland-text-input-version=",
 ];
 
 export type PassthroughCliRunner = (argv: string[]) => Promise<number>;

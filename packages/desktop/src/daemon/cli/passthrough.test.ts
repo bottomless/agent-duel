@@ -92,6 +92,35 @@ describe("passthrough CLI", () => {
     ).toEqual(["daemon", "status"]);
   });
 
+  it.each([
+    "--ozone-platform=wayland",
+    "--ozone-platform-hint=auto",
+    "--enable-features=UseOzonePlatform,WaylandWindowDecorations",
+    "--disable-features=WaylandFractionalScaleV1",
+    "--disable-gpu",
+    "--use-gl=egl",
+    "--enable-wayland-ime",
+    "--wayland-text-input-version=3",
+  ])("opens the app when a Chromium switch %s is passed", (flag) => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Agent Duel", flag],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("keeps CLI args that follow Chromium switches", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Agent Duel", "--ozone-platform=wayland", "--enable-wayland-ime", "status"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["status"]);
+  });
+
   it("ignores Electron remote debugging switches", () => {
     expect(
       parsePassthroughCliArgs({
