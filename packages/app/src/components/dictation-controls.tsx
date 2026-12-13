@@ -5,6 +5,7 @@ import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { X, ArrowUp, RefreshCcw, Check, Mic, Pencil } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { VolumeMeter } from "./volume-meter";
+import { isWeb } from "@/constants/platform";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import type { DictationStatus } from "@/hooks/use-dictation";
 
@@ -147,12 +148,16 @@ export function DictationOverlay({
   isProcessing,
   status,
   errorText,
+  previewText,
   onCancel,
   onAccept,
   onAcceptAndSend,
   onRetry,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & { errorText?: string }) {
+}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
+  errorText?: string;
+  previewText: string | null;
+}) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const isFailed = status === "failed";
@@ -185,6 +190,8 @@ export function DictationOverlay({
   );
   const overlayConfirmButtonStyle = overlayRetryButtonStyle;
 
+  const showPreviewSlot = isRecording && status !== "paused" && !isFailed && !isProcessing;
+
   if (!showActiveState) {
     return null;
   }
@@ -208,10 +215,16 @@ export function DictationOverlay({
             isMuted={false}
             isSpeaking={false}
             orientation="horizontal"
+            variant="compact"
             color={theme.colors.accentForeground}
           />
           <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
         </View>
+        {showPreviewSlot ? (
+          <Text style={overlayStyles.previewSlot}>
+            <Text style={overlayStyles.previewText}>{previewText}</Text>
+          </Text>
+        ) : null}
         {status === "paused" ? (
           <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
             {t("message.dictation.paused")}
@@ -339,6 +352,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 const OVERLAY_BUTTON_SIZE = 44;
+const PREVIEW_LINE_HEIGHT = 16;
 const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
 
 const overlayStyles = StyleSheet.create((theme) => ({
@@ -365,7 +379,7 @@ const overlayStyles = StyleSheet.create((theme) => ({
     flexDirection: "column",
     alignItems: "center",
     justifyContent: "center",
-    gap: theme.spacing[2],
+    gap: theme.spacing[1],
   },
   meterRow: {
     flexDirection: "row",
@@ -384,6 +398,34 @@ const overlayStyles = StyleSheet.create((theme) => ({
     textAlign: "center",
     paddingHorizontal: theme.spacing[2],
     opacity: 0.9,
+  },
+  // Fixed-height slot so the meter does not move when the first partial arrives.
+  // The line never wraps; it is end-aligned inside a clipping box so overflow is
+  // cut from the start and the newest words stay visible (React Native Web has no
+  // head ellipsis). The slot is a Text so it gets the same dir="auto" as the line:
+  // flex-end then follows the text's own direction, and right-to-left transcripts
+  // (Arabic, Hebrew, Persian) keep their newest words visible too. A Text defaults
+  // to inline/row, hence the explicit column flex.
+  // While it fits, it fills the slot and is centered under the meter.
+  previewSlot: {
+    display: "flex",
+    flexDirection: "column",
+    alignSelf: "stretch",
+    height: PREVIEW_LINE_HEIGHT,
+    overflow: "hidden",
+    alignItems: "flex-end",
+    justifyContent: "center",
+  },
+  previewText: {
+    color: theme.colors.accentForeground,
+    fontSize: theme.fontSize.sm,
+    lineHeight: PREVIEW_LINE_HEIGHT,
+    fontWeight: theme.fontWeight.normal,
+    textAlign: "center",
+    minWidth: "100%",
+    flexShrink: 0,
+    opacity: 0.7,
+    ...(isWeb ? { whiteSpace: "pre" as const } : null),
   },
   actionButtonsContainer: {
     flexDirection: "row",

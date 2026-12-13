@@ -111,6 +111,7 @@ import {
   resolveAlternateSendAction,
   resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
+  resolveDictationPreviewText,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
   runAlternateSendAction,
@@ -594,6 +595,7 @@ function MessageInputOverlay({
   isDictationProcessing,
   dictationStatus,
   dictationError,
+  dictationPreviewText,
   onCancelRecording,
   onAcceptRecording,
   onAcceptAndSendRecording,
@@ -607,6 +609,7 @@ function MessageInputOverlay({
   isDictationProcessing: boolean;
   dictationStatus: React.ComponentProps<typeof DictationOverlay>["status"];
   dictationError: string | null;
+  dictationPreviewText: string | null;
   onCancelRecording: () => Promise<void>;
   onAcceptRecording: () => Promise<void>;
   onAcceptAndSendRecording: () => Promise<void>;
@@ -621,6 +624,7 @@ function MessageInputOverlay({
         isRecording={isDictating}
         isProcessing={isDictationProcessing}
         status={dictationStatus}
+        previewText={dictationPreviewText}
         errorText={dictationStatus === "failed" ? (dictationError ?? undefined) : undefined}
         onCancel={onCancelRecording}
         onAccept={onAcceptRecording}
@@ -1576,7 +1580,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecording: isDictating,
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
-      partialTranscript: _dictationPartialTranscript,
+      partialTranscript: dictationPartialTranscript,
       volume: dictationVolume,
       duration: dictationDuration,
       error: dictationError,
@@ -1600,6 +1604,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isDictationProcessing,
       dictationStatus,
     );
+    const dictationPreviewText = resolveDictationPreviewText({
+      isRecording: isDictating,
+      status: dictationStatus,
+      text: dictationPartialTranscript,
+    });
     const surfacePresentation = resolveComposerSurfacePresentation(showDictationOverlay);
 
     useEffect(() => {
@@ -2229,6 +2238,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             isDictationProcessing={isDictationProcessing}
             dictationStatus={dictationStatus}
             dictationError={dictationError}
+            dictationPreviewText={dictationPreviewText}
             onCancelRecording={handleCancelRecording}
             onAcceptRecording={handleAcceptRecording}
             onAcceptAndSendRecording={handleAcceptAndSendRecording}
@@ -2247,6 +2257,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isDictationProcessing,
         dictationStatus,
         dictationError,
+        dictationPreviewText,
         handleCancelRecording,
         handleAcceptRecording,
         handleAcceptAndSendRecording,

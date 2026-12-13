@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applyDictationTranscript,
   computeCanStartDictation,
+  resolveDictationPreviewText,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
   resolveComposerSurfacePresentation,
@@ -564,5 +565,44 @@ describe("fullscreen glyph rail", () => {
     expect(
       resolveGlyphRailOffset({ controlSize: 28, sendIconSize: 20, glyphIconSize: 16 }),
     ).toBeCloseTo(1 / 6);
+  });
+});
+
+describe("resolveDictationPreviewText", () => {
+  it("shows the live partial only while recording", () => {
+    expect(
+      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "hello" }),
+    ).toBe("hello");
+    expect(
+      resolveDictationPreviewText({ isRecording: false, status: "idle", text: "hello" }),
+    ).toBeNull();
+  });
+
+  it("hides the partial while paused", () => {
+    expect(
+      resolveDictationPreviewText({ isRecording: true, status: "paused", text: "hello" }),
+    ).toBeNull();
+  });
+
+  it("collapses whitespace and returns null when empty", () => {
+    expect(
+      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "  a \n b  " }),
+    ).toBe("a b");
+    expect(
+      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "   " }),
+    ).toBeNull();
+  });
+
+  it("keeps the newest words when the text is long", () => {
+    const text = `${"word ".repeat(80)}latest`;
+    const result = resolveDictationPreviewText({ isRecording: true, status: "recording", text });
+    expect(result).toBe(`…${"word ".repeat(26)}latest`);
+  });
+
+  it("does not leave a stray space after the ellipsis when the window starts on a space", () => {
+    const text = `${"x".repeat(10)} ${"y".repeat(139)}`;
+    expect(resolveDictationPreviewText({ isRecording: true, status: "recording", text })).toBe(
+      `…${"y".repeat(139)}`,
+    );
   });
 });

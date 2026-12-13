@@ -1,6 +1,7 @@
 import type { SendShortcut } from "@/hooks/use-settings";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
+import type { DictationStatus } from "@/hooks/use-dictation";
 import type { MessagePayload, TextReplacement } from "@/composer/types";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
@@ -233,4 +234,32 @@ export function resolveRetainedSelection(
   const end = Math.min(Math.max(retained.end, 0), textLength);
   const start = Math.min(Math.max(retained.start, 0), end);
   return { start, end };
+}
+
+const DICTATION_PREVIEW_MAX_CHARS = 140;
+
+interface DictationPreviewInput {
+  isRecording: boolean;
+  status: DictationStatus;
+  text: string;
+}
+
+/**
+ * Text shown (read-only, never in the editable draft) while dictating, so the
+ * user can see what is being heard. Keeps the newest words when it is long.
+ */
+export function resolveDictationPreviewText(input: DictationPreviewInput): string | null {
+  if (!input.isRecording || input.status === "paused") {
+    return null;
+  }
+  const collapsed = input.text.replace(/\s+/g, " ").trim();
+  if (!collapsed) {
+    return null;
+  }
+  if (collapsed.length <= DICTATION_PREVIEW_MAX_CHARS) {
+    return collapsed;
+  }
+  const tail = collapsed.slice(-DICTATION_PREVIEW_MAX_CHARS);
+  const firstSpace = tail.indexOf(" ");
+  return `…${firstSpace >= 0 ? tail.slice(firstSpace + 1) : tail}`;
 }
