@@ -155,11 +155,11 @@ describe("Arena background child agents", () => {
       const child = messages.includes("You are a subagent spawned by another session")
       if (options.manual && !completions.some((item) => item.side === side)) {
         completions.push({ side, role: "parent-start", messages })
-        // Each worker waits for an explicit release, with a finite lifetime even on a failed assertion.
+        // Allow 60s for release so a worker cannot expire before the 45s test timeout.
         const worker = `bash -c '
           echo $$ > probe-pid
           touch probe-ready
-          for i in {1..300}; do
+          for i in {1..600}; do
             if test -f probe-release; then echo done > probe-done; exit 0; fi
             sleep 0.1
           done
@@ -237,9 +237,11 @@ describe("Arena background child agents", () => {
         side: "a" | "b"
         sessionID: string
         runState: string
+        worktreeActive: boolean
         error?: string
       }[]
       turn?: { id: string; state: string; canVote?: boolean }
+      environment?: { warmPair?: { state: string } }
     }
     const snapshot = async () => (await (await call(`/arena/sessions/${source.id}`)).json()) as Snapshot
     const until = async (done: (current: Snapshot) => boolean, what: string, timeout = 30_000) => {
@@ -272,7 +274,7 @@ describe("Arena background child agents", () => {
     ["both", "vote-a", [true, false]],
     ["both", "vote-b", [false, true]],
   ] as const) {
-    test.skipIf(process.platform !== "linux")(
+    test.skipIf(process.platform === "win32")(
       `worker lifecycle, manual on ${manual}, action ${action}`,
       async () => {
         const { call, until, completions, releaseChildren } = await battle({ manual })
@@ -293,12 +295,11 @@ describe("Arena background child agents", () => {
             return {
               root,
               alive: () => {
-                try {
-                  return !/^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"))
-                } catch (error) {
-                  if (error instanceof Error && "code" in error && error.code === "ENOENT") return false
-                  throw error
-                }
+                const ps = Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)])
+                const stat = ps.stdout.toString().trim()
+                if (ps.exitCode === 1 && !stat && !ps.stderr.length) return false
+                if (!ps.success || !stat) throw new Error(`Could not read status for ${pid}: ${ps.stderr}`)
+                return !stat.startsWith("Z")
               },
               done: Bun.file(path.join(root, "probe-done")),
             }
@@ -322,7 +323,16 @@ describe("Arena background child agents", () => {
               "review",
             )
             if (action !== "review") {
-              await post("vote", { vote: action === "vote-a" ? "a" : "b" })
+              const vote = action === "vote-a" ? "a" : "b"
+              await post("vote", { vote })
+              // The winner is published before the loser is released and the next pair is ready.
+              await until(
+                (s) =>
+                  s.turn?.state === "complete" &&
+                  s.runs?.find((run) => run.side !== vote)?.worktreeActive === false &&
+                  s.environment?.warmPair?.state === "ready",
+                "vote to complete, loser worktree to be released and next pair to be ready",
+              )
             }
           }
           // Never create a file in a losing worktree after it has been released.
