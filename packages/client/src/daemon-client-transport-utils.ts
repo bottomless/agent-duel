@@ -1,8 +1,13 @@
 export function copyArrayBufferViewToBuffer(data: ArrayBufferView): ArrayBuffer {
   const view = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  // Views whose buffer is already exactly the view (the common WebSocket
+  // case) need no copy; only pooled slices alias a larger buffer.
+  if (view.byteOffset === 0 && view.buffer.byteLength === view.byteLength) {
+    return view.buffer as ArrayBuffer;
+  }
   const out = new Uint8Array(view.byteLength);
   out.set(view);
-  return out.buffer;
+  return out.buffer as ArrayBuffer;
 }
 
 export function normalizeTransportPayload(
@@ -102,7 +107,7 @@ export function decodeMessageData(data: unknown): string | null {
       return Buffer.from(data).toString("utf8");
     }
     if (typeof TextDecoder !== "undefined") {
-      return new TextDecoder().decode(data);
+      return textDecoder.decode(data);
     }
   }
   if (ArrayBuffer.isView(data)) {
@@ -111,7 +116,7 @@ export function decodeMessageData(data: unknown): string | null {
       return Buffer.from(view).toString("utf8");
     }
     if (typeof TextDecoder !== "undefined") {
-      return new TextDecoder().decode(view);
+      return textDecoder.decode(view);
     }
   }
   if (typeof (data as { toString?: () => string }).toString === "function") {
@@ -122,7 +127,7 @@ export function decodeMessageData(data: unknown): string | null {
 
 export function encodeUtf8String(value: string): Uint8Array {
   if (typeof TextEncoder !== "undefined") {
-    return new TextEncoder().encode(value);
+    return textEncoder.encode(value);
   }
   if (typeof Buffer !== "undefined") {
     return new Uint8Array(Buffer.from(value, "utf8"));
@@ -133,6 +138,11 @@ export function encodeUtf8String(value: string): Uint8Array {
   }
   return out;
 }
+
+// Hoisted codecs used by the fallback paths in decodeMessageData /
+// encodeUtf8String. TextEncoder/TextDecoder are stateless without streaming.
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
 
 export function messageTooLargeError(size: number, limit: number): Error {
   const toMiB = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1);

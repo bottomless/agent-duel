@@ -111,7 +111,11 @@ const DAEMON_RECORD_FAILURE_CLOSE_CODE = 1011;
 const REHANDSHAKE_REJECTION_CODE = 1008;
 const REHANDSHAKE_MISMATCH_CLOSE_REASON = "E2EE re-handshake transcript mismatch";
 
-const NOISE_PROLOGUE = new TextEncoder().encode("paseo-relay-e2ee/1");
+// Hoisted codecs (see encrypted-channel.ts): stateless, reused per message.
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+const fatalTextDecoder = new TextDecoder("utf-8", { fatal: true });
+const NOISE_PROLOGUE = textEncoder.encode("paseo-relay-e2ee/1");
 const PROTECTED_ENVELOPE_VERSION = 1;
 const PARAMS_VERSION = 0x01;
 const PARAM_FLAG_BINARY_CIPHERTEXT = 0x01;
@@ -618,9 +622,7 @@ class ProtectedChannel implements InnerChannel {
         : new Uint8Array(base64ToArrayBuffer(decodeTransportText(message.data)));
       const frame = decodeProtectedRecord(record, this.receiver);
       const plaintext =
-        frame.kind === "text"
-          ? new TextDecoder("utf-8", { fatal: true }).decode(frame.data)
-          : toArrayBuffer(frame.data);
+        frame.kind === "text" ? fatalTextDecoder.decode(frame.data) : toArrayBuffer(frame.data);
       this.events.onmessage?.(plaintext);
     } catch (error) {
       const err = error instanceof Error ? error : new Error(String(error));
@@ -643,7 +645,7 @@ class ProtectedChannel implements InnerChannel {
   async send(data: string | ArrayBuffer): Promise<void> {
     if (this.state !== "open") throw new Error("Channel not open");
     const kind = typeof data === "string" ? "text" : "binary";
-    const frame = typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+    const frame = typeof data === "string" ? textEncoder.encode(data) : new Uint8Array(data);
     let wire: Uint8Array;
     try {
       // Synchronous up to here: the nonce is reserved before any await.
@@ -810,7 +812,7 @@ function preview(text: string): string {
 }
 
 function decodeTransportText(data: string | ArrayBuffer): string {
-  return typeof data === "string" ? data : new TextDecoder().decode(data);
+  return typeof data === "string" ? data : textDecoder.decode(new Uint8Array(data));
 }
 
 function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
@@ -819,11 +821,29 @@ function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  if (bytes.byteOffset === 0 && bytes.buffer.byteLength === bytes.byteLength) {
+    return bytes.buffer as ArrayBuffer;
+  }
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
 function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).byteLength;
+  // Count UTF-8 bytes without allocating the encoded copy (see
+  // encrypted-channel.ts utf8ByteLength for the surrogate-pair handling).
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else bytes += 3;
+    } else bytes += 3;
+  }
+  return bytes;
 }
 
 function unref(timer: unknown): void {

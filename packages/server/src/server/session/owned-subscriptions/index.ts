@@ -68,6 +68,8 @@ const projectionSource = new AsyncLocalStorage<ProjectionOwner>();
 /** Source provenance and lifetimes. Domain producers own snapshots, filters and buffering. */
 export class SessionDelivery {
   private readonly sources = new Map<object, Source>();
+  private legacySourceCount = 0;
+  private readonly demandByFamily = new Map<string, number>();
   private readonly proofs = new WeakMap<object, DeliveryOwner>();
   private readonly defaultSource = {};
   private readonly scope = {};
@@ -109,6 +111,7 @@ export class SessionDelivery {
       subscriptions: new Map(),
       operations: new Set(),
     });
+    if (!modern) this.legacySourceCount += 1;
   }
 
   get currentSource(): object | undefined {
@@ -134,15 +137,11 @@ export class SessionDelivery {
   }
 
   hasLegacySources(): boolean {
-    return [...this.sources.values()].some((source) => source.active && !source.modern);
+    return this.legacySourceCount > 0;
   }
 
   hasDemand(family: string): boolean {
-    return [...this.sources.values()].some(
-      (source) =>
-        source.active &&
-        [...source.subscriptions.values()].some((owner) => owner.active && owner.family === family),
-    );
+    return (this.demandByFamily.get(family) ?? 0) > 0;
   }
 
   subscriptionIds(source: object, family: string): string[] {
@@ -188,6 +187,7 @@ export class SessionDelivery {
       ),
     );
     this.sources.delete(socket);
+    if (!source.modern) this.legacySourceCount -= 1;
   }
 
   close(): Promise<void> {
@@ -314,6 +314,7 @@ export class SessionDelivery {
       },
     };
     source.subscriptions.set(id, owner);
+    this.demandByFamily.set(family, (this.demandByFamily.get(family) ?? 0) + 1);
     return {
       id,
       responseId,
@@ -445,6 +446,12 @@ export class SessionDelivery {
   private releaseOwner(owner: RetainedOwner): Promise<void> {
     if (owner.release) return owner.release;
     owner.active = false;
+    const family = "family" in owner && typeof owner.family === "string" ? owner.family : undefined;
+    if (family !== undefined) {
+      const remaining = (this.demandByFamily.get(family) ?? 0) - 1;
+      if (remaining > 0) this.demandByFamily.set(family, remaining);
+      else this.demandByFamily.delete(family);
+    }
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
     owner.release = new Promise<void>((accept, fail) => {

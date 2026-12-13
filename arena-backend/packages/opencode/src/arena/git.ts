@@ -1288,6 +1288,15 @@ export interface HeldRefTransaction {
 }
 
 /**
+ * How long `git update-ref --stdin` may take to reach `prepare`. The prepare step locks and
+ * checks refs; a lock held by another process makes it wait, and nothing else bounds the
+ * wait. The engine's own 45,000 ms git deadline covers the callers that run under one, and
+ * its callers here run under none, so the child is killed when the wait outlasts a slow
+ * disk many times over.
+ */
+const HELD_REF_PREPARE_MS = 30_000
+
+/**
  * Starts `git update-ref --stdin` and stops at `prepare`, which takes every lock and checks every
  * old value. The process stays open, holding the locks, until `commit` or `abort`; a ref that
  * moved fails here, before the caller has changed anything. `Git.Service` runs a command to
@@ -1299,6 +1308,16 @@ function holdRefTransaction(cwd: string, lines: string) {
       cwd,
       stdio: ["pipe", "pipe", "pipe"],
     })
+    // Git waiting on a lock another process holds would hold this child, and the winner's
+    // refs, for as long as that process lives. Kill it if it does not prepare in time; the
+    // interruption path below already kills it when the caller stops waiting.
+    const prepare = setTimeout(() => {
+      if (!prepared && !done) {
+        done = true
+        child.kill()
+      }
+    }, HELD_REF_PREPARE_MS)
+    const clearPrepare = () => clearTimeout(prepare)
     let stdout = ""
     let stderr = ""
     let prepared = false
@@ -1312,6 +1331,7 @@ function holdRefTransaction(cwd: string, lines: string) {
     })
     const finish = (verb: "commit" | "abort") =>
       Effect.promise(async () => {
+        clearPrepare()
         if (!done) {
           done = true
           child.stdin.end(`${verb}\n`)
@@ -1324,6 +1344,7 @@ function holdRefTransaction(cwd: string, lines: string) {
       stdout += chunk.toString("utf8")
       if (!prepared && /^prepare: ok$/m.test(stdout)) {
         prepared = true
+        clearPrepare()
         resume(Effect.succeed(held))
       }
     })
@@ -1337,6 +1358,7 @@ function holdRefTransaction(cwd: string, lines: string) {
     child.stdin.write(`start\n${lines}\nprepare\n`)
     // Interrupted while waiting for the locks: let go of them.
     return Effect.sync(() => {
+      clearPrepare()
       if (!prepared && !done) {
         done = true
         child.kill()

@@ -15,6 +15,9 @@ export type TerminalStreamEvent = { terminalId: string; subscriptionId: string }
 );
 
 export class TerminalStreamRouter {
+  // One shared decoder: constructing a TextDecoder per ReplayBegin frame is
+  // pure allocation churn on a path that fires per subscription restore.
+  private static readonly textDecoder = new TextDecoder();
   private readonly slots = new Map<
     number,
     Set<{
@@ -76,7 +79,7 @@ export class TerminalStreamRouter {
       } else if (frame.opcode === TerminalStreamOpcode.ReplayBegin) {
         let raw: unknown;
         try {
-          raw = JSON.parse(new TextDecoder().decode(frame.payload));
+          raw = JSON.parse(TerminalStreamRouter.textDecoder.decode(frame.payload));
         } catch {
           return;
         }

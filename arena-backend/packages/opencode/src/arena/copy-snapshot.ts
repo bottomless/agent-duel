@@ -43,6 +43,13 @@ import { ALL_IGNORED_PATHS_COMMAND, IGNORED_PATHS_COMMAND, withEmptyIgnoredFolde
 
 const execFile = promisify(nodeExecFile)
 
+// A listing git command outlives its caller only by hanging. The parser stops at the buffer
+// limit, but nothing else bounded these calls before: a git waiting on a lock or a stuck
+// filesystem held the seeding or cleanup that spawned it, indefinitely. Five seconds of
+// slow disk, not a number the engine sets: the engine's own 45,000 ms git deadline bounds
+// the callers that run under one, and these run under none.
+const GIT_COMMAND_TIMEOUT_MS = 5_000
+
 /**
  * The ignored content of a checkout, as the roots git lists rather than the files under them.
  *
@@ -369,6 +376,7 @@ export async function listIgnoredRoots(directory: string): Promise<string[]> {
     execFile("git", [...safeDirectory(directory), ...command, "--", "."], {
       cwd: directory,
       maxBuffer: 32 * 1024 * 1024,
+      timeout: GIT_COMMAND_TIMEOUT_MS,
     }).then((result) => result.stdout)
   const listings = await Promise.all([list(IGNORED_PATHS_COMMAND), list(ALL_IGNORED_PATHS_COMMAND)])
   const allEntries = new Set(listings[1]!.split("\0"))
@@ -404,7 +412,7 @@ async function ruleIgnoredEntries(
     const child = nodeExecFile(
       "git",
       [...safeDirectory(directory), "check-ignore", "--stdin", "-z"],
-      { cwd: directory, maxBuffer: 32 * 1024 * 1024 },
+      { cwd: directory, maxBuffer: 32 * 1024 * 1024, timeout: GIT_COMMAND_TIMEOUT_MS },
       (error, stdout) => {
         if (error && error.code !== 1) return reject(error)
         resolve(stdout)
@@ -425,6 +433,7 @@ async function nestedWorktreeRoots(canonical: string, roots: readonly string[]) 
   const listed = await execFile("git", [...safeDirectory(canonical), "worktree", "list", "--porcelain", "-z"], {
     cwd: canonical,
     maxBuffer: 32 * 1024 * 1024,
+    timeout: GIT_COMMAND_TIMEOUT_MS,
   })
   const registered = listed.stdout
     .split("\0")

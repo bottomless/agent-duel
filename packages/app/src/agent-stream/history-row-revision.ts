@@ -32,16 +32,21 @@ export function useRevisedHistoryRows(
   const globalDisplayState = revision?.globalDisplayState ?? false;
   const displayStateById = revision?.displayStateById;
   const contentById = revision?.contentById;
-  const globallyRevisedRows = useMemo(
-    () => items.map((item) => getHistoryRowDisplayVariant(item, globalDisplayState)),
-    [items, globalDisplayState],
-  );
-  const displayStateRevisedRows = useMemo(
-    () => globallyRevisedRows.map((item) => (displayStateById?.has(item.id) ? { ...item } : item)),
-    [globallyRevisedRows, displayStateById],
-  );
-  return useMemo(
-    () => displayStateRevisedRows.map((item) => (contentById?.has(item.id) ? { ...item } : item)),
-    [displayStateRevisedRows, contentById],
-  );
+  return useMemo(() => {
+    if (!displayStateById && !contentById) {
+      return items.map((item) => getHistoryRowDisplayVariant(item, globalDisplayState));
+    }
+    return items.map((item) => {
+      const variant = getHistoryRowDisplayVariant(item, globalDisplayState);
+      const needsDisplayRevision = displayStateById?.has(variant.id) === true;
+      const needsContentRevision = contentById?.has(variant.id) === true;
+      if (!needsDisplayRevision && !needsContentRevision) {
+        return variant;
+      }
+      // One fresh clone signals a revision; the display-state and content passes
+      // each cloned once before, so a row in both maps was cloned twice. The row
+      // identity signal is the same either way.
+      return { ...variant };
+    });
+  }, [items, globalDisplayState, displayStateById, contentById]);
 }

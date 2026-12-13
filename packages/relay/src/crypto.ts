@@ -85,14 +85,24 @@ function decodePublicKeyBase64(base64: string): Uint8Array {
   return bytes;
 }
 
+// One shared encoder: TextEncoder is stateless, so reuse avoids an allocation
+// on every encrypted message. Browsers and Node both expose it globally.
+const textEncoder = new TextEncoder();
+
 function toUint8(data: string | ArrayBuffer): Uint8Array {
-  return typeof data === "string" ? new TextEncoder().encode(data) : new Uint8Array(data);
+  return typeof data === "string" ? textEncoder.encode(data) : new Uint8Array(data);
 }
 
 function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  // tweetnacl and TextEncoder both return a fresh, exactly-sized Uint8Array,
+  // so its buffer can be returned directly. Copy only pooled views, whose
+  // buffer is larger than the view (or shared), to avoid aliasing.
+  if (bytes.byteOffset === 0 && bytes.buffer.byteLength === bytes.byteLength) {
+    return bytes.buffer as ArrayBuffer;
+  }
   const out = new Uint8Array(bytes.byteLength);
   out.set(bytes);
-  return out.buffer;
+  return out.buffer as ArrayBuffer;
 }
 
 export function generateKeyPair(): KeyPair {
@@ -158,20 +168,25 @@ export function encrypt(sharedKey: SharedKey, data: string | ArrayBuffer): Array
   const nonce = nacl.randomBytes(NONCE_LENGTH);
   const plaintext = toUint8(data);
   const ciphertext = nacl.box.after(plaintext, nonce, sharedKey);
-  const out = new Uint8Array(nonce.byteLength + ciphertext.byteLength);
+  // nacl.box.after returns a view onto a padded scratch buffer whose prefix is
+  // reserved for the box overhead, so it cannot be exposed directly. Copy the
+  // nonce + ciphertext prefix into one exact-size allocation.
+  const out = new Uint8Array(NONCE_LENGTH + ciphertext.byteLength);
   out.set(nonce, 0);
-  out.set(ciphertext, nonce.byteLength);
-  return toArrayBuffer(out);
+  out.set(ciphertext, NONCE_LENGTH);
+  return out.buffer as ArrayBuffer;
 }
 
 export function decrypt(sharedKey: SharedKey, data: ArrayBuffer): ArrayBuffer {
-  const bytes = new Uint8Array(data);
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
   if (bytes.byteLength < NONCE_LENGTH) {
     throw new Error("Ciphertext bundle too short");
   }
 
-  const nonce = bytes.slice(0, NONCE_LENGTH);
-  const ciphertext = bytes.slice(NONCE_LENGTH);
+  // tweetnacl accepts views with a non-zero offset, so avoid two full-message
+  // copies here; subarray shares the input buffer instead of cloning it.
+  const nonce = bytes.subarray(0, NONCE_LENGTH);
+  const ciphertext = bytes.subarray(NONCE_LENGTH);
   const opened = nacl.box.open.after(ciphertext, nonce, sharedKey);
   if (!opened) {
     throw new Error("Decryption failed");
