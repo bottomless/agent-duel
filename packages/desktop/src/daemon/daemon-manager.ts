@@ -307,16 +307,17 @@ function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
  * launch's quit and version check stop it again; without that it ran until the machine restarted.
  * A daemon started from the CLI never carries `desktopManaged`, so it stays its owner's.
  */
-async function adoptKeptDaemon(current: DesktopDaemonStatus): Promise<void> {
-  if (ownedLaunch || !current.desktopManaged) return;
-  if (current.status !== "running" && current.status !== "starting") return;
+async function adoptKeptDaemon(current: DesktopDaemonStatus): Promise<boolean> {
+  if (ownedLaunch || !current.desktopManaged) return false;
+  if (current.status !== "running" && current.status !== "starting") return false;
   const instance = await readDaemonInstance(current.home);
-  if (!instance?.desktopManaged || instance.pid !== current.pid) return;
+  if (!instance?.desktopManaged || instance.pid !== current.pid) return false;
   ownedLaunch = { home: current.home, instance };
   logDesktopDaemonLifecycle("took over a daemon kept running after quit", {
     pid: instance.pid,
     startedAt: instance.startedAt,
   });
+  return true;
 }
 
 async function startDaemon(): Promise<DesktopDaemonStatus> {
@@ -331,16 +332,18 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     error: current.error,
     desktopManaged: current.desktopManaged,
   });
-  await adoptKeptDaemon(current);
-  if (current.status === "running" || current.status === "starting") {
-    if (shouldRestartForVersion(current)) {
+  // `current` was read before the takeover, so it still says the daemon is not ours.
+  const adopted = await adoptKeptDaemon(current);
+  const status = adopted ? { ...current, ownedByDesktop: true } : current;
+  if (status.status === "running" || status.status === "starting") {
+    if (shouldRestartForVersion(status)) {
       logDesktopDaemonLifecycle("daemon version mismatch, restarting", {
         appVersion: normalizeVersion(resolveDesktopAppVersion()),
         daemonVersion: normalizeVersion(current.version),
       });
       await stopDesktopDaemon("version_mismatch");
     } else {
-      return current;
+      return status;
     }
   }
 

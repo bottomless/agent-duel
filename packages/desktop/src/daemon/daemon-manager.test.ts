@@ -290,6 +290,103 @@ describe("daemon-manager commands", () => {
   });
 });
 
+describe("starting over a daemon left running by an older app version", () => {
+  let fixtureRoot: string;
+  let supervisor: ChildProcess | undefined;
+
+  beforeEach(() => {
+    Object.defineProperty(process, "resourcesPath", {
+      configurable: true,
+      value: "/tmp/paseo-desktop-daemon-manager-test-resources",
+    });
+    fixtureRoot = mkdtempSync(path.join(tmpdir(), "paseo daemon adopt "));
+    mocks.paseoHome = path.join(fixtureRoot, "home");
+    mkdirSync(mocks.paseoHome, { recursive: true });
+    mocks.settings = DEFAULT_DESKTOP_SETTINGS;
+    mocks.deploymentConfig = HOSTED_DEPLOYMENT_CONFIG;
+    mocks.startDaemonInstance.mockReset();
+    mocks.startDaemonInstance.mockResolvedValue({ instance: null, spawned: true });
+    mocks.runExternalCliJsonCommand.mockReset();
+    mocks.createNodeEntrypointInvocation.mockReturnValue({ command: "node", args: [], env: {} });
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    delete process.resourcesPath;
+    supervisor?.kill("SIGKILL");
+    supervisor = undefined;
+    rmSync(fixtureRoot, { recursive: true, force: true });
+  });
+
+  // A stand-in supervisor, so a stop that reaches it ends this process and nothing else.
+  function runOlderDaemon(desktopManaged: boolean) {
+    supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
+      stdio: "ignore",
+    });
+    const pid = supervisor.pid;
+    if (pid === undefined) throw new Error("supervisor did not start");
+    const startedAt = new Date().toISOString();
+    writeFileSync(
+      path.join(mocks.paseoHome, "paseo.pid"),
+      JSON.stringify({
+        pid,
+        startedAt,
+        hostname: hostname(),
+        uid: process.getuid?.() ?? 0,
+        listen: "127.0.0.1:6798",
+        ...(desktopManaged ? { desktopManaged: true } : {}),
+      }),
+    );
+    mocks.runExternalCliJsonCommand.mockImplementation(async (args: string[]) =>
+      args[0] === "daemon" && args[1] === "stop"
+        ? // A daemon asked to shut down ends its supervisor.
+          { action: "shutdown_requested", ended: supervisor?.kill("SIGTERM") }
+        : {
+            localDaemon: "running",
+            serverId: "srv_older",
+            listen: "127.0.0.1:6798",
+            hostname: "host",
+            pid,
+            startedAt,
+            daemonVersion: "0.0.1",
+            desktopManaged,
+          },
+    );
+    return supervisor;
+  }
+
+  it("restarts a kept desktop daemon whose version differs from the app after an update", async () => {
+    const older = runOlderDaemon(true);
+    const exited = new Promise<void>((resolve) => older.once("exit", () => resolve()));
+    const { createDaemonCommandHandlers: createHandlers } = await import("./daemon-manager");
+
+    await createHandlers().start_desktop_daemon();
+
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledWith([
+      "daemon",
+      "stop",
+      "--host",
+      "127.0.0.1:6798",
+      "--keep-terminals",
+      "--json",
+    ]);
+    await exited;
+  });
+
+  it("never restarts a daemon started from the CLI, whatever its version", async () => {
+    const older = runOlderDaemon(false);
+    const { createDaemonCommandHandlers: createHandlers } = await import("./daemon-manager");
+
+    const status = await createHandlers().start_desktop_daemon();
+
+    expect(status.status).toBe("running");
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(older.exitCode).toBeNull();
+    expect(older.signalCode).toBeNull();
+  });
+});
+
 describe.runIf(process.platform === "win32")("stopping the managed daemon on Windows", () => {
   let fixtureRoot: string;
   let supervisor: ChildProcess | undefined;
