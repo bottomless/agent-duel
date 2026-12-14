@@ -12,6 +12,9 @@ const LOOPBACK_REFUSED_POLL_MS = 60_000;
 // Every chat is read again about this often, as when no battle runs, so a change that arrives
 // without a `refresh` call is still seen.
 const FULL_READ_MS = 5_000;
+// A quit can leave a chosen side's apply unfinished until the engine restarts, so an apply is read
+// every second only for this long, then as an idle chat.
+const APPLY_POLL_MS = 30_000;
 
 export interface ArenaActivityOwner {
   agentId: string;
@@ -57,13 +60,10 @@ export function selectArenaNotificationRecipient<T>(
 }
 
 function inProgress(activity: ArenaActivity): boolean {
-  if (
-    activity.resolved ||
-    activity.state === null ||
-    activity.state === "complete" ||
-    activity.state === "discarded"
-  )
+  if (activity.state === null || activity.state === "complete" || activity.state === "discarded")
     return false;
+  // The engine applies a vote's choice on its own, so its end or failure is read every second.
+  if (activity.resolved) return !activity.state.endsWith("_failed");
   // A battle that only waits for the choice changes through a vote, follow-up, stop or retry
   // request, and each of those refreshes.
   return !(
@@ -197,6 +197,7 @@ export class ArenaActivityService {
   private lastFullReadAt = 0;
   private lastPollNarrow = false;
   private fullReadAgentIds = new Set<string>();
+  private applyingSince = new Map<string, number>();
 
   constructor(private readonly deps: ActivityServiceDeps) {}
 
@@ -233,7 +234,7 @@ export class ArenaActivityService {
     this.inFlight = this.poll().finally(() => {
       this.inFlight = null;
       if (this.disposed) return;
-      const active = this.snapshot().some(inProgress);
+      const active = this.snapshot().some(this.busy);
       // A narrow poll that ended the last battle in progress is followed a second later by a full
       // one, not five seconds later, so no chat waits longer than the full-read interval.
       let delay = active || this.lastPollNarrow ? 1_000 : 5_000;
@@ -317,19 +318,26 @@ export class ArenaActivityService {
     }
   }
 
+  private readonly busy = (activity: ArenaActivity): boolean => {
+    if (!inProgress(activity)) return false;
+    if (!activity.resolved || !activity.turnID) return true;
+    const since = this.applyingSince.get(activity.turnID);
+    return since === undefined || performance.now() - since < APPLY_POLL_MS;
+  };
+
   /** Every chat on a full read, otherwise only the chats with a battle in progress. */
   private planRead(owners: ArenaActivityOwner[], requested: boolean) {
     // With no battle in progress every poll is full, as before. A chat that was not in the last
     // full read is read now with all the others.
     const full =
       requested ||
-      !this.snapshot().some(inProgress) ||
+      !this.snapshot().some(this.busy) ||
       performance.now() - this.lastFullReadAt >= FULL_READ_MS ||
       owners.some((owner) => !this.fullReadAgentIds.has(owner.agentId));
     const reading = new Set<string>();
     for (const owner of owners) {
       const previous = this.activities.get(owner.agentId);
-      if (full || (previous && inProgress(previous))) reading.add(owner.sessionID);
+      if (full || (previous && this.busy(previous))) reading.add(owner.sessionID);
     }
     return { full, reading };
   }
@@ -382,6 +390,12 @@ export class ArenaActivityService {
       const previous = this.activities.get(id);
       if (previous) workspaceIds.add(previous.workspaceId);
     }
+    const applying = new Map<string, number>();
+    for (const activity of next.values()) {
+      if (!activity.resolved || !activity.turnID || !inProgress(activity)) continue;
+      applying.set(activity.turnID, this.applyingSince.get(activity.turnID) ?? performance.now());
+    }
+    this.applyingSince = applying;
     this.activities = next;
     if (changed.length || removed.length) this.deps.onChange(changed, removed, [...workspaceIds]);
     for (const notification of notifications.values()) this.deps.onNotification(notification);

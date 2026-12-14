@@ -664,6 +664,40 @@ describe("polls between full reads", () => {
     expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
   });
 
+  it("reads a chat applying the chosen side every second until the apply ends", async () => {
+    const h = pollHarness();
+    const applying = { ...ready(activity()), resolved: true, requiresDecision: false };
+    h.setRows([{ ...applying, state: "applying" }, quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.setRows([{ ...applying, state: "application_failed" }, quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    expect(h.service.snapshot()[0]?.state).toBe("application_failed");
+    // A failed apply waits for the user, so after one full read it polls as an idle chat.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+  });
+
+  it("polls a chosen side still applying after half a minute as an idle chat", async () => {
+    const h = pollHarness();
+    const applying = { ...ready(activity()), resolved: true, requiresDecision: false };
+    h.setRows([{ ...applying, state: "cleanup_pending" }, quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    await vi.advanceTimersByTimeAsync(29_000);
+    const reads = h.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(reads + 1);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
   it("reads a chat archived and restored between full reads at once", async () => {
     const h = pollHarness();
     await h.service.refresh();
