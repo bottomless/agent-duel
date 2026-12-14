@@ -738,12 +738,14 @@ function createRootWatches(
 }
 
 /**
- * APFS matches names regardless of case and Unicode normalization, and a reported path can
- * spell a root either way. Matching folded everywhere can only attribute a write to a root
- * that did not need it.
+ * APFS and NTFS match names regardless of case, and APFS regardless of Unicode normalization,
+ * so a reported path can spell a root either way. Matching folded there can only attribute a
+ * write to a root that did not need it. Linux file systems tell case and normalization apart:
+ * folding there would merge two roots that differ only by case or normalization, and a write
+ * under one would be reported against the other.
  */
 function fold(value: string) {
-  return value.normalize("NFC").toLowerCase()
+  return process.platform === "darwin" || process.platform === "win32" ? value.normalize("NFC").toLowerCase() : value
 }
 
 /** Whether a reported path is the watched root itself. */
