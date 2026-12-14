@@ -732,7 +732,9 @@ export class SnapshotCollector {
   ) {
     const output = full.path + ".delta"
     const cacheDirectory = this.cacheDirectory
-    if (this.canStageDelta(job, policy) && !(job.kind === "repo" && fullMeta.shallowCount)) {
+    // A history cut at one year is a delta too: it names its boundaries, and the control plane cuts
+    // the rebuilt bundle there.
+    if (this.canStageDelta(job, policy)) {
       const input = { job, fullPath: full.path, fullMeta, output, limits, cacheDirectory }
       const offered = await this.options.transfer.incrementalCandidates(identity(job, this.options.sourceID), []).catch(() => ({ candidates: [] }))
       // A delta can carry deleted bytes or keep an older object alive. Never reuse a donor

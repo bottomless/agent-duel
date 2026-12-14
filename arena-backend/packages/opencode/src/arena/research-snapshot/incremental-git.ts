@@ -100,6 +100,8 @@ interface RepoRecord {
   readonly refsDigest: string
   readonly refs: readonly FrozenRef[]
   readonly head: string | null
+  /** The bundle's shallow boundaries, sorted. Absent in records from before cut histories had deltas: none. */
+  readonly shallow?: readonly string[]
   readonly haves: readonly string[]
   /** The SHA-256 of the object as uploaded, which a candidate repeats. */
   readonly sha256: string | null
@@ -475,8 +477,13 @@ async function baseDelta(input: GitDeltaInput, work: string) {
 interface BundleHeads {
   readonly refs: readonly FrozenRef[]
   readonly head: string | null
+  /** Over `refs` and `head` only, as the staged bundle's metadata records it. */
   readonly refsDigest: string
+  /** Native shallow boundaries, from the reserved `refs/agent-duel-shallow/<oid>` refs, sorted. */
+  readonly shallow: readonly string[]
 }
+
+const SHALLOW_PREFIX = "refs/agent-duel-shallow/"
 
 /** The refs a bundle lists, read from its header alone. */
 async function bundleHeads(
@@ -491,12 +498,22 @@ async function bundleHeads(
     .filter(Boolean)
     .map((line) => ({ oid: line.slice(0, line.indexOf(" ")), name: line.slice(line.indexOf(" ") + 1) }))
   if (!listed.length || listed.some((ref) => !oidPattern(objectFormat).test(ref.oid) || !ref.name)) return undefined
+  const markers = listed.filter((ref) => ref.name.startsWith(SHALLOW_PREFIX))
+  if (markers.some((ref) => ref.name !== SHALLOW_PREFIX + ref.oid)) return undefined
   const head = listed.find((ref) => ref.name === "HEAD")?.oid ?? null
-  const refs = listed.filter((ref) => ref.name !== "HEAD")
-  return { refs, head, refsDigest: refsDigest(refs, head) }
+  const refs = listed.filter((ref) => ref.name !== "HEAD" && !ref.name.startsWith(SHALLOW_PREFIX))
+  const shallow = markers.map((ref) => ref.oid).sort()
+  return { refs, head, refsDigest: refsDigest(refs, head), shallow }
+}
+
+function sameShallow(left: readonly string[], right: readonly string[]) {
+  return left.length === right.length && left.every((oid, i) => oid === right[i])
 }
 
 async function fetchBundle(scratch: IsolatedRepository, bundle: string, heads: BundleHeads) {
+  // Without them Git looks for the parents the cut left out and refuses the bundle.
+  if (heads.shallow.length)
+    await writeFile(path.join(scratch.repository.gitDir, "shallow"), heads.shallow.join("\n") + "\n", { flag: "wx" })
   await gitBytes(
     scratch.repository,
     "delta_fetch_bundle",
@@ -505,23 +522,27 @@ async function fetchBundle(scratch: IsolatedRepository, bundle: string, heads: B
       "--quiet",
       "--no-tags",
       bundle,
-      ...(heads.refs.length ? ["+refs/*:refs/*"] : []),
+      ...(heads.refs.length ? ["+refs/*:refs/*", `^${SHALLOW_PREFIX}*`] : []),
       ...(heads.head ? ["+HEAD:refs/agent-duel-frozen/HEAD"] : []),
     ],
     { env: scratch.env },
   )
 }
 
+/**
+ * The newest commits and their root trees. When the one-year cut moves past a parent, every commit
+ * after it gets a new ID, but its trees keep theirs: those trees still bound a later delta.
+ */
 async function recentCommits(scratch: IsolatedRepository) {
   const listed = await gitText(
     scratch.repository,
     "delta_recent_commits",
-    ["rev-list", `--max-count=${MAX_HAVES}`, "--all"],
+    ["log", `--max-count=${MAX_HAVES}`, "--all", "--format=%H %T"],
     {
       env: scratch.env,
     },
   ).catch(() => "")
-  return listed.split("\n").filter(Boolean)
+  return [...new Set(listed.split("\n").filter(Boolean).flatMap((line) => line.split(" ")))]
 }
 
 /** The objects of `oids` this repository holds that can bound a history walk. */
@@ -548,7 +569,7 @@ async function readHaves(cacheDirectory: string, digest: string, objectFormat: O
   if (!Array.isArray(stored)) return undefined
   return stored
     .filter((oid): oid is string => typeof oid === "string" && oidPattern(objectFormat).test(oid))
-    .slice(0, MAX_HAVES)
+    .slice(0, 2 * MAX_HAVES)
 }
 
 async function readRepoRecord(
@@ -582,10 +603,13 @@ async function readRepoRecord(
   if (refs.length !== known.refs.length) return undefined
   const head = typeof known.head === "string" && valid.test(known.head) ? known.head : null
   if (refsDigest(refs, head) !== known.refsDigest) return undefined
+  const shallow = known.shallow ?? []
+  if (!Array.isArray(shallow) || shallow.some((oid) => typeof oid !== "string" || !valid.test(oid))) return undefined
   return {
     refsDigest: known.refsDigest!,
     refs,
     head,
+    shallow: [...shallow].sort(),
     haves: known.haves.filter((oid) => typeof oid === "string" && valid.test(oid)),
   }
 }
@@ -630,10 +654,13 @@ async function repoDelta(input: GitDeltaInput, work: string) {
       oid: heads.head,
       ref: headRef && heads.refs.some((ref) => ref.name === headRef && ref.oid === heads.head) ? headRef : null,
     },
+    // Where a history cut at one year ends. The control plane cuts the rebuilt bundle here, so
+    // nothing the dependency held from before the window comes back.
+    ...(heads.shallow.length ? { shallow: heads.shallow } : {}),
   }
 
   const same = known
-    .filter((item) => item.prior.refsDigest === heads.refsDigest)
+    .filter((item) => item.prior.refsDigest === heads.refsDigest && sameShallow(item.prior.shallow, heads.shallow))
     .sort((left, right) => left.candidate.depth - right.candidate.depth)[0]
   if (same) {
     await writeContainer({
@@ -785,6 +812,7 @@ export async function rememberGit(input: {
       refsDigest: heads.refsDigest,
       refs: heads.refs,
       head: heads.head,
+      ...(heads.shallow.length ? { shallow: heads.shallow } : {}),
       haves: haves ?? [],
       sha256: job.stagedSha256,
       at: Date.now(),

@@ -242,3 +242,138 @@ for (const format of ["sha1", "sha256"] as const) {
     45_000,
   )
 }
+
+test(
+  "a history cut at one year goes up as a delta, also after the cut moves and rewrites every commit",
+  async () => {
+    const directory = await mkdtemp(path.join(tmpdir(), "incremental-git-shallow-"))
+    const root = path.join(directory, "repo")
+    const repository = { root }
+    const cacheDirectory = path.join(directory, "cache")
+    const run = (cwd: string, args: string[], date?: string) =>
+      execFileSync("git", args, {
+        cwd,
+        env: {
+          PATH: process.env.PATH,
+          GIT_CONFIG_GLOBAL: "/dev/null",
+          GIT_CONFIG_NOSYSTEM: "1",
+          GIT_AUTHOR_NAME: "Fixture",
+          GIT_AUTHOR_EMAIL: "test@localhost",
+          GIT_COMMITTER_NAME: "Fixture",
+          GIT_COMMITTER_EMAIL: "test@localhost",
+          ...(date ? { GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } : {}),
+        },
+      })
+        .toString()
+        .trim()
+    const git = (...args: string[]) => run(root, args)
+    const commit = async (file: string, contents: string | Buffer, date: string) => {
+      await writeFile(path.join(root, file), contents)
+      run(root, ["add", "-A"], date)
+      run(root, ["commit", "-qm", file], date)
+      return git("rev-parse", "HEAD")
+    }
+    const job = (turnID: string, meta: object = {}) =>
+      ({
+        kind: "repo",
+        projectRoot: root,
+        projectID: "project",
+        chatID: "chat",
+        turnID,
+        baseTree: git("rev-parse", "HEAD^{tree}"),
+        engine: JSON.stringify({ turnID }),
+        stagedMeta: JSON.stringify(meta),
+      }) as SnapshotJob
+    const history = async (name: string, now: string) => {
+      const source = path.join(directory, name + "-source")
+      await mkdir(path.join(directory, name + "-scratch"))
+      await freezeRepository({ repository, destination: source, now })
+      return verifyRepoBundle({
+        source,
+        scratch: path.join(directory, name + "-scratch"),
+        destination: path.join(directory, name + ".bundle"),
+        limits,
+      })
+    }
+    // Every object a bundle holds, read the way the restore reads it: boundaries first.
+    const objectsOf = (bundle: string) => {
+      const into = path.join(directory, "objects-" + digest(bundle).slice(0, 12))
+      run(directory, ["init", "-q", "--bare", into])
+      const markers = run(directory, ["bundle", "list-heads", bundle])
+        .split("\n")
+        .filter((line) => line.includes(" refs/agent-duel-shallow/"))
+        .map((line) => line.slice(0, line.indexOf(" ")))
+      if (markers.length) execFileSync("sh", ["-c", `printf '%s\\n' ${markers.join(" ")} > shallow`], { cwd: into })
+      run(into, ["fetch", "-q", bundle, "+refs/*:refs/*", "^refs/agent-duel-shallow/*"])
+      return new Set(run(into, ["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).split("\n"))
+    }
+    const remember = async (turnID: string, staged: Awaited<ReturnType<typeof history>>) => {
+      const stored = { id: digest("repo-" + turnID), kind: "repo" as const, chatID: "chat", turnID, sha256: staged.sha256, depth: 0 }
+      await rememberGit({
+        job: { ...job(turnID, staged.diagnostics), stagedSha256: staged.sha256 },
+        fullPath: staged.path,
+        objectID: stored.id,
+        cacheDirectory,
+      })
+      return stored
+    }
+    const delta = async (turnID: string, staged: Awaited<ReturnType<typeof history>>, donor: IncrementalCandidate) => {
+      const output = path.join(directory, turnID + ".delta")
+      const made = await makeGitDelta({
+        job: job(turnID),
+        fullPath: staged.path,
+        fullMeta: { ...staged.diagnostics },
+        output,
+        candidates: [donor],
+        limits,
+        cacheDirectory,
+      })
+      expect(made).toEqual({ dependencies: [donor.id] })
+      return output
+    }
+    // The control plane's rebuild holds what the full bundle holds: refs, boundaries and objects.
+    const checkRebuild = async (output: string, donor: IncrementalCandidate, donorPath: string, full: string) => {
+      if (!readers) return
+      const rebuilt = output + ".restored"
+      const { restoreGitDelta } = await import(path.join(readers, "incremental-git-reader.ts"))
+      await restoreGitDelta({ kind: "repo", deltaPath: output, output: rebuilt, dependencies: [{ ...donor, path: donorPath }], temporaryDirectory: directory })
+      expect(run(directory, ["bundle", "list-heads", rebuilt])).toBe(run(directory, ["bundle", "list-heads", full]))
+      expect([...objectsOf(rebuilt)].sort()).toEqual([...objectsOf(full)].sort())
+    }
+    try {
+      await mkdir(root)
+      run(directory, ["init", "-q", "-b", "main", root])
+      // Excluded from every commit, so every retained commit is rewritten.
+      await writeFile(path.join(root, ".env.fixture"), "LOCAL-ENV-FIXTURE")
+      await commit("ancient", "before the window\n", "2025-03-01T12:00:00Z")
+      await commit("big", randomBytes(300_000), "2025-06-05T12:00:00Z")
+      await commit("middle", "kept\n", "2025-08-01T12:00:00Z")
+      await commit("recent", "kept\n", "2026-05-01T12:00:00Z")
+
+      const first = await history("first", "2026-06-01T12:00:00Z")
+      expect(first.diagnostics.shallowCount).toBe(1)
+      const firstDonor = await remember("first", first)
+
+      // The winner's branch and commit, minutes later: the same cut.
+      git("checkout", "-qb", "feature")
+      await commit("winner", "the answer\n", "2026-06-01T12:10:00Z")
+      const second = await history("second", "2026-06-01T12:30:00Z")
+      expect(second.diagnostics.boundaryDigest).toBe(first.diagnostics.boundaryDigest)
+      const secondDelta = await delta("second", second, firstDonor)
+      expect((await stat(secondDelta)).size).toBeLessThan(second.bytes / 20)
+      await checkRebuild(secondDelta, firstDonor, first.path, second.path)
+      const secondDonor = await remember("second", second)
+
+      // Nine days on, the oldest kept commit falls out of the window and every commit ID changes.
+      await commit("later", "next day\n", "2026-06-09T12:00:00Z")
+      const third = await history("third", "2026-06-10T12:00:00Z")
+      expect(third.diagnostics.boundaryDigest).not.toBe(second.diagnostics.boundaryDigest)
+      const thirdDelta = await delta("third", third, secondDonor)
+      expect((await stat(thirdDelta)).size).toBeLessThan(third.bytes / 20)
+      await checkRebuild(thirdDelta, secondDonor, second.path, third.path)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  },
+  45_000,
+)
