@@ -11510,7 +11510,7 @@ export const layer: Layer.Layer<
               const messages = yield* sessions
                 .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                 .pipe(Effect.mapError(error))
-              yield* recordCanonicalTranscript(store, currentChat._id, messages)
+              yield* recordCanonicalTranscript(store, currentChat._id, messages, false)
               yield* promise(() => store.transitionTurn(stranded._id, "complete"))
               return
             }

@@ -454,6 +454,51 @@ test("a chat reopened during the cleanup after its winner is applied answers bef
   }
 }, 60_000)
 
+// A quit after the cleanup's last step and before its turn was marked complete leaves a ready chat whose last
+// turn is still `cleanup_pending`. Recovery completes that turn at the restart, which is no new work in the chat.
+test("a cleanup a quit cut off at its last step completes after a restart and leaves the chat's time alone", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  const worktree = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-side-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  try {
+    const chatID = await openChat(root, "Cleanup cut off at its last step")
+    const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+    const turnID = await seedTurn(store, root, chatID, "cleanup_pending", {
+      resultingCanonicalSHA: head,
+      canonicalUserMessageID: "message-a",
+      gitApplication: { state: "applied", resultCommit: head },
+      cleanup: { state: "complete" },
+    })
+    await seedWinner(store, turnID, worktree, head)
+    // The transcript hash starts stale, so recovery records one the chat has not seen yet.
+    await store.updateChat(
+      { _id: chatID },
+      {
+        $set: { status: "ready", currentCanonicalSHA: head, canonicalTranscriptHash: "before the winner" },
+        $unset: { activeTurnID: "" },
+      },
+    )
+    const touched = (await store.chat(chatID))!.updatedAt.getTime()
+    await store.close()
+
+    store = await connectLocalStore({ directory: dataDir })
+    setStoreForTest(store)
+    expect((await arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers })).ok).toBe(true)
+    await waitForTurn(store, turnID, "complete")
+    expect((await store.chat(chatID))!.updatedAt.getTime()).toBe(touched)
+  } finally {
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+    await rm(worktree, { recursive: true, force: true })
+  }
+}, 60_000)
+
 // The cleanup recovery resumes in the background failed while the project folder was away, and nothing
 // tried it again, so the chat stayed on "Applying selected result" until the next restart, even once
 // the folder was back.
