@@ -109,6 +109,8 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    diskFullDuringSetup:
+      "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
       "どちらも実行されなかったため、両モデルは非公開のままです。プロジェクトに変更はありません。",
     tryAgain: "再試行",

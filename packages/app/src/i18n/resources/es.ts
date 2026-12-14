@@ -114,6 +114,8 @@ export const es: TranslationResources = {
     promptAttachments:
       "Este mensaje tenía adjuntos. Vuelve a enviarlo desde el compositor con ellos.",
     couldntStart: "No se pudo iniciar la batalla",
+    diskFullDuringSetup:
+      "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",
     tryAgain: "Intentar de nuevo",
     preparing: "Preparando",
