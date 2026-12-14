@@ -7859,6 +7859,11 @@ export const layer: Layer.Layer<
       }).pipe(preparationPhase("admission", { chatID: id }))
     })
 
+    // A restore can roll the whole turn back to the vote. A reply or Retry to the other
+    // side must read the turn after that rollback or after the runs have been reset.
+    // Stop and the contestants' prompt fibers never take this lock.
+    const continuationLocks = KeyedMutex.makeUnsafe<string>()
+
     // A contestant's run reads complete as soon as its answer lands, but its side joins `finalizedSides`
     // only once its result is committed, a second or more later, and a resume cannot be claimed before
     // then. A turn whose sides have all finished also passes through `finalizing` on its way to the vote.
@@ -8020,8 +8025,14 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
-            if (restoring && input.claim.rollback) {
-              yield* promise(input.claim.rollback)
+            if (restoring) {
+              if (input.claim.rollback) {
+                yield* promise(input.claim.rollback)
+              } else {
+                const restored = yield* promise(() => store.restoreRunningReplySides(turn, sides.map(({ run }) => run)))
+                // The other side may have tried to finalize while ours was still claimed.
+                if (restored?.finalizedSides?.length === 2) yield* finalizeReadyTurn(store, restored, canonical)
+              }
               return yield* Effect.failCause(cause)
             }
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
@@ -8107,6 +8118,16 @@ export const layer: Layer.Layer<
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
+      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, prompt))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitReply = Effect.fn("Arena.admitReply")(function* (
+      store: Store,
+      id: string,
+      target: ReplyTarget,
+      prompt: ArenaAttachments.ContestantPrompt,
+    ) {
       const requestedSides: readonly Side[] = target === "both" ? ["a", "b"] : [target]
       const turn = yield* settledReplyTurn(store, id, requestedSides)
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
@@ -8213,7 +8234,7 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /**
@@ -8224,6 +8245,11 @@ export const layer: Layer.Layer<
      */
     const retryBattle = Effect.fn("Arena.retryBattle")(function* (turnID: string) {
       const store = yield* available()
+      const chatID = yield* continuationLocks.withLock(turnID)(admitRetry(store, turnID))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitRetry = Effect.fn("Arena.admitRetry")(function* (store: Store, turnID: string) {
       const turn = yield* settledReplyTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
@@ -8256,7 +8282,7 @@ export const layer: Layer.Layer<
           failure: { message: "Arena battle retry failed", turnID },
         },
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /** Read from the run before its reset clears the failure. */

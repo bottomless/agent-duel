@@ -108,8 +108,8 @@ function applyUpdate(value: unknown, update: Update) {
   })
   Object.entries(update.$addToSet ?? {}).forEach(([path, item]) => {
     const values = valueAt(value, path)
-    if (Array.isArray(values) && !values.includes(item)) values.push(item)
-    else if (!Array.isArray(values)) setAt(value, path, [item])
+    const items = record(item) && Array.isArray(item.$each) ? item.$each : [item]
+    setAt(value, path, [...new Set([...(Array.isArray(values) ? values : []), ...items])])
   })
   Object.entries(update.$pullAll ?? {}).forEach(([path, removed]) => {
     const values = valueAt(value, path)

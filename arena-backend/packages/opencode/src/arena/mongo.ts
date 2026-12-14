@@ -979,6 +979,29 @@ export class Store {
     return { turn: current, claimed: false as const, comparisonID: undefined }
   }
 
+  // The other contestant may finish during a restore. Merge only the sides we claimed
+  // back into the running turn, preserving that result and any intervening Stop.
+  async restoreRunningReplySides(turn: TurnDocument, runs: readonly RunDocument[]) {
+    const restored = await this.turns.findOneAndUpdate(
+      {
+        _id: turn._id,
+        state: "running",
+        "transitionTimestamps.running": turn.transitionTimestamps.running,
+        resolution: { $exists: false },
+      },
+      {
+        $addToSet: {
+          finalizedSides: { $each: runs.map((run) => run.side) },
+          selectableSides: { $each: runs.filter((run) => run.selectable).map((run) => run.side) },
+        },
+        $set: { updatedAt: new Date() },
+      },
+      { returnDocument: "after" },
+    )
+    if (restored) this.changed({ chatID: restored.chatID })
+    return restored
+  }
+
   async claimTurnFinalization(turnID: string, at = new Date()) {
     requireTransition("running", "finalizing")
     const updated = await this.turns.findOneAndUpdate(

@@ -7,6 +7,7 @@ import os from "node:os"
 import path from "node:path"
 import { Global } from "@opencode/util/global"
 import { setStoreForTest } from "@/arena/runtime"
+import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
 import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
 
@@ -27,7 +28,9 @@ async function checkout() {
     JSON.stringify({ formatter: false, lsp: false, watcher: { ignore: [".git"] } }),
   )
   await writeFile(path.join(root, "README.md"), "readme\n")
-  await $`git add opencode.json README.md && git commit -q -m base`.cwd(root).quiet()
+  // The assertions compare bytes after a Git checkout and a shell append, even with core.autocrlf=true.
+  await writeFile(path.join(root, ".gitattributes"), "*.txt text eol=lf\n*.md text eol=lf\n*.js text eol=lf\n")
+  await $`git add .gitattributes opencode.json README.md && git commit -q -m base`.cwd(root).quiet()
   await writeFile(path.join(root, ".git/info/exclude"), "\ndeps/\ncache.txt\n", { flag: "a" })
   await mkdir(path.join(root, "deps/pkg"), { recursive: true })
   await writeFile(path.join(root, "deps/pkg/index.js"), "module.exports = 1\n")
@@ -307,3 +310,82 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
   120_000,
 )
+
+test("a failed restore cannot undo a concurrent reply to the other side", async () => {
+  const root = await checkout()
+  const directory = await mkdtemp(path.join(os.tmpdir(), "arena-overlapping-replies-"))
+  const store = await connectLocalStore({ directory })
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  const router = installOpenRouterStub()
+  const resume = Promise.withResolvers<void>()
+  const finishB = Promise.withResolvers<void>()
+  try {
+    const chat = await openChat(root)
+    const id = await startBattle(store, root, chat.chatID, "first task")
+    process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS = "1"
+    await Bun.sleep(20)
+    expect((await trim(root, 5)).released).toBe(1)
+    const slot = (await store.runsForTurn(id)).find((run) => run.side === "a")!.worktree
+    const reply = (target: "a" | "b") =>
+      arenaRequest(`/arena/turns/${id}/reply`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify({ prompt: `follow up ${target}`, target }),
+      })
+
+    // Pause A after it reopens the vote. Send B while A is still claimed, then force
+    // A's restore to fail. B must start with A back in the finalized set.
+    const claimed = Promise.withResolvers<void>()
+    const claim = store.claimReplyContinuation.bind(store)
+    store.claimReplyContinuation = async (...args) => {
+      const result = await claim(...args)
+      if (result.claimed && args[1].includes("a")) {
+        claimed.resolve()
+        await resume.promise
+      }
+      return result
+    }
+    const finalize = store.markRunFinalized.bind(store)
+    store.markRunFinalized = async (input) => {
+      if (input.side === "b") await finishB.promise
+      return finalize(input)
+    }
+    const expectOnlyAFinalized = async () => {
+      const turn = await store.turn(id)
+      expect(turn?.state).toBe("running")
+      expect(turn?.finalizedSides).toEqual(["a"])
+      expect(turn?.selectableSides).toEqual(["a"])
+    }
+    const a = reply("a")
+    await claimed.promise
+    const b = reply("b")
+    await rename(slot, `${slot}.away`)
+    resume.resolve()
+    const [failed, accepted] = await Promise.all([a, b])
+    expect(failed.status).toBe(400)
+    expect(accepted.status).toBe(200)
+    await expectOnlyAFinalized()
+
+    // A second attempt sees an already-running B. Only A's claim can be undone.
+    expect((await reply("a")).status).toBe(400)
+    await expectOnlyAFinalized()
+    await rename(`${slot}.away`, slot)
+    finishB.resolve()
+    const turn = await waitForTurn(store, id, "awaiting_vote")
+    expect(turn.finalizedSides?.toSorted()).toEqual(["a", "b"])
+    expect(turn.selectableSides?.toSorted()).toEqual(["a", "b"])
+    expect(turn.steerCount).toBe(1)
+    await arenaRequest(`/arena/sessions/${chat.sessionID}/archive`, { method: "POST", headers: headers(root) })
+  } finally {
+    resume.resolve()
+    finishB.resolve()
+    router.restore()
+    setStoreForTest(undefined)
+    delete process.env.OPENCODE_ARENA
+    delete process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS
+    await store.close()
+    await rm(directory, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+  }
+}, 120_000)
