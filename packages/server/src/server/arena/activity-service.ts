@@ -7,6 +7,11 @@ import { findArenaLoopbackRequired } from "./loopback-required.js";
 // The engine cannot start while the daemon listens off loopback, and only a restart on loopback or
 // a switch to an OpenRouter key changes that, so polls slow down and the refusal is logged once.
 const LOOPBACK_REFUSED_POLL_MS = 60_000;
+// While a battle runs, polls come every second but read only the chats with a battle in progress.
+// A battle that only waits for the choice is not in progress, so waiting polls as idle does.
+// Every chat is read again about this often, as when no battle runs, so a change that arrives
+// without a `refresh` call is still seen.
+const FULL_READ_MS = 5_000;
 
 export interface ArenaActivityOwner {
   agentId: string;
@@ -49,6 +54,23 @@ export function selectArenaNotificationRecipient<T>(
       (right.activity?.lastActivityAt.getTime() ?? 0) -
       (left.activity?.lastActivityAt.getTime() ?? 0),
   )[0]?.recipient;
+}
+
+function inProgress(activity: ArenaActivity): boolean {
+  if (
+    activity.resolved ||
+    activity.state === null ||
+    activity.state === "complete" ||
+    activity.state === "discarded"
+  )
+    return false;
+  // A battle that only waits for the choice changes through a vote, follow-up, stop or retry
+  // request, and each of those refreshes.
+  return !(
+    activity.requiresDecision &&
+    activity.comparisonState !== "pending" &&
+    activity.comparisonState !== "running"
+  );
 }
 
 function cycleID(activity: ArenaActivity): string {
@@ -171,6 +193,10 @@ export class ArenaActivityService {
   private refreshRequested = false;
   private notifications = new Map<string, { cycle: string; sent: Set<string> }>();
   private loopbackRefused = false;
+  private fullReadRequested = true;
+  private lastFullReadAt = 0;
+  private lastPollNarrow = false;
+  private fullReadAgentIds = new Set<string>();
 
   constructor(private readonly deps: ActivityServiceDeps) {}
 
@@ -194,8 +220,10 @@ export class ArenaActivityService {
     };
   }
 
-  refresh(): Promise<void> {
+  /** `full: false` (the timer's own polls) may read only the chats with a battle in progress. */
+  refresh(full = true): Promise<void> {
     if (this.disposed) return Promise.resolve();
+    if (full) this.fullReadRequested = true;
     if (this.inFlight) {
       this.refreshRequested = true;
       return this.inFlight;
@@ -205,19 +233,15 @@ export class ArenaActivityService {
     this.inFlight = this.poll().finally(() => {
       this.inFlight = null;
       if (this.disposed) return;
-      const active = this.snapshot().some(
-        (activity) =>
-          !activity.resolved &&
-          activity.state !== null &&
-          activity.state !== "complete" &&
-          activity.state !== "discarded",
-      );
-      let delay = active ? 1_000 : 5_000;
+      const active = this.snapshot().some(inProgress);
+      // A narrow poll that ended the last battle in progress is followed a second later by a full
+      // one, not five seconds later, so no chat waits longer than the full-read interval.
+      let delay = active || this.lastPollNarrow ? 1_000 : 5_000;
       if (this.loopbackRefused) delay = LOOPBACK_REFUSED_POLL_MS;
       if (this.refreshRequested) delay = 0;
       this.refreshRequested = false;
       this.timer = setTimeout(() => {
-        void this.refresh();
+        void this.refresh(false);
       }, delay);
       this.timer.unref();
     });
@@ -226,27 +250,32 @@ export class ArenaActivityService {
 
   private async poll(): Promise<void> {
     const revisions = new Map(this.revisions);
+    const requested = this.fullReadRequested;
+    this.fullReadRequested = false;
     try {
       const owners = await this.deps.listOwners();
       if (this.disposed) return;
+      const { full, reading } = this.planRead(owners, requested);
       if (owners.length === 0 && this.source) {
         await this.source.close();
         this.source = null;
       }
       if (!this.source && owners.length > 0)
         this.source = await this.deps.openSource(owners[0].cwd);
-      const sessionIDs = [...new Set(owners.map((owner) => owner.sessionID))];
+      const sessionIDs = [...reading];
       const rows = this.source && sessionIDs.length > 0 ? await this.source.read(sessionIDs) : [];
       if (this.disposed) return;
       const bySession = new Map(rows.map((row) => [row.sessionID, row]));
       const next = new Map<string, ArenaActivity>();
+      // A vote or follow-up must not publish a read from before that request.
+      // Other chats still advance while the request is in progress.
+      // A chat left out of this read keeps its last one too.
+      const keepsLastRead = (owner: ArenaActivityOwner) =>
+        !reading.has(owner.sessionID) ||
+        this.mutations.has(owner.agentId) ||
+        revisions.get(owner.agentId) !== this.revisions.get(owner.agentId);
       for (const owner of owners) {
-        // A vote or follow-up must not publish a read from before that request.
-        // Other chats still advance while the request is in progress.
-        if (
-          this.mutations.has(owner.agentId) ||
-          revisions.get(owner.agentId) !== this.revisions.get(owner.agentId)
-        ) {
+        if (keepsLastRead(owner)) {
           const previous = this.activities.get(owner.agentId);
           if (previous) next.set(owner.agentId, previous);
           continue;
@@ -262,10 +291,20 @@ export class ArenaActivityService {
           stale: false,
         });
       }
+      // Only chats still owned count, so one archived and restored before the next full read is new.
+      const ownerIds = owners.map((owner) => owner.agentId);
+      this.fullReadAgentIds = new Set(
+        full ? ownerIds : ownerIds.filter((id) => this.fullReadAgentIds.has(id)),
+      );
+      if (full) this.lastFullReadAt = performance.now();
+      this.lastPollNarrow = !full;
       this.loopbackRefused = false;
       this.publish(next);
     } catch (err) {
       if (this.disposed) return;
+      // Every row is now stale, so the next read covers every chat.
+      this.fullReadRequested = true;
+      this.lastPollNarrow = false;
       const loopbackRefused = Boolean(findArenaLoopbackRequired(err));
       if (!loopbackRefused || !this.loopbackRefused)
         this.deps.logger.warn({ err }, "Arena activity unavailable");
@@ -276,6 +315,23 @@ export class ArenaActivityService {
         ),
       );
     }
+  }
+
+  /** Every chat on a full read, otherwise only the chats with a battle in progress. */
+  private planRead(owners: ArenaActivityOwner[], requested: boolean) {
+    // With no battle in progress every poll is full, as before. A chat that was not in the last
+    // full read is read now with all the others.
+    const full =
+      requested ||
+      !this.snapshot().some(inProgress) ||
+      performance.now() - this.lastFullReadAt >= FULL_READ_MS ||
+      owners.some((owner) => !this.fullReadAgentIds.has(owner.agentId));
+    const reading = new Set<string>();
+    for (const owner of owners) {
+      const previous = this.activities.get(owner.agentId);
+      if (full || (previous && inProgress(previous))) reading.add(owner.sessionID);
+    }
+    return { full, reading };
   }
 
   private nextNotifications(
