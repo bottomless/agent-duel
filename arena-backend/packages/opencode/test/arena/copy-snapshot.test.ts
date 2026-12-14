@@ -9,6 +9,7 @@ import {
   copyIgnoredSeed,
   createIgnoredContentSnapshot,
   differentlyLeftOut,
+  dropCopiedPaths,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -1369,6 +1370,27 @@ describe("Arena ignored content another process is changing", () => {
       await chmod(join(root, "dist", "assets", "app.js"), 0o644)
     }
     expect(await readFile(join(directory, "dist", "other.js"), "utf8")).toBe("other\n")
+  })
+
+  test("takes out of one side what the other went without, and nothing outside it", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arena-slot-test-"))
+    await mkdir(join(directory, "dist", "assets"), { recursive: true })
+    await writeFile(join(directory, "dist", "app.js"), "app\n")
+    await writeFile(join(directory, "dist", "assets", "logo.svg"), "logo\n")
+    await writeFile(join(directory, "cache.txt"), "cache\n")
+    const outside = await mkdtemp(join(tmpdir(), "arena-outside-test-"))
+    await writeFile(join(outside, "keep.txt"), "keep\n")
+    // A folder in the worktree that leads out of it.
+    await symlink(outside, join(directory, "linked"), "junction")
+
+    await dropCopiedPaths(directory, ["dist/app.js", "cache.txt", "gone/file.txt"])
+    expect(await exists(join(directory, "dist", "app.js"))).toBe(false)
+    expect(await exists(join(directory, "cache.txt"))).toBe(false)
+    expect(await readFile(join(directory, "dist", "assets", "logo.svg"), "utf8")).toBe("logo\n")
+
+    await expect(dropCopiedPaths(directory, ["../escape"])).rejects.toThrow("escaped the worktree")
+    await expect(dropCopiedPaths(directory, ["linked/keep.txt"])).rejects.toThrow("escaped the worktree")
+    expect(await readFile(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
   })
 
   test.skipIf(cannotDenyReads)("goes without an ignored file this process cannot read", async () => {

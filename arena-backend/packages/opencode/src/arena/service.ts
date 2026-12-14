@@ -275,6 +275,7 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   differentlyLeftOut,
+  dropCopiedPaths,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -7970,21 +7971,42 @@ export const layer: Layer.Layer<
         // Every released side gets its files back before any run is reset: a reset deletes the run's
         // transcripts and takes it out of the finished set, so a restore that fails after it would
         // leave a battle that can neither resume nor be retried.
-        const restored = yield* Effect.forEach(sides, ({ run }) => restoreReleasedRun(store, turn, run))
+        const markRestored = (run: RunDocument) => promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
+        const restored: (readonly string[] | undefined)[] = []
+        yield* Effect.forEach(sides, ({ run }) =>
+          restoreReleasedRun(store, turn, run).pipe(Effect.tap((leftOut) => Effect.sync(() => restored.push(leftOut)))),
+        ).pipe(
+          // A side restored before a later one failed holds its files again, and its record says
+          // so: they are released again later like any side's, not kept as if already gone.
+          Effect.tapError(() =>
+            Effect.forEach(
+              restored,
+              (leftOut, index) => (leftOut === undefined ? Effect.void : markRestored(sides[index]!.run)),
+              { discard: true },
+            ),
+          ),
+        )
         // Released sides are restored one after the other, so a file another program held during
-        // one restore can be back for the next (`sameLeftOut`).
-        const [first, second] = restored.filter((leftOut) => leftOut !== undefined)
-        const differing = first && second ? differentlyLeftOut(first, second) : []
-        if (differing.length > 0) {
-          return yield* Effect.fail(
-            new Error(`Arena sides got back different ignored content: ${differing.slice(0, 20).join(", ")}`),
-          )
+        // one restore can be back for the next (`sameLeftOut`). Each side then goes without what
+        // either went without: both resume on the same files, and the reply does not fail on a
+        // file that was busy for a moment.
+        const back = restored.flatMap((leftOut, index) =>
+          leftOut === undefined ? [] : [{ run: sides[index]!.run, leftOut }],
+        )
+        for (const side of back) {
+          const others = back.filter((other) => other !== side).flatMap((other) => other.leftOut)
+          const missing = [...new Set(others)].filter((path) => !side.leftOut.includes(path)).sort()
+          if (missing.length === 0) continue
+          yield* promise(() => dropCopiedPaths(side.run.worktree, missing))
+          // Its record would keep the root as the whole copy it no longer is.
+          slotStates.delete(slotKey(side.run.worktree))
+          yield* Effect.logInfo("Arena took out of a restored side what the other side went without", {
+            runID: side.run._id,
+            paths: missing.slice(0, 20).join(", "),
+          })
         }
         return yield* Effect.forEach(sides, ({ run, reset }, index) =>
-          (restored[index] === undefined
-            ? Effect.void
-            : promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
-          ).pipe(
+          (restored[index] === undefined ? Effect.void : markRestored(run)).pipe(
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),

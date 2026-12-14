@@ -921,6 +921,25 @@ export function differentlyLeftOut(left: readonly string[], right: readonly stri
   return [...a.symmetricDifference(b)].sort()
 }
 
+/**
+ * Take `relativePaths` (as `leftOut` names them) out of a worktree's copied ignored content, so it
+ * goes without what another side's copy left out. A path must lie inside the worktree, and so must
+ * the folder it is in once links are followed; one already gone is skipped.
+ */
+export async function dropCopiedPaths(targetRoot: string, relativePaths: readonly string[]) {
+  const realRoot = await realpath(resolve(targetRoot))
+  for (const relativePath of relativePaths) {
+    const target = join(realRoot, ...relativePath.split("/"))
+    if (!pathInside(realRoot, target) || target === realRoot) {
+      throw new Error(`Copied-content path escaped the worktree: ${relativePath}`)
+    }
+    const parent = await realpath(dirname(target)).catch(() => undefined)
+    if (parent === undefined) continue
+    if (!pathInside(realRoot, parent)) throw new Error(`Copied-content parent escaped the worktree: ${relativePath}`)
+    await rm(join(parent, basename(target)), { recursive: true, force: true })
+  }
+}
+
 /** Clone the recorded roots from the checkout into one contestant directory. */
 export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyResult> {
   const canonical = input.manifest.canonicalRoot
