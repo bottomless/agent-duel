@@ -7,6 +7,8 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  conversationBlockedError,
+  readConversationBlocked,
   contentFilterRefusal,
   filteredStreamChunk,
   networkUnavailableError,
@@ -1049,6 +1051,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       }
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
+      if (response.status === 400 && readConversationBlocked(body)) payload = conversationBlockedError()
       if (response.status === 401 && readSessionRejected(body)) payload = sessionRejectedError()
       if (response.status === 402) payload = paymentError(readPaymentError(body) ?? "arena_payment_required")
       if (response.status === 503 && readNetworkUnavailable(body)) payload = networkUnavailableError()

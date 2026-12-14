@@ -17,6 +17,29 @@ function json(value: string): unknown {
   }
 }
 
+export const conversationBlockedMessage = "The provider declined to continue this conversation."
+const conversationBlockedType = "arena_conversation_blocked"
+
+export function conversationBlockedError() {
+  return { error: { type: conversationBlockedType, message: conversationBlockedMessage } }
+}
+
+export function readConversationBlocked(body: string | undefined) {
+  const value = body && json(body)
+  return isRecord(value) && isRecord(value.error) && value.error.type === conversationBlockedType
+}
+
+/** Use the structured refusal code. Provider prose can echo the user's input. */
+export function providerConversationBlocked(status: number, body: string) {
+  if (status !== 400) return false
+  const value = json(body)
+  if (!isRecord(value) || !isRecord(value.error)) return false
+  const raw = isRecord(value.error.metadata) ? value.error.metadata.raw : undefined
+  const parsed = typeof raw === "string" ? json(raw) : raw
+  const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : parsed
+  return value.error.code === "conversation_blocked" || (isRecord(error) && error.code === "conversation_blocked")
+}
+
 const INSPECTION_FAILED_CODE = /^(data_inspection_failed|DataInspectionFailed)$/i
 
 function hasInspectionFailedCode(part: unknown) {

@@ -21,6 +21,7 @@ import { ArenaSchema } from "./schema"
 import { ArenaResponseRecovery } from "./response-recovery"
 import {
   contentFilterMessage,
+  conversationBlockedMessage,
   requestTooLargeMessage,
   runAuthMessage,
   runPaymentMessage,
@@ -294,6 +295,9 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   }
   if (run.runState === "interrupted") return INTERRUPTED_RUN_MESSAGE
   if (!message) return undefined
+  // This refusal can distinguish providers while the vote is still blind.
+  if (message.includes(conversationBlockedMessage))
+    return revealed ? conversationBlockedMessage : "Contestant run failed"
   if (message.split("\n").includes(contentFilterMessage)) return contentFilterMessage
   for (const safe of [
     ArenaResponseRecovery.EXHAUSTED,
