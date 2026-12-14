@@ -275,6 +275,7 @@ import {
 import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
+  differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -302,6 +303,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
+import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -3521,8 +3523,19 @@ export const layer: Layer.Layer<
     /** Put a worktree nothing vouches for in the trash with its host, without asking git about either. */
     const retireSlot = Effect.fnUntraced(function* (chat: SlotOwner, directory: string) {
       yield* forgetSlot(directory)
-      // The folder's services go first: its MCP servers run inside it, and Windows cannot remove a
-      // directory a live process works in. Best effort, so a failed close never keeps the retire from running.
+      yield* releaseSlot(directory)
+      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(
+        Effect.mapError(error),
+        Effect.catch(explainBusySlot(directory)),
+      )
+    })
+
+    /**
+     * Stop what runs in a slot about to be cleared: Windows cannot remove a directory a live process
+     * works in. Its MCP servers go first, then anything a contestant left running there
+     * (`stopSlotLeftovers`). Best effort, so a failed stop never keeps the clear from running.
+     */
+    const releaseSlot = Effect.fnUntraced(function* (directory: string) {
       yield* instances
         .disposeDirectory(directory)
         .pipe(
@@ -3530,8 +3543,31 @@ export const layer: Layer.Layer<
             Effect.logWarning("Arena could not close a retired worktree's services", { directory, cause }),
           ),
         )
-      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(Effect.mapError(error))
+      const stopped = yield* Effect.tryPromise(() => stopSlotLeftovers(directory)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not stop what was left running in a worktree", { directory, cause }).pipe(
+            Effect.as([] as string[]),
+          ),
+        ),
+      )
+      if (stopped.length > 0) {
+        yield* Effect.logInfo("Arena stopped processes left running in a worktree", {
+          directory,
+          processes: stopped.join(", "),
+        })
+      }
     })
+
+    /**
+     * A slot that could not be cleared because it was busy fails naming the programs working in it,
+     * if any. Any other failure stands as it is.
+     */
+    const explainBusySlot = (directory: string) => (failure: Error) =>
+      heldFolderFailure(failure)
+        ? Effect.promise(() => slotHolderNames(directory)).pipe(
+            Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
+          )
+        : Effect.fail(failure)
 
     /**
      * Empty the trash a chat's worktrees, their hosts and discarded ignored roots are moved into.
@@ -4019,10 +4055,11 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const { extra, missing } = ignoredRootsMismatch(
-          yield* promise(() => listIgnoredRoots(input.directory)),
-          input.manifest,
-        )
+        const mismatch = ignoredRootsMismatch(yield* promise(() => listIgnoredRoots(input.directory)), input.manifest)
+        const extra = mismatch.extra
+        // A root the copy left out is missing here for that reason, whatever the checkout holds now.
+        const leftOut = new Set(applied.leftOut)
+        const missing = mismatch.missing.filter((root) => !leftOut.has(root))
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -4060,6 +4097,7 @@ export const layer: Layer.Layer<
             rewroteAll: rewrite,
           },
           reasons: { ...plan.reasons, ...applied.unpatched },
+          leftOut: applied.leftOut,
         }
       })
       return { removedPaths: plan.discard, complete }
@@ -4380,7 +4418,9 @@ export const layer: Layer.Layer<
       readonly baseTree: string
       readonly metadataFingerprint: string
     }) {
-      yield* forgetSlot(join(isolatedRoot(input.chat.repository.root), input.name))
+      const planned = join(isolatedRoot(input.chat.repository.root), input.name)
+      yield* forgetSlot(planned)
+      yield* releaseSlot(planned)
       const info = yield* inDirectory(
         input.chat.repository.root,
         worktrees.reclaimWorktreeInfo({
@@ -4390,7 +4430,7 @@ export const layer: Layer.Layer<
           freshHost: true,
           baseTree: input.baseTree,
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.mapError(error), Effect.catch(explainBusySlot(planned)))
       yield* forgetSlot(info.directory)
       yield* inDirectory(input.chat.repository.root, worktrees.attachAt(info, input.head, { reset: true })).pipe(
         Effect.mapError(error),
@@ -6571,12 +6611,21 @@ export const layer: Layer.Layer<
       const previewWorktrees = new Set<string>()
       const environmentSetups = new Map<
         Side,
-        { readonly removedPaths: readonly string[]; readonly complete: Effect.Effect<SlotSyncTimings, Error> }
+        {
+          readonly removedPaths: readonly string[]
+          readonly complete: Effect.Effect<{ timings: SlotSyncTimings; leftOut: readonly string[] }, Error>
+        }
       >()
       const executionGates = new Map<Side, ReturnType<typeof gateToolExecution>>()
       const environmentSettled = {
         a: yield* Deferred.make<void>(),
         b: yield* Deferred.make<void>(),
+      }
+      // The ignored roots each side's copy left out, once that copy is done; undefined for a side
+      // that copied nothing now or whose copy failed. See `sameLeftOut`.
+      const sideLeftOut = {
+        a: yield* Deferred.make<readonly string[] | undefined>(),
+        b: yield* Deferred.make<readonly string[] | undefined>(),
       }
       const copyStop = new AbortController()
       environmentCopyStops.set(turn._id, copyStop)
@@ -6880,9 +6929,10 @@ export const layer: Layer.Layer<
               Effect.map((synced) => ({
                 timings: { syncPath, syncMs: Math.round(performance.now() - started), adoptMs, ...synced.timings },
                 reasons: synced.reasons,
+                leftOut: synced.leftOut,
               })),
               Effect.tap((synced) => logSlotSync(context, staged.directory, synced.timings, synced.reasons)),
-              Effect.map((synced) => synced.timings),
+              Effect.map((synced) => ({ timings: synced.timings, leftOut: synced.leftOut })),
             )
             return { info: staged, removedPaths: pending.removedPaths, complete, syncPath, adoptMs }
           })
@@ -7123,6 +7173,27 @@ export const layer: Layer.Layer<
           )
         }
       })
+      /**
+       * A side whose copy went without some ignored content waits for the other side's copy, and
+       * fails when that one went without something else. The two copies run at once: a build that
+       * empties and fills its output folder between them, or a file held open during only one of
+       * them, leaves one side without it, and the battle would compare contestants who did not
+       * start from the same files. A side that left
+       * nothing out does not wait; should the other side have left something out, that side finds
+       * the difference, and its failure stops both.
+       */
+      const sameLeftOut = Effect.fnUntraced(function* (side: Side, own: readonly string[]) {
+        if (own.length === 0) return
+        const other = yield* Deferred.await(sideLeftOut[side === "a" ? "b" : "a"])
+        if (other === undefined) return
+        const differing = differentlyLeftOut(own, other)
+        if (differing.length === 0) return
+        return yield* Effect.fail(
+          new Error(
+            `Arena sides went without different ignored content while it was copied: ${differing.slice(0, 20).join(", ")}`,
+          ),
+        )
+      })
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7130,6 +7201,7 @@ export const layer: Layer.Layer<
             Effect.gen(function* () {
               const setup = environmentSetups.get(run.side)
               if (!setup) {
+                yield* Deferred.succeed(sideLeftOut[run.side], undefined)
                 yield* settleEnvironment(run, Exit.void)
                 return { side: run.side, outcome: Exit.void }
               }
@@ -7140,10 +7212,13 @@ export const layer: Layer.Layer<
                   side: run.side,
                   directory: run.worktree.directory,
                 }),
-                Effect.tap((sync) =>
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sideLeftOut[run.side], Exit.isSuccess(exit) ? exit.value.leftOut : undefined),
+                ),
+                Effect.tap(({ timings }) =>
                   Effect.sync(() => {
                     const timing = sideTimings.get(run.side)
-                    if (timing) sideTimings.set(run.side, { ...timing, ...sync })
+                    if (timing) sideTimings.set(run.side, { ...timing, ...timings })
                     const state = slotStates.get(slotKey(run.worktree.directory))
                     if (state) {
                       const { stoppedAt: _stoppedAt, ...running } = state
@@ -7151,9 +7226,12 @@ export const layer: Layer.Layer<
                     }
                   }),
                 ),
+                Effect.flatMap(({ leftOut }) => sameLeftOut(run.side, leftOut)),
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
+              // Never left unset, should the copy not have run at all: the other side may wait on it.
+              yield* Deferred.succeed(sideLeftOut[run.side], undefined)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),
@@ -7850,6 +7928,11 @@ export const layer: Layer.Layer<
       }).pipe(preparationPhase("admission", { chatID: id }))
     })
 
+    // A restore can roll the whole turn back to the vote. A reply or Retry to the other
+    // side must read the turn after that rollback or after the runs have been reset.
+    // Stop and the contestants' prompt fibers never take this lock.
+    const continuationLocks = KeyedMutex.makeUnsafe<string>()
+
     // A contestant's run reads complete as soon as its answer lands, but its side joins `finalizedSides`
     // only once its result is committed, a second or more later, and a resume cannot be claimed before
     // then. A turn whose sides have all finished also passes through `finalizing` on its way to the vote.
@@ -7880,7 +7963,10 @@ export const layer: Layer.Layer<
     /**
      * Write a released side's files again before its contestant works in them: its recorded result
      * through the same sync every slot gets, the checkout's ignored content cloned anew, and the
-     * result refs its next finalize moves on from (`ArenaUnvotedRelease`).
+     * result refs its next finalize moves on from (`ArenaUnvotedRelease`). Returns what the copy left
+     * out, or nothing for a side whose files were not released. The run still reads as released:
+     * the caller clears that once every side is back (`resumeSettledRuns`), and a restore done again
+     * only writes the same files again.
      */
     const restoreReleasedRun = Effect.fn("Arena.restoreReleasedRun")(function* (
       store: Store,
@@ -7895,7 +7981,7 @@ export const layer: Layer.Layer<
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const manifest = yield* copyManifestForTurn(store, turn)
       const started = performance.now()
-      yield* syncSlotContent({
+      const restored = yield* syncSlotContent({
         chat,
         directory: run.worktree,
         ...(run.finalBranch ? { branch: run.finalBranch } : {}),
@@ -7921,12 +8007,12 @@ export const layer: Layer.Layer<
           )
         }
       }
-      yield* promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
       yield* Effect.logInfo("Arena restored a released contestant worktree", {
         runID: run._id,
         worktree: run.worktree,
         durationMs: Math.round(performance.now() - started),
       })
+      return restored.leftOut
     })
 
     /**
@@ -7934,8 +8020,8 @@ export const layer: Layer.Layer<
      * finalized set: a reply resumes them with its message, and a Retry continues each without one
      * (`retries`). Each side's `reset` clears its run for it and returns the cleared run; a side
      * whose files were released gets them back first. The turn then finalizes again once every
-     * side has settled. A failure after the claim parks the battle for Stop's resolution rather
-     * than leaving it waiting on a side forever.
+     * side has settled. A failed restore can give the voter the previous results back until
+     * the first reset. Later failures park the battle for Stop's resolution.
      */
     const resumeSettledRuns = Effect.fn("Arena.resumeSettledRuns")(function* (
       store: Store,
@@ -7943,7 +8029,7 @@ export const layer: Layer.Layer<
       canonical: string,
       sides: readonly { readonly run: RunDocument; readonly reset: Effect.Effect<RunDocument, Error> }[],
       input: {
-        readonly comparisonID: string | undefined
+        readonly claim: { readonly comparisonID?: string; readonly rollback?: () => Promise<void> }
         readonly retries?: ReadonlyMap<Side, SideRetry>
         readonly prompt: ArenaAttachments.ContestantPrompt | undefined
         readonly agent: string
@@ -7951,12 +8037,56 @@ export const layer: Layer.Layer<
       },
     ) {
       const { message: failureMessage, ...failureContext } = input.failure
+      let restoring = true
       const resumedRuns = yield* Effect.gen(function* () {
-        if (turn.state !== "running") {
-          yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
-        }
+        // Every released side gets its files back before any run is reset: a reset deletes the run's
+        // transcripts and takes it out of the finished set, so a restore that fails after it would
+        // leave a battle that can neither resume nor be retried.
+        const markRestored = (run: RunDocument) => promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
+        // Emptied as the unvoted release empties it, its `.git` kept: the run stays released. One that
+        // cannot be emptied all the way stays released too. Marked restored, it would resume on what
+        // the emptying left, and each file it took would read as the contestant's deletion, which a
+        // vote then applies to the checkout. What is left there waits for the next restore, which
+        // writes the whole worktree again, or for the chat's archive.
+        const releaseAgain = (run: RunDocument) =>
+          Effect.gen(function* () {
+            yield* forgetSlot(run.worktree)
+            yield* instances.disposeDirectory(run.worktree)
+            if (!(yield* Effect.promise(() => isPoolWorktree(run.worktree)))) return
+            yield* Effect.promise(() =>
+              ArenaUnvotedRelease.emptyWorktree(run.worktree, join(dirname(run.worktree), TRASH_DIRNAME)),
+            )
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not empty a side whose restore did not finish", {
+                runID: run._id,
+                cause,
+              }),
+            ),
+          )
+        const released = sides.flatMap(({ run }) => (run.filesReleasedAt ? [run] : []))
+        // Never delete a path from the other side's listing. A build can replace an ignored
+        // symlink with a directory between copies, making that path point at tracked source.
+        const restore = Effect.gen(function* () {
+          const [a, b] = yield* Effect.forEach(released, (run) => restoreReleasedRun(store, turn, run))
+          return a && b ? differentlyLeftOut(a, b) : []
+        })
+        yield* Effect.gen(function* () {
+          if ((yield* restore).length === 0) return
+          // A transient hold may already be gone. Retry once without reusing a partial copy.
+          yield* Effect.forEach(released, (run) => forgetSlot(run.worktree), { discard: true })
+          const differing = yield* restore
+          if (differing.length > 0) {
+            const paths = differing.slice(0, 20).join(", ")
+            yield* Effect.fail(new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`))
+          }
+        }).pipe(
+          Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })),
+        )
+        restoring = false
+        if (input.claim.rollback) yield* promise(() => store.clearComparison(turn._id, input.claim.comparisonID))
         return yield* Effect.forEach(sides, ({ run, reset }) =>
-          restoreReleasedRun(store, turn, run).pipe(
+          (run.filesReleasedAt ? markRestored(run) : Effect.void).pipe(
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),
@@ -7964,6 +8094,16 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
+            if (restoring) {
+              if (input.claim.rollback) {
+                yield* promise(input.claim.rollback)
+              } else {
+                const restored = yield* promise(() => store.restoreRunningReplySides(turn, sides.map(({ run }) => run)))
+                // The other side may have tried to finalize while ours was still claimed.
+                if (restored?.finalizedSides?.length === 2) yield* finalizeReadyTurn(store, restored, canonical)
+              }
+              return yield* Effect.failCause(cause)
+            }
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
             const current = yield* promise(() => store.turn(turn._id))
             if (current?.state === "running") yield* promise(() => store.transitionTurn(turn._id, "finalizing"))
@@ -8047,6 +8187,16 @@ export const layer: Layer.Layer<
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
+      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, prompt))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitReply = Effect.fn("Arena.admitReply")(function* (
+      store: Store,
+      id: string,
+      target: ReplyTarget,
+      prompt: ArenaAttachments.ContestantPrompt,
+    ) {
       const requestedSides: readonly Side[] = target === "both" ? ["a", "b"] : [target]
       const turn = yield* settledReplyTurn(store, id, requestedSides)
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
@@ -8097,7 +8247,7 @@ export const layer: Layer.Layer<
           const claimed =
             finished.length === 0
               ? undefined
-              : yield* promise(() =>
+              : yield* promise(async () =>
                   turn.state === "awaiting_vote"
                     ? store.claimReplyContinuation(turn._id, finishedSides)
                     : store.claimRunningReplyContinuation(turn._id, finishedSides),
@@ -8107,9 +8257,6 @@ export const layer: Layer.Layer<
           if (claimed && !claimed.claimed) {
             return yield* Effect.fail(new Error("The battle changed before your reply was delivered. Send it again."))
           }
-          // Counted once the reply is certain to go out, whether it resumes a finished contestant or
-          // redirects a working one.
-          yield* promise(() => store.countSteer(turn._id))
           if (claimed) {
             yield* resumeSettledRuns(
               store,
@@ -8117,13 +8264,14 @@ export const layer: Layer.Layer<
               chat.repository.root,
               finished.map((run) => ({ run, reset: promise(() => store.resetRunForReply(run._id)) })),
               {
-                comparisonID: claimed.comparisonID,
+                claim: claimed,
                 prompt,
                 agent,
                 failure: { message: "Arena completed-result reply failed", target },
               },
             )
           }
+          yield* promise(() => store.countSteer(turn._id))
           // One send time for both sides; the inbox stamps delivery, which differs per side.
           const sentAt = Date.now()
           yield* Effect.forEach(
@@ -8155,7 +8303,7 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /**
@@ -8166,6 +8314,11 @@ export const layer: Layer.Layer<
      */
     const retryBattle = Effect.fn("Arena.retryBattle")(function* (turnID: string) {
       const store = yield* available()
+      const chatID = yield* continuationLocks.withLock(turnID)(admitRetry(store, turnID))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitRetry = Effect.fn("Arena.admitRetry")(function* (store: Store, turnID: string) {
       const turn = yield* settledReplyTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
@@ -8177,7 +8330,7 @@ export const layer: Layer.Layer<
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
       const sides = retries.map((retry) => retry.run.side)
       const parked = turn.state === "awaiting_stop_resolution" ? "awaiting_stop_resolution" : "awaiting_vote"
-      const claimed = yield* promise(() =>
+      const claimed = yield* promise(async () =>
         turn.state === "running"
           ? store.claimRunningReplyContinuation(turn._id, sides)
           : store.claimReplyContinuation(turn._id, sides, parked),
@@ -8191,14 +8344,14 @@ export const layer: Layer.Layer<
         chat.repository.root,
         retries.map((retry) => ({ run: retry.run, reset: resetForRetry(store, retry.run, retry.action) })),
         {
-          comparisonID: claimed.comparisonID,
+          claim: claimed,
           retries: new Map(retries.map((retry) => [retry.run.side, sideRetry(turn._id, retry.run, retry.action)])),
           prompt: undefined,
           agent: source.agent ?? "build",
           failure: { message: "Arena battle retry failed", turnID },
         },
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /** Read from the run before its reset clears the failure. */
@@ -10065,7 +10218,7 @@ export const layer: Layer.Layer<
                 sync,
                 synced.value.reasons,
               )
-              return { side: slot.side, info: slot.info, sync }
+              return { side: slot.side, info: slot.info, sync, leftOut: synced.value.leftOut }
             }
             if (!slot.from || Cause.hasInterrupts(synced.cause)) return yield* Effect.failCause(synced.cause)
             // An adopted worktree that did not sync is in no known state; this side starts over.
@@ -10107,7 +10260,7 @@ export const layer: Layer.Layer<
               ...created.timings,
             }
             yield* logSlotSync(context, info.directory, sync, created.reasons)
-            return { side: slot.side, info, sync }
+            return { side: slot.side, info, sync, leftOut: created.leftOut }
           })
 
           const prepared = yield* Effect.forEach(claimed.sides, syncSide, { concurrency: 2 })
@@ -10115,6 +10268,14 @@ export const layer: Layer.Layer<
           yield* sweepSlotTrash(chat)
           const [preparedA, preparedB] = prepared
           if (!preparedA || !preparedB) return yield* Effect.fail(new Error("Warm pair preparation lost a side"))
+          // The fingerprint below reads only each root, so it misses a file under one that a side
+          // went without (`sameLeftOut`).
+          const differing = differentlyLeftOut(preparedA.leftOut, preparedB.leftOut)
+          if (differing.length > 0) {
+            return yield* Effect.fail(
+              new Error(`Warm pair went without different ignored content: ${differing.slice(0, 20).join(", ")}`),
+            )
+          }
           // Both worktrees are verified, so their instances can start booting now, alongside the
           // mirror and the forks, rather than after the pair is published. A failure below retires
           // the worktrees, which stops these first.

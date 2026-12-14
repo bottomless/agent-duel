@@ -2913,6 +2913,44 @@ describe("ArenaGit", () => {
     }),
   )
 
+  it.live("mirrors again from a fresh listing when a canonical ref goes away before the fetch", () =>
+    Effect.gen(function* () {
+      const canonical = yield* scopedTmpdir({ git: true })
+      const hostDir = yield* scopedTmpdir()
+      yield* Effect.promise(() => fs.writeFile(`${canonical.path}/base.txt`, "base\n", "utf8"))
+      yield* Effect.promise(() => $`git add base.txt && git commit -m base`.cwd(canonical.path).quiet())
+      const host = `${hostDir.path}/host.git`
+      yield* Effect.promise(() => $`git clone --bare --quiet ${canonical.path} ${host}`.quiet())
+      // Created after the host, so the mirror has to fetch it.
+      yield* Effect.promise(() => $`git commit --allow-empty -m pruned`.cwd(canonical.path).quiet())
+      yield* Effect.promise(() => $`git update-ref refs/remotes/origin/pruned HEAD`.cwd(canonical.path).quiet())
+      yield* Effect.promise(() => $`git reset --hard HEAD~1`.cwd(canonical.path).quiet())
+
+      // An editor's `git fetch --prune` deletes the remote ref between the listing and the fetch.
+      const git = yield* Git.Service
+      let fetches = 0
+      const pruning: Git.Interface = {
+        ...git,
+        run: (args, options) =>
+          args[0] === "fetch" && fetches++ === 0
+            ? Effect.promise(() => $`git update-ref -d refs/remotes/origin/pruned`.cwd(canonical.path).quiet()).pipe(
+                Effect.andThen(git.run(args, options)),
+              )
+            : git.run(args, options),
+      }
+      const mirrored = yield* mirrorCanonicalRefs({ canonical: canonical.path, host }).pipe(
+        Effect.provideService(Git.Service, pruning),
+      )
+
+      expect(fetches).toBe(2)
+      expect(mirrored.deleted).toBe(0)
+      const refs = (yield* Effect.promise(() => $`git for-each-ref --format="%(refname)"`.cwd(host).quiet().text()))
+        .trim()
+        .split("\n")
+      expect(refs).not.toContain("refs/remotes/origin/pruned")
+    }),
+  )
+
   it.live("mirrors canonical branches, remote refs, tags, and origin into a contestant host", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })

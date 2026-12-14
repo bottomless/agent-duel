@@ -1387,8 +1387,23 @@ function parseSymbolicRefs(text: string) {
  * Every other host ref in a mirrored namespace that the canonical does not have is removed,
  * and so is every ref the copy brought along under `refs/battles/` or `refs/heads/agent-duel/`:
  * those are Arena's private refs from earlier turns and mean nothing to a contestant.
+ *
+ * The fetch names the refs the canonical listing read a moment earlier, and git fails the whole
+ * fetch when one of them is gone: an editor's background `git fetch --prune` or a branch deleted
+ * meanwhile took a battle down with "couldn't find remote ref". Nothing is written before the
+ * fetch, so the mirror starts over from a fresh listing, which no longer names the ref.
  */
 export const mirrorCanonicalRefs = Effect.fn("ArenaGit.mirrorCanonicalRefs")(function* (input: MirrorRefsInput) {
+  return yield* mirrorCanonicalRefsOnce(input).pipe(Effect.retry({ times: MIRROR_ATTEMPTS - 1, while: vanishedRef }))
+})
+
+const MIRROR_ATTEMPTS = 3
+const VANISHED_REF = /couldn't find remote ref/
+
+const vanishedRef = (error: unknown) =>
+  error instanceof OperationError && error.operation === "fetch_canonical_objects" && VANISHED_REF.test(error.message)
+
+const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsInput) {
   const git = yield* Git.Service
   const listArgs = ["for-each-ref", REF_LIST_FORMAT, ...MIRRORED_NAMESPACES]
   // Every read goes out at once: each git process costs tens of milliseconds to start on Windows
@@ -1459,7 +1474,11 @@ export const mirrorCanonicalRefs = Effect.fn("ArenaGit.mirrorCanonicalRefs")(fun
       input.host,
       "fetch_canonical_objects",
       ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", input.canonical],
-      { stdin: Stream.make(new TextEncoder().encode(`${requested.join("\n")}\n`)) },
+      // Untranslated, so a vanished ref reads as `vanishedRef` expects whatever the user's locale.
+      {
+        stdin: Stream.make(new TextEncoder().encode(`${requested.join("\n")}\n`)),
+        env: MESSAGES_UNTRANSLATED,
+      },
     )
   }
   // Deletes go first in their own transaction: git refuses to delete `refs/heads/foo` and create
