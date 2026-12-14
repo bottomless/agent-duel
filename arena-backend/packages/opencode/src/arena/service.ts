@@ -302,7 +302,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
-import { busySlotError, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
+import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -3526,11 +3526,16 @@ export const layer: Layer.Layer<
       }
     })
 
-    /** A slot that could not be cleared fails naming the programs working in it, if any. */
+    /**
+     * A slot that could not be cleared because it was busy fails naming the programs working in it,
+     * if any. Any other failure stands as it is.
+     */
     const explainBusySlot = (directory: string) => (failure: Error) =>
-      Effect.promise(() => slotHolderNames(directory)).pipe(
-        Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
-      )
+      heldFolderFailure(failure)
+        ? Effect.promise(() => slotHolderNames(directory)).pipe(
+            Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
+          )
+        : Effect.fail(failure)
 
     /**
      * Empty the trash a chat's worktrees, their hosts and discarded ignored roots are moved into.
@@ -7100,10 +7105,11 @@ export const layer: Layer.Layer<
         }
       })
       /**
-       * A side whose copy went without some ignored roots waits for the other side's copy, and fails
-       * when that one went without different roots. The two copies run at once, and a build that
-       * empties and fills its output folder between them leaves only one side without it: the
-       * battle would compare contestants who did not start from the same files. A side that left
+       * A side whose copy went without some ignored content waits for the other side's copy, and
+       * fails when that one went without something else. The two copies run at once: a build that
+       * empties and fills its output folder between them, or a file held open during only one of
+       * them, leaves one side without it, and the battle would compare contestants who did not
+       * start from the same files. A side that left
        * nothing out does not wait; should the other side have left something out, that side finds
        * the difference, and its failure stops both.
        */
@@ -7898,7 +7904,7 @@ export const layer: Layer.Layer<
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const manifest = yield* copyManifestForTurn(store, turn)
       const started = performance.now()
-      yield* syncSlotContent({
+      const restored = yield* syncSlotContent({
         chat,
         directory: run.worktree,
         ...(run.finalBranch ? { branch: run.finalBranch } : {}),
@@ -7930,6 +7936,7 @@ export const layer: Layer.Layer<
         worktree: run.worktree,
         durationMs: Math.round(performance.now() - started),
       })
+      return restored.leftOut
     })
 
     /**
@@ -7958,12 +7965,26 @@ export const layer: Layer.Layer<
         if (turn.state !== "running") {
           yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
         }
-        return yield* Effect.forEach(sides, ({ run, reset }) =>
+        const restored: (readonly string[])[] = []
+        const resumed = yield* Effect.forEach(sides, ({ run, reset }) =>
           restoreReleasedRun(store, turn, run).pipe(
+            Effect.tap((leftOut) => Effect.sync(() => leftOut && restored.push(leftOut))),
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),
         )
+        // Released sides are restored one after the other, so a file another program held during
+        // one restore can be back for the next (`sameLeftOut`). Neither contestant has run yet.
+        const [first, second] = restored
+        const differing = first && second ? differentlyLeftOut(first, second) : []
+        if (differing.length > 0) {
+          return yield* Effect.fail(
+            new Error(
+              `Arena sides got back different ignored content: ${differing.slice(0, 20).join(", ")}`,
+            ),
+          )
+        }
+        return resumed
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
@@ -10068,7 +10089,7 @@ export const layer: Layer.Layer<
                 sync,
                 synced.value.reasons,
               )
-              return { side: slot.side, info: slot.info, sync }
+              return { side: slot.side, info: slot.info, sync, leftOut: synced.value.leftOut }
             }
             if (!slot.from || Cause.hasInterrupts(synced.cause)) return yield* Effect.failCause(synced.cause)
             // An adopted worktree that did not sync is in no known state; this side starts over.
@@ -10110,7 +10131,7 @@ export const layer: Layer.Layer<
               ...created.timings,
             }
             yield* logSlotSync(context, info.directory, sync, created.reasons)
-            return { side: slot.side, info, sync }
+            return { side: slot.side, info, sync, leftOut: created.leftOut }
           })
 
           const prepared = yield* Effect.forEach(claimed.sides, syncSide, { concurrency: 2 })
@@ -10118,6 +10139,14 @@ export const layer: Layer.Layer<
           yield* sweepSlotTrash(chat)
           const [preparedA, preparedB] = prepared
           if (!preparedA || !preparedB) return yield* Effect.fail(new Error("Warm pair preparation lost a side"))
+          // The fingerprint below reads only each root, so it misses a file under one that a side
+          // went without (`sameLeftOut`).
+          const differing = differentlyLeftOut(preparedA.leftOut, preparedB.leftOut)
+          if (differing.length > 0) {
+            return yield* Effect.fail(
+              new Error(`Warm pair went without different ignored content: ${differing.slice(0, 20).join(", ")}`),
+            )
+          }
           // Both worktrees are verified, so their instances can start booting now, alongside the
           // mirror and the forks, rather than after the pair is published. A failure below retires
           // the worktrees, which stops these first.

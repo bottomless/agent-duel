@@ -1474,7 +1474,11 @@ const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsIn
       input.host,
       "fetch_canonical_objects",
       ["fetch", "--stdin", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", input.canonical],
-      { stdin: Stream.make(new TextEncoder().encode(`${requested.join("\n")}\n`)) },
+      // Untranslated, so a vanished ref reads as `vanishedRef` expects whatever the user's locale.
+      {
+        stdin: Stream.make(new TextEncoder().encode(`${requested.join("\n")}\n`)),
+        env: MESSAGES_UNTRANSLATED,
+      },
     )
   }
   // Deletes go first in their own transaction: git refuses to delete `refs/heads/foo` and create

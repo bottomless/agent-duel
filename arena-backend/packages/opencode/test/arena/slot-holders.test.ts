@@ -3,7 +3,13 @@ import { spawn } from "child_process"
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
-import { busySlotError, slotHolderNames, stopSlotLeftovers, type SlotHolderSystem } from "@/arena/slot-holders"
+import {
+  busySlotError,
+  heldFolderFailure,
+  slotHolderNames,
+  stopSlotLeftovers,
+  type SlotHolderSystem,
+} from "@/arena/slot-holders"
 import {
   COMMAND_ID_ENV,
   directoryHolders,
@@ -81,6 +87,17 @@ describe("stopSlotLeftovers", () => {
     expect(await stopSlotLeftovers(directory, { ...fake.system, platform: "linux" })).toEqual([])
     expect(await stopSlotLeftovers(path.join(directory, "absent"), fake.system)).toEqual([])
     expect(fake.terminated).toEqual([])
+  })
+})
+
+describe("heldFolderFailure", () => {
+  test("is a busy, refused or non-empty folder, not any failure", () => {
+    expect(heldFolderFailure(new Error("EBUSY: resource busy or locked, rename 'slot'"))).toBe(true)
+    expect(heldFolderFailure(new Error("EPERM: operation not permitted, rmdir 'slot'"))).toBe(true)
+    expect(heldFolderFailure(new Error("ENOTEMPTY: directory not empty, rmdir 'slot'"))).toBe(true)
+    expect(heldFolderFailure(new Error("error: failed to delete 'slot': Permission denied"))).toBe(true)
+    expect(heldFolderFailure(new Error("ENOSPC: no space left on device, copyfile 'objects/pack'"))).toBe(false)
+    expect(heldFolderFailure(new Error("fatal: not a git repository"))).toBe(false)
   })
 })
 

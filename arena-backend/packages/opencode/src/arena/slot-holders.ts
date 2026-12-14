@@ -62,6 +62,17 @@ export async function slotHolderNames(directory: string, system: SlotHolderSyste
 }
 
 /**
+ * Whether `failure` is the kind a program working in the folder causes on Windows: the folder or
+ * a file in it is busy, refused, or not empty when removed. A disk that is full, or a git copy that
+ * failed, is not explained by whatever terminal happens to be open there.
+ */
+export function heldFolderFailure(failure: Error) {
+  return /\b(EBUSY|EPERM|EACCES|ENOTEMPTY)\b|resource busy|Permission denied|Directory not empty/i.test(
+    failure.message,
+  )
+}
+
+/**
  * A slot that could not be cleared, with what holds it. Only image names: a command line can
  * carry paths and secrets, and this message is stored with the turn.
  */
