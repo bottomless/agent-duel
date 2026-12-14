@@ -7973,7 +7973,10 @@ export const layer: Layer.Layer<
         // leave a battle that can neither resume nor be retried.
         const markRestored = (run: RunDocument) => promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
         // Emptied as the unvoted release empties it, its `.git` kept: the run stays released. One that
-        // cannot be emptied is recorded as holding its files, so a later trim releases it.
+        // cannot be emptied all the way stays released too. Marked restored, it would resume on what
+        // the emptying left, and each file it took would read as the contestant's deletion, which a
+        // vote then applies to the checkout. What is left there waits for the next restore, which
+        // writes the whole worktree again, or for the chat's archive.
         const releaseAgain = (run: RunDocument) =>
           Effect.gen(function* () {
             yield* forgetSlot(run.worktree)
@@ -7986,7 +7989,7 @@ export const layer: Layer.Layer<
               Effect.logWarning("Arena could not empty a side whose restore did not finish", {
                 runID: run._id,
                 cause,
-              }).pipe(Effect.andThen(markRestored(run)), Effect.ignore),
+              }),
             ),
           )
         const released = sides.flatMap(({ run }) => (run.filesReleasedAt ? [run] : []))
