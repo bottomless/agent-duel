@@ -497,6 +497,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
 type ArenaClientExtensions = Pick<
   AgentClient,
   | "forkSession"
+  | "archiveArenaChat"
   | "unarchiveArenaChat"
   | "openArenaActivitySource"
   | "openArenaCheckoutCleanupSource"
@@ -517,6 +518,7 @@ interface ArenaClientExtensionsInput {
 function wrapArenaClientExtensions(input: ArenaClientExtensionsInput): ArenaClientExtensions {
   const { provider, inner, withDefaults, configuredModelIds } = input;
   const forkSession = inner.forkSession?.bind(inner);
+  const archiveArenaChat = inner.archiveArenaChat?.bind(inner);
   const unarchiveArenaChat = inner.unarchiveArenaChat?.bind(inner);
   return {
     forkSession: forkSession
@@ -534,6 +536,9 @@ function wrapArenaClientExtensions(input: ArenaClientExtensionsInput): ArenaClie
               options: { ...forkInput.options, configuredModelIds },
             }),
           )
+      : undefined,
+    archiveArenaChat: archiveArenaChat
+      ? async (handle) => await archiveArenaChat({ ...handle, provider: inner.provider })
       : undefined,
     unarchiveArenaChat: unarchiveArenaChat
       ? async (handle) => await unarchiveArenaChat({ ...handle, provider: inner.provider })

@@ -4743,6 +4743,8 @@ export const layer: Layer.Layer<
       store: Store,
       id: string,
       messages: readonly SessionV1.WithParts[],
+      /** False when recovery finishes work a quit cut off: it is not new work in the chat. */
+      touch = true,
     ) {
       const hash = digest(messages)
       const chat = yield* promise(() => store.chat(id))
@@ -4752,7 +4754,7 @@ export const layer: Layer.Layer<
         store.updateChatReturning(
           { _id: id, canonicalTranscriptHash: chat.canonicalTranscriptHash },
           {
-            $set: { canonicalTranscriptHash: hash, updatedAt: new Date() },
+            $set: { canonicalTranscriptHash: hash, ...(touch ? { updatedAt: new Date() } : {}) },
             $inc: { canonicalTranscriptVersion: 1 },
           },
         ),
@@ -8367,7 +8369,12 @@ export const layer: Layer.Layer<
      * End what a stopped run holds besides its worktree: its preview route and its sessions. Returns
      * the services it had, every route inactive, as the record the run keeps of its environment.
      */
-    const endRunEnvironment = Effect.fnUntraced(function* (store: Store, run: RunDocument, at: Date) {
+    const endRunEnvironment = Effect.fnUntraced(function* (
+      store: Store,
+      run: RunDocument,
+      at: Date,
+      keepSessions = false,
+    ) {
       yield* promise(() => endOwnership(run.worktree))
       const latest = yield* promise(() => store.run(run._id))
       const historicalPreview = previewRoute(run.worktree)
@@ -8380,13 +8387,16 @@ export const layer: Layer.Layer<
             proxyRoutes: service.proxyRoutes.map((route) => ({ ...route, active: false })),
           })),
       ]
-      yield* disposeRunSessions(run).pipe(
+      if (!keepSessions) yield* disposeRetainedSessions(run)
+      return historicalServices
+    })
+
+    const disposeRetainedSessions = (run: RunDocument) =>
+      disposeRunSessions(run).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena retained session cleanup failed", { runID: run._id, cause }),
         ),
       )
-      return historicalServices
-    })
 
     /** Delete a run's contestant temp directory once its sessions are gone and nothing writes to it. */
     const removeContestantTmp = (run: RunDocument) =>
@@ -8400,16 +8410,17 @@ export const layer: Layer.Layer<
       store: Store,
       chat: ChatDocument,
       run: RunDocument,
-      options?: { readonly background?: boolean; readonly checkoutGone?: boolean },
+      options?: { readonly background?: boolean; readonly gitless?: boolean; readonly keepSessions?: boolean },
     ) {
       const at = new Date()
-      const historicalServices = yield* endRunEnvironment(store, run, at)
+      const historicalServices = yield* endRunEnvironment(store, run, at, options?.keepSessions)
       yield* removeContestantTmp(run)
       yield* forgetSlot(run.worktree)
       const withLock = options?.background ? withBackgroundRepositoryMutation : withRepositoryMutation
-      // The worktree lived inside the checkout (`isolatedRoot`), so a checkout that is gone took it
-      // along, and Git cannot run there.
-      if (!options?.checkoutGone)
+      // Git cannot run in a checkout that is gone or whose Git is broken (`checkoutGitless`). The worktree
+      // lives inside the checkout (`isolatedRoot`), so it went with a checkout that is gone, and the
+      // archive deletes it with the rest of the chat's directory otherwise (`retireSlotPool`).
+      if (!options?.gitless)
         yield* withLock(
           chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
           inDirectory(chat.repository.root, worktrees.remove({ directory: run.worktree, keepBranch: false })),
@@ -11632,19 +11643,7 @@ export const layer: Layer.Layer<
                 yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
                 return
               }
-              const safetyRef = `${refRoot(turn)}/public-safety`
-              yield* withRepositoryMutation(
-                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-                withGit(
-                  recoverFailedPromotion({
-                    canonical: chat.repository.root,
-                    safetyRef,
-                    expectedBranch: chat.arenaBranch,
-                    expectedDetached: chat.canonicalCheckout?.detached,
-                    ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
-                  }),
-                ),
-              ).pipe(Effect.mapError(error))
+              yield* restoreBeforeApply(chat, turn, winner)
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left
@@ -11681,7 +11680,7 @@ export const layer: Layer.Layer<
                   const messages = yield* sessions
                     .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                     .pipe(Effect.mapError(error))
-                  yield* recordCanonicalTranscript(store, chat._id, messages)
+                  yield* recordCanonicalTranscript(store, chat._id, messages, false)
                   const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
                   yield* promise(() => store.transitionTurn(turn._id, "complete"))
                   yield* promise(() =>
@@ -11710,8 +11709,6 @@ export const layer: Layer.Layer<
                   // to offer a Retry from, so it waited for a restart even once the folder was back.
                   let delay = failedCleanupRetryMs()
                   let attempt = finish(runs, winner)
-                  // Archive ends the wait for the next try (`archiveChat`).
-                  const ended = Deferred.makeUnsafe<void>()
                   while (true) {
                     const finished = yield* Effect.exit(attempt)
                     if (Exit.isSuccess(finished)) {
@@ -11726,11 +11723,14 @@ export const layer: Layer.Layer<
                       turnID: turn._id,
                       cause: finished.cause,
                     })
-                    failedCleanups.set(chat._id, ended)
-                    yield* Effect.raceFirst(Effect.sleep(Duration.millis(delay)), Deferred.await(ended))
+                    // Archive takes the turn while it waits here (`archiveChat`).
+                    failedCleanups.add(chat._id)
+                    yield* Effect.sleep(Duration.millis(delay))
+                    // The next try waits for an archive that took the turn: one that succeeds ends the tries
+                    // below, one that fails leaves the turn to them.
+                    while (archiving.has(chat._id)) yield* Effect.sleep(Duration.millis(25))
                     // In the same step as archive's check, so a try never starts under an archive.
                     failedCleanups.delete(chat._id)
-                    if (Deferred.isDoneUnsafe(ended)) return
                     delay = Math.min(Math.max(failedCleanupRetryMs(), FAILED_CLEANUP_RETRY_MAX_MS), delay * 2)
                     const current = yield* promise(() => store.turn(turn._id))
                     const currentChat = yield* promise(() => store.chat(chat._id))
@@ -12401,8 +12401,10 @@ export const layer: Layer.Layer<
 
     // Chats whose apply runs in the background in this process, from before the fork until it ends.
     const backgroundApplies = new Set<string>()
-    /** Chats whose cleanup after a restart failed and waits to try again, by the signal that ends the wait. */
-    const failedCleanups = new Map<string, Deferred.Deferred<void>>()
+    /** Chats whose cleanup after a restart failed and waits to try again. */
+    const failedCleanups = new Set<string>()
+    /** Chats an archive is running in (`archiveSession`). */
+    const archiving = new Set<string>()
     /**
      * Runs a resolution's apply after the request has been answered. On a large checkout the plan
      * and the write take minutes, longer than a client waits for an answer, so the caller answers
@@ -13782,17 +13784,68 @@ export const layer: Layer.Layer<
               return yield* Effect.fail(new Error("Arena draft already has a turn"))
             }
           }
+          archiving.add(found._id)
           return yield* archiveChat(store, found).pipe(
-            Effect.ensuring(Effect.sync(() => archivingUnrecovered.delete(found._id))),
+            Effect.ensuring(
+              Effect.sync(() => {
+                archiving.delete(found._id)
+                archivingUnrecovered.delete(found._id)
+              }),
+            ),
           )
         }),
       )
     })
 
+    /**
+     * Git cannot run in the chat's checkout: eviction removed it, the folder is gone, or its Git is broken
+     * and the folder is no repository of its own. Eviction removed the pairs before cleanup deleted the
+     * checkout, and a chat evicted before it cleared their records still names them.
+     */
+    const checkoutGitless = Effect.fnUntraced(function* (chat: ChatDocument) {
+      if (chat.checkoutEvicted) return true
+      const located = yield* Effect.exit(git.run(["rev-parse", "--show-toplevel"], { cwd: chat.repository.root }))
+      return (
+        Exit.isFailure(located) ||
+        located.value.exitCode !== 0 ||
+        directoryIdentity(located.value.text().trim()) !== directoryIdentity(chat.repository.root)
+      )
+    })
+
+    /** Put the checkout back as it was before an apply a quit cut off, from the snapshot the apply took first. */
+    const restoreBeforeApply = (chat: ChatDocument, turn: TurnDocument, winner: RunDocument | undefined) =>
+      withRepositoryMutation(
+        chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+        withGit(
+          recoverFailedPromotion({
+            canonical: chat.repository.root,
+            safetyRef: `${refRoot(turn)}/public-safety`,
+            expectedBranch: chat.arenaBranch,
+            expectedDetached: chat.canonicalCheckout?.detached,
+            ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+          }),
+        ),
+      ).pipe(Effect.mapError(error))
+
+    /** An apply a quit cut off before it wrote its outcome: the turn recovery puts back (`restoreBeforeApply`). */
+    const cutOffMidApply = (turn: TurnDocument) =>
+      turn.state === "applying" &&
+      turn.applyBaseChoice !== "discard_winner" &&
+      !!turn.appliedSide &&
+      !!turn.resolution &&
+      turn.resolution.kind !== "aborted" &&
+      !(turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA) &&
+      turn.gitApplication?.state !== "conflicted" &&
+      turn.gitApplication?.state !== "manual" &&
+      turn.gitApplication?.state !== "blocked" &&
+      turn.gitApplication?.state !== "failed"
+
     const archiveChat = Effect.fn("Arena.archiveChat")(function* (store: Store, found: ChatDocument) {
       let chat: ChatDocument = (yield* promise(() => store.chat(found._id))) ?? found
       const archivedChatID = chat._id
       if (chat.status === "archived") return yield* respond(store, chat._id)
+      // Decided before anything is taken, so no step fails for Git after another has removed something.
+      const gitless = yield* checkoutGitless(chat)
 
       const deadline = Date.now() + 30_000
       while (chat.activeTurnID) {
@@ -13842,13 +13895,21 @@ export const layer: Layer.Layer<
           break
         } else if (turn.state === "cleanup_pending" && failedCleanups.has(chat._id)) {
           // A cleanup that failed and waits to try again (the project folder is gone) never settles,
-          // so it ends here and the archive takes what it left. One still running is waited for.
-          Deferred.doneUnsafe(failedCleanups.get(chat._id)!, Exit.void)
+          // so the archive takes what it left. Its next try waits for the archive, and ends once the
+          // chat is archived. One still running is waited for.
           break
         } else if (unrecovered.has(chat._id) && !backgroundApplies.has(chat._id) && !recoveryTries.has(chat._id)) {
           // Nothing runs in a chat recovery could not recover, so a turn it left between two steps never
           // settles either. The archive takes it as it is, and no try starts under it.
           archivingUnrecovered.add(chat._id)
+          // Except the checkout of an apply a quit cut off: put back as recovery would, from the snapshot
+          // the apply took first. With no Git to read, the snapshot stays where the apply wrote it.
+          if (!gitless && cutOffMidApply(turn)) {
+            const winner = (yield* promise(() => store.runsForTurn(turn._id))).find(
+              (run) => run.side === turn.appliedSide,
+            )
+            yield* restoreBeforeApply(chat, turn, winner)
+          }
           break
         }
 
@@ -13862,22 +13923,21 @@ export const layer: Layer.Layer<
 
       // A spare still being built or a worktree still being released would race the removals below.
       yield* endSlotWork(chat._id)
-      // Eviction removed the pairs before cleanup deleted the checkout, and a chat evicted before it
-      // cleared their records still names them. Git cannot run in a checkout that is gone.
-      const checkoutGone =
-        chat.checkoutEvicted === true ||
-        !(yield* promise(() =>
-          lstat(chat.repository.root).then(
-            () => true,
-            () => false,
-          ),
-        ))
       const turns = yield* promise(() => store.turnsForChat(chat._id))
       const runs = (yield* Effect.forEach(turns, (turn) => promise(() => store.runsForTurn(turn._id)), {
         concurrency: 4,
       })).flat()
+      // The winner of a turn archive took unfinished goes last: an archive that fails before it leaves the
+      // winner as the turn's cleanup needs it, and the cleanup's tries go on (`failedCleanups`). Its
+      // sessions go once the chat is archived: a Retry after an archive that failed copies its transcript
+      // from them (`graft`).
+      const unfinished = turns.find((turn) => turn._id === chat.activeTurnID)
+      const unfinishedWinner = (run: RunDocument) =>
+        run.turnID === unfinished?._id && run.side === unfinished.appliedSide
       yield* Effect.forEach(
-        runs.filter((run) => !run.worktreeRemovedAt),
+        runs
+          .filter((run) => !run.worktreeRemovedAt)
+          .sort((a, b) => Number(unfinishedWinner(a)) - Number(unfinishedWinner(b))),
         (run) =>
           Effect.gen(function* () {
             const stopped = yield* stopRunServices(store, run)
@@ -13885,7 +13945,7 @@ export const layer: Layer.Layer<
             if (failures.length > 0) {
               return yield* Effect.fail(new Error(`Arena could not stop services for archived run ${run._id}`))
             }
-            yield* removeStoppedRun(store, chat, run, { checkoutGone })
+            yield* removeStoppedRun(store, chat, run, { gitless, keepSessions: unfinishedWinner(run) })
           }),
         { concurrency: 1, discard: true },
       )
@@ -13899,7 +13959,7 @@ export const layer: Layer.Layer<
           (directory) =>
             forgetSlot(directory).pipe(
               Effect.andThen(
-                checkoutGone
+                gitless
                   ? Effect.void
                   : inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false })),
               ),
@@ -13942,6 +14002,7 @@ export const layer: Layer.Layer<
           },
         ),
       )
+      yield* Effect.forEach(runs.filter(unfinishedWinner), disposeRetainedSessions, { discard: true })
       // Archive took everything recovery would have, so the chat has nothing left to recover.
       unrecovered.delete(chat._id)
       recoveryTriedAt.delete(chat._id)

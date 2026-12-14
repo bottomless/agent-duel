@@ -9328,6 +9328,13 @@ export class Session {
       }
       if (snapshot) this.syncArenaPreviewRoutes(snapshot);
     }
+    if (emptyDraftAgentId !== undefined) return;
+    // A chat the daemon never loaded (its folder is gone, say) has no session here, and the engine
+    // kept its battle going after the workspace was archived. It is asked by the chat's stored record.
+    for (const record of await this.agentStorage.listByWorkspace(workspaceId)) {
+      if (record.archivedAt || this.agentManager.getAgent(record.id)) continue;
+      await this.agentManager.archiveStoredArenaChat(record);
+    }
   }
 
   private async handleArchiveWorkspaceRequest(
