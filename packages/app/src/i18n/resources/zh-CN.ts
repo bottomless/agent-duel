@@ -106,6 +106,7 @@ export const zhCN: TranslationResources = {
     promptUnavailable: "此对战的提示词已不可用。",
     promptAttachments: "此提示词包含附件。请从输入框附带附件重新发送。",
     couldntStart: "无法开始对战",
+    diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",
     preparing: "准备中",

@@ -115,6 +115,7 @@ export const fr: TranslationResources = {
     promptAttachments:
       "Ce prompt contenait des pièces jointes. Renvoyez-le depuis la zone de saisie avec celles-ci.",
     couldntStart: "Impossible de lancer la bataille",
+    diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
     preparing: "Préparation",

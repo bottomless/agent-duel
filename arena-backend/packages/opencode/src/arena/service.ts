@@ -421,8 +421,10 @@ export class ArenaSideClosingError extends Error {
   }
 }
 
+const LOW_DISK_CODE = "arena_low_disk_space"
+
 class ArenaLowDiskSpaceError extends Error {
-  readonly code = "arena_low_disk_space"
+  readonly code = LOW_DISK_CODE
 
   constructor(volume: string) {
     super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
@@ -7789,7 +7791,9 @@ export const layer: Layer.Layer<
               failed,
               failed.state,
               activeChat,
-              "Arena battle failed before resolution",
+              failed.state === "creation_failed" && ArenaDiskSpace.isDiskFull(Cause.pretty(cause))
+                ? LOW_DISK_CODE
+                : "Arena battle failed before resolution",
             )
             if (!aborted) return
             yield* Effect.logError("Arena battle failed", { turnID: activeTurn._id, cause })
@@ -10600,7 +10604,14 @@ export const layer: Layer.Layer<
           Effect.forkIn(scope),
         )
         yield* releaseTelemetry(turn)
-        yield* settleAbandonedRuns(store, turn, "error", "Arena battle could not start")
+        yield* settleAbandonedRuns(
+          store,
+          turn,
+          "error",
+          reason === LOW_DISK_CODE
+            ? "The disk filled up while preparing the battle. Free some space and try again."
+            : "Arena battle could not start",
+        )
       }
       yield* promise(() => store.transitionTurn(turn._id, "discarding"))
       yield* cleanup(store, turn, chat.repository.root)
@@ -11461,7 +11472,7 @@ export const layer: Layer.Layer<
                 turn,
                 "creation_failed",
                 currentChat,
-                "Arena battle failed before resolution",
+                ArenaDiskSpace.isDiskFull(turn.failureReason) ? LOW_DISK_CODE : "Arena battle failed before resolution",
               )
               return
             }

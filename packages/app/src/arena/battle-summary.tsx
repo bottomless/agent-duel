@@ -798,7 +798,14 @@ function FailedBattleStart({
         <View style={styles.failedStart}>
           <Text style={styles.failedStartText}>
             <Text style={styles.unkeptResult}>{t("arena.couldntStart")}</Text>
-            <Text style={styles.bylineMeta}> · {t("arena.neitherRan")}</Text>
+            <Text style={styles.bylineMeta}>
+              {" "}
+              ·{" "}
+              {item.resolution?.kind === "aborted" &&
+              item.resolution.reason === "arena_low_disk_space"
+                ? t("arena.diskFullDuringSetup")
+                : t("arena.neitherRan")}
+            </Text>
           </Text>
           {canStartAgain ? (
             <Button

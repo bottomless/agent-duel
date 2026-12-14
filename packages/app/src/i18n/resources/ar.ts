@@ -107,6 +107,7 @@ export const ar: TranslationResources = {
     promptUnavailable: "لم يعد طلب هذه المعركة متاحاً.",
     promptAttachments: "كان لهذا الطلب مرفقات. أعد إرساله من محرر الرسالة مع مرفقاته.",
     couldntStart: "تعذر بدء المعركة",
+    diskFullDuringSetup: "امتلأ القرص أثناء تجهيز المواجهة. حرّر بعض المساحة وحاول مجددًا.",
     neitherRan: "لم يعمل أي من الوكيلين، لذا تظل هويتاهما مخفيتين. لم يتغير مشروعك.",
     tryAgain: "حاول مجدداً",
     preparing: "جارٍ التحضير",

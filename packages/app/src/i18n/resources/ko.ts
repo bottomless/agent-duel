@@ -109,6 +109,8 @@ export const ko: TranslationResources = {
     promptAttachments:
       "첨부 파일이 있던 프롬프트입니다. 작성창에서 첨부 파일과 함께 다시 보내세요.",
     couldntStart: "배틀을 시작하지 못했습니다",
+    diskFullDuringSetup:
+      "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
       "어느 에이전트도 실행되지 않아 둘 다 공개되지 않습니다. 프로젝트는 변경되지 않았습니다.",
     tryAgain: "다시 시도",

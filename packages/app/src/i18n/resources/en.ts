@@ -104,6 +104,8 @@ export const en = {
     promptUnavailable: "This battle's prompt is no longer available.",
     promptAttachments: "This prompt had attachments. Send it again from the composer with them.",
     couldntStart: "Battle couldn't start",
+    diskFullDuringSetup:
+      "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",
     tryAgain: "Try again",
     preparing: "Preparing",

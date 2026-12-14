@@ -113,6 +113,8 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    diskFullDuringSetup:
+      "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
       "Nenhum agente foi executado, então ambos continuam ocultos. Seu projeto não mudou.",
     tryAgain: "Tentar novamente",
