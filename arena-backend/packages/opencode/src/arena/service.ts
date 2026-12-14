@@ -275,7 +275,6 @@ import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
   differentlyLeftOut,
-  dropCopiedPaths,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -7947,8 +7946,8 @@ export const layer: Layer.Layer<
      * finalized set: a reply resumes them with its message, and a Retry continues each without one
      * (`retries`). Each side's `reset` clears its run for it and returns the cleared run; a side
      * whose files were released gets them back first. The turn then finalizes again once every
-     * side has settled. A failure after the claim parks the battle for Stop's resolution rather
-     * than leaving it waiting on a side forever.
+     * side has settled. A failed restore can give the voter the previous results back until
+     * the first reset. Later failures park the battle for Stop's resolution.
      */
     const resumeSettledRuns = Effect.fn("Arena.resumeSettledRuns")(function* (
       store: Store,
@@ -7956,7 +7955,7 @@ export const layer: Layer.Layer<
       canonical: string,
       sides: readonly { readonly run: RunDocument; readonly reset: Effect.Effect<RunDocument, Error> }[],
       input: {
-        readonly comparisonID: string | undefined
+        readonly claim: { readonly comparisonID?: string; readonly rollback?: () => Promise<void> }
         readonly retries?: ReadonlyMap<Side, SideRetry>
         readonly prompt: ArenaAttachments.ContestantPrompt | undefined
         readonly agent: string
@@ -7964,10 +7963,8 @@ export const layer: Layer.Layer<
       },
     ) {
       const { message: failureMessage, ...failureContext } = input.failure
+      let restoring = true
       const resumedRuns = yield* Effect.gen(function* () {
-        if (turn.state !== "running") {
-          yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
-        }
         // Every released side gets its files back before any run is reset: a reset deletes the run's
         // transcripts and takes it out of the finished set, so a restore that fails after it would
         // leave a battle that can neither resume nor be retried.
@@ -7981,6 +7978,7 @@ export const layer: Layer.Layer<
           Effect.gen(function* () {
             yield* forgetSlot(run.worktree)
             yield* instances.disposeDirectory(run.worktree)
+            if (!(yield* Effect.promise(() => isPoolWorktree(run.worktree)))) return
             yield* Effect.promise(() =>
               ArenaUnvotedRelease.emptyWorktree(run.worktree, join(dirname(run.worktree), TRASH_DIRNAME)),
             )
@@ -7993,41 +7991,28 @@ export const layer: Layer.Layer<
             ),
           )
         const released = sides.flatMap(({ run }) => (run.filesReleasedAt ? [run] : []))
-        const restored: (readonly string[] | undefined)[] = []
+        // Never delete a path from the other side's listing. A build can replace an ignored
+        // symlink with a directory between copies, making that path point at tracked source.
+        const restore = Effect.gen(function* () {
+          const [a, b] = yield* Effect.forEach(released, (run) => restoreReleasedRun(store, turn, run))
+          return a && b ? differentlyLeftOut(a, b) : []
+        })
         yield* Effect.gen(function* () {
-          yield* Effect.forEach(sides, ({ run }) =>
-            restoreReleasedRun(store, turn, run).pipe(
-              Effect.tap((leftOut) => Effect.sync(() => restored.push(leftOut))),
-            ),
-          )
-          // Released sides are restored one after the other, so a file another program held during
-          // one restore can be back for the next (`sameLeftOut`). Each side then goes without what
-          // either went without: both resume on the same files, and the reply does not fail on a
-          // file that was busy for a moment.
-          const back = restored.flatMap((leftOut, index) =>
-            leftOut === undefined ? [] : [{ run: sides[index]!.run, leftOut }],
-          )
-          for (const side of back) {
-            const others = back.filter((other) => other !== side).flatMap((other) => other.leftOut)
-            const missing = [...new Set(others)].filter((path) => !side.leftOut.includes(path)).sort()
-            if (missing.length === 0) continue
-            yield* promise(() => dropCopiedPaths(side.run.worktree, missing))
-            // Its record would keep the root as the whole copy it no longer is.
-            slotStates.delete(slotKey(side.run.worktree))
-            yield* Effect.logInfo("Arena took out of a restored side what the other side went without", {
-              runID: side.run._id,
-              paths: missing.slice(0, 20).join(", "),
-            })
+          if ((yield* restore).length === 0) return
+          // A transient hold may already be gone. Retry once without reusing a partial copy.
+          yield* Effect.forEach(released, (run) => forgetSlot(run.worktree), { discard: true })
+          const differing = yield* restore
+          if (differing.length > 0) {
+            const paths = differing.slice(0, 20).join(", ")
+            yield* Effect.fail(new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`))
           }
         }).pipe(
-          // A restore that fails or is stopped partway leaves no side half back: every released side
-          // goes back to released, the one that failed too, so the next reply or Retry restores
-          // them all again and compares what each got. One kept back while another is restored
-          // anew would give no list to compare against.
           Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })),
         )
-        return yield* Effect.forEach(sides, ({ run, reset }, index) =>
-          (restored[index] === undefined ? Effect.void : markRestored(run)).pipe(
+        restoring = false
+        if (input.claim.rollback) yield* promise(() => store.clearComparison(turn._id, input.claim.comparisonID))
+        return yield* Effect.forEach(sides, ({ run, reset }) =>
+          (run.filesReleasedAt ? markRestored(run) : Effect.void).pipe(
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),
@@ -8035,6 +8020,10 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
+            if (restoring && input.claim.rollback) {
+              yield* promise(input.claim.rollback)
+              return yield* Effect.failCause(cause)
+            }
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
             const current = yield* promise(() => store.turn(turn._id))
             if (current?.state === "running") yield* promise(() => store.transitionTurn(turn._id, "finalizing"))
@@ -8168,7 +8157,7 @@ export const layer: Layer.Layer<
           const claimed =
             finished.length === 0
               ? undefined
-              : yield* promise(() =>
+              : yield* promise(async () =>
                   turn.state === "awaiting_vote"
                     ? store.claimReplyContinuation(turn._id, finishedSides)
                     : store.claimRunningReplyContinuation(turn._id, finishedSides),
@@ -8178,9 +8167,6 @@ export const layer: Layer.Layer<
           if (claimed && !claimed.claimed) {
             return yield* Effect.fail(new Error("The battle changed before your reply was delivered. Send it again."))
           }
-          // Counted once the reply is certain to go out, whether it resumes a finished contestant or
-          // redirects a working one.
-          yield* promise(() => store.countSteer(turn._id))
           if (claimed) {
             yield* resumeSettledRuns(
               store,
@@ -8188,13 +8174,14 @@ export const layer: Layer.Layer<
               chat.repository.root,
               finished.map((run) => ({ run, reset: promise(() => store.resetRunForReply(run._id)) })),
               {
-                comparisonID: claimed.comparisonID,
+                claim: claimed,
                 prompt,
                 agent,
                 failure: { message: "Arena completed-result reply failed", target },
               },
             )
           }
+          yield* promise(() => store.countSteer(turn._id))
           // One send time for both sides; the inbox stamps delivery, which differs per side.
           const sentAt = Date.now()
           yield* Effect.forEach(
@@ -8248,7 +8235,7 @@ export const layer: Layer.Layer<
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
       const sides = retries.map((retry) => retry.run.side)
       const parked = turn.state === "awaiting_stop_resolution" ? "awaiting_stop_resolution" : "awaiting_vote"
-      const claimed = yield* promise(() =>
+      const claimed = yield* promise(async () =>
         turn.state === "running"
           ? store.claimRunningReplyContinuation(turn._id, sides)
           : store.claimReplyContinuation(turn._id, sides, parked),
@@ -8262,7 +8249,7 @@ export const layer: Layer.Layer<
         chat.repository.root,
         retries.map((retry) => ({ run: retry.run, reset: resetForRetry(store, retry.run, retry.action) })),
         {
-          comparisonID: claimed.comparisonID,
+          claim: claimed,
           retries: new Map(retries.map((retry) => [retry.run.side, sideRetry(turn._id, retry.run, retry.action)])),
           prompt: undefined,
           agent: source.agent ?? "build",

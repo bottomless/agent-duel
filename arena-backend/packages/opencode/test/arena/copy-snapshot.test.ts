@@ -9,7 +9,6 @@ import {
   copyIgnoredSeed,
   createIgnoredContentSnapshot,
   differentlyLeftOut,
-  dropCopiedPaths,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -1136,7 +1135,7 @@ describe("Arena ignored-content resync", () => {
     expect(Array.from(records.keys())).toEqual(["config.secret"])
   })
 
-  test.skipIf(cannotDenyReads)("keeps what this process cannot read out of a slot it patches", async () => {
+  test.skipIf(cannotDenyReads)("reclones a partial root even when the watch names only one changed file", async () => {
     const root = await repository("secret/\n")
     await mkdir(join(root, "secret"), { recursive: true })
     await writeFile(join(root, "secret", "ok.txt"), "ok v1\n")
@@ -1154,21 +1153,21 @@ describe("Arena ignored-content resync", () => {
     expect(await readFile(join(directory, "secret", "ok.txt"), "utf8")).toBe("ok v1\n")
     expect(await exists(join(directory, "secret", "key"))).toBe(false)
 
-    // Untouched, the root is kept with its record as it stands.
-    const kept = await plan(directory, manifest, seeded.records)
-    expect(kept.keep).toEqual(["secret"])
+    expect(seeded.leftOut).toEqual(["secret/key"])
+    expect((await plan(directory, manifest, seeded.records)).reclone).toEqual(["secret"])
 
-    // A patch writes only what the watches named, so what the copy left out stays left out.
+    // The watch missed the permission change. A fresh copy still recovers the missing file.
+    await chmod(join(root, "secret", "key"), 0o644)
     await writeFile(join(root, "secret", "ok.txt"), "ok v2\n")
     const next = await createIgnoredContentSnapshot({ canonical: root })
     const decided = await plan(directory, next, seeded.records, {
       canonical: { complete: true, changed: new Set(["secret"]), paths: new Map([["secret", new Set(["ok.txt"])]]) },
     })
-    expect(decided.patch.get("secret")).toEqual(["ok.txt"])
-    const patched = await applyIgnoredResync({ targetRoot: directory, manifest: next, plan: decided })
-    expect(patched).toMatchObject({ patched: 1, recloned: 0 })
+    expect(decided.reclone).toEqual(["secret"])
+    const copied = await applyIgnoredResync({ targetRoot: directory, manifest: next, plan: decided })
+    expect(copied).toMatchObject({ patched: 0, recloned: 1, leftOut: [] })
     expect(await readFile(join(directory, "secret", "ok.txt"), "utf8")).toBe("ok v2\n")
-    expect(await exists(join(directory, "secret", "key"))).toBe(false)
+    expect(await readFile(join(directory, "secret", "key"), "utf8")).toBe("key\n")
   })
 
   test.skipIf(process.platform !== "win32")("scans a root holding a folder this process cannot list", async () => {
@@ -1372,25 +1371,29 @@ describe("Arena ignored content another process is changing", () => {
     expect(await readFile(join(directory, "dist", "other.js"), "utf8")).toBe("other\n")
   })
 
-  test("takes out of one side what the other went without, and nothing outside it", async () => {
-    const directory = await mkdtemp(join(tmpdir(), "arena-slot-test-"))
-    await mkdir(join(directory, "dist", "assets"), { recursive: true })
-    await writeFile(join(directory, "dist", "app.js"), "app\n")
-    await writeFile(join(directory, "dist", "assets", "logo.svg"), "logo\n")
-    await writeFile(join(directory, "cache.txt"), "cache\n")
-    const outside = await mkdtemp(join(tmpdir(), "arena-outside-test-"))
-    await writeFile(join(outside, "keep.txt"), "keep\n")
-    // A folder in the worktree that leads out of it.
-    await symlink(outside, join(directory, "linked"), "junction")
-
-    await dropCopiedPaths(directory, ["dist/app.js", "cache.txt", "gone/file.txt"])
-    expect(await exists(join(directory, "dist", "app.js"))).toBe(false)
-    expect(await exists(join(directory, "cache.txt"))).toBe(false)
-    expect(await readFile(join(directory, "dist", "assets", "logo.svg"), "utf8")).toBe("logo\n")
-
-    await expect(dropCopiedPaths(directory, ["../escape"])).rejects.toThrow("escaped the worktree")
-    await expect(dropCopiedPaths(directory, ["linked/keep.txt"])).rejects.toThrow("escaped the worktree")
-    expect(await readFile(join(outside, "keep.txt"), "utf8")).toBe("keep\n")
+  test("does not certify a partial tree when a child vanishes after the copy listed it", async () => {
+    const root = await repository("dist/\n")
+    await mkdir(join(root, "dist"))
+    await writeFile(join(root, "dist", "app.js"), "app\n")
+    await writeFile(join(root, "dist", "other.js"), "other\n")
+    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const targetRoot = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), "slot")
+    await $`git clone -q ${root} ${targetRoot}`
+    const applied = await applyIgnoredResync({
+      targetRoot,
+      manifest,
+      plan: await plan(targetRoot, manifest, new Map()),
+      clone: async () => undefined,
+      copy: async (source, target) => {
+        await mkdir(target)
+        await writeFile(join(target, "other.js"), "other\n")
+        await rm(join(source, "app.js"))
+        await readFile(join(source, "app.js"))
+      },
+    })
+    expect(applied.leftOut).toEqual(["dist/app.js"])
+    expect(applied.records.has("dist")).toBe(false)
+    expect(await readFile(join(targetRoot, "dist", "other.js"), "utf8")).toBe("other\n")
   })
 
   test.skipIf(cannotDenyReads)("goes without an ignored file this process cannot read", async () => {

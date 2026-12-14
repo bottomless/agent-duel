@@ -212,6 +212,7 @@ export type IgnoredResyncApplyInput = {
   readonly manifest: CopyManifest
   readonly plan: IgnoredResyncPlan
   readonly clone?: Clone
+  readonly copy?: typeof copyDirectory
   /** Where discarded trees go. Defaults to the contestant trash. */
   readonly trash?: string
   /** Maximum roots discarded or cloned at once. */
@@ -802,14 +803,8 @@ async function discardExisting(target: string, trash: string) {
 }
 
 /**
- * Copy what this process can read of a tree whose clone and copy were refused partway. Each
- * entry it cannot read is left out, and both contestants copy the same checkout this same way,
- * so both leave out the same entries. With a clone, a directory that clones whole is still one
- * call; `whole` is false for the root, whose own clone just failed. Returns the source paths
- * of the entries it left out.
- *
- * "The same way" does not make it the same entries: a file another program held during one side's
- * copy can be free for the other's, so a caller compares what each side left out (`leftOut`).
+ * Return the source paths skipped during a partial copy. A file held during one copy
+ * can be free for the other, so callers compare omissions.
  */
 async function copyReadable(input: {
   readonly source: string
@@ -864,6 +859,7 @@ async function seedEntry(
   clone: Clone,
   trash: string,
   signal?: AbortSignal,
+  copy = copyDirectory,
 ): Promise<Seeded> {
   // Whatever is already at the target is not from the base tree: git only collapses a
   // directory it tracks nothing under, and the worktree was reset to the base tree before
@@ -871,15 +867,32 @@ async function seedEntry(
   // cleared seed goes rather than having this one land inside it.
   await discardExisting(target, trash)
   await mkdir(dirname(target), { recursive: true })
+  const absent = { kind: "left-out", omitted: [entry.relativePath] } as const
   if (entry.type === "symlink") {
-    await symlink(await readlink(source), target)
+    const link = await readlink(source).catch(unlessRefused)
+    if (link === undefined) return absent
+    await symlink(link, target)
     return { kind: "copied", omitted: [] }
   }
   // Staged beside the trash: outside every worktree, so no watch sees the tree being built.
   const staging = join(dirname(trash), STAGING_DIRNAME)
   if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
-  if (await copyDirectory(source, target, signal).then(() => true, unlessRefused)) {
+  let vanished: string | undefined
+  try {
+    await copy(source, target, signal)
     return { kind: "copied", omitted: [] }
+  } catch (cause) {
+    unlessRefused(cause)
+    // The fallback lists the directory again, after the vanished child is already gone.
+    // Without its name the pair check would trust two different copies.
+    if (cause instanceof Error && "code" in cause && cause.code === "ENOENT") {
+      const path = "path" in cause ? cause.path : undefined
+      if (typeof path !== "string" || path === source || !pathInside(source, path)) {
+        await discardExisting(target, trash)
+        return absent
+      }
+      vanished = path
+    }
   }
   // Something under the root cannot be read. The partial copy goes the way a leftover seed goes,
   // and the root is copied again without it, staged as a clone is.
@@ -900,11 +913,15 @@ async function seedEntry(
     await rm(staged, { recursive: true, force: true })
     unreadable = await copyReadable({ ...readable, target })
   }
-  console.warn("[arena] left out ignored entries this process cannot read", source, unreadable.length)
+  if (vanished && !unreadable.includes(vanished)) {
+    const copied = await lstat(join(target, relative(source, vanished))).catch(unlessRefused)
+    if (!copied) unreadable.push(vanished)
+  }
+  if (unreadable.length) console.warn("[arena] left out ignored entries this process cannot read", source, unreadable.length)
   // Nothing of the root was copied: it went away while it was read, as a build that empties its
   // output folder first takes it away, or it could not be read at all, as a database file another
   // program holds. The contestant goes without it, and the caller must know it did.
-  if (!(await lstat(target).catch(() => undefined))) return { kind: "left-out", omitted: [entry.relativePath] }
+  if (!(await lstat(target).catch(unlessRefused))) return absent
   const omitted = unreadable.map((path) =>
     [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/"),
   )
@@ -919,25 +936,6 @@ export function differentlyLeftOut(left: readonly string[], right: readonly stri
   const a = new Set(left)
   const b = new Set(right)
   return [...a.symmetricDifference(b)].sort()
-}
-
-/**
- * Take `relativePaths` (as `leftOut` names them) out of a worktree's copied ignored content, so it
- * goes without what another side's copy left out. A path must lie inside the worktree, and so must
- * the folder it is in once links are followed; one already gone is skipped.
- */
-export async function dropCopiedPaths(targetRoot: string, relativePaths: readonly string[]) {
-  const realRoot = await realpath(resolve(targetRoot))
-  for (const relativePath of relativePaths) {
-    const target = join(realRoot, ...relativePath.split("/"))
-    if (!pathInside(realRoot, target) || target === realRoot) {
-      throw new Error(`Copied-content path escaped the worktree: ${relativePath}`)
-    }
-    const parent = await realpath(dirname(target)).catch(() => undefined)
-    if (parent === undefined) continue
-    if (!pathInside(realRoot, parent)) throw new Error(`Copied-content parent escaped the worktree: ${relativePath}`)
-    await rm(join(parent, basename(target)), { recursive: true, force: true })
-  }
 }
 
 /** Clone the recorded roots from the checkout into one contestant directory. */
@@ -1582,7 +1580,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       input.manifest.scan && entry.type === "directory"
         ? (entry.sourceTree ?? (await treeDigest(source).catch(unlessRefused)))
         : undefined
-    const seeded = await seedEntry(source, target, entry, clone, trash, input.signal)
+    const seeded = await seedEntry(source, target, entry, clone, trash, input.signal, input.copy)
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined
     const stats = await lstat(target)

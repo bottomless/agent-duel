@@ -913,6 +913,24 @@ export class Store {
     if (current.state !== from || current.resolution) {
       return { turn: current, claimed: false as const, comparisonID: current.comparisonID }
     }
+    // Restoring released worktrees can fail before a single run is reset. Keep the vote
+    // and comparison intact, but never undo a Stop or a later claim.
+    const prior = {
+      state: from,
+      finalizedSides: current.finalizedSides ?? [],
+      selectableSides: current.selectableSides ?? [],
+      comparisonState: current.comparisonState,
+      comparisonID: current.comparisonID,
+      transitionTimestamps: { ...current.transitionTimestamps },
+    }
+    const rollback = async () => {
+      const restored = await this.turns.findOneAndUpdate(
+        { _id: turnID, state: "running", "transitionTimestamps.running": at, resolution: { $exists: false } },
+        { $set: { ...prior, updatedAt: new Date() } },
+        { returnDocument: "after" },
+      )
+      if (restored) this.changed({ chatID: restored.chatID })
+    }
     const updated = await this.turns.findOneAndUpdate(
       { _id: turnID, state: from, resolution: { $exists: false } },
       {
@@ -931,7 +949,7 @@ export class Store {
       { returnDocument: "after" },
     )
     if (updated) this.changed({ chatID: updated.chatID })
-    if (updated) return { turn: updated, claimed: true as const, comparisonID: current.comparisonID }
+    if (updated) return { turn: updated, claimed: true as const, comparisonID: prior.comparisonID, rollback }
     const latest = await this.turns.findOne({ _id: turnID })
     if (!latest) throw new Error(`Arena turn not found: ${turnID}`)
     return { turn: latest, claimed: false as const, comparisonID: latest.comparisonID }
