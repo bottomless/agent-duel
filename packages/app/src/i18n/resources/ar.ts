@@ -124,6 +124,9 @@ export const ar: TranslationResources = {
     battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
     battleFollowUpLimit: "استنفدت رصيد متابعات المعارك. صوّت لمتابعة المحادثة.",
     actionFailed: "فشل إجراء المعركة",
+    requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
+    serverUnreachable:
+      "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
     trunkUnavailable: "الجذع غير متاح",
     fewerFiles: "عرض ملفات أقل",
     working: "يعمل",
@@ -2077,8 +2080,6 @@ export const ar: TranslationResources = {
   },
   battleStart: {
     failed: "تعذّر بدء المعركة. حاول مرة أخرى.",
-    unreachable:
-      "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
   },
   battleRepository: {
     title: "يحتاج Agent Duel إلى commit",

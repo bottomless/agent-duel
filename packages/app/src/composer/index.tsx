@@ -4,6 +4,7 @@ import {
   type ComposerEditingSession,
 } from "./editing-session";
 import type { ComposerTextSource } from "./text-source";
+import { ComposerSendError, type ComposerSendErrorStore } from "./send-error";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -896,6 +897,8 @@ interface ComposerProps {
   workspaceId?: string | null;
   isPaneFocused: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  /** A battle keeps its send error while the decision bar takes the composer's place. */
+  sendErrorStore?: ComposerSendErrorStore;
   submitActions?: readonly ComposerSubmitAction[];
   onSubmitAction?: (actionId: string, payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
@@ -1168,6 +1171,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  sendErrorStore,
   submitActions,
   onSubmitAction,
   onClientSlashCommand,
@@ -1321,13 +1325,17 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const sendError = useMemo(
+    () => sendErrorStore ?? createStore<string | null>(() => null),
+    [sendErrorStore],
+  );
+  const setSendError = sendError.setState;
   const handleUserInputChange = useCallback(
     (text: string) => {
       setUserInput(text);
       setSendError(null);
     },
-    [setUserInput],
+    [setSendError, setUserInput],
   );
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -1483,6 +1491,7 @@ function ComposerContentImpl({
       clearDraft,
       onClientSlashCommand,
       resetSuppression,
+      setSendError,
       setSelectedAttachments,
       replaceUserInput,
     ],
@@ -1506,7 +1515,14 @@ function ComposerContentImpl({
       });
       return true;
     },
-    [blurOnSubmit, clearDraft, replaceUserInput, resetSuppression, setSelectedAttachments],
+    [
+      blurOnSubmit,
+      clearDraft,
+      replaceUserInput,
+      resetSuppression,
+      setSelectedAttachments,
+      setSendError,
+    ],
   );
 
   const { pickImages } = useImageAttachmentPicker();
@@ -1534,7 +1550,7 @@ function ComposerContentImpl({
         setSendError(t("composer.errors.imageLimitReached", { max: maxImages }));
       }
     },
-    [maxImages, setSelectedAttachments, t],
+    [maxImages, setSelectedAttachments, setSendError, t],
   );
 
   const addFiles = useCallback(
@@ -1767,6 +1783,7 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
+      setSendError,
       setSelectedAttachments,
       replaceUserInput,
       submitBehavior,
@@ -1784,7 +1801,7 @@ function ComposerContentImpl({
       setSendError(t("composer.errors.tooManyImages", { max: maxImages, count: excess }));
       return true;
     },
-    [maxImages, t],
+    [maxImages, setSendError, t],
   );
 
   const handleSubmit = useCallback(
@@ -2073,7 +2090,7 @@ function ComposerContentImpl({
         setSendError(result.errorMessage);
       }
     },
-    [agentId, queueWriter, submitMessage, t],
+    [agentId, queueWriter, setSendError, submitMessage, t],
   );
 
   const handleQueue = useCallback(
@@ -2505,15 +2522,7 @@ function ComposerContentImpl({
   // A battle applying its winner keeps the composer queueing, but the agent has no turn yet, so
   // Stop and its shortcut wait for one. Cancelling now would reach an idle agent and do nothing.
   const submitLoadingPressHandler = hasActiveTurn ? handleCancelAgent : undefined;
-  const sendErrorNode = useMemo(
-    () =>
-      sendError ? (
-        <Text accessibilityRole="alert" style={styles.sendErrorText}>
-          {sendError}
-        </Text>
-      ) : null,
-    [sendError],
-  );
+  const sendErrorNode = useMemo(() => <ComposerSendError store={sendError} />, [sendError]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
@@ -2786,10 +2795,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   queueSendButton: {
     backgroundColor: theme.colors.accent,
-  },
-  sendErrorText: {
-    color: theme.colors.palette.red[500],
-    fontSize: theme.fontSize.base,
   },
 })) as unknown as Record<string, object>;
 

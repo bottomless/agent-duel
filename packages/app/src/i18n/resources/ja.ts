@@ -129,6 +129,9 @@ export const ja: TranslationResources = {
     battleFollowUpLimit:
       "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
     actionFailed: "バトル操作に失敗しました",
+    requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
+    serverUnreachable:
+      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",
@@ -2113,8 +2116,6 @@ export const ja: TranslationResources = {
   },
   battleStart: {
     failed: "バトルを開始できませんでした。もう一度お試しください。",
-    unreachable:
-      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
   },
   battleRepository: {
     title: "Agent Duel にはコミットが必要です",

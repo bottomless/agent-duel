@@ -474,7 +474,10 @@ navigation and app restarts: a retained draft must not silently acquire a differ
 The placeholder names the target
 and the verb (`Steer Agent A`, `Ask both a follow-up before choosing`) and the send button carries
 the verb. If the selected target stops being valid, keep the draft, clear the selection, and
-require another pick instead of rerouting it. Prompts and replies carry attachments (see
+require another pick instead of rerouting it. If a reply fails, restore the draft and show its
+error once in the composer. A steer can be refused just as the last side finishes. Keep the
+error visible in the decision bar until the composer returns for the vote. Reserve the battle's
+"Battle action failed" banner for other actions. Prompts and replies carry attachments (see
 **Attachments** under [A turn](#a-turn)). While a battle is unresolved, send saved inline review
 comments through the composer chip and its Both, A and B targets. Changes offers no direct
 Send feedback action until resolution: a canonical chat send cannot reach the contestants.

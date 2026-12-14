@@ -44,6 +44,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { DatabaseUpgradeChat, DatabaseImportError } from "./database-upgrade-chat";
 import { Composer } from "@/composer";
+import type { ComposerSendErrorStore } from "@/composer/send-error";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
   dispatchComposerAgentMessage,
@@ -159,6 +160,7 @@ import {
 } from "@/arena/composer-state";
 import { announceArenaReplySent } from "@/arena/reply-sent";
 import { ArenaDecisionBar } from "@/arena/decision-bar";
+import { useArenaReplyError } from "@/arena/use-reply-error";
 import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
 import { useArenaBattleActions } from "@/arena/use-battle-actions";
@@ -2345,6 +2347,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
 }) {
   const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
+  const replyError = useArenaReplyError(arenaSession.data?.turn);
   const supportsArenaBattleReplies = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.arenaBattleReplies === true,
   );
@@ -2383,12 +2386,14 @@ const AgentComposerSection = memo(function AgentComposerSection({
         serverId={serverId}
         agentId={agentId}
         snapshot={arenaSession.data}
+        replyError={replyError}
         onHeightChange={onComposerHeightChange}
       />
     ) : (
       <ActiveAgentComposer
         agentId={agentId}
         serverId={serverId}
+        replyError={battleReplyAvailable ? replyError : undefined}
         isPaneFocused={isPaneFocused}
         cwd={cwd}
         isSubmitLoading={isSubmitLoading}
@@ -2661,6 +2666,7 @@ function useSingleAgentComposerState({
 function ActiveAgentComposer({
   agentId,
   serverId,
+  replyError,
   isPaneFocused,
   cwd,
   isSubmitLoading,
@@ -2673,6 +2679,7 @@ function ActiveAgentComposer({
 }: {
   agentId: string;
   serverId: string;
+  replyError?: ComposerSendErrorStore;
   isPaneFocused: boolean;
   cwd: string;
   isSubmitLoading: boolean;
@@ -3071,6 +3078,7 @@ function ActiveAgentComposer({
         <Composer
           agentId={agentId}
           serverId={serverId}
+          sendErrorStore={replyError}
           workspaceId={workspaceId}
           blurOnSubmit={isNative}
           isPaneFocused={isPaneFocused}

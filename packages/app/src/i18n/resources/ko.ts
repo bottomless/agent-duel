@@ -128,6 +128,9 @@ export const ko: TranslationResources = {
     battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
     battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
     actionFailed: "배틀 작업 실패",
+    requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
+    serverUnreachable:
+      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",
@@ -2094,8 +2097,6 @@ export const ko: TranslationResources = {
   },
   battleStart: {
     failed: "배틀을 시작하지 못했습니다. 다시 시도하세요.",
-    unreachable:
-      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
   },
   battleRepository: {
     title: "Agent Duel에는 커밋이 필요합니다",
