@@ -1,12 +1,16 @@
 import { execFile } from "node:child_process"
+import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
-import { open, realpath } from "node:fs/promises"
+import { mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
+import { gzipSync } from "node:zlib"
 import { hostRepoPath } from "@/worktree/layout"
+import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
-import { safeRelativePath } from "./inputs-archive"
+import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
+import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
@@ -105,3 +109,71 @@ export async function captureEnvironment(root: string, copied: readonly string[]
     processor: { model: cpus[0]?.model, logicalCores: cpus.length }, tools: await machine, envFiles }
 }
 export type BattleEnvironment = Awaited<ReturnType<typeof captureEnvironment>>
+
+export const ENVIRONMENT_FORMAT_VERSION = 1
+export const ENVIRONMENT_RECORD_NAME = "environment.json"
+/** The packaged record is a few KB. Anything near this is a fault, not a machine. */
+const MAX_ENVIRONMENT_BYTES = 1024 * 1024
+
+/**
+ * The turn's machine record, kept apart from the staged inputs so a large or failed `inputs`
+ * upload cannot lose it. Written once at the freeze, before any contestant tool opens.
+ */
+export function environmentSource(root: string, turnID: string) {
+  return path.join(sourcesDirectory(root), turnKey(turnID), "environment")
+}
+
+export async function writeEnvironmentSource(root: string, turnID: string, environment: BattleEnvironment, capturedAt: string) {
+  const target = environmentSource(root, turnID)
+  const partial = `${target}.partial-${randomUUID()}`
+  try {
+    await mkdir(partial, { recursive: true, mode: 0o700 })
+    await writeFile(path.join(partial, ENVIRONMENT_RECORD_NAME), `${JSON.stringify({ capturedAt, ...environment })}\n`, { mode: 0o600 })
+    await rm(target, { recursive: true, force: true })
+    await rename(partial, target)
+  } catch (error) {
+    await rm(partial, { recursive: true, force: true }).catch(() => undefined)
+    throw error
+  }
+}
+
+/**
+ * Packages the machine record as gzip-compressed JSON. Dotenv files under a path the control plane
+ * denies lose even their names here, as they did inside the staged-inputs archive.
+ */
+export async function exportEnvironment(input: {
+  readonly source: string
+  readonly baseTree: string
+  readonly limits: EffectiveLimits
+  readonly destination: string
+  readonly engine: Record<string, unknown>
+}) {
+  const started = performance.now()
+  const text = await readFile(path.join(input.source, ENVIRONMENT_RECORD_NAME), "utf8").catch(() => undefined)
+  if (text === undefined) throw new SnapshotSkip("environment_not_captured", "no machine record was written at the freeze")
+  const record = JSON.parse(text) as BattleEnvironment & { readonly capturedAt: string }
+  const denied = deniedPathMatcher(
+    withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !ENVIRONMENT_PATHS.includes(pattern as (typeof ENVIRONMENT_PATHS)[number])),
+  )
+  const document = {
+    format: "agent-duel-environment",
+    formatVersion: ENVIRONMENT_FORMAT_VERSION,
+    baseTree: input.baseTree,
+    capturedAt: record.capturedAt,
+    os: record.os,
+    processor: record.processor,
+    tools: record.tools,
+    envFiles: record.envFiles.filter((file) => !denied(file.path)),
+    engine: input.engine,
+  }
+  const bytes = gzipSync(Buffer.from(`${JSON.stringify(document)}\n`))
+  if (bytes.length > MAX_ENVIRONMENT_BYTES) throw new SnapshotSkip("archive_too_large", `machine record is ${bytes.length} bytes`)
+  await mkdir(path.dirname(input.destination), { recursive: true })
+  await writeFile(input.destination, bytes, { mode: 0o600 })
+  return {
+    path: input.destination,
+    bytes: bytes.length,
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    exportMs: Math.round(performance.now() - started),
+  }
+}

@@ -20,6 +20,8 @@ export const collectionPolicySchema = z.object({
       inputs: z.number().int().positive().optional(),
       reads: z.number().int().positive().optional(),
       repo: z.number().int().positive().optional(),
+      /** Absent on a control plane from before the separate machine record; none is sent to it. */
+      environment: z.number().int().positive().optional(),
     })
     .optional(),
   limits: z

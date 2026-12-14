@@ -2,7 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { zstdDecompressSync } from "node:zlib"
+import { gunzipSync, zstdDecompressSync } from "node:zlib"
+import { environmentSource, exportEnvironment } from "../../src/arena/research-snapshot/environment"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
   exportInputsArchive,
@@ -110,7 +111,7 @@ function fakeJobs(root: string | undefined) {
   return {
     admitted,
     repositoryOf: () => (root ? { root } : undefined),
-    admitFrozen(kind: "inputs" | "repo", turnID: string, skip?: { reason: string; detail: string }) {
+    admitFrozen(kind: "inputs" | "repo" | "environment", turnID: string, skip?: { reason: string; detail: string }) {
       admitted.push({ kind, turnID, ...(skip ? { skip } : {}) })
       return true
     },
@@ -281,7 +282,11 @@ describe("staged inputs", () => {
     await writeFile(nested, "#!/bin/sh\necho two\n")
     await commit(root, "later.txt", "later\n", "after staging")
     await inputs.flush()
-    expect(jobs.admitted).toEqual([{ kind: "inputs", turnID: "turn-1" }, { kind: "repo", turnID: "turn-1" }])
+    expect(jobs.admitted).toEqual([
+      { kind: "inputs", turnID: "turn-1" },
+      { kind: "environment", turnID: "turn-1" },
+      { kind: "repo", turnID: "turn-1" },
+    ])
     expect((await readRepoRecord(repoSource(directory, "turn-1")))?.refs).toEqual([{ name: "refs/heads/main", oid: head }])
     expect(await inputs.freeze({ turnID: "turn-1", stagedRoot: staged, entries: [] })).toBe("exists")
 
@@ -302,11 +307,34 @@ describe("staged inputs", () => {
     expect(entries.some((item) => item.path.includes(".env") || item.path.endsWith(".pem") || item.path.includes("moved"))).toBe(false)
 
     const meta = JSON.parse(byPath.get(INPUTS_META_NAME)!.data.toString())
-    expect(meta.environment.envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]},{path:"node_modules/pkg/.ENV.local", variables:["INNER"]}])
-    expect(meta.environment.os.platform).toBe(process.platform)
-    expect(meta.environment.processor.logicalCores).toBeGreaterThan(0)
-    expect(meta.environment.tools.git).toMatch(/^\d+\.\d+/)
-    expect(JSON.stringify(meta.environment)).not.toContain("secret-")
+    // The machine record travels on its own, never inside the staged inputs.
+    expect(meta.environment).toBeUndefined()
+    const machine = await exportEnvironment({
+      source: environmentSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits,
+      destination: path.join(dir.path, "environment.json.gz"),
+      engine: { agentDuelVersion: "test" },
+    })
+    const environment = JSON.parse(gunzipSync(await readFile(machine.path)).toString())
+    expect(machine.sha256).toBe(createHash("sha256").update(await readFile(machine.path)).digest("hex"))
+    expect(environment.format).toBe("agent-duel-environment")
+    expect(environment.baseTree).toBe("0".repeat(40))
+    expect(environment.engine).toEqual({ agentDuelVersion: "test" })
+    expect(environment.envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]},{path:"node_modules/pkg/.ENV.local", variables:["INNER"]}])
+    expect(environment.os.platform).toBe(process.platform)
+    expect(environment.processor.logicalCores).toBeGreaterThan(0)
+    expect(environment.tools.git).toMatch(/^\d+\.\d+/)
+    expect(JSON.stringify(environment)).not.toContain("secret-")
+    // A path the control plane denies loses even its dotenv names.
+    const denied = await exportEnvironment({
+      source: environmentSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits: { ...limits, deniedPaths: ["node_modules/"] },
+      destination: path.join(dir.path, "environment-denied.json.gz"),
+      engine: {},
+    })
+    expect(JSON.parse(gunzipSync(await readFile(denied.path)).toString()).envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]}])
     expect(await readFile(path.join(inputsSource(directory,"turn-1"), "ignored/node_modules/pkg/.ENV.local"), "utf8")).toBe("")
     const reasons = Object.fromEntries(meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
     expect(reasons[".env"]).toBe("denied_path")
@@ -336,6 +364,37 @@ describe("staged inputs", () => {
     const inputs = new SnapshotInputs({ directory: path.join(dir.path, "snapshots"), jobs, clone: copyClone })
     expect(await inputs.freeze({ turnID: "turn-1", stagedRoot: dir.path, entries: [] })).toBe("not_collected")
     expect(jobs.admitted).toEqual([])
+  })
+
+  test("keeps the machine record when copying the roots fails", async () => {
+    const dir = await tmpdir()
+    const staged = path.join(dir.path, "worktree-a")
+    const directory = path.join(dir.path, "snapshots")
+    await mkdir(staged, { recursive: true })
+    await writeFile(path.join(staged, "local.db"), "db\n")
+    const jobs = fakeJobs(dir.path)
+    const inputs = new SnapshotInputs({
+      directory,
+      jobs,
+      clone: async () => undefined,
+      // Reading the copy allowance is the first step of the copy: make the whole copy throw.
+      get plainCopy(): { bytes: number; files: number; ms: number } {
+        throw Object.assign(new Error("copy failed"), { code: "EIO" })
+      },
+    })
+    expect(await inputs.freeze({ turnID: "turn-1", stagedRoot: staged, entries: [entry("local.db", "file")] })).toBe("failed")
+    expect(jobs.admitted.slice(0, 2)).toEqual([
+      { kind: "inputs", turnID: "turn-1", skip: { reason: "inputs_not_frozen", detail: "freeze_failed:EIO" } },
+      { kind: "environment", turnID: "turn-1" },
+    ])
+    const machine = await exportEnvironment({
+      source: environmentSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits,
+      destination: path.join(dir.path, "environment.json.gz"),
+      engine: {},
+    })
+    expect(JSON.parse(gunzipSync(await readFile(machine.path)).toString()).os.platform).toBe(process.platform)
   })
 
   test("leaves a root out whole when a plain copy does not fit the allowance", async () => {

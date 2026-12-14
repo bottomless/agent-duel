@@ -42,6 +42,7 @@ export type SkipReason =
   | "zstd_unavailable"
   | "base_skipped"
   | "inputs_not_frozen"
+  | "environment_not_captured"
   | "repo_not_frozen"
   | "repo_shallow"
   | "repo_changed"

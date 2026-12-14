@@ -15,8 +15,9 @@ import {
   CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
 } from "../../src/arena/research-snapshot/transfer"
 import {
-  baseJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+  baseJobID, environmentJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
 } from "../../src/arena/research-snapshot/jobs"
+import { environmentSource, writeEnvironmentSource } from "../../src/arena/research-snapshot/environment"
 import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
@@ -1121,6 +1122,60 @@ describe("research snapshot upload scheduling", () => {
       await collector.flush()
       expect(jobs.get(baseJobID("turn-2"))!.detail).not.toBe("waiting_for_freeze")
       expect(jobs.get(baseJobID("turn-2"))!.attempts).toBe(1)
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
+  test("sends the machine record on its own, ahead of the staged inputs and without an inventory", async () => {
+    await using home = await tmpdir()
+    const scope = { partition: "a", accountID: "account-a", destination, exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "a", researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const directory = path.join(home.path, "snapshots")
+    await local.chats.insertOne({ _id: "chat-1", userId: "account-a", repository: { projectID: "p", root: home.path } } as never)
+    await local.turns.insertOne({ _id: "turn-1", chatID: "chat-1", state: "creating", frozenBaseSHA: "a".repeat(40),
+      baseSnapshot: { tree: "b".repeat(40), permanentRef: "refs/battles/x/turn-0/base" } } as never)
+    const base = jobs.get(baseJobID("turn-1"))!
+    jobs.update(base.jobID, base.epoch, { state: "done" })
+    await writeEnvironmentSource(directory, "turn-1", {
+      os: { platform: "darwin", release: "1", productVersion: "1.0", arch: "arm64" },
+      processor: { model: "Test CPU", logicalCores: 8 },
+      tools: { git: "2.0.0" },
+      envFiles: [{ path: ".env", variables: ["TOKEN"] }, { path: "secrets/.env", variables: ["KEY"] }],
+    }, "2026-01-01T00:00:00.000Z")
+    // The inputs freeze lands first; the machine record still goes first.
+    expect(jobs.admitFrozen("inputs", "turn-1")).toBe(true)
+    expect(jobs.admitFrozen("environment", "turn-1")).toBe(true)
+    expect(uploadRank(jobs.get(environmentJobID("turn-1"))!)).toBeLessThan(uploadRank(jobs.get(inputsJobID("turn-1"))!))
+    const begins: Record<string, unknown>[] = []
+    const policy = {
+      enabled: true, inventoryVersion: 1, formatVersions: { archive: 1, patch: 1, inputs: 1, environment: 1 },
+      limits, deniedPaths: ["secrets/"],
+    }
+    const transfer = new SnapshotTransfer({ url: destination, token: "t", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      if (body.action === "policy") return Response.json(policy)
+      if (body.action === "begin") begins.push(body)
+      if (body.action === "begin" && body.kind === "environment") {
+        return Response.json({ captureID: "c".repeat(64), status: "ready", partBytes: 8 * 1024 * 1024, parts: [] })
+      }
+      return Response.json({ error: "unavailable" }, { status: 503 })
+    } })
+    const collector = new SnapshotCollector({ jobs, transfer, sourceID: local.sourceID, directory, warn() {}, random: () => 0 })
+    try {
+      await collector.flush()
+      await collector.flush()
+      expect(begins.map((begin) => begin.kind)).toEqual(["environment", "inputsInventory"])
+      const environment = begins[0]!
+      expect(environment.inventorySha256).toBeUndefined()
+      expect(jobs.get(environmentJobID("turn-1"))!.state).toBe("done")
+      expect(jobs.get(inputsJobID("turn-1"))!.state).not.toBe("done")
+      expect(environment.bytes).toBeGreaterThan(0)
+      expect(environment.sha256).toMatch(/^[0-9a-f]{64}$/)
+      // The local copy goes once the record is stored.
+      expect(await readdir(environmentSource(directory, "turn-1")).catch(() => undefined)).toBeUndefined()
     } finally {
       await collector.close()
       await local.close()

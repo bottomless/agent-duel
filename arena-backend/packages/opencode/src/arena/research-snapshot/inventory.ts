@@ -40,7 +40,7 @@ async function* records(job: SnapshotJob, directory: string, limits: EffectiveLi
     side: job.side,
     epoch: job.epoch,
     baseTree: job.baseTree,
-    slots: ["base", "repo", "side:a", "side:b", "reads:a", "reads:b", "inputs"],
+    slots: ["base", "repo", "side:a", "side:b", "reads:a", "reads:b", "inputs", "environment"],
   }
   if (job.kind === "base" || job.kind === "side") {
     let paths: Buffer | undefined

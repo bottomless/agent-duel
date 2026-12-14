@@ -7,6 +7,7 @@ import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
+import { environmentSource, exportEnvironment } from "./environment"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import {
   exportInputsArchive,
@@ -69,12 +70,12 @@ export interface CollectorOptions {
 
 function stagingName(job: SnapshotJob) {
   const hash = createHash("sha256").update(job.jobID).digest("hex").slice(0, 32)
-  return `${hash}-e${job.epoch}.${job.kind === "side" ? "patch" : "tar.zst"}`
+  return `${hash}-e${job.epoch}.${job.kind === "side" ? "patch" : job.kind === "environment" ? "json.gz" : "tar.zst"}`
 }
 
-/** The staged inputs, history bundle and external reads, which only a control plane that names their format takes. */
-function extended(job: Pick<SnapshotJob, "kind">): job is { readonly kind: "inputs" | "reads" | "repo" } {
-  return job.kind === "inputs" || job.kind === "reads" || job.kind === "repo"
+/** The staged inputs, machine record, history bundle and external reads, which only a control plane that names their format takes. */
+function extended(job: Pick<SnapshotJob, "kind">): job is { readonly kind: "inputs" | "reads" | "repo" | "environment" } {
+  return job.kind === "inputs" || job.kind === "reads" || job.kind === "repo" || job.kind === "environment"
 }
 
 function accepts(policy: CollectionPolicy, job: Pick<SnapshotJob, "kind" | "formatVersion">) {
@@ -319,8 +320,8 @@ export class SnapshotCollector {
     if (job.kind === "side" && job.recovery && job.side) {
       await rm(storedPatchSource(this.options.directory, job.turnID, job.side), { force: true }).catch(() => undefined)
     }
-    if (job.kind !== "inputs" && job.kind !== "repo") return
-    const source = (job.kind === "inputs" ? inputsSource : repoSource)(this.options.directory, job.turnID)
+    if (job.kind !== "inputs" && job.kind !== "repo" && job.kind !== "environment") return
+    const source = (job.kind === "inputs" ? inputsSource : job.kind === "repo" ? repoSource : environmentSource)(this.options.directory, job.turnID)
     await rm(source, { recursive: true, force: true }).catch(() => undefined)
   }
 
@@ -409,7 +410,8 @@ export class SnapshotCollector {
         if (policy.incrementalVersion !== 1 || staged.policyDigest !== policyDigest) return await this.markDone(job)
         return await this.publishContentIndex(job, staged.contentIndex)
       }
-      if (policy.inventoryVersion && (!job.inventorySha256 || job.inventoryPolicyDigest !== policyDigest) &&
+      // The machine record is one small JSON document: it has no file list to send ahead of it.
+      if (policy.inventoryVersion && job.kind !== "environment" && (!job.inventorySha256 || job.inventoryPolicyDigest !== policyDigest) &&
           (job.kind === "base" || this.options.jobs.get(baseJobID(job.turnID))?.state === "done")) {
         const freezeDeadline = job.admittedAt + INITIAL_FREEZE_WAIT_MS
         if (job.kind === "base" && policy.formatVersions?.inputs && this.now() < freezeDeadline &&
@@ -544,6 +546,22 @@ export class SnapshotCollector {
     const destination = path.join(this.staging, stagingName(job))
     const engine = parse<Record<string, unknown>>(job.engine, {})
     try {
+      if (job.kind === "environment") {
+        const staged = await exportEnvironment({
+          source: environmentSource(this.options.directory, job.turnID),
+          baseTree: job.baseTree,
+          limits,
+          destination,
+          engine,
+        })
+        const meta = {
+          objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
+          exportMs: staged.exportMs,
+          admissionToStagedMs: this.now() - job.admittedAt,
+        }
+        if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        return
+      }
       if (job.kind === "repo") {
         // Package the frozen refs under the same path policy as the starting tree.
         const source = repoSource(this.options.directory, job.turnID)
@@ -906,6 +924,8 @@ export class SnapshotCollector {
   }
 
   private async finish(job: SnapshotJob, policy: CollectionPolicy, objectID?: string) {
+    // The machine record is stored whole and never a delta donor: nothing to remember locally.
+    if (job.kind === "environment") return this.markDone(job)
     if (objectID && job.stagedPath && !(job.stagedPath.endsWith(".project") && (job.kind === "inputs" || job.kind === "reads"))) {
       const fullPath = job.stagedPath.replace(/\.(?:delta|project)$/, "")
       const supplemental = job.kind === "inputs" || job.kind === "reads"

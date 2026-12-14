@@ -1,4 +1,3 @@
-import type { BattleEnvironment } from "./environment"
 import type { ProjectFrameCache } from "./project-frame-cache"
 import { createHash, randomUUID } from "node:crypto"
 import { createReadStream, createWriteStream } from "node:fs"
@@ -18,7 +17,7 @@ import {
   type IgnoredPath,
   type KondoDetector,
 } from "./regenerable"
-import { ENVIRONMENT_PATHS, deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
 /**
  * The two artifacts that extend a turn's base tree and side patches to everything a contestant
@@ -106,7 +105,6 @@ export interface InputOmission {
 export interface FrozenRecord {
   readonly format: "agent-duel-frozen-inputs"
   readonly formatVersion: 1
-  readonly environment?: BattleEnvironment
   readonly kinds?: Readonly<Record<string, "file" | "directory" | "symlink" | "special">>
   readonly frozenAt: string
   /** The staged roots that were frozen, by their path in the project, and how each was copied. */
@@ -790,13 +788,11 @@ export async function exportInputsArchive(input: {
       files: recovery.files.filter((file) => file && typeof file.path === "string" && retained.has(file.path)),
     }
   }
-  const excludeEnvMetadata = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths.filter(pattern => !ENVIRONMENT_PATHS.includes(pattern as typeof ENVIRONMENT_PATHS[number])))
   const meta = {
     format: "agent-duel-staged-inputs",
     formatVersion: INPUTS_FORMAT_VERSION,
     baseTree: input.baseTree,
     frozenAt: record.frozenAt,
-    ...(record.environment ? { environment: { ...record.environment, envFiles: record.environment.envFiles.filter(file => !excludeEnvMetadata(file.path)) } } : {}),
     ...(report ? { regenerable: listedReport(report) } : {}),
     roots: accepted.map(({ root }) => root),
     entries: entries.length,

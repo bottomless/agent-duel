@@ -1,5 +1,6 @@
 import type { Database } from "bun:sqlite"
 import { ARCHIVE_FORMAT_VERSION } from "./archive"
+import { ENVIRONMENT_FORMAT_VERSION } from "./environment"
 import { INPUTS_FORMAT_VERSION, READS_FORMAT_VERSION, turnKey } from "./inputs-archive"
 import { PATCH_FORMAT_VERSION } from "./patch"
 import { REPO_FORMAT_VERSION } from "./repo-bundle"
@@ -10,13 +11,13 @@ import { REPO_FORMAT_VERSION } from "./repo-bundle"
  * job commit together, and a turn removed before it ran takes its job with it. A failure here
  * rolls back only the job, never the canonical write.
  *
- * A turn has one `base` job (the frozen tree), one `inputs` job (the staged ignored roots) and one
- * `repo` job (the history bundle), both admitted once frozen, and per side a `side` job (the patch)
- * and a `reads` job (the external inputs recorded while it ran). Everything but `base` waits for
- * the base and is skipped with it.
+ * A turn has one `base` job (the frozen tree), one `inputs` job (the staged ignored roots), one
+ * `environment` job (the machine record) and one `repo` job (the history bundle), admitted once
+ * frozen, and per side a `side` job (the patch) and a `reads` job (the external inputs recorded
+ * while it ran). Everything but `base` waits for the base and is skipped with it.
  */
 
-export type JobKind = "base" | "side" | "inputs" | "reads" | "repo"
+export type JobKind = "base" | "side" | "inputs" | "reads" | "repo" | "environment"
 export type JobState =
   | "pending"
   | "staged"
@@ -109,7 +110,9 @@ export interface AdmissionScope {
   readonly exportDelayMs?: number
 }
 
-const uploadPriority = "CASE kind WHEN 'base' THEN 0 WHEN 'side' THEN 1 WHEN 'repo' THEN 1 WHEN 'reads' THEN 2 ELSE 3 END"
+// The machine record is a few KB and must not wait behind, or be paced like, the staged inputs.
+const uploadPriority =
+  "CASE kind WHEN 'base' THEN 0 WHEN 'side' THEN 1 WHEN 'repo' THEN 1 WHEN 'environment' THEN 1 WHEN 'reads' THEN 2 ELSE 3 END"
 const networkStates = "('staged','uploading')"
 const liveFilter = "AND (recovery IS NULL OR state IN " + networkStates + ")"
 /**
@@ -118,7 +121,7 @@ const liveFilter = "AND (recovery IS NULL OR state IN " + networkStates + ")"
  */
 const pollingDetails = "('waiting_for_base')"
 const rankSql = `(${uploadPriority}) * 2 + (recovery IS NOT NULL)`
-const KIND_RANK: Record<JobKind, number> = { base: 0, side: 1, repo: 1, reads: 2, inputs: 3 }
+const KIND_RANK: Record<JobKind, number> = { base: 0, side: 1, repo: 1, environment: 1, reads: 2, inputs: 3 }
 
 /** Lower runs first: the upload tier, then live before historical, the order `next` uses. */
 export function uploadRank(job: Pick<SnapshotJob, "kind" | "recovery">) {
@@ -141,6 +144,7 @@ const FORMAT_VERSIONS: Record<JobKind, number> = {
   inputs: INPUTS_FORMAT_VERSION,
   reads: READS_FORMAT_VERSION,
   repo: REPO_FORMAT_VERSION,
+  environment: ENVIRONMENT_FORMAT_VERSION,
 }
 
 /** The job ID of one artifact of a turn. */
@@ -148,6 +152,7 @@ export function jobIDOf(kind: JobKind, turnID: string, side?: string) {
   if (kind === "base") return baseJobID(turnID)
   if (kind === "inputs") return inputsJobID(turnID)
   if (kind === "repo") return repoJobID(turnID)
+  if (kind === "environment") return environmentJobID(turnID)
   if (!side) throw new Error(`A ${kind} job needs a side`)
   return kind === "side" ? sideJobID(turnID, side) : readsJobID(turnID, side)
 }
@@ -178,6 +183,10 @@ export function readsJobID(turnID: string, side: string) {
 
 export function repoJobID(turnID: string) {
   return `repo:${turnID}`
+}
+
+export function environmentJobID(turnID: string) {
+  return `environment:${turnID}`
 }
 
 export class SnapshotJobs {
@@ -457,14 +466,14 @@ export class SnapshotJobs {
   }
 
   /**
-   * Admits the turn's staged inputs or history bundle once frozen on disk, or records why it was
-   * not. Called outside any canonical write, after the freeze. False when the turn has no base job
+   * Admits the turn's staged inputs, machine record or history bundle once frozen on disk, or
+   * records why it was not. Called outside any canonical write, after the freeze. False when the turn has no base job
    * in this partition (BYOK, another account, a turn removed meanwhile) or was admitted already.
    */
-  admitFrozen(kind: "inputs" | "repo", turnID: string, skip?: { readonly reason: string; readonly detail: string }) {
+  admitFrozen(kind: "inputs" | "repo" | "environment", turnID: string, skip?: { readonly reason: string; readonly detail: string }) {
     const base = this.get(baseJobID(turnID))
     if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return false
-    const jobID = kind === "inputs" ? inputsJobID(turnID) : repoJobID(turnID)
+    const jobID = jobIDOf(kind, turnID)
     if (this.get(jobID)) return false
     const now = this.now()
     this.database
@@ -488,7 +497,7 @@ export class SnapshotJobs {
         base.baseTree,
         base.anchorRef,
         base.anchorCommit,
-        kind === "inputs" ? INPUTS_FORMAT_VERSION : REPO_FORMAT_VERSION,
+        FORMAT_VERSIONS[kind],
         base.engine,
         skip ? "skipping" : "pending",
         skip?.reason ?? null,
@@ -506,14 +515,14 @@ export class SnapshotJobs {
   }
 
   /**
-   * The local source directory of every `inputs`, `repo` and `reads` job of this partition, as
-   * `<turn key>/<inputs|repo|reads-a|reads-b>`, with whether the job still needs it.
+   * The local source directory of every `inputs`, `environment`, `repo` and `reads` job of this
+   * partition, as `<turn key>/<inputs|environment|repo|reads-a|reads-b>`, with whether the job still needs it.
    */
   sources() {
     const rows = this.database
       .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, [string]>(
         `SELECT turn_id AS turnID, kind, side, state, updated_at AS updatedAt FROM arena_snapshot_jobs
-        WHERE partition = ? AND (kind IN ('inputs', 'repo', 'reads') OR (kind = 'side' AND recovery IS NOT NULL))`,
+        WHERE partition = ? AND (kind IN ('inputs', 'environment', 'repo', 'reads') OR (kind = 'side' AND recovery IS NOT NULL))`,
       )
       .all(this.scope.partition)
     return new Map(

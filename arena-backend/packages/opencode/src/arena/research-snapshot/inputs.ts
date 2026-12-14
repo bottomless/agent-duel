@@ -10,7 +10,7 @@ import { tmpDirectory } from "../contestant"
 import type { CopyManifestEntry } from "../copy-snapshot"
 import { SnapshotSkip } from "./archive"
 import { gitBytes, GitCommandError, type SnapshotRepository } from "./git-objects"
-import { captureEnvironment, isEnvironmentFile } from "./environment"
+import { captureEnvironment, ENVIRONMENT_RECORD_NAME, environmentSource, isEnvironmentFile, writeEnvironmentSource } from "./environment"
 import { freezeRepository, readFrozenRefs, REPO_RECORD_NAME, type FrozenRefs } from "./repo-bundle"
 import {
   FROZEN_RECORD_NAME,
@@ -66,7 +66,7 @@ export type FreezeClone = (source: string, target: string, type: "file" | "direc
 export interface InputsJobs {
   /** Undefined for a turn nothing is collected for; nothing is frozen for it. */
   repositoryOf(turnID: string): SnapshotRepository | undefined
-  admitFrozen(kind: "inputs" | "repo", turnID: string, skip?: { readonly reason: string; readonly detail: string }): boolean
+  admitFrozen(kind: "inputs" | "repo" | "environment", turnID: string, skip?: { readonly reason: string; readonly detail: string }): boolean
 }
 
 export interface InputsOptions {
@@ -318,6 +318,36 @@ export class SnapshotInputs {
   }
 
   private async freezeRoots(input: FreezeInput): Promise<FreezeOutcome> {
+    const envPaths = new Set<string>()
+    const outcome = await this.copyRoots(input, envPaths)
+    if (outcome !== "exists") await this.freezeEnvironment(input, envPaths)
+    return outcome
+  }
+
+  /**
+   * Records the machine once per turn, apart from the roots: a copy that failed or a staged-inputs
+   * upload that never fits must not take it along. Runs before the contestant's tools open, so the
+   * dotenv names are the ones the side was staged with. A failure is the `environment` job's skip.
+   */
+  private async freezeEnvironment(input: FreezeInput, envPaths: ReadonlySet<string>) {
+    const target = environmentSource(this.options.directory, input.turnID)
+    if (await stat(path.join(target, ENVIRONMENT_RECORD_NAME)).then(() => true, () => false)) return
+    let skip: { readonly reason: string; readonly detail: string } | undefined
+    try {
+      const environment = await captureEnvironment(input.stagedRoot, [...envPaths], this.denied)
+      await writeEnvironmentSource(this.options.directory, input.turnID, environment, this.now())
+    } catch (error) {
+      // An error's message can name a path under the home directory; only its code leaves this process.
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      skip = { reason: "environment_not_captured", detail: `capture_failed:${typeof code === "string" ? code : "error"}` }
+      console.warn("[arena-research-snapshot] Machine record was not written", skip.detail)
+    }
+    try {
+      if (this.options.jobs.admitFrozen("environment", input.turnID, skip)) this.options.wake?.()
+    } catch {}
+  }
+
+  private async copyRoots(input: FreezeInput, envPaths: Set<string>): Promise<FreezeOutcome> {
     const target = inputsSource(this.options.directory, input.turnID)
     const partial = `${target}.partial-${randomUUID()}`
     try {
@@ -336,7 +366,6 @@ export class SnapshotInputs {
       const entries = [...input.entries].sort((left, right) =>
         Buffer.compare(Buffer.from(left.relativePath), Buffer.from(right.relativePath)),
       )
-      const envPaths = new Set<string>()
       for (const entry of entries) {
         const relative = posix(entry.relativePath)
         if (!safeRelativePath(relative)) {
@@ -395,9 +424,7 @@ export class SnapshotInputs {
         }
         roots.push({ path: relative, type: entry.type, method })
       }
-      const environment = await captureEnvironment(input.stagedRoot, [...envPaths], this.denied).catch(() => undefined)
       const frozen: FrozenRecord = {
-        ...(environment ? { environment } : {}),
         format: "agent-duel-frozen-inputs",
         formatVersion: 1,
         frozenAt: this.now(),

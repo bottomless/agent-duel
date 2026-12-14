@@ -97,7 +97,7 @@ battle; the retained tree IDs verify what can be restored. Build each binary pat
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
-Three more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
 
 - **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
@@ -107,8 +107,11 @@ for the base and is skipped with it, and a control plane that does not name its 
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
   that does not fit is left out whole and named. Kondo identifies ignored dependency and build
   directories from frozen project markers. The archive lists each omission and keeps candidates
-  when detection fails. Live captures include OS, CPU, detected tool versions and variable names
-  from staged dotenv files. Historical recovery leaves unavailable machine details unknown.
+  when detection fails.
+- **`environment`**, one per battle: OS, CPU, detected tool versions and the variable names (never
+  values) of staged dotenv files, as gzip-compressed JSON. It is taken in the same gated step as
+  `inputs` but kept apart, so a failed copy or an `inputs` upload that never fits cannot lose it.
+  Historical recovery has no machine record.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
@@ -136,8 +139,9 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 `reads`, because ignored content is where a project keeps its credentials.
 
 The desktop uploads a compressed file inventory before the starting archive. As each contestant
-finishes, it sends an inventory of that result before its bytes. The upload queue prioritizes
-ready Git captures across battles, followed by observed reads and then other ignored inputs.
+finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
+inventory. The upload queue prioritizes ready Git captures and the `environment` record across
+battles, followed by observed reads and then other ignored inputs.
 An ignored workspace file opened by the read tool also travels with that side's reads. The
 last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
 measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
