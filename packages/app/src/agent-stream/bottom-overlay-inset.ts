@@ -1,3 +1,5 @@
+import { createContext, useContext } from "react";
+
 export function resolveBottomOverlayTailInset({
   requiredTailClearance,
   existingTailSpacing,
@@ -24,4 +26,17 @@ export function resolveBottomOverlayTailClearance({
 }): number {
   const overlayClearance = overlayHeight > 0 ? overlayHeight + transcriptClearance : 0;
   return Math.max(trackClearance, overlayClearance);
+}
+
+const BottomOverlayClearanceContext = createContext(0);
+
+/** Gives the chat's rows the clearance its end keeps (`resolveBottomOverlayTailClearance`). */
+export const BottomOverlayClearanceProvider = BottomOverlayClearanceContext.Provider;
+
+/**
+ * How much of the chat's bottom edge its floating controls cover, such as the battle's decision
+ * row: something a row brings into view there keeps clear of it. 0 outside the chat.
+ */
+export function useBottomOverlayClearance(): number {
+  return useContext(BottomOverlayClearanceContext);
 }

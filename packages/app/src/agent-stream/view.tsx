@@ -101,6 +101,7 @@ import {
   type TurnContentStrategy,
 } from "./turn-footer";
 import {
+  BottomOverlayClearanceProvider,
   resolveBottomOverlayTailClearance,
   resolveBottomOverlayTailInset,
 } from "./bottom-overlay-inset";
@@ -574,6 +575,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
+    // The floating decision row covers the chat's end, so the end keeps clear of it, and so does
+    // what its rows bring into view there.
+    const bottomOverlayClearance = resolveBottomOverlayTailClearance({
+      trackClearance: bottomOverlayTailClearance,
+      overlayHeight: bottomOverlayHeight ?? 0,
+      transcriptClearance: resolveComposerTranscriptClearance(isMobile),
+    });
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -1418,13 +1426,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
-      // The floating decision row covers the chat's end, so the end keeps clear of it.
       const bottomOverlayInset = resolveBottomOverlayTailInset({
-        requiredTailClearance: resolveBottomOverlayTailClearance({
-          trackClearance: bottomOverlayTailClearance,
-          overlayHeight: bottomOverlayHeight ?? 0,
-          transcriptClearance: resolveComposerTranscriptClearance(isMobile),
-        }),
+        requiredTailClearance: bottomOverlayClearance,
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
@@ -1438,9 +1441,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
       forkBoundaryAfterFooter,
-      bottomOverlayHeight,
-      bottomOverlayTailClearance,
-      isMobile,
+      bottomOverlayClearance,
       liveContent,
     ]);
 
@@ -1501,6 +1502,36 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    // The rows learn how much of the chat's bottom its floating controls cover.
+    const streamViewport = (
+      <BottomOverlayClearanceProvider value={bottomOverlayClearance}>
+        {streamRenderStrategy.render({
+          readingRowReplacements: presentation.readingRowReplacements,
+          agentId,
+          segments: renderModel.segments,
+          historyRowRevision,
+          liveHeadRowRevision,
+          boundary,
+          renderers,
+          listEmptyComponent,
+          viewportRef,
+          routeBottomAnchorRequest,
+          isAuthoritativeHistoryReady,
+          isInitialHistoryLoading,
+          revealInitialHistory,
+          onNearBottomChange: nearBottom.set,
+          onNearHistoryStart: loadOlder,
+          isLoadingOlderHistory: isLoadingOlder,
+          hasOlderHistory: hasOlder,
+          olderHistoryProgressKey: progressKey,
+          scrollEnabled: streamScrollEnabled,
+          listStyle: stylesheet.list,
+          baseListContentContainerStyle: stylesheet.listContentContainer,
+          forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+          contentMaxWidth,
+        })}
+      </BottomOverlayClearanceProvider>
+    );
     return (
       <ChatFind
         agentId={agentId}
@@ -1524,31 +1555,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     footerEnds={turnFooterEnds}
                     userRowIds={userRowIds}
                   >
-                    {streamRenderStrategy.render({
-                      readingRowReplacements: presentation.readingRowReplacements,
-                      agentId,
-                      segments: renderModel.segments,
-                      historyRowRevision,
-                      liveHeadRowRevision,
-                      boundary,
-                      renderers,
-                      listEmptyComponent,
-                      viewportRef,
-                      routeBottomAnchorRequest,
-                      isAuthoritativeHistoryReady,
-                      isInitialHistoryLoading,
-                      revealInitialHistory,
-                      onNearBottomChange: nearBottom.set,
-                      onNearHistoryStart: loadOlder,
-                      isLoadingOlderHistory: isLoadingOlder,
-                      hasOlderHistory: hasOlder,
-                      olderHistoryProgressKey: progressKey,
-                      scrollEnabled: streamScrollEnabled,
-                      listStyle: stylesheet.list,
-                      baseListContentContainerStyle: stylesheet.listContentContainer,
-                      forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                      contentMaxWidth,
-                    })}
+                    {streamViewport}
                   </ArenaRowLayoutProvider>
                 </UserMessageExpansionContext.Provider>
               </ToolCallExpansionContext.Provider>

@@ -62,12 +62,12 @@ it.effect("comparison timeout interrupts Git and releases the shared execution s
     })
     const fiber = yield* compare(input).pipe(Effect.provide(blocked), Effect.exit, Effect.forkScoped)
     yield* Deferred.await(started)
-    yield* TestClock.adjust("15 seconds")
+    yield* TestClock.adjust("30 seconds")
     const result = yield* Fiber.join(fiber)
     if (!Exit.isFailure(result)) throw new Error("Expected comparison timeout")
     const error = Cause.squash(result.cause)
     expect(error).toBeInstanceOf(OperationError)
-    expect(String(error)).toContain("15 second time limit")
+    expect(String(error)).toContain("30 second time limit")
     expect(interrupted).toBe(true)
 
     let entered = false

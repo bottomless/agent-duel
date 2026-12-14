@@ -1662,7 +1662,15 @@ describe("createWebStreamStrategy", () => {
     expect(scrollTo).toHaveBeenCalledWith({ top: 2200, behavior: "auto" });
   });
 
-  it("holds a toggled row in place instead of following output", () => {
+  // A transcript whose one row is a probe for the hold, with the scroll and the row's place set by
+  // the test.
+  function mountHoldProbe({
+    scrollTop,
+    scrollHeight,
+  }: {
+    scrollTop: number;
+    scrollHeight: number;
+  }) {
     const resizeCallbacks: ResizeObserverCallback[] = [];
     Object.defineProperty(globalThis, "ResizeObserver", {
       configurable: true,
@@ -1683,7 +1691,6 @@ describe("createWebStreamStrategy", () => {
       return <div data-testid="held-row" />;
     }
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
-    const onNearBottomChange = vi.fn();
     container = document.createElement("div");
     document.body.appendChild(container);
     root = createRoot(container);
@@ -1700,7 +1707,7 @@ describe("createWebStreamStrategy", () => {
           viewportRef: React.createRef<StreamViewportHandle>(),
           routeBottomAnchorRequest: null,
           isAuthoritativeHistoryReady: true,
-          onNearBottomChange,
+          onNearBottomChange: vi.fn(),
           onNearHistoryStart: vi.fn().mockReturnValue(true),
           isLoadingOlderHistory: false,
           hasOlderHistory: false,
@@ -1718,33 +1725,76 @@ describe("createWebStreamStrategy", () => {
     if (!(scrollContainer instanceof HTMLElement) || !(row instanceof HTMLElement)) {
       throw new Error("Expected the scroll container and the probe row");
     }
-    let scrollTop = 400;
+    const geometry = { scrollTop, scrollHeight, rowTop: 0 };
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1000 });
+    Object.defineProperty(scrollContainer, "scrollHeight", {
+      configurable: true,
+      get: () => geometry.scrollHeight,
+    });
     Object.defineProperty(scrollContainer, "scrollTop", {
       configurable: true,
-      get: () => scrollTop,
+      get: () => geometry.scrollTop,
       set: (value: number) => {
-        scrollTop = value;
+        geometry.scrollTop = value;
       },
     });
-    let rowTop = 167;
-    vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => ({ top: rowTop }) as DOMRect);
+    vi.spyOn(row, "getBoundingClientRect").mockImplementation(
+      () => ({ top: geometry.rowTop }) as DOMRect,
+    );
+    return {
+      geometry,
+      scrollTo,
+      hold: () => {
+        act(() => {
+          hold?.(row);
+        });
+      },
+      scrollEvent: () => {
+        act(() => {
+          scrollContainer.dispatchEvent(new Event("scroll"));
+        });
+      },
+      resize: () => {
+        act(() => {
+          for (const callback of resizeCallbacks) {
+            callback([], {} as ResizeObserver);
+          }
+        });
+      },
+    };
+  }
 
-    act(() => {
-      hold?.(row);
-    });
+  it("holds a toggled row in place instead of following output", () => {
+    const probe = mountHoldProbe({ scrollTop: 400, scrollHeight: 1000 });
+    probe.geometry.rowTop = 167;
+    probe.hold();
     // The row opened and the pane grew by 126px above the end the transcript was pinned to.
-    Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1126 });
-    rowTop = 41;
-    scrollTo.mockClear();
-    act(() => {
-      for (const callback of resizeCallbacks) {
-        callback([], {} as ResizeObserver);
-      }
-    });
+    probe.geometry.scrollHeight = 1126;
+    probe.geometry.rowTop = 41;
+    probe.scrollTo.mockClear();
+    probe.resize();
 
-    expect(scrollTop).toBe(274);
-    expect(scrollTo).not.toHaveBeenCalled();
+    expect(probe.geometry.scrollTop).toBe(274);
+    expect(probe.scrollTo).not.toHaveBeenCalled();
+  });
+
+  it("keeps holding a row its caller scrolled into place just before holding it", () => {
+    const probe = mountHoldProbe({ scrollTop: 400, scrollHeight: 5000 });
+    probe.scrollEvent();
+    // An earlier hold stopped the transcript following its output, and the reader scrolled on.
+    probe.hold();
+    probe.geometry.scrollTop = 600;
+    probe.scrollEvent();
+    // A followed summary link scrolls its line a third of the way down and holds it there.
+    probe.geometry.scrollTop = 2000;
+    probe.geometry.rowTop = 200;
+    probe.hold();
+    // The link's own scroll event arrives after the hold.
+    probe.scrollEvent();
+    // The diff's columns narrow, and the lines above the held one wrap 101px taller.
+    probe.geometry.rowTop = 301;
+    probe.resize();
+
+    expect(probe.geometry.scrollTop).toBe(2101);
   });
 });

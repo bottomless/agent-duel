@@ -374,6 +374,7 @@ export const ar: TranslationResources = {
     startingPreview: "جارٍ بدء معاينة {{agent}}",
     showDiff: "عرض فروق {{file}}",
     hideDiff: "إخفاء فروق {{file}}",
+    showChange: "عرض التغيير في {{file}}",
     expandTransition: "توسيع تفاصيل انتقال البيئة",
     collapseTransition: "طي تفاصيل انتقال البيئة",
     choseModel: "اختير {{model}} (الوكيل {{side}})",
