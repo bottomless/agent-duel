@@ -1819,7 +1819,7 @@ The Commit and Create PR buttons get their text from the same model through
 `POST /api/arena/metadata` (`arena-service/src/metadata.ts`), never from an agent, and so do the
 name the Create branch dialog offers and the title of a chat started with Battle off or whose first
 battle ended without a comparison. The daemon sends the engine's `/arena/metadata` route the kind,
-the file list and patch (for a branch name, the chat's title and its uncommitted changes; for a chat
+the file list and patch (for a branch name, its uncommitted changes, with the chat's title only when there are none; for a chat
 title, the start of its first prompt), and the project's own instructions from Project Settings; the
 service builds the prompt around them, so the route is not a general model endpoint. It takes at
 most 60,000 characters of changes and 1,000 of instructions, caps the reply, folds a branch name
