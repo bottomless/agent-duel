@@ -2095,6 +2095,8 @@ export const en = {
   },
   battleStart: {
     failed: "The battle could not start. Try again.",
+    unreachable:
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
   },
   battleRepository: {
     title: "Agent Duel needs a commit",

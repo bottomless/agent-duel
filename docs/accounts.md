@@ -118,6 +118,12 @@ research request. Signing out therefore revokes cloud access immediately. A disc
 learn about revocation; its locally verifiable token remains valid until the app removes it or its
 30-day expiry is reached.
 
+Sign-out always succeeds on this computer. The daemon forgets the session, then asks the control
+plane to revoke it for up to 12 seconds and only logs a failure. Do not hold sign-out back or warn
+while the control plane is unreachable: hosted battles cannot run then anyway, so signing out costs
+only a later sign-in. A revocation that never arrived leaves the server-side session live until its
+30-day expiry.
+
 ## How the session travels
 
 The daemon password and account session are separate credentials; a remote client presents both.
@@ -324,6 +330,16 @@ The client must distinguish an invalid local session from a control-plane outage
 A valid signed session remains locally accepted during an outage; there is no network cache or
 grace timer in the daemon.
 
+The daemon's 503 says which outage it is: `control_plane_unreachable` when the control plane gave no
+answer (offline, DNS, a refused, blocked or timed-out connection, or a page that is not JSON, such as
+a captive portal's or a proxy's block page, whatever its status) and `control_plane_unavailable` when it
+answered with a 5xx, with JSON this build does not understand, or not before the request's own
+timeout (`CONTROL_PLANE_*` in `packages/protocol/src/accounts/schemas.ts`).
+The gate's unreachable screen tells the user to check the daemon only when the daemon itself did not
+answer; otherwise it names Agent Duel's server, and for no answer, the user's connection or VPN
+(`packages/app/src/accounts/unreachable.ts`). A screen that blamed a healthy daemon sent users to end
+it from the task manager, and each end then arrived as a crash report.
+
 A session the control plane revoked or expired still verifies locally, so the daemon learns of it
 only from a forwarded Arena request (`accounts/arena-runtime-router.ts`). A 401 there is not enough:
 the control plane passes a model provider's own 401 through unchanged. The daemon asks the control
@@ -352,7 +368,9 @@ longer supported) becomes `app_update_required`, counted the same way, with the 
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries
 a mark. The request whose own error has that mark fails with `arena_control_plane_failed`; a
-failure elsewhere at the same time does not change it. The comparison and metadata routes fail
+failure elsewhere at the same time does not change it. An assignment request that got no answer at
+all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
+`control_plane_unreachable`, so a battle start says to check the connection or VPN. The comparison and metadata routes fail
 with their status only. Every other refusal reaches the app in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the

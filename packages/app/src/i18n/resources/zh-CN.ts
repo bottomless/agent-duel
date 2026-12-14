@@ -2045,6 +2045,7 @@ export const zhCN: TranslationResources = {
   },
   battleStart: {
     failed: "无法开始对战。请重试。",
+    unreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
   },
   battleRepository: {
     title: "Agent Duel 需要一个提交",

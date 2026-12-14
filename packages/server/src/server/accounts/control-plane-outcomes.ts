@@ -1,6 +1,8 @@
 import {
   ARENA_CONTROL_PLANE_FAILED_CODE,
   ARENA_CONTROL_PLANE_FAILED_MESSAGE,
+  CONTROL_PLANE_UNREACHABLE_CODE,
+  CONTROL_PLANE_UNREACHABLE_MESSAGE,
   SINGLE_AGENT_ALLOWANCE_CODE,
   SINGLE_AGENT_ALLOWANCE_MESSAGE,
 } from "@getpaseo/protocol/accounts/schemas";
@@ -50,6 +52,18 @@ export const controlPlaneFailedBody = {
   code: ARENA_CONTROL_PLANE_FAILED_CODE,
 } as const;
 
+const unreachableMark = `[${CONTROL_PLANE_UNREACHABLE_CODE}]`;
+
+/**
+ * The answer to an assignment request that got no answer from the control plane, such as a
+ * connection that timed out. It carries the same kind of mark, so a battle start that failed on it
+ * tells the user to check the network instead of only "Try again".
+ */
+export const controlPlaneUnreachableBody = {
+  error: `${CONTROL_PLANE_UNREACHABLE_MESSAGE} ${unreachableMark}`,
+  code: CONTROL_PLANE_UNREACHABLE_CODE,
+} as const;
+
 /**
  * The answer that replaces a single-agent allowance refusal. The daemon words it, so the user
  * learns what to do (vote in battles, or wait) and the control plane's own text stays out.
@@ -59,11 +73,20 @@ export const singleAgentAllowanceBody = {
   code: SINGLE_AGENT_ALLOWANCE_CODE,
 } as const;
 
-/** Whether an error, or one of its causes, carries a failed control-plane answer. */
-export function isControlPlaneFailure(error: unknown): boolean {
+function carriesMark(error: unknown, mark: string): boolean {
   for (let current = error, depth = 0; current instanceof Error && depth < 5; depth += 1) {
-    if (current.message.includes(failedMark)) return true;
+    if (current.message.includes(mark)) return true;
     current = current.cause;
   }
   return false;
+}
+
+/** Whether an error, or one of its causes, carries a failed control-plane answer. */
+export function isControlPlaneFailure(error: unknown): boolean {
+  return carriesMark(error, failedMark);
+}
+
+/** Whether an error, or one of its causes, carries an assignment request that got no answer. */
+export function isControlPlaneUnreachable(error: unknown): boolean {
+  return carriesMark(error, unreachableMark);
 }
