@@ -40,7 +40,7 @@ extraResources:
     to: licenses/NOTICE
   - from: ../../arena-backend/LICENSE
     to: licenses/arena-backend/LICENSE
-  - from: ../../arena-backend/packages/kondo-detector/LICENSE-KONDO
+  - from: ../../arena-backend/packages/opencode/src/arena/research-snapshot/LICENSE-KONDO
     to: licenses/kondo/LICENSE
   - from: dist/arena
     to: arena

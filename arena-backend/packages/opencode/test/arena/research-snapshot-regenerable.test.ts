@@ -9,7 +9,6 @@ import { SnapshotInputs, type FreezeEntry } from "../../src/arena/research-snaps
 import type { EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import {
   classifyRegenerable,
-  kondoBinaryPath,
   kondoDetector,
   RegenerableFailure,
   type KondoDetector,
@@ -316,8 +315,8 @@ describe("regenerable staged inputs", () => {
       tool: "agent-duel-kondo",
       kondoLib: "stub",
       source: "https://github.com/tbillington/kondo",
-      options: { followSymlinks: false, sameFileSystem: true },
     })
+    expect(report.detector).not.toHaveProperty("options")
     const omitted = Object.fromEntries(report.omitted.map((item) => [item.path, item]))
     expect(omitted["node_modules"]).toMatchObject({
       reason: "regenerable_kondo",
@@ -375,14 +374,12 @@ describe("regenerable staged inputs", () => {
       ["timeout", async () => Promise.reject(new RegenerableFailure("detector_timeout")), "detector_timeout"],
       // An unexpected error keeps its message, which can name a path, out of the record.
       ["crash", async () => Promise.reject(new Error(`cannot read ${dir.path}`)), "error"],
-      ["missing", kondoDetector(path.join(dir.path, "no-such-helper")), "detector_unavailable"],
+      [
+        "protocol",
+        async () => ({ tool: "something-else", toolVersion: "1", protocol: 2, kondoLib: "0.9.0", projects: new Map(), unprobed: new Set() }),
+        "detector_protocol",
+      ],
     ]
-    if (process.platform !== "win32") {
-      const impostor = path.join(dir.path, "impostor")
-      await writeFile(impostor, '#!/bin/sh\necho \'{"tool":"something-else","protocol":1}\'\necho \'{"done":true,"probes":0,"errors":0}\'\n')
-      await chmod(impostor, 0o755)
-      failures.push(["impostor", kondoDetector(impostor), "detector_protocol"])
-    }
     for (const [name, detector, code] of failures) {
       const packaged = await pack(name, detector)
       const { paths, meta } = readArchive(await readFile(packaged.path))
@@ -420,49 +417,88 @@ describe("regenerable staged inputs", () => {
   })
 })
 
-// Needs `npm --prefix packages/desktop run build:kondo-detector`. Everything above runs without it.
-describe.skipIf(!existsSync(kondoBinaryPath()))("the shipped Kondo helper", () => {
-  test("answers once per directory with the project upstream Kondo picks, directory markers included", async () => {
-    const dir = await tmpdir()
-    const file = (name: string) => ({ name, kind: "file" as const })
-    const directory = (name: string) => ({ name, kind: "directory" as const })
-    const link = (name: string) => ({ name, kind: "symlink" as const })
-    const answer = await kondoDetector()({
-      scratch: path.join(dir.path, "probe"),
-      directories: [
-        { id: "cargo", entries: [file("Cargo.toml")] },
-        { id: "node", entries: [file("package.json"), directory("src")] },
-        { id: "combined", entries: [file("Cargo.toml"), file("package.json")] },
-        { id: "react-native", entries: [file("package.json"), directory("ios"), directory("android")] },
-        { id: "links", entries: [file("package.json"), link("ios"), link("android")] },
-        { id: "none", entries: [file("README.md"), file("package-lock.json"), directory("src")] },
-      ],
-    })
-    expect(answer).toMatchObject({ tool: "agent-duel-kondo", protocol: 1, kondoLib: "0.9.0" })
-    expect(answer.binarySha256).toMatch(/^[0-9a-f]{64}$/)
-    expect(answer.unprobed.size).toBe(0)
-    const cargo = answer.projects.get("cargo")!
-    const node = answer.projects.get("node")!
-    expect(cargo.artifactDirs).toContain("target")
-    expect(node.artifactDirs).toContain("node_modules")
-    // Two markers: Kondo's one pick, never both projects' directories.
-    expect([cargo, node]).toContainEqual(answer.projects.get("combined")!)
-    // `ios` and `android` directories beside package.json are a different project than plain Node.
-    expect(answer.projects.get("react-native")).toBeDefined()
-    expect(answer.projects.get("react-native")).not.toEqual(node)
-    // A link is shown to Kondo and leads nowhere: the probe is scanned without an error.
-    expect(answer.projects.get("links")).toBeDefined()
+describe("Kondo's rules", () => {
+  const file = (name: string) => ({ name, kind: "file" as const })
+  const directory = (name: string) => ({ name, kind: "directory" as const })
+  const link = (name: string) => ({ name, kind: "symlink" as const })
+  const ask = (directories: ProbeDirectory[]) => kondoDetector()({ directories, scratch: "" })
+
+  test("names Kondo 0.9.0's project type for every marker it knows, and nothing for other names", async () => {
+    const expected: [string, string, string][] = [
+      ["Cargo.toml", "Cargo", "target"],
+      ["package.json", "Node", "node_modules"],
+      ["Assembly-CSharp.csproj", "Unity", "Library"],
+      ["stack.yaml", "Stack", ".stack-work"],
+      ["cabal.project", "Cabal", "dist-newstyle"],
+      ["build.sbt", "SBT", "project/target"],
+      ["pom.xml", "Maven", "target"],
+      ["CMakeLists.txt", "CMake", "cmake-build-debug"],
+      ["composer.json", "Composer", "vendor"],
+      ["pubspec.yaml", "Pub", ".dart_tool"],
+      ["pixi.toml", "Pixi", ".pixi"],
+      ["mix.exs", "Elixir", "_build"],
+      ["Package.swift", "Swift", ".swiftpm"],
+      ["build.gradle", "Gradle", ".gradle"],
+      ["build.gradle.kts", "Gradle", "build"],
+      ["build.zig", "Zig", "zig-out"],
+      ["project.godot", "Godot 4.x", ".godot"],
+      ["turbo.json", "Turborepo", ".turbo"],
+      [".terraform.lock.hcl", "Terraform", ".terraform"],
+      ["Podfile", "CocoaPods", "Pods"],
+      ["Game.uproject", "Unreal", "DerivedDataCache"],
+      ["analysis.ipynb", "Jupyter", ".ipynb_checkpoints"],
+      ["main.py", "Python", ".venv"],
+      ["App.csproj", ".NET", "obj"],
+      ["Lib.fsproj", ".NET", "bin"],
+    ]
+    const others = ["pyproject.toml", "requirements.txt", "README.md", "PACKAGE.JSON.txt", "main.pyc", "package-lock.json"]
+    const answer = await ask([...expected.map(([name]) => ({ id: name, entries: [file(name)] })), ...others.map((name) => ({ id: name, entries: [file(name)] }))])
+    expect(answer).toMatchObject({ tool: "agent-duel-kondo-rules", protocol: 1, kondoLib: "0.9.0" })
+    for (const [name, type, artifact] of expected) {
+      expect([name, answer.projects.get(name)?.projectType]).toEqual([name, type])
+      expect(answer.projects.get(name)!.artifactDirs).toContain(artifact)
+    }
+    // Kondo needs a `*.py` file to see Python: `pyproject.toml` alone is no project.
+    for (const name of others) expect(answer.projects.has(name)).toBe(false)
+  })
+
+  test("reads markers as Kondo does: files only, its special cases, and one pick in name order", async () => {
+    const answer = await ask([
+      // `C` sorts before `p`, so Cargo is picked, every time and on every machine.
+      { id: "combined", entries: [file("package.json"), file("Cargo.toml")] },
+      { id: "react-native", entries: [file("package.json"), directory("ios"), directory("android")] },
+      // Kondo reads neither a marker nor `ios` through a link.
+      { id: "links", entries: [file("package.json"), link("ios"), link("android")] },
+      { id: "linked-marker", entries: [link("Cargo.toml"), directory("src")] },
+      { id: "marker-directory", entries: [directory("package.json")] },
+      { id: "godot-csharp", entries: [file("Game.csproj"), file("project.godot")] },
+      { id: "unity", entries: [file("Game.csproj"), file("Assembly-CSharp.csproj")] },
+      { id: "none", entries: [file("README.md"), file("package-lock.json"), directory("src")] },
+    ])
+    expect(answer.projects.get("combined")?.projectType).toBe("Cargo")
+    expect(answer.projects.get("react-native")).toMatchObject({ projectType: "Node (React Native)" })
+    expect(answer.projects.get("react-native")!.artifactDirs).toContain("ios/Pods")
+    expect(answer.projects.get("links")?.projectType).toBe("Node")
+    expect(answer.projects.has("linked-marker")).toBe(false)
+    expect(answer.projects.has("marker-directory")).toBe(false)
+    expect(answer.projects.get("godot-csharp")?.projectType).toBe("Godot 4.x")
+    expect(answer.projects.get("unity")?.projectType).toBe("Unity")
     expect(answer.projects.has("none")).toBe(false)
+    expect(answer.unprobed.size).toBe(0)
+  })
+
+  test("decides nothing for a directory whose names differ only by case", async () => {
+    const answer = await ask([{ id: "folded", entries: [file("PACKAGE.JSON"), file("package.json")] }])
+    expect(answer.projects.has("folded")).toBe(false)
+    expect([...answer.unprobed]).toEqual(["folded"])
   })
 
   test("classifies the fixture end to end with the default detector, as the collector runs it", async () => {
     const { pack } = await fixture()
     const packaged = await pack("real")
     const { paths, meta } = readArchive(await readFile(packaged.path))
-    expect(meta.regenerable).toMatchObject({ status: "classified", detector: { kondoLib: "0.9.0" } })
-    const archived = rootsIn(paths)
-    const always = ["node_modules", "packages/app/node_modules", "crate/target"]
-    // `mixed` holds a Cargo and a Node marker: exactly one of its two directories is left out.
-    expect([without(...always, "mixed/node_modules"), without(...always, "mixed/target")]).toContainEqual(archived)
+    expect(meta.regenerable).toMatchObject({ status: "classified", detector: { tool: "agent-duel-kondo-rules", kondoLib: "0.9.0" } })
+    // `mixed` holds a Cargo and a Node marker: Cargo is picked, so only `mixed/target` is left out.
+    expect(rootsIn(paths)).toEqual(without("node_modules", "packages/app/node_modules", "crate/target", "mixed/target"))
   })
 })

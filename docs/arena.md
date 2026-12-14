@@ -105,9 +105,10 @@ for the base and is skipped with it, and a control plane that does not name its 
   nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
   check of the root before and after a copy does not see a write to a file below it. Without
   copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
-  that does not fit is left out whole and named. Kondo identifies ignored dependency and build
-  directories from frozen project markers. The archive lists each omission and keeps candidates
-  when detection fails.
+  that does not fit is left out whole and named. Kondo's project rules, ported into the engine
+  (`kondo-rules.ts`), identify ignored dependency and build directories from frozen project
+  markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
+  candidates when detection fails.
 - **`environment`**, one per battle: OS, CPU, detected tool versions and the variable names (never
   values) of staged dotenv files, as gzip-compressed JSON. It is taken in the same gated step as
   `inputs` but kept apart, so a failed copy or an `inputs` upload that never fits cannot lose it.

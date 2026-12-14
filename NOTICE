@@ -14,9 +14,9 @@ Inherited OpenCode material in arena-backend/
   Based on OpenCode, Copyright (c) 2025 opencode,
   with modifications by Bottomless.
 
-Kondo (kondo-lib), linked into the agent-duel-kondo helper
+Kondo (kondo-lib), whose project rules are ported in the engine's kondo-rules.ts
   License: MIT. See
-  [arena-backend/packages/kondo-detector/LICENSE-KONDO](arena-backend/packages/kondo-detector/LICENSE-KONDO),
+  [arena-backend/packages/opencode/src/arena/research-snapshot/LICENSE-KONDO](arena-backend/packages/opencode/src/arena/research-snapshot/LICENSE-KONDO),
   shipped in the desktop app as licenses/kondo/LICENSE.
   https://github.com/tbillington/kondo, Copyright (c) 2020 Trent Billington.
 

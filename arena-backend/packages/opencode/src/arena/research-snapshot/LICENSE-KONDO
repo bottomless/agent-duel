@@ -1,4 +1,4 @@
-The agent-duel-kondo helper links kondo-lib, part of Kondo
+kondo-rules.ts ports the project rules of kondo-lib 0.9.0, part of Kondo
 (https://github.com/tbillington/kondo). The crate as released on crates.io
 declares the MIT license and carries no license file; this is that license
 with the upstream copyright.

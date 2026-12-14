@@ -118,35 +118,10 @@ test("the compiled engine starts with its native assets outside the checkout", a
           "opencode-pty",
           "libfff_c.dylib",
           process.arch === "arm64" ? "librust_pty_arm64.dylib" : "librust_pty.dylib",
-          "agent-duel-kondo",
         ]),
       );
     }
     for (const asset of assets) copyFileSync(path.join(arena, asset), path.join(directory, asset));
-    if (process.platform === "darwin") {
-      // The helper as shipped, run from beside the engine where the engine looks for it: it names
-      // the pinned upstream Kondo and answers a plain Node project with Kondo's own rule.
-      const helper = path.join(directory, "agent-duel-kondo");
-      expect(JSON.parse(execFileSync(helper, ["--version"], { encoding: "utf8" }))).toEqual({
-        tool: "agent-duel-kondo",
-        version: "0.1.0",
-        protocol: 1,
-        kondoLib: "0.9.0",
-        followSymlinks: false,
-        sameFileSystem: true,
-      });
-      const probes = path.join(directory, "kondo-probes");
-      mkdirSync(path.join(probes, "0"), { recursive: true });
-      writeFileSync(path.join(probes, "0", "package.json"), "");
-      const lines = execFileSync(helper, ["detect", probes], { encoding: "utf8" })
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line));
-      expect(lines).toHaveLength(3);
-      expect(lines[1]).toMatchObject({ probe: "0", projectType: "Node" });
-      expect(lines[1].artifactDirs).toContain("node_modules");
-      expect(lines[2]).toEqual({ done: true, probes: 1, errors: 0 });
-    }
     // Bun extracts a native file it embedded into TMPDIR; the hardened runtime refuses that copy.
     const temp = path.join(directory, "tmp");
     mkdirSync(temp);

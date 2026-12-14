@@ -1,23 +1,21 @@
 import { createHash } from "node:crypto"
-import { lstat, mkdir, readdir, readFile, readlink, rm, symlink, writeFile } from "node:fs/promises"
+import { lstat, readdir, readlink, rm } from "node:fs/promises"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import { isUtf8 } from "./archive"
 import { entryKind, objectFormatOf, ObjectReader, parseTree, type SnapshotRepository } from "./git-objects"
+import { KONDO_RULES_VERSION, kondoProject } from "./kondo-rules"
 
 /**
  * Decides which frozen ignored roots a staged-inputs archive may leave out because they are
  * dependency or build directories. This is a storage decision about the archive only: nothing here
  * writes to, cleans or deletes a checkout, a contestant worktree or the frozen copy.
  *
- * Only Kondo identifies. For every directory above a candidate, the engine builds one shallow probe
- * in its scratch space: the directory's own entries by name, a regular file as an empty file, a
- * directory as an empty directory, a link as a link that leads nowhere. The `agent-duel-kondo`
- * helper runs upstream `kondo-lib`'s scan on each probe once, so Kondo sees every marker of the
- * directory together, its directory markers included, and picks the project type itself. A
- * candidate is left out only when its path is exactly one of the artifact directories of the
- * project Kondo picked for the nearest such directory. Every directory above a candidate is asked,
- * so a project nested in another project is found although Kondo's own scan stops at the outer one.
+ * Only Kondo's rules identify, ported in `kondo-rules.ts`. Every directory above a candidate is put
+ * to them once with its own entries, so they see every marker of the directory together and pick
+ * the project type. A candidate is left out only when its path is exactly one of the artifact
+ * directories of the project picked for the nearest such directory. Every directory above a
+ * candidate is asked, so a project nested in another project is found although Kondo's own scan
+ * stops at the outer one.
  *
  * The entries come from the turn's starting environment: the pinned base tree's listings and the
  * freeze's record of ignored roots. The live checkout is never read, no link is followed, and
@@ -29,11 +27,10 @@ import { entryKind, objectFormatOf, ObjectReader, parseTree, type SnapshotReposi
 
 export const REGENERABLE_OMISSION_REASON = "regenerable_kondo"
 export const KONDO_SOURCE = "https://github.com/tbillington/kondo"
-const KONDO_TOOL = "agent-duel-kondo"
+/** Records which matcher decided: the engine's own port, not a native helper. */
+const KONDO_TOOL = "agent-duel-kondo-rules"
+const KONDO_TOOL_VERSION = "1"
 const KONDO_PROTOCOL = 1
-
-const DETECTOR_TIMEOUT_MS = 10_000
-const DETECTOR_OUTPUT_BYTES = 8 * 1024 * 1024
 const MAX_DIRECTORIES = 2_048
 const MAX_DIRECTORY_ENTRIES = 20_000
 const MAX_PROBE_ENTRIES = 200_000
@@ -41,8 +38,6 @@ const MAX_INVENTORY_ENTRIES = 2_000_000
 const INVENTORY_MS = 60_000
 const MAX_LISTED = 5_000
 const MAX_LOCKFILES = 32
-/** Where a probe's links point: a name no probe holds, so a link is seen and never followed. */
-const NOWHERE = ".agent-duel-kondo-nowhere/unfollowed"
 
 /**
  * Directories that hold a user's recovery data although Kondo calls them artifacts: Jupyter's
@@ -63,7 +58,7 @@ const LOCKFILE = /(?:^|[._-])lock(?:file)?(?:[._-]|$)|\.lockb$|\.resolved$|^go\.
 /** What a reader must know before treating an omitted root as recoverable. */
 export const REGENERABLE_LIMITATIONS = [
   "identification_only: Kondo named these directories from the project directory's entries and the directory's path; nothing was regenerated or compared with the omitted content",
-  "project_type: the type is the one Kondo picked for a probe holding the directory's entry names; where a directory holds markers of several project types, Kondo picks by the order it lists them in",
+  "project_type: the type is the one Kondo's rules pick from the directory's entry names; where a directory holds markers of several project types, the first in byte order of names decides",
   "toolchain: the package managers, compilers, registries and their versions that produced the omitted content are not captured",
   "local_changes: edits made inside an omitted directory after it was generated are not captured; the inventory digest covers paths, modes, sizes and link targets, not file contents",
   "contestants: both contestants started with the omitted directories; this archive and the base tree alone do not rebuild that starting state",
@@ -73,7 +68,7 @@ export const REGENERABLE_LIMITATIONS = [
 
 export type ProbeKind = "file" | "directory" | "symlink"
 
-/** One directory of the starting environment, as far as a probe shows it: its own entries, no deeper. */
+/** One directory of the starting environment as the rules see it: its own entries, no deeper. */
 export interface ProbeDirectory {
   /** The directory's path in the project; empty for the root. */
   readonly id: string
@@ -91,14 +86,16 @@ export interface KondoAnswer {
   readonly toolVersion: string
   readonly protocol: number
   readonly kondoLib: string
-  readonly binarySha256?: string
   /** By directory id: the project Kondo picked for it. A directory Kondo sees no project in is absent. */
   readonly projects: ReadonlyMap<string, KondoProject>
-  /** Directories no probe could be built for. Nothing is known about them. */
+  /** Directories whose listing cannot be trusted, so nothing is decided for them. */
   readonly unprobed: ReadonlySet<string>
 }
 
-/** Asks Kondo about each directory once. `scratch` is a directory the detector may fill and need not empty. */
+/**
+ * Asks Kondo's rules about each directory once. Tests pass their own. `scratch` is a directory the
+ * detector may fill and need not empty; the built-in one uses none.
+ */
 export type KondoDetector = (input: { readonly directories: readonly ProbeDirectory[]; readonly scratch: string }) => Promise<KondoAnswer>
 
 /** A failure whose code is safe to record: it never carries a path or a message. */
@@ -158,8 +155,6 @@ export interface RegenerableReport {
     readonly protocol: number
     readonly kondoLib: string
     readonly source: typeof KONDO_SOURCE
-    readonly binarySha256?: string
-    readonly options: { readonly followSymlinks: false; readonly sameFileSystem: true }
     readonly directoriesProbed: number
     readonly projectsRecognized: number
   }
@@ -203,144 +198,48 @@ function byBytes(left: string, right: string) {
   return Buffer.compare(Buffer.from(left), Buffer.from(right))
 }
 
-/** Where a build of this checkout or of the desktop app puts the helper. */
-export function kondoBinaryPath() {
-  const name = process.platform === "win32" ? `${KONDO_TOOL}.exe` : KONDO_TOOL
-  // A source run finds the helper `build:kondo-detector` built in the checkout. The compiled engine
-  // finds the one shipped and signed beside it; a path under `$bunfs` is not on disk.
-  if (Bun.main.endsWith(".ts")) return fileURLToPath(new URL(`../../../../kondo-detector/target/release/${name}`, import.meta.url))
-  return path.join(path.dirname(process.execPath), name)
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
-
 /** A relative, `/`-separated path with no empty, `.` or `..` part. */
 function plainRelative(value: unknown): value is string {
   if (typeof value !== "string" || !value || value.includes("\0") || value.includes("\\")) return false
   return value.split("/").every((part) => part !== "" && part !== "." && part !== "..")
 }
 
-/** A name one probe entry can carry on any file system the engine runs on. */
+/** A name a directory entry can carry on any file system the engine runs on. */
 function probeName(name: string) {
   return name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.includes("\\") && !name.includes("\0") && Buffer.byteLength(name) <= 255
 }
 
-/** Builds one probe. False when the file system cannot hold the directory's entries as they are. */
-async function buildProbe(probe: string, directory: ProbeDirectory) {
-  try {
-    await mkdir(probe, { mode: 0o700 })
-    for (const entry of directory.entries) {
-      if (!probeName(entry.name)) return false
-      const target = path.join(probe, entry.name)
-      // Each call fails on a name already there, as two names that differ only by case are on macOS.
-      if (entry.kind === "file") await writeFile(target, "", { flag: "wx", mode: 0o600 })
-      else if (entry.kind === "directory") await mkdir(target, { mode: 0o700 })
-      else await symlink(NOWHERE, target)
-    }
-    return true
-  } catch {
-    return false
+/**
+ * Two names that differ only by case cannot both exist in a checkout on macOS or Windows, so the
+ * listing may not say what the directory held there. Nothing is decided for such a directory.
+ */
+function caseCollides(entries: ProbeDirectory["entries"]) {
+  const seen = new Set<string>()
+  for (const entry of entries) {
+    const folded = entry.name.toLowerCase()
+    if (seen.has(folded)) return true
+    seen.add(folded)
   }
+  return false
 }
 
 /**
- * The detector that runs the `agent-duel-kondo` helper. It gives the helper one shallow probe per
- * directory, made of empty files, empty directories and links that lead nowhere: the helper never
- * sees a project, a file's content or a link it could follow.
+ * The detector the collector uses: Kondo's rules, ported, applied to each directory's listing in
+ * memory. It reads no file, runs no program and needs nothing installed.
  */
-export function kondoDetector(binary: string = kondoBinaryPath()): KondoDetector {
-  return async ({ directories, scratch }) => {
-    const executable = await readFile(binary).catch(() => undefined)
-    if (!executable) throw new RegenerableFailure("detector_unavailable")
-    await mkdir(scratch, { recursive: true, mode: 0o700 })
-    const probed: string[] = []
+export function kondoDetector(): KondoDetector {
+  return async ({ directories }) => {
+    const projects = new Map<string, KondoProject>()
     const unprobed = new Set<string>()
     for (const directory of directories) {
-      const probe = path.join(scratch, String(probed.length))
-      if (await buildProbe(probe, directory)) probed.push(directory.id)
-      else {
+      if (caseCollides(directory.entries)) {
         unprobed.add(directory.id)
-        await rm(probe, { recursive: true, force: true })
+        continue
       }
+      const project = kondoProject(directory.entries)
+      if (project) projects.set(directory.id, project)
     }
-    let child: Bun.Subprocess<"ignore", "pipe", "ignore">
-    try {
-      child = Bun.spawn([binary, "detect", scratch], {
-        cwd: scratch,
-        // Nothing of the engine's environment reaches the helper.
-        env: { LC_ALL: "C", ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}) },
-        stdin: "ignore",
-        stdout: "pipe",
-        stderr: "ignore",
-      })
-    } catch {
-      throw new RegenerableFailure("detector_unavailable")
-    }
-    let failure: string | undefined
-    const stop = (code: string) => {
-      failure ??= code
-      child.kill("SIGKILL")
-    }
-    const timer = setTimeout(() => stop("detector_timeout"), DETECTOR_TIMEOUT_MS)
-    let output = Buffer.alloc(0)
-    try {
-      // The helper prints at most one short line per probe, and the timeout ends one that does not stop.
-      const [stdout, code] = await Promise.all([new Response(child.stdout).arrayBuffer(), child.exited])
-      output = Buffer.from(stdout)
-      if (!failure && code !== 0) failure = "detector_failed"
-    } catch {
-      stop("detector_failed")
-    } finally {
-      clearTimeout(timer)
-    }
-    if (failure) throw new RegenerableFailure(failure)
-    if (output.length > DETECTOR_OUTPUT_BYTES) throw new RegenerableFailure("detector_protocol")
-
-    const lines = output
-      .toString("utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line): unknown => {
-        try {
-          return JSON.parse(line)
-        } catch {
-          return undefined
-        }
-      })
-    const header = lines[0]
-    const footer = lines.at(-1)
-    const invalid = () => new RegenerableFailure("detector_protocol")
-    if (!record(header) || !record(footer) || lines.length < 2) throw invalid()
-    const { version, kondoLib } = header
-    if (header.tool !== KONDO_TOOL || header.protocol !== KONDO_PROTOCOL) throw invalid()
-    if (typeof version !== "string" || typeof kondoLib !== "string") throw invalid()
-    // The helper must say it ran Kondo the way this module records it ran.
-    if (header.followSymlinks !== false || header.sameFileSystem !== true) throw invalid()
-    if (footer.done !== true || footer.probes !== probed.length) throw invalid()
-    if (footer.errors !== 0) throw new RegenerableFailure("detector_scan_error")
-    const projects = new Map<string, KondoProject>()
-    for (const line of lines.slice(1, -1)) {
-      if (!record(line)) throw invalid()
-      const { probe, projectType, artifactDirs } = line
-      if (typeof probe !== "string" || !/^(0|[1-9]\d*)$/.test(probe)) throw invalid()
-      const id = probed[Number(probe)]
-      if (id === undefined || projects.has(id)) throw invalid()
-      if (typeof projectType !== "string" || !projectType || !Array.isArray(artifactDirs)) throw invalid()
-      const named: unknown[] = artifactDirs
-      if (!named.every(plainRelative)) throw invalid()
-      projects.set(id, { projectType, artifactDirs: named })
-    }
-    return {
-      tool: KONDO_TOOL,
-      toolVersion: version,
-      protocol: KONDO_PROTOCOL,
-      kondoLib,
-      binarySha256: createHash("sha256").update(executable).digest("hex"),
-      projects,
-      unprobed,
-    }
+    return { tool: KONDO_TOOL, toolVersion: KONDO_TOOL_VERSION, protocol: KONDO_PROTOCOL, kondoLib: KONDO_RULES_VERSION, projects, unprobed }
   }
 }
 
@@ -622,8 +521,6 @@ async function classify(input: RegenerableInput): Promise<RegenerableReport> {
       protocol: answer.protocol,
       kondoLib: answer.kondoLib,
       source: KONDO_SOURCE,
-      ...(answer.binarySha256 ? { binarySha256: answer.binarySha256 } : {}),
-      options: { followSymlinks: false, sameFileSystem: true },
       directoriesProbed: probes.length - answer.unprobed.size,
       projectsRecognized: answer.projects.size,
     },
