@@ -7889,7 +7889,10 @@ export const layer: Layer.Layer<
     /**
      * Write a released side's files again before its contestant works in them: its recorded result
      * through the same sync every slot gets, the checkout's ignored content cloned anew, and the
-     * result refs its next finalize moves on from (`ArenaUnvotedRelease`).
+     * result refs its next finalize moves on from (`ArenaUnvotedRelease`). Returns what the copy left
+     * out, or nothing for a side whose files were not released. The run still reads as released:
+     * the caller clears that once every side is back (`resumeSettledRuns`), and a restore done again
+     * only writes the same files again.
      */
     const restoreReleasedRun = Effect.fn("Arena.restoreReleasedRun")(function* (
       store: Store,
@@ -7930,7 +7933,6 @@ export const layer: Layer.Layer<
           )
         }
       }
-      yield* promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
       yield* Effect.logInfo("Arena restored a released contestant worktree", {
         runID: run._id,
         worktree: run.worktree,
@@ -7965,26 +7967,28 @@ export const layer: Layer.Layer<
         if (turn.state !== "running") {
           yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
         }
-        const restored: (readonly string[])[] = []
-        const resumed = yield* Effect.forEach(sides, ({ run, reset }) =>
-          restoreReleasedRun(store, turn, run).pipe(
-            Effect.tap((leftOut) => Effect.sync(() => leftOut && restored.push(leftOut))),
+        // Every released side gets its files back before any run is reset: a reset deletes the run's
+        // transcripts and takes it out of the finished set, so a restore that fails after it would
+        // leave a battle that can neither resume nor be retried.
+        const restored = yield* Effect.forEach(sides, ({ run }) => restoreReleasedRun(store, turn, run))
+        // Released sides are restored one after the other, so a file another program held during
+        // one restore can be back for the next (`sameLeftOut`).
+        const [first, second] = restored.filter((leftOut) => leftOut !== undefined)
+        const differing = first && second ? differentlyLeftOut(first, second) : []
+        if (differing.length > 0) {
+          return yield* Effect.fail(
+            new Error(`Arena sides got back different ignored content: ${differing.slice(0, 20).join(", ")}`),
+          )
+        }
+        return yield* Effect.forEach(sides, ({ run, reset }, index) =>
+          (restored[index] === undefined
+            ? Effect.void
+            : promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
+          ).pipe(
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),
         )
-        // Released sides are restored one after the other, so a file another program held during
-        // one restore can be back for the next (`sameLeftOut`). Neither contestant has run yet.
-        const [first, second] = restored
-        const differing = first && second ? differentlyLeftOut(first, second) : []
-        if (differing.length > 0) {
-          return yield* Effect.fail(
-            new Error(
-              `Arena sides got back different ignored content: ${differing.slice(0, 20).join(", ")}`,
-            ),
-          )
-        }
-        return resumed
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {

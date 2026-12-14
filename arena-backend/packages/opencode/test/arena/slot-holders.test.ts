@@ -10,6 +10,7 @@ import {
   stopSlotLeftovers,
   type SlotHolderSystem,
 } from "@/arena/slot-holders"
+import { Worktree } from "@/worktree"
 import {
   COMMAND_ID_ENV,
   directoryHolders,
@@ -91,13 +92,21 @@ describe("stopSlotLeftovers", () => {
 })
 
 describe("heldFolderFailure", () => {
-  test("is a busy, refused or non-empty folder, not any failure", () => {
-    expect(heldFolderFailure(new Error("EBUSY: resource busy or locked, rename 'slot'"))).toBe(true)
-    expect(heldFolderFailure(new Error("EPERM: operation not permitted, rmdir 'slot'"))).toBe(true)
-    expect(heldFolderFailure(new Error("ENOTEMPTY: directory not empty, rmdir 'slot'"))).toBe(true)
-    expect(heldFolderFailure(new Error("error: failed to delete 'slot': Permission denied"))).toBe(true)
-    expect(heldFolderFailure(new Error("ENOSPC: no space left on device, copyfile 'objects/pack'"))).toBe(false)
-    expect(heldFolderFailure(new Error("fatal: not a git repository"))).toBe(false)
+  const removal = (message: string) => new Worktree.RemoveFailedError({ message })
+
+  test("is a folder removal refused because something works in it", () => {
+    expect(heldFolderFailure(removal("EBUSY: resource busy or locked, rename 'slot'"))).toBe(true)
+    expect(heldFolderFailure(removal("EPERM: operation not permitted, rmdir 'slot'"))).toBe(true)
+    expect(heldFolderFailure(removal("ENOTEMPTY: directory not empty, rmdir 'slot'"))).toBe(true)
+    expect(heldFolderFailure(removal("error: failed to delete 'slot': Permission denied"))).toBe(true)
+  })
+
+  test("is not a full disk, nor a host .git copy that hit a held file", () => {
+    expect(heldFolderFailure(removal("ENOSPC: no space left on device, rmdir 'slot'"))).toBe(false)
+    expect(
+      heldFolderFailure(new Worktree.CreateFailedError({ message: "EBUSY: resource busy or locked, copyfile 'index'" })),
+    ).toBe(false)
+    expect(heldFolderFailure(new Error("EBUSY: resource busy or locked, rename 'slot'"))).toBe(false)
   })
 })
 

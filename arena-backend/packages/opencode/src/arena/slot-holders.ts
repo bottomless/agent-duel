@@ -62,13 +62,16 @@ export async function slotHolderNames(directory: string, system: SlotHolderSyste
 }
 
 /**
- * Whether `failure` is the kind a program working in the folder causes on Windows: the folder or
- * a file in it is busy, refused, or not empty when removed. A disk that is full, or a git copy that
- * failed, is not explained by whatever terminal happens to be open there.
+ * Whether `failure` is the kind a program working in the folder causes on Windows: removing the
+ * folder failed because it, or a file in it, is busy, refused, or not empty. A disk that is full,
+ * or a host `.git` copy that hit a held file, is not explained by whatever terminal happens to be
+ * open in the old folder.
  */
 export function heldFolderFailure(failure: Error) {
-  return /\b(EBUSY|EPERM|EACCES|ENOTEMPTY)\b|resource busy|Permission denied|Directory not empty/i.test(
-    failure.message,
+  const tag = (failure as { readonly _tag?: unknown })._tag ?? failure.name
+  return (
+    tag === "WorktreeRemoveFailedError" &&
+    /\b(EBUSY|EPERM|EACCES|ENOTEMPTY)\b|resource busy|Permission denied|Directory not empty/i.test(failure.message)
   )
 }
 
