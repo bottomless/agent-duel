@@ -295,12 +295,14 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   }
   if (run.runState === "interrupted") return INTERRUPTED_RUN_MESSAGE
   if (!message) return undefined
+  // This refusal can distinguish providers while the vote is still blind.
+  if (message.includes(conversationBlockedMessage))
+    return revealed ? conversationBlockedMessage : "Contestant run failed"
   if (message.split("\n").includes(contentFilterMessage)) return contentFilterMessage
   for (const safe of [
     ArenaResponseRecovery.EXHAUSTED,
     ArenaResponseRecovery.IDLE_EXHAUSTED,
     ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
-    conversationBlockedMessage,
     requestTooLargeMessage,
     ArenaResponseRecovery.COMPACTION_EMPTY,
   ]) {

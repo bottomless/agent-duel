@@ -6,7 +6,11 @@ import { SessionEvent } from "@opencode/schema/session-event"
 import { setArenaCredentials } from "@/arena/credentials"
 import { ArenaAttachments } from "@/arena/attachments"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
-import { requestTooLargeMessage, singleAgentAllowanceMessage } from "@agent-duel/arena-service/request-error"
+import {
+  conversationBlockedMessage,
+  requestTooLargeMessage,
+  singleAgentAllowanceMessage,
+} from "@agent-duel/arena-service/request-error"
 import { ArenaPrivacy } from "@/arena/privacy"
 import { SessionRetry } from "@/session/retry"
 import { MessageID, PartID, SessionID } from "@/session/schema"
@@ -151,6 +155,24 @@ describe("ArenaPrivacy", () => {
       error: { data: { message: ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED, isRetryable: true } },
     })
     expect(JSON.stringify(sanitizedHeaderTimeout)).not.toContain(hiddenSlug)
+  })
+
+  test("hides a blocked conversation in the blinded assistant transcript", () => {
+    enableArenaControl()
+    const message = contestantMessage()
+    if (message.info.role !== "assistant") throw new Error("Expected assistant fixture")
+    message.info.error = {
+      name: "APIError",
+      data: { message: conversationBlockedMessage, statusCode: 400, isRetryable: false, responseBody: hiddenSlug },
+    }
+    const result = ArenaPrivacy.messages([message])[0]!
+    expect(result.info).toMatchObject({
+      error: {
+        name: "APIError",
+        data: { message: "Arena contestant request failed", statusCode: 400, isRetryable: false },
+      },
+    })
+    expect(JSON.stringify(result)).not.toContain(hiddenSlug)
   })
 
   test("keeps the request-too-large explanation while stripping provider details", () => {

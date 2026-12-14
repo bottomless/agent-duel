@@ -2440,7 +2440,7 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("tries a failed Claude ping once more, and answers the same way when both fail", async () => {
+  test("retries transient keep-alive failures once and stops on a blocked conversation", async () => {
     const claude = {
       displayName: "Hidden Model",
       slug: "anthropic/hidden-model",
@@ -2461,6 +2461,13 @@ describe("OpenRouter proxy", () => {
       () => {
         throw new TypeError("fetch failed")
       },
+      () =>
+        Response.json(
+          {
+            error: { metadata: { raw: JSON.stringify({ error: { code: "conversation_blocked" } }) } },
+          },
+          { status: 400 },
+        ),
     ]
     let sent = 0
     const proxy = openrouter({
@@ -2488,7 +2495,9 @@ describe("OpenRouter proxy", () => {
       expect(sent).toBe(2)
       const failed = await ping()
       expect(sent).toBe(4)
-      for (const answer of [recovered, failed]) {
+      const blocked = await ping()
+      expect(sent).toBe(5)
+      for (const answer of [recovered, failed, blocked]) {
         expect(answer.status).toBe(204)
         expect(answer.headers.get("X-Arena-Keep-Alive")).toBe("1")
       }
@@ -2496,6 +2505,7 @@ describe("OpenRouter proxy", () => {
         JSON.stringify({ status: 529 }),
         JSON.stringify({ status: "unsent" }),
         JSON.stringify({ status: "unsent" }),
+        JSON.stringify({ status: 400 }),
       ])
     } finally {
       info.mockRestore()

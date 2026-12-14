@@ -214,7 +214,10 @@ describe("sanitizeV2", () => {
   })
 })
 
-test.each([requestTooLargeMessage, conversationBlockedMessage])("keeps the neutral refusal %s while hiding upstream details", (message) => {
+test.each([
+  [requestTooLargeMessage, requestTooLargeMessage],
+  [conversationBlockedMessage, "The agent could not complete this run."],
+])("blinds the native refusal %s while hiding upstream details", (message, shown) => {
   const result = sanitizeV2({
     type: "session.step.failed",
     data: {
@@ -227,7 +230,7 @@ test.each([requestTooLargeMessage, conversationBlockedMessage])("keeps the neutr
   })
   expect(result).toEqual({
     type: "session.step.failed",
-    data: { error: { type: "provider.invalid-request", message } },
+    data: { error: { type: "provider.invalid-request", message: shown } },
   })
 })
 
