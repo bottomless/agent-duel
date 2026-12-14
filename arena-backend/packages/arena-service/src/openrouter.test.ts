@@ -503,6 +503,18 @@ describe("OpenRouter proxy", () => {
       },
       true,
     ],
+    [
+      {
+        code: 400,
+        metadata: {
+          raw: JSON.stringify({
+            error: { type: "invalid_request_error", code: "conversation_blocked", message: "private provider detail" },
+          }),
+        },
+      },
+      "conversation_blocked",
+    ],
+    [{ code: 400, message: "Invalid tool argument: conversation_blocked" }, false],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
     "returns a blinded terminal error only for a structured policy refusal: %j",
@@ -535,6 +547,13 @@ describe("OpenRouter proxy", () => {
         }),
       )
       expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
+      if (blocked === "conversation_blocked") {
+        expect(await response.json()).toEqual({
+          error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
+        })
+        expect(calls).toBe(1)
+        return
+      }
       expect(await response.json()).toEqual({
         error: blocked
           ? { type: "content_filter", message: "A content filter blocked this response." }

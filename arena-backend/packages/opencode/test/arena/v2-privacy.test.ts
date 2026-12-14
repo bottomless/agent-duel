@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
-import { requestTooLargeMessage, singleAgentAllowanceMessage } from "@agent-duel/arena-service/request-error"
+import { conversationBlockedMessage, requestTooLargeMessage, singleAgentAllowanceMessage } from "@agent-duel/arena-service/request-error"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { sanitizeV2 } from "@/arena/v2-privacy"
 
@@ -214,20 +214,20 @@ describe("sanitizeV2", () => {
   })
 })
 
-test("keeps the neutral request-size refusal on native errors while hiding upstream details", () => {
+test.each([requestTooLargeMessage, conversationBlockedMessage])("keeps the neutral refusal %s while hiding upstream details", (message) => {
   const result = sanitizeV2({
     type: "session.step.failed",
     data: {
       error: {
         type: "provider.invalid-request",
-        message: requestTooLargeMessage,
+        message,
         response: { body: "private provider limit" },
       },
     },
   })
   expect(result).toEqual({
     type: "session.step.failed",
-    data: { error: { type: "provider.invalid-request", message: requestTooLargeMessage } },
+    data: { error: { type: "provider.invalid-request", message } },
   })
 })
 

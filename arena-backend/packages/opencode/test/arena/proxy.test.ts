@@ -420,6 +420,23 @@ describe("ArenaProxy", () => {
     ])
   })
 
+  test("passes on the blocked conversation code without exposing upstream details", async () => {
+    const registry = new AssignmentRegistry()
+    registry.assign("session-root", assignment)
+    const response = await proxy(request(), registry, {
+      upstream: "https://unit.invalid",
+      fetch: async () =>
+        Response.json(
+          { error: { type: "arena_conversation_blocked", message: "private provider detail" } },
+          { status: 400 },
+        ),
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
+    })
+  })
+
   test("keeps the usage the service sends with a filtered complete response, and none of it reaches the model call", async () => {
     const registry = new AssignmentRegistry()
     registry.assign("session-root", assignment)

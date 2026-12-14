@@ -1,6 +1,7 @@
 import { blindCallID, callMessageID } from "./tool-call-id"
 import {
   contentFilterMessage,
+  conversationBlockedMessage,
   requestTooLargeMessage,
   paymentMessage,
   singleAgentAllowanceMessage,
@@ -62,6 +63,7 @@ function safeError(value: unknown) {
     return { name: value.name, data: { message: contentFilterMessage } }
   const message = (() => {
     for (const neutral of [
+      conversationBlockedMessage,
       requestTooLargeMessage,
       singleAgentAllowanceMessage,
       ArenaResponseRecovery.IDLE_EXHAUSTED,

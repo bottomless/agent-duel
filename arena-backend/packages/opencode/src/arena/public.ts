@@ -21,6 +21,7 @@ import { ArenaSchema } from "./schema"
 import { ArenaResponseRecovery } from "./response-recovery"
 import {
   contentFilterMessage,
+  conversationBlockedMessage,
   requestTooLargeMessage,
   runAuthMessage,
   runPaymentMessage,
@@ -299,6 +300,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
     ArenaResponseRecovery.EXHAUSTED,
     ArenaResponseRecovery.IDLE_EXHAUSTED,
     ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
+    conversationBlockedMessage,
     requestTooLargeMessage,
     ArenaResponseRecovery.COMPACTION_EMPTY,
   ]) {
