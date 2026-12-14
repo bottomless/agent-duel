@@ -5,6 +5,8 @@ import { describe, expect, it, vi } from "vitest";
 import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ToastApi } from "@/components/toast-host";
+import { ComposerSendError } from "@/composer/send-error";
+import { submitAgentInput } from "@/composer/submit";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
 import { i18n } from "@/i18n/i18next";
 import {
@@ -14,12 +16,14 @@ import {
   useConfirmDialogStore,
 } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
+import { ArenaDecisionBar } from "./decision-bar";
 import {
   arenaTurnActionError,
   arenaTurnMutationKey,
   type ArenaTurnAction,
 } from "./use-arena-session";
 import { useArenaBattleActions } from "./use-battle-actions";
+import { useArenaReplyError } from "./use-reply-error";
 
 vi.mock("react-native", async (importOriginal) => ({
   ...(await importOriginal<typeof import("react-native")>()),
@@ -149,6 +153,115 @@ async function failAction(action: ArenaTurnAction, error: Error) {
 const UNREACHABLE =
   "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.";
 const CONTROL_PLANE_FAILED = "Agent Duel could not complete this request. Try again.";
+
+function replySnapshot(turn: Turn): ArenaSnapshot {
+  return {
+    chat: {
+      id: "chat-1",
+      status: "battle_active",
+      canonicalSessionID: "session",
+      canonicalSHA: "base",
+      trunk: { worktreeName: "repository", branch: "main" },
+    },
+    turn,
+    environment: {},
+    runs: [],
+    history: [],
+    events: [],
+  };
+}
+
+const noop = () => {};
+
+function ReplySlot({ turn }: { turn: Turn }) {
+  const error = useArenaReplyError(turn);
+  const send = useCallback(async () => {
+    if (!error) return;
+    await submitAgentInput({
+      message: "One more question",
+      attachments: [],
+      isAgentRunning: false,
+      canSubmit: true,
+      queueMessage: noop,
+      clearDraft: noop,
+      setUserInput: noop,
+      setAttachments: noop,
+      setSendError: error.setState,
+      setIsProcessing: noop,
+      submitMessage: async () => {
+        if (turn.state === "running") {
+          throw arenaTurnActionError(REPLY, refused(REPLY, "arena_side_closing", "Closing"));
+        }
+      },
+    });
+  }, [error, turn.state]);
+  if (turn.state === "finalizing") {
+    return (
+      <ArenaDecisionBar
+        serverId="server"
+        agentId="agent"
+        snapshot={replySnapshot(turn)}
+        replyError={error}
+        onHeightChange={noop}
+      />
+    );
+  }
+  return (
+    <>
+      {error ? <ComposerSendError store={error} /> : null}
+      <button type="button" onClick={send}>
+        Send
+      </button>
+    </>
+  );
+}
+
+it("keeps one refused steer notice through finalizing and clears it on retry or a new battle", async () => {
+  vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await i18n.changeLanguage("en");
+  const queryClient = new QueryClient();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const turn = runningTurn();
+  const render = (current: Turn) =>
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={toast}>
+            <ReplySlot turn={current} />
+          </ToastApiProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  const send = () => act(async () => container.querySelector("button")!.click());
+  const errors = () =>
+    Array.from(container.querySelectorAll('[role="alert"]'), (node) => node.textContent);
+  const notice = "An agent is finishing its turn. Send your message again.";
+  try {
+    render(turn);
+    await send();
+    expect(errors()).toEqual([notice]);
+    render({ ...turn, state: "finalizing" });
+    expect(container.querySelector('[data-testid="arena-decision-bar"]')).not.toBeNull();
+    expect(errors()).toEqual([notice]);
+    render({ ...turn, state: "awaiting_vote" });
+    expect(errors()).toEqual([notice]);
+    await send();
+    expect(errors()).toEqual([]);
+    render(turn);
+    await send();
+    expect(errors()).toEqual([notice]);
+    render({ ...turn, id: "turn-2" });
+    expect(errors()).toEqual([]);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  }
+});
 
 describe("battle action banner", () => {
   it.each(["battle_follow_up_limit", "battle_spend_limit"])(

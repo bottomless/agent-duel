@@ -21,6 +21,7 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { usePaneFocus } from "@/panels/pane-context";
 import { create } from "zustand";
@@ -746,11 +747,13 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   serverId,
   agentId,
   snapshot,
+  replyError,
   onHeightChange,
 }: {
   serverId: string;
   agentId: string;
   snapshot: ArenaSnapshot;
+  replyError?: ComposerSendErrorStore;
   onHeightChange: (height: number) => void;
 }) {
   const { t } = useTranslation();
@@ -784,6 +787,7 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
+        {replyError ? <ComposerSendError store={replyError} /> : null}
         {limitMessage ? (
           <Text accessibilityRole="alert" style={styles.status}>
             {limitMessage}

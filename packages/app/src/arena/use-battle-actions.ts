@@ -34,9 +34,8 @@ function sideLabel(side: ArenaSide): string {
 }
 
 /**
- * The failed battle action this turn's card reports. A reply's failure shows once, under the
- * composer it was sent from, which gets the draft back to send again; a reply past a battle limit
- * shows only the limit's notice.
+ * The composer slot owns reply errors, even while the decision bar replaces the input.
+ * A reply past a battle limit shows only the limit notice.
  */
 function battleActionError(
   feedback: ReturnType<typeof useArenaTurnFeedback>,
