@@ -126,6 +126,9 @@ export const ru: TranslationResources = {
     battleFollowUpLimit:
       "Лимит дополнительных запросов в битвах исчерпан. Проголосуйте, чтобы продолжить чат.",
     actionFailed: "Действие битвы не выполнено",
+    requestFailed: "Agent Duel не смог выполнить этот запрос. Попробуйте ещё раз.",
+    serverUnreachable:
+      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
     trunkUnavailable: "Основная ветка недоступна",
     fewerFiles: "Показать меньше файлов",
     working: "работает",
@@ -2111,8 +2114,6 @@ export const ru: TranslationResources = {
   },
   battleStart: {
     failed: "Не удалось начать битву. Попробуйте ещё раз.",
-    unreachable:
-      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
   },
   battleRepository: {
     title: "Agent Duel нужен коммит",

@@ -370,8 +370,9 @@ contestant model, so the runtime proxy logs its text and replaces it with fixed 
 a mark. The request whose own error has that mark fails with `arena_control_plane_failed`; a
 failure elsewhere at the same time does not change it. An assignment request that got no answer at
 all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
-`control_plane_unreachable`, so a battle start says to check the connection or VPN. The comparison and metadata routes fail
-with their status only. Every other refusal reaches the app in its own words.
+`control_plane_unreachable`, so a battle start or a follow-up says to check the connection or VPN.
+The comparison and metadata routes fail with their status only. Every other refusal reaches the app
+in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the
 daemon answers a contestant's 401 as "Waiting for network" and checks again after a backoff

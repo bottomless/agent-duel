@@ -122,6 +122,8 @@ export const zhCN: TranslationResources = {
     battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
     battleFollowUpLimit: "对战追问额度已用完。请投票后继续对话。",
     actionFailed: "对战操作失败",
+    requestFailed: "Agent Duel 无法完成此请求。请重试。",
+    serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
     trunkUnavailable: "主干不可用",
     fewerFiles: "显示更少文件",
     working: "工作中",
@@ -2045,7 +2047,6 @@ export const zhCN: TranslationResources = {
   },
   battleStart: {
     failed: "无法开始对战。请重试。",
-    unreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
   },
   battleRepository: {
     title: "Agent Duel 需要一个提交",

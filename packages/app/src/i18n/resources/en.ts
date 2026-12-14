@@ -121,6 +121,9 @@ export const en = {
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit: "You’ve used your battle follow-up allowance. Vote to continue the chat.",
     actionFailed: "Battle action failed",
+    requestFailed: "Agent Duel could not complete this request. Try again.",
+    serverUnreachable:
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",
     working: "working",
@@ -2095,8 +2098,6 @@ export const en = {
   },
   battleStart: {
     failed: "The battle could not start. Try again.",
-    unreachable:
-      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
   },
   battleRepository: {
     title: "Agent Duel needs a commit",

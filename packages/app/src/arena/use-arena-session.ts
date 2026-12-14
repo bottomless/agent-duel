@@ -36,7 +36,7 @@ import {
   requestAccountSessionCheck,
 } from "@/accounts/session-rejected";
 import { arenaRunAccountWait } from "./run-stats";
-import { neutralBattleStartError } from "./battle-start-error";
+import { neutralBattleActionError, neutralBattleStartError } from "./request-error";
 import { encodeArenaPromptAttachments } from "./prompt-attachments";
 import { arenaSteerRefusalOr } from "./steer-refusal";
 import { battleLimitRefusalOr } from "./limit-refusal";
@@ -297,10 +297,12 @@ export function useArenaTurnPending(serverId: string, agentId: string): boolean 
 /** A failed battle action as its callers get it, with the refusals the app words itself. */
 export function arenaTurnActionError(action: ArenaTurnAction, error: unknown): unknown {
   const sized = arenaSizeErrorOr(error);
-  return noticeAccountSessionRejection(
-    action.kind === "reply"
-      ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
-      : sized,
+  return neutralBattleActionError(
+    noticeAccountSessionRejection(
+      action.kind === "reply"
+        ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
+        : sized,
+    ),
   );
 }
 

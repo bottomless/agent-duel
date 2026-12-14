@@ -474,7 +474,9 @@ navigation and app restarts: a retained draft must not silently acquire a differ
 The placeholder names the target
 and the verb (`Steer Agent A`, `Ask both a follow-up before choosing`) and the send button carries
 the verb. If the selected target stops being valid, keep the draft, clear the selection, and
-require another pick instead of rerouting it. Prompts and replies carry attachments (see
+require another pick instead of rerouting it. A reply that fails shows its error once, under the
+composer, where the draft comes back to send again; the battle's "Battle action failed" banner is
+for its other actions. Prompts and replies carry attachments (see
 **Attachments** under [A turn](#a-turn)). While a battle is unresolved, send saved inline review
 comments through the composer chip and its Both, A and B targets. Changes offers no direct
 Send feedback action until resolution: a canonical chat send cannot reach the contestants.

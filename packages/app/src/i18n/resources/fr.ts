@@ -133,6 +133,9 @@ export const fr: TranslationResources = {
     battleFollowUpLimit:
       "Votre budget de relance des batailles est épuisé. Votez pour continuer la discussion.",
     actionFailed: "Échec de l’action de bataille",
+    requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
+    serverUnreachable:
+      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",
@@ -2145,8 +2148,6 @@ export const fr: TranslationResources = {
   },
   battleStart: {
     failed: "Le duel n'a pas pu démarrer. Réessayez.",
-    unreachable:
-      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
   },
   battleRepository: {
     title: "Agent Duel a besoin d'un commit",

@@ -2,6 +2,7 @@ import React, { act, useCallback } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
+import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ToastApi } from "@/components/toast-host";
 import { ToastApiProvider } from "@/contexts/toast-api-context";
@@ -12,6 +13,7 @@ import {
   selectActiveConfirmDialog,
   useConfirmDialogStore,
 } from "@/utils/confirm-dialog";
+import { toErrorMessage } from "@/utils/error-messages";
 import {
   arenaTurnActionError,
   arenaTurnMutationKey,
@@ -68,73 +70,113 @@ function runningTurn(): Turn {
   };
 }
 
-/** The daemon client's error for a reply the engine refused with `code`: the code beside the text. */
-function replyRefused(code: string) {
-  const text =
-    code === "handler_error"
-      ? "Request failed: Arena reply target is unavailable"
-      : "Vote to continue the chat.";
-  return Object.assign(new Error(`${text} code=${code}`), { code });
+const REPLY: ArenaTurnAction = {
+  kind: "reply",
+  turnId: "turn-1",
+  prompt: "One more question",
+  target: "both",
+};
+const VOTE: ArenaTurnAction = { kind: "vote", turnId: "turn-1", vote: "a" };
+
+/** The daemon client's error for a battle request the daemon refused with `code`. */
+function refused(action: ArenaTurnAction, code: string, text: string) {
+  return new DaemonRpcError({
+    requestId: "request-1",
+    error: text,
+    requestType: `arena.turn.${action.kind}.request`,
+    code,
+  });
 }
 
-function ReplyBanner({ code }: { code: string }) {
+/**
+ * One battle action that fails with `error`, through the battle action mutation's own error
+ * mapping, without a daemon to send it. Shows the battle's banner and the text its caller gets: the
+ * composer shows a failed reply's, and the decision row's toast a failed vote's.
+ */
+function FailedAction({ action, error }: { action: ArenaTurnAction; error: Error }) {
   const actions = useArenaBattleActions("server", "agent", runningTurn());
-  // The battle action mutation's own error mapping, without a daemon to send it.
-  const reply = useMutation({
+  const mutation = useMutation({
     mutationKey: arenaTurnMutationKey("server", "agent"),
-    mutationFn: async (action: ArenaTurnAction) => {
-      throw arenaTurnActionError(action, replyRefused(code));
+    mutationFn: async (variables: ArenaTurnAction) => {
+      throw arenaTurnActionError(variables, error);
     },
   });
-  const { mutate } = reply;
-  const send = useCallback(
-    () => mutate({ kind: "reply", turnId: "turn-1", prompt: "One more question", target: "both" }),
-    [mutate],
-  );
+  const { mutate } = mutation;
+  const send = useCallback(() => mutate(action), [action, mutate]);
   return (
     <>
       <button type="button" onClick={send}>
-        Reply
+        Send
       </button>
-      <p>{reply.isError ? (actions.actionError ?? "no banner") : "pending"}</p>
+      <p data-testid="banner">
+        {mutation.isError ? (actions.actionError ?? "no banner") : "pending"}
+      </p>
+      <p data-testid="caller-error">{mutation.error ? toErrorMessage(mutation.error) : ""}</p>
     </>
   );
 }
 
+async function failAction(action: ArenaTurnAction, error: Error) {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+  const queryClient = new QueryClient();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  try {
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={toast}>
+            <FailedAction action={action} error={error} />
+          </ToastApiProvider>
+        </QueryClientProvider>,
+      ),
+    );
+    await act(async () => container.querySelector("button")!.click());
+    return {
+      banner: container.querySelector('[data-testid="banner"]')!.textContent,
+      callerError: container.querySelector('[data-testid="caller-error"]')!.textContent,
+    };
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  }
+}
+
+const UNREACHABLE =
+  "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.";
+const CONTROL_PLANE_FAILED = "Agent Duel could not complete this request. Try again.";
+
 describe("battle action banner", () => {
+  it.each(["battle_follow_up_limit", "battle_spend_limit"])(
+    "shows nothing for a reply refused by %s",
+    async (code) => {
+      const shown = await failAction(REPLY, refused(REPLY, code, "Vote to continue the chat."));
+      expect(shown.banner).toBe("no banner");
+    },
+  );
+
   it.each([
-    ["shows nothing for a reply refused by a battle limit", "battle_follow_up_limit", "no banner"],
-    [
-      "shows nothing for a reply refused by the per-battle limit",
-      "battle_spend_limit",
-      "no banner",
-    ],
-    ["shows a reply that failed", "handler_error", "Arena reply target is unavailable"],
-  ])("%s", async (_name, code, banner) => {
-    vi.stubGlobal("React", React);
-    await i18n.changeLanguage("en");
-    const queryClient = new QueryClient();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    try {
-      act(() =>
-        root.render(
-          <QueryClientProvider client={queryClient}>
-            <ToastApiProvider api={toast}>
-              <ReplyBanner code={code} />
-            </ToastApiProvider>
-          </QueryClientProvider>,
-        ),
-      );
-      await act(async () => container.querySelector("button")!.click());
-      expect(container.querySelector("p")!.textContent).toContain(banner);
-    } finally {
-      act(() => root.unmount());
-      container.remove();
-      queryClient.clear();
-      vi.unstubAllGlobals();
-    }
+    ["a failed request", "handler_error", "Request failed: Arena reply target is unavailable"],
+    ["a control-plane failure", "arena_control_plane_failed", CONTROL_PLANE_FAILED],
+    ["no answer from the server", "control_plane_unreachable", UNREACHABLE],
+  ])(
+    "keeps a reply that failed on %s out of the banner, and gives its sender the text without the request details",
+    async (_name, code, text) => {
+      const shown = await failAction(REPLY, refused(REPLY, code, text));
+      expect(shown).toEqual({ banner: "no banner", callerError: text });
+    },
+  );
+
+  it("shows a vote that failed on a control-plane failure, without the request details", async () => {
+    const shown = await failAction(
+      VOTE,
+      refused(VOTE, "arena_control_plane_failed", CONTROL_PLANE_FAILED),
+    );
+    expect(shown).toEqual({ banner: CONTROL_PLANE_FAILED, callerError: CONTROL_PLANE_FAILED });
   });
 });
 

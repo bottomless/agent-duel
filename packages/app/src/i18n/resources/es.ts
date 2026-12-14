@@ -131,6 +131,9 @@ export const es: TranslationResources = {
     battleFollowUpLimit:
       "Has agotado el saldo para mensajes de seguimiento en batallas. Vota para continuar el chat.",
     actionFailed: "Falló la acción de batalla",
+    requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
+    serverUnreachable:
+      "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",
     working: "trabajando",
@@ -2137,8 +2140,6 @@ export const es: TranslationResources = {
   },
   battleStart: {
     failed: "No se pudo iniciar la batalla. Inténtalo de nuevo.",
-    unreachable:
-      "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
   },
   battleRepository: {
     title: "Agent Duel necesita un commit",
