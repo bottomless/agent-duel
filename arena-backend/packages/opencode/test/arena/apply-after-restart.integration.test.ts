@@ -923,51 +923,77 @@ test("an archive that fails keeps the winner and the cleanup's tries", async () 
   }
 }, 60_000)
 
-// Recovery puts back what the developer had when a quit cut an apply off, from the snapshot the apply
-// took first. Archive took a chat whose recovery failed as it was, so a half-applied winner stayed in
-// the checkout and the developer's own changes stayed in the snapshot.
-test("archive of a chat that cannot recover puts back a checkout an apply was cut off in", async () => {
+/**
+ * A chat of `root` whose apply a quit cut off and whose recovery fails: the winner (a commit that
+ * adds `winner.txt`) half written, the developer's `notes.txt` only in the apply's snapshot.
+ */
+async function seedCutOffApply(store: Store, root: string, dataDir: string) {
+  const chatID = await openChat(root, "Cut off mid-apply")
+  const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+  const turnID = await seedTurn(store, root, chatID, "applying")
+  const blob = path.join(dataDir, "winner-blob")
+  await writeFile(blob, "half applied\n")
+  const winnerIndex = path.join(dataDir, "winner-index")
+  const inWinner = { ...process.env, GIT_INDEX_FILE: winnerIndex }
+  await $`git read-tree HEAD`.cwd(root).env(inWinner).quiet()
+  const winnerBlob = (await $`git hash-object -w ${blob}`.cwd(root).text()).trim()
+  await $`git update-index --add --cacheinfo 100644,${winnerBlob},winner.txt`.cwd(root).env(inWinner).quiet()
+  const winnerTree = (await $`git write-tree`.cwd(root).env(inWinner).text()).trim()
+  const winnerCommit = (await $`git commit-tree ${winnerTree} -p ${head} -m winner`.cwd(root).text()).trim()
+  // Its winner's transcript was never archived and its session is gone, so recovery fails.
+  await seedRun(store, turnID, "a", path.join(poolOf(root, chatID), "a"), head, {
+    finalCommit: winnerCommit,
+    archiveComplete: false,
+    transcriptArchiveID: undefined,
+    worktreeRemovedAt: new Date(),
+  })
+  // The apply's snapshot of the developer's changes, then the checkout as the quit left it.
+  await writeFile(path.join(root, "notes.txt"), "developer notes\n")
+  const index = path.join(dataDir, "snapshot-index")
+  await $`git read-tree HEAD`
+    .cwd(root)
+    .env({ ...process.env, GIT_INDEX_FILE: index })
+    .quiet()
+  await $`git add -A`
+    .cwd(root)
+    .env({ ...process.env, GIT_INDEX_FILE: index })
+    .quiet()
+  const working = (
+    await $`git write-tree`
+      .cwd(root)
+      .env({ ...process.env, GIT_INDEX_FILE: index })
+      .text()
+  ).trim()
+  const indexTree = (await $`git write-tree`.cwd(root).text()).trim()
+  const safetyRef = `${refRoot((await store.turn(turnID))!)}/public-safety`
+  const safety = (await $`git commit-tree ${working} -p ${head} -m safety`.cwd(root).text()).trim()
+  const indexSnapshot = (await $`git commit-tree ${indexTree} -p ${head} -m index`.cwd(root).text()).trim()
+  await $`git update-ref ${safetyRef} ${safety}`.cwd(root).quiet()
+  await $`git update-ref ${safetyRef}-index ${indexSnapshot}`.cwd(root).quiet()
+  await rm(path.join(root, "notes.txt"))
+  await writeFile(path.join(root, "winner.txt"), "half applied\n")
+  return { chatID, safetyRef }
+}
+
+/** Restart onto the chat `seedCutOffApply` left, open it (recovery fails), then archive it after `meanwhile`. */
+async function archiveAfterFailedRecovery(meanwhile: (root: string, safetyRef: string) => Promise<void>) {
   const root = await repository()
+  await writeFile(path.join(root, "app.txt"), "app\n")
+  await $`git add app.txt`.cwd(root).quiet()
+  await $`git commit -m "test: a tracked file"`.cwd(root).quiet()
   const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
   let store = await connectLocalStore({ directory: dataDir })
   const router = installOpenRouterStub()
   process.env.OPENCODE_ARENA = "1"
   setStoreForTest(store)
+  const cleanup = async () => {
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
   try {
-    const chatID = await openChat(root, "Cut off mid-apply")
-    const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
-    const turnID = await seedTurn(store, root, chatID, "applying")
-    // Its winner's transcript was never archived and its session is gone, so recovery fails.
-    await seedRun(store, turnID, "a", path.join(poolOf(root, chatID), "a"), head, {
-      archiveComplete: false,
-      transcriptArchiveID: undefined,
-      worktreeRemovedAt: new Date(),
-    })
-    // The apply's snapshot of the developer's changes, then the checkout as the quit left it.
-    await writeFile(path.join(root, "notes.txt"), "developer notes\n")
-    const index = path.join(dataDir, "snapshot-index")
-    await $`git read-tree HEAD`
-      .cwd(root)
-      .env({ ...process.env, GIT_INDEX_FILE: index })
-      .quiet()
-    await $`git add -A`
-      .cwd(root)
-      .env({ ...process.env, GIT_INDEX_FILE: index })
-      .quiet()
-    const working = (
-      await $`git write-tree`
-        .cwd(root)
-        .env({ ...process.env, GIT_INDEX_FILE: index })
-        .text()
-    ).trim()
-    const indexTree = (await $`git write-tree`.cwd(root).text()).trim()
-    const safetyRef = `${refRoot((await store.turn(turnID))!)}/public-safety`
-    const safety = (await $`git commit-tree ${working} -p ${head} -m safety`.cwd(root).text()).trim()
-    const indexSnapshot = (await $`git commit-tree ${indexTree} -p ${head} -m index`.cwd(root).text()).trim()
-    await $`git update-ref ${safetyRef} ${safety}`.cwd(root).quiet()
-    await $`git update-ref ${safetyRef}-index ${indexSnapshot}`.cwd(root).quiet()
-    await rm(path.join(root, "notes.txt"))
-    await writeFile(path.join(root, "winner.txt"), "half applied\n")
+    const { chatID, safetyRef } = await seedCutOffApply(store, root, dataDir)
     await store.close()
 
     store = await connectLocalStore({ directory: dataDir })
@@ -975,6 +1001,7 @@ test("archive of a chat that cannot recover puts back a checkout an apply was cu
     const opened = await arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers })
     expect(await opened.text()).toContain(`Arena startup recovery failed for chat ${chatID}`)
     expect(await exists(path.join(root, "winner.txt"))).toBe(true)
+    await meanwhile(root, safetyRef)
 
     const { canonicalSessionID } = (await store.chat(chatID))!
     const archived = await arenaRequest(inProject(`/arena/sessions/${canonicalSessionID}/archive`, root), {
@@ -982,15 +1009,125 @@ test("archive of a chat that cannot recover puts back a checkout an apply was cu
       headers,
       body: "{}",
     })
+    const ref = await $`git show-ref --verify --quiet ${safetyRef}`.cwd(root).nothrow().quiet()
+    const held = await $`git show-ref --verify --quiet ${safetyRef}-later-edits`.cwd(root).nothrow().quiet()
+    return {
+      root,
+      archived,
+      status: (await store.chat(chatID))?.status,
+      safetyKept: ref.exitCode === 0,
+      heldKept: held.exitCode === 0,
+      cleanup,
+    }
+  } catch (cause) {
+    await cleanup()
+    throw cause
+  }
+}
+
+// Recovery puts back what the developer had when a quit cut an apply off, from the snapshot the apply
+// took first. Archive took a chat whose recovery failed as it was, so a half-applied winner stayed in
+// the checkout and the developer's own changes stayed in the snapshot.
+test("archive of a chat that cannot recover puts back a checkout an apply was cut off in", async () => {
+  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async () => {})
+  try {
     expect(archived.ok).toBe(true)
-    expect((await store.chat(chatID))?.status).toBe("archived")
+    expect(status).toBe("archived")
     expect(await exists(path.join(root, "winner.txt"))).toBe(false)
     expect(await readFile(path.join(root, "notes.txt"), "utf8")).toBe("developer notes\n")
-    expect((await $`git show-ref --verify --quiet ${safetyRef}`.cwd(root).nothrow().quiet()).exitCode).toBe(1)
+    expect(safetyKept).toBe(false)
   } finally {
-    router.restore()
-    await store.close()
-    await rm(root, { recursive: true, force: true })
-    await rm(dataDir, { recursive: true, force: true })
+    await cleanup()
+  }
+}, 60_000)
+
+// Putting the snapshot back reset the checkout and cleaned it first, so what the developer changed
+// after the apply was cut off (an edit, a new file) went too, and the archive still succeeded.
+test("archive that puts back a cut-off apply keeps what the developer changed since", async () => {
+  const { root, archived, status, safetyKept, heldKept, cleanup } = await archiveAfterFailedRecovery(async (root) => {
+    await writeFile(path.join(root, "app.txt"), "app, edited after\n")
+    await writeFile(path.join(root, "later.txt"), "new after\n")
+  })
+  try {
+    expect(archived.ok).toBe(true)
+    expect(status).toBe("archived")
+    expect(await exists(path.join(root, "winner.txt"))).toBe(false)
+    expect(await readFile(path.join(root, "notes.txt"), "utf8")).toBe("developer notes\n")
+    expect(await readFile(path.join(root, "app.txt"), "utf8")).toBe("app, edited after\n")
+    expect(await readFile(path.join(root, "later.txt"), "utf8")).toBe("new after\n")
+    expect(safetyKept).toBe(false)
+    expect(heldKept).toBe(false)
+  } finally {
+    await cleanup()
+  }
+}, 60_000)
+
+// Keeping the developer's later version of a file they had also changed before the apply would lose
+// the snapshot's, and putting the snapshot's back would lose theirs, so nothing is put back.
+test("archive of a cut-off apply fails and changes nothing when a file changed both before it and after", async () => {
+  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root) => {
+    await writeFile(path.join(root, "notes.txt"), "notes written again after\n")
+    await writeFile(path.join(root, "later.txt"), "new after\n")
+  })
+  try {
+    expect(archived.ok).toBe(false)
+    expect(await archived.text()).toContain("notes.txt")
+    expect(status).not.toBe("archived")
+    expect(await readFile(path.join(root, "notes.txt"), "utf8")).toBe("notes written again after\n")
+    expect(await readFile(path.join(root, "winner.txt"), "utf8")).toBe("half applied\n")
+    expect(await readFile(path.join(root, "later.txt"), "utf8")).toBe("new after\n")
+    expect(safetyKept).toBe(true)
+  } finally {
+    await cleanup()
+  }
+}, 60_000)
+
+/** What a try that stopped halfway held of the developer's later edits: `later.txt` with `content`. */
+async function holdLaterEdit(root: string, safetyRef: string, content: string) {
+  const blob = (await $`git hash-object -w --stdin < ${new Response(content)}`.cwd(root).text()).trim()
+  const index = path.join(root, ".git", "held-index")
+  const inHeld = { ...process.env, GIT_INDEX_FILE: index }
+  await $`git update-index --add --cacheinfo 100644,${blob},later.txt`.cwd(root).env(inHeld).quiet()
+  const tree = (await $`git write-tree`.cwd(root).env(inHeld).text()).trim()
+  await rm(index)
+  const commit = (await $`git commit-tree ${tree} -m held`.cwd(root).text()).trim()
+  await $`git update-ref ${safetyRef}-later-edits ${commit}`.cwd(root).quiet()
+}
+
+// A try that held the developer's later edits and stopped once the checkout was reset left them only
+// under its ref, and the next try put the snapshot back without them.
+test("archive puts back the later edits a try held before it stopped halfway", async () => {
+  const { root, archived, status, heldKept, cleanup } = await archiveAfterFailedRecovery((root, safetyRef) =>
+    holdLaterEdit(root, safetyRef, "new after\n"),
+  )
+  try {
+    expect(archived.ok).toBe(true)
+    expect(status).toBe("archived")
+    expect(await readFile(path.join(root, "later.txt"), "utf8")).toBe("new after\n")
+    expect(await exists(path.join(root, "winner.txt"))).toBe(false)
+    expect(await readFile(path.join(root, "notes.txt"), "utf8")).toBe("developer notes\n")
+    expect(heldKept).toBe(false)
+  } finally {
+    await cleanup()
+  }
+}, 60_000)
+
+// A try that held the edits and stopped before it reset the checkout leaves them there, and the
+// developer can edit again before the next try, whose held copy is then the older one.
+test("archive keeps edits made since a try held older ones", async () => {
+  const { root, archived, status, heldKept, cleanup } = await archiveAfterFailedRecovery(async (root, safetyRef) => {
+    await holdLaterEdit(root, safetyRef, "older\n")
+    await writeFile(path.join(root, "later.txt"), "newer\n")
+    await writeFile(path.join(root, "another.txt"), "another\n")
+  })
+  try {
+    expect(archived.ok).toBe(true)
+    expect(status).toBe("archived")
+    expect(await readFile(path.join(root, "later.txt"), "utf8")).toBe("newer\n")
+    expect(await readFile(path.join(root, "another.txt"), "utf8")).toBe("another\n")
+    expect(await exists(path.join(root, "winner.txt"))).toBe(false)
+    expect(heldKept).toBe(false)
+  } finally {
+    await cleanup()
   }
 }, 60_000)

@@ -177,6 +177,7 @@ import {
   type RefWrite,
   PublicEditsAtRiskError,
   recoverFailedPromotion,
+  recoverFailedPromotionKeepingLaterEdits,
   removeRef,
   repositoryKey,
   requireBattleGit,
@@ -13817,12 +13818,13 @@ export const layer: Layer.Layer<
       withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         withGit(
-          recoverFailedPromotion({
+          recoverFailedPromotionKeepingLaterEdits({
             canonical: chat.repository.root,
             safetyRef: `${refRoot(turn)}/public-safety`,
             expectedBranch: chat.arenaBranch,
             expectedDetached: chat.canonicalCheckout?.detached,
             ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+            ...(winner?.finalCommit ? { resultCommit: winner.finalCommit } : {}),
           }),
         ),
       ).pipe(Effect.mapError(error))
