@@ -4,6 +4,13 @@ import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
 import { ResearchUploader } from "./research"
+import { MigrationWorkers } from "./research-snapshot/migration-workers"
+import { HistoricalBackfill } from "./research-snapshot/historical-backfill"
+import { historicalInputsAdapter } from "./research-snapshot/historical-inputs"
+import { SnapshotCollector } from "./research-snapshot/collector"
+import { SnapshotInputs } from "./research-snapshot/inputs"
+import { readSnapshotSettings } from "./research-snapshot/policy"
+import { SnapshotTransfer } from "./research-snapshot/transfer"
 import { arenaCredentials, type ArenaCredentials } from "./credentials"
 import { createArenaBackend, type ArenaBackend } from "./backend"
 import { idleSession, KeepAlive } from "./keep-alive"
@@ -82,23 +89,92 @@ export function shellLedgerDirectory() {
   return join(arenaDirectory(), "engine-shells")
 }
 
+let inputs: SnapshotInputs | undefined
+
+/**
+ * Freezes and records what the research snapshots hold beyond Git: undefined unless this engine
+ * collects them (hosted, with the local store open).
+ */
+export function snapshotInputs() {
+  return inputs
+}
+
+export function setSnapshotInputsForTest(next: SnapshotInputs | undefined) {
+  inputs = next
+}
+
 async function openLocalStore() {
   const { connectLocalStore } = await import("./local-store")
   let uploader: ResearchUploader | undefined
+  let collector: SnapshotCollector | undefined
   let backfill: Promise<void> | undefined
+  let historical: HistoricalBackfill | undefined
+  const historicalProgress = new EventTarget()
+  let historicalRevision = 0
   const backfillController = new AbortController()
   const directory = arenaDirectory()
   const credentials = arenaCredentials()
+  const snapshotDirectory = join(directory, "research-snapshots")
   const local = await connectLocalStore({
     directory,
     researchPartition: credentials?.mode === "hosted" ? credentials.researchPartition : undefined,
-    onMutation: () => uploader?.wake(),
+    ...(credentials?.mode === "hosted"
+      ? {
+          researchSnapshots: {
+            partition: credentials.researchPartition,
+            accountID: credentials.researchAccountID,
+            destination: credentials.controlPlaneUrl,
+          },
+        }
+      : {}),
+    onMutation: () => {
+      uploader?.wake()
+      collector?.wake()
+    },
     onClose: async () => {
       backfillController.abort()
+      // A freeze still running ends on its own; its admission fails quietly against the closed store.
+      inputs = undefined
+      await collector?.close()
       await uploader?.close()
       await backfill
     },
   })
+  if (credentials?.mode === "hosted" && local.snapshotJobs) {
+    const transfer = new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token })
+    const migrationWorkers = local.historicalWorklist ? new MigrationWorkers(snapshotDirectory) : undefined
+    collector = new SnapshotCollector({
+      migrationWorkers,
+      jobs: local.snapshotJobs,
+      transfer,
+      sourceID: local.sourceID,
+      directory: snapshotDirectory,
+      warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
+      historicalProgress: () => { historicalRevision++; historicalProgress.dispatchEvent(new Event("progress")) },
+      recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
+    })
+    const wake = collector.wake.bind(collector)
+    const settings = () => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))
+    const inputRootsFor = (checkout: string) => settings()?.inputRootsFor(checkout) ?? []
+    if (local.historicalWorklist && migrationWorkers) {
+      historical = new HistoricalBackfill({
+        migration: { workers: migrationWorkers, packageTurn: collector.packageHistoricalTurn.bind(collector) },
+        worklist: local.historicalWorklist, jobs: local.snapshotJobs, transfer, directory: snapshotDirectory, wake,
+        inputs: historicalInputsAdapter({ sourceID: local.sourceID, transfer, inputRootsFor, attachmentRoots: [join(directory, "..", "uploads")] }),
+        async deniedPathsFor(checkout) {
+          const current = settings()
+          const policy = await transfer.policy()
+          return current && policy.enabled && policy.limits ? [...(policy.deniedPaths ?? []), ...current.deniedPathsFor(checkout)] : undefined
+        },
+      })
+    }
+    inputs = new SnapshotInputs({
+      directory: snapshotDirectory,
+      jobs: local.snapshotJobs,
+      wake,
+      inputRoots: inputRootsFor,
+    })
+  } else inputs = undefined
   // Research is the hosted product's data; a BYOK build keeps everything local.
   if (credentials?.mode === "hosted") {
     if (!local.researchQueue) throw new Error("Hosted research queue is unavailable")
@@ -115,24 +191,32 @@ async function openLocalStore() {
     backfill = (async () => {
       const signal = backfillController.signal
       let retryUnavailable = true
+      let documentsDone = false
+      let snapshotsDone = false
       while (!signal.aborted) {
+        const revision = historicalRevision
         try {
-          if (await local.backfillResearch(accountID, signal, { retryUnavailable })) return
+          documentsDone ||= await local.backfillResearch(accountID, signal, { retryUnavailable })
+          if (historical && (!snapshotsDone || local.snapshotJobs?.historicalBacklog())) {
+            snapshotsDone = await historical.run(signal) === "done"
+          }
+          if (documentsDone && !historical) return
         } catch {
           console.warn("[arena-research] Historical backfill pending; will retry")
         } finally {
           retryUnavailable = false
         }
         if (signal.aborted) return
+        if (historicalRevision !== revision) continue
         await new Promise<void>((resolve) => {
           const stop = () => {
             clearTimeout(timer)
+            signal.removeEventListener("abort", stop)
+            historicalProgress.removeEventListener("progress", stop)
             resolve()
           }
-          const timer = setTimeout(() => {
-            signal.removeEventListener("abort", stop)
-            resolve()
-          }, 60_000)
+          const timer = setTimeout(stop, 60_000)
+          historicalProgress.addEventListener("progress", stop, { once: true })
           timer.unref()
           signal.addEventListener("abort", stop, { once: true })
         })
