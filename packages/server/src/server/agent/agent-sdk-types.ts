@@ -859,6 +859,7 @@ export interface AgentSession {
       prompt: string,
       target: "a" | "b" | "both",
       attachments?: readonly ArenaPromptAttachment[],
+      replyID?: string,
     ): Promise<ArenaSnapshot>;
     interruptSteer(runId: string, messageId: string): Promise<ArenaSnapshot>;
     discardSteer(runId: string, messageIds: string[]): Promise<ArenaSnapshot>;

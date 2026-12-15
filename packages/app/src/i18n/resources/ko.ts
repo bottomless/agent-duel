@@ -109,6 +109,8 @@ export const ko: TranslationResources = {
     promptAttachments:
       "첨부 파일이 있던 프롬프트입니다. 작성창에서 첨부 파일과 함께 다시 보내세요.",
     couldntStart: "배틀을 시작하지 못했습니다",
+    diskFullDuringSetup:
+      "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
       "어느 에이전트도 실행되지 않아 둘 다 공개되지 않습니다. 프로젝트는 변경되지 않았습니다.",
     tryAgain: "다시 시도",
@@ -124,8 +126,12 @@ export const ko: TranslationResources = {
     voteToContinue: "계속하려면 투표하세요",
     reviewAnswers: "답변 검토",
     battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
-    battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
+    battleFollowUpLimit:
+      "배틀 후속 질문 한도를 모두 사용했습니다. 투표하고 이 채팅을 계속할 수 있습니다.",
     actionFailed: "배틀 작업 실패",
+    requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
+    serverUnreachable:
+      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",
@@ -218,6 +224,7 @@ export const ko: TranslationResources = {
     noChanges: "변경 사항 없음",
     retrying: "다시 시도 중…",
     retry: "다시 시도",
+    waitingTerms: "약관 동의 대기 중",
     waitingSignIn: "로그인 대기 중",
     waitingNetwork: "네트워크 대기 중",
     continuingLimit: "응답 한도 이후 계속 진행 중",
@@ -374,6 +381,7 @@ export const ko: TranslationResources = {
     startingPreview: "{{agent}} 미리 보기 시작 중",
     showDiff: "{{file}}의 차이 보기",
     hideDiff: "{{file}}의 차이 숨기기",
+    showChange: "{{file}}의 변경 보기",
     expandTransition: "환경 전환 세부 정보 펼치기",
     collapseTransition: "환경 전환 세부 정보 접기",
     choseModel: "{{model}} 선택 (에이전트 {{side}})",

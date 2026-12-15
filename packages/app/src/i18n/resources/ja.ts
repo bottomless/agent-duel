@@ -109,6 +109,8 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    diskFullDuringSetup:
+      "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
       "どちらも実行されなかったため、両モデルは非公開のままです。プロジェクトに変更はありません。",
     tryAgain: "再試行",
@@ -125,8 +127,11 @@ export const ja: TranslationResources = {
     reviewAnswers: "回答を確認",
     battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
-      "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
+      "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
     actionFailed: "バトル操作に失敗しました",
+    requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
+    serverUnreachable:
+      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",
@@ -220,6 +225,7 @@ export const ja: TranslationResources = {
     noChanges: "変更なし",
     retrying: "再試行中…",
     retry: "再試行",
+    waitingTerms: "利用規約への同意を待機中",
     waitingSignIn: "サインイン待ち",
     waitingNetwork: "ネットワーク待ち",
     continuingLimit: "応答上限後に続行中",
@@ -376,6 +382,7 @@ export const ja: TranslationResources = {
     startingPreview: "{{agent}}のプレビューを起動中",
     showDiff: "{{file}}の差分を表示",
     hideDiff: "{{file}}の差分を非表示",
+    showChange: "{{file}}の変更を表示",
     expandTransition: "環境切り替えの詳細を展開",
     collapseTransition: "環境切り替えの詳細を折りたたむ",
     choseModel: "{{model}}（エージェント{{side}}）を選択",

@@ -10,9 +10,11 @@ import { ArenaAttachments } from "./attachments"
 import { ArenaRuntime } from "./runtime"
 import {
   contentFilterMessage,
+  providerUnavailableMessage,
   paymentMessage,
   requestTooLargeMessage,
   SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
   singleAgentAllowanceMessage,
 } from "@agent-duel/arena-service/request-error"
 import { ARENA_OFFLINE_MESSAGE } from "@/session/retry"
@@ -317,6 +319,7 @@ function contains(value: unknown, blocked: ReadonlySet<string>): boolean {
 const neutralMessages = new Set<unknown>([
   ArenaResponseRecovery.IDLE_EXHAUSTED,
   ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
+  providerUnavailableMessage,
   requestTooLargeMessage,
   singleAgentAllowanceMessage,
 ])
@@ -608,6 +611,7 @@ export function status(input: SessionStatusEvent.Info): SessionStatusEvent.Info 
       ArenaResponseRecovery.IDLE_RECOVERING,
       ARENA_OFFLINE_MESSAGE,
       SESSION_REJECTED_RETRY_MESSAGE,
+      TERMS_WAIT_MESSAGE,
     ].includes(input.message)
       ? input.message
       : retryMessage,

@@ -136,8 +136,10 @@ export function createGitMetadataGenerator(deps: {
       return { title: updateFilesMessage(fileCount), body: PULL_REQUEST_FALLBACK_BODY };
     },
 
-    // The branch goes on the checkout as it stands, so the chat's title and its uncommitted
-    // changes say what it holds. With neither there is nothing to name it from.
+    // The branch goes on the checkout as it stands, so its uncommitted changes say what it holds.
+    // The chat title is written once from the chat's first prompt and goes stale as the work
+    // moves on, so it only stands in when there are no changes. With neither there is nothing to
+    // name it from.
     async suggestBranchName(cwd, chatTitle) {
       let changes: string | null = null;
       try {
@@ -147,7 +149,7 @@ export function createGitMetadataGenerator(deps: {
         logger.warn({ err: error, cwd }, "Could not read changes for a branch name suggestion");
       }
       // The title goes in bare: a "Chat:" label made models put "chat" in the branch name.
-      const work = [chatTitle, changes].filter(Boolean).join("\n\n");
+      const work = changes ?? chatTitle;
       if (!work) {
         return null;
       }

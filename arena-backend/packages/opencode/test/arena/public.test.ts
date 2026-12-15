@@ -1,5 +1,5 @@
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
-import { requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
+import { conversationBlockedMessage, requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
 import { afterEach, describe, expect, test } from "bun:test"
 import { setArenaCredentials } from "../../src/arena/credentials"
 import type { ArenaActiveOperation } from "../../src/arena/operation-tracker"
@@ -344,6 +344,16 @@ describe("ArenaPublic", () => {
       expect(project(input).runs[0]?.error).toBe(ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED)
     },
   )
+
+  test.each([false, true])("explains a blocked conversation only after reveal, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    input.runs[0]!.runState = "error"
+    input.runs[0]!.error = `Contestant assistant error: ${JSON.stringify({
+      name: "APIError",
+      data: { statusCode: 400, message: conversationBlockedMessage, responseBody: "private provider detail" },
+    })}`
+    expect(project(input).runs[0]?.error).toBe(revealed ? conversationBlockedMessage : "Contestant run failed")
+  })
 
   test.each([false, true])("asks the voter to shorten a request no model call can take, revealed=%s", (revealed) => {
     const input = snapshot(revealed)

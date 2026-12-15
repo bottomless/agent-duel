@@ -48,6 +48,7 @@ import {
   CONTINUE_AFTER_INCOMPLETE_STREAM,
   abandonedAttempts,
   messagesToGraft,
+  unansweredLimitedReply,
   project,
 } from "../../src/arena/session-runtime/projection"
 import { ArenaEngineIdle } from "../../src/arena/engine-runtime/idle"
@@ -1565,6 +1566,48 @@ describe("Arena V2 abandoned attempts", () => {
     time: { created: time(4) },
   })
   const text = (value: string) => ({ type: "text" as const, text: value })
+
+  test("recovers a limited follow-up while retaining the prompt for any tool work", () => {
+    const opening = user("msg_a")
+    const followUp = { ...user("msg_b"), metadata: { arenaFollowUp: "turn" } }
+    const command = assistant("msg_c", {
+      finish: "tool-calls",
+      content: [
+        text("I will check the tests."),
+        {
+          type: "tool",
+          id: "call",
+          name: "bash",
+          state: { status: "completed", input: {}, content: [] },
+          time: { created: time(1), ran: time(1), completed: time(2) },
+        },
+      ],
+    })
+    const refused = assistant("msg_d", { content: [], error: cut })
+    const recover = (rows: SessionMessage.Info[]) => unansweredLimitedReply(rows, "turn", opening.id)
+    expect(recover([opening, followUp, command, refused])).toEqual({
+      replies: [{ text: followUp.text }],
+      omit: new Set([refused.id]),
+    })
+    expect(recover([opening, followUp, refused])).toEqual({
+      replies: [{ text: followUp.text }],
+      omit: new Set([followUp.id, refused.id]),
+    })
+    const second = {
+      ...user("msg_e"),
+      text: "And explain why.",
+      metadata: { arenaFollowUp: "turn", arenaReplyID: "second" },
+    }
+    expect(recover([opening, followUp, command, second, refused])).toEqual({
+      replies: [{ text: followUp.text }, { text: second.text, replyID: "second" }],
+      omit: new Set([second.id, refused.id]),
+    })
+    expect(recover([opening, followUp, assistant("msg_c"), second, refused])?.replies).toEqual([
+      { text: second.text, replyID: "second" },
+    ])
+    expect(recover([opening, followUp, assistant("msg_c"), refused])).toBeUndefined()
+    expect(recover([opening, refused])).toBeUndefined()
+  })
 
   test("finds every half answer and its continuation note after the run's prompt, and nothing else", () => {
     const ranTool: SessionMessage.Assistant["content"][number] = {

@@ -99,6 +99,7 @@ const FlatDraftRecordSchema = RawDraftInputSchema.extend({
 });
 const PersistedDraftRecordSchema = z.union([NestedDraftRecordSchema, FlatDraftRecordSchema]);
 export const PersistedDraftStoreSchema = z.strictObject({
+  restoredReplyTurns: z.record(z.string(), z.literal(true)).optional(),
   drafts: z.record(z.string(), PersistedDraftRecordSchema).optional(),
   createModalDraft: PersistedDraftRecordSchema.nullable().optional(),
 });
@@ -251,6 +252,7 @@ export async function migratePersistedState(
   return {
     // COMPAT(newWorkspaceDraftSingleton): migrated in v0.1.108; remove after 2027-01-13.
     drafts: migrateNewWorkspaceDraftKeys(nextDrafts),
+    ...(input.restoredReplyTurns && { restoredReplyTurns: input.restoredReplyTurns }),
     createModalDraft,
   };
 }

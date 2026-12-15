@@ -10,7 +10,6 @@ import {
   type ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useToast } from "@/contexts/toast-context";
-import { RefusalShownElsewhereError } from "@/composer/submit";
 import { confirmDialog, confirmDialogWithChoice } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
 import { DISCARD_WINNER_CONFIRMATION } from "./review";
@@ -35,8 +34,8 @@ function sideLabel(side: ArenaSide): string {
 }
 
 /**
- * The failed battle action this turn's card reports. A refusal shown elsewhere, such as a reply
- * past a battle limit, has its own notice.
+ * The composer slot owns reply errors, even while the decision bar replaces the input.
+ * A reply past a battle limit shows only the limit notice.
  */
 function battleActionError(
   feedback: ReturnType<typeof useArenaTurnFeedback>,
@@ -46,8 +45,7 @@ function battleActionError(
   const belongsToTurn = !turnCreatedAt || (feedback.submittedAt ?? 0) >= Date.parse(turnCreatedAt);
   if (!belongsToTurn) return null;
   const kind = feedback.action?.kind;
-  if (kind === "interrupt_steer" || kind === "discard_steer") return null;
-  if (feedback.error instanceof RefusalShownElsewhereError) return null;
+  if (kind === "reply" || kind === "interrupt_steer" || kind === "discard_steer") return null;
   return toErrorMessage(feedback.error);
 }
 

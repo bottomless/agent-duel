@@ -7,6 +7,9 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  providerUnavailableMessage,
+  conversationBlockedError,
+  readConversationBlocked,
   contentFilterRefusal,
   filteredStreamChunk,
   networkUnavailableError,
@@ -17,6 +20,8 @@ import {
   readNetworkUnavailable,
   readPaymentError,
   readSessionRejected,
+  readTermsRequired,
+  termsRequiredError,
   readSingleAgentAllowance,
   refusalUsage,
   retryableStreamError,
@@ -79,8 +84,14 @@ export type RequestMetadata = {
  */
 export class ArenaWaitError extends Error {
   override readonly name = "ArenaWaitError"
-  constructor(readonly wait: "network" | "sign-in") {
-    super(wait === "network" ? "Arena network is unavailable" : "Arena session was rejected")
+  constructor(readonly wait: "network" | "sign-in" | "terms") {
+    super(
+      {
+        network: "Arena network is unavailable",
+        "sign-in": "Arena session was rejected",
+        terms: "Arena terms must be accepted",
+      }[wait],
+    )
   }
 }
 
@@ -1042,13 +1053,17 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      if (response.status === 429 || response.status === 503) payload.error.message = providerUnavailableMessage
       const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
       if (limit) {
         payload = { error: { message: battleLimitMessage(limit), type: limit } }
         await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
       }
+      const termsWait = response.status === 403 && readTermsRequired(body)
+      if (termsWait) payload = termsRequiredError()
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
+      if (response.status === 400 && readConversationBlocked(body)) payload = conversationBlockedError()
       if (response.status === 401 && readSessionRejected(body)) payload = sessionRejectedError()
       if (response.status === 402) payload = paymentError(readPaymentError(body) ?? "arena_payment_required")
       if (response.status === 503 && readNetworkUnavailable(body)) payload = networkUnavailableError()
@@ -1065,26 +1080,20 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       )
       // A refused attempt is a failed generation, not a completed one. A wait for the user's network
       // or sign-in is not the provider failing, and telemetry keeps the two apart.
-      const networkWait = readNetworkUnavailable(body)
-      const signInWait = response.status === 401 && readSessionRejected(body)
+      const wait =
+        response.status === 503 && readNetworkUnavailable(body)
+          ? "network"
+          : response.status === 401 && readSessionRejected(body)
+            ? "sign-in"
+            : termsWait
+              ? "terms"
+              : undefined
+      const waitKinds = { network: "network_wait", "sign-in": "sign_in_wait", terms: "terms_wait" } as const
       await telemetry?.error?.(
         metadata,
-        networkWait
-          ? new ArenaWaitError("network")
-          : signInWait
-            ? new ArenaWaitError("sign-in")
-            : new Error(`Arena upstream status ${response.status}`),
+        wait ? new ArenaWaitError(wait) : new Error(`Arena upstream status ${response.status}`),
         new Date(),
-        {
-          phase: "http",
-          kind: networkWait
-            ? "network_wait"
-            : signInWait
-              ? "sign_in_wait"
-              : filtered
-                ? "content_filter"
-                : "http_status",
-        },
+        { phase: "http", kind: wait ? waitKinds[wait] : filtered ? "content_filter" : "http_status" },
       )
       headers.set("content-type", "application/json")
       return Response.json(payload, { status: response.status, headers })

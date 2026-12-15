@@ -1,3 +1,5 @@
+import type { ArenaSubscription } from "./stream-subscription";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -7,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
@@ -21,9 +24,11 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { usePaneFocus } from "@/panels/pane-context";
-import { create } from "zustand";
+import type { BattleLimit } from "./limit-refusal";
+import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
 import { arenaSetupStatus } from "./transition-progress";
@@ -709,24 +714,20 @@ function DecisionContent({
   }
 }
 
-// Retained panes can unmount and revisit the same unresolved battle in this window.
-const useDismissedLimitDialogs = create<ReadonlySet<string>>(() => new Set<string>());
+export interface BattleReplyAttempt {
+  turnId: string;
+  target: ArenaReplyTarget;
+  refusal?: BattleLimit;
+}
 
-function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; message: string }) {
+function BattleSpendingLimitDialog({ message, dismiss }: { message: string; dismiss: () => void }) {
   const { t } = useTranslation();
-  const { isInteractive } = usePaneFocus();
-  const dismissed = useDismissedLimitDialogs((keys) => keys.has(battleKey));
-  const dismiss = useCallback(() => {
-    useDismissedLimitDialogs.setState((keys) => new Set(keys).add(battleKey), true);
-  }, [battleKey]);
-
   const header = useMemo(() => ({ title: t("arena.voteToContinue") }), [t]);
   const footer = useMemo(
     () => <Button onPress={dismiss}>{t("arena.reviewAnswers")}</Button>,
     [dismiss, t],
   );
 
-  if (!isInteractive || dismissed) return null;
   return (
     <AdaptiveModalSheet
       visible
@@ -741,16 +742,116 @@ function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; 
   );
 }
 
+const noSubscription = () => () => {};
+const noTurn = () => undefined;
+function isLimitVoteReady(turn: NonNullable<ArenaSnapshot["turn"]>) {
+  return turn.state === "awaiting_vote" || turn.state === "awaiting_stop_resolution";
+}
+
+function useWitnessedBattleLimit(
+  serverId: string,
+  turn: ArenaSnapshot["turn"],
+  subscription: Pick<ArenaSubscription, "listen" | "getLiveTurn"> | null,
+  active: boolean,
+  isInteractive: boolean,
+) {
+  const key = turn && JSON.stringify([serverId, turn.id]);
+  const liveTurn = useSyncExternalStore(
+    subscription?.listen ?? noSubscription,
+    subscription?.getLiveTurn ?? noTurn,
+    noTurn,
+  );
+  const baseline = useRef<string | undefined>(undefined);
+  const [witnessed, setWitnessed] = useState<string>();
+  const parkedWitness = useRef<string | undefined>(undefined);
+  const limit = turn?.spendingLimit;
+  useLayoutEffect(() => {
+    if (!active) {
+      if (witnessed) parkedWitness.current = witnessed;
+      setWitnessed(undefined);
+      baseline.current = undefined;
+      return;
+    }
+    // A retained tab can return with a cached running turn after voting has already opened.
+    // Resume a previously witnessed limit only if this subscription still sees it settling.
+    if (parkedWitness.current && liveTurn) {
+      const parked = parkedWitness.current;
+      parkedWitness.current = undefined;
+      if (
+        parked === JSON.stringify([serverId, liveTurn.id]) &&
+        liveTurn.spendingLimit &&
+        !liveTurn.resolution &&
+        !isLimitVoteReady(liveTurn)
+      )
+        setWitnessed(parked);
+    }
+    if (!isInteractive || !key) baseline.current = undefined;
+    else if (limit) {
+      if (baseline.current === key) setWitnessed(key);
+      baseline.current = undefined;
+    } else if (liveTurn?.id === turn?.id && !liveTurn?.spendingLimit) {
+      baseline.current = key;
+    }
+  }, [active, isInteractive, key, limit, turn?.id, liveTurn, serverId, witnessed]);
+  return key !== undefined && key === witnessed;
+}
+
+/** Mounted across composer/bar swaps, so only a limit reached while viewing this battle opens a dialog. */
+export function LiveBattleLimitDialog({
+  subscription,
+  serverId,
+  turn,
+  runs,
+  attempt,
+  dismiss,
+}: {
+  serverId: string;
+  turn: ArenaSnapshot["turn"];
+  runs: ArenaSnapshot["runs"] | undefined;
+  attempt: BattleReplyAttempt | null;
+  dismiss: () => void;
+  subscription: Pick<ArenaSubscription, "listen" | "getLiveTurn"> | null;
+}) {
+  const { t } = useTranslation();
+  const { isInteractive } = usePaneFocus();
+  const active = useRetainedPanelActive();
+  const witnessed = useWitnessedBattleLimit(serverId, turn, subscription, active, isInteractive);
+  const ownAttempt = attempt?.turnId === turn?.id ? attempt : null;
+  const refusal = ownAttempt?.refusal;
+  useLayoutEffect(() => {
+    if (refusal && (!active || !isInteractive)) dismiss();
+  }, [active, dismiss, isInteractive, refusal]);
+  if (!active || !isInteractive || !ownAttempt || !turn || turn.resolution) return null;
+  // A passive balance check also sets spendingLimit. Only a refused send or a run
+  // actually cut off on a side this pane sent to warrants an interruption.
+  const cutOff = runs?.some(
+    (run) => run.spendingEnded && (ownAttempt.target === "both" || ownAttempt.target === run.side),
+  );
+  const reason =
+    refusal ?? (witnessed && isLimitVoteReady(turn) && cutOff ? turn.spendingLimit : undefined);
+  if (!reason) return null;
+  return (
+    <BattleSpendingLimitDialog
+      dismiss={dismiss}
+      message={t(
+        reason === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
+      )}
+    />
+  );
+}
+
 /** The composer's fallback slot for retries and transitions around a resolution. */
 export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   serverId,
   agentId,
   snapshot,
+  replyError,
   onHeightChange,
 }: {
   serverId: string;
   agentId: string;
   snapshot: ArenaSnapshot;
+  replyError?: ComposerSendErrorStore;
   onHeightChange: (height: number) => void;
 }) {
   const { t } = useTranslation();
@@ -784,18 +885,11 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
+        {replyError ? <ComposerSendError store={replyError} /> : null}
         {limitMessage ? (
           <Text accessibilityRole="alert" style={styles.status}>
             {limitMessage}
           </Text>
-        ) : null}
-        {snapshot.turn &&
-        limitMessage &&
-        (phase.kind === "awaiting_vote" || phase.kind === "awaiting_stop_resolution") ? (
-          <BattleSpendingLimitDialog
-            battleKey={JSON.stringify([serverId, snapshot.turn.id])}
-            message={limitMessage}
-          />
         ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>

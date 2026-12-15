@@ -115,6 +115,7 @@ export const fr: TranslationResources = {
     promptAttachments:
       "Ce prompt contenait des pièces jointes. Renvoyez-le depuis la zone de saisie avec celles-ci.",
     couldntStart: "Impossible de lancer la bataille",
+    diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
     preparing: "Préparation",
@@ -131,8 +132,11 @@ export const fr: TranslationResources = {
     battleSpendLimit:
       "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
     battleFollowUpLimit:
-      "Votre budget de relance des batailles est épuisé. Votez pour continuer la discussion.",
+      "Votre budget de relance des batailles est épuisé. Vous pouvez toujours voter et poursuivre cette discussion.",
     actionFailed: "Échec de l’action de bataille",
+    requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
+    serverUnreachable:
+      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",
@@ -228,6 +232,7 @@ export const fr: TranslationResources = {
     noChanges: "Aucune modification",
     retrying: "Nouvelle tentative…",
     retry: "Réessayer",
+    waitingTerms: "En attente de l’acceptation des conditions",
     waitingSignIn: "En attente de connexion",
     waitingNetwork: "En attente du réseau",
     continuingLimit: "Reprise après la limite de réponse",
@@ -388,6 +393,7 @@ export const fr: TranslationResources = {
     startingPreview: "Démarrage de l’aperçu de {{agent}}",
     showDiff: "Afficher les différences de {{file}}",
     hideDiff: "Masquer les différences de {{file}}",
+    showChange: "Afficher la modification dans {{file}}",
     expandTransition: "Développer les détails de transition d’environnement",
     collapseTransition: "Réduire les détails de transition d’environnement",
     choseModel: "{{model}} choisi (agent {{side}})",

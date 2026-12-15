@@ -46,6 +46,7 @@ export const ExternalLink = StubIcon;
 export const Eye = StubIcon;
 export const EyeOff = StubIcon;
 export const File = StubIcon;
+export const FileDiff = StubIcon;
 export const FileSymlink = StubIcon;
 export const FileText = StubIcon;
 export const Folder = StubIcon;

@@ -503,6 +503,18 @@ describe("OpenRouter proxy", () => {
       },
       true,
     ],
+    [
+      {
+        code: 400,
+        metadata: {
+          raw: JSON.stringify({
+            error: { type: "invalid_request_error", code: "conversation_blocked", message: "private provider detail" },
+          }),
+        },
+      },
+      "conversation_blocked",
+    ],
+    [{ code: 400, message: "Invalid tool argument: conversation_blocked" }, false],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
     "returns a blinded terminal error only for a structured policy refusal: %j",
@@ -535,6 +547,13 @@ describe("OpenRouter proxy", () => {
         }),
       )
       expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
+      if (blocked === "conversation_blocked") {
+        expect(await response.json()).toEqual({
+          error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
+        })
+        expect(calls).toBe(1)
+        return
+      }
       expect(await response.json()).toEqual({
         error: blocked
           ? { type: "content_filter", message: "A content filter blocked this response." }
@@ -1369,6 +1388,38 @@ describe("OpenRouter proxy", () => {
     answers = [busy(429, "Amazon Bedrock"), busy(429, "Azure")]
     expect((await invoke()).status).toBe(429)
     expect(sent).toHaveLength(2)
+
+    // A fallback excluded by the account's data policy leaves the original route busy.
+    const noEligibleFallback = () =>
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message:
+              "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+          },
+        },
+        { status: 404 },
+      )
+    const limited = busy(429, "Amazon Bedrock")
+    limited.headers.set("retry-after", "3")
+    sent.length = 0
+    answers = [limited, noEligibleFallback()]
+    const transient = await invoke()
+    expect(transient.status).toBe(429)
+    expect(transient.headers.get("retry-after")).toBe("3")
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.provider).toEqual({ ...sol.routing, ignore: ["amazon-bedrock"] })
+    // The engine's next attempt starts with the original approved routing.
+    expect((await invoke()).status).toBe(200)
+    expect(sent[2]!.provider).toEqual(sol.routing)
+    answers = [noEligibleFallback()]
+    expect((await invoke()).status).toBe(404)
+    answers = [
+      busy(429, "Amazon Bedrock"),
+      Response.json({ error: { code: 404, message: "Model not found" } }, { status: 404 }),
+    ]
+    expect((await invoke()).status).toBe(404)
 
     // Other refusals are about the request, not the provider.
     sent.length = 0
@@ -2421,7 +2472,7 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("tries a failed Claude ping once more, and answers the same way when both fail", async () => {
+  test("retries transient keep-alive failures once and stops on a blocked conversation", async () => {
     const claude = {
       displayName: "Hidden Model",
       slug: "anthropic/hidden-model",
@@ -2442,6 +2493,13 @@ describe("OpenRouter proxy", () => {
       () => {
         throw new TypeError("fetch failed")
       },
+      () =>
+        Response.json(
+          {
+            error: { metadata: { raw: JSON.stringify({ error: { code: "conversation_blocked" } }) } },
+          },
+          { status: 400 },
+        ),
     ]
     let sent = 0
     const proxy = openrouter({
@@ -2469,7 +2527,9 @@ describe("OpenRouter proxy", () => {
       expect(sent).toBe(2)
       const failed = await ping()
       expect(sent).toBe(4)
-      for (const answer of [recovered, failed]) {
+      const blocked = await ping()
+      expect(sent).toBe(5)
+      for (const answer of [recovered, failed, blocked]) {
         expect(answer.status).toBe(204)
         expect(answer.headers.get("X-Arena-Keep-Alive")).toBe("1")
       }
@@ -2477,6 +2537,7 @@ describe("OpenRouter proxy", () => {
         JSON.stringify({ status: 529 }),
         JSON.stringify({ status: "unsent" }),
         JSON.stringify({ status: "unsent" }),
+        JSON.stringify({ status: 400 }),
       ])
     } finally {
       info.mockRestore()

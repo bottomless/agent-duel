@@ -2,11 +2,12 @@
 // routes and a stubbed OpenRouter. It builds its own checkout instead of using the shared fixtures.
 import { $ } from "bun"
 import { expect, test } from "bun:test"
-import { lstat, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
+import { chmod, lstat, mkdir, mkdtemp, readdir, readFile, rename, rm, symlink, unlink, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { Global } from "@opencode/util/global"
 import { setStoreForTest } from "@/arena/runtime"
+import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
 import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
 
@@ -27,7 +28,9 @@ async function checkout() {
     JSON.stringify({ formatter: false, lsp: false, watcher: { ignore: [".git"] } }),
   )
   await writeFile(path.join(root, "README.md"), "readme\n")
-  await $`git add opencode.json README.md && git commit -q -m base`.cwd(root).quiet()
+  // The assertions compare bytes after a Git checkout and a shell append, even with core.autocrlf=true.
+  await writeFile(path.join(root, ".gitattributes"), "*.txt text eol=lf\n*.md text eol=lf\n*.js text eol=lf\n")
+  await $`git add .gitattributes opencode.json README.md && git commit -q -m base`.cwd(root).quiet()
   await writeFile(path.join(root, ".git/info/exclude"), "\ndeps/\ncache.txt\n", { flag: "a" })
   await mkdir(path.join(root, "deps/pkg"), { recursive: true })
   await writeFile(path.join(root, "deps/pkg/index.js"), "module.exports = 1\n")
@@ -134,6 +137,34 @@ test("an unvoted battle's files go, a reply brings them back, and the vote still
     // A second trim finds nothing more to release.
     expect((await trim(root, 5)).released).toBe(0)
 
+    // The second side cannot restore. The first must still be released, and the original
+    // vote and comparison must survive so the same reply can be sent once the folder returns.
+    const previous = await memory.store.turn(turnID)
+    const comparisonID = previous?.comparisonID
+    const slot = runs.find((run) => run.side === "b")!.worktree
+    await rename(slot, `${slot}.away`)
+    try {
+      const failed = await arenaRequest(`/arena/turns/${turnID}/reply`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify({ prompt: "follow up", target: "both" }),
+      })
+      expect(failed.ok).toBe(false)
+      const restored = await memory.store.turn(turnID)
+      expect(restored?.state).toBe("awaiting_vote")
+      expect(restored?.comparisonID).toBe(comparisonID)
+      expect(restored?.finalizedSides?.toSorted()).toEqual(["a", "b"])
+      expect(restored?.selectableSides?.toSorted()).toEqual(["a", "b"])
+      expect(restored?.steerCount ?? 0).toBe(0)
+      for (const run of await memory.store.runsForTurn(turnID)) {
+        expect(run.runState).toBe("complete")
+        expect(run.filesReleasedAt).toBeInstanceOf(Date)
+      }
+      expect(await readdir(runs.find((run) => run.side === "a")!.worktree)).toEqual([".git"])
+    } finally {
+      await rename(`${slot}.away`, slot)
+    }
+
     const before = (await memory.store.turn(turnID))!.transitionTimestamps.awaiting_vote!.getTime()
     await json(
       await arenaRequest(`/arena/turns/${turnID}/reply`, {
@@ -209,3 +240,152 @@ test("an unvoted battle's files go, a reply brings them back, and the vote still
     await rm(root, { recursive: true, force: true })
   }
 }, 240_000)
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a link replaced between restores cannot turn a missing build file into a tracked deletion",
+  async () => {
+    const root = await checkout()
+    const memory = memoryStore()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(memory.store)
+    const router = installOpenRouterStub()
+    try {
+      await mkdir(path.join(root, "src"))
+      await writeFile(path.join(root, "src/index.js"), "tracked\n")
+      await $`git add src && git commit -qm source`.cwd(root).quiet()
+      const chat = await openChat(root)
+      const id = await startBattle(memory.store, root, chat.chatID, "first task")
+      process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS = "1"
+      await Bun.sleep(20)
+      expect((await trim(root, 5)).released).toBe(1)
+
+      const runs = await memory.store.runsForTurn(id)
+      const first = runs.find((run) => run.side === "a")!
+      const output = path.join(root, "deps/current")
+      await symlink("../src", output)
+      // The next restore reads the chat after A has copied the link. Change the real files
+      // at that boundary so no timer needs to race the copy.
+      const readChat = memory.store.chat.bind(memory.store)
+      let rebuilt = false
+      memory.store.chat = async (chatID) => {
+        if (!rebuilt && (await exists(path.join(first.worktree, "deps/current")))) {
+          rebuilt = true
+          await unlink(output)
+          await mkdir(output)
+          await writeFile(path.join(output, "index.js"), "built", { mode: 0 })
+        }
+        return readChat(chatID)
+      }
+      await json(
+        await arenaRequest(`/arena/turns/${id}/reply`, {
+          method: "POST",
+          headers: headers(root),
+          body: JSON.stringify({ prompt: "follow up", target: "both" }),
+        }),
+      )
+      expect(rebuilt).toBe(true)
+      await waitForTurn(memory.store, id, "awaiting_vote")
+      for (const run of runs) {
+        expect(await readFile(path.join(run.worktree, "src/index.js"), "utf8")).toBe("tracked\n")
+        expect(await exists(path.join(run.worktree, "deps/current/index.js"))).toBe(false)
+      }
+      await chmod(path.join(output, "index.js"), 0o644)
+      await json(
+        await arenaRequest(`/arena/turns/${id}/vote`, {
+          method: "POST",
+          headers: headers(root),
+          body: JSON.stringify({ vote: "a" }),
+        }),
+      )
+      await waitForTurn(memory.store, id, "complete")
+      expect(await readFile(path.join(root, "src/index.js"), "utf8")).toBe("tracked\n")
+      await arenaRequest(`/arena/sessions/${chat.sessionID}/archive`, { method: "POST", headers: headers(root) })
+    } finally {
+      router.restore()
+      setStoreForTest(undefined)
+      delete process.env.OPENCODE_ARENA
+      delete process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  120_000,
+)
+
+test("a failed restore cannot undo a concurrent reply to the other side", async () => {
+  const root = await checkout()
+  const directory = await mkdtemp(path.join(os.tmpdir(), "arena-overlapping-replies-"))
+  const store = await connectLocalStore({ directory })
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  const router = installOpenRouterStub()
+  const resume = Promise.withResolvers<void>()
+  const finishB = Promise.withResolvers<void>()
+  try {
+    const chat = await openChat(root)
+    const id = await startBattle(store, root, chat.chatID, "first task")
+    process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS = "1"
+    await Bun.sleep(20)
+    expect((await trim(root, 5)).released).toBe(1)
+    const slot = (await store.runsForTurn(id)).find((run) => run.side === "a")!.worktree
+    const reply = (target: "a" | "b") =>
+      arenaRequest(`/arena/turns/${id}/reply`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify({ prompt: `follow up ${target}`, target }),
+      })
+
+    // Pause A after it reopens the vote. Send B while A is still claimed, then force
+    // A's restore to fail. B must start with A back in the finalized set.
+    const claimed = Promise.withResolvers<void>()
+    const claim = store.claimReplyContinuation.bind(store)
+    store.claimReplyContinuation = async (...args) => {
+      const result = await claim(...args)
+      if (result.claimed && args[1].includes("a")) {
+        claimed.resolve()
+        await resume.promise
+      }
+      return result
+    }
+    const finalize = store.markRunFinalized.bind(store)
+    store.markRunFinalized = async (input) => {
+      if (input.side === "b") await finishB.promise
+      return finalize(input)
+    }
+    const expectOnlyAFinalized = async () => {
+      const turn = await store.turn(id)
+      expect(turn?.state).toBe("running")
+      expect(turn?.finalizedSides).toEqual(["a"])
+      expect(turn?.selectableSides).toEqual(["a"])
+    }
+    const a = reply("a")
+    await claimed.promise
+    const b = reply("b")
+    await rename(slot, `${slot}.away`)
+    resume.resolve()
+    const [failed, accepted] = await Promise.all([a, b])
+    expect(failed.status).toBe(400)
+    expect(accepted.status).toBe(200)
+    await expectOnlyAFinalized()
+
+    // A second attempt sees an already-running B. Only A's claim can be undone.
+    expect((await reply("a")).status).toBe(400)
+    await expectOnlyAFinalized()
+    await rename(`${slot}.away`, slot)
+    finishB.resolve()
+    const turn = await waitForTurn(store, id, "awaiting_vote")
+    expect(turn.finalizedSides?.toSorted()).toEqual(["a", "b"])
+    expect(turn.selectableSides?.toSorted()).toEqual(["a", "b"])
+    expect(turn.steerCount).toBe(1)
+    await arenaRequest(`/arena/sessions/${chat.sessionID}/archive`, { method: "POST", headers: headers(root) })
+  } finally {
+    resume.resolve()
+    finishB.resolve()
+    router.restore()
+    setStoreForTest(undefined)
+    delete process.env.OPENCODE_ARENA
+    delete process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS
+    await store.close()
+    await rm(directory, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+  }
+}, 120_000)

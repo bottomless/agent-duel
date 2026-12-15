@@ -109,6 +109,8 @@ export const ru: TranslationResources = {
     promptUnavailable: "Запрос этой битвы больше недоступен.",
     promptAttachments: "У запроса были вложения. Отправьте его снова из поля ввода с ними.",
     couldntStart: "Не удалось начать битву",
+    diskFullDuringSetup:
+      "При подготовке битвы закончилось место на диске. Освободите место и попробуйте снова.",
     neitherRan: "Ни один агент не запустился, оба остаются скрытыми. Проект не изменён.",
     tryAgain: "Повторить",
     preparing: "Подготовка",
@@ -124,8 +126,11 @@ export const ru: TranslationResources = {
     reviewAnswers: "Посмотреть ответы",
     battleSpendLimit: "Достигнут лимит расходов на эту битву. Проголосуйте, чтобы продолжить чат.",
     battleFollowUpLimit:
-      "Лимит дополнительных запросов в битвах исчерпан. Проголосуйте, чтобы продолжить чат.",
+      "Лимит дополнительных запросов в битвах исчерпан. Вы по-прежнему можете проголосовать и продолжить этот чат.",
     actionFailed: "Действие битвы не выполнено",
+    requestFailed: "Agent Duel не смог выполнить этот запрос. Попробуйте ещё раз.",
+    serverUnreachable:
+      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
     trunkUnavailable: "Основная ветка недоступна",
     fewerFiles: "Показать меньше файлов",
     working: "работает",
@@ -219,6 +224,7 @@ export const ru: TranslationResources = {
     noChanges: "Нет изменений",
     retrying: "Повторная попытка…",
     retry: "Повторить",
+    waitingTerms: "Ожидание принятия условий",
     waitingSignIn: "Ожидание входа",
     waitingNetwork: "Ожидание сети",
     continuingLimit: "Продолжение после лимита ответа",
@@ -374,6 +380,7 @@ export const ru: TranslationResources = {
     startingPreview: "Запуск предпросмотра {{agent}}",
     showDiff: "Показать изменения {{file}}",
     hideDiff: "Скрыть изменения {{file}}",
+    showChange: "Показать изменение в {{file}}",
     expandTransition: "Развернуть сведения о переходе окружения",
     collapseTransition: "Свернуть сведения о переходе окружения",
     choseModel: "Выбран {{model}} (агент {{side}})",

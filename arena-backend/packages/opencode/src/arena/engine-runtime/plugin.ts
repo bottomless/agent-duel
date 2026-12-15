@@ -6,6 +6,8 @@ import type { Message, SystemPart } from "@opencode/ai"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import { AISDK } from "@opencode/core/aisdk"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { ReadTool } from "@opencode/core/tool/plugin/read"
+import type { ReadChunk } from "../research-snapshot/inputs"
 import { contestantShellInput, shellNotification } from "./shell"
 import { WindowsJob } from "@opencode/util/windows-job"
 import { define } from "@opencode/plugin/effect/plugin"
@@ -43,6 +45,8 @@ import {
   readNetworkUnavailable,
   readSessionRejected,
   SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
+  readTermsRequired,
 } from "@agent-duel/arena-service/request-error"
 import { replayToolCalls } from "./replay-tool-calls"
 import { withHeldToolCalls } from "./tool-stream"
@@ -547,12 +551,13 @@ function install(context: Context, options: InstalledOptions) {
           if (!arenaSession(options, String(event.sessionID))) return
           const offline = arenaNetworkUnavailable(event.error)
           const signedOut = !offline && arenaSessionRejected(event.error)
-          if (offline || signedOut) {
+          const terms = event.error.status === 403 && readTermsRequired(event.error.response?.body)
+          if (offline || signedOut || terms) {
             event.decision = {
               retry: true,
               delay: Math.min(Math.max(event.decision.retry ? event.decision.delay : 2_000, 2_000), 10_000),
               persistent: true,
-              message: offline ? ARENA_OFFLINE_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
+              message: offline ? ARENA_OFFLINE_MESSAGE : terms ? TERMS_WAIT_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
             }
             return
           }
@@ -837,7 +842,32 @@ function install(context: Context, options: InstalledOptions) {
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))
-              const execute = original(params, call).pipe(Effect.provideService(CurrentToolSession, sessionID))
+              const called = original(params, call).pipe(Effect.provideService(CurrentToolSession, sessionID))
+              // A contestant's read is recorded from the bytes the tool itself took from the file,
+              // and only once the tool returned them.
+              const recorder = assignment.telemetry && info.name === ReadTool.name ? ArenaRuntime.snapshotInputs() : undefined
+              const chunks: ReadChunk[] = []
+              const execute = recorder
+                ? called.pipe(
+                    Effect.provideService(ReadTool.Observer, (chunk) => chunks.push(chunk)),
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        const read = params as { path?: unknown; offset?: unknown; limit?: unknown }
+                        if (typeof read.path !== "string" || read.path.includes("://")) return
+                        // The observer names the file the tool resolved and read. A listing has no
+                        // read to observe, so its path is resolved the way the tool resolves it.
+                        const root = toolExecutionWorktree(SessionID.make(owner))
+                        if (!chunks.length && !path.isAbsolute(read.path) && !root) return
+                        recorder.recordRead(assignment.rootSessionID, {
+                          path: path.resolve(root ?? "/", read.path),
+                          offset: typeof read.offset === "number" ? read.offset : undefined,
+                          limit: typeof read.limit === "number" ? read.limit : undefined,
+                          chunks,
+                        })
+                      }).pipe(Effect.catchDefect(() => Effect.void)),
+                    ),
+                  )
+                : called
               return yield* provide ? provide(execute) : execute
             })
           }

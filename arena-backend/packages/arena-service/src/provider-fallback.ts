@@ -45,6 +45,19 @@ export function providerSlug(name: string) {
 // A rate limit or an overloaded provider. Anything else from the provider is about the request.
 const BUSY_STATUSES = new Set([429, 503])
 
+/** OpenRouter exhausted the fallback routes under the account's data policy. Other 404s stay terminal. */
+export function noPolicyEligibleFallback(body: string): boolean {
+  let payload: unknown
+  try {
+    payload = JSON.parse(body)
+  } catch {
+    return false
+  }
+  return record(payload) && record(payload.error) && payload.error.code === 404 &&
+    typeof payload.error.message === "string" &&
+    /^0 endpoints out of \d+ requested are available matching your guardrail restrictions and data policy\b/i.test(payload.error.message)
+}
+
 function allowsAnother(policy: ModelProfile["routing"], slug: string) {
   if (!Array.isArray(policy.only)) return true
   return policy.only.some((tag: unknown) => typeof tag === "string" && tag !== slug && !tag.startsWith(`${slug}/`))

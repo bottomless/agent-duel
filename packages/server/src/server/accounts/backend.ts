@@ -10,8 +10,16 @@ import {
 } from "@getpaseo/protocol/accounts/schemas";
 import { clientHeaders } from "./config.js";
 
+/**
+ * The control plane did not serve an account request. `unreachable`: no answer at all, or one that
+ * was not JSON and so not the control plane's (a captive portal's or proxy's page); `unavailable`: it
+ * answered with a 5xx, with JSON this build does not understand, or not before the request's timeout.
+ */
 export class AccountsBackendUnavailableError extends Error {
-  constructor(readonly cause: unknown) {
+  constructor(
+    readonly cause: unknown,
+    readonly reason: "unreachable" | "unavailable" = "unreachable",
+  ) {
     super("The accounts service is unavailable");
     this.name = "AccountsBackendUnavailableError";
   }
@@ -55,12 +63,42 @@ const APP_OPENED_TIMEOUT_MS = 5_000;
 // Long enough for a cold control plane. The control plane answers a repeated claim with the same
 // session for a minute after the first, so the app's next poll recovers a claim cut off here.
 const CLAIM_TIMEOUT_MS = 15_000;
+// Sign-out waits on the revocation, so a control plane that takes the connection and never answers
+// would hold it up for good. Longer than Node's 10 s connect timeout, so a blocked network still
+// fails as a connect timeout first.
+const REVOKE_TIMEOUT_MS = 12_000;
+
+/** The error for a control-plane answer that is not ok. */
+function failedAnswer(status: number, payload: unknown): Error {
+  const message =
+    payload &&
+    typeof payload === "object" &&
+    "error" in payload &&
+    typeof payload.error === "string"
+      ? payload.error
+      : `Accounts request failed with status ${status}`;
+  if (status >= 500) return new AccountsBackendUnavailableError(new Error(message), "unavailable");
+  // The control plane words its refusals in JSON; a page in its place is a proxy's or a portal's
+  // block, so the network is what stands between.
+  if (payload === null)
+    return new AccountsBackendUnavailableError(new Error(message), "unreachable");
+  return new AccountsRequestError(status, message);
+}
+
+// A request that ran out its own timeout got a connection and no answer in time: the server is
+// slow, not out of reach (a blocked connect fails first, at Node's 10 s connect timeout).
+function asUnavailable(error: unknown): AccountsBackendUnavailableError {
+  if (error instanceof AccountsBackendUnavailableError) return error;
+  const timedOut = error instanceof Error && error.name === "TimeoutError";
+  return new AccountsBackendUnavailableError(error, timedOut ? "unavailable" : "unreachable");
+}
 
 export interface AccountsBackendOptions {
   /** A source build (`npm run dev:desktop`); the control plane leaves its sign-in counts out. */
   readonly development?: boolean;
   readonly appOpenedTimeoutMs?: number;
   readonly claimTimeoutMs?: number;
+  readonly revokeTimeoutMs?: number;
 }
 
 export class AccountsBackend {
@@ -98,23 +136,23 @@ export class AccountsBackend {
           : { signal: AbortSignal.timeout(options.timeoutMs) }),
       });
       const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const message =
-          payload &&
-          typeof payload === "object" &&
-          "error" in payload &&
-          typeof payload.error === "string"
-            ? payload.error
-            : `Accounts request failed with status ${response.status}`;
-        if (response.status >= 500) throw new AccountsBackendUnavailableError(new Error(message));
-        throw new AccountsRequestError(response.status, message);
+      if (!response.ok) throw failedAnswer(response.status, payload);
+      const parsed = schema.safeParse(payload);
+      if (!parsed.success) {
+        throw new AccountsBackendUnavailableError(
+          parsed.error,
+          payload === null ? "unreachable" : "unavailable",
+        );
       }
-      return schema.parse(payload);
+      return parsed.data;
     } catch (error) {
-      if (error instanceof AccountsBackendUnavailableError) throw error;
       if (error instanceof AccountsRequestError) throw error;
-      this.logger.warn({ err: error, path }, "Control-plane accounts request failed");
-      throw new AccountsBackendUnavailableError(error);
+      const unavailable = asUnavailable(error);
+      this.logger.warn(
+        { err: unavailable.cause, path, reason: unavailable.reason },
+        "Control-plane accounts request failed",
+      );
+      throw unavailable;
     }
   }
 
@@ -174,7 +212,11 @@ export class AccountsBackend {
   }
 
   async revokeSession(token: string) {
-    await this.request("/sign-out", okSchema, { token, body: {} });
+    await this.request("/sign-out", okSchema, {
+      token,
+      body: {},
+      timeoutMs: this.options.revokeTimeoutMs ?? REVOKE_TIMEOUT_MS,
+    });
   }
 
   currentSession(token: string) {

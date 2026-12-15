@@ -214,7 +214,7 @@ function wholeJSON(file: FilePatch | undefined) {
   return { before, after }
 }
 
-function filePatches(patch: string, truncated: boolean) {
+export function filePatches(patch: string, truncated: boolean) {
   const sources = patch.split(/(?=^diff --git )/m).filter((value) => value.trim())
   return sources.map((source, index): FilePatch => {
     const header = source.split("\n", 1)[0]!

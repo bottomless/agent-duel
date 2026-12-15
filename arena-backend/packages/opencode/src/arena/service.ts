@@ -11,7 +11,7 @@ import {
   type CancelOptions,
 } from "./session-runtime"
 import { contentFilterMessage } from "@agent-duel/arena-service/request-error"
-import { ARENA_SENT_AT } from "./session-runtime/projection"
+import { ARENA_SENT_AT, unansweredLimitedReply } from "./session-runtime/projection"
 import { copyKeepingReferences } from "./compaction-reference"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
@@ -85,7 +85,7 @@ import {
   producingArenaEnvironment,
   retargetArenaTranscriptPart,
 } from "./port-retarget"
-import { comparisonTimeline, showedOutput } from "./comparison-timeline"
+import { showedOutput } from "./comparison-activity"
 import { ArenaContestant, contestantPermissions } from "./contestant"
 import {
   battleAssignmentsDecided,
@@ -245,6 +245,7 @@ import {
   registry,
   setTelemetry,
   shellLedgerDirectory,
+  snapshotInputs,
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
@@ -275,6 +276,7 @@ import {
 import {
   applyIgnoredResync,
   createIgnoredContentSnapshot,
+  differentlyLeftOut,
   fingerprintCopiedContent,
   ignoredRootsMismatch,
   listIgnoredRoots,
@@ -302,6 +304,7 @@ import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
+import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -421,8 +424,10 @@ export class ArenaSideClosingError extends Error {
   }
 }
 
+const LOW_DISK_CODE = "arena_low_disk_space"
+
 class ArenaLowDiskSpaceError extends Error {
-  readonly code = "arena_low_disk_space"
+  readonly code = LOW_DISK_CODE
 
   constructor(volume: string) {
     super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
@@ -1271,10 +1276,46 @@ type SideRuntime = {
   readonly assignment: HiddenAssignment
 }
 
+/**
+ * Research snapshots: starts the side's external input record and adds what this message carries.
+ * A no-op unless this engine collects snapshots, and never a reason for a prompt to fail.
+ */
+function recordSideInputs(
+  side: { readonly rootSessionID: string; readonly turnID: string; readonly side: "a" | "b"; readonly worktree: string },
+  prompt: { readonly parts: readonly unknown[]; readonly readable: readonly string[] } | undefined,
+) {
+  try {
+    const recorder = snapshotInputs()
+    if (!recorder) return
+    recorder.bind(side)
+    if (prompt) recorder.recordMessage(side.rootSessionID, prompt.parts, prompt.readable)
+  } catch {}
+}
+
 type FinalizedSide = {
   readonly result: FinalizedResult
-  readonly transcript: string
   readonly artifactID: string
+}
+
+/**
+ * A side as the difference summary reads it: its result, and its archived root session, read back
+ * from the transcript artifact when both sides have settled. Held only until the summary starts.
+ */
+type ComparisonSide = {
+  readonly result: Pick<FinalizedResult, "finalCommit">
+  readonly artifactID: string
+  readonly messages: readonly unknown[]
+  readonly promptMessageID: string | undefined
+}
+
+/** What the summary's judge must never read: each contestant's assignment and model. */
+function hiddenFromJudge(turn: TurnDocument) {
+  return new Set(
+    Object.values(turn.placement).flatMap((assignment) => [
+      assignment.assignmentID,
+      ...(assignment.model ? [assignment.model] : []),
+    ]),
+  )
 }
 
 type ReplyTarget = Side | "both"
@@ -1489,6 +1530,7 @@ export interface Interface {
     prompt: string,
     target: ReplyTarget,
     attachments?: readonly ArenaAttachments.Input[],
+    replyID?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly interruptSteer: (
     runID: string,
@@ -3538,8 +3580,19 @@ export const layer: Layer.Layer<
     /** Put a worktree nothing vouches for in the trash with its host, without asking git about either. */
     const retireSlot = Effect.fnUntraced(function* (chat: SlotOwner, directory: string) {
       yield* forgetSlot(directory)
-      // The folder's services go first: its MCP servers run inside it, and Windows cannot remove a
-      // directory a live process works in. Best effort, so a failed close never keeps the retire from running.
+      yield* releaseSlot(directory)
+      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(
+        Effect.mapError(error),
+        Effect.catch(explainBusySlot(directory)),
+      )
+    })
+
+    /**
+     * Stop what runs in a slot about to be cleared: Windows cannot remove a directory a live process
+     * works in. Its MCP servers go first, then anything a contestant left running there
+     * (`stopSlotLeftovers`). Best effort, so a failed stop never keeps the clear from running.
+     */
+    const releaseSlot = Effect.fnUntraced(function* (directory: string) {
       yield* instances
         .disposeDirectory(directory)
         .pipe(
@@ -3547,8 +3600,31 @@ export const layer: Layer.Layer<
             Effect.logWarning("Arena could not close a retired worktree's services", { directory, cause }),
           ),
         )
-      yield* inDirectory(chat.repository.root, worktrees.retire(directory)).pipe(Effect.mapError(error))
+      const stopped = yield* Effect.tryPromise(() => stopSlotLeftovers(directory)).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not stop what was left running in a worktree", { directory, cause }).pipe(
+            Effect.as([] as string[]),
+          ),
+        ),
+      )
+      if (stopped.length > 0) {
+        yield* Effect.logInfo("Arena stopped processes left running in a worktree", {
+          directory,
+          processes: stopped.join(", "),
+        })
+      }
     })
+
+    /**
+     * A slot that could not be cleared because it was busy fails naming the programs working in it,
+     * if any. Any other failure stands as it is.
+     */
+    const explainBusySlot = (directory: string) => (failure: Error) =>
+      heldFolderFailure(failure)
+        ? Effect.promise(() => slotHolderNames(directory)).pipe(
+            Effect.flatMap((holders) => Effect.fail(busySlotError(failure, holders))),
+          )
+        : Effect.fail(failure)
 
     /**
      * Empty the trash a chat's worktrees, their hosts and discarded ignored roots are moved into.
@@ -3577,7 +3653,21 @@ export const layer: Layer.Layer<
       yield* vacateSlotPool(chat)
       yield* sweepSlotTrash(chat, options)
       yield* discardSnapshotRepositories(store, chat._id)
-      if (!options?.wait) return
+      if (!options?.wait) {
+        // Startup recovery of an archive and an eviction do not wait for the background sweep, so the
+        // empty pool is deleted once it ends and the chat's start lock is free. An eviction holds
+        // every start lock while it runs, so the delete waits for them instead of skipping the pool.
+        yield* removeEmptyPool(chat, { waitForLock: true }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not delete a retired chat's empty worktree directory", {
+              chatID: chat._id,
+              cause,
+            }),
+          ),
+          Effect.forkIn(scope),
+        )
+        return
+      }
       // A drain logs what it cannot delete and goes on, and skips a tree a removal above is still
       // deleting in the background, so wait for the trash to empty and check that nothing is
       // left. An empty pool goes, so the chat no longer holds one; startup retries what remains.
@@ -3606,25 +3696,36 @@ export const layer: Layer.Layer<
      * trash. The empty pool goes only while no send holds the lock, so a pair being built keeps it.
      */
     const drainReleasedPool = Effect.fn("Arena.drainReleasedPool")(function* (store: Store, chat: ChatDocument) {
-      const pool = slotPool(chat)
       yield* sweepSlotTrash(chat, { wait: true })
       yield* discardSnapshotRepositories(store, chat._id)
-      // A removal during the release may still be deleting a tree in the background.
+      yield* removeEmptyPool(chat)
+    })
+
+    /**
+     * Delete a chat's worktree directory once its background deletes are done and nothing else is
+     * in it. A send holding the chat's start lock is building a pair beside the trash, so the pool
+     * stays: the delete skips a taken lock, or waits for it with `waitForLock` and looks again then.
+     */
+    const removeEmptyPool = Effect.fn("Arena.removeEmptyPool")(function* (
+      chat: ChatDocument,
+      options?: { waitForLock?: boolean },
+    ) {
+      const pool = slotPool(chat)
+      // A removal may still be deleting a tree of the chat's trash in the background.
       const deadline = Date.now() + POOL_EMPTY_WAIT_MS
       while ((yield* poolContents(pool)).trash > 0) {
         if (Date.now() >= deadline) {
-          yield* Effect.logWarning("Arena could not empty a released chat's trash", { chatID: chat._id })
+          yield* Effect.logWarning("Arena could not empty a chat's trash", { chatID: chat._id })
           return
         }
         yield* Effect.sleep(Duration.millis(100))
       }
-      yield* turnStartLock(chat._id).withPermitsIfAvailable(1)(
-        Effect.gen(function* () {
-          const { entries, trash } = yield* poolContents(pool)
-          if (entries.length === 0 && trash === 0)
-            yield* Effect.promise(() => rm(pool, { recursive: true, force: true }))
-        }),
-      )
+      const lock = turnStartLock(chat._id)
+      const remove = Effect.gen(function* () {
+        const { entries, trash } = yield* poolContents(pool)
+        if (entries.length === 0 && trash === 0) yield* Effect.promise(() => rm(pool, { recursive: true, force: true }))
+      })
+      yield* options?.waitForLock ? lock.withPermits(1)(remove) : lock.withPermitsIfAvailable(1)(remove)
     })
 
     /** A pool's entries besides its trash, and how many trees its trash still holds. */
@@ -4036,10 +4137,11 @@ export const layer: Layer.Layer<
 
         const verifyStarted = performance.now()
         yield* withGit(verifyContestantState(expected)).pipe(Effect.mapError(error))
-        const { extra, missing } = ignoredRootsMismatch(
-          yield* promise(() => listIgnoredRoots(input.directory)),
-          input.manifest,
-        )
+        const mismatch = ignoredRootsMismatch(yield* promise(() => listIgnoredRoots(input.directory)), input.manifest)
+        const extra = mismatch.extra
+        // A root the copy left out is missing here for that reason, whatever the checkout holds now.
+        const leftOut = new Set(applied.leftOut)
+        const missing = mismatch.missing.filter((root) => !leftOut.has(root))
         if (extra.length > 0 || missing.length > 0) {
           return yield* Effect.fail(
             new Error(
@@ -4077,6 +4179,7 @@ export const layer: Layer.Layer<
             rewroteAll: rewrite,
           },
           reasons: { ...plan.reasons, ...applied.unpatched },
+          leftOut: applied.leftOut,
         }
       })
       return { removedPaths: plan.discard, complete }
@@ -4397,7 +4500,9 @@ export const layer: Layer.Layer<
       readonly baseTree: string
       readonly metadataFingerprint: string
     }) {
-      yield* forgetSlot(join(isolatedRoot(input.chat.repository.root), input.name))
+      const planned = join(isolatedRoot(input.chat.repository.root), input.name)
+      yield* forgetSlot(planned)
+      yield* releaseSlot(planned)
       const info = yield* inDirectory(
         input.chat.repository.root,
         worktrees.reclaimWorktreeInfo({
@@ -4407,7 +4512,7 @@ export const layer: Layer.Layer<
           freshHost: true,
           baseTree: input.baseTree,
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.mapError(error), Effect.catch(explainBusySlot(planned)))
       yield* forgetSlot(info.directory)
       yield* inDirectory(input.chat.repository.root, worktrees.attachAt(info, input.head, { reset: true })).pipe(
         Effect.mapError(error),
@@ -4603,15 +4708,6 @@ export const layer: Layer.Layer<
         createdAt: new Date(),
       }
       yield* promise(() => store.saveSessionArchive(document))
-      const root = archived.find((item) => item.sessionID === run.sessionID)
-      const storedRun = yield* promise(() => store.run(run.runID))
-      const hidden = new Set(
-        Object.values(turn.placement).flatMap((assignment) => [
-          assignment.assignmentID,
-          ...(assignment.model ? [assignment.model] : []),
-        ]),
-      )
-      const transcript = comparisonTimeline(root?.messages ?? [], storedRun?.promptMessageID, hidden)
       yield* promise(() =>
         store.updateRun(run.runID, {
           descendantSessionIDs: ids.slice(1),
@@ -4620,10 +4716,7 @@ export const layer: Layer.Layer<
           archivedAt: new Date(),
         }),
       )
-      return {
-        artifactID,
-        transcript,
-      }
+      return { artifactID }
     })
 
     /**
@@ -5627,6 +5720,10 @@ export const layer: Layer.Layer<
       const beforeDispatch = yield* promise(() => store.turn(run.turnID))
       if (beforeDispatch?.state === "stopping" || beforeDispatch?.state === "early_selected") return Exit.void
       if (prompt) yield* allowReading(run.worktree.directory, run.sessionID, prompt.readable)
+      recordSideInputs(
+        { rootSessionID: run.sessionID, turnID: run.turnID, side: run.side, worktree: run.worktree.directory },
+        prompt,
+      )
       // Read before the boundary moves: a reply resumes the run its first prompt started.
       const system =
         (yield* startedSystem(run.worktree.directory, run.sessionID, storedRun?.promptMessageID)) ??
@@ -5645,7 +5742,9 @@ export const layer: Layer.Layer<
             ? prompts.prompt({
                 sessionID: run.sessionID,
                 messageID: promptMessageID,
-                ...(preservePromptBoundary ? { metadata: { arenaFollowUp: run.turnID } } : {}),
+                ...(preservePromptBoundary
+                  ? { metadata: { arenaFollowUp: run.turnID, ...(prompt.replyID && { arenaReplyID: prompt.replyID }) } }
+                  : {}),
                 model: {
                   providerID: ProviderV2.ID.make("arena"),
                   modelID: ModelV2.ID.make(contestant.id),
@@ -6156,10 +6255,13 @@ export const layer: Layer.Layer<
     const startUtility = Effect.fn("Arena.startUtility")(function* (
       store: Store,
       turn: TurnDocument,
-      a: { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string },
-      b: { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string },
+      a: ComparisonSide,
+      b: ComparisonSide,
       canonical: string,
+      /** Completed once the summary's Git step ends, whether it succeeded or not. */
+      compared?: Deferred.Deferred<void>,
     ) {
+      const gitDone = compared ? Deferred.succeed(compared, undefined) : Effect.void
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       const finished = (side: Side) => runs.find((run) => run._id === turn.runIDs[side])?.runState === "complete"
       // A failed side leaves nothing to weigh the other side against, so only a battle both sides
@@ -6172,7 +6274,7 @@ export const layer: Layer.Layer<
           aCommit: a.result.finalCommit,
           bCommit: b.result.finalCommit,
         }
-        const trees = yield* withGit(comparisonTrees(commits)).pipe(Effect.mapError(error))
+        const trees = yield* withGit(comparisonTrees(commits)).pipe(Effect.ensuring(gitDone), Effect.mapError(error))
         const skipped = yield* promise(() =>
           skipComparison({
             turnID: turn._id,
@@ -6211,7 +6313,7 @@ export const layer: Layer.Layer<
           ...(aFrom ? { aFrom } : {}),
           ...(bFrom ? { bFrom } : {}),
         }),
-      ).pipe(Effect.mapError(error))
+      ).pipe(Effect.ensuring(gitDone), Effect.mapError(error))
       const patchArtifacts = [
         { id: `${turn._id}|comparison-base-to-a`, patch: evidence.baseToA },
         { id: `${turn._id}|comparison-base-to-b`, patch: evidence.baseToB },
@@ -6279,8 +6381,9 @@ export const layer: Layer.Layer<
           baseToATruncated: evidence.baseToATruncated,
           baseToB: evidence.baseToB,
           baseToBTruncated: evidence.baseToBTruncated,
-          transcriptA: a.transcript,
-          transcriptB: b.transcript,
+          sideA: a,
+          sideB: b,
+          hidden: hiddenFromJudge(turn),
           artifactIDs: [a.artifactID, b.artifactID, ...patchArtifacts.map((artifact) => artifact.id)],
         }),
       )
@@ -6352,9 +6455,11 @@ export const layer: Layer.Layer<
         ),
         Effect.forkIn(scope),
       )
-      yield* forkSpareSlot(store, turn, canonical)
-      yield* forkProjectSpares(store, turn)
-      yield* startUtility(store, turn, inputs[0], inputs[1], canonical).pipe(
+      // The next battle's worktrees are copied once the summary's Git step is done: on a slow
+      // Windows disk, copying them alongside it held that step past its limit.
+      const compared = yield* Deferred.make<void>()
+      yield* startUtility(store, turn, inputs[0], inputs[1], canonical, compared).pipe(
+        Effect.ensuring(Deferred.succeed(compared, undefined)),
         Effect.catchCause((cause) =>
           promise(() =>
             store.updateTurn(turn._id, {
@@ -6365,6 +6470,8 @@ export const layer: Layer.Layer<
         ),
         Effect.forkIn(scope),
       )
+      yield* forkSpareSlot(store, turn, canonical, Deferred.await(compared))
+      yield* forkProjectSpares(store, turn, Deferred.await(compared))
     })
 
     /**
@@ -6588,12 +6695,21 @@ export const layer: Layer.Layer<
       const previewWorktrees = new Set<string>()
       const environmentSetups = new Map<
         Side,
-        { readonly removedPaths: readonly string[]; readonly complete: Effect.Effect<SlotSyncTimings, Error> }
+        {
+          readonly removedPaths: readonly string[]
+          readonly complete: Effect.Effect<{ timings: SlotSyncTimings; leftOut: readonly string[] }, Error>
+        }
       >()
       const executionGates = new Map<Side, ReturnType<typeof gateToolExecution>>()
       const environmentSettled = {
         a: yield* Deferred.make<void>(),
         b: yield* Deferred.make<void>(),
+      }
+      // The ignored roots each side's copy left out, once that copy is done; undefined for a side
+      // that copied nothing now or whose copy failed. See `sameLeftOut`.
+      const sideLeftOut = {
+        a: yield* Deferred.make<readonly string[] | undefined>(),
+        b: yield* Deferred.make<readonly string[] | undefined>(),
       }
       const copyStop = new AbortController()
       environmentCopyStops.set(turn._id, copyStop)
@@ -6897,9 +7013,10 @@ export const layer: Layer.Layer<
               Effect.map((synced) => ({
                 timings: { syncPath, syncMs: Math.round(performance.now() - started), adoptMs, ...synced.timings },
                 reasons: synced.reasons,
+                leftOut: synced.leftOut,
               })),
               Effect.tap((synced) => logSlotSync(context, staged.directory, synced.timings, synced.reasons)),
-              Effect.map((synced) => synced.timings),
+              Effect.map((synced) => ({ timings: synced.timings, leftOut: synced.leftOut })),
             )
             return { info: staged, removedPaths: pending.removedPaths, complete, syncPath, adoptMs }
           })
@@ -7140,6 +7257,44 @@ export const layer: Layer.Layer<
           )
         }
       })
+      /**
+       * A side whose copy went without some ignored content waits for the other side's copy, and
+       * fails when that one went without something else. The two copies run at once: a build that
+       * empties and fills its output folder between them, or a file held open during only one of
+       * them, leaves one side without it, and the battle would compare contestants who did not
+       * start from the same files. A side that left
+       * nothing out does not wait; should the other side have left something out, that side finds
+       * the difference, and its failure stops both.
+       */
+      const sameLeftOut = Effect.fnUntraced(function* (side: Side, own: readonly string[]) {
+        if (own.length === 0) return
+        const other = yield* Deferred.await(sideLeftOut[side === "a" ? "b" : "a"])
+        if (other === undefined) return
+        const differing = differentlyLeftOut(own, other)
+        if (differing.length === 0) return
+        return yield* Effect.fail(
+          new Error(
+            `Arena sides went without different ignored content while it was copied: ${differing.slice(0, 20).join(", ")}`,
+          ),
+        )
+      })
+      // Research snapshots: side A's staged worktree is what both sides start with. Its ignored
+      // roots and its repository's refs are copied out before the side's tools open, so nothing can
+      // write under the copy. The freeze is bounded, never fails the battle, and is a no-op for a
+      // turn that is not collected.
+      const freezeStaged = (run: SideRuntime) =>
+        run.side !== "a"
+          ? Effect.void
+          : Effect.promise(async () => {
+              await snapshotInputs()
+                ?.freeze({
+                  turnID: turn._id,
+                  stagedRoot: run.worktree.directory,
+                  entries: copyManifest.entries,
+                  head: turn.baseSnapshot?.canonicalHead,
+                })
+                .catch(() => undefined)
+            })
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7147,6 +7302,7 @@ export const layer: Layer.Layer<
             Effect.gen(function* () {
               const setup = environmentSetups.get(run.side)
               if (!setup) {
+                yield* Deferred.succeed(sideLeftOut[run.side], undefined)
                 yield* settleEnvironment(run, Exit.void)
                 return { side: run.side, outcome: Exit.void }
               }
@@ -7157,10 +7313,13 @@ export const layer: Layer.Layer<
                   side: run.side,
                   directory: run.worktree.directory,
                 }),
-                Effect.tap((sync) =>
+                Effect.onExit((exit) =>
+                  Deferred.succeed(sideLeftOut[run.side], Exit.isSuccess(exit) ? exit.value.leftOut : undefined),
+                ),
+                Effect.tap(({ timings }) =>
                   Effect.sync(() => {
                     const timing = sideTimings.get(run.side)
-                    if (timing) sideTimings.set(run.side, { ...timing, ...sync })
+                    if (timing) sideTimings.set(run.side, { ...timing, ...timings })
                     const state = slotStates.get(slotKey(run.worktree.directory))
                     if (state) {
                       const { stoppedAt: _stoppedAt, ...running } = state
@@ -7168,9 +7327,13 @@ export const layer: Layer.Layer<
                     }
                   }),
                 ),
+                Effect.flatMap(({ leftOut }) => sameLeftOut(run.side, leftOut)),
                 Effect.asVoid,
               )
               const outcome = yield* Effect.exit(trackOperation(store, turn._id, "copying_environment", complete))
+              // Never left unset, should the copy not have run at all: the other side may wait on it.
+              yield* Deferred.succeed(sideLeftOut[run.side], undefined)
+              if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),
@@ -7248,6 +7411,9 @@ export const layer: Layer.Layer<
       const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
+        // A side that needs no staging this turn has no gate to hold its tools, so its worktree is
+        // frozen here, before its prompt is sent.
+        if (!environmentSetups.get(run.side)) yield* freezeStaged(run)
         const settled = Deferred.await(environmentSettled[run.side])
         const settle = settleSide(store, turn, run, prompt, agent, false, settled, () => stoppedBySibling.has(run.side))
         const [prepared, outcome] = yield* Effect.all([finishEnvironments, settle], { concurrency: "unbounded" })
@@ -7806,7 +7972,9 @@ export const layer: Layer.Layer<
               failed,
               failed.state,
               activeChat,
-              "Arena battle failed before resolution",
+              failed.state === "creation_failed" && ArenaDiskSpace.isDiskFull(Cause.pretty(cause))
+                ? LOW_DISK_CODE
+                : "Arena battle failed before resolution",
             )
             if (!aborted) return
             yield* Effect.logError("Arena battle failed", { turnID: activeTurn._id, cause })
@@ -7867,6 +8035,11 @@ export const layer: Layer.Layer<
       }).pipe(preparationPhase("admission", { chatID: id }))
     })
 
+    // A restore can roll the whole turn back to the vote. A reply or Retry to the other
+    // side must read the turn after that rollback or after the runs have been reset.
+    // Stop and the contestants' prompt fibers never take this lock.
+    const continuationLocks = KeyedMutex.makeUnsafe<string>()
+
     // A contestant's run reads complete as soon as its answer lands, but its side joins `finalizedSides`
     // only once its result is committed, a second or more later, and a resume cannot be claimed before
     // then. A turn whose sides have all finished also passes through `finalizing` on its way to the vote.
@@ -7897,7 +8070,10 @@ export const layer: Layer.Layer<
     /**
      * Write a released side's files again before its contestant works in them: its recorded result
      * through the same sync every slot gets, the checkout's ignored content cloned anew, and the
-     * result refs its next finalize moves on from (`ArenaUnvotedRelease`).
+     * result refs its next finalize moves on from (`ArenaUnvotedRelease`). Returns what the copy left
+     * out, or nothing for a side whose files were not released. The run still reads as released:
+     * the caller clears that once every side is back (`resumeSettledRuns`), and a restore done again
+     * only writes the same files again.
      */
     const restoreReleasedRun = Effect.fn("Arena.restoreReleasedRun")(function* (
       store: Store,
@@ -7912,7 +8088,7 @@ export const layer: Layer.Layer<
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const manifest = yield* copyManifestForTurn(store, turn)
       const started = performance.now()
-      yield* syncSlotContent({
+      const restored = yield* syncSlotContent({
         chat,
         directory: run.worktree,
         ...(run.finalBranch ? { branch: run.finalBranch } : {}),
@@ -7938,12 +8114,12 @@ export const layer: Layer.Layer<
           )
         }
       }
-      yield* promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
       yield* Effect.logInfo("Arena restored a released contestant worktree", {
         runID: run._id,
         worktree: run.worktree,
         durationMs: Math.round(performance.now() - started),
       })
+      return restored.leftOut
     })
 
     /**
@@ -7951,8 +8127,8 @@ export const layer: Layer.Layer<
      * finalized set: a reply resumes them with its message, and a Retry continues each without one
      * (`retries`). Each side's `reset` clears its run for it and returns the cleared run; a side
      * whose files were released gets them back first. The turn then finalizes again once every
-     * side has settled. A failure after the claim parks the battle for Stop's resolution rather
-     * than leaving it waiting on a side forever.
+     * side has settled. A failed restore can give the voter the previous results back until
+     * the first reset. Later failures park the battle for Stop's resolution.
      */
     const resumeSettledRuns = Effect.fn("Arena.resumeSettledRuns")(function* (
       store: Store,
@@ -7960,7 +8136,7 @@ export const layer: Layer.Layer<
       canonical: string,
       sides: readonly { readonly run: RunDocument; readonly reset: Effect.Effect<RunDocument, Error> }[],
       input: {
-        readonly comparisonID: string | undefined
+        readonly claim: { readonly comparisonID?: string; readonly rollback?: () => Promise<void> }
         readonly retries?: ReadonlyMap<Side, SideRetry>
         readonly prompt: ArenaAttachments.ContestantPrompt | undefined
         readonly agent: string
@@ -7968,12 +8144,56 @@ export const layer: Layer.Layer<
       },
     ) {
       const { message: failureMessage, ...failureContext } = input.failure
+      let restoring = true
       const resumedRuns = yield* Effect.gen(function* () {
-        if (turn.state !== "running") {
-          yield* promise(() => store.clearComparison(turn._id, input.comparisonID))
-        }
+        // Every released side gets its files back before any run is reset: a reset deletes the run's
+        // transcripts and takes it out of the finished set, so a restore that fails after it would
+        // leave a battle that can neither resume nor be retried.
+        const markRestored = (run: RunDocument) => promise(() => store.updateRun(run._id, { filesReleasedAt: null }))
+        // Emptied as the unvoted release empties it, its `.git` kept: the run stays released. One that
+        // cannot be emptied all the way stays released too. Marked restored, it would resume on what
+        // the emptying left, and each file it took would read as the contestant's deletion, which a
+        // vote then applies to the checkout. What is left there waits for the next restore, which
+        // writes the whole worktree again, or for the chat's archive.
+        const releaseAgain = (run: RunDocument) =>
+          Effect.gen(function* () {
+            yield* forgetSlot(run.worktree)
+            yield* instances.disposeDirectory(run.worktree)
+            if (!(yield* Effect.promise(() => isPoolWorktree(run.worktree)))) return
+            yield* Effect.promise(() =>
+              ArenaUnvotedRelease.emptyWorktree(run.worktree, join(dirname(run.worktree), TRASH_DIRNAME)),
+            )
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not empty a side whose restore did not finish", {
+                runID: run._id,
+                cause,
+              }),
+            ),
+          )
+        const released = sides.flatMap(({ run }) => (run.filesReleasedAt ? [run] : []))
+        // Never delete a path from the other side's listing. A build can replace an ignored
+        // symlink with a directory between copies, making that path point at tracked source.
+        const restore = Effect.gen(function* () {
+          const [a, b] = yield* Effect.forEach(released, (run) => restoreReleasedRun(store, turn, run))
+          return a && b ? differentlyLeftOut(a, b) : []
+        })
+        yield* Effect.gen(function* () {
+          if ((yield* restore).length === 0) return
+          // A transient hold may already be gone. Retry once without reusing a partial copy.
+          yield* Effect.forEach(released, (run) => forgetSlot(run.worktree), { discard: true })
+          const differing = yield* restore
+          if (differing.length > 0) {
+            const paths = differing.slice(0, 20).join(", ")
+            yield* Effect.fail(new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`))
+          }
+        }).pipe(
+          Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })),
+        )
+        restoring = false
+        if (input.claim.rollback) yield* promise(() => store.clearComparison(turn._id, input.claim.comparisonID))
         return yield* Effect.forEach(sides, ({ run, reset }) =>
-          restoreReleasedRun(store, turn, run).pipe(
+          (run.filesReleasedAt ? markRestored(run) : Effect.void).pipe(
             Effect.andThen(reset),
             Effect.tap((reset) => bindRun(reset, turn.chatID)),
           ),
@@ -7981,6 +8201,16 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.catchCause((cause) =>
           Effect.gen(function* () {
+            if (restoring) {
+              if (input.claim.rollback) {
+                yield* promise(input.claim.rollback)
+              } else {
+                const restored = yield* promise(() => store.restoreRunningReplySides(turn, sides.map(({ run }) => run)))
+                // The other side may have tried to finalize while ours was still claimed.
+                if (restored?.finalizedSides?.length === 2) yield* finalizeReadyTurn(store, restored, canonical)
+              }
+              return yield* Effect.failCause(cause)
+            }
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
             const current = yield* promise(() => store.turn(turn._id))
             if (current?.state === "running") yield* promise(() => store.transitionTurn(turn._id, "finalizing"))
@@ -8059,11 +8289,22 @@ export const layer: Layer.Layer<
       userPrompt: string,
       target: ReplyTarget,
       attachments: readonly ArenaAttachments.Input[] = [],
+      replyID?: string,
     ) {
       const store = yield* available()
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
+      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, { ...prompt, replyID }))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitReply = Effect.fn("Arena.admitReply")(function* (
+      store: Store,
+      id: string,
+      target: ReplyTarget,
+      prompt: ArenaAttachments.ContestantPrompt,
+    ) {
       const requestedSides: readonly Side[] = target === "both" ? ["a", "b"] : [target]
       const turn = yield* settledReplyTurn(store, id, requestedSides)
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
@@ -8114,7 +8355,7 @@ export const layer: Layer.Layer<
           const claimed =
             finished.length === 0
               ? undefined
-              : yield* promise(() =>
+              : yield* promise(async () =>
                   turn.state === "awaiting_vote"
                     ? store.claimReplyContinuation(turn._id, finishedSides)
                     : store.claimRunningReplyContinuation(turn._id, finishedSides),
@@ -8124,9 +8365,6 @@ export const layer: Layer.Layer<
           if (claimed && !claimed.claimed) {
             return yield* Effect.fail(new Error("The battle changed before your reply was delivered. Send it again."))
           }
-          // Counted once the reply is certain to go out, whether it resumes a finished contestant or
-          // redirects a working one.
-          yield* promise(() => store.countSteer(turn._id))
           if (claimed) {
             yield* resumeSettledRuns(
               store,
@@ -8134,19 +8372,28 @@ export const layer: Layer.Layer<
               chat.repository.root,
               finished.map((run) => ({ run, reset: promise(() => store.resetRunForReply(run._id)) })),
               {
-                comparisonID: claimed.comparisonID,
+                claim: claimed,
                 prompt,
                 agent,
                 failure: { message: "Arena completed-result reply failed", target },
               },
             )
           }
+          yield* promise(() => store.countSteer(turn._id))
           // One send time for both sides; the inbox stamps delivery, which differs per side.
           const sentAt = Date.now()
           yield* Effect.forEach(
             working,
             (run) =>
               allowReading(run.worktree, SessionID.make(run.rootSessionID), prompt.readable).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() =>
+                    recordSideInputs(
+                      { rootSessionID: run.rootSessionID, turnID: run.turnID, side: run.side, worktree: run.worktree },
+                      prompt,
+                    ),
+                  ),
+                ),
                 Effect.andThen(startedSystem(run.worktree, SessionID.make(run.rootSessionID), run.promptMessageID)),
                 Effect.flatMap((system) =>
                   inDirectory(
@@ -8161,7 +8408,11 @@ export const layer: Layer.Layer<
                       variant: "high",
                       system: system ?? contestantSystemInstruction(run.worktree),
                       parts: prompt.parts,
-                      metadata: { [ARENA_SENT_AT]: sentAt, arenaFollowUp: turn._id },
+                      metadata: {
+                        [ARENA_SENT_AT]: sentAt,
+                        arenaFollowUp: turn._id,
+                        ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                      },
                     }),
                   ),
                 ),
@@ -8172,7 +8423,7 @@ export const layer: Layer.Layer<
           )
         }),
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /**
@@ -8183,6 +8434,11 @@ export const layer: Layer.Layer<
      */
     const retryBattle = Effect.fn("Arena.retryBattle")(function* (turnID: string) {
       const store = yield* available()
+      const chatID = yield* continuationLocks.withLock(turnID)(admitRetry(store, turnID))
+      return yield* respond(store, chatID, true)
+    })
+
+    const admitRetry = Effect.fn("Arena.admitRetry")(function* (store: Store, turnID: string) {
       const turn = yield* settledReplyTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
@@ -8194,7 +8450,7 @@ export const layer: Layer.Layer<
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
       const sides = retries.map((retry) => retry.run.side)
       const parked = turn.state === "awaiting_stop_resolution" ? "awaiting_stop_resolution" : "awaiting_vote"
-      const claimed = yield* promise(() =>
+      const claimed = yield* promise(async () =>
         turn.state === "running"
           ? store.claimRunningReplyContinuation(turn._id, sides)
           : store.claimReplyContinuation(turn._id, sides, parked),
@@ -8208,14 +8464,14 @@ export const layer: Layer.Layer<
         chat.repository.root,
         retries.map((retry) => ({ run: retry.run, reset: resetForRetry(store, retry.run, retry.action) })),
         {
-          comparisonID: claimed.comparisonID,
+          claim: claimed,
           retries: new Map(retries.map((retry) => [retry.run.side, sideRetry(turn._id, retry.run, retry.action)])),
           prompt: undefined,
           agent: source.agent ?? "build",
           failure: { message: "Arena battle retry failed", turnID },
         },
       )
-      return yield* respond(store, turn.chatID, true)
+      return turn.chatID
     })
 
     /** Read from the run before its reset clears the failure. */
@@ -9251,10 +9507,17 @@ export const layer: Layer.Layer<
       return undefined
     })
 
-    const forkSpareSlot = Effect.fnUntraced(function* (store: Store, turn: TurnDocument, canonical: string) {
+    /** Build the chat's spare in the background once `after` completes; it counts as underway from now. */
+    const forkSpareSlot = Effect.fnUntraced(function* (
+      store: Store,
+      turn: TurnDocument,
+      canonical: string,
+      after: Effect.Effect<void> = Effect.void,
+    ) {
       if (spareCreations.has(turn.chatID)) return
       const name = `${chatSlug(turn.chatID)}/${spareName(randomBytes(4).toString("hex"))}`
-      const fiber = yield* ensureSpareSlot(store, turn, name).pipe(
+      const fiber = yield* after.pipe(
+        Effect.andThen(ensureSpareSlot(store, turn, name)),
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena spare worktree creation failed", { chatID: turn.chatID, cause }),
         ),
@@ -9382,17 +9645,25 @@ export const layer: Layer.Layer<
       yield* Fiber.await(build.fiber).pipe(Effect.timeoutOption(Duration.millis(PROJECT_PREWARM_WAIT_MS)))
     })
 
-    const forkProjectSpares = Effect.fnUntraced(function* (store: Store, turn: TurnDocument) {
+    const forkProjectSpares = Effect.fnUntraced(function* (
+      store: Store,
+      turn: TurnDocument,
+      after: Effect.Effect<void> = Effect.void,
+    ) {
       if (!projectSparesEnabled()) return
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return
       yield* forkProjectSpareBuild(
         store,
         chat,
-        Effect.gen(function* () {
-          const target = yield* spareTargetForTurn(store, chat, turn)
-          if (target) yield* ensureProjectSpares(store, chat, target, 1)
-        }),
+        after.pipe(
+          Effect.andThen(
+            Effect.gen(function* () {
+              const target = yield* spareTargetForTurn(store, chat, turn)
+              if (target) yield* ensureProjectSpares(store, chat, target, 1)
+            }),
+          ),
+        ),
       )
     })
 
@@ -10082,7 +10353,7 @@ export const layer: Layer.Layer<
                 sync,
                 synced.value.reasons,
               )
-              return { side: slot.side, info: slot.info, sync }
+              return { side: slot.side, info: slot.info, sync, leftOut: synced.value.leftOut }
             }
             if (!slot.from || Cause.hasInterrupts(synced.cause)) return yield* Effect.failCause(synced.cause)
             // An adopted worktree that did not sync is in no known state; this side starts over.
@@ -10124,7 +10395,7 @@ export const layer: Layer.Layer<
               ...created.timings,
             }
             yield* logSlotSync(context, info.directory, sync, created.reasons)
-            return { side: slot.side, info, sync }
+            return { side: slot.side, info, sync, leftOut: created.leftOut }
           })
 
           const prepared = yield* Effect.forEach(claimed.sides, syncSide, { concurrency: 2 })
@@ -10132,6 +10403,14 @@ export const layer: Layer.Layer<
           yield* sweepSlotTrash(chat)
           const [preparedA, preparedB] = prepared
           if (!preparedA || !preparedB) return yield* Effect.fail(new Error("Warm pair preparation lost a side"))
+          // The fingerprint below reads only each root, so it misses a file under one that a side
+          // went without (`sameLeftOut`).
+          const differing = differentlyLeftOut(preparedA.leftOut, preparedB.leftOut)
+          if (differing.length > 0) {
+            return yield* Effect.fail(
+              new Error(`Warm pair went without different ignored content: ${differing.slice(0, 20).join(", ")}`),
+            )
+          }
           // Both worktrees are verified, so their instances can start booting now, alongside the
           // mirror and the forks, rather than after the pair is published. A failure below retires
           // the worktrees, which stops these first.
@@ -10617,7 +10896,14 @@ export const layer: Layer.Layer<
           Effect.forkIn(scope),
         )
         yield* releaseTelemetry(turn)
-        yield* settleAbandonedRuns(store, turn, "error", "Arena battle could not start")
+        yield* settleAbandonedRuns(
+          store,
+          turn,
+          "error",
+          reason === LOW_DISK_CODE
+            ? "The disk filled up while preparing the battle. Free some space and try again."
+            : "Arena battle could not start",
+        )
       }
       yield* promise(() => store.transitionTurn(turn._id, "discarding"))
       yield* cleanup(store, turn, chat.repository.root)
@@ -11024,10 +11310,7 @@ export const layer: Layer.Layer<
           Effect.timeoutOption(Duration.seconds(5)),
         )
       }
-      const recovered = new Map<
-        Side,
-        { result: Pick<FinalizedResult, "finalCommit">; transcript: string; artifactID: string }
-      >()
+      const recovered = new Map<Side, ComparisonSide>()
       const recoverRun = (saved: RunDocument) =>
         Effect.gen(function* () {
           const runtime: SideRuntime = {
@@ -11064,34 +11347,33 @@ export const layer: Layer.Layer<
           const nextState: RunDocument["runState"] = settledState ? saved.runState : fallbackState
           const interrupted = stoppedTurn ? undefined : "Arena process restarted while the contestant was executing"
           const nextError = settledState ? saved.error : interrupted
-          const result = saved.finalCommit
-            ? yield* Effect.gen(function* () {
-                if (!settledState) {
-                  yield* promise(() =>
-                    store.updateRun(saved._id, {
-                      runState: nextState,
-                      durationMs: null,
-                      ...(nextError ? { error: nextError } : {}),
-                      completedAt: saved.completedAt ?? new Date(),
-                    }),
-                  )
-                }
-                const archived = yield* trackOperation(
-                  store,
-                  turn._id,
-                  "archiving_transcripts",
-                  archive(store, turn, runtime, nextState, nextError),
-                )
-                return { result: { finalCommit: saved.finalCommit! }, ...archived }
-              })
-            : yield* finalizeSide(
-                store,
-                turn,
-                runtime,
-                !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
-                true,
-                nextState,
+          if (saved.finalCommit) {
+            if (!settledState) {
+              yield* promise(() =>
+                store.updateRun(saved._id, {
+                  runState: nextState,
+                  durationMs: null,
+                  ...(nextError ? { error: nextError } : {}),
+                  completedAt: saved.completedAt ?? new Date(),
+                }),
               )
+            }
+            yield* trackOperation(
+              store,
+              turn._id,
+              "archiving_transcripts",
+              archive(store, turn, runtime, nextState, nextError),
+            )
+          } else {
+            yield* finalizeSide(
+              store,
+              turn,
+              runtime,
+              !settledState && nextError ? Exit.fail(new Error(nextError)) : Exit.void,
+              true,
+              nextState,
+            )
+          }
           const refreshed = yield* promise(() => store.run(saved._id))
           const selectable =
             nextState === "complete" && !!refreshed?.finalCommit && !!refreshed.finalTree && !!refreshed.permanentRef
@@ -11099,7 +11381,13 @@ export const layer: Layer.Layer<
           yield* promise(() =>
             store.markRunFinalized({ turnID: turn._id, side: saved.side, selectable, at: new Date() }),
           )
-          recovered.set(saved.side, result)
+          // The summary reads the side back from the archive just written, as it would after a vote.
+          // A side it cannot read, such as one whose transcript was over the artifact limit, gets
+          // no summary; its result is finalized above and stays selectable.
+          if (!stoppedTurn && turn.comparisonState !== "complete") {
+            const input = yield* comparisonInput(store, turn, saved.side).pipe(Effect.option)
+            if (Option.isSome(input)) recovered.set(saved.side, input.value)
+          }
         }).pipe(
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
@@ -11478,7 +11766,7 @@ export const layer: Layer.Layer<
                 turn,
                 "creation_failed",
                 currentChat,
-                "Arena battle failed before resolution",
+                ArenaDiskSpace.isDiskFull(turn.failureReason) ? LOW_DISK_CODE : "Arena battle failed before resolution",
               )
               return
             }
@@ -11840,12 +12128,14 @@ export const layer: Layer.Layer<
       // offline simulation (docs/arena.md).
       // The copies get new IDs, so a compaction's `keepID` is carried to its copy; otherwise the next turn's
       // history keeps the summary but loses the verbatim tail, which is the whole compacted turn.
+      const unanswered = winner.spendingEnded ? unansweredLimitedReply(source, turn._id, boundary) : undefined
+      const messages = messagesToGraft(source, boundary)
       const last = yield* copyKeepingReferences({
         sessions,
         sourceSessionID: winnerRoot,
         targetSessionID: canonical,
         source,
-        messages: messagesToGraft(source, boundary),
+        messages: unanswered ? messages.filter((row) => !unanswered.omit.has(row.id)) : messages,
         boundary,
         transform: (native) =>
           canonicalize(
@@ -11879,6 +12169,7 @@ export const layer: Layer.Layer<
       yield* promise(() =>
         store.updateTurn(turn._id, {
           canonicalGraftedAt: new Date(),
+          ...(unanswered ? { unansweredReplies: unanswered.replies } : {}),
           ...(last ? { canonicalLastMessageID: last } : {}),
         }),
       )
@@ -13123,17 +13414,12 @@ export const layer: Layer.Layer<
         readonly messages: readonly unknown[]
       }>
       const root = archived.find((item) => item.sessionID === run.rootSessionID)
-      const hidden = new Set(
-        Object.values(turn.placement).flatMap((assignment) => [
-          assignment.assignmentID,
-          ...(assignment.model ? [assignment.model] : []),
-        ]),
-      )
       return {
         result: { finalCommit: run.finalCommit },
         artifactID,
-        transcript: comparisonTimeline(root?.messages ?? [], run.promptMessageID, hidden),
-      }
+        messages: root?.messages ?? [],
+        promptMessageID: run.promptMessageID,
+      } satisfies ComparisonSide
     })
 
     const startStopWatchdog = Effect.fnUntraced(function* (

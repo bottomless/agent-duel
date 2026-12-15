@@ -114,6 +114,8 @@ export const es: TranslationResources = {
     promptAttachments:
       "Este mensaje tenía adjuntos. Vuelve a enviarlo desde el compositor con ellos.",
     couldntStart: "No se pudo iniciar la batalla",
+    diskFullDuringSetup:
+      "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",
     tryAgain: "Intentar de nuevo",
     preparing: "Preparando",
@@ -129,8 +131,11 @@ export const es: TranslationResources = {
     reviewAnswers: "Revisar respuestas",
     battleSpendLimit: "Esta batalla alcanzó su límite de gasto. Vota para continuar el chat.",
     battleFollowUpLimit:
-      "Has agotado el saldo para mensajes de seguimiento en batallas. Vota para continuar el chat.",
+      "Has agotado tu saldo para mensajes de seguimiento en batallas. Aún puedes votar y continuar este chat.",
     actionFailed: "Falló la acción de batalla",
+    requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
+    serverUnreachable:
+      "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",
     working: "trabajando",
@@ -224,6 +229,7 @@ export const es: TranslationResources = {
     noChanges: "Sin cambios",
     retrying: "Reintentando…",
     retry: "Reintentar",
+    waitingTerms: "Esperando la aceptación de las condiciones",
     waitingSignIn: "Esperando el inicio de sesión",
     waitingNetwork: "Esperando la red",
     continuingLimit: "Continuando tras el límite de respuesta",
@@ -382,6 +388,7 @@ export const es: TranslationResources = {
     startingPreview: "Iniciando vista previa de {{agent}}",
     showDiff: "Mostrar diff de {{file}}",
     hideDiff: "Ocultar diff de {{file}}",
+    showChange: "Mostrar el cambio en {{file}}",
     expandTransition: "Ampliar detalles de transición del entorno",
     collapseTransition: "Contraer detalles de transición del entorno",
     choseModel: "Se eligió {{model}} (agente {{side}})",

@@ -113,6 +113,8 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    diskFullDuringSetup:
+      "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
       "Nenhum agente foi executado, então ambos continuam ocultos. Seu projeto não mudou.",
     tryAgain: "Tentar novamente",
@@ -129,8 +131,11 @@ export const ptBR: TranslationResources = {
     reviewAnswers: "Revisar respostas",
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
-      "Você usou todo o saldo para perguntas adicionais em batalhas. Vote para continuar a conversa.",
+      "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
+    requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
+    serverUnreachable:
+      "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
     trunkUnavailable: "Trunk indisponível",
     fewerFiles: "Mostrar menos arquivos",
     working: "trabalhando",
@@ -224,6 +229,7 @@ export const ptBR: TranslationResources = {
     noChanges: "Sem alterações",
     retrying: "Tentando novamente…",
     retry: "Tentar novamente",
+    waitingTerms: "Aguardando a aceitação dos termos",
     waitingSignIn: "Aguardando login",
     waitingNetwork: "Aguardando rede",
     continuingLimit: "Continuando após o limite de resposta",
@@ -381,6 +387,7 @@ export const ptBR: TranslationResources = {
     startingPreview: "Iniciando prévia de {{agent}}",
     showDiff: "Mostrar diff de {{file}}",
     hideDiff: "Ocultar diff de {{file}}",
+    showChange: "Mostrar a alteração em {{file}}",
     expandTransition: "Expandir detalhes da transição de ambiente",
     collapseTransition: "Recolher detalhes da transição de ambiente",
     choseModel: "Escolhido {{model}} (agente {{side}})",

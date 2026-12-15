@@ -428,6 +428,54 @@ export function abandonedAttempts(messages: readonly CanonicalMessage[], boundar
   return dropped
 }
 
+/** A root follow-up refused after admission can still have completed tool work before the refusal. */
+export function unansweredLimitedReply(messages: readonly CanonicalMessage[], turnID: string, boundary: string) {
+  const replies: { text: string; replyID?: string }[] = []
+  const omit = new Set<CanonicalMessage["id"]>()
+  let prompt: Extract<CanonicalMessage, { type: "user" }> | undefined
+  let keepPrompt = false
+
+  function finishPrompt() {
+    if (!prompt) return
+    const text = splitMessage(prompt.text, prompt.metadata).words
+    const replyID = prompt.metadata?.arenaReplyID
+    if (text) replies.push({ text, ...(typeof replyID === "string" ? { replyID } : {}) })
+    if (!keepPrompt) omit.add(prompt.id)
+  }
+
+  for (const row of messages) {
+    if (row.id <= boundary) continue
+    if (row.type === "user") {
+      finishPrompt()
+      prompt = row.metadata?.arenaFollowUp === turnID ? row : undefined
+      keepPrompt = false
+      if (prompt) continue
+    } else if (!prompt) continue
+    else if (row.type === "assistant") {
+      const hasTool = row.content.some((part) => part.type === "tool")
+      const answered =
+        !row.error &&
+        !hasTool &&
+        row.finish !== "tool-calls" &&
+        row.content.some((part) => part.type === "text" && part.text.trim())
+      if (!answered) {
+        if (row.content.length) keepPrompt = true
+        else omit.add(row.id)
+        continue
+      }
+    } else {
+      if (row.type !== "idle") keepPrompt = true
+      continue
+    }
+    // A completed answer covers every outstanding steer delivered before it.
+    prompt = undefined
+    replies.length = 0
+    omit.clear()
+  }
+  finishPrompt()
+  if (replies.length) return { replies, omit }
+}
+
 /**
  * The rows of a winner's session that the vote copies into the chat, from `boundary` (its prompt) on,
  * unchanged and in order. Half answers and Core's continuation notes stay, because they are what the

@@ -484,6 +484,40 @@ watched("slot watch", () => {
     expect(watch.settle(slot).complete).toBe(true)
   }, 20_000)
 
+  test.skipIf(process.platform === "darwin" || process.platform === "win32")(
+    "keeps two roots that differ only by case apart on a case-sensitive filesystem",
+    async () => {
+      const slot = await checkout(["Build", "build"])
+      const watch = createSlotWatch()
+      cleanups.push(() => watch.stop(slot))
+      await watch.begin(slot, ["Build", "build"])
+
+      await writeFile(path.join(slot, "Build", "nested", "file.js"), "after\n")
+      await waitUntil("the write is reported", () => watch.settle(slot).changed.has("Build"))
+      await Bun.sleep(700)
+      expect(changed(watch.settle(slot))).toEqual(["Build"])
+    },
+    20_000,
+  )
+
+  test.skipIf(process.platform === "darwin" || process.platform === "win32")(
+    "keeps two roots that differ only by Unicode normalization apart on a normalization-sensitive filesystem",
+    async () => {
+      const nfc = "caf\u00e9"
+      const nfd = "cafe\u0301"
+      const slot = await checkout([nfc, nfd])
+      const watch = createSlotWatch()
+      cleanups.push(() => watch.stop(slot))
+      await watch.begin(slot, [nfc, nfd])
+
+      await writeFile(path.join(slot, nfc, "nested", "file.js"), "after\n")
+      await waitUntil("the write is reported", () => watch.settle(slot).changed.has(nfc))
+      await Bun.sleep(700)
+      expect(changed(watch.settle(slot))).toEqual([nfc])
+    },
+    20_000,
+  )
+
   test("names the paths written under each root since it began", async () => {
     const slot = await checkout(["node_modules", ".next"])
     const watch = createSlotWatch()

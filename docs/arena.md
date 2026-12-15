@@ -86,6 +86,116 @@ Research readers use `resolveResearchDocument` from arena-service under the same
 Deploy the control plane's updated arena-service dependency before shipping this protocol: an old
 server refuses chunks, which the desktop retains for automatic recovery after the server upgrade.
 
+For internal research, the hosted desktop collects one frozen starting tree per battle and a
+verified patch to each contestant’s ending tree. This includes stopped runs that finalized their
+files. Every hosted project is eligible under the configured storage policy. BYOK creates no
+snapshot jobs or uploads.
+
+Before export, project both contestants' Git trees through the same path exclusions. Environment
+files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
+trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
+ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
+
+Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+for the base and is skipped with it, and a control plane that does not name its format gets none.
+
+- **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
+  symlinks. They are copied out of side A's staged worktree before that side's tools open, so
+  nothing can write under the copy; side A waits for it. Never copy them from the live checkout: a
+  check of the root before and after a copy does not see a write to a file below it. Without
+  copy-on-write the copy is plain and bounded per turn (256 MiB, 20,000 entries, 20 s), and a root
+  that does not fit is left out whole and named. Kondo's project rules, ported into the engine
+  (`kondo-rules.ts`), identify ignored dependency and build directories from frozen project
+  markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
+  candidates when detection fails.
+- **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
+  and language; the names (never values) of staged dotenv variables and of the variables
+  contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
+  from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
+  containers and service programs already running (`services.ts`), asking only a Docker that is
+  up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
+  `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
+  side's capture also lists containers created since the battle began.
+- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
+  refs are recorded from the host repository during the same gated step. The worker pins their
+  Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
+  is left out of every revision that held it. Removing it changes the IDs of that commit, its
+  descendants and tags that point to them. Branches keep their names. A merge at the cutoff retains its in-window parents. A ref
+  pointing directly or through tags to a standalone blob is omitted because it has no file path to
+  check. The restore verifies the retained refs. The local object store stays on the desktop.
+- **`reads`**, one per side: the bytes the read tool took from a file, tapped where the tool reads
+  them (`ReadTool.Observer`, a vendor patch in Core) and before it renders them, plus the payloads
+  a message carried. A paged read of a large file keeps the file from its start as far as the tool
+  read and says so (`complete: false`).
+
+`reads` is a record of observed reads, not of everything a contestant saw. Shell commands, the
+processes they start, glob and grep are not recorded, and each archive lists that under
+`unsupported`. Never infer a read from a permission request or a command line. A read is recorded
+with its bytes only in the turn's uploads and the project's authorized input roots; anywhere else,
+the main checkout included, it is counted without its path. Where the file really is decides, at
+the moment the read completes, so a link out of a root is not a read in it. The worker packages a
+side's reads only after the recorder wrote them, and again after every finalization of the side,
+also one that changed no file. An input root is a directory outside the
+project that the user names in `projects[].inputRoots` of
+`$PASEO_HOME/arena/research-snapshots/pilot.json`, as an absolute path. Naming one opens nothing to
+a contestant. Its events carry `input-<n>/…`, never the path on the machine. `LOCAL_DENIED_PATHS`
+(`research-snapshot/policy.ts`) is a floor under the control plane's denied paths for `inputs` and
+`reads`, because ignored content is where a project keeps its credentials.
+
+The desktop uploads a compressed file inventory before the starting archive. As each contestant
+finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
+inventory. The upload queue prioritizes ready Git captures and the `environment` record across
+battles, followed by observed reads and then other ignored inputs.
+An ignored workspace file opened by the read tool also travels with that side's reads. The
+last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
+measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
+the cap falls back to the lower of the last estimate's share and the starting rate. A
+multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
+other accounts or control planes share one upload lock: a waiting engine renews a short lease with
+its best due job's rank, and the holder steps aside for it between jobs (level or ahead) or after a
+part (ahead). A signed-out engine renews nothing, so its queued jobs block no one. A live base waits
+at most two minutes for its staged inputs to freeze, without polling; after that its inventory
+names the missing frozen tree.
+
+Across chats on one desktop, the same account, project and exclusion policy can share verified
+Git checkpoints, frozen ignored roots and external file contents. The inventory and each side's
+read log belong to their battle. Deleting a battle releases its references. Other battles that
+captured the same bytes can still restore them. Large lists of ignored roots or external files
+are packed in ordered groups to stay within the restore protocol's dependency limit.
+
+Within a chat, a follow-up can still use a Git patch against an earlier starting tree or the applied
+winner, and a history pack containing only new objects. Each contestant keeps its own ending patch.
+Older captures without project fingerprints remain readable through their original format.
+
+On upgrade, the desktop also walks its finished hosted battles in the background. It asks the
+control plane which captures the account still needs and resumes from its local queue on restart.
+The frozen starting tree can contain uncommitted edits and untracked files. A surviving comparison
+patch can recover a contestant's ending when it still reproduces the recorded tree. If only the
+starting commit survives for history, the manifest identifies that limitation.
+
+For other files, recovery uses the original copy records, surviving contestant worktrees, project
+folder, attachments and authorized input roots. A hosted model examines path references in each
+contestant's transcript for evidence of reads and changes. The copy records and explicit tool calls
+still work when the model is unavailable. A copy found later carries its source, size, timestamps
+and any matching historical evidence. Request these copies explicitly for scoring. A default
+evaluation fetch uses only inputs established at battle time.
+
+The control plane holds each battle to one byte budget across all of its captures and answers a
+capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
+skip; it never removes a stored capture to make room.
+
+The local queue belongs to the signed-in account and destination. The daemon forwards capture
+requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
+part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
+so a packaged desktop needs no storage setting or credential. For local development against a
+loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then
+accepts that exact origin only. A hosted control plane never gets this exception. Storage
+credentials stay on the control plane. Each part URL binds its byte count and SHA-256. The
+control plane verifies the stored length and S3 multipart checksum from metadata. A dataset
+reader verifies the whole file and rebuilds the Git trees when it retrieves a battle.
+
 The hosted control plane keeps each contestant call
 as OpenRouter received it, with the real model, routing, cache key and restored reasoning, and its
 raw response (`arena-service/src/generation-capture.ts`, `captureGenerations`). Messages, tools and
@@ -298,7 +408,7 @@ review page. A capped box inside the chat made two scrolls to manage. Instead th
 sticks under the pane headings while its diff is in view, and the diff's header with Expand and
 Back sticks under the row (`sticky-top.ts`). Nothing between them and the chat may clip with
 `overflow: hidden`, which stops sticking; use `clip`. Anything that changes the review's height
-(a row, a tab, the layout, Expand and Back, unfolded lines) holds its place first
+(a row, a tab, the layout, Expand and Back, unfolded lines, `Show full summary`) holds its place first
 (`useHoldStreamPosition`): at the chat's end the chat follows its output, which now means the bottom
 of a long diff. Review telemetry's scroll depth measures each open diff against the chat's height,
 and counts only scrolls that follow the reader's input, since the chat also scrolls on its own. The
@@ -335,12 +445,14 @@ the same head. Do not mark the columns with A and B letters; the owner turned th
 columns sit under their answers.
 
 Everything about one side sits under that side, and only what is about both spans the columns. Each
-column opens with a hairline. The summary puts each side's sentences and its value in each row of
-the differences table under that side's answer (`summary-columns.ts`), each row one cell with the
-aspect above the value: beside it, a fixed label column left a narrow answer's value a few words
-wide. The summary stacks A's part above B's exactly when the answers stack, which it works out from
-its own width (`summaryColumnsStacked` in `battle-layout.ts`); a shown battle wraps its answers on a
-different rule and sets its own breakpoint. Changes heads each column
+column opens with a hairline. The summary's lead spans the columns, being about both; each row of
+the differences table puts each side's value under that side's answer (`summary-columns.ts`), each
+row one cell with the aspect above the value: beside it, a fixed label column left a narrow answer's
+value a few words wide. A line the judge adds after the table spans the width again, muted. A report from before the brief has a
+sentence per side in place of the lead, each under its side. The summary stacks A's part above B's
+exactly when the answers stack, which it works out from its own width (`summaryColumnsStacked` in
+`battle-layout.ts`); a shown battle wraps its answers on a different rule and sets its own
+breakpoint. Changes heads each column
 with that side's file count and total, then gives each file one row: what A did under A, what B did
 under B, "unchanged" on the side that left it alone (`SplitChangesRow` in `changes-list.tsx`).
 An opened file puts A's code in a box under A and B's in a box under B, across the same gutter, with
@@ -351,18 +463,77 @@ changed a file, the engine writes no summary (identical results skip it, `compar
 review would be a lone Changes pill over "No changes" twice: it shows nothing at all
 (`reviewHasNothingToShow` in `battle-review.tsx`). It waits the same way while one side works and the
 other changed nothing. A summary that does exist beside no changes still shows, with each column's
-"No changes" under its own answer; one sentence starting under A read as A's. The judge is asked for that shape, but nothing enforces it, so a report that
-does not split cleanly shows whole, as compact Markdown with flat headings and paragraphs capped at
+"No changes" under its own answer; one sentence starting under A read as A's. The judge is asked for the brief's shape, but nothing enforces it, so a report that
+does not parse as one shows whole, as compact Markdown with flat headings and paragraphs capped at
 `proseMeasure`. The diff layout toggle uses the `xs` tier. [Design](design.md) owns the tokens and
 control conventions.
 
-The judge writes a short report (`arena/comparison.ts`): what each agent did, including shared task
-violations, then a table of differences. Show it whole unless it exceeds a screen of the card, when
+The judge writes a brief (`arena/comparison.ts`): a lead of at most 25 words on the difference most
+likely to change the vote, then a table of one to four differences.
+About 4 in 10 voters open neither Changes nor a file before voting,
+and the report it replaced opened on a recap of work both agents did, a median of 179 words, which
+buried what decided the battle. The target is 60 to 85 words, capped at 95. In a blind grading of
+15 battles, the length each needed ran from 40 to 85 words, a median of 70; the earlier target of
+45 to 75 kept reports near 60 and left out differences the graders wanted. Do not add a closing
+line about both results. Labelled `Both:`, it restated work both agents did, such as checks that
+pass, in 13 of 30 replayed reports; labelled `Neither:`, 2 of the main model's 6 were false.
+Do not add a row of
+check results under the table; the owner
+turned it down. A test, type check, lint or build appears only as one of the differences, when it
+decides between the results. The judge gets each kind of check's last result as a computed fact
+(`checkFacts` in `arena/comparison-activity.ts`), because most of its errors were about what the
+agents ran. A command that runs several checks, such as `npm run lint && npm test`, has one output
+and one exit code, so each check gets only its own part of them (`settle`): a lint failure must not
+mark the tests it stopped before as failed. A check whose part cannot be found has an unclear
+result, and one the chain never reached is left out. A missing program means the shell or
+interpreter found no such program or script, not that a check reported a missing module. Whether
+the code changed after the last check is one fact for the side, not one per kind, because a
+composite command such as `pnpm verify` covers more kinds than it names. Show it whole unless it exceeds a screen of the card, when
 `Show full summary` folds it (`VerdictFold` in `verdict-body.tsx`), in the column layout as in the
-Markdown one; the columns once skipped the fold and a long report pushed the vote out of view. Do not trim the requested report to make it fit:
+Markdown one; the columns once skipped the fold and a long report pushed the vote out of view.
+The fold is cut where a row or block starts (`summary-fold.ts`): at a fixed height its line ran
+through a row's text. A new layout marks its rows with `FOLD_ROW_DATASET`.
+Like an open diff, the fold has no scroll of its own: the button opens the rest, and so does Tab
+reaching a link past the cut. Unfolding scrolls the rest above the decision row and the composer,
+which cover the chat's end, but keeps the cut in view. Do not trim the requested report to make it fit:
 that spends latency on prose the voter must then unfold. Identical file results do not prove that
 the text answers agree, though equal trees skip the report. A failed side also skips it and leaves
 only Changes.
+
+Each value about an agent's code links to the change it describes. After the table the judge writes
+one `Where` line per such value, a file and one line copied from that agent's base patch; the engine
+takes them off the report and keeps a link only when the line is one of that side's added or removed
+lines (`linkReport` in `arena/comparison-links.ts`). Do not take a model's place on its word: the
+patch is the only check that the file and line exist. Links count rows as `summary-columns.ts` does,
+so a link names the row the app shows. Without a usable Where line, code the value quotes stands in
+when one file of that side changed it, or several files the same line, which opens in the first;
+spread over files otherwise, the lines that name the row's aspect decide. Quoted plain words count
+only inside a string, since a comment can say them too. A named file must hold the code unless
+another file holds it as a whole line: a bare name could be anywhere. Never link an import, which
+opens the top of a file and shows nothing. In a replay of 15 battles, none of the links that landed
+on an import was right. In the same replay the main model linked 34 of 41 rows, and a blind check
+put 43 of its 51 links on the change their value describes; most of the rest opened the right change
+on a less telling line, such as the first line of the block.
+
+A value about code its agent kept where the other changed it, such as "Kept amber `#e8944a`" or a
+"no change" beside that change, gets a `Kept` line in place of `Where`, naming the line the other
+side's patch removes. Its link opens that line, which the agent's column shows unchanged beside the
+change. Without this, a battle where one side changed a palette and the other kept it linked only
+the first side. Only the marker makes a kept link, never the value's words: the report is in the
+user's language, and in the replay the judge placed a value about an agent's own rewrite on a line
+that agent kept, which shows none of it. Both markers stay English in every language. A Kept line
+links only to a line its side kept: in the replay, DeepSeek also wrote Kept on lines either side
+added. A file missing from a cut-short patch may have changed past the cut, so it has no kept lines.
+
+A linked value ends with a file-diff icon. It opens Files changed on that file and highlights the
+linked line alone on that side, across its row, as GitHub highlights a linked line
+(`summary-link.ts`). It brings the line a third of the way down the chat unless the line already
+shows in the top two thirds: the pinned decision row covers the chat's bottom. Marking the run of
+changed lines around the line made two values about one block mark the same block, and a bar alone
+did not show over an addition's tint. The highlight is gray, since accent is for the one call to
+action and A and B colours never colour code: GitHub's yellow would read as B's amber. A link to a
+file Files changed does not list shows no icon. Picking a tab ends the link, so coming back to Files
+changed neither scrolls nor marks again.
 
 On the first turn the judge also returns a `Title:` line, which the engine removes from the report.
 A new chat shows its prompt's first line until that title arrives; any other workspace name stays
@@ -453,10 +624,12 @@ reachable. The card has no link back to the history: the conversation is right a
 Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
 battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
 finish or retry their opening answers even when follow-ups require a vote.
-When either limit is reached, keep the notice below the answers. Once both contestants have
-settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
-user continue with the selected history. A reply the limit refuses shows only that notice and
-dialog, never a failed action, and its text stays in the composer for after the vote.
+When either limit is reached, keep the notice below the answers. Checking the allowance when voting
+opens, or reopening a finished battle, shows only this notice. Show the dialog when the user tries
+to send a blocked reply, or once voting opens if the allowance cut off a reply they sent here. An immediate refusal keeps the reply in the composer. If the selected
+contestant accepted several replies before the allowance cut it off, restore its unanswered replies
+in order after voting. Keep tool work and its prompt in the chat. If the composer already holds a
+newer draft, wait until it is free, even if sending that draft starts another battle.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a
@@ -474,7 +647,10 @@ navigation and app restarts: a retained draft must not silently acquire a differ
 The placeholder names the target
 and the verb (`Steer Agent A`, `Ask both a follow-up before choosing`) and the send button carries
 the verb. If the selected target stops being valid, keep the draft, clear the selection, and
-require another pick instead of rerouting it. Prompts and replies carry attachments (see
+require another pick instead of rerouting it. If a reply fails, restore the draft and show its
+error once in the composer. A steer can be refused just as the last side finishes. Keep the
+error visible in the decision bar until the composer returns for the vote. Reserve the battle's
+"Battle action failed" banner for other actions. Prompts and replies carry attachments (see
 **Attachments** under [A turn](#a-turn)). While a battle is unresolved, send saved inline review
 comments through the composer chip and its Both, A and B targets. Changes offers no direct
 Send feedback action until resolution: a canonical chat send cannot reach the contestants.
@@ -629,6 +805,10 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
+  The live clock also leaves out a sleep of the machine that the renderer saw (the wall clock moved
+  further than the monotonic one); the settled duration does not, so the number can rise when the run ends.
+  Sleep detection only runs while a running battle's heading is mounted, and the sleeps it records are
+  kept in memory, so reloading the window loses them.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
@@ -925,7 +1105,9 @@ ignored root into both. With a copy-on-write clone that is cheap; Windows has no
 project took 8.7 s per side. There a repository also keeps a spare pair for its next new chat in
 `.agent-duel/worktrees/_spares/` (`ensureProjectSpares`): a battle reaching its vote builds it in
 the background when it is short, synced to that battle's base, and a new chat's first send adopts
-it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). A project gets its
+it, so the scan keeps the ignored roots instead of copying them (4.0 s per side). This pair and a first
+battle's spare start building only once the difference summary's Git step is done: on a slow Windows
+disk, copying alongside it held that step past its time limit and the summary failed. A project gets its
 pair before its first battle too: adding it makes the daemon call `/arena/projects/prewarm`, and the
 engine builds both spares at once from the checkout's index (`prewarmProject`). The app opens a chat
 only when its first prompt is sent, so this is the earliest moment the engine can start. A first
@@ -1639,7 +1821,8 @@ field. Each layer has its own file:
   other providers are idle. So a 429 or 503 from the provider a call went to gets one retry with
   that provider in `provider.ignore`, without Gemini signatures (`arena-service/src/provider-fallback.ts`).
   OpenRouter then holds the session on the provider that answered, so the side's later calls stay on it
-  and off the busy one. The engine's retry path takes any refusal after that.
+  and off the busy one. If OpenRouter reports that the account's data policy excludes every fallback,
+  the engine retries the original route with its usual backoff and retry limit.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
@@ -1726,16 +1909,21 @@ field. Each layer has its own file:
 - **System prompt** (`arena/engine-runtime/plugin.ts`) — every `arena` session, contestant or
   single-agent, gets a fixed identity instruction. Replace upstream model branding before a request
   leaves Core. The text is static because assignment-derived instructions would differ between sides.
-- **The judge** (`arena/comparison-timeline.ts`) — sees narrative text and tool name/status only.
-  Reasoning is excluded deliberately: it dwarfs the visible text and sends the comparison model
-  after differences that exist only in private deliberation.
+- **The judge** (`arena/comparison-activity.ts`) — sees each side's visible text, its developer's
+  messages, and a line per action: commands with their exit codes and up to two result lines, file
+  paths relative to the worktree, never a file's contents. Each assignment ID and model slug is
+  replaced wherever it appears in that text (`hiddenFromJudge` in `arena/service.ts`), since a
+  command, a commit message or an answer can quote them. Reasoning is excluded deliberately: it
+  dwarfs the visible text and sends the comparison model after differences that exist only in
+  private deliberation.
 
 A BYOK build runs the same layers, so the UI, the stored records, and the judge are blinded the
 same way. The user owns the key, routing process, and SQLite mapping, so these layers cannot hide identities
 from them. Treat BYOK blinding as a UI convention, and never upload a BYOK
 vote.
 
-The comparison uses base-to-agent changes, direct A/B differences, and visible timelines. It uses the dedicated
+The comparison uses base-to-agent changes, direct A/B differences, and each side's activity: what it
+did in order, computed facts, its earlier answers and its final answer. It uses the dedicated
 `POST /api/arena/comparison` route, which accepts only the expected single-message payload for an
 unresolved battle scope and picks the model in the service (`arena-service/src/utility-model.ts`):
 Qwen 3.8 27B on Cerebras with low reasoning, and on any failure status or network error, DeepSeek
@@ -1748,7 +1936,7 @@ The Commit and Create PR buttons get their text from the same model through
 `POST /api/arena/metadata` (`arena-service/src/metadata.ts`), never from an agent, and so do the
 name the Create branch dialog offers and the title of a chat started with Battle off or whose first
 battle ended without a comparison. The daemon sends the engine's `/arena/metadata` route the kind,
-the file list and patch (for a branch name, the chat's title and its uncommitted changes; for a chat
+the file list and patch (for a branch name, its uncommitted changes, with the chat's title only when there are none; for a chat
 title, the start of its first prompt), and the project's own instructions from Project Settings; the
 service builds the prompt around them, so the route is not a general model endpoint. It takes at
 most 60,000 characters of changes and 1,000 of instructions, caps the reply, folds a branch name
@@ -1763,13 +1951,13 @@ Keep complete small changes grouped by agent against the base. Do not collapse s
 or add a third A/B view when both base patches fit: extra directions can reverse attribution.
 For large changes, keep base-to-result changes alongside direct A/B differences. The base
 establishes who changed what and exposes shared mistakes; A/B differences keep a small divergence
-visible beside large generated files. The timelines never establish who changed what: from the
+visible beside large generated files. A side's activity and answers never establish who changed what: from the
 second turn on, each contestant's history holds the earlier winners' work as its own, so its text
 can recap code it never touched, and a judge that read the recap as an edit credited that side
 with the previous winner's work. A later turn's request therefore names the files the chat
 changed before it and neither side touched in it, computed from the first turn's base, so a
-recap meets a fact about that file. It repeats the attribution rule after the timelines, because
-they come last and end on each side's own account of its work. Compare complete JSON before
+recap meets a fact about that file. It repeats the attribution rule after the sides' sections,
+because they come last and end on each side's own account of its work. Compare complete JSON before
 budgeting, preserving numeric tokens and duplicate keys. Match array records by id only when both
 arrays have unique scalar ids; otherwise retain positions. A missing excerpt is unknown. File
 equality and equal record counts do not prove correctness or preservation against the task. A

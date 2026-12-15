@@ -104,6 +104,8 @@ export const en = {
     promptUnavailable: "This battle's prompt is no longer available.",
     promptAttachments: "This prompt had attachments. Send it again from the composer with them.",
     couldntStart: "Battle couldn't start",
+    diskFullDuringSetup:
+      "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",
     tryAgain: "Try again",
     preparing: "Preparing",
@@ -119,8 +121,12 @@ export const en = {
     voteToContinue: "Vote to continue",
     reviewAnswers: "Review answers",
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
-    battleFollowUpLimit: "You’ve used your battle follow-up allowance. Vote to continue the chat.",
+    battleFollowUpLimit:
+      "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
     actionFailed: "Battle action failed",
+    requestFailed: "Agent Duel could not complete this request. Try again.",
+    serverUnreachable:
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",
     working: "working",
@@ -213,6 +219,7 @@ export const en = {
     noChanges: "No changes",
     retrying: "Retrying…",
     retry: "Retry",
+    waitingTerms: "Waiting for terms acceptance",
     waitingSignIn: "Waiting for sign-in",
     waitingNetwork: "Waiting for network",
     continuingLimit: "Continuing after response limit",
@@ -369,6 +376,7 @@ export const en = {
     startingPreview: "Starting {{agent}} preview",
     showDiff: "Show the diff of {{file}}",
     hideDiff: "Hide the diff of {{file}}",
+    showChange: "Show the change in {{file}}",
     expandTransition: "Expand environment transition details",
     collapseTransition: "Collapse environment transition details",
     choseModel: "Chose {{model}} (Agent {{side}})",

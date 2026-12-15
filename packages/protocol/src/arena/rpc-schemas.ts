@@ -335,6 +335,9 @@ const ArenaResolutionSchema = z.discriminatedUnion("kind", [
 
 export const ArenaHistoryItemSchema = z
   .object({
+    unansweredReplies: z
+      .array(z.object({ text: z.string(), replyID: z.string().optional() }))
+      .optional(),
     id: z.string(),
     index: z.number(),
     state: ArenaBattleStateSchema,
@@ -374,6 +377,7 @@ export const ArenaRunSchema = z
     portAliases: z.record(z.string(), z.number()).optional(),
     services: z.array(ArenaServiceSchema).optional(),
     retention: z.enum(["none", "retained_until_next_send", "cleanup_failed"]).optional(),
+    spendingEnded: z.literal(true).optional(),
     runState: z.enum(["pending", "complete", "stopped", "error", "interrupted"]),
     error: z.string().optional(),
     startedAt: z.string().optional(),
@@ -416,6 +420,18 @@ export const ArenaRunSchema = z
     questions: z.array(z.unknown()).optional(),
   })
   .passthrough();
+
+// One value of the difference summary's table and the line it is about: an added line numbered in
+// that side's file; a removed one, or one the side kept where the other removed it, numbered in the
+// base (`arena/comparison-links.ts` in the engine).
+export const ArenaSummaryLinkSchema = z.object({
+  row: z.number(),
+  side: ArenaSideSchema,
+  file: z.string(),
+  change: z.enum(["add", "remove", "keep"]),
+  line: z.number(),
+  text: z.string(),
+});
 
 export const ArenaSnapshotSchema = z
   .object({
@@ -534,6 +550,7 @@ export const ArenaSnapshotSchema = z
       .object({
         state: z.enum(["pending", "running", "complete", "failed"]),
         output: z.string().optional(),
+        links: z.array(ArenaSummaryLinkSchema).optional(),
         title: z.string().optional(),
         truncated: z.boolean(),
         omittedArtifacts: z.array(z.string()),
@@ -1109,6 +1126,7 @@ export type ArenaDivergenceStatus = z.infer<typeof ArenaDivergenceStatusSchema>;
 export type ArenaThreeWayFile = z.infer<typeof ArenaThreeWayFileSchema>;
 export type ArenaFileContent = z.infer<typeof ArenaFileContentSchema>;
 export type ArenaSide = z.infer<typeof ArenaSideSchema>;
+export type ArenaSummaryLink = z.infer<typeof ArenaSummaryLinkSchema>;
 export type ArenaReplyTarget = z.infer<typeof ArenaReplyTargetSchema>;
 export type ArenaVote = z.infer<typeof ArenaVoteSchema>;
 export type ArenaSingleAgentVote = "up" | "down";

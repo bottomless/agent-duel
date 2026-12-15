@@ -1,6 +1,7 @@
-// The Changes list, a file's diff and the difference summary's Git step share one slot. The 15 s
-// limit times each one's own Git work, not its wait for the slot. The wait plus the work is bounded
-// at 55 s for the Changes list and a file (an HTTP request) and 90 s for the summary.
+// The Changes list, a file's diff and the difference summary's Git step share one slot. The time
+// limit (30 s for the summary, 15 s for the rest) times each one's own Git work, not its wait for the
+// slot. The wait plus the work is bounded at 55 s for the Changes list and a file (an HTTP request)
+// and 90 s for the summary.
 import { expect, test } from "bun:test"
 import { Cause, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import * as TestClock from "effect/testing/TestClock"
@@ -52,11 +53,11 @@ const queued = <A, B, E1, E2>(
     }),
   )
 
-test("the difference summary waiting behind the Changes list still gets 15 s for its own Git", async () => {
+test("the difference summary waiting behind the Changes list still gets 30 s for its own Git", async () => {
   const input = inputFor("summary-waits")
-  // The Changes list holds the slot for 10 s (10 git processes); the summary's own Git takes 7 s
-  // (10 processes, the merge already cached). Counting the wait, that is 17 s.
-  const outcome = await queued(comparisonFiles(input), "1 second", compare(input), "700 millis")
+  // The Changes list holds the slot for 10 s (10 git processes); the summary's own Git takes 21 s
+  // (10 processes, the merge already cached), past the others' 15 s. Counting the wait, that is 31 s.
+  const outcome = await queued(comparisonFiles(input), "1 second", compare(input), "2100 millis")
   expect(Exit.isSuccess(outcome.first)).toBe(true)
   expect(Exit.isSuccess(outcome.second)).toBe(true)
 })
@@ -70,30 +71,59 @@ test("the Changes list waiting behind the difference summary still gets 15 s for
   expect(Exit.isSuccess(outcome.second)).toBe(true)
 })
 
-test("Git work past 15 s still fails, is interrupted, and frees the slot", async () => {
+// Git that never answers: `started` completes when it is first run, and `interrupted` records that
+// the time limit stopped it.
+const stuckGit = (started: Deferred.Deferred<void>, onInterrupt: () => void) =>
+  Layer.mock(Git.Service, {
+    run: () =>
+      Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Effect.never),
+        Effect.onInterrupt(() => Effect.sync(onInterrupt)),
+      ),
+  })
+
+test("the summary's Git work past 30 s still fails, is interrupted, and frees the slot", async () => {
   const input = inputFor("stuck")
   const outcome = await run(
     Effect.gen(function* () {
       const started = yield* Deferred.make<void>()
       let interrupted = false
-      const stuck = Layer.mock(Git.Service, {
-        run: () =>
-          Deferred.succeed(started, undefined).pipe(
-            Effect.andThen(Effect.never),
-            Effect.onInterrupt(() =>
-              Effect.sync(() => {
-                interrupted = true
-              }),
-            ),
-          ),
+      const stuck = stuckGit(started, () => {
+        interrupted = true
       })
       const fiber = yield* compare(input).pipe(Effect.provide(stuck), Effect.exit, Effect.forkScoped)
       yield* Deferred.await(started)
       yield* TestClock.adjust("15 seconds")
+      const runningAt15 = fiber.pollUnsafe() === undefined
+      yield* TestClock.adjust("15 seconds")
       const result = yield* Fiber.join(fiber)
       const next = yield* compare(input).pipe(Effect.provide(slowGit("1 millis")), Effect.exit, Effect.forkScoped)
       yield* TestClock.adjust("1 second")
-      return { result, interrupted, next: yield* Fiber.join(next) }
+      return { runningAt15, result, interrupted, next: yield* Fiber.join(next) }
+    }),
+  )
+  expect(outcome.runningAt15).toBe(true)
+  expect(Exit.isFailure(outcome.result)).toBe(true)
+  if (Exit.isFailure(outcome.result)) {
+    expect(String(Cause.squash(outcome.result.cause))).toContain("30 second time limit")
+  }
+  expect(outcome.interrupted).toBe(true)
+  expect(Exit.isSuccess(outcome.next)).toBe(true)
+})
+
+test("the Changes list's Git work past 15 s still fails", async () => {
+  const input = inputFor("list-stuck")
+  const outcome = await run(
+    Effect.gen(function* () {
+      const started = yield* Deferred.make<void>()
+      let interrupted = false
+      const stuck = stuckGit(started, () => {
+        interrupted = true
+      })
+      const fiber = yield* comparisonFiles(input).pipe(Effect.provide(stuck), Effect.exit, Effect.forkScoped)
+      yield* Deferred.await(started)
+      yield* TestClock.adjust("15 seconds")
+      return { result: yield* Fiber.join(fiber), interrupted }
     }),
   )
   expect(Exit.isFailure(outcome.result)).toBe(true)
@@ -101,7 +131,6 @@ test("Git work past 15 s still fails, is interrupted, and frees the slot", async
     expect(String(Cause.squash(outcome.result.cause))).toContain("15 second time limit")
   }
   expect(outcome.interrupted).toBe(true)
-  expect(Exit.isSuccess(outcome.next)).toBe(true)
 })
 
 // `ahead` take the slot one after another, then `last` queues behind them.

@@ -29,6 +29,7 @@ export type Summary = AttachmentSummary
  * open the uploaded files it names.
  */
 export type ContestantPrompt = {
+  readonly replyID?: string
   readonly parts: readonly ArenaPromptPart[]
   readonly readable: readonly string[]
 }
