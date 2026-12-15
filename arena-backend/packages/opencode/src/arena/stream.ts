@@ -44,50 +44,6 @@ function key(change: LiveChange): string {
 
 const REMOVED = Symbol("removed")
 
-// The wire size of a change, for the buffer limit only. It reads lengths, never builds the
-// string a full serialize would: token deltas arrive per token, and a streamed part's text
-// grows with every one, so measuring by stringifying rebuilt a string that grows with the
-// turn for each delta. A string counts at three bytes per code unit plus two per character
-// JSON would escape, found by scanning only the first 4,096 code units \u2014 a long string's
-// text is the part that arrives measured, and scanning all of it per token is the cost this
-// path exists to avoid. The count over-reads plain text (three bytes where the wire spends
-// one or two) and under-reads only a string made of escapes past the cap; nothing depends
-// on the exact count, only on the 4 MiB the buffer may hold.
-function byteSize(value: unknown): number {
-  if (typeof value === "string") return value.length * 3 + 2 + escaping(value)
-  if (typeof value === "number") return JSON.stringify(value)?.length ?? 0
-  if (typeof value === "boolean") return value ? 4 : 5
-  if (value === null || value === undefined) return 4
-  if (Array.isArray(value)) {
-    if (value.length === 0) return 2
-    let bytes = 1
-    for (const item of value) bytes += byteSize(item) + 1
-    return bytes
-  }
-  if (typeof value !== "object") return 4
-  let bytes = 1
-  let keys = 0
-  for (const [name, item] of Object.entries(value)) {
-    if (item === undefined || typeof item === "function" || typeof item === "symbol") continue
-    bytes += name.length * 3 + 3 + escaping(name) + byteSize(item) + 1
-    keys++
-  }
-  return keys === 0 ? 2 : bytes
-}
-
-// How many characters of `value` JSON would escape, charged at two bytes each so the size
-// never under-reads within the scanned head. Scanning more than the head is the cost the
-// flat charge exists to avoid; escapes past it are left to that charge.
-function escaping(value: string): number {
-  let count = 0
-  const limit = Math.min(value.length, 4096)
-  for (let index = 0; index < limit; index++) {
-    const code = value.charCodeAt(index)
-    if (code === 0x22 || code === 0x5c || code < 0x20) count += 2
-    else if (code >= 0xd800 && code <= 0xdfff) count += 4
-  }
-  return count * 2
-}
 // A copy of a read's message or part list, indexed by id once, so each change is a lookup rather
 // than a scan and a copy of a list that runs to thousands in a long turn.
 class Records {
@@ -249,7 +205,7 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
               }
             }
             const id = key(replacement)
-            const bytes = byteSize(replacement)
+            const bytes = Buffer.byteLength(JSON.stringify(replacement))
             // Replaced in place: new messages and parts must keep the order they arrived in.
             pendingBytes += bytes - (bootstrap.get(id)?.bytes ?? 0)
             bootstrap.set(id, { turnID: event.turnID, change: replacement, bytes })
@@ -265,13 +221,11 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
             ) {
               previous.text += change.text
             } else pending.push({ ...change })
-            pendingBytes += byteSize(change)
+            pendingBytes += Buffer.byteLength(JSON.stringify(change))
           }
           // The build's map holds one entry per changed record, so only its bytes count. Counted
-          // against 256 as well, a slow build of a busy battle failed and started over. The size
-          // limit is in the estimate's units (three bytes a code unit, see `byteSize`), so it
-          // takes the same 4 MiB of wire form the exact count allowed.
-          if (pendingBytes > 12 * 1024 * 1024 || pending.length > 256) fail()
+          // against 256 as well, a slow build of a busy battle failed and started over.
+          if (pendingBytes > 4 * 1024 * 1024 || pending.length > 256) fail()
         }
 
         const off = source.live.subscribe(capture)
@@ -327,7 +281,7 @@ export function createArenaStream(source: Source): Stream.Stream<Frame, Error> {
           if (blocked.size) dirty = true
           const changes = pending.filter((change) => !blocked.has(change.runId))
           pending = pending.filter((change) => blocked.has(change.runId))
-          pendingBytes -= changes.reduce((bytes, change) => bytes + byteSize(change), 0)
+          pendingBytes = pending.reduce((bytes, change) => bytes + Buffer.byteLength(JSON.stringify(change)), 0)
           if (!changes.length) return
           yield* Queue.offer(queue, { kind: "changes", changes })
         })

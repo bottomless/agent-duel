@@ -1466,10 +1466,8 @@ export class VoiceAssistantWebSocketServer {
       return null;
     }
 
-    const cacheKey = message.type === "session" ? message.message : message;
-    const cached = this.preparedPayloads.get(cacheKey);
-    if (cached) return { sockets: writableSockets, payload: cached.payload, bytes: cached.bytes };
-
+    // Serialized once here and shared by every socket in this one fan-out. Not cached across
+    // calls: nothing stops a caller mutating a message object after sending it.
     let payload: string;
     try {
       payload = JSON.stringify(message);
@@ -1479,7 +1477,6 @@ export class VoiceAssistantWebSocketServer {
     }
 
     const bytes = outboundFrameByteLength(payload);
-    this.preparedPayloads.set(cacheKey, { payload, bytes });
     return { sockets: writableSockets, payload, bytes };
   }
 
@@ -1490,13 +1487,6 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private readonly chunkedSockets = new WeakMap<WebSocketLike, ChunkedTransport>();
-  // One JSON.stringify per message object, shared by every socket it goes to.
-  // Keyed by identity on the inner session message (the envelope wrapper is
-  // rebuilt per socket, the inner message object is not). Message objects are
-  // not mutated after they are built for delivery, and the WeakMap entry dies
-  // with the message. The wire bytes are identical; this only skips repeating
-  // the same serialization once per recipient socket/session.
-  private readonly preparedPayloads = new WeakMap<object, { payload: string; bytes: number }>();
 
   private chunkedSocket(ws: WebSocketLike): ChunkedTransport {
     let transport = this.chunkedSockets.get(ws);

@@ -430,6 +430,15 @@ function afterItemsByRow(
  * The turn's leading work can sit in the tail while the text it belongs beneath is still in the
  * head; splitting once per tail keeps the history's memoized work off the live-head flush path.
  */
+export function useArenaChatOrderForTest(
+  arenaChat: boolean,
+  tail: StreamItem[],
+  head: StreamItem[] | undefined,
+  lastTurnOpen: boolean,
+): { tail: StreamItem[]; head: StreamItem[] | undefined } {
+  return useArenaChatOrder(arenaChat, tail, head, lastTurnOpen);
+}
+
 function useArenaChatOrder(
   arenaChat: boolean,
   tail: StreamItem[],
@@ -444,20 +453,20 @@ function useArenaChatOrder(
     () => (arenaChat ? arenaChatPendingWorkStart(ordered) : ordered.length),
     [arenaChat, ordered],
   );
-  const arenaOrder = useMemo(() => {
-    if (!arenaChat) {
-      return { tail: ordered, head };
-    }
-    const pendingWork = ordered.slice(pendingWorkStart);
-    const orderedHead = orderArenaChatHead(pendingWork, head ?? EMPTY_STREAM_HEAD, {
-      lastTurnOpen,
-    });
-    if (!orderedHead) {
-      return { tail: ordered, head };
-    }
-    return { tail: ordered.slice(0, pendingWorkStart), head: orderedHead };
-  }, [arenaChat, head, lastTurnOpen, ordered, pendingWorkStart]);
-  return arenaOrder;
+  // Kept apart from the head memo: `head` changes on every streamed tick, and folding `settled`
+  // into that memo rebuilt the settled tail array on each tick.
+  const settled = useMemo(() => ordered.slice(0, pendingWorkStart), [ordered, pendingWorkStart]);
+  const orderedHead = useMemo(
+    () =>
+      arenaChat
+        ? orderArenaChatHead(ordered.slice(pendingWorkStart), head ?? EMPTY_STREAM_HEAD, {
+            lastTurnOpen,
+          })
+        : null,
+    [arenaChat, head, lastTurnOpen, ordered, pendingWorkStart],
+  );
+  if (!arenaChat) return { tail: ordered, head };
+  return orderedHead ? { tail: settled, head: orderedHead } : { tail: ordered, head };
 }
 
 function useRetainedValue<T>(value: T, active: boolean): T {

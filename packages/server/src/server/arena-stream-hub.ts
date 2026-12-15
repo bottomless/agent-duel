@@ -92,21 +92,12 @@ export class ArenaStreamHub {
     }
     const current = entry;
     current.subscribers.add(subscriber);
-    if (current.snapshot) {
-      // A joining subscriber is queued behind nothing, so the snapshot goes
-      // out in flight; enqueue only measures a packet that must wait.
-      this.enqueue(
-        key,
-        current,
-        subscriber,
-        {
-          generation: current.generation,
-          sequence: current.sequence,
-          frame: { kind: "snapshot", snapshot: current.snapshot },
-        },
-        Number.POSITIVE_INFINITY,
-      );
-    }
+    if (current.snapshot)
+      this.enqueue(key, current, subscriber, {
+        generation: current.generation,
+        sequence: current.sequence,
+        frame: { kind: "snapshot", snapshot: current.snapshot },
+      });
     if (fresh) void this.pump(key, current, open);
     return {
       acknowledge: (generation, sequence) => {
@@ -221,17 +212,15 @@ export class ArenaStreamHub {
     }
   }
 
-  private enqueue(
-    key: string,
-    entry: Entry,
-    subscriber: Subscriber,
-    packet: ArenaStreamPacket,
-    bytes: number,
-  ) {
+  private enqueue(key: string, entry: Entry, subscriber: Subscriber, packet: ArenaStreamPacket) {
     if (!subscriber.inFlight) {
       this.send(key, entry, subscriber, packet);
       return;
     }
+    // Measured only here: a packet that goes out in flight never waits, so measuring it (as
+    // stringifying every packet upfront did) costs the hot path for nothing. Main measured at
+    // this same point, per queued delivery.
+    const bytes = Buffer.byteLength(JSON.stringify(packet));
     if (subscriber.pending.length >= 256 || subscriber.bytes + bytes > 4 * 1024 * 1024) {
       this.reset(key, entry, subscriber, "Arena updates exceeded the receiver buffer");
       return;
@@ -270,10 +259,7 @@ export class ArenaStreamHub {
         }
         entry.snapshotLength = undefined;
         const packet = { generation: entry.generation, sequence: ++entry.sequence, frame };
-        // Measured once per packet, however many subscribers queue it.
-        const bytes = Buffer.byteLength(JSON.stringify(packet));
-        for (const subscriber of entry.subscribers)
-          this.enqueue(key, entry, subscriber, packet, bytes);
+        for (const subscriber of entry.subscribers) this.enqueue(key, entry, subscriber, packet);
       }
     } catch (error) {
       // Recovery always starts from a new authoritative baseline; no durable-log replay. An engine

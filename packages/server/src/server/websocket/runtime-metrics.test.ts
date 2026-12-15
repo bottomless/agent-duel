@@ -159,6 +159,24 @@ describe("WebSocketRuntimeMetricsWindow", () => {
     });
   });
 
+  it("samples latencies across the whole window, not only the first samples", () => {
+    const { metrics } = createMetricsWindow();
+    // Fill past the stored-sample cap with small values, then add a long tail of large ones.
+    // First-samples-only p50 would stay small; a reservoir over the whole window moves up.
+    for (let i = 0; i < 2000; i++) metrics.recordRequestLatency("send", 1);
+    for (let i = 0; i < 8000; i++) metrics.recordRequestLatency("send", 100);
+
+    const [send] = metrics.snapshotAndReset().latency;
+    expect(send).toMatchObject({
+      type: "send",
+      count: 10000,
+      minMs: 1,
+      maxMs: 100,
+      totalMs: 802000,
+    });
+    expect(send!.p50Ms).toBeGreaterThan(50);
+  });
+
   it("counts binary frames without decoding", () => {
     const { metrics } = createMetricsWindow();
 

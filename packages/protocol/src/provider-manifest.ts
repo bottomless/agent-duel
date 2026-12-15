@@ -281,30 +281,14 @@ export const DEV_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
   },
 ];
 
-// O(1) lookup for the default definition list. The array-spread default in
-// the parameter list below allocated and copied both definition arrays on
-// every call; these maps are built once at module load.
-const DEFAULT_PROVIDER_BY_ID = new Map<string, AgentProviderDefinition>();
-for (const definition of AGENT_PROVIDER_DEFINITIONS) {
-  DEFAULT_PROVIDER_BY_ID.set(definition.id, definition);
-}
-for (const definition of DEV_AGENT_PROVIDER_DEFINITIONS) {
-  DEFAULT_PROVIDER_BY_ID.set(definition.id, definition);
-}
-
-function findProviderDefinition(
-  provider: string,
-  definitions?: AgentProviderDefinition[],
-): AgentProviderDefinition | undefined {
-  if (definitions === undefined) return DEFAULT_PROVIDER_BY_ID.get(provider);
-  return definitions.find((entry) => entry.id === provider);
-}
-
 export function getAgentProviderDefinition(
   provider: string,
-  definitions?: AgentProviderDefinition[],
+  definitions: AgentProviderDefinition[] = [
+    ...AGENT_PROVIDER_DEFINITIONS,
+    ...DEV_AGENT_PROVIDER_DEFINITIONS,
+  ],
 ): AgentProviderDefinition {
-  const definition = findProviderDefinition(provider, definitions);
+  const definition = definitions.find((entry) => entry.id === provider);
   if (!definition) {
     throw new Error(`Unknown agent provider: ${provider}`);
   }
@@ -325,9 +309,12 @@ export function isValidAgentProvider(
 
 export function getUnattendedModeId(
   provider: string,
-  definitions?: AgentProviderDefinition[],
+  definitions: AgentProviderDefinition[] = [
+    ...AGENT_PROVIDER_DEFINITIONS,
+    ...DEV_AGENT_PROVIDER_DEFINITIONS,
+  ],
 ): string | undefined {
-  const definition = findProviderDefinition(provider, definitions);
+  const definition = definitions.find((entry) => entry.id === provider);
   return definition?.modes.find((mode) => mode.isUnattended)?.id;
 }
 

@@ -32,15 +32,10 @@ export interface TerminalStreamFrame {
   payload: Uint8Array;
 }
 
-// Hoisted codecs: encodeJsonPayload/decodeJsonPayload run on every terminal
-// snapshot and resize frame, so per-call construction is pure churn.
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder();
-
 export function asUint8Array(data: unknown): Uint8Array | null {
   if (typeof data === "string") {
     if (typeof TextEncoder !== "undefined") {
-      return textEncoder.encode(data);
+      return new TextEncoder().encode(data);
     }
     if (typeof Buffer !== "undefined") {
       return new Uint8Array(Buffer.from(data, "utf8"));
@@ -136,12 +131,12 @@ export function decodeTerminalResizePayload(
 }
 
 function encodeJsonPayload(value: unknown): Uint8Array {
-  return textEncoder.encode(JSON.stringify(value));
+  return new TextEncoder().encode(JSON.stringify(value));
 }
 
 function decodeJsonPayload(bytes: Uint8Array): unknown {
   try {
-    const text = textDecoder.decode(bytes);
+    const text = new TextDecoder().decode(bytes);
     return JSON.parse(text);
   } catch {
     return null;

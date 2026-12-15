@@ -115,11 +115,6 @@ function buildInvalidHelloError(rawText: string, parsed?: unknown): Error {
   );
 }
 
-// Hoisted decoder: constructing a TextDecoder per message is pure allocation
-// churn on the streaming hot path, and it is stateless when used without
-// { stream: true }.
-const textDecoder = new TextDecoder();
-const fatalTextDecoder = new TextDecoder("utf-8", { fatal: true });
 const HANDSHAKE_RETRY_MS = 1000;
 const MAX_PENDING_SENDS = 200;
 const REHANDSHAKE_REJECTION_CODE = 1008;
@@ -388,8 +383,6 @@ export class EncryptedChannel {
 
     if (this.state !== "open") return;
 
-    if (this.tryFastCiphertextPath(message)) return;
-
     try {
       const ciphertext = await (async () => {
         // Handle (or ignore) any stray plaintext handshake traffic.
@@ -463,49 +456,6 @@ export class EncryptedChannel {
       } catch {
         // ignore
       }
-    }
-  }
-
-  // Fast paths: genuine ciphertext can never be plaintext handshake traffic,
-  // so it skips the decode + JSON probe in handleMessage. Binary ciphertext
-  // is only used when negotiated. Base64 ciphertext never starts with "{"
-  // ("{" is not a base64 character), so a text frame whose first non-space
-  // character is not "{" cannot be a JSON handshake frame either. Only a
-  // literal "{" frame still takes the probe path, which preserves the
-  // plaintext-mismatch hard failure and re-hello handling. Returns true when
-  // the frame was consumed here (decrypted, or a fatal decrypt failure).
-  private tryFastCiphertextPath(message: TransportMessage): boolean {
-    if (message.isBinary) {
-      if (!this.options.binaryCiphertext) return false;
-      try {
-        const plaintextBytes = decrypt(this.sharedKey, requireArrayBuffer(message.data));
-        this.events.onmessage?.(plaintextBytes);
-      } catch (error) {
-        this.failOnDecryptError(error);
-      }
-      return true;
-    }
-    if (typeof message.data !== "string") return false;
-    const text = message.data;
-    if (firstNonWhitespace(text) === "{") return false;
-    try {
-      const plaintextBytes = decrypt(this.sharedKey, base64ToArrayBuffer(text));
-      this.events.onmessage?.(fatalTextDecoder.decode(plaintextBytes));
-    } catch (error) {
-      this.failOnDecryptError(error);
-    }
-    return true;
-  }
-
-  private failOnDecryptError(error: unknown): void {
-    const err = error instanceof Error ? error : new Error(String(error));
-    // Treat decryption/protocol errors as fatal so the peer can reconnect and
-    // re-handshake. Emitting an error event here can cause higher-level code
-    // to tear down the session without triggering a clean reconnect.
-    try {
-      this.transport.close(1011, err.message);
-    } catch {
-      // ignore
     }
   }
 
@@ -593,15 +543,7 @@ export class EncryptedChannel {
 }
 
 function decodeTransportText(data: string | ArrayBuffer): string {
-  return typeof data === "string" ? data : textDecoder.decode(new Uint8Array(data));
-}
-
-function firstNonWhitespace(text: string): string {
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i);
-    if (code !== 32 && code !== 9 && code !== 10 && code !== 13) return text[i];
-  }
-  return "";
+  return typeof data === "string" ? data : new TextDecoder().decode(data);
 }
 
 function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
@@ -611,7 +553,7 @@ function requireArrayBuffer(data: string | ArrayBuffer): ArrayBuffer {
 
 function decodeLegacyPlaintext(data: ArrayBuffer): string | ArrayBuffer {
   try {
-    return fatalTextDecoder.decode(data);
+    return new TextDecoder("utf-8", { fatal: true }).decode(data);
   } catch {
     return data;
   }
@@ -619,31 +561,12 @@ function decodeLegacyPlaintext(data: ArrayBuffer): string | ArrayBuffer {
 
 function decodePlaintext(data: ArrayBuffer, isBinary: boolean | null): string | ArrayBuffer {
   if (isBinary === true) return data;
-  if (isBinary === false) return fatalTextDecoder.decode(data);
+  if (isBinary === false) return new TextDecoder("utf-8", { fatal: true }).decode(data);
   return decodeLegacyPlaintext(data);
 }
 
 function utf8ByteLength(data: string | ArrayBuffer): number {
-  // textEncoder.encode allocates the full UTF-8 bytes just to count them.
-  // Count code units directly instead: 1 byte for ASCII (the common case),
-  // 2 for BMP, 3 for astral planes via surrogate pairs (4 bytes per pair).
-  if (typeof data !== "string") return data.byteLength;
-  let bytes = 0;
-  for (let i = 0; i < data.length; i += 1) {
-    const code = data.charCodeAt(i);
-    if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < data.length) {
-      const next = data.charCodeAt(i + 1);
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4;
-        i += 1;
-      } else {
-        bytes += 3;
-      }
-    } else bytes += 3;
-  }
-  return bytes;
+  return typeof data === "string" ? new TextEncoder().encode(data).byteLength : data.byteLength;
 }
 
 function keysEqual(a: Uint8Array, b: Uint8Array): boolean {

@@ -22,6 +22,56 @@ test("closed deliveries do not increase memory used by unrelated promises", () =
   expect(afterChurn).toBeLessThan(control * 4);
 });
 
+test("the legacy source count drops once, when detach starts, even for concurrent detaches", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const legacy = {};
+  const other = {};
+  delivery.attach(legacy, false);
+  delivery.attach(other, false);
+  expect(delivery.hasLegacySources()).toBe(true);
+
+  let releaseStop!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  await delivery.request(legacy, { type: "ping", requestId: "sub" }, async () => {
+    delivery.begin("test", undefined, () => paused);
+  });
+
+  const first = delivery.detach(legacy);
+  // session.ts reads this right after starting a detach: the last legacy source must already
+  // read as gone, before its subscriptions finish stopping.
+  expect(delivery.hasLegacySources()).toBe(true); // `other` is still legacy
+  const second = delivery.detach(legacy);
+  releaseStop();
+  await Promise.all([first, second]);
+  // Two detaches dropped the count once, not twice: `other` still counts.
+  expect(delivery.hasLegacySources()).toBe(true);
+
+  await delivery.detach(other);
+  expect(delivery.hasLegacySources()).toBe(false);
+  await delivery.close();
+});
+
+test("the legacy count is gone as soon as the final legacy source starts detaching", async () => {
+  const delivery = new SessionDelivery(() => {});
+  const legacy = {};
+  delivery.attach(legacy, false);
+  expect(delivery.hasLegacySources()).toBe(true);
+  let releaseStop!: () => void;
+  const paused = new Promise<void>((resolve) => {
+    releaseStop = resolve;
+  });
+  await delivery.request(legacy, { type: "ping", requestId: "sub" }, async () => {
+    delivery.begin("test", undefined, () => paused);
+  });
+  const detaching = delivery.detach(legacy);
+  expect(delivery.hasLegacySources()).toBe(false);
+  releaseStop();
+  await detaching;
+  await delivery.close();
+});
+
 test("concurrent requests keep their source through asynchronous work", async () => {
   const delivery = new SessionDelivery(() => {});
   const sources = [{}, {}];

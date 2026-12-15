@@ -98,9 +98,11 @@ export class WebSocketRuntimeMetricsWindow {
   private readonly outboundBinaryFrameCounts = new Map<string, number>();
   // Stored samples are capped so a busy 30s window cannot grow these arrays
   // without bound and stall the flush that sorts them. Counts, totals and
-  // extremes stay exact; only the percentile inputs are sampled once capped.
+  // extremes stay exact; percentiles come from a reservoir sampled over the
+  // whole window, so they still describe later activity, not only the start.
   private readonly bufferedAmountSamples: number[] = [];
   private bufferedAmountMax = 0;
+  private bufferedAmountSeen = 0;
   private readonly requestLatencies = new Map<string, LatencySamples>();
 
   constructor(private readonly clock: Clock = Date.now) {
@@ -151,7 +153,14 @@ export class WebSocketRuntimeMetricsWindow {
     latencies.totalMs += durationMs;
     if (durationMs < latencies.minMs) latencies.minMs = durationMs;
     if (durationMs > latencies.maxMs) latencies.maxMs = durationMs;
+    // Reservoir sampling over the whole window, not just the first samples: a full reservoir
+    // replaces a random slot with probability MAX/count, so later activity is represented
+    // in p50 the way the first samples alone were not.
     if (latencies.samples.length < MAX_LATENCY_SAMPLES_PER_TYPE) latencies.samples.push(durationMs);
+    else {
+      const slot = Math.floor(Math.random() * latencies.count);
+      if (slot < latencies.samples.length) latencies.samples[slot] = durationMs;
+    }
   }
 
   snapshotAndReset(): WebSocketRuntimeMetricsSnapshot {
@@ -188,8 +197,15 @@ export class WebSocketRuntimeMetricsWindow {
       return;
     }
     if (bufferedAmount > this.bufferedAmountMax) this.bufferedAmountMax = bufferedAmount;
+    const seen = this.bufferedAmountSeen + 1;
+    this.bufferedAmountSeen = seen;
     if (this.bufferedAmountSamples.length < MAX_BUFFERED_AMOUNT_SAMPLES)
       this.bufferedAmountSamples.push(bufferedAmount);
+    else {
+      const slot = Math.floor(Math.random() * seen);
+      if (slot < this.bufferedAmountSamples.length)
+        this.bufferedAmountSamples[slot] = bufferedAmount;
+    }
   }
 
   private computeLatencyStats(): WebSocketRuntimeMetricsSnapshot["latency"] {
@@ -238,6 +254,7 @@ export class WebSocketRuntimeMetricsWindow {
     this.outboundBinaryFrameCounts.clear();
     this.bufferedAmountSamples.length = 0;
     this.bufferedAmountMax = 0;
+    this.bufferedAmountSeen = 0;
     this.requestLatencies.clear();
     this.windowStartedAt = windowStartedAt;
   }

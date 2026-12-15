@@ -11,6 +11,8 @@ interface Source {
   cancellation: AbortController;
   subscriptions: Map<string, SubscriptionOwner>;
   operations: Set<RetainedOwner>;
+  /** Whether this source is still counted in `legacySourceCount`; cleared once, at detach start. */
+  legacyCounted: boolean;
 }
 interface DeliveryOwner {
   source: Source;
@@ -110,6 +112,7 @@ export class SessionDelivery {
       cancellation: new AbortController(),
       subscriptions: new Map(),
       operations: new Set(),
+      legacyCounted: !modern,
     });
     if (!modern) this.legacySourceCount += 1;
   }
@@ -180,6 +183,12 @@ export class SessionDelivery {
     const source = this.sources.get(socket);
     if (!source) return;
     source.active = false;
+    // Drop the legacy count now, once: callers read it right after starting a detach, and two
+    // concurrent detaches must not drop it twice.
+    if (source.legacyCounted) {
+      source.legacyCounted = false;
+      this.legacySourceCount -= 1;
+    }
     source.cancellation.abort();
     await Promise.all(
       [...source.subscriptions.values(), ...source.operations].map((owner) =>
@@ -187,7 +196,6 @@ export class SessionDelivery {
       ),
     );
     this.sources.delete(socket);
-    if (!source.modern) this.legacySourceCount -= 1;
   }
 
   close(): Promise<void> {

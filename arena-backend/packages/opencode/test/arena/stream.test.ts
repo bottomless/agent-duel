@@ -511,3 +511,90 @@ test("another chat's battle does not keep discovery from backing off", async () 
   expect(third % 4_000).toBeLessThan(150)
   expect(third - second).toBeGreaterThan(1_800)
 }, 15_000)
+
+test("many small token deltas merged into one section drain without overflow, and the buffer drains back to zero", async () => {
+  const live = new ArenaLive()
+  start(live)
+  const frames: Frame[] = []
+  let finish!: () => void
+  const done = new Promise<void>((resolve) => {
+    finish = resolve
+  })
+  const stream = createArenaStream({
+    live,
+    read: () => Effect.succeed(fixture()),
+    discover: Effect.succeed(false),
+    onChange: () => () => {},
+  })
+  const running = Effect.runPromise(
+    stream.pipe(
+      Stream.runForEach((frame) =>
+        Effect.sync(() => {
+          frames.push(frame)
+        }),
+      ),
+    ),
+  )
+  running.catch(() => finish())
+  void done
+  // Wait for the snapshot, then merge tens of thousands of token deltas into one pending section.
+  while (frames.length === 0) await new Promise((resolve) => setTimeout(resolve, 10))
+  for (let index = 0; index < 28500; index++) delta(live, "x")
+  while (!frames.some((frame) => frame.kind === "changes")) await new Promise((resolve) => setTimeout(resolve, 25))
+  // A second merged batch must also drain: if pending bytes were not returned to zero, the
+  // merged count would keep growing and overflow on this batch.
+  for (let index = 0; index < 28500; index++) delta(live, "y")
+  while (frames.filter((frame) => frame.kind === "changes").length < 2)
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  const changes = frames.filter((frame) => frame.kind === "changes")
+  expect(changes.length).toBeGreaterThanOrEqual(2)
+  const merged = changes.flatMap((frame) => (frame.kind === "changes" ? frame.changes : []))
+  for (let index = 1; index < merged.length; index++) {
+    const before = merged[index - 1]!
+    const current = merged[index]!
+    if (before.kind === "text" && current.kind === "text")
+      expect(current.offset).toBe(before.offset + before.text.length)
+  }
+  finish()
+})
+
+test("multi-byte text approaching the stream buffer limit fails at the exact 4 MiB wire size", async () => {
+  const live = new ArenaLive()
+  let begin!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => {
+    begin = resolve
+  })
+  const ready = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const stream = createArenaStream({
+    live,
+    read: () =>
+      Effect.promise(async () => {
+        begin()
+        await ready
+        return fixture()
+      }),
+    discover: Effect.succeed(false),
+    onChange: () => () => {},
+  })
+  const running = Effect.runPromise(stream.pipe(Stream.runDrain))
+  const failure = running.catch((error: unknown) => error)
+  await started
+  // CJK text is 3 bytes per code unit on the wire. Send just over 4 MiB of wire form: the old
+  // estimate (3 bytes a code unit, with a 12 MiB limit) allowed ~12 MiB of CJK before failing,
+  // so this batch would not have failed under it.
+  const piece = "\u4e2d".repeat(1024)
+  let sent = 0
+  while (sent < 4 * 1024 * 1024) {
+    live.capture(binding, {
+      type: "message.updated",
+      properties: { info: { id: `cjk-${sent}`, sessionID: "a", note: piece } },
+    })
+    sent += piece.length * 3
+  }
+  release()
+  const result = await failure
+  expect(String(result)).toContain("buffer exceeded")
+})
