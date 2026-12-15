@@ -624,10 +624,12 @@ reachable. The card has no link back to the history: the conversation is right a
 Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
 battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
 finish or retry their opening answers even when follow-ups require a vote.
-When either limit is reached, keep the notice below the answers. Once both contestants have
-settled, explain the limit in a dismissible dialog in the focused pane. Voting lets the
-user continue with the selected history. A reply the limit refuses shows only that notice and
-dialog, never a failed action, and its text stays in the composer for after the vote.
+When either limit is reached, keep the notice below the answers. Checking the allowance when voting
+opens, or reopening a finished battle, shows only this notice. Show the dialog when the user tries
+to send a blocked reply, or once voting opens if the allowance cut off a reply they sent here. An immediate refusal keeps the reply in the composer. If the selected
+contestant accepted several replies before the allowance cut it off, restore its unanswered replies
+in order after voting. Keep tool work and its prompt in the chat. If the composer already holds a
+newer draft, wait until it is free, even if sending that draft starts another battle.
 
 The composer stays available while a running or completed contestant can accept a reply, the vote
 included: the decision floats above it rather than replacing it. Putting it away behind an Ask a

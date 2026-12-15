@@ -126,7 +126,8 @@ export const ko: TranslationResources = {
     voteToContinue: "계속하려면 투표하세요",
     reviewAnswers: "답변 검토",
     battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
-    battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
+    battleFollowUpLimit:
+      "배틀 후속 질문 한도를 모두 사용했습니다. 투표하고 이 채팅을 계속할 수 있습니다.",
     actionFailed: "배틀 작업 실패",
     requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
     serverUnreachable:

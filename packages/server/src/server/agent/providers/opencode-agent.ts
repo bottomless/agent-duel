@@ -4434,10 +4434,10 @@ class OpenCodeAgentSession implements AgentSession {
             ...(attachments?.length ? { attachments } : {}),
           },
         }),
-      reply: (turnId, prompt, target, attachments) =>
+      reply: (turnId, prompt, target, attachments, replyID) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/reply`, {
           method: "POST",
-          body: { prompt, target, ...(attachments?.length ? { attachments } : {}) },
+          body: { prompt, target, replyID, ...(attachments?.length ? { attachments } : {}) },
         }),
       discardSteer: (runId, messageIds) =>
         this.arenaRequest(`/arena/runs/${encodeURIComponent(runId)}/steer/discard`, {

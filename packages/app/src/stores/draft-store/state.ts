@@ -48,6 +48,7 @@ export function editDraftRecordText(
 }
 
 export interface DraftStoreState {
+  restoredReplyTurns?: Record<string, true>;
   drafts: Record<string, DraftRecord>;
   createModalDraft: DraftRecord | null;
 }
@@ -132,6 +133,7 @@ const DraftRecordSchema: z.ZodType<DraftRecord> = z.strictObject({
   version: z.number().int().positive(),
 });
 export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject({
+  restoredReplyTurns: z.record(z.string(), z.literal(true)).optional(),
   drafts: z.record(z.string(), DraftRecordSchema),
   createModalDraft: DraftRecordSchema.nullable(),
 });

@@ -227,6 +227,7 @@ export type ArenaTurnAction =
     }
   | {
       kind: "reply";
+      replyID?: string;
       turnId: string;
       prompt: string;
       target: ArenaReplyTarget;
@@ -338,6 +339,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.prompt,
         action.target,
         await encodeArenaPromptAttachments(action.attachments),
+        action.replyID,
       );
     case "interrupt_steer":
       return client.arenaInterruptSteer(agentId, action.runId, action.messageId);

@@ -11,7 +11,7 @@ import {
   type CancelOptions,
 } from "./session-runtime"
 import { contentFilterMessage } from "@agent-duel/arena-service/request-error"
-import { ARENA_SENT_AT } from "./session-runtime/projection"
+import { ARENA_SENT_AT, unansweredLimitedReply } from "./session-runtime/projection"
 import { copyKeepingReferences } from "./compaction-reference"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
@@ -1513,6 +1513,7 @@ export interface Interface {
     prompt: string,
     target: ReplyTarget,
     attachments?: readonly ArenaAttachments.Input[],
+    replyID?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly interruptSteer: (
     runID: string,
@@ -5699,7 +5700,9 @@ export const layer: Layer.Layer<
             ? prompts.prompt({
                 sessionID: run.sessionID,
                 messageID: promptMessageID,
-                ...(preservePromptBoundary ? { metadata: { arenaFollowUp: run.turnID } } : {}),
+                ...(preservePromptBoundary
+                  ? { metadata: { arenaFollowUp: run.turnID, ...(prompt.replyID && { arenaReplyID: prompt.replyID }) } }
+                  : {}),
                 model: {
                   providerID: ProviderV2.ID.make("arena"),
                   modelID: ModelV2.ID.make(contestant.id),
@@ -8244,12 +8247,13 @@ export const layer: Layer.Layer<
       userPrompt: string,
       target: ReplyTarget,
       attachments: readonly ArenaAttachments.Input[] = [],
+      replyID?: string,
     ) {
       const store = yield* available()
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
-      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, prompt))
+      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, { ...prompt, replyID }))
       return yield* respond(store, chatID, true)
     })
 
@@ -8362,7 +8366,11 @@ export const layer: Layer.Layer<
                       variant: "high",
                       system: system ?? contestantSystemInstruction(run.worktree),
                       parts: prompt.parts,
-                      metadata: { [ARENA_SENT_AT]: sentAt, arenaFollowUp: turn._id },
+                      metadata: {
+                        [ARENA_SENT_AT]: sentAt,
+                        arenaFollowUp: turn._id,
+                        ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                      },
                     }),
                   ),
                 ),
@@ -12078,12 +12086,14 @@ export const layer: Layer.Layer<
       // offline simulation (docs/arena.md).
       // The copies get new IDs, so a compaction's `keepID` is carried to its copy; otherwise the next turn's
       // history keeps the summary but loses the verbatim tail, which is the whole compacted turn.
+      const unanswered = winner.spendingEnded ? unansweredLimitedReply(source, turn._id, boundary) : undefined
+      const messages = messagesToGraft(source, boundary)
       const last = yield* copyKeepingReferences({
         sessions,
         sourceSessionID: winnerRoot,
         targetSessionID: canonical,
         source,
-        messages: messagesToGraft(source, boundary),
+        messages: unanswered ? messages.filter((row) => !unanswered.omit.has(row.id)) : messages,
         boundary,
         transform: (native) =>
           canonicalize(
@@ -12117,6 +12127,7 @@ export const layer: Layer.Layer<
       yield* promise(() =>
         store.updateTurn(turn._id, {
           canonicalGraftedAt: new Date(),
+          ...(unanswered ? { unansweredReplies: unanswered.replies } : {}),
           ...(last ? { canonicalLastMessageID: last } : {}),
         }),
       )

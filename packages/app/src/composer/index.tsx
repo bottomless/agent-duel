@@ -30,6 +30,8 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -1733,49 +1735,60 @@ function ComposerContentImpl({
       forceSend?: boolean,
       actionId?: string,
     ) => {
-      const result = await submitAgentInput({
-        message: outgoingMessage,
-        attachments: outgoingAttachments,
-        hasExternalContent,
-        allowEmptySubmit,
-        forceSend,
-        submitBehavior,
-        isAgentRunning,
-        // Parent-managed submits are still valid submit paths even when the
-        // transport is disconnected, because the parent decides the failure mode.
-        canSubmit: Boolean(
-          sendAgentMessageRef.current || onSubmitMessageRef.current || onSubmitActionRef.current,
-        ),
-        queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
-          queueMessage(queuedText, queuedAttachments);
-        },
-        submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(submitAttachments);
-          }
-          await submitMessage(submitText, submitAttachments, actionId);
-        },
-        clearDraft,
-        setUserInput: replaceUserInput,
-        setAttachments: (nextAttachments) => {
-          setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
-        },
-        setSendError,
-        setIsProcessing,
-        onSubmitError: (error) => {
-          console.error("[AgentInput] Failed to send message:", error);
-        },
-        failedToSendMessage: t("composer.errors.failedToSend"),
-      });
-      if (result === "queued" || result === "submitted") {
-        recordFeedbackMessageSent();
+      const finish = useDraftStore
+        .getState()
+        .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
+      try {
+        const result = await submitAgentInput({
+          message: outgoingMessage,
+          attachments: outgoingAttachments,
+          hasExternalContent,
+          allowEmptySubmit,
+          forceSend,
+          submitBehavior,
+          isAgentRunning,
+          // Parent-managed submits are still valid submit paths even when the
+          // transport is disconnected, because the parent decides the failure mode.
+          canSubmit: Boolean(
+            sendAgentMessageRef.current || onSubmitMessageRef.current || onSubmitActionRef.current,
+          ),
+          queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
+            queueMessage(queuedText, queuedAttachments);
+          },
+          submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
+            if (submitBehavior !== "preserve-and-lock") {
+              beginSubmit(submitAttachments);
+            }
+            await submitMessage(submitText, submitAttachments, actionId);
+          },
+          clearDraft,
+          setUserInput: replaceUserInput,
+          setAttachments: (nextAttachments) => {
+            setSelectedAttachments(
+              composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments),
+            );
+          },
+          setSendError,
+          setIsProcessing,
+          onSubmitError: (error) => {
+            console.error("[AgentInput] Failed to send message:", error);
+          },
+          failedToSendMessage: t("composer.errors.failedToSend"),
+        });
+        if (result === "queued" || result === "submitted") {
+          recordFeedbackMessageSent();
+        }
+        completeSubmit({
+          result,
+          outgoingAttachments,
+        });
+      } finally {
+        finish();
       }
-      completeSubmit({
-        result,
-        outgoingAttachments,
-      });
     },
     [
+      serverId,
+      agentId,
       allowEmptySubmit,
       beginSubmit,
       clearDraft,

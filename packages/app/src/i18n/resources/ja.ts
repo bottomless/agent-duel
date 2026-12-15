@@ -127,7 +127,7 @@ export const ja: TranslationResources = {
     reviewAnswers: "回答を確認",
     battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
-      "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
+      "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
     actionFailed: "バトル操作に失敗しました",
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:

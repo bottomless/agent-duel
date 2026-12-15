@@ -200,10 +200,10 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
           ...(attachments?.length ? { attachments } : {}),
         },
       }),
-    reply: (turnId, prompt, target, attachments) =>
+    reply: (turnId, prompt, target, attachments, replyID) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/reply`, {
         method: "POST",
-        body: { prompt, target, ...(attachments?.length ? { attachments } : {}) },
+        body: { prompt, target, replyID, ...(attachments?.length ? { attachments } : {}) },
       }),
     interruptSteer: (runId, messageId) =>
       snapshot(

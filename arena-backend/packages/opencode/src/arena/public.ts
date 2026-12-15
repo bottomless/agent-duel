@@ -91,6 +91,7 @@ export type PublicRun = {
     }[]
   }[]
   readonly retention?: RunDocument["retention"]
+  readonly spendingEnded?: true
   readonly runState: RunDocument["runState"]
   readonly error?: string
   readonly startedAt?: Date
@@ -405,6 +406,9 @@ export function project(snapshot: BattleSnapshot) {
             baseSHA: turn.frozenBaseSHA,
             state: turn.state,
             comparisonState: turn.comparisonState,
+            ...(turn.state === "complete" && turn.unansweredReplies
+              ? { unansweredReplies: turn.unansweredReplies }
+              : {}),
             ...(spendingLimit ? { spendingLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
@@ -455,6 +459,7 @@ export function project(snapshot: BattleSnapshot) {
       id: item._id,
       index: item.turnIndex,
       state: item.state,
+      ...(item.state === "complete" && item.unansweredReplies ? { unansweredReplies: item.unansweredReplies } : {}),
       ...(item.resolution ? { resolution: resolution(item.resolution) } : {}),
       ...(item.vote ? { vote: item.vote } : {}),
       ...(item.voteDiscardedReason ? { voteDiscardedReason: item.voteDiscardedReason } : {}),
@@ -513,6 +518,7 @@ export function project(snapshot: BattleSnapshot) {
             }
           : {}),
         ...(run.retention ? { retention: run.retention } : {}),
+        ...(run.spendingEnded ? { spendingEnded: true as const } : {}),
         runState: run.runState,
         error: runErrorMessage(run, revealed, byok),
         ...(run.startedAt ? { startedAt: run.startedAt } : {}),

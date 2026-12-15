@@ -62,16 +62,12 @@ function snapshot(
 }
 
 describe("deriveArenaReplyState", () => {
-  it("closes pre-vote follow-ups when the shared balance or battle limit is exhausted", () => {
+  it("keeps the follow-up composer available to explain a refused send", () => {
     const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
     for (const spendingLimit of ["battle_spend_limit", "battle_follow_up_limit"] as const) {
       const state = deriveArenaReplyState({ ...battle, turn: { ...battle.turn!, spendingLimit } });
-      expect(state).toEqual({
-        battleIsActive: true,
-        canQueueNextTurn: false,
-        replyableBattleTurn: null,
-        replyActions: [],
-      });
+      expect(state.replyableBattleTurn?.id).toBe(battle.turn?.id);
+      expect(state.replyActions.map((action) => action.target)).toEqual(["a", "b", "both"]);
     }
   });
 

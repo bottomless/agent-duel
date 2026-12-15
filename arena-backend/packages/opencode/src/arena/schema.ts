@@ -213,6 +213,9 @@ const Resolution = Schema.Union([
 ])
 
 const HistoryItem = Schema.Struct({
+  unansweredReplies: Schema.optional(
+    Schema.Array(Schema.Struct({ text: Schema.String, replyID: Schema.optional(Schema.String) })),
+  ),
   id: Schema.String,
   index: Schema.Number,
   state: Schema.Literals(BattleState),
@@ -281,6 +284,7 @@ const PublicRun = Schema.Struct({
   portAliases: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   services: Schema.optional(Schema.Array(Service)),
   retention: Schema.optional(Schema.Literals(["none", "retained_until_next_send", "cleanup_failed"])),
+  spendingEnded: Schema.optional(Schema.Literal(true)),
   runState: Schema.Literals(["pending", "complete", "stopped", "error", "interrupted"]),
   error: Schema.optional(Schema.String),
   startedAt: Schema.optional(Schema.String),

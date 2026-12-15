@@ -122,7 +122,8 @@ export const ar: TranslationResources = {
     voteToContinue: "صوّت للمتابعة",
     reviewAnswers: "مراجعة الإجابات",
     battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
-    battleFollowUpLimit: "استنفدت رصيد متابعات المعارك. صوّت لمتابعة المحادثة.",
+    battleFollowUpLimit:
+      "استنفدت رصيد متابعات المعارك. لا يزال بإمكانك التصويت ومتابعة هذه المحادثة.",
     actionFailed: "فشل إجراء المعركة",
     requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
     serverUnreachable:

@@ -347,7 +347,7 @@ describe("Arena v2 battle integration", () => {
         request(`/arena/turns/${turnID}/reply`, {
           method: "POST",
           headers: { "x-opencode-directory": directory! },
-          body: JSON.stringify({ target: "a", prompt: "Explain your answer." }),
+          body: JSON.stringify({ target: "both", prompt: "Explain your answer.", replyID: "reply-460" }),
         })
       expect((await reply()).status).toBe(200)
       const limitDeadline = Date.now() + 15_000
@@ -356,7 +356,7 @@ describe("Arena v2 battle integration", () => {
         if (current.turn?.spendingLimit && current.turn.state === "awaiting_vote") break
         await Bun.sleep(50)
       } while (Date.now() < limitDeadline)
-      expect(limitedCalls).toBe(1)
+      expect(limitedCalls).toBe(2)
       expect(current.turn).toMatchObject({ state: "awaiting_vote", spendingLimit: "battle_follow_up_limit" })
       const blocked = await reply()
       expect(blocked.ok).toBe(false)
@@ -401,6 +401,14 @@ describe("Arena v2 battle integration", () => {
     expect(canonicalHistory).toContain("Run both contestants.")
     expect(canonicalHistory).not.toContain(loserText)
 
+    if (answersDecided) {
+      expect(current.turn).toMatchObject({
+        state: "complete",
+        unansweredReplies: [{ text: "Explain your answer.", replyID: "reply-460" }],
+      })
+      expect(canonicalHistory).not.toContain("Explain your answer.")
+    }
+
     const requestsBeforeNextTurn = completionRequests.length
     blockNextTurn = true
     const next = await request(`/arena/chats/${current.chat.id}/turns`, {
@@ -421,6 +429,16 @@ describe("Arena v2 battle integration", () => {
       afterNext = await snapshot()
     }
     expect(afterNext.turn?.state).toBe("awaiting_vote")
+    if (answersDecided) {
+      expect(afterNext).toMatchObject({
+        history: expect.arrayContaining([
+          expect.objectContaining({
+            id: reopenedID,
+            unansweredReplies: [{ text: "Explain your answer.", replyID: "reply-460" }],
+          }),
+        ]),
+      })
+    }
     const nextRequests = completionRequests.slice(requestsBeforeNextTurn)
     expect(nextRequests.length).toBeGreaterThan(0)
     const nextPrompt = JSON.stringify(nextRequests.flatMap((request) => request.messages))

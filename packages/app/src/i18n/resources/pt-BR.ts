@@ -131,7 +131,7 @@ export const ptBR: TranslationResources = {
     reviewAnswers: "Revisar respostas",
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
-      "Você usou todo o saldo para perguntas adicionais em batalhas. Vote para continuar a conversa.",
+      "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:

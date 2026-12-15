@@ -91,6 +91,8 @@ export class ArenaSubscription {
   ) {}
 
   getError = () => this.error;
+  /** Only a live baseline can establish that this pane viewed a turn before its limit. */
+  getLiveTurn = () => (this.generation ? this.snapshot?.turn : undefined);
   /**
    * When the daemon last sent a snapshot; 0 before the first. A snapshot that repeats what the panes
    * show is not written to the query, so the query's update time does not tell that it came.
@@ -337,6 +339,7 @@ export class ArenaSubscription {
         (packet.generation !== this.generation || packet.sequence !== this.sequence + 1)
       )
         throw new Error(i18n.t("arena.sequenceChanged"));
+      const before = this.getLiveTurn();
       this.apply(packet.frame);
       this.cancelBaselineTimeout?.();
       this.cancelBaselineTimeout = undefined;
@@ -346,7 +349,8 @@ export class ArenaSubscription {
       for (const finish of this.waiters) finish({ isError: false, data: this.snapshot });
       this.failures = 0;
       // A snapshot also tells the readers of `getAnsweredAt`.
-      if (this.error || packet.frame.kind === "snapshot") this.setError(null);
+      if (this.error || packet.frame.kind === "snapshot" || before !== this.getLiveTurn())
+        this.setError(null);
       void this.client
         .arenaStreamAck(id, packet.generation, packet.sequence)
         .catch((error: unknown) => {

@@ -18,7 +18,7 @@ export function inheritTurns(
   const copies = new Map(Object.entries(lineage.messages))
   const lastCopy = [...copies.values()].sort().at(-1)
   const inherited: BattleHistoryTurn[] = []
-  for (const turn of turns) {
+  for (const { unansweredReplies: _draft, ...turn } of turns) {
     if (!isFinalState(turn.state)) continue
     if (turn.canonicalUserMessageID) {
       const first = copies.get(turn.canonicalUserMessageID)
