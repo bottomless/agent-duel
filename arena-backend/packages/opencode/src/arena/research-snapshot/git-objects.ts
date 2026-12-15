@@ -59,7 +59,9 @@ export function repositoryEnvironment(extra: Record<string, string> = {}) {
 
 /** The environment for a repository of the collector's own: no system or user configuration applies. */
 export function isolatedEnvironment(extra: Record<string, string> = {}) {
-  return repositoryEnvironment({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: devNull, GIT_ATTR_NOSYSTEM: "1", ...extra })
+  // Git for Windows rejects the device path (\\.\nul) returned by os.devNull.
+  const globalConfig = process.platform === "win32" ? "NUL" : devNull
+  return repositoryEnvironment({ GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: globalConfig, GIT_ATTR_NOSYSTEM: "1", ...extra })
 }
 
 export function repositoryArgs(repository: SnapshotRepository) {
