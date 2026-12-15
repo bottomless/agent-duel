@@ -24,7 +24,14 @@ async function inOwnProcess() {
     stderr: "pipe",
   })
   const [output, exit] = await Promise.all([new Response(child.stderr).text(), child.exited])
-  if (exit !== 0) throw new Error(output.split("\n").filter((line) => !line.startsWith("[")).slice(-40).join("\n"))
+  if (exit !== 0)
+    throw new Error(
+      output
+        .split("\n")
+        .filter((line) => !line.startsWith("["))
+        .slice(-40)
+        .join("\n"),
+    )
 }
 
 const alive = (pid: number) => {

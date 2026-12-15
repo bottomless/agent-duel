@@ -8071,7 +8071,8 @@ export const layer: Layer.Layer<
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
       const lowVolume = yield* criticalVolume(storedChat.repository.root)
       if (lowVolume) return yield* Effect.fail(new ArenaLowDiskSpaceError(lowVolume))
-      if (yield* lacksMemoryForAnotherBattle(store, id)) return yield* Effect.fail(new ArenaMemorySpace.ArenaLowMemoryError())
+      if (yield* lacksMemoryForAnotherBattle(store, id))
+        return yield* Effect.fail(new ArenaMemorySpace.ArenaLowMemoryError())
       const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))
