@@ -974,7 +974,10 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 `refs/agent-duel/`), with the slot's index moved in. The host uses the developer's exact branch name,
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
-repository. Adopt never follows the slot's `.git` link to find the old host, since a contestant can
+repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
+contestant host. An ordinary push to `origin` fails before it reaches the remote. Voting applies the
+winner locally. Publish from the developer checkout afterward. This guard covers the configured
+`origin` only. Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing
 results and other chats' results: dropping the refs hides them from `git log --all`, not from `git
 cat-file --batch-all-objects`. None of them is the other side of the battle the host serves, which

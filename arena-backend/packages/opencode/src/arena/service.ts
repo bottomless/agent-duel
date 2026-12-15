@@ -7029,6 +7029,7 @@ export const layer: Layer.Layer<
             mirrorCanonicalRefs({
               canonical: chat.repository.root,
               host: info.host,
+              worktree: info.directory,
               ...(turn.baseSnapshot?.permanentRef ? { requiredRefs: [turn.baseSnapshot.permanentRef] } : {}),
               fetchChangedOnly: reused && warm?.refsMirrored === true,
             }),
@@ -10431,7 +10432,11 @@ export const layer: Layer.Layer<
           // should find nothing to do; it also copies `origin`. A failure here only costs the
           // send a full mirror.
           const mirrorWarmHost = (slot: WarmWorktreeRecord) =>
-            withGit(mirrorCanonicalRefs({ canonical: chat.repository.root, host: hostRepoPath(slot.directory) })).pipe(
+            withGit(mirrorCanonicalRefs({
+              canonical: chat.repository.root,
+              host: hostRepoPath(slot.directory),
+              worktree: slot.directory,
+            })).pipe(
               preparationPhase("mirror-refs", { chatID: chat._id, turnID, side: slot.side }),
               Effect.as({ ...slot, refsMirrored: true }),
               Effect.catchCause((cause) =>

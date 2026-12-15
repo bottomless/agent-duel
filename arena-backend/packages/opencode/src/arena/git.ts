@@ -18,6 +18,7 @@ import {
   writeFile,
 } from "fs/promises"
 import { tmpdir } from "os"
+import { pathToFileURL } from "node:url"
 import { basename, dirname, join, resolve } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
@@ -1163,6 +1164,8 @@ export type MirrorRefsInput = {
   readonly canonical: string
   /** Bare host repository of one contestant. */
   readonly host: string
+  /** Linked checkout whose effective remote configuration the contestant sees. */
+  readonly worktree?: string
   /** Private refs whose objects this turn needs without exposing the refs to the contestant. */
   readonly requiredRefs?: readonly string[]
   /**
@@ -1381,7 +1384,7 @@ function parseSymbolicRefs(text: string) {
 
 /**
  * Refresh the canonical ref names and `origin` in a contestant host. A fresh host is a copy
- * of the canonical git directory, so this is a no-op there apart from the prune; a warm host
+ * of the canonical git directory and needs its push destination replaced; a warm host
  * was copied at the end of the previous turn, so the canonical refs may have moved since.
  * Branches checked out in a host worktree are the contestant's own and are never touched.
  * Every other host ref in a mirrored namespace that the canonical does not have is removed,
@@ -1414,7 +1417,7 @@ const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsIn
       read(git, input.canonical, "read_canonical_refs", listArgs),
       read(git, input.host, "read_host_refs", [...listArgs, ...MIRROR_EXCLUDED_PREFIXES]),
       readOriginConfig(git, input.canonical),
-      readOriginConfig(git, input.host),
+      readOriginConfig(git, input.worktree ?? input.host),
     ],
     { concurrency: "unbounded" },
   )
@@ -1487,7 +1490,7 @@ const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsIn
   yield* updateRefs(git, input.host, "mirror_canonical_ref_updates", updates)
   // After the fetch, not beside it: every git process reads the host's config, and on Windows a
   // config write cannot rename its lock over a file another process holds open.
-  const origin = yield* mirrorOrigin(git, input.host, sourceOrigin, hostOrigin)
+  const origin = yield* mirrorOrigin(git, input, sourceOrigin, hostOrigin)
   return { updated: updates.length, deleted: deletes.length, origin } satisfies MirrorRefsResult
 })
 
@@ -1525,40 +1528,45 @@ function holdsOnly(values: readonly string[], value: string) {
 }
 
 /**
- * Give the host the canonical `origin`, writing only what differs: a fresh host is a copy of the
- * canonical git directory and already has it. The url and push url are the canonical's last
- * value, as `git config --get` takes it, and a host holding more than one value is written, which
- * git refuses as it always did. A canonical with no `origin` url leaves the host's remote config
- * alone. Returns whether the canonical has one.
+ * Keep origin fetchable, including on a warm host. Only the developer's checkout should
+ * publish a result. Returns whether the canonical has an origin URL.
  */
 const mirrorOrigin = Effect.fn("ArenaGit.mirrorOrigin")(function* (
   git: Git.Interface,
-  host: string,
+  input: MirrorRefsInput,
   source: OriginConfig,
   existing: OriginConfig,
 ) {
+  const cwd = input.worktree ?? input.host
   const url = source.url.at(-1)
-  if (url === undefined) return false
-  if (!holdsOnly(existing.url, url)) {
-    yield* run(git, host, "mirror_origin_url", ["config", "remote.origin.url", url])
-  }
-  const wanted = source.fetch.length > 0 ? source.fetch.filter(Boolean) : [DEFAULT_ORIGIN_FETCH]
-  if (existing.fetch.length !== wanted.length || existing.fetch.some((spec, index) => spec !== wanted[index])) {
-    // `--unset-all` exits 5 when the key is absent; a fresh host has no fetch spec yet.
-    yield* git.run(["config", "--unset-all", "remote.origin.fetch"], { cwd: host })
-    for (const spec of wanted) {
-      yield* run(git, host, "mirror_origin_fetch", ["config", "--add", "remote.origin.fetch", spec])
+  if (url !== undefined) {
+    if (!holdsOnly(existing.url, url)) {
+      yield* run(git, cwd, "mirror_origin_url", ["config", "remote.origin.url", url])
+    }
+    const wanted = source.fetch.length > 0 ? source.fetch.filter(Boolean) : [DEFAULT_ORIGIN_FETCH]
+    if (existing.fetch.length !== wanted.length || existing.fetch.some((spec, index) => spec !== wanted[index])) {
+      // `--unset-all` exits 5 when the key is absent; a fresh host has no fetch spec yet.
+      yield* git.run(["config", "--unset-all", "remote.origin.fetch"], { cwd })
+      for (const spec of wanted) {
+        yield* run(git, cwd, "mirror_origin_fetch", ["config", "--add", "remote.origin.fetch", spec])
+      }
     }
   }
-  const pushUrl = source.pushurl.at(-1)
-  if (pushUrl !== undefined) {
-    if (!holdsOnly(existing.pushurl, pushUrl)) {
-      yield* run(git, host, "mirror_origin_pushurl", ["config", "remote.origin.pushurl", pushUrl])
+  if (url !== undefined || existing.url.length > 0 || existing.pushurl.length > 0) {
+    // HEAD is a file in this bare repository. No repository can exist below it.
+    const disabled = pathToFileURL(join(input.host, "HEAD", "push-disabled-during-battle")).href
+    if (!holdsOnly(existing.pushurl, disabled)) {
+      yield* run(git, cwd, "disable_origin_push", ["config", "--replace-all", "remote.origin.pushurl", disabled])
     }
-  } else if (existing.pushurl.length > 0) {
-    yield* git.run(["config", "--unset", "remote.origin.pushurl"], { cwd: host })
+    // Git pushes to every effective URL, including values inherited from other config files.
+    const effective = yield* read(git, cwd, "verify_origin_push", ["remote", "get-url", "--push", "--all", "origin"])
+    if (effective !== disabled) {
+      return yield* Effect.fail(
+        new OperationError("verify_origin_push", "Could not disable pushes to the contestant's origin."),
+      )
+    }
   }
-  return true
+  return url !== undefined
 })
 
 const listHostRefs = Effect.fn("ArenaGit.listHostRefs")(function* (git: Git.Interface, host: string) {
