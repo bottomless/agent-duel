@@ -232,6 +232,7 @@ export const fr: TranslationResources = {
     noChanges: "Aucune modification",
     retrying: "Nouvelle tentative…",
     retry: "Réessayer",
+    waitingTerms: "En attente de l’acceptation des conditions",
     waitingSignIn: "En attente de connexion",
     waitingNetwork: "En attente du réseau",
     continuingLimit: "Reprise après la limite de réponse",

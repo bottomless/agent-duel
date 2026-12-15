@@ -522,11 +522,18 @@ describe("ArenaProxy", () => {
       })
     await answer(503, { error: { message: "Arena network is unavailable", type: "arena_network_unavailable" } })
     await answer(401, { error: { message: "Sign in again", type: "arena_session_rejected" } })
+    const terms = await answer(403, { error: "private upstream detail", code: "terms_acceptance_required" })
+    expect(await terms.json()).toEqual({
+      error: { type: "terms_acceptance_required", message: "Waiting for terms acceptance" },
+    })
+    await answer(403, { error: "terms_acceptance_required" })
     await answer(503, { error: { message: "overloaded" } })
     await answer(401, { error: { message: "invalid key" } })
     expect(errors.map((error) => (error instanceof ArenaWaitError ? error.wait : "provider"))).toEqual([
       "network",
       "sign-in",
+      "terms",
+      "provider",
       "provider",
       "provider",
     ])

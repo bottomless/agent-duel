@@ -216,6 +216,7 @@ export const zhCN: TranslationResources = {
     noChanges: "无更改",
     retrying: "正在重试…",
     retry: "重试",
+    waitingTerms: "等待接受条款",
     waitingSignIn: "等待登录",
     waitingNetwork: "等待网络",
     continuingLimit: "达到回复限制后继续",

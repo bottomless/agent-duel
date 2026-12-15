@@ -454,6 +454,29 @@ describe("Arena v2 engine runtime", () => {
         persistent: true,
         message: "Waiting for sign-in",
       })
+      const termsWait = {
+        ...sessionRejected,
+        error: {
+          type: "provider.auth",
+          status: 403,
+          response: { body: JSON.stringify({ error: { type: "terms_acceptance_required" } }) },
+        },
+        decision: { retry: false },
+      }
+      yield * retry!(termsWait)
+      expect(termsWait.decision).toEqual({
+        retry: true,
+        delay: 2_000,
+        persistent: true,
+        message: "Waiting for terms acceptance",
+      })
+      const unrelatedForbidden = {
+        ...termsWait,
+        error: { ...termsWait.error, response: { body: JSON.stringify({ error: { type: "arena_upstream_error" } }) } },
+        decision: { retry: false },
+      }
+      yield * retry!(unrelatedForbidden)
+      expect(unrelatedForbidden.decision).toEqual({ retry: false })
       const modelUnauthorized = {
         sessionID: "ses_probe",
         model: { providerID: PROVIDER_ID },
@@ -871,6 +894,8 @@ describe("Arena v2 engine runtime", () => {
     let idleMode = false
     let idleRequests = 0
     let providerRuns = 0
+    let refuseUntilAccepted = false
+    const termsRefused = Promise.withResolvers<void>()
     let refusals = 0
     let executionEnvironment: ReturnType<typeof gateToolExecution> | undefined
     let server: ReturnType<typeof Bun.serve> | undefined
@@ -885,6 +910,13 @@ describe("Arena v2 engine runtime", () => {
               headers: new Headers(request.headers),
               body: (await request.clone().json()) as Record<string, unknown>,
             })
+            if (refuseUntilAccepted && request.headers.get("x-arena-generation-classification") === "generation") {
+              termsRefused.resolve()
+              return Response.json(
+                { code: "terms_acceptance_required", error: "Accept the current terms." },
+                { status: 403 },
+              )
+            }
             if (refusals > 0) {
               refusals--
               return Response.json({ error: { message: "upstream failed", code: 500 } }, { status: 500 })
@@ -1092,6 +1124,30 @@ describe("Arena v2 engine runtime", () => {
       const next = requests.at(-1)?.headers.get("x-arena-request-id")
       expect(next).toMatch(/^[0-9a-f-]{36}$/)
       expect(next).not.toBe(attempts[0])
+
+      const beforeTerms = requests.length
+      const priorMessages = await Effect.runPromise(sessions.messages({ sessionID: info.id, order: "asc" }))
+      refuseUntilAccepted = true
+      await Effect.runPromise(
+        sessions.prompt({ sessionID: info.id, text: "continue after accepting terms", resume: true }),
+      )
+      await termsRefused.promise
+      refuseUntilAccepted = false
+      await Effect.runPromise(sessions.wait(info.id).pipe(Effect.timeout("15 seconds")))
+      const afterTerms = requests
+        .slice(beforeTerms)
+        .filter((entry) => entry.headers.get("x-arena-generation-classification") === "generation")
+      expect(afterTerms).toHaveLength(2)
+      expect(afterTerms[1]!.headers.get("x-arena-request-id")).toBe(afterTerms[0]!.headers.get("x-arena-request-id"))
+      const resumedMessages = await Effect.runPromise(sessions.messages({ sessionID: info.id, order: "asc" }))
+      expect(
+        resumedMessages.some(
+          (message) =>
+            message.type === "assistant" &&
+            !priorMessages.some((prior) => prior.id === message.id) &&
+            message.content.some((part) => part.type === "text" && part.text === "Arena core reply"),
+        ),
+      ).toBe(true)
     } finally {
       if (infoForTest !== "pending") clearArenaAutoAccept(infoForTest)
       if (infoForTest !== "pending") clearToolExecutionEnvironment(SessionID.make(infoForTest))

@@ -229,6 +229,7 @@ export const es: TranslationResources = {
     noChanges: "Sin cambios",
     retrying: "Reintentando…",
     retry: "Reintentar",
+    waitingTerms: "Esperando la aceptación de las condiciones",
     waitingSignIn: "Esperando el inicio de sesión",
     waitingNetwork: "Esperando la red",
     continuingLimit: "Continuando tras el límite de respuesta",

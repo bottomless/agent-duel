@@ -225,6 +225,7 @@ export const ja: TranslationResources = {
     noChanges: "変更なし",
     retrying: "再試行中…",
     retry: "再試行",
+    waitingTerms: "利用規約への同意を待機中",
     waitingSignIn: "サインイン待ち",
     waitingNetwork: "ネットワーク待ち",
     continuingLimit: "応答上限後に続行中",

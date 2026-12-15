@@ -7,6 +7,8 @@ import {
   readPaymentError,
   readSessionRejected,
   SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
+  readTermsRequired,
 } from "@agent-duel/arena-service/request-error"
 
 export type Err = NonNullable<SessionV1.Assistant["error"]>
@@ -113,10 +115,19 @@ function sessionRejected(error: Err) {
   )
 }
 
+function termsRequired(error: Err) {
+  return (
+    Schema.is(SessionV1.APIError.Schema)(error) &&
+    error.data.statusCode === 403 &&
+    readTermsRequired(error.data.responseBody)
+  )
+}
+
 export function retryable(error: Err, provider: string) {
   // context overflow errors should not be retried
   if (Schema.is(SessionV1.ContextOverflowError.Schema)(error)) return undefined
   if (provider === "arena" && networkUnavailable(error)) return { message: ARENA_OFFLINE_MESSAGE }
+  if (provider === "arena" && termsRequired(error)) return { message: TERMS_WAIT_MESSAGE }
   if (provider === "arena" && sessionRejected(error)) return { message: SESSION_REJECTED_RETRY_MESSAGE }
   if (Schema.is(SessionV1.APIError.Schema)(error)) {
     const status = error.data.statusCode
@@ -252,7 +263,10 @@ export function policy(opts: {
         // Offline is not a failure of the request: it waits for as long as the network is gone,
         // spends no retry, and gives the next real failure a fresh window once the network is back.
         // A refused session waits the same way, for a new sign-in.
-        if (opts.provider === "arena" && (networkUnavailable(error) || sessionRejected(error))) {
+        if (
+          opts.provider === "arena" &&
+          (networkUnavailable(error) || sessionRejected(error) || termsRequired(error))
+        ) {
           return Effect.gen(function* () {
             offlineAttempts += 1
             firstArenaFailure = undefined

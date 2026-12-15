@@ -304,6 +304,20 @@ export function readNetworkUnavailable(body: string | undefined) {
   return isRecord(payload) && isRecord(payload.error) && payload.error.type === networkUnavailableType
 }
 
+// The cloud returns its top-level code to the local proxy. Model clients receive the fixed error below.
+const termsRequiredCode = "terms_acceptance_required"
+export const TERMS_WAIT_MESSAGE = "Waiting for terms acceptance"
+
+export function termsRequiredError() {
+  return { error: { type: termsRequiredCode, message: TERMS_WAIT_MESSAGE } }
+}
+
+export function readTermsRequired(body: string | undefined) {
+  const payload = body && json(body)
+  return isRecord(payload) && (payload.code === termsRequiredCode ||
+    (isRecord(payload.error) && payload.error.type === termsRequiredCode))
+}
+
 // A contestant request answers 401 with this when the control plane refused the user's session,
 // which only a new sign-in fixes. The engine waits for it, as for the network. The daemon's runtime
 // proxy writes the same body (`packages/server/src/server/accounts/arena-runtime-router.ts`).

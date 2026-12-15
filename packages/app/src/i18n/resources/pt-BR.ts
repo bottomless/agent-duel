@@ -229,6 +229,7 @@ export const ptBR: TranslationResources = {
     noChanges: "Sem alterações",
     retrying: "Tentando novamente…",
     retry: "Tentar novamente",
+    waitingTerms: "Aguardando a aceitação dos termos",
     waitingSignIn: "Aguardando login",
     waitingNetwork: "Aguardando rede",
     continuingLimit: "Continuando após o limite de resposta",

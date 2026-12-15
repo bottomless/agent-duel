@@ -105,8 +105,8 @@ function useArenaSessionUpkeep(query: {
     if (!conflicted || tooLarge) return;
     return subscription?.watchConflicts();
   }, [conflicted, tooLarge, subscription]);
-  // A contestant whose model request the control plane refused waits for a new sign-in, with no
-  // request of the user's to fail. Recheck the session so the app can ask for one. The network
+  // A contestant whose model request the control plane refused can need sign-in or updated terms, with no
+  // request of the user's to fail. Recheck the session to show the account prompt. The network
   // wait is rechecked too: the daemon answers a 401 it could not check that way, and the recheck
   // (repeated until the control plane answers) brings sign-in once it is back.
   const accountWait = accountWaitOf(snapshot?.runs ?? []);
@@ -389,5 +389,6 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
 function accountWaitOf(runs: readonly Pick<ArenaRun, "runState" | "status">[]) {
   const waits = new Set(runs.map(arenaRunAccountWait));
   if (waits.has("sign-in")) return "sign-in";
+  if (waits.has("terms")) return "terms";
   return waits.has("network") ? "network" : null;
 }

@@ -8,8 +8,11 @@ export const ARENA_SIGN_IN_WAIT_MESSAGE = "Waiting for sign-in";
 /** The engine's retry status while a contestant waits for the network. */
 export const ARENA_NETWORK_WAIT_MESSAGE = "Waiting for network";
 
+const ARENA_TERMS_WAIT_MESSAGE = "Waiting for terms acceptance";
+
 const RETRY_MESSAGES: Record<string, string> = {
   [ARENA_NETWORK_WAIT_MESSAGE]: "arena.waitingNetwork",
+  [ARENA_TERMS_WAIT_MESSAGE]: "arena.waitingTerms",
   [ARENA_SIGN_IN_WAIT_MESSAGE]: "arena.waitingSignIn",
   "Continuing after response limit": "arena.continuingLimit",
   "Continuing after model timeout": "arena.continuingTimeout",
@@ -136,7 +139,7 @@ export function arenaRunFilesLabel(diff: ArenaRun["diff"]): string | null {
 /** The wait of a contestant whose session the app should recheck, if any. */
 export function arenaRunAccountWait(
   run: Pick<ArenaRun, "runState" | "status">,
-): "sign-in" | "network" | null {
+): "sign-in" | "network" | "terms" | null {
   if (
     run.runState !== "pending" ||
     typeof run.status !== "object" ||
@@ -147,6 +150,7 @@ export function arenaRunAccountWait(
   ) {
     return null;
   }
+  if (run.status.message === ARENA_TERMS_WAIT_MESSAGE) return "terms";
   if (run.status.message === ARENA_SIGN_IN_WAIT_MESSAGE) return "sign-in";
   if (run.status.message === ARENA_NETWORK_WAIT_MESSAGE) return "network";
   return null;
