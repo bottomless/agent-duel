@@ -398,6 +398,8 @@ export type TurnDocument = {
   readonly userPrompt: string
   /** What the prompt carried besides its text; the contestants' sessions hold the attachments themselves. */
   readonly userAttachments?: readonly AttachmentSummary[]
+  /** The text a command sent in place of `userPrompt`, which the judge reads beside it. */
+  readonly commandInstructions?: string
   readonly frozenBaseSHA: string
   readonly baseSnapshot?: {
     readonly canonicalHead: string
@@ -610,6 +612,8 @@ export type RunDocument = {
    */
   userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
+  /** The contestant was given a goal, which a Retry of this run continues. */
+  goal?: boolean
   error?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
