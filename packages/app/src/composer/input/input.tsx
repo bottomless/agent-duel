@@ -55,7 +55,12 @@ import { useDictation } from "@/hooks/use-dictation";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { CompactComposerToolbarContext } from "@/composer/toolbar-layout";
 import { hasFinePointer } from "@/hooks/pointer-capabilities";
-import { DictationComposerPanel } from "@/components/dictation-controls";
+import {
+  DictationCancelButton,
+  DictationComposerPanel,
+  DictationWaveform,
+} from "@/components/dictation-controls";
+import { useReducedMotion } from "react-native-reanimated";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { useSessionStore } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
@@ -111,6 +116,9 @@ import {
   resolveAlternateSendAction,
   resolveComposerSurfaceText,
   resolveDictationComposerView,
+  resolveDictationInputLocked,
+  resolveDictationToolbar,
+  shouldBlockEnterForDictation,
   type DictationComposerView,
   resolveMessageInputEnterAction,
   resolveRetainedSelection,
@@ -467,6 +475,8 @@ interface DesktopKeyPressContext {
   onQueue: ((payload: MessagePayload) => void) | undefined;
   isSubmitDisabled: boolean;
   isSubmitLoading: boolean;
+  /** A dictation take is active or its send is pending: Enter must not send around it. */
+  isDictationBlockingEnter: boolean;
   disabled: boolean;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
@@ -503,6 +513,10 @@ function handleDesktopKeyPressImpl(
   });
   if (action === null) return;
 
+  if (ctx.isDictationBlockingEnter) {
+    event.preventDefault();
+    return;
+  }
   if (ctx.isSubmitDisabled || ctx.isSubmitLoading || ctx.disabled) return;
   event.preventDefault();
   if (action === "alternate-send") {
@@ -849,6 +863,8 @@ function resolvePrimaryActionKind(input: {
  */
 function resolvePresentedSend(input: {
   dictationView: DictationComposerView | null;
+  /** Attachments are still uploading, which holds a dictated send like any other. */
+  uploadsPending: boolean;
   sendStandsIn: boolean;
   primaryActionKind: PrimaryActionKind;
   disabled: boolean;
@@ -859,7 +875,10 @@ function resolvePresentedSend(input: {
   allowEmpty: boolean;
 }): { kind: PrimaryActionKind; disabled: boolean } {
   if (input.dictationView) {
-    return { kind: "send", disabled: input.disabled || !input.dictationView.canConfirm };
+    return {
+      kind: "send",
+      disabled: input.disabled || input.uploadsPending || !input.dictationView.canConfirm,
+    };
   }
   return {
     kind: input.sendStandsIn ? "send" : input.primaryActionKind,
@@ -1448,8 +1467,12 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           isDictationRecording: isDictationActive,
+          isDictationBusy: () =>
+            dictationViewRef.current !== null || isDictationInputLockedRef.current,
+          isSendBlocked: () => uploadsPendingRef.current,
           markTranscriptForSend: () => {
             sendAfterTranscriptRef.current = true;
+            setIsDictationSendRequested(true);
           },
           confirmDictation,
           cancelDictation,
@@ -1458,6 +1481,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));
     const sendAfterTranscriptRef = useRef(false);
+    // Send was pressed during dictation: the input stays read-only until the message has gone out.
+    const [isDictationSendRequested, setIsDictationSendRequested] = useState(false);
+    // The transcript arrived while attachments were still uploading; the send waits for them.
+    const [isDictationSendDeferred, setIsDictationSendDeferred] = useState(false);
+    const uploadsPending = isSubmitDisabled || isSubmitLoading;
+    const uploadsPendingRef = useRef(uploadsPending);
+    uploadsPendingRef.current = uploadsPending;
+    const dictationViewRef = useRef<DictationComposerView | null>(null);
+    const isDictationInputLockedRef = useRef(false);
     const serverInfo = useSessionStore(
       useCallback(
         (state) => {
@@ -1500,7 +1532,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (text: string, _meta: { requestId: string }) => {
         const autoSend = sendAfterTranscriptRef.current;
         sendAfterTranscriptRef.current = false;
-        applyDictationTranscript(text, {
+        const outcome = applyDictationTranscript(text, {
           value: valueRef.current,
           defaultSendBehavior,
           isAgentRunning,
@@ -1510,7 +1542,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           attachments,
           cwd,
           autoSend,
+          uploadsPending: uploadsPendingRef.current,
         });
+        if (outcome === "send-deferred") {
+          setIsDictationSendDeferred(true);
+        } else {
+          setIsDictationSendRequested(false);
+        }
       },
       [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
     );
@@ -1552,6 +1590,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isRecordingActive: isDictationActive,
       isProcessing: isDictationProcessing,
       partialTranscript: dictationPartialTranscript,
+      volume: dictationVolume,
       error: dictationError,
       status: dictationStatus,
       startDictation,
@@ -1578,12 +1617,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isDictating, isDictationProcessing, dictationStatus, dictationPartialTranscript],
     );
     const isDictationVisible = dictationView !== null;
+    dictationViewRef.current = dictationView;
+    const isDictationInputLocked = resolveDictationInputLocked({
+      view: dictationView,
+      sendRequested: isDictationSendRequested,
+    });
+    isDictationInputLockedRef.current = isDictationInputLocked;
+    const prefersReducedMotion = useReducedMotion();
 
     useEffect(() => {
       if (isDictating || isDictationProcessing) {
         return;
       }
       sendAfterTranscriptRef.current = false;
+      if (dictationStatus === "idle" && !isDictationSendDeferred) {
+        setIsDictationSendRequested(false);
+      }
+      // The deferral flag is read, not watched: only the dictation lifecycle clears the request.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [dictationStatus, isDictating, isDictationProcessing]);
 
     const startDictationIfAvailable = useCallback(
@@ -1605,14 +1656,23 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const handleAcceptAndSendRecording = useCallback(async () => {
       sendAfterTranscriptRef.current = true;
+      setIsDictationSendRequested(true);
       await confirmDictation();
     }, [confirmDictation]);
+
+    const handleCancelRecording = useCallback(() => {
+      sendAfterTranscriptRef.current = false;
+      setIsDictationSendRequested(false);
+      void cancelDictation();
+    }, [cancelDictation]);
 
     const handleRetryFailedRecording = useCallback(() => {
       void retryFailedDictation();
     }, [retryFailedDictation]);
 
     const handleDiscardFailedRecording = useCallback(() => {
+      sendAfterTranscriptRef.current = false;
+      setIsDictationSendRequested(false);
       discardFailedDictation();
     }, [discardFailedDictation]);
 
@@ -1795,6 +1855,10 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           onQueue,
           isSubmitDisabled,
           isSubmitLoading,
+          isDictationBlockingEnter: shouldBlockEnterForDictation({
+            view: dictationViewRef.current,
+            inputLocked: isDictationInputLockedRef.current,
+          }),
           disabled,
           handleAlternateSendAction,
           handleDefaultSendAction,
@@ -1955,6 +2019,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const sendStandsIn = isFullscreen || primaryActionKind === "none";
     const { kind: presentedActionKind, disabled: isPresentedSendDisabled } = resolvePresentedSend({
       dictationView,
+      uploadsPending,
       sendStandsIn,
       primaryActionKind,
       disabled,
@@ -1995,15 +2060,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [isDictating, toolbarGlyph, discGlyphSize],
     );
 
+    // A dictated send that arrived mid-upload goes out once the uploads settle.
+    useEffect(() => {
+      if (!isDictationSendDeferred || uploadsPending) return;
+      setIsDictationSendDeferred(false);
+      setIsDictationSendRequested(false);
+      handleDefaultSendAction();
+    }, [isDictationSendDeferred, uploadsPending, handleDefaultSendAction]);
+
     const isDictationSend = dictationView !== null;
     const handleDictationAwareSend = useCallback(
       () =>
         runDictationAwareSend({
           view: dictationView,
+          uploadsPending,
           insertAndSend: handleAcceptAndSendRecording,
           send: handleDefaultSendAction,
         }),
-      [dictationView, handleAcceptAndSendRecording, handleDefaultSendAction],
+      [dictationView, uploadsPending, handleAcceptAndSendRecording, handleDefaultSendAction],
     );
     const handleDictationAwareLongPress = isDictationSend ? noop : handleLongPressSend;
     const dictationSendLabel = t("message.dictation.insertAndSend");
@@ -2091,7 +2165,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onChangeText={handleInputChange}
             onFocus={handleInputFocus}
             onBlur={handleInputBlur}
-            editable={!isDictating && !disabled}
+            editable={!isDictating && !disabled && !isDictationInputLocked}
             scrollEnabled={isComposerScrollEnabled}
             autoFocus={false}
             onKeyPress={shouldHandleWebKeyPress ? handleDesktopKeyPress : undefined}
@@ -2123,6 +2197,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleInputFocus,
         handleInputBlur,
         isDictating,
+        isDictationInputLocked,
         dictationPanel,
         disabled,
         isComposerScrollEnabled,
@@ -2155,6 +2230,15 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       ],
       [controlSizing, leadingEdge, trailingEdge],
     );
+    const dictationToolbar = useMemo(() => resolveDictationToolbar(dictationView), [dictationView]);
+    const showsDictationWaveform = dictationToolbar.showsWaveform;
+    const dictationCancelButtonStyle = useCallback(
+      ({ hovered, pressed }: { hovered?: boolean; pressed?: boolean }) => [
+        styles.dictationButton,
+        Boolean(hovered || pressed) && styles.iconButtonHovered,
+      ],
+      [],
+    );
     const toolbar = useMemo(
       () => (
         <View style={buttonRowStyle} onLayout={measureToolbar}>
@@ -2169,14 +2253,29 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               attachmentMenuItems={attachmentMenuItems}
               addAttachmentLabel={t("composer.input.addAttachment")}
             />
-            <CompactComposerToolbarContext.Provider value={compactToolbar}>
-              {leftContent}
-            </CompactComposerToolbarContext.Provider>
+            {showsDictationWaveform ? (
+              <DictationWaveform
+                volume={dictationVolume}
+                live={dictationToolbar.waveformLive}
+                reducedMotion={prefersReducedMotion}
+              />
+            ) : (
+              <CompactComposerToolbarContext.Provider value={compactToolbar}>
+                {leftContent}
+              </CompactComposerToolbarContext.Provider>
+            )}
           </View>
 
           {/* Right: dictation, then the trailing action (send or stop) */}
           <View style={styles.rightButtonGroup}>
-            {beforeVoiceContent}
+            {showsDictationWaveform ? null : beforeVoiceContent}
+            {dictationToolbar.canCancel ? (
+              <DictationCancelButton
+                onPress={handleCancelRecording}
+                style={dictationCancelButtonStyle}
+                iconSize={toolbarGlyph.size}
+              />
+            ) : null}
             <DictationButtonTooltip
               visible={mode.showVoice}
               onDictationPress={handleDictationPress}
@@ -2205,6 +2304,13 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         compactToolbar,
         leftContent,
         beforeVoiceContent,
+        showsDictationWaveform,
+        dictationVolume,
+        dictationToolbar,
+        prefersReducedMotion,
+        handleCancelRecording,
+        dictationCancelButtonStyle,
+        toolbarGlyph.size,
         mode.showVoice,
         handleDictationPress,
         isDictationMicEnabled,
