@@ -505,11 +505,13 @@ export function recordMarkerStopping(home: string, name: string): void {
 }
 
 /**
- * Records that the computer is ending the user's session (shut down, restart, sign out), so no run
- * it takes down reports a crash, whichever process it belongs to. Windows tells only the app's
- * windows, then ends every process without a signal, the daemon included, and a shut down with
- * Fast Startup keeps the uptime that `claimRunningMarker` checks. Synchronous: the system may end
- * the process as soon as the app has handled the notice.
+ * Records that every running process is about to be ended on purpose, so no run it takes down
+ * reports a crash, whichever process it belongs to. Two callers: the computer ending the user's
+ * session (shut down, restart, sign out), and an app update about to install. Windows tells only
+ * the app's windows of a session end, then ends every process without a signal, the daemon
+ * included, and a shut down with Fast Startup keeps the uptime that `claimRunningMarker` checks.
+ * The installer likewise ends a daemon the app could not stop. Synchronous: the system may end the
+ * process as soon as the app has handled the notice.
  */
 export function recordSessionEnding(home: string): void {
   const directory = crashReportsDirectory(home);

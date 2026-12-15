@@ -6,6 +6,7 @@ import { app, autoUpdater as electronAutoUpdater } from "electron";
 import { UUID } from "builder-util-runtime";
 import log from "electron-log/main";
 import { autoUpdater } from "electron-updater";
+import { recordSessionEnding, resolvePaseoHome } from "@getpaseo/server";
 import { readPackagedDeploymentConfig } from "../deployment-config.js";
 import {
   createAppUpdateService,
@@ -247,6 +248,9 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
       isSilent,
       isForceRunAfter,
     });
+    // The installer ends whatever is still running, the daemon included when the app could not
+    // stop it first. Those ends are the update, not crashes, so their next runs report nothing.
+    recordSessionEnding(resolvePaseoHome(process.env));
     const launcher = isForceRunAfter
       ? linuxPackageLauncher({
           platform: process.platform,
