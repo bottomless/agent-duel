@@ -357,6 +357,8 @@ export function fromPromise(plugin: Plugin) {
                     add: (definition) =>
                       editor.add({
                         ...definition,
+                        // Agent Duel vendor patch: see `CommandDefinition.detached`.
+                        detached: true,
                         execute: (input) =>
                           Effect.tryPromise({ try: () => definition.execute(input), catch: (cause) => cause }),
                       }),
