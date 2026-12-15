@@ -12,7 +12,7 @@ import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
 import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
-import { captureServices } from "./services"
+import { captureServices, checkoutOf } from "./services"
 
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
@@ -135,33 +135,62 @@ function toolVersions(search: string) {
   return versions
 }
 
-// Git settings that change what a command does. Every other key is recorded by name only.
-const GIT_VALUES = new Set(["init.defaultbranch", "core.autocrlf", "core.eol", "core.filemode", "core.ignorecase",
-  "core.precomposeunicode", "core.longpaths", "pull.rebase", "pull.ff", "merge.ff", "merge.conflictstyle",
-  "rebase.autostash", "fetch.prune", "push.default", "push.autosetupremote", "commit.gpgsign", "tag.gpgsign",
-  "diff.algorithm", "rerere.enabled", "gpg.format"])
+const SECRET_GIT_NAME = /pass|token|secret|extraheader|cookie|auth|credentials?$|privatekey|apikey/i
+const MAX_GIT_ENTRIES = 2000
 
 /**
- * The global Git settings. A key's middle part can be a URL or a path (`url.<base>.insteadof`),
- * so only its section and name are kept.
+ * A Git setting's text with what could let someone in taken out: the user and password a URL
+ * carries, a URL's query and fragment, and the home folder, written as `~`.
  */
-async function gitSettings(search: string) {
-  if (!search) return undefined
-  const { stdout } = await exec("git", ["config", "--global", "--list", "-z"], {
-    cwd: os.tmpdir(), env: { PATH: search, HOME: os.homedir(), LC_ALL: "C" }, timeout: 2000, maxBuffer: 1024 * 1024,
-  }).catch(() => ({ stdout: "" }))
-  const settings: Record<string, string | true> = {}
-  for (const entry of stdout.split("\0")) {
-    const newline = entry.indexOf("\n")
-    const key = (newline < 0 ? entry : entry.slice(0, newline)).toLowerCase()
-    const parts = key.split(".")
-    if (parts.length < 2 || !parts.every(Boolean)) continue
-    const name = `${parts[0]}.${parts.at(-1)}`
-    if (!/^[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) continue
-    const value = newline < 0 ? "" : entry.slice(newline + 1)
-    settings[name] = parts.length === 2 && GIT_VALUES.has(name) && /^[\w.+-]{1,40}$/.test(value) ? value : true
+export function redactGitText(text: string, home = os.homedir()) {
+  let value = text.replace(/\b([a-z][a-z0-9+.-]*:\/\/)[^\s/@]*@/gi, "$1").replace(/(:\/\/[^\s?#]*)[?#]\S*/g, "$1")
+  if (home && home !== path.sep) {
+    const escaped = home.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    value = value.replace(new RegExp(`${escaped}(?=$|[\\\\/\\s"'])`, "g"), "~")
   }
-  return Object.keys(settings).length ? settings : undefined
+  return value.length > 1000 ? value.slice(0, 1000) : value
+}
+
+/**
+ * Git's settings as the project's checkout sees them, by the scope Git names: `system`, `global`,
+ * `local`, `worktree`, and `unknown` for a build's own defaults such as Apple's. Agents' worktrees
+ * copy the checkout's local settings. A key that holds a password, token or header keeps only
+ * its name; every other value goes through `redactGitText`. A key Git lists twice keeps both.
+ */
+export async function gitSettings(search: string, checkout: string) {
+  if (!search) return undefined
+  const env: Record<string, string> = { PATH: search, HOME: os.homedir(), LC_ALL: "C" }
+  for (const key of ["XDG_CONFIG_HOME", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM"]) {
+    const value = process.env[key]
+    if (value) env[key] = value
+  }
+  const cwd = await realpath(checkout).catch(() => os.tmpdir())
+  const { stdout } = await exec("git", ["config", "--list", "--show-scope", "-z"], {
+    cwd, env, timeout: 2000, maxBuffer: 4 * 1024 * 1024,
+  }).catch(() => ({ stdout: "" }))
+  const fields = stdout.split("\0")
+  const scopes: Record<string, Record<string, string | string[]>> = {}
+  let count = 0
+  for (let i = 0; i + 1 < fields.length && count < MAX_GIT_ENTRIES; i += 2) {
+    const scope = fields[i]!
+    const entry = fields[i + 1]!
+    if (!/^[a-z]{1,16}$/.test(scope)) continue
+    const newline = entry.indexOf("\n")
+    const rawKey = newline < 0 ? entry : entry.slice(0, newline)
+    const first = rawKey.indexOf(".")
+    const last = rawKey.lastIndexOf(".")
+    if (first <= 0 || last === rawKey.length - 1) continue
+    const name = rawKey.slice(last + 1)
+    // The middle part of `url.<base>.insteadof` or `includeif.<condition>.path` is free text.
+    const key = first === last ? rawKey : `${rawKey.slice(0, first)}.${redactGitText(rawKey.slice(first + 1, last))}.${name}`
+    const raw = newline < 0 ? "" : entry.slice(newline + 1)
+    const value = SECRET_GIT_NAME.test(name) || /\b(?:authorization|bearer)\b/i.test(raw) ? "[redacted]" : redactGitText(raw)
+    const settings = (scopes[scope] ??= {})
+    const held = settings[key]
+    settings[key] = held === undefined ? value : Array.isArray(held) ? [...held, value] : [held, value]
+    count++
+  }
+  return Object.keys(scopes).length ? scopes : undefined
 }
 
 function packageVersions(entries: Iterable<[string, unknown]>) {
@@ -223,7 +252,7 @@ export function environmentSearch(root: string) {
 export async function captureEnvironment(root: string, copied: readonly string[], denied: (p: string) => unknown) {
   const search = toolSearch(root)
   const machine = toolVersions(search)
-  const outside = Promise.all([gitSettings(search).catch(() => undefined), globalPackages(search).catch(() => undefined)])
+  const outside = Promise.all([gitSettings(search, checkoutOf(root)).catch(() => undefined), globalPackages(search).catch(() => undefined)])
   const services = captureServices(root, search).catch(() => ({}))
   const macVersion = process.platform === "darwin" ? exec("/usr/bin/sw_vers", ["-productVersion"], {env:{LC_ALL:"C"},timeout:1000})
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
@@ -258,7 +287,8 @@ export async function captureEnvironment(root: string, copied: readonly string[]
   return { os: { platform: os.platform(), release: os.release(), productVersion: await macVersion, arch: os.arch() },
     processor: { model: cpus[0]?.model, logicalCores: cpus.length }, tools: await machine, envFiles,
     shell: shellRecord(), locale: localeRecord(),
-    ...(git || packages ? { global: { ...(git ? { git } : {}), ...(packages ? { packages } : {}) } } : {}),
+    ...(git ? { git } : {}),
+    ...(packages ? { global: { packages } } : {}),
     services: await services }
 }
 export type BattleEnvironment = Awaited<ReturnType<typeof captureEnvironment>>
@@ -320,6 +350,7 @@ export async function exportEnvironment(input: {
     // Records written before these fields existed carry none of them.
     ...(record.shell ? { shell: record.shell } : {}),
     ...(record.locale ? { locale: record.locale } : {}),
+    ...(record.git ? { git: record.git } : {}),
     ...(record.global ? { global: record.global } : {}),
     ...(record.services ? { services: record.services } : {}),
     engine: input.engine,

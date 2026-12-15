@@ -1,9 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { createHash, randomBytes } from "node:crypto"
-import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises"
+import { chmod, cp, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
-import { captureEnvironment, connection, environmentSource, exportEnvironment } from "../../src/arena/research-snapshot/environment"
+import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, redactGitText } from "../../src/arena/research-snapshot/environment"
 import { checkoutOf } from "../../src/arena/research-snapshot/services"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
@@ -783,6 +783,37 @@ describe("machine record", () => {
       if (before.url === undefined) delete process.env.AGENT_DUEL_TEST_DATABASE_URL
       else process.env.AGENT_DUEL_TEST_DATABASE_URL = before.url
     }
+  })
+
+  test("keeps Git setting values without the passwords, tokens and home folder in them", () => {
+    expect(redactGitText("https://secret-user:secret-token@github.com/org/repo.git?secret-q=1#frag", "/home/me")).toBe("https://github.com/org/repo.git")
+    expect(redactGitText("git@github.com:org/repo.git", "/home/me")).toBe("git@github.com:org/repo.git")
+    expect(redactGitText("/home/me/.gitignore_global", "/home/me")).toBe("~/.gitignore_global")
+    expect(redactGitText("gitdir:/home/me/work/", "/home/me")).toBe("gitdir:~/work/")
+    expect(redactGitText("/home/meadow/file", "/home/me")).toBe("/home/meadow/file")
+  })
+
+  test("reads every scope of the checkout's Git settings with their values", async () => {
+    const dir = await tmpdir()
+    const checkout = path.join(dir.path, "project")
+    const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: checkout })
+    await mkdir(checkout)
+    git("init", "-q")
+    git("config", "remote.origin.url", "https://secret-user:secret-token@example.com/org/repo.git")
+    git("config", "--add", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    git("config", "--add", "remote.origin.fetch", "+refs/tags/*:refs/tags/*")
+    git("config", "http.https://example.com/.extraheader", "AUTHORIZATION: basic secret-header")
+    git("config", "url.https://secret-user:secret-pass@example.com/.insteadof", "https://example.com/")
+    git("config", "core.autocrlf", "input")
+    const settings = await gitSettings(process.env.PATH!, checkout)
+    const local = settings?.local ?? {}
+    expect(local["remote.origin.url"]).toBe("https://example.com/org/repo.git")
+    expect(local["remote.origin.fetch"]).toEqual(["+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"])
+    expect(local["http.https://example.com/.extraheader"]).toBe("[redacted]")
+    expect(local["url.https://example.com/.insteadof"]).toBe("https://example.com/")
+    expect(local["core.autocrlf"]).toBe("input")
+    expect(JSON.stringify(settings)).not.toContain("secret-")
+    expect(JSON.stringify(settings)).not.toContain(await realpath(dir.path))
   })
 
   test("counts a compose folder inside the checkout as the project's, also from a staged worktree", () => {
