@@ -161,7 +161,12 @@ import {
 import { announceArenaReplySent } from "@/arena/reply-sent";
 import { useDraftStore } from "@/stores/draft-store";
 import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
-import { ArenaDecisionBar, LiveBattleLimitDialog } from "@/arena/decision-bar";
+import { BattleReplyLimitError } from "@/arena/limit-refusal";
+import {
+  ArenaDecisionBar,
+  LiveBattleLimitDialog,
+  type BattleReplyAttempt,
+} from "@/arena/decision-bar";
 import { useArenaReplyError } from "@/arena/use-reply-error";
 import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
@@ -2350,6 +2355,15 @@ const AgentComposerSection = memo(function AgentComposerSection({
   const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
   const replyError = useArenaReplyError(arenaSession.data?.turn);
+  const [replyAttempt, setReplyAttempt] = useState<BattleReplyAttempt | null>(null);
+  const dismissReplyLimit = useCallback(() => setReplyAttempt(null), []);
+  const noteReplyAttempt = useCallback((attempt: BattleReplyAttempt) => {
+    setReplyAttempt((previous) =>
+      previous?.turnId === attempt.turnId && previous.target !== attempt.target
+        ? { ...attempt, target: "both" }
+        : attempt,
+    );
+  }, []);
   const supportsArenaBattleReplies = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.arenaBattleReplies === true,
   );
@@ -2393,6 +2407,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
       />
     ) : (
       <ActiveAgentComposer
+        onReplyAttempt={noteReplyAttempt}
         agentId={agentId}
         serverId={serverId}
         replyError={battleReplyAvailable ? replyError : undefined}
@@ -2417,7 +2432,18 @@ const AgentComposerSection = memo(function AgentComposerSection({
           onHeightChange={onDecisionPillHeightChange}
         />
       ) : null}
+      {battleReplyAvailable && arenaSession.data?.turn?.spendingLimit ? (
+        <ArenaDecisionBar
+          serverId={serverId}
+          agentId={agentId}
+          snapshot={arenaSession.data}
+          onHeightChange={onComposerHeightChange}
+        />
+      ) : null}
       <LiveBattleLimitDialog
+        runs={arenaSession.data?.runs}
+        attempt={replyAttempt}
+        dismiss={dismissReplyLimit}
         subscription={arenaSession.subscription}
         serverId={serverId}
         turn={arenaSession.data?.turn}
@@ -2671,6 +2697,7 @@ function useSingleAgentComposerState({
 }
 
 function ActiveAgentComposer({
+  onReplyAttempt,
   agentId,
   serverId,
   replyError,
@@ -2684,6 +2711,7 @@ function ActiveAgentComposer({
   onComposerHeightChange,
   onMessageSent,
 }: {
+  onReplyAttempt: (attempt: BattleReplyAttempt) => void;
   agentId: string;
   serverId: string;
   replyError?: ComposerSendErrorStore;
@@ -2962,6 +2990,17 @@ function ActiveAgentComposer({
       if (!prompt) {
         throw new Error("Enter a reply for the battle.");
       }
+      const attempt = { turnId: replyableBattleTurn.id, target: action.target };
+      if (replyableBattleTurn.spendingLimit) {
+        const limit = replyableBattleTurn.spendingLimit;
+        onReplyAttempt({ ...attempt, refusal: limit });
+        throw new BattleReplyLimitError(
+          limit,
+          t(
+            limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
+          ),
+        );
+      }
       const release = retainArenaPromptImages(payload.attachments);
       const replyID = crypto.randomUUID();
       const forgetAttachments = rememberReplyAttachments(
@@ -2981,10 +3020,13 @@ function ActiveAgentComposer({
         });
       } catch (error) {
         forgetAttachments();
+        if (error instanceof BattleReplyLimitError)
+          onReplyAttempt({ ...attempt, refusal: error.limit });
         throw error;
       } finally {
         release();
       }
+      onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
       const queuedMessage = arenaSteeringQueuedMessage(action);
       if (queuedMessage) {
@@ -2994,7 +3036,7 @@ function ActiveAgentComposer({
         });
       }
     },
-    [arenaReplyMutation, chatDraftKey, replyActions, replyableBattleTurn, toast],
+    [arenaReplyMutation, chatDraftKey, onReplyAttempt, replyActions, replyableBattleTurn, t, toast],
   );
   useEffect(() => {
     const snapshot = arenaSession.data;

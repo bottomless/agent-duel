@@ -1,8 +1,8 @@
-import { RetainedPanelActivity } from "@/components/retained-panel";
 /**
  * @vitest-environment jsdom
  */
 import React from "react";
+import { RetainedPanelActivity } from "@/components/retained-panel";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
@@ -45,6 +45,7 @@ vi.mock("./hosted-button", async (importOriginal) => ({
 import {
   ArenaDecisionBar,
   LiveBattleLimitDialog,
+  type BattleReplyAttempt,
   ArenaPastDecision,
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
@@ -645,87 +646,133 @@ describe("ArenaDecisionBar spending limit", () => {
   it.each([
     [
       "battle_follow_up_limit",
-      "You’ve used your battle follow-up allowance. Vote to continue the chat.",
+      "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
     ],
     ["battle_spend_limit", "This battle reached its spending limit. Vote to continue the chat."],
-  ] as const)(
-    "opens once voting is ready for %s and keeps the bottom notice after dismissal",
-    (limit, message) => {
-      const liveStream = (turn: ArenaSnapshot["turn"]) => ({
-        listen: () => () => {},
-        getLiveTurn: () => turn,
-      });
-      const renderBar = (
-        state: Turn["state"],
+  ] as const)("shows %s inline and interrupts only a local blocked follow-up", (limit, message) => {
+    const dismiss = vi.fn();
+    const liveStream = (turn: ArenaSnapshot["turn"]) => ({
+      listen: () => () => {},
+      getLiveTurn: () => turn,
+    });
+    const sentToBoth = (turnId: string): BattleReplyAttempt => ({ turnId, target: "both" });
+    const renderBar = (
+      state: Turn["state"],
+      {
         focused = true,
-        id: string = limit,
+        id = limit as string,
         limited = true,
         live = true,
         active = true,
-      ) => {
-        const snapshot = awaitingVote([], {
+        attempt = sentToBoth(id),
+        spendingEnded = true,
+      }: {
+        focused?: boolean;
+        id?: string;
+        limited?: boolean;
+        live?: boolean;
+        active?: boolean;
+        attempt?: BattleReplyAttempt | null;
+        spendingEnded?: boolean;
+      } = {},
+    ) => {
+      const snapshot = awaitingVote(
+        [
+          {
+            ...run({ id: "run-a", side: "a", runState: "complete" }),
+            ...(spendingEnded ? { spendingEnded: true as const } : {}),
+          },
+        ],
+        {
           id,
           state,
           canTie: true,
           canDiscardBattle: false,
           spendingLimit: limited ? limit : undefined,
-        });
-        const subscription = live ? liveStream(snapshot.turn) : null;
-        return (
-          <RetainedPanelActivity active={active}>
-            <PaneFocusProvider
-              value={createPaneFocusContextValue({
-                isWorkspaceFocused: true,
-                isPaneFocused: focused,
-              })}
-            >
-              <LiveBattleLimitDialog
-                subscription={subscription}
-                serverId="server"
-                turn={snapshot.turn}
-              />
-              <ArenaDecisionBar
-                serverId="server"
-                agentId="agent"
-                snapshot={snapshot}
-                onHeightChange={noop}
-              />
-            </PaneFocusProvider>
-          </RetainedPanelActivity>
-        );
-      };
-      const view = render(renderBar("running", true, limit, false));
-      view.rerender(renderBar("running"));
-      expect(view.getByRole("alert").textContent).toBe(message);
-      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      view.rerender(renderBar("running", false, limit, true, false, false));
-      view.rerender(renderBar("running", true, limit, true, false));
-      view.rerender(renderBar("running"));
-      view.rerender(renderBar("finalizing", false));
-      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      view.rerender(renderBar("awaiting_vote"));
-      const dialog = view.getByTestId("arena-spending-limit-dialog");
-      expect(within(dialog).getByText(message)).toBeDefined();
-      fireEvent.click(within(dialog).getByText("Review answers"));
-      view.unmount();
-      const reopened = render(renderBar("awaiting_vote"));
-      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      expect(reopened.getByRole("alert").textContent).toBe(message);
-      reopened.rerender(renderBar("running", true, limit + "-next", false));
-      reopened.rerender(renderBar("running", false, limit + "-next", false));
-      // On reactivation the query can still show an unlimited snapshot from the closed stream.
-      reopened.rerender(renderBar("running", true, limit + "-next", false, false));
-      reopened.rerender(renderBar("awaiting_stop_resolution", true, limit + "-next"));
-      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      const parked = limit + "-parked";
-      reopened.rerender(renderBar("running", true, parked, false));
-      reopened.rerender(renderBar("running", true, parked));
-      reopened.rerender(renderBar("running", false, parked, true, false, false));
-      reopened.rerender(renderBar("running", true, parked, true, false));
-      reopened.rerender(renderBar("awaiting_vote", true, parked));
-      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-    },
-  );
+        },
+      );
+      const subscription = live ? liveStream(snapshot.turn) : null;
+      return (
+        <RetainedPanelActivity active={active}>
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({
+              isWorkspaceFocused: true,
+              isPaneFocused: focused,
+            })}
+          >
+            <LiveBattleLimitDialog
+              runs={snapshot.runs}
+              attempt={attempt}
+              dismiss={dismiss}
+              subscription={subscription}
+              serverId="server"
+              turn={snapshot.turn}
+            />
+            <ArenaDecisionBar
+              serverId="server"
+              agentId="agent"
+              snapshot={snapshot}
+              onHeightChange={noop}
+            />
+          </PaneFocusProvider>
+        </RetainedPanelActivity>
+      );
+    };
+    // A new battle can acquire the account limit at the vote without any send in this window.
+    const passiveState = { attempt: null, spendingEnded: false };
+    const passive = render(renderBar("running", { ...passiveState, limited: false }));
+    passive.rerender(renderBar("awaiting_vote", passiveState));
+    expect(passive.getByRole("alert").textContent).toBe(message);
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    // Even an earlier successful follow-up does not make the passive balance check a refusal.
+    const sent = { turnId: limit, target: "a" } as const;
+    passive.rerender(renderBar("awaiting_vote", { attempt: sent, spendingEnded: false }));
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    passive.rerender(
+      renderBar("awaiting_vote", { attempt: { ...sent, refusal: limit }, spendingEnded: false }),
+    );
+    fireEvent.click(
+      within(passive.getByTestId("arena-spending-limit-dialog")).getByText("Review answers"),
+    );
+    expect(dismiss).toHaveBeenCalledOnce();
+    passive.rerender(renderBar("awaiting_vote", passiveState));
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    passive.unmount();
+    const view = render(renderBar("running", { limited: false }));
+    view.rerender(renderBar("running"));
+    expect(view.getByRole("alert").textContent).toBe(message);
+    expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    view.rerender(renderBar("running", { focused: false, live: false, active: false }));
+    view.rerender(renderBar("running", { live: false }));
+    view.rerender(renderBar("running"));
+    view.rerender(renderBar("finalizing", { focused: false }));
+    expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    view.rerender(renderBar("awaiting_vote"));
+    const dialog = view.getByTestId("arena-spending-limit-dialog");
+    expect(within(dialog).getByText(message)).toBeDefined();
+    fireEvent.click(within(dialog).getByText("Review answers"));
+    view.unmount();
+    const reopened = render(renderBar("awaiting_vote"));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    expect(reopened.getByRole("alert").textContent).toBe(message);
+    reopened.rerender(renderBar("running", { id: limit + "-next", limited: false }));
+    reopened.rerender(
+      renderBar("running", { focused: false, id: limit + "-next", limited: false }),
+    );
+    // On reactivation the query can still show an unlimited snapshot from the closed stream.
+    reopened.rerender(renderBar("running", { id: limit + "-next", limited: false, live: false }));
+    reopened.rerender(renderBar("awaiting_stop_resolution", { id: limit + "-next" }));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    const parked = limit + "-parked";
+    reopened.rerender(renderBar("running", { id: parked, limited: false }));
+    reopened.rerender(renderBar("running", { id: parked }));
+    reopened.rerender(
+      renderBar("running", { focused: false, id: parked, live: false, active: false }),
+    );
+    reopened.rerender(renderBar("running", { id: parked, live: false }));
+    reopened.rerender(renderBar("awaiting_vote", { id: parked }));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+  });
 });
 
 describe("ArenaDecisionBar stuck stopping discard", () => {

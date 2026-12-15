@@ -158,11 +158,7 @@ export function deriveArenaReplyState(
       turn.state === "canonicalizing" ||
       turn.state === "cleanup_pending");
   const replyableBattleTurn =
-    battleIsActive &&
-    !turn?.spendingLimit &&
-    (turn?.state === "running" || turn?.state === "awaiting_vote")
-      ? turn
-      : null;
+    battleIsActive && (turn?.state === "running" || turn?.state === "awaiting_vote") ? turn : null;
 
   if (!replyableBattleTurn) {
     return {

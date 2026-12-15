@@ -131,7 +131,7 @@ export const es: TranslationResources = {
     reviewAnswers: "Revisar respuestas",
     battleSpendLimit: "Esta batalla alcanzó su límite de gasto. Vota para continuar el chat.",
     battleFollowUpLimit:
-      "Has agotado el saldo para mensajes de seguimiento en batallas. Vota para continuar el chat.",
+      "Has agotado tu saldo para mensajes de seguimiento en batallas. Aún puedes votar y continuar este chat.",
     actionFailed: "Falló la acción de batalla",
     requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
     serverUnreachable:

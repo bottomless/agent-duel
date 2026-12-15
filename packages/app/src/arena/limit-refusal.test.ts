@@ -23,7 +23,7 @@ test.each([
   const refused = replyRefused(code, error);
   const shown = battleLimitRefusalOr(refused);
   expect(shown).toBeInstanceOf(RefusalShownElsewhereError);
-  expect(shown).toMatchObject({ message: error, cause: refused });
+  expect(shown).toMatchObject({ message: error, cause: refused, limit: code });
 });
 
 test("any other failure is left as it is", () => {

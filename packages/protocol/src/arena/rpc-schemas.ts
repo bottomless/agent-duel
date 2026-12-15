@@ -377,6 +377,7 @@ export const ArenaRunSchema = z
     portAliases: z.record(z.string(), z.number()).optional(),
     services: z.array(ArenaServiceSchema).optional(),
     retention: z.enum(["none", "retained_until_next_send", "cleanup_failed"]).optional(),
+    spendingEnded: z.literal(true).optional(),
     runState: z.enum(["pending", "complete", "stopped", "error", "interrupted"]),
     error: z.string().optional(),
     startedAt: z.string().optional(),
