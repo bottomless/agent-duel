@@ -312,6 +312,7 @@ describe("starting over a daemon left running by an older app version", () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     delete process.resourcesPath;
     supervisor?.kill("SIGKILL");
     supervisor = undefined;
@@ -319,7 +320,8 @@ describe("starting over a daemon left running by an older app version", () => {
   });
 
   // A stand-in supervisor, so a stop that reaches it ends this process and nothing else.
-  function runOlderDaemon(desktopManaged: boolean) {
+  // `signInRequired` models the signed-in official build: the CLI is refused, so it reports no version.
+  function runOlderDaemon(desktopManaged: boolean, signInRequired = false) {
     supervisor = spawn(process.execPath, ["-e", "setTimeout(() => {}, 120_000)"], {
       stdio: "ignore",
     });
@@ -348,7 +350,9 @@ describe("starting over a daemon left running by an older app version", () => {
             hostname: "host",
             pid,
             startedAt,
-            daemonVersion: "0.0.1",
+            ...(signInRequired
+              ? { connectedDaemon: "sign_in_required" }
+              : { daemonVersion: "0.0.1" }),
             desktopManaged,
           },
     );
@@ -368,10 +372,55 @@ describe("starting over a daemon left running by an older app version", () => {
       "stop",
       "--host",
       "127.0.0.1:6798",
-      "--keep-terminals",
+      ...(process.platform === "win32" ? [] : ["--keep-terminals"]),
       "--json",
     ]);
     await exited;
+  });
+
+  it("reads the version from /api/status when the CLI is refused by a signed-in daemon", async () => {
+    const older = runOlderDaemon(true, true);
+    const exited = new Promise<void>((resolve) => older.once("exit", () => resolve()));
+    const fetchMock = vi.fn(async () =>
+      Response.json({
+        status: "server_info",
+        serverId: "srv_older",
+        hostname: "host",
+        version: "0.0.1",
+        listen: "127.0.0.1:6798",
+      }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const { createDaemonCommandHandlers: createHandlers } = await import("./daemon-manager");
+
+    await createHandlers().start_desktop_daemon();
+
+    expect(fetchMock).toHaveBeenCalledWith("http://127.0.0.1:6798/api/status", expect.anything());
+    expect(mocks.startDaemonInstance).toHaveBeenCalledTimes(1);
+    await exited;
+  });
+
+  it("does not trust /api/status from a different daemon on the same address", async () => {
+    const older = runOlderDaemon(true, true);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () =>
+        Response.json({
+          status: "server_info",
+          serverId: "srv_other",
+          version: "0.0.1",
+          listen: "127.0.0.1:6798",
+        }),
+      ),
+    );
+    const { createDaemonCommandHandlers: createHandlers } = await import("./daemon-manager");
+
+    const status = await createHandlers().start_desktop_daemon();
+
+    expect(status.status).toBe("running");
+    expect(mocks.startDaemonInstance).not.toHaveBeenCalled();
+    expect(older.exitCode).toBeNull();
+    expect(older.signalCode).toBeNull();
   });
 
   it("never restarts a daemon started from the CLI, whatever its version", async () => {

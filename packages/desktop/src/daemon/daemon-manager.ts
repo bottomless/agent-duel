@@ -288,6 +288,27 @@ function normalizeVersion(version: string | null): string | null {
   return trimmed.replace(/^v/i, "");
 }
 
+/**
+ * The CLI cannot read the version from a daemon that requires sign-in (the signed-in official
+ * build), so `/api/status`, which that daemon answers without a session, stands in. The answer is
+ * trusted only when it names the same server id and listen address the CLI reported for this
+ * daemon, so a different process on that port is never mistaken for it.
+ */
+async function readVersionFromHttpStatus(current: DesktopDaemonStatus): Promise<string | null> {
+  if (!current.listen || !current.serverId) return null;
+  try {
+    const response = await fetch(`http://${current.listen}/api/status`, {
+      signal: AbortSignal.timeout(2_000),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as Record<string, unknown>;
+    if (body.serverId !== current.serverId || body.listen !== current.listen) return null;
+    return typeof body.version === "string" ? body.version : null;
+  } catch {
+    return null;
+  }
+}
+
 function shouldRestartForVersion(current: DesktopDaemonStatus): boolean {
   if (!current.ownedByDesktop) return false;
   const appVersion = normalizeVersion(resolveDesktopAppVersion());
@@ -334,12 +355,15 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
   });
   // `current` was read before the takeover, so it still says the daemon is not ours.
   const adopted = await adoptKeptDaemon(current);
-  const status = adopted ? { ...current, ownedByDesktop: true } : current;
+  let status = adopted ? { ...current, ownedByDesktop: true } : current;
+  if (status.status === "running" && status.ownedByDesktop && !normalizeVersion(status.version)) {
+    status = { ...status, version: await readVersionFromHttpStatus(status) };
+  }
   if (status.status === "running" || status.status === "starting") {
     if (shouldRestartForVersion(status)) {
       logDesktopDaemonLifecycle("daemon version mismatch, restarting", {
         appVersion: normalizeVersion(resolveDesktopAppVersion()),
-        daemonVersion: normalizeVersion(current.version),
+        daemonVersion: normalizeVersion(status.version),
       });
       await stopDesktopDaemon("version_mismatch");
     } else {
