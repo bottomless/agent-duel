@@ -22,7 +22,7 @@ import {
   feedbackLogTailMaximumLines,
   type CrashReport,
 } from "@getpaseo/protocol/feedback/schemas";
-import { describeSystemState } from "./system-state.js";
+import { describeSystemState, isDiskNearlyFull } from "./system-state.js";
 
 // Crash reports are written synchronously where the crash happens, often in a process about to
 // exit, and the daemon sends them as feedback once it has a signed-in session. Every write and
@@ -222,7 +222,11 @@ export function recordCrashReport(input: {
   readonly appVersion: string | null;
   readonly logPaths?: readonly string[];
   readonly sections?: readonly CrashReportSection[];
+  readonly isDiskNearlyFull?: (home: string) => boolean;
 }): StoredCrashReport | null {
+  // A process that dies on a nearly full disk died of the disk, and the app restarts it once the
+  // user frees space, so it is not reported.
+  if ((input.isDiskNearlyFull ?? isDiskNearlyFull)(input.home)) return null;
   try {
     const report = storedCrashReportSchema.parse({
       id: randomUUID(),

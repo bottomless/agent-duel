@@ -62,6 +62,30 @@ describe("crash report store", () => {
     expect(pendingCrashReports(home)).toEqual([]);
   });
 
+  it("records nothing for a process that died on a nearly full disk", () => {
+    // Production, Dec 15: the engine and the daemon of a Windows machine with 249 MiB and then
+    // 24 MiB free, which the app restarted by itself.
+    const checked: string[] = [];
+    const report = recordCrashReport({
+      home,
+      crash: {
+        process: "daemon",
+        kind: "exit",
+        message: "The daemon exited",
+        exitCode: 4294930435,
+      },
+      appVersion: "0.4.0-beta.30",
+      isDiskNearlyFull: (disksOf) => {
+        checked.push(disksOf);
+        return true;
+      },
+    });
+
+    expect(report).toBeNull();
+    expect(checked).toEqual([home]);
+    expect(pendingCrashReports(home)).toEqual([]);
+  });
+
   it("attaches the daemon's and the engine's log tails, each under its file name", () => {
     const daemonLog = path.join(home, "daemon.log");
     const engineLog = path.join(home, "engine.log");
