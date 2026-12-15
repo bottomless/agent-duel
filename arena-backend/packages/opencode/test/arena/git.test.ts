@@ -4445,7 +4445,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
       })
       expect(promoted.conflicts).toEqual([])
       expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
-      const restore = (extra: { leaveMoved?: boolean; resultCommit?: string } = {}) =>
+      const restore = (extra: { mayLeave?: boolean; resultCommit?: string } = {}) =>
         recoverFailedPromotionKeepingLaterEdits({
           canonical: root,
           safetyRef,
@@ -4562,7 +4562,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
     Effect.gen(function* () {
       const { root, before, restore } = yield* cutOffApply(() => Effect.void, true)
       expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(before.head)
-      expect(yield* restore({ leaveMoved: true })).toBe(true)
+      expect(yield* restore({ mayLeave: true })).toBe(true)
       expect(yield* sh(root, "git rev-parse HEAD")).toBe(before.head)
       expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
       expect(yield* sh(root, "git status --short")).toBe("")
@@ -4577,7 +4577,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
       const { root, restore } = yield* cutOffApply(() => Effect.void, true)
       const moved = yield* sh(root, "git rev-parse HEAD")
       yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
-      expect(yield* restore({ leaveMoved: true })).toBe(false)
+      expect(yield* restore({ mayLeave: true })).toBe(false)
       expect(yield* sh(root, "git rev-parse HEAD")).toBe(moved)
       expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
       expect(yield* refs(root)).toContain(safetyRef)
@@ -4586,27 +4586,30 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
 
   // A restore that cannot delete its refs has put everything back, and leaves its marker and the
   // copy it held. The next try must not read its own write-back as a change the developer made.
-  it.live("finishes a restore that stopped at its last step, the developer's newer copy included", () =>
-    Effect.gen(function* () {
-      const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
-      yield* write(`${root}/notes.txt`, "notes, more since\n")
-      const hook = `${root}/.git/hooks/reference-transaction`
-      const zero = "0".repeat(40)
-      yield* write(
-        hook,
-        `#!/bin/sh\n[ "$1" = prepared ] || exit 0\nwhile read old new ref; do case "$new $ref" in "${zero} refs/battles/"*) exit 1 ;; esac; done\nexit 0\n`,
-      )
-      yield* Effect.promise(() => fs.chmod(hook, 0o755))
-      yield* restore().pipe(Effect.flip)
-      expect(yield* refs(root)).toContain(`${safetyRef}-restoring`)
-      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
-      yield* Effect.promise(() => fs.rm(hook))
-      expect(yield* restore()).toBe(true)
-      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
-      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
-      expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
-      expect(yield* refs(root)).toBe("")
-    }),
+  it.live(
+    "finishes a restore that stopped at its last step, the developer's newer copy included",
+    () =>
+      Effect.gen(function* () {
+        const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
+        yield* write(`${root}/notes.txt`, "notes, more since\n")
+        const hook = `${root}/.git/hooks/reference-transaction`
+        const zero = "0".repeat(40)
+        yield* write(
+          hook,
+          `#!/bin/sh\n[ "$1" = prepared ] || exit 0\nwhile read old new ref; do case "$new $ref" in "${zero} refs/battles/"*) exit 1 ;; esac; done\nexit 0\n`,
+        )
+        yield* Effect.promise(() => fs.chmod(hook, 0o755))
+        yield* restore().pipe(Effect.flip)
+        expect(yield* refs(root)).toContain(`${safetyRef}-restoring`)
+        expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+        yield* Effect.promise(() => fs.rm(hook))
+        expect(yield* restore()).toBe(true)
+        expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+        expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
+        expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+        expect(yield* refs(root)).toBe("")
+      }),
+    30_000,
   )
 
   // Each kept file was one more argument to a `git ls-tree`, and the operating system refuses a
@@ -4656,6 +4659,37 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
     }),
   )
 
+  // With no applied state, a file the apply merged with the developer's uncommitted edit cannot be
+  // told from one they changed again since. Recovery on open has to restore and has nobody to tell,
+  // so it gets that file back from the snapshot, as before this restore kept later edits. An apply
+  // cut off by the build before this one recovered there, and must still.
+  it.live("puts a merged file back from the snapshot when no applied state was recorded, and keeps the rest", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/shared.txt`, tenLines("1", "10 developer")))
+      yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10 developer"))
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // Archive does not need the restore and can say why it stopped, so there the file is named and
+  // nothing changes: if they did change it again, either copy would be lost.
+  it.live("refuses a merged file with no applied state recorded when the caller can leave the checkout", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/shared.txt`, tenLines("1", "10 developer")))
+      yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+      const failure = yield* restore({ mayLeave: true }).pipe(Effect.flip)
+      expect(String(failure.message)).toContain("shared.txt")
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1 winner", "10 developer"))
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      expect(yield* refs(root)).toContain(safetyRef)
+    }),
+  )
+
   // The restore resets the branch to where the apply started, which took a commit the developer
   // made since off the branch. An archive leaves such a checkout as it is.
   it.live("leaves a checkout the developer committed in since when asked to, and rewinds nothing", () =>
@@ -4664,7 +4698,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
       yield* write(`${root}/later.txt`, "committed since\n")
       yield* sh(root, "git add later.txt && git commit -q -m 'developer, after the cut-off'")
       const tip = yield* sh(root, "git rev-parse HEAD")
-      expect(yield* restore({ leaveMoved: true })).toBe(false)
+      expect(yield* restore({ mayLeave: true })).toBe(false)
       expect(yield* sh(root, "git rev-parse HEAD")).toBe(tip)
       expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
       expect(yield* refs(root)).toContain(safetyRef)

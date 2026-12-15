@@ -13815,14 +13815,15 @@ export const layer: Layer.Layer<
 
     /**
      * Put the checkout back as it was before an apply a quit cut off, from the snapshot the apply took first.
-     * What the developer changed since stays. `leaveMoved` also leaves a checkout they committed in or
-     * switched since as it is, snapshot refs included.
+     * What the developer changed since stays. `mayLeave` is for a caller that does not need the checkout
+     * put back (archive): a checkout they committed in or switched since is left as it is, snapshot
+     * refs included, and a file an older build's apply left no record of stops the restore.
      */
     const restoreBeforeApply = (
       chat: ChatDocument,
       turn: TurnDocument,
       winner: RunDocument | undefined,
-      leaveMoved?: boolean,
+      mayLeave?: boolean,
     ) =>
       withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
@@ -13834,7 +13835,7 @@ export const layer: Layer.Layer<
             expectedDetached: chat.canonicalCheckout?.detached,
             ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
             ...(winner?.finalCommit ? { resultCommit: winner.finalCommit } : {}),
-            ...(leaveMoved ? { leaveMoved } : {}),
+            ...(mayLeave ? { mayLeave } : {}),
           }),
         ),
       ).pipe(Effect.mapError(error))

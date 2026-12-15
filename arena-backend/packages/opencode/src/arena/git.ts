@@ -5748,10 +5748,13 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
       /** The winner's commit, compared against when the apply was cut off by a build that recorded no applied state. */
       readonly resultCommit?: string
       /**
-       * Leave the checkout as it is when its HEAD is neither where the apply started nor where the apply
-       * put it: the developer committed or switched branch since, and the reset would rewind that.
+       * The caller does not need the restore and can say why it did not run (archive). A checkout whose
+       * HEAD is neither where the apply started nor where the apply put it is then left as it is: the
+       * developer committed or switched branch since, and the reset would rewind that. And a file no
+       * applied state tells apart stops the restore, where a caller that has to restore gets it back
+       * from the snapshot.
        */
-      readonly leaveMoved?: boolean
+      readonly mayLeave?: boolean
     },
   ) {
     const git = yield* Git.Service
@@ -5766,7 +5769,7 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
     const applied = yield* revision(appliedStateRef(input.safetyRef))
     // The apply records its state before it moves HEAD. With none recorded, a HEAD elsewhere is the
     // developer's, or an apply's from a build before the record, and either is left.
-    if (input.leaveMoved) {
+    if (input.mayLeave) {
       const head = yield* read(git, root, "read_later_edits_head", ["rev-parse", "--verify", "HEAD"])
       if (head !== started && head !== (applied && (yield* revision(`${applied}^`)))) return false
     }
@@ -5800,7 +5803,8 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
     // A file of theirs the apply left alone is only a newer copy of the one in the snapshot, unless a
     // restore stopped halfway and took the snapshot's copy away first. Without a recorded applied
     // state, the winner's own changes stand in for what the apply changed.
-    const changed = (yield* revision(restoreStartedRef(input.safetyRef)))
+    const restoring = yield* revision(restoreStartedRef(input.safetyRef))
+    const changed = restoring
       ? undefined
       : applied
         ? yield* differing(input.safetyRef, applied)
@@ -5811,12 +5815,19 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
       (path) => snapshot.has(path) && (!changed || changed.has(path)) && (!sinceHeld || sinceHeld.has(path)),
     )
     if (both.length > 0) {
-      return yield* Effect.fail(
-        new OperationError(
-          "keep_later_edits",
-          `Changed before the apply and again after it stopped, so either version would be lost: ${both.join(", ")}. Move your current copy elsewhere, then try again`,
-        ),
-      )
+      if (applied || restoring || input.mayLeave) {
+        return yield* Effect.fail(
+          new OperationError(
+            "keep_later_edits",
+            `Changed before the apply and again after it stopped, so either version would be lost: ${both.join(", ")}. Move your current copy elsewhere, then try again`,
+          ),
+        )
+      }
+      // An apply cut off by a build that recorded no applied state: such a file is most likely the
+      // apply's own merge of their earlier edit with the winner's, with nothing changed since. It
+      // goes back as the snapshot has it, as it did before this restore kept later edits.
+      for (const path of both) later.delete(path)
+      if (later.size === 0 && !heldTree) return yield* recoverFailedPromotion(input)
     }
     // What an earlier try held with the checkout's over it, so an edit since that try wins.
     const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
