@@ -29,6 +29,7 @@ import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
 import { ensureBattleRepository } from "./battle-repository";
 import type { ComposerAttachment } from "@/attachments/types";
+import { isArenaSessionCommand } from "./session-command";
 import { resolveAndStartArenaTurn } from "./start";
 import { ArenaChatTooLargeError, arenaSizeErrorOr } from "./chat-too-large";
 import {
@@ -175,7 +176,8 @@ export function useStartingArenaBattle(
       };
     },
   });
-  return pending.at(-1) ?? null;
+  const latest = pending.at(-1);
+  return latest && !isArenaSessionCommand(latest.prompt) ? latest : null;
 }
 
 export function useArenaStartMutation(serverId: string, agentId: string) {

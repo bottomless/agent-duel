@@ -138,6 +138,8 @@ interface TurnOptions {
   client(): V2Api;
   id: string;
   cwd: string;
+  /** The Arena engine assigns each prompt its model, so commands reach it as prompts. */
+  arena?: boolean;
   signal: AbortSignal;
   logger?: Logger;
   sessionIdleTime(): number | undefined;
@@ -159,6 +161,18 @@ interface Turn {
   interruptRequested: boolean;
   /** `time.idle` before this turn ran; only a later idle can be this turn's end. */
   baselineIdleTime: number | undefined;
+}
+
+interface DispatchOptions extends Pick<AgentRunOptions, "clientMessageId"> {
+  output?: ReturnType<typeof structuredOutput>;
+  /** Set for a message that joins the running turn. */
+  delivery?: "steer";
+}
+
+/** `/goal pause` and `/goal clear` take effect at once and send the model nothing. */
+function isGoalControl(text: string | undefined) {
+  const control = text?.trim().toLowerCase();
+  return control === "pause" || control === "clear";
 }
 
 export class SessionTurns {
@@ -256,8 +270,13 @@ export class SessionTurns {
       } catch {
         // A failed read keeps the cached baseline.
       }
-      await this.dispatch(input, options, turn.output);
+      const sent = await this.dispatch(input, { ...options, output: turn.output });
       if (this.turn !== turn) return;
+      if (sent === "control" && !(await this.sessionActive())) {
+        // Nothing runs for it, so no execution will ever end this turn.
+        if (this.turn === turn) this.complete(turn);
+        return;
+      }
       turn.accepted = true;
       this.revision += 1;
       // Covers a fast execution whose terminal event preceded the admission response.
@@ -447,57 +466,87 @@ export class SessionTurns {
     }
     try {
       turn.output?.assert(snapshot.history);
-      this.release(turn);
-      this.options.emit({
-        type: "turn_completed",
-        provider: "opencode",
-        turnId: turn.id,
-        usage: usageFromV2(snapshot.info),
-      });
+      this.complete(turn, usageFromV2(snapshot.info));
     } catch (error) {
       if (this.turn === turn) this.fail(new Error(toDiagnosticErrorMessage(error)));
     }
   }
+  private complete(turn: Turn, usage?: ReturnType<typeof usageFromV2>) {
+    this.release(turn);
+    this.options.emit({
+      type: "turn_completed",
+      provider: "opencode",
+      turnId: turn.id,
+      ...(usage ? { usage } : {}),
+    });
+  }
+  private async sessionActive() {
+    const active = await this.options.client().session.active({ signal: this.options.signal });
+    return Boolean(active[this.options.id]);
+  }
+  /**
+   * Sends a message, or runs the compaction, command or skill its first word names. A "control"
+   * command changes the session's goal and starts nothing.
+   */
   private async dispatch(
     input: PromptInput,
-    options?: AgentRunOptions,
-    output?: ReturnType<typeof structuredOutput>,
-  ) {
+    options: DispatchOptions = {},
+  ): Promise<"message" | "control"> {
+    const delivery = options.delivery ? { delivery: options.delivery } : {};
     const command = input.text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
     if (command?.[1] === "compact" || command?.[1] === "summarize") {
-      await this.options.client().session.compact({ sessionID: this.options.id });
-      return;
+      await this.options.client().session.compact({ sessionID: this.options.id, ...delivery });
+      return "message";
     }
     const selected = command
       ? (await commands(this.options.client(), this.options.cwd)).find(
           (item) => item.name === command[1],
         )
       : undefined;
-    if (selected && selected.kind !== "skill") {
+    const text = command?.[2];
+    if (selected?.kind === "skill") {
+      // A skill prompt drops the command from the front of the text.
+      const cut = text ? input.text.length - text.length : 0;
+      await this.sendPrompt(
+        {
+          ...input,
+          text: text ?? `Use the ${selected.name} skill.`,
+          attachments: withoutPrefix(input.attachments, cut),
+        },
+        { ...options, skill: selected.name },
+      );
+      return "message";
+    }
+    const control = selected?.name === "goal" && isGoalControl(text);
+    if (selected && (control || !this.options.arena)) {
       await this.options.client().session.command({
         sessionID: this.options.id,
         name: selected.name,
-        text: command?.[2] ?? "",
+        text: text ?? "",
         files: input.files,
+        ...delivery,
       });
-      return;
+      return control ? "control" : "message";
     }
+    await this.sendPrompt(input, { ...options, command: selected !== undefined });
+    return "message";
+  }
+  private async sendPrompt(
+    input: PromptInput,
+    options: DispatchOptions & { skill?: string; command?: boolean },
+  ) {
     const { attachments, ...content } = input;
-    // A skill prompt drops the command from the front of the text.
-    const cut = selected && command?.[2] ? input.text.length - command[2].length : 0;
     await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...content,
-      ...(selected?.kind === "skill"
-        ? {
-            skills: [{ id: selected.name }],
-            text: command?.[2] ?? `Use the ${selected.name} skill.`,
-          }
-        : {}),
+      ...(options.skill ? { skills: [{ id: options.skill }] } : {}),
+      ...(options.delivery ? { delivery: options.delivery } : {}),
       metadata: {
-        ...attachmentMetadata(withoutPrefix(attachments, cut)),
-        ...(options?.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
-        ...(output ? { paseoOutputSchema: output.schema } : {}),
+        ...attachmentMetadata(attachments),
+        ...(options.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
+        ...(options.output ? { paseoOutputSchema: options.output.schema } : {}),
+        // The engine runs the command and adds its text (`prepareNativePrompt` in its server.ts).
+        ...(options.command ? { arenaCommand: true } : {}),
       },
     });
   }
@@ -506,15 +555,9 @@ export class SessionTurns {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
-    const { attachments, ...content } = buildPromptInput(prompt);
-    await this.options.client().session.prompt({
-      sessionID: this.options.id,
-      ...content,
+    await this.dispatch(buildPromptInput(prompt), {
+      clientMessageId: options.clientMessageId,
       delivery: "steer",
-      metadata: {
-        ...attachmentMetadata(attachments),
-        ...(options.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
-      },
     });
     if (options.clearPendingPermissions) await this.options.clearPermissions();
     return { status: "accepted" };

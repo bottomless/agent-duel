@@ -1424,6 +1424,7 @@ function buildOpenCodeReplayUserMessage(
   const labeledAttachments: LabeledAttachment[] = [];
   for (const part of parts) {
     if (part.type === "text") {
+      if (isArenaCommandText(part.metadata)) continue;
       const attachment = arenaAttachment(part.metadata);
       if (attachment !== undefined) labeledAttachments.push(attachment);
       else if (isUserAuthoredOpenCodeText(part)) text += part.text;
@@ -1447,6 +1448,16 @@ function buildOpenCodeReplayUserMessage(
 interface LabeledAttachment {
   label: string;
   kind?: "file" | "text";
+}
+
+/** The instructions a slash command sent after the user's words, which history does not show. */
+function isArenaCommandText(metadata: Record<string, unknown> | undefined): boolean {
+  const attachment = metadata?.[ARENA_ATTACHMENT_METADATA_KEY];
+  return (
+    typeof attachment === "object" &&
+    attachment !== null &&
+    Reflect.get(attachment, "kind") === "command"
+  );
 }
 
 function arenaAttachment(
