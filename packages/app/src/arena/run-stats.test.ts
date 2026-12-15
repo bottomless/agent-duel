@@ -6,6 +6,9 @@ import {
   arenaRunElapsedMs,
   arenaRunFilesLabel,
   arenaRunStatusLabel,
+  arenaRunSleptMs,
+  arenaSuspendGapMs,
+  ARENA_SUSPEND_MIN_MS,
   arenaRunWaitsForSignIn,
 } from "./run-stats";
 
@@ -223,5 +226,56 @@ describe("arenaRunFilesLabel", () => {
     expect(arenaRunFilesLabel({ files: 1, additions: 3, deletions: 0 })).toBe("1 file");
     expect(arenaRunFilesLabel({ files: 3, additions: 3, deletions: 0 })).toBe("3 files");
     expect(arenaRunFilesLabel(undefined)).toBeNull();
+  });
+});
+
+describe("arenaSuspendGapMs", () => {
+  it("counts timer jitter and a throttled tick as no sleep", () => {
+    expect(arenaSuspendGapMs(10_000, 10_000)).toBe(0);
+    expect(arenaSuspendGapMs(11_500, 10_000)).toBe(0);
+    // A hidden window's tick comes late on both clocks.
+    expect(arenaSuspendGapMs(60_000, 60_000)).toBe(0);
+    expect(arenaSuspendGapMs(10_000 + ARENA_SUSPEND_MIN_MS - 1, 10_000)).toBe(0);
+  });
+
+  it("returns what the wall clock moved beyond the monotonic clock", () => {
+    const sixHours = 6 * 60 * 60 * 1000;
+    expect(arenaSuspendGapMs(sixHours + 10_000, 10_000)).toBe(sixHours);
+    expect(arenaSuspendGapMs(2 * 60_000 + 10_000, 10_000)).toBe(2 * 60_000);
+  });
+
+  it("ignores a clock that went backwards", () => {
+    expect(arenaSuspendGapMs(-3_600_000, 10_000)).toBe(0);
+  });
+});
+
+describe("arenaRunSleptMs", () => {
+  const HOUR = 3_600_000;
+  const T0 = Date.parse("2026-09-03T10:00:00.000Z");
+  const at = (ms: number) => new Date(T0 + ms).toISOString();
+  const sleep = (fromMs: number, toMs: number) => ({ startMs: T0 + fromMs, endMs: T0 + toMs });
+  const started = { startedAt: at(0), userWaits: [] };
+
+  it("sums the sleeps inside the run", () => {
+    expect(
+      arenaRunSleptMs(started, [sleep(HOUR, 3 * HOUR), sleep(4 * HOUR, 5 * HOUR)], T0 + 9 * HOUR),
+    ).toBe(3 * HOUR);
+  });
+
+  it("clips a sleep to the run and to the end of the range", () => {
+    expect(
+      arenaRunSleptMs({ startedAt: at(HOUR), userWaits: [] }, [sleep(0, 2 * HOUR)], T0 + 9 * HOUR),
+    ).toBe(HOUR);
+    expect(arenaRunSleptMs(started, [sleep(HOUR, 3 * HOUR)], T0 + 2 * HOUR)).toBe(HOUR);
+  });
+
+  it("leaves out the part of a sleep that a wait for the user already covers", () => {
+    const covered = {
+      startedAt: at(0),
+      userWaits: [{ startedAt: at(HOUR), endedAt: at(9 * HOUR) }],
+    };
+    expect(arenaRunSleptMs(covered, [sleep(2 * HOUR, 10 * HOUR)], T0 + 10 * HOUR)).toBe(HOUR);
+    const open = { startedAt: at(0), userWaits: [{ startedAt: at(HOUR) }] };
+    expect(arenaRunSleptMs(open, [sleep(2 * HOUR, 10 * HOUR)], T0 + 10 * HOUR)).toBe(0);
   });
 });
