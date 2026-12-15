@@ -1022,8 +1022,8 @@ describe("Arena v2 engine runtime", () => {
       expect(request.headers.get("x-arena-root-session-id")).toBe(info.id)
       expect(request.headers.get("x-session-id")).toBe(info.id)
       expect(request.headers.get("authorization")).toBeNull()
-      // Every Arena request asks for the 1.x output cap.
-      expect(request.body.max_tokens).toBe(32_000)
+      // The assignment service applies the actual catalog limit without identifying the contestant.
+      expect(request.body.max_tokens).toBe(256_000)
 
       delegateMode = true
       await Effect.runPromise(sessions.prompt({ sessionID: info.id, text: "delegate once", resume: true }))
@@ -1037,7 +1037,7 @@ describe("Arena v2 engine runtime", () => {
       const childRequest = delegated.find((entry) => entry.headers.get("x-arena-parent-session-id") === info.id)
       expect(childRequest).toBeDefined()
       expect(childRequest?.headers.get("x-arena-root-session-id")).toBe(info.id)
-      expect(childRequest?.body.max_tokens).toBe(32_000)
+      expect(childRequest?.body.max_tokens).toBe(256_000)
       expect(providerRuns).toBeGreaterThan(0)
 
       const deniedPath = `${import.meta.dir}/.agent-duel/arena-v2-${info.id}.txt`

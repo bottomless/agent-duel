@@ -109,19 +109,8 @@ function outputKeys(endpoint: RequestEndpoint) {
   return endpoint === "responses" ? ["max_output_tokens"] : ["max_completion_tokens", "max_tokens"]
 }
 
-/**
- * Applies the private output cap and returns a cloned body, its serialized form, its input
- * estimate, and the input plus the output it may ask for.
- * A missing output field is made explicit so the provider cannot choose a larger default.
- */
-export function prepareRequest(
-  input: Record<string, unknown>,
-  endpoint: RequestEndpoint,
-  limits: Pick<ModelLimits, "output">,
-) {
-  const keys = outputKeys(endpoint)
-  const requested = keys.map((key) => numeric(input[key])).filter((value): value is number => value !== undefined)
-  const output = Math.min(limits.output, requested.length > 0 ? Math.max(...requested) : limits.output)
+/** Make a missing output field explicit so the provider cannot choose a larger default. */
+export function withOutputLimit(input: Record<string, unknown>, endpoint: RequestEndpoint, output: number) {
   const request = { ...input }
   if (endpoint === "responses") {
     request.max_output_tokens = output
@@ -132,6 +121,19 @@ export function prepareRequest(
     if (hasLegacy) request.max_tokens = output
     if (!hasCompletion && !hasLegacy) request.max_tokens = output
   }
+  return request
+}
+
+/** Apply the private output cap and estimate the request from its outgoing body. */
+export function prepareRequest(
+  input: Record<string, unknown>,
+  endpoint: RequestEndpoint,
+  limits: Pick<ModelLimits, "output">,
+) {
+  const keys = outputKeys(endpoint)
+  const requested = keys.map((key) => numeric(input[key])).filter((value): value is number => value !== undefined)
+  const output = Math.min(limits.output, requested.length > 0 ? Math.max(...requested) : limits.output)
+  const request = withOutputLimit(input, endpoint, output)
   const body = JSON.stringify(request)
   const estimated = estimateRequest(request, body)
   return {

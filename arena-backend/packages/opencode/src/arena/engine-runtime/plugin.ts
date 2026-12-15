@@ -22,7 +22,7 @@ import { tmpDirectory } from "../contestant"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
-import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
+import { DEFAULT_MODEL_OUTPUT_LIMIT } from "@agent-duel/arena-service/pool"
 import {
   canCompactHistory,
   repliedSinceCheckpoint,
@@ -149,9 +149,10 @@ function arenaModel(ref: Model.Ref) {
   return String(ref.providerID) === String(PROVIDER_ID)
 }
 
-function capOutput(event: { model: Model.Ref; options: { maxTokens?: number } }) {
+// Core leaves utility calls unbounded. Keep them from reserving a full contestant reply.
+function capUtilityOutput(event: { model: Model.Ref; options: { maxTokens?: number } }) {
   if (!arenaModel(event.model)) return
-  event.options.maxTokens = Math.min(event.options.maxTokens ?? OUTPUT_TOKEN_LIMIT, OUTPUT_TOKEN_LIMIT)
+  event.options.maxTokens = Math.min(event.options.maxTokens ?? DEFAULT_MODEL_OUTPUT_LIMIT, DEFAULT_MODEL_OUTPUT_LIMIT)
 }
 
 function arenaSession(options: ArenaEngineRuntimeOptions, sessionID: string) {
@@ -446,20 +447,18 @@ function install(context: Context, options: InstalledOptions) {
         ensureAssignment(context, options, String(event.sessionID)).pipe(
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),
-          Effect.andThen(Effect.sync(() => capOutput(event))),
+          Effect.andThen(Effect.sync(() => capUtilityOutput(event))),
         ),
       {
         providerID: String(PROVIDER_ID),
       },
     )
-    // Core sends no output limit for titles and generate requests, so the provider would reserve the
-    // drawn model's whole output. Primary and compaction requests already carry the catalog limit.
     yield* context.session.hook(
       "title",
       (event) =>
         Effect.sync(() => {
           observeFollowUp(event)
-          capOutput(event)
+          capUtilityOutput(event)
         }),
       {
         providerID: String(PROVIDER_ID),

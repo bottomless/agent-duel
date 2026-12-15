@@ -113,21 +113,22 @@ function fakeDb(input: {
 const pdfData = "data:application/pdf;base64,JVBERi0xLjQ="
 const fileRoutingRefusal = { code: 404, message: "No endpoints found that support file input." }
 
-function fileRoutingProxy(fetch: ArenaServiceOptions["fetch"]) {
+function routingProxy(fetch: ArenaServiceOptions["fetch"], model = pool[0]!) {
   const db = fakeDb({
     assignmentSets: () => [
-      { userId: "user-1", scopeID: "pdf", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      { userId: "user-1", scopeID: "routing", assignments: [{ assignmentID: "opaque-id", model }] },
     ],
   })
   const proxy = openrouter({ db: async () => db, fetch })
-  return (route: string, body: Record<string, unknown>) =>
+  return (route: string, body: Record<string, unknown>, headers: Record<string, string> = {}) =>
     proxy(
       new Request(`https://control.test/api/openrouter/api/v1/${route}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Arena-Assignment-ID": "opaque-id",
-          "X-Arena-Scope-ID": "pdf",
+          "X-Arena-Scope-ID": "routing",
+          ...headers,
         },
         body: JSON.stringify({ model: "contestant", ...body }),
       }),
@@ -150,7 +151,7 @@ describe("OpenRouter proxy", () => {
     },
   ])("retries a $route PDF routing refusal with OCR on the same assignment", async ({ route, body, output }) => {
     const sent: Record<string, unknown>[] = []
-    const send = fileRoutingProxy(async (url, init) => {
+    const send = routingProxy(async (url, init) => {
       expect(new Request(url).url).toBe(`https://openrouter.ai/api/v1/${route}`)
       sent.push(JSON.parse(await new Response(init?.body).text()))
       return sent.length === 1
@@ -209,7 +210,7 @@ describe("OpenRouter proxy", () => {
     },
   ])("does not start OCR on $name", async ({ body, status, error }) => {
     let calls = 0
-    const send = fileRoutingProxy(async () => {
+    const send = routingProxy(async () => {
       calls++
       return Response.json({ error }, { status })
     })
@@ -223,7 +224,7 @@ describe("OpenRouter proxy", () => {
 
   test("does not retry a file routing message received in a stream after output", async () => {
     let calls = 0
-    const send = fileRoutingProxy(async () => {
+    const send = routingProxy(async () => {
       calls++
       return new Response(
         `data: {"choices":[{"delta":{"content":"First answer"}}]}\n\ndata: ${JSON.stringify({ error: fileRoutingRefusal })}\n\n`,
@@ -346,6 +347,106 @@ describe("OpenRouter proxy", () => {
       error: { message: "Arena request needs compaction", type: "arena_compaction_required", overflow: true },
     })
     expect(contacted).toBe(false)
+  })
+
+  test.each([
+    { route: "chat/completions", key: "max_tokens", result: 200 },
+    { route: "chat/completions", key: "max_completion_tokens", result: 404 },
+    { route: "responses", key: "max_output_tokens", result: 200 },
+  ])("tries a smaller $key once when no endpoint accepts the parameters", async ({ route, key, result }) => {
+    const sent: Record<string, unknown>[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        sent.push(await new Request(url, init).json())
+        if (sent.length > 1 && result === 200) return Response.json({ choices: [] })
+        const message = "No endpoints found that can handle the requested parameters."
+        return Response.json({ error: { code: 404, message } }, { status: 404 })
+      },
+      { ...pool[0]!, maxCompletionTokens: 131_072 },
+    )
+    const response = await send(route, { [route === "responses" ? "input" : "messages"]: [], [key]: 256_000 })
+    expect(response.status).toBe(result)
+    expect(sent.map((body) => body[key])).toEqual([131_072, 32_000])
+    expect(sent[1]).toEqual({ ...sent[0], [key]: 32_000 })
+    expect(await response.text()).not.toContain("No endpoints")
+  })
+
+  test.each([
+    { name: "missing model", message: "No endpoints found for private model.", max_tokens: 256_000 },
+    {
+      name: "provider data policy",
+      message: "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+      max_tokens: 256_000,
+    },
+    {
+      name: "existing small budget",
+      message: "No endpoints found that can handle the requested parameters.",
+      max_tokens: 32_000,
+    },
+  ])("does not resend a 404 for $name", async ({ message, max_tokens }) => {
+    let attempts = 0
+    const send = routingProxy(
+      async () => {
+        attempts++
+        return Response.json({ error: { code: 404, message } }, { status: 404 })
+      },
+      { ...pool[0]!, maxCompletionTokens: 131_072 },
+    )
+    const response = await send("chat/completions", { messages: [], max_tokens })
+    expect(response.status).toBe(404)
+    expect(attempts).toBe(1)
+  })
+
+  test("fits a large catalog output to the remaining window before asking for compaction", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        const body = await new Request(url, init).json()
+        outputs.push(body.max_tokens)
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, contextWindow: 100_000, maxCompletionTokens: 90_000 },
+    )
+    const invoke = (chars: number, max_tokens: number) =>
+      send(
+        "chat/completions",
+        { messages: [{ role: "user", content: "x".repeat(chars) }], max_tokens },
+        { "X-Arena-Compaction": "auto" },
+      )
+
+    expect((await invoke(1_000, 256_000)).status).toBe(200)
+    expect((await invoke(200_000, 256_000)).status).toBe(200)
+    expect((await invoke(200_000, 4_096)).status).toBe(200)
+    expect(outputs[0]).toBe(90_000)
+    // Without a measured sample, allow Core's 15% margin on the estimated input.
+    expect(outputs[1]).toBeGreaterThan(41_000)
+    expect(outputs[1]).toBeLessThan(41_500)
+    expect(outputs[2]).toBe(4_096)
+    const compact = await invoke(280_000, 256_000)
+    expect(compact.status).toBe(413)
+    expect(await compact.json()).toEqual({
+      error: { type: "arena_compaction_required", message: "Arena request needs compaction" },
+    })
+    expect(outputs).toHaveLength(3)
+  })
+
+  test("shrinks an uncompacted reply to the Core minimum, then signals a hard overflow", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        outputs.push((await new Request(url, init).json()).max_tokens)
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, contextWindow: 100_000, maxCompletionTokens: 100_000 },
+    )
+    const invoke = (chars: number) =>
+      send("chat/completions", { messages: [{ role: "user", content: "x".repeat(chars) }], max_tokens: 256_000 })
+    expect((await invoke(392_000)).status).toBe(200)
+    expect(outputs).toEqual([1_024])
+    const past = await invoke(396_000)
+    expect(past.status).toBe(413)
+    expect(await past.json()).toMatchObject({ error: { type: "arena_compaction_required", overflow: true } })
+    expect(outputs).toHaveLength(1)
   })
 
   test("compacts only a request the engine can compact at the model's level", async () => {
@@ -1566,7 +1667,7 @@ describe("OpenRouter proxy", () => {
   test("remembers no step when the retry that would prove it fails", async () => {
     let ocrStatus = 503
     const sent: Record<string, unknown>[] = []
-    const send = fileRoutingProxy(async (_url, init) => {
+    const send = routingProxy(async (_url, init) => {
       const body = JSON.parse(await new Response(init?.body).text()) as Record<string, unknown>
       sent.push(body)
       if (!body.plugins) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
@@ -1662,7 +1763,7 @@ describe("OpenRouter proxy", () => {
     const fileNote = { type: "file", file: { hash: "parsed-hash", name: "paper.pdf", content: [{ type: "text" }] } }
     const citation = { type: "url_citation", url_citation: { url: "https://example.test" } }
     let stream = false
-    const send = fileRoutingProxy(async () =>
+    const send = routingProxy(async () =>
       stream
         ? new Response(
             `data: ${JSON.stringify({ choices: [{ delta: { content: "PDF", annotations: [fileNote] } }] })}\n\ndata: [DONE]\n\n`,
@@ -3028,6 +3129,31 @@ describe("OpenRouter proxy", () => {
     }
     expect(contacted).toBe(false)
   })
+
+  test.each([
+    { args: '{"text":"cut', tokens: 128_000, cut: true },
+    { args: '{"text":"cut', tokens: 32_000, cut: false },
+    { args: '{"text":"ok"}', tokens: 128_000, cut: false },
+  ])(
+    "checks incomplete tools against the private output limit with late usage ($tokens, $args)",
+    async ({ args, tokens, cut }) => {
+      const parts = [
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+        { choices: [], usage: { completion_tokens: tokens } },
+      ]
+      const stream = parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join("") + "data: [DONE]\n\n"
+      const send = routingProxy(
+        async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+        { ...pool[0]!, maxCompletionTokens: 128_000 },
+      )
+      const response = await send("chat/completions", { messages: [], stream: true, max_tokens: 256_000 })
+      expect(response.status).toBe(200)
+      const body = await response.text()
+      expect(body.includes('"finish_reason":"length"')).toBe(cut)
+      expect(body).not.toContain("max_tokens")
+    },
+  )
 
   test("scrubs identity metadata from assigned event streams", async () => {
     let recordedMetrics: Record<string, unknown> | undefined

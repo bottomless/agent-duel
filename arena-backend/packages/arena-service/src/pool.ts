@@ -3,6 +3,8 @@ export type ModelProfile = {
   readonly slug: string
   readonly canonicalSlug: string
   readonly contextWindow: number
+  /** OpenRouter's advertised output at the time of the draw. Absent on older assignments. */
+  readonly maxCompletionTokens?: number
   /** Private endpoint limits. These are never part of a public assignment response. */
   readonly limits?: {
     readonly context?: number
@@ -35,6 +37,8 @@ export type ModelProfile = {
 /** OpenRouter's ceiling for `top_logprobs`. */
 export const MAX_TOP_LOGPROBS = 20
 
+// Match Core's session/model-request.ts. Only the service sees the model behind an assignment.
+export const MAX_MODEL_OUTPUT_LIMIT = 256_000
 export const DEFAULT_MODEL_OUTPUT_LIMIT = 32_000
 /** The savings level every large window compacts at, in measured input tokens. */
 export const DEFAULT_COMPACT_AT = 272_000
@@ -53,22 +57,27 @@ function positiveInteger(value: unknown): value is number {
 }
 
 /**
- * Resolves private endpoint limits without making them part of the assignment contract. A small
- * model that does not specify an output limit gets the normal 32k cap, reduced to a quarter of its
- * context when the endpoint is smaller: the system prompt and tools alone take about 15k, so half
- * would leave a 64k window almost no room for history.
+ * Reserve room for a reply without making long-output models compact short histories. For a small
+ * endpoint, the system prompt and tools alone take about 15k, so reserving half of a 64k window
+ * would leave almost no room for history.
  */
-export function modelLimits(profile: Pick<ModelProfile, "contextWindow" | "limits">): ModelLimits {
+export function modelLimits(
+  profile: Pick<ModelProfile, "contextWindow" | "maxCompletionTokens" | "limits">,
+): ModelLimits {
   const advertisedContext = profile.contextWindow
   if (!positiveInteger(advertisedContext)) throw new Error("Arena model context limit is invalid")
   const context = profile.limits?.context ?? advertisedContext
   if (!positiveInteger(context)) throw new Error("Arena model context limit is invalid")
   if (context > advertisedContext) throw new Error("Arena model context limit is invalid")
-  const output = profile.limits?.output ?? Math.min(DEFAULT_MODEL_OUTPUT_LIMIT, Math.max(1, Math.floor(context / 4)))
-  if (!positiveInteger(output) || output >= context) throw new Error("Arena model output limit is invalid")
+  const endpoint = profile.limits?.output
+  const fallback = endpoint ?? Math.min(DEFAULT_MODEL_OUTPUT_LIMIT, Math.max(1, Math.floor(context / 4)))
+  if (!positiveInteger(fallback) || fallback >= context) throw new Error("Arena model output limit is invalid")
+  const advertisedOutput = positiveInteger(profile.maxCompletionTokens) ? profile.maxCompletionTokens : fallback
+  const output = Math.min(advertisedOutput, endpoint ?? context, MAX_MODEL_OUTPUT_LIMIT)
+  const reserve = Math.min(fallback, output)
   const compactAt =
-    profile.limits?.compactAt ?? Math.min(DEFAULT_COMPACT_AT, Math.floor((context - output) * COMPACT_SHARE))
-  if (!positiveInteger(compactAt) || compactAt > context - output) {
+    profile.limits?.compactAt ?? Math.min(DEFAULT_COMPACT_AT, Math.floor((context - reserve) * COMPACT_SHARE))
+  if (!positiveInteger(compactAt) || compactAt > context - reserve) {
     throw new Error("Arena model compaction level is invalid")
   }
   return { context, output, compactAt }
@@ -80,6 +89,7 @@ type CatalogModel = {
   readonly id?: unknown
   readonly canonical_slug?: unknown
   readonly context_length?: unknown
+  readonly top_provider?: { readonly max_completion_tokens?: unknown }
   readonly architecture?: { readonly input_modalities?: unknown; readonly output_modalities?: unknown }
   readonly supported_parameters?: unknown
   readonly reasoning?: { readonly supported_efforts?: unknown }
@@ -93,19 +103,27 @@ function strings(value: unknown) {
   return new Set(Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
 }
 
-export function validateCatalog(pool: ModelPool, value: unknown) {
+export type CatalogOutputs = ReadonlyMap<string, number>
+
+export function validateCatalog(pool: ModelPool, value: unknown): CatalogOutputs {
   if (!record(value) || !Array.isArray(value.data)) throw new Error("OpenRouter returned an invalid model catalog")
   const catalog = value.data.filter(record) as CatalogModel[]
+  const outputsBySlug = new Map<string, number>()
   for (const profile of pool) {
     modelLimits(profile)
-    const model = catalog.find(
-      (item) =>
+    // OpenRouter also lists :batch and :tee under the same canonical slug, with different limits.
+    const model = catalog.find((item) => {
+      if (typeof item.id === "string" && item.id.includes(":") && item.id !== profile.slug) return false
+      return (
         item.canonical_slug === profile.canonicalSlug ||
-        (profile.canonicalSlug === profile.slug && item.id === profile.slug),
-    )
+        (profile.canonicalSlug === profile.slug && item.id === profile.slug)
+      )
+    })
     if (!model) {
       throw new Error(`Arena contestant is unavailable: ${profile.displayName}`)
     }
+    const maximum = model.top_provider?.max_completion_tokens
+    if (positiveInteger(maximum)) outputsBySlug.set(profile.canonicalSlug, maximum)
     const parameters = strings(model.supported_parameters)
     const inputs = strings(model.architecture?.input_modalities)
     const outputs = strings(model.architecture?.output_modalities)
@@ -142,6 +160,7 @@ export function validateCatalog(pool: ModelPool, value: unknown) {
       }
     }
   }
+  return outputsBySlug
 }
 
 /** Checks the pool against the models this API key can reach, which honours the key's own account settings. */
@@ -154,7 +173,7 @@ export async function validateOpenRouter(
     headers: { Accept: "application/json", Authorization: `Bearer ${apiKey}` },
   })
   if (!response.ok) throw new Error(`OpenRouter model catalog request failed with status ${response.status}`)
-  validateCatalog(pool, await response.json())
+  return validateCatalog(pool, await response.json())
 }
 
 function index(random: () => number, length: number) {

@@ -1,6 +1,6 @@
 import type { ArenaDb } from "./collection"
 import type { ArenaContext, Caller, Fetch, ResolveExtension } from "./context"
-import { validateOpenRouter, type ModelPool } from "./pool"
+import { validateOpenRouter, type CatalogOutputs, type ModelPool } from "./pool"
 import { handleAssignmentsRequest } from "./assignments"
 import { handleComparisonRequest } from "./comparison"
 import type { MediaStore } from "./media-store"
@@ -27,7 +27,7 @@ export type ArenaServiceOptions = {
   readonly uuid?: () => string
   readonly now?: () => Date
   /** Defaults to checking the pool against the key's OpenRouter catalog once per service. */
-  readonly validateModels?: (apiKey: string) => Promise<void>
+  readonly validateModels?: ArenaContext["validateModels"]
   /**
    * Set where the service runs on the user's machine: whether a failed OpenRouter fetch means the
    * machine is offline, which answers 503 `arena_network_unavailable` so the contestant waits for
@@ -82,7 +82,7 @@ export type ArenaService = {
 
 export function createArenaService(options: ArenaServiceOptions): ArenaService {
   const fetch = options.fetch ?? globalThis.fetch
-  let validation: Promise<void> | undefined
+  let validation: Promise<CatalogOutputs> | undefined
   const now = options.now ?? (() => new Date())
   const context: ArenaContext = {
     resolveCaller: options.resolveCaller,

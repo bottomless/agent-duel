@@ -3,6 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { describe, expect, test } from "bun:test"
 import { createArenaService, type Fetch, type ModelPool } from "@agent-duel/arena-service"
+import { mediumModel } from "@agent-duel/arena-service/default-pool"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
 import { connectLocalStore } from "@/arena/local-store"
 
@@ -62,8 +63,20 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
   const directory = await mkdtemp(path.join(os.tmpdir(), "arena-service-sqlite-"))
   const store = await connectLocalStore({ directory })
   const upstream: Upstream[] = []
-  const validatedKeys: string[] = []
+  let catalogRequests = 0
   const fetch: Fetch = async (url, init) => {
+    if (String(url) === "https://openrouter.ai/api/v1/models/user") {
+      catalogRequests++
+      const data = [...pool, mediumModel].map((profile, index) => ({
+        canonical_slug: profile.canonicalSlug,
+        context_length: profile.contextWindow,
+        top_provider: { max_completion_tokens: [131_072, null, 450_000, 128_000][index] },
+        architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
+        supported_parameters: ["reasoning", "reasoning_effort", "tool_choice", "tools"],
+        reasoning: { supported_efforts: ["high", "xhigh"] },
+      }))
+      return Response.json({ data })
+    }
     const body = upstreamBody(init?.body)
     upstream.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization"), body })
     return Response.json({
@@ -79,9 +92,6 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
     db: async () => store.db,
     pool,
     openRouterApiKey: "user-key",
-    validateModels: async (apiKey) => {
-      validatedKeys.push(apiKey)
-    },
     fetch,
     uuid: () => input.ids.shift() ?? crypto.randomUUID(),
     random: () => input.random.shift() ?? 0,
@@ -95,7 +105,9 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
   return {
     db: store.db,
     upstream,
-    validatedKeys,
+    get catalogRequests() {
+      return catalogRequests
+    },
     assignments: (body: unknown) =>
       send(
         new Request("http://arena.local/api/arena/assignments", {
@@ -114,7 +126,12 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
             "X-Arena-Scope-ID": scopeID,
             ...(generationID ? { "X-Arena-Generation-ID": generationID } : {}),
           },
-          body: JSON.stringify({ model, messages: [{ role: "user", content: "fix it" }], stream: false }),
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "fix it" }],
+            stream: false,
+            max_tokens: 256_000,
+          }),
         }),
       ),
     comparison: (scopeID: string) =>
@@ -146,6 +163,7 @@ describe("Arena service on the desktop SQLite local store", () => {
     expect(await created.json()).toEqual({ assignments: pair, decided: false })
     const redrawnOpen = await arena.assignments({ action: "create", kind: "battle", scopeID: "turn-reused" })
     expect(await redrawnOpen.json()).toEqual({ assignments: pair, decided: false })
+    expect(arena.catalogRequests).toBe(1)
 
     const resolved = await arena.assignments({
       action: "resolve",
@@ -169,7 +187,6 @@ describe("Arena service on the desktop SQLite local store", () => {
       assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
       decided: false,
     })
-    expect(arena.validatedKeys).toEqual(["user-key"])
 
     const sideA = await arena.contestant("turn-1", "assignment-a", generationA)
     expect(sideA.status).toBe(200)
@@ -187,6 +204,7 @@ describe("Arena service on the desktop SQLite local store", () => {
       authorization: "Bearer user-key",
       body: {
         model: glm.slug,
+        max_tokens: 131_072,
         messages: [{ role: "user", content: "fix it" }],
         stream: false,
         reasoning: { effort: "high" },
@@ -198,6 +216,7 @@ describe("Arena service on the desktop SQLite local store", () => {
     })
     expect(arena.upstream[1]?.body).toMatchObject({
       model: grok.slug,
+      max_tokens: 256_000,
       provider: grok.routing,
       session_id: "assignment-b",
       prompt_cache_key: "assignment-b",
@@ -267,22 +286,28 @@ describe("Arena service on the desktop SQLite local store", () => {
     expect(routed.status).toBe(200)
     expect(await routed.text()).not.toContain(qwen.slug)
     expect(arena.upstream).toHaveLength(1)
-    expect(arena.upstream[0]?.body).toMatchObject({ model: qwen.slug, provider: qwen.routing })
+    expect(arena.upstream[0]?.body).toMatchObject({ model: qwen.slug, provider: qwen.routing, max_tokens: 32_000 })
 
     expect((await arena.contestant("turn-other", "assignment-single")).status).toBe(403)
     expect(arena.upstream).toHaveLength(1)
   })
 
-  test("routes an unspecified single-agent assignment through Medium with xhigh reasoning", async () => {
+  test("routes a Medium assignment with its catalog output and xhigh reasoning", async () => {
     await using arena = await localService({ ids: ["assignment-medium"], random: [0.5] })
 
-    const created = await arena.assignments({ action: "create", kind: "single", scopeID: "turn-medium" })
+    const created = await arena.assignments({
+      action: "create",
+      kind: "single",
+      scopeID: "turn-medium",
+      modelSize: "medium",
+    })
     expect(created.status).toBe(200)
     expect(await created.json()).toEqual({ assignments: [{ assignmentID: "assignment-medium" }], decided: false })
 
     const routed = await arena.contestant("turn-medium", "assignment-medium", undefined, "medium")
     expect(routed.status).toBe(200)
     expect(arena.upstream[0]?.body).toMatchObject({
+      max_tokens: 128_000,
       model: "openai/gpt-5.6-luna",
       reasoning: { effort: "xhigh" },
     })

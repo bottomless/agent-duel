@@ -2269,7 +2269,19 @@ A steer queued behind the refused step starts no step; it is delivered unanswere
 that fails without a retry (see the steer rules above). The engine proxy runs the side's failure
 handler before it hands the refusal to the model call.
 
-An output-token cap continues from saved output and tool results under the same assignment. Never
+The desktop lets Core budget up to 256,000 output tokens for either contestant. The service saves
+OpenRouter's `top_provider.max_completion_tokens` with the private draw and fits the reply to that
+limit, the endpoint policy and the remaining window. Keep a smaller request from Core. Missing
+catalog limits, including on older draws, fall back to 32,000 or less on a small window. Title
+and other utility calls keep their smaller budget so they do not reserve a full reply.
+
+OpenRouter filters endpoints by requested output length. If it reports that no endpoint accepts
+the requested parameters before generation starts, the service retries a larger request once at
+32,000 with the same model and routing. Other 404s do not trigger this retry. Deploy the updated
+arena-service on the control plane before releasing the desktop. Both sides have to allow the
+larger request.
+
+A reply at its output limit continues from saved output and tool results under the same assignment. Never
 replay completed tools. Leave unfinished calls unexecuted and request smaller writes or patches.
 Core allows two continuations, then fails on the third consecutive `length` response while
 preserving completed work (`core/src/session/runner/llm.ts`). It counts recent durable user and
@@ -2278,9 +2290,9 @@ rows do not. Failed tool results are not a separate reset condition. This budget
 of transport retries.
 
 OpenRouter can report a truncated tool call as `tool_calls`, even in its native finish reason.
-Treat incomplete arguments at the requested output cap as a cutoff, including usage arriving
-after the finish chunk. A complete call at the cap stays valid. Normalize before the SDK flushes
-arguments, or incomplete JSON can become an executable empty object.
+Check incomplete arguments against the actual outgoing limit in the service, including usage arriving
+after the finish chunk. The desktop sees only its own ceiling. A complete call at the cap stays valid.
+Normalize before the SDK flushes arguments, or incomplete JSON can become an executable empty object.
 
 The OpenRouter SDK ends a tool call as soon as its arguments parse as JSON and sends a delta for each
 later chunk of that call. Qwen 3.8 Max sends an empty chunk after the closing brace, which Core treats
@@ -2406,7 +2418,9 @@ only it knows the contestant's context window and output cap. `X-Arena-Compactio
 request whose history can be summarized. The service returns neutral 413 `arena_compaction_required`
 at that profile's savings threshold for marked requests, or at the endpoint's hard context edge for
 any request. Thresholds and limits never cross the boundary: their numbers can identify the model.
-The savings threshold is at most 272K and otherwise 85% of the input room. Its full-body estimate
+The savings threshold is at most 272K and otherwise 85% of the input room after reserving a reply.
+Keep the reserve separate from the catalog maximum. Some models allow nearly their whole context
+as output, so reserving it all would compact almost every prompt. The full-body estimate
 uses the assignment's latest measured prompt size; calibration samples expire after 30 days through
 the control plane's TTL index (`request-calibration.ts`).
 
