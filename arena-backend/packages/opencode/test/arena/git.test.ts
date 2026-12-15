@@ -4558,22 +4558,56 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
 
   // The apply moves HEAD to the winner's commit. That is the apply's doing, not the developer's, so a
   // caller that leaves a moved checkout alone still gets this one put back.
-  for (const recorded of [true, false]) {
-    it.live(
-      `puts back a checkout whose HEAD the apply itself moved (applied state ${recorded ? "recorded" : "not recorded"})`,
-      () =>
-        Effect.gen(function* () {
-          const { root, before, restore } = yield* cutOffApply(() => Effect.void, true)
-          expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(before.head)
-          if (!recorded) yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
-          expect(yield* restore({ leaveMoved: true })).toBe(true)
-          expect(yield* sh(root, "git rev-parse HEAD")).toBe(before.head)
-          expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
-          expect(yield* sh(root, "git status --short")).toBe("")
-          expect(yield* refs(root)).toBe("")
-        }),
-    )
-  }
+  it.live("puts back a checkout whose HEAD the apply itself moved", () =>
+    Effect.gen(function* () {
+      const { root, before, restore } = yield* cutOffApply(() => Effect.void, true)
+      expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(before.head)
+      expect(yield* restore({ leaveMoved: true })).toBe(true)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(before.head)
+      expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+      expect(yield* sh(root, "git status --short")).toBe("")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // The apply records its state before it moves HEAD, so with none recorded a HEAD elsewhere is the
+  // developer's commit, or an apply's from a build before the record. Either is left with its refs.
+  it.live("leaves a checkout whose HEAD moved when no applied state was recorded", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply(() => Effect.void, true)
+      const moved = yield* sh(root, "git rev-parse HEAD")
+      yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+      expect(yield* restore({ leaveMoved: true })).toBe(false)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(moved)
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      expect(yield* refs(root)).toContain(safetyRef)
+    }),
+  )
+
+  // A restore that cannot delete its refs has put everything back, and leaves its marker and the
+  // copy it held. The next try must not read its own write-back as a change the developer made.
+  it.live("finishes a restore that stopped at its last step, the developer's newer copy included", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
+      yield* write(`${root}/notes.txt`, "notes, more since\n")
+      const hook = `${root}/.git/hooks/reference-transaction`
+      const zero = "0".repeat(40)
+      yield* write(
+        hook,
+        `#!/bin/sh\n[ "$1" = prepared ] || exit 0\nwhile read old new ref; do case "$new $ref" in "${zero} refs/battles/"*) exit 1 ;; esac; done\nexit 0\n`,
+      )
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      yield* restore().pipe(Effect.flip)
+      expect(yield* refs(root)).toContain(`${safetyRef}-restoring`)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
+      expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
 
   // Each kept file was one more argument to a `git ls-tree`, and the operating system refuses a
   // command line that long (about 1 MB on macOS, 32,767 characters on Windows).

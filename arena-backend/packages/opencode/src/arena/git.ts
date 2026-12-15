@@ -5749,8 +5749,7 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
       readonly resultCommit?: string
       /**
        * Leave the checkout as it is when its HEAD is neither where the apply started nor where the apply
-       * put it: the developer committed or switched branch since, and the reset would rewind that. It
-       * needs the recorded applied state, which says where the apply put HEAD.
+       * put it: the developer committed or switched branch since, and the reset would rewind that.
        */
       readonly leaveMoved?: boolean
     },
@@ -5765,11 +5764,11 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
     // No snapshot: nothing to put back, and the restore reports a ref it cannot read.
     if (!started) return yield* recoverFailedPromotion(input)
     const applied = yield* revision(appliedStateRef(input.safetyRef))
-    // Only the recorded state says where the apply put HEAD. Without it the restore goes by its own
-    // checks, as it did before.
-    if (input.leaveMoved && applied) {
+    // The apply records its state before it moves HEAD. With none recorded, a HEAD elsewhere is the
+    // developer's, or an apply's from a build before the record, and either is left.
+    if (input.leaveMoved) {
       const head = yield* read(git, root, "read_later_edits_head", ["rev-parse", "--verify", "HEAD"])
-      if (head !== started && head !== (yield* revision(`${applied}^`))) return false
+      if (head !== started && head !== (applied && (yield* revision(`${applied}^`)))) return false
     }
     const held = laterEditsRef(input.safetyRef)
     const heldTree = yield* revision(`${held}^{tree}`)
@@ -5806,7 +5805,11 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
       : applied
         ? yield* differing(input.safetyRef, applied)
         : wrote && (yield* differing(started, wrote))
-    const both = [...later.keys()].filter((path) => snapshot.has(path) && (!changed || changed.has(path)))
+    // What an earlier try held is theirs already, whatever that try's restore did to the checkout.
+    const sinceHeld = heldTree && (yield* differing(heldTree, current))
+    const both = [...later.keys()].filter(
+      (path) => snapshot.has(path) && (!changed || changed.has(path)) && (!sinceHeld || sinceHeld.has(path)),
+    )
     if (both.length > 0) {
       return yield* Effect.fail(
         new OperationError(

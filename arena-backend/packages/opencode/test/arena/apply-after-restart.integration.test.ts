@@ -1136,33 +1136,41 @@ test("archive keeps edits made since a try held older ones", async () => {
 
 // Putting the snapshot back resets the branch to the commit the apply started from, so a commit the
 // developer made after the cut-off left the branch. The archive has no retry to leave that to, so it
-// takes the chat and leaves the checkout, with the snapshot still under its ref.
-test("archive leaves a cut-off apply's checkout as it is once the developer has committed in it", async () => {
-  let tip = ""
-  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root, safetyRef) => {
-    // What the apply records before it writes: the snapshot's files with the winner's, on the commit
-    // it ends on. It is how the restore tells the commit below from one the apply made.
-    const inApplied = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "applied-index") }
-    await $`git read-tree ${safetyRef}`.cwd(root).env(inApplied).quiet()
-    await $`git add winner.txt`.cwd(root).env(inApplied).quiet()
-    const tree = (await $`git write-tree`.cwd(root).env(inApplied).text()).trim()
-    const applied = (await $`git commit-tree ${tree} -p HEAD -m applied`.cwd(root).text()).trim()
-    await $`git update-ref ${safetyRef}-applied ${applied}`.cwd(root).quiet()
-    await writeFile(path.join(root, "app.txt"), "app, committed after\n")
-    await $`git commit -am "developer: after the cut-off"`.cwd(root).quiet()
-    tip = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
-  })
-  try {
-    expect(archived.ok).toBe(true)
-    expect(status).toBe("archived")
-    expect((await $`git rev-parse HEAD`.cwd(root).text()).trim()).toBe(tip)
-    expect(await readFile(path.join(root, "app.txt"), "utf8")).toBe("app, committed after\n")
-    expect(await readFile(path.join(root, "winner.txt"), "utf8")).toBe("half applied\n")
-    expect(safetyKept).toBe(true)
-  } finally {
-    await cleanup()
-  }
-}, 60_000)
+// takes the chat and leaves the checkout, with the snapshot still under its ref. The apply records its
+// state only once the merge work is done, so a quit before that leaves none, and the commit is theirs
+// all the same.
+for (const recorded of [true, false]) {
+  test(`archive leaves a cut-off apply's checkout as it is once the developer has committed in it (applied state ${recorded ? "recorded" : "not recorded"})`, async () => {
+    let tip = ""
+    const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(
+      async (root, safetyRef) => {
+        if (recorded) {
+          // What the apply records before it writes: the snapshot's files with the winner's, on the
+          // commit it ends on.
+          const inApplied = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "applied-index") }
+          await $`git read-tree ${safetyRef}`.cwd(root).env(inApplied).quiet()
+          await $`git add winner.txt`.cwd(root).env(inApplied).quiet()
+          const tree = (await $`git write-tree`.cwd(root).env(inApplied).text()).trim()
+          const applied = (await $`git commit-tree ${tree} -p HEAD -m applied`.cwd(root).text()).trim()
+          await $`git update-ref ${safetyRef}-applied ${applied}`.cwd(root).quiet()
+        }
+        await writeFile(path.join(root, "app.txt"), "app, committed after\n")
+        await $`git commit -am "developer: after the cut-off"`.cwd(root).quiet()
+        tip = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+      },
+    )
+    try {
+      expect(archived.ok).toBe(true)
+      expect(status).toBe("archived")
+      expect((await $`git rev-parse HEAD`.cwd(root).text()).trim()).toBe(tip)
+      expect(await readFile(path.join(root, "app.txt"), "utf8")).toBe("app, committed after\n")
+      expect(await readFile(path.join(root, "winner.txt"), "utf8")).toBe("half applied\n")
+      expect(safetyKept).toBe(true)
+    } finally {
+      await cleanup()
+    }
+  }, 60_000)
+}
 
 // Recovery on open puts a cut-off apply's checkout back with the same restore before it applies the
 // winner again, so what the developer changed while the app was closed went the same way.
