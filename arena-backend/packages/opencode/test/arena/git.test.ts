@@ -23,6 +23,7 @@ import {
   prepareSideBranch,
   readComparisonFile,
   recoverFailedPromotion,
+  recoverFailedPromotionKeepingLaterEdits,
   refLabel,
   refreshAttachedSide,
   removeBrokenPrivateRefs,
@@ -4385,6 +4386,205 @@ describe("ArenaGit", () => {
         )
         expect(left.exitCode).toBe(1)
       }
+    }),
+  )
+})
+
+/**
+ * A quit can cut an apply off once the checkout is written and before the turn records it, and the
+ * developer goes on working in that checkout before recovery or an archive puts it back. The apply
+ * here is the real one, held at that point by keeping its safety refs as the service does.
+ */
+describe("ArenaGit restore of a cut-off apply the developer worked in since", () => {
+  const safetyRef = "refs/battles/later-edits/public-safety"
+  const tenLines = (first: string, last: string) =>
+    [first, "2", "3", "4", "5", "6", "7", "8", "9", last].join("\n") + "\n"
+  const sh = (cwd: string, command: string) =>
+    Effect.promise(() => $`sh -c ${command}`.cwd(cwd).quiet().nothrow().text()).pipe(Effect.map((text) => text.trim()))
+  const write = (file: string, content: string) => Effect.promise(() => fs.writeFile(file, content, "utf8"))
+  const read = (file: string) => Effect.promise(() => fs.readFile(file, "utf8"))
+  const refs = (root: string) =>
+    sh(root, "git for-each-ref --format='%(refname)' refs/battles/later-edits/public-safety*")
+
+  /**
+   * A battle whose winner rewrites the first line of `shared.txt` and adds `winner.txt`, applied and
+   * cut off. `during` is what the developer did in the checkout while the battle ran.
+   */
+  const cutOffApply = (during: (root: string) => Effect.Effect<unknown>) =>
+    Effect.gen(function* () {
+      const canonical = yield* scopedTmpdir({ git: true })
+      const candidate = yield* scopedTmpdir()
+      const root = canonical.path
+      yield* write(`${root}/shared.txt`, tenLines("1", "10"))
+      yield* sh(root, "git add shared.txt && git commit -q -m base")
+      const frozenHead = yield* sh(root, "git rev-parse HEAD")
+      const branch = yield* sh(root, "git branch --show-current")
+      yield* sh(root, `git worktree add --detach '${candidate.path}' ${frozenHead}`)
+      yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate.path}'`).pipe(Effect.ignore))
+      yield* write(`${candidate.path}/shared.txt`, tenLines("1 winner", "10"))
+      yield* write(`${candidate.path}/winner.txt`, "winner\n")
+      const result = yield* finalize({
+        worktree: candidate.path,
+        baseSHA: frozenHead,
+        permanentRef: "refs/battles/later-edits/a",
+      })
+      yield* during(root)
+      const before = { head: yield* sh(root, "git rev-parse HEAD"), status: yield* sh(root, "git status --short") }
+      const promoted = yield* promoteWinnerState({
+        canonical: root,
+        expectedBranch: branch,
+        frozenHead,
+        baseWorkingTree: frozenHead,
+        baseIndexTree: frozenHead,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+        safetyRef,
+        retainSafetyRef: true,
+      })
+      expect(promoted.conflicts).toEqual([])
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      const restore = (extra: { leaveMoved?: boolean; resultCommit?: string } = {}) =>
+        recoverFailedPromotionKeepingLaterEdits({
+          canonical: root,
+          safetyRef,
+          expectedBranch: branch,
+          resultCommit: result.finalCommit,
+          ...extra,
+        })
+      return { root, before, restore }
+    })
+
+  // The apply merges the developer's uncommitted edit with the winner's in one file, so that file
+  // holds neither the snapshot's content nor the winner's. Compared against the winner's commit it
+  // read as changed since, and the restore refused it; recovery on open uses this restore too.
+  it.live("puts back a file the apply merged with the developer's uncommitted edit, with nothing changed since", () =>
+    Effect.gen(function* () {
+      const { root, before, restore } = yield* cutOffApply((root) =>
+        write(`${root}/shared.txt`, tenLines("1", "10 developer")),
+      )
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1 winner", "10 developer"))
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10 developer"))
+      expect(yield* sh(root, "git status --short")).toBe(before.status)
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // With the developer's edit committed, the merged file was kept as a later edit and stayed in the
+  // checkout with the winner's line in it.
+  it.live("puts back a file the apply merged with a commit the developer made during the battle", () =>
+    Effect.gen(function* () {
+      const { root, before, restore } = yield* cutOffApply((root) =>
+        write(`${root}/shared.txt`, tenLines("1", "10 developer")).pipe(
+          Effect.andThen(sh(root, "git commit -q -am developer")),
+        ),
+      )
+      expect(yield* restore()).toBe(true)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(before.head)
+      expect(yield* sh(root, "git status --short")).toBe("")
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10 developer"))
+    }),
+  )
+
+  it.live("keeps the files the developer changed since, the winner's own among them", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
+      yield* write(`${root}/winner.txt`, "winner, edited since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      yield* Effect.promise(() => fs.chmod(`${root}/later.txt`, 0o755))
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner, edited since\n")
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      if (process.platform !== "win32") {
+        expect((yield* Effect.promise(() => fs.stat(`${root}/later.txt`))).mode & 0o111).toBe(0o111)
+      }
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes\n")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  it.live("refuses, and changes nothing, when the developer changed a file before the apply and again since", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/shared.txt`, tenLines("1", "10 developer")))
+      yield* write(`${root}/shared.txt`, tenLines("1 winner", "10 developer, again"))
+      const refused = yield* restore().pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(OperationError)
+      expect(refused.message).toContain("shared.txt")
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1 winner", "10 developer, again"))
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      expect(yield* refs(root)).toContain(safetyRef)
+    }),
+  )
+
+  // Each kept file was one more argument to a `git ls-tree`, and the operating system refuses a
+  // command line that long (about 1 MB on macOS, 32,767 characters on Windows).
+  it.live(
+    "keeps more files than one command line holds",
+    () =>
+      Effect.gen(function* () {
+        const { root, restore } = yield* cutOffApply(() => Effect.void)
+        const directory = `${root}/${"d".repeat(200)}/${"e".repeat(200)}/${"g".repeat(200)}`
+        yield* Effect.promise(async () => {
+          await fs.mkdir(directory, { recursive: true })
+          for (let i = 0; i < 1500; i++) await fs.writeFile(`${directory}/${"f".repeat(150)}-${i}.txt`, `${i}\n`)
+        })
+        expect(yield* restore()).toBe(true)
+        expect((yield* Effect.promise(() => fs.readdir(directory))).length).toBe(1500)
+        expect(yield* read(`${directory}/${"f".repeat(150)}-1499.txt`)).toBe("1499\n")
+        expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+      }),
+    120_000,
+  )
+
+  // An apply a build before this one cut off recorded no applied state, and the winner's commit
+  // stands in for it. A chat that cannot recover is where that commit is likeliest to be unreadable.
+  it.live("goes by the winner's commit when no applied state was recorded, and without it when it cannot be read", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply(() => Effect.void)
+      yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect(yield* restore({ resultCommit: "1234567890123456789012345678901234567890" })).toBe(true)
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      // Nothing says what the apply wrote, so its files are kept as well rather than a later one lost.
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  it.live("removes the winner's files by the winner's commit when no applied state was recorded", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply(() => Effect.void)
+      yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+      expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
+    }),
+  )
+
+  // The restore resets the branch to where the apply started, which took a commit the developer
+  // made since off the branch. An archive leaves such a checkout as it is.
+  it.live("leaves a checkout the developer committed in since when asked to, and rewinds nothing", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply(() => Effect.void)
+      yield* write(`${root}/later.txt`, "committed since\n")
+      yield* sh(root, "git add later.txt && git commit -q -m 'developer, after the cut-off'")
+      const tip = yield* sh(root, "git rev-parse HEAD")
+      expect(yield* restore({ leaveMoved: true })).toBe(false)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(tip)
+      expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+      expect(yield* refs(root)).toContain(safetyRef)
+    }),
+  )
+
+  it.live("an apply that finishes leaves no applied state behind", () =>
+    Effect.gen(function* () {
+      const { root } = yield* cutOffApply(() => Effect.void)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      expect(yield* refs(root)).toBe("")
     }),
   )
 })

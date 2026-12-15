@@ -13813,8 +13813,17 @@ export const layer: Layer.Layer<
       )
     })
 
-    /** Put the checkout back as it was before an apply a quit cut off, from the snapshot the apply took first. */
-    const restoreBeforeApply = (chat: ChatDocument, turn: TurnDocument, winner: RunDocument | undefined) =>
+    /**
+     * Put the checkout back as it was before an apply a quit cut off, from the snapshot the apply took first.
+     * What the developer changed since stays. `leaveMoved` also leaves a checkout they committed in or
+     * switched since as it is, snapshot refs included.
+     */
+    const restoreBeforeApply = (
+      chat: ChatDocument,
+      turn: TurnDocument,
+      winner: RunDocument | undefined,
+      leaveMoved?: boolean,
+    ) =>
       withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         withGit(
@@ -13825,6 +13834,7 @@ export const layer: Layer.Layer<
             expectedDetached: chat.canonicalCheckout?.detached,
             ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
             ...(winner?.finalCommit ? { resultCommit: winner.finalCommit } : {}),
+            ...(leaveMoved ? { leaveMoved } : {}),
           }),
         ),
       ).pipe(Effect.mapError(error))
@@ -13905,12 +13915,14 @@ export const layer: Layer.Layer<
           // settles either. The archive takes it as it is, and no try starts under it.
           archivingUnrecovered.add(chat._id)
           // Except the checkout of an apply a quit cut off: put back as recovery would, from the snapshot
-          // the apply took first. With no Git to read, the snapshot stays where the apply wrote it.
+          // the apply took first. With no Git to read, the snapshot stays where the apply wrote it, and
+          // so it does in a checkout the developer has committed in or switched since: the archive
+          // has no retry to leave that to, and putting it back would rewind their commits.
           if (!gitless && cutOffMidApply(turn)) {
             const winner = (yield* promise(() => store.runsForTurn(turn._id))).find(
               (run) => run.side === turn.appliedSide,
             )
-            yield* restoreBeforeApply(chat, turn, winner)
+            yield* restoreBeforeApply(chat, turn, winner, true)
           }
           break
         }

@@ -4412,6 +4412,11 @@ const targetTipRef = (safetyRef: string) => `${safetyRef}-target-tip`
 const targetExistingRef = (safetyRef: string) => `${safetyRef}-target-existing`
 /** The commit the promotion moved an existing target branch to, so recovery knows it as its own. */
 const targetWrittenRef = (safetyRef: string) => `${safetyRef}-target-written`
+// What the apply is about to write, its tree on the commit the checkout ends on, recorded before
+// anything is written. A restore after a quit tells the apply's files from later ones by it.
+const appliedStateRef = (safetyRef: string) => `${safetyRef}-applied`
+// The developer's edits since a cut-off apply, held while the snapshot is put back.
+const laterEditsRef = (safetyRef: string) => `${safetyRef}-later-edits`
 
 /** Promote real contestant commits, preserving their OIDs when the frozen branch is unchanged. */
 export const applyPromotionState = Effect.fn("ArenaGit.applyPromotionState")(function* (input: {
@@ -4835,6 +4840,15 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     )
   }
 
+  // Overwritten by a retry that writes another state, as the written target tip is below.
+  const appliedState = yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state")
+  yield* run(git, root, "record_applied_state", [
+    "update-ref",
+    "--no-deref",
+    appliedStateRef(input.safetyRef),
+    appliedState,
+  ])
+
   // 4. Write the result. This is the only step that changes the checkout. A worktree the target
   // branch is taken from is detached at its own commit, which leaves its index and files alone.
   for (const path of targetWorktrees) {
@@ -4875,6 +4889,7 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       targetTipRef(input.safetyRef),
       targetExistingRef(input.safetyRef),
       targetWrittenRef(input.safetyRef),
+      appliedStateRef(input.safetyRef),
     ])
   }
   return { resultingHead, conflicts, publicConflicts, atRisk: [], safetyRef: input.safetyRef } satisfies PromoteWinnerStateResult
@@ -5534,7 +5549,10 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
   if (input.retainSafetyRef) {
-    yield* run(git, root, "delete_winner_branch_marker", ["update-ref", "-d", promotionBranchMarkerRef(input.safetyRef)])
+    yield* deleteRefs(git, root, "delete_winner_branch_marker", [
+      promotionBranchMarkerRef(input.safetyRef),
+      appliedStateRef(input.safetyRef),
+    ])
     return
   }
   yield* deleteRefs(git, root, "delete_winner_safety_refs", [
@@ -5544,6 +5562,7 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     targetTipRef(input.safetyRef),
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
+    appliedStateRef(input.safetyRef),
   ])
 })
 
@@ -5592,6 +5611,8 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
   readonly expectedBranch?: string
   readonly expectedDetached?: boolean
   readonly targetBranch?: string
+  /** A tree of files written over the snapshot once it is back (`recoverFailedPromotionKeepingLaterEdits`). */
+  readonly laterEdits?: string
 }) {
   const git = yield* Git.Service
   const root = yield* readRoot(git, input.canonical, "find_failed_promotion_root")
@@ -5672,6 +5693,18 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
     Effect.provideService(Git.Service, git),
   )
   if (restored.length > 0) return yield* Effect.fail(new OperationError("restore_failed_promotion", restored.join(", ")))
+  // Written before the snapshot's refs go, and their ref goes with those: a try cut off before this
+  // line leaves the snapshot's refs, so the next one works the kept files out again.
+  if (input.laterEdits) {
+    yield* run(git, root, "keep_later_edits", [
+      "restore",
+      "--overlay",
+      `--source=${input.laterEdits}`,
+      "--worktree",
+      "--",
+      ".",
+    ])
+  }
   yield* deleteRefs(git, root, "delete_failed_promotion_refs", [
     input.safetyRef,
     indexRef,
@@ -5679,85 +5712,90 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
     targetTipRef(input.safetyRef),
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
+    appliedStateRef(input.safetyRef),
+    ...(input.laterEdits ? [laterEditsRef(input.safetyRef)] : []),
   ])
   return true
 })
 
 /**
- * `recoverFailedPromotion` for a checkout the developer may have changed since the apply was cut off:
- * a file that differs from the snapshot, from where the apply started and from the winner was changed
- * after, and is kept as they left it. One they had also changed before the apply fails it before
- * anything is put back, since keeping either version would lose the other.
+ * `recoverFailedPromotion` for a checkout the developer may have changed since the apply was cut off.
+ * A file is theirs when it holds none of what the snapshot, the commit the apply started from, the
+ * staged snapshot (a restore stopped halfway leaves it) or the apply itself put there, and it is kept
+ * as they left it. One they had also changed before the apply fails the restore before anything is
+ * put back, since keeping either version would lose the other.
  */
 export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recoverFailedPromotionKeepingLaterEdits")(
-  function* (input: Parameters<typeof recoverFailedPromotion>[0] & { readonly resultCommit?: string }) {
+  function* (
+    input: Omit<Parameters<typeof recoverFailedPromotion>[0], "laterEdits"> & {
+      /** The winner's commit, compared against when the apply was cut off by a build that recorded no applied state. */
+      readonly resultCommit?: string
+      /**
+       * Leave the checkout as it is when its HEAD is neither where the apply started nor where the apply
+       * put it: the developer committed or switched branch since, and the reset would rewind that.
+       */
+      readonly leaveMoved?: boolean
+    },
+  ) {
     const git = yield* Git.Service
     const root = yield* readRoot(git, input.canonical, "find_later_edits_root")
-    // Kept files are held under this ref until they are back in the checkout, so a try that stops
-    // halfway leaves them to the next one.
-    const held = `${input.safetyRef}-later-edits`
-    const heldBefore = yield* git.run(["rev-parse", "--verify", "--quiet", `${held}^{tree}`], { cwd: root })
-    const heldTree = heldBefore.exitCode === 0 ? output(heldBefore) : undefined
-    const writeBack = (tree: string) =>
-      run(git, root, "keep_later_edits", ["restore", "--overlay", `--source=${tree}`, "--worktree", "--", "."]).pipe(
-        Effect.andThen(deleteRefs(git, root, "delete_later_edits_ref", [held])),
-      )
-    const safety = yield* git.run(["show-ref", "--verify", "--quiet", input.safetyRef], { cwd: root })
-    if (safety.exitCode !== 0) {
-      // The snapshot is back already (its refs go last), so only the held files are left to write.
-      const restored = yield* recoverFailedPromotion(input)
-      if (heldTree) yield* writeBack(heldTree)
-      return restored
+    const revision = (name: string) =>
+      git
+        .run(["rev-parse", "--verify", "--quiet", name], { cwd: root })
+        .pipe(Effect.map((found) => (found.exitCode === 0 ? output(found) : undefined)))
+    const started = yield* revision(`${input.safetyRef}^`)
+    // No snapshot: nothing to put back, and the restore reports a ref it cannot read.
+    if (!started) return yield* recoverFailedPromotion(input)
+    const applied = yield* revision(appliedStateRef(input.safetyRef))
+    if (input.leaveMoved) {
+      const head = yield* read(git, root, "read_later_edits_head", ["rev-parse", "--verify", "HEAD"])
+      if (head !== started && head !== (applied && (yield* revision(`${applied}^`)))) return false
     }
+    const held = laterEditsRef(input.safetyRef)
+    const heldTree = yield* revision(`${held}^{tree}`)
     const current = yield* readWorkingTree(git, root)
-    const changed = (from: string, to: string, ...filter: string[]) =>
-      read(git, root, "read_later_edits", [
-        "diff-tree",
-        "-r",
-        "--no-renames",
-        "--name-only",
-        "-z",
-        ...filter,
-        from,
-        to,
-      ]).pipe(Effect.map((paths) => new Set(paths.split("\0").filter(Boolean))))
-    const started = `${input.safetyRef}^`
-    const fromStart = yield* changed(started, current)
-    const fromWinner = input.resultCommit ? yield* changed(input.resultCommit, current) : undefined
-    const later = [...(yield* changed(input.safetyRef, current, "--diff-filter=AMT"))].filter(
-      (path) => fromStart.has(path) && (!fromWinner || fromWinner.has(path)),
-    )
-    if (later.length === 0 && !heldTree) return yield* recoverFailedPromotion(input)
-    const snapshot = yield* changed(started, input.safetyRef)
-    const both = later.filter((path) => snapshot.has(path))
+    // Paths that differ between two trees, each as the index line that stages the second's entry.
+    const differing = (from: string, to: string, ...filter: string[]) =>
+      read(git, root, "read_later_edits", ["diff-tree", "-r", "--no-renames", "-z", ...filter, from, to]).pipe(
+        Effect.map((listing) => {
+          const fields = listing.split("\0")
+          const entries = new Map<string, string>()
+          for (let i = 0; i + 1 < fields.length; i += 2) {
+            const [, mode, , oid] = fields[i]!.slice(1).split(" ")
+            entries.set(fields[i + 1]!, `${mode} ${oid} 0\t${fields[i + 1]}\0`)
+          }
+          return entries
+        }),
+      )
+    // Without a recorded applied state the winner's commit stands in for it, which misses a file the
+    // apply merged; one that cannot be read is left out, and what the winner wrote is then kept too.
+    const wrote = applied ?? (input.resultCommit ? yield* revision(`${input.resultCommit}^{commit}`) : undefined)
+    let later = yield* differing(input.safetyRef, current, "--diff-filter=AMT")
+    for (const known of [started, input.safetyIndexRef ?? safetyIndexRef(input.safetyRef), wrote]) {
+      if (!known || later.size === 0) continue
+      const differs = yield* differing(known, current)
+      later = new Map([...later].filter(([path]) => differs.has(path)))
+    }
+    if (later.size === 0 && !heldTree) return yield* recoverFailedPromotion(input)
+    const snapshot = yield* differing(started, input.safetyRef)
+    const both = [...later.keys()].filter((path) => snapshot.has(path))
     if (both.length > 0) {
       return yield* Effect.fail(
         new OperationError(
           "keep_later_edits",
-          `Changed before the apply and again after it stopped, so either version would be lost: ${both.join(", ")}. Copy your current version elsewhere and undo it, then try again`,
+          `Changed before the apply and again after it stopped, so either version would be lost: ${both.join(", ")}. Move your current copy elsewhere, then try again`,
         ),
       )
     }
-    // The held files with the checkout's over them, so an edit since the last try wins.
+    // What an earlier try held with the checkout's over it, so an edit since that try wins.
     const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
     const env = { GIT_INDEX_FILE: index }
-    const listed =
-      later.length > 0
-        ? yield* read(git, root, "list_later_edits", [
-            "ls-tree",
-            "-r",
-            "-z",
-            current,
-            "--",
-            ...later.map((path) => `:(literal)${path}`),
-          ])
-        : ""
     const keep = yield* Effect.gen(function* () {
       yield* run(git, root, "seed_later_edits", heldTree ? ["read-tree", heldTree] : ["read-tree", "--empty"], { env })
-      if (listed) {
+      if (later.size > 0) {
         yield* run(git, root, "stage_later_edits", ["update-index", "-z", "--index-info"], {
           env,
-          stdin: Stream.make(new TextEncoder().encode(listed)),
+          stdin: Stream.make(new TextEncoder().encode([...later.values()].join(""))),
         })
       }
       return yield* read(git, root, "write_later_edits", ["write-tree"], { env })
@@ -5768,14 +5806,14 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
         ),
       ),
     )
+    // Held under a ref until they are back in the checkout, so a try that stops once the checkout
+    // is reset leaves them to the next one.
     if (keep !== heldTree) {
       const head = yield* read(git, root, "read_later_edits_head", ["rev-parse", "--verify", "HEAD"])
       const commit = yield* snapshotCommit(git, root, keep, head, "Agent Duel later edits")
       yield* run(git, root, "hold_later_edits", ["update-ref", "--no-deref", held, commit])
     }
-    const restored = yield* recoverFailedPromotion(input)
-    yield* writeBack(keep)
-    return restored
+    return yield* recoverFailedPromotion({ ...input, laterEdits: keep })
   },
 )
 
