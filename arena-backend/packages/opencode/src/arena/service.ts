@@ -272,7 +272,6 @@ import {
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
-import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
@@ -6221,25 +6220,29 @@ export const layer: Layer.Layer<
     })
 
     /**
+     * Whether a folder runs a command of its own, which closing the folder would end. Commands live in
+     * the process daemon, which outlives the folder, except where there is none or it could not be
+     * started or reached: the folder starts them itself then, on any platform.
+     */
+    const hostsRunningCommands = (directory: string) =>
+      inDirectory(
+        directory,
+        Effect.gen(function* () {
+          return yield* (yield* Shell.Service).hostsRunning()
+        }),
+      )
+
+    /**
      * Close a finished side's folder, which ends the MCP and language servers it started: they would
      * otherwise run until the vote. A reply opens the folder again. This runs before the side is marked
      * finalized, which a reply waits for, so the two never meet. The side's own commands, such as its
-     * dev server, live in the process daemon and run on; where there is no daemon they belong to the
-     * folder, and one still running keeps it open.
+     * dev server, live in the process daemon and run on; one the folder had to start itself keeps it open.
      */
     const releaseFinishedSide = Effect.fn("Arena.releaseFinishedSide")(
       function* (run: SideRuntime) {
         const directory = run.worktree.directory
         if (!(yield* instances.loaded(directory))) return
-        if (!PersistentPty.available) {
-          const running = yield* inDirectory(
-            directory,
-            Effect.gen(function* () {
-              return (yield* (yield* Shell.Service).list()).some((info) => info.status === "running")
-            }),
-          )
-          if (running) return
-        }
+        if (yield* hostsRunningCommands(directory)) return
         // The folder stops taking work at once; a server slow to exit must not hold up the vote.
         const closing = yield* instances.disposeDirectory(directory, { keepShells: true }).pipe(
           Effect.catchCause((cause) =>
@@ -7919,6 +7922,10 @@ export const layer: Layer.Layer<
 
     const criticalVolume = (root: string) => Effect.promise(() => ArenaDiskSpace.criticalVolume(root, arenaDirectory()))
 
+    /** Each chat's battle between its memory check and its saved turn, with the order it was checked in. */
+    const admittingBattles = new Map<string, number>()
+    let lastAdmissionTicket = 0
+
     /**
      * The proxy answers a session only with an assignment of its model's size. A prompt brings its
      * own (`ensureSingleAgentRating`); a compaction between turns has no answer to rate, so it
@@ -8009,15 +8016,22 @@ export const layer: Layer.Layer<
     /**
      * Whether a battle in this chat would join another one still running on a computer with no memory
      * left. Idle chats' folders are closed first, without waiting for their usual idle time. A battle
-     * on its own always starts: refusing it would leave nothing to wait for.
+     * on its own always starts: refusing it would leave nothing to wait for. A battle admitted in
+     * another chat counts from its check until its turn is saved, which can take seconds.
      */
     const lacksMemoryForAnotherBattle = Effect.fn("Arena.lacksMemoryForAnotherBattle")(function* (
       store: Store,
       chatID: string,
     ) {
-      const running = yield* promise(() =>
-        store.turns.findOne({ chatID: { $ne: chatID }, state: { $in: ["creating", "running", "finalizing"] } }),
-      )
+      // Taken before anything is awaited, so of two sends in different chats the later one sees the earlier.
+      const ticket = ++lastAdmissionTicket
+      admittingBattles.set(chatID, ticket)
+      const earlier = [...admittingBattles].some(([other, taken]) => other !== chatID && taken < ticket)
+      const running =
+        earlier ||
+        (yield* promise(() =>
+          store.turns.findOne({ chatID: { $ne: chatID }, state: { $in: ["creating", "running", "finalizing"] } }),
+        ))
       if (!running || !(yield* Effect.promise(() => ArenaMemorySpace.low()))) return false
       const chats = yield* promise(() => store.chats.find({ status: "ready", _id: { $ne: chatID } }).toArray())
       for (const chat of chats) {
@@ -8494,7 +8508,11 @@ export const layer: Layer.Layer<
         receivedAt,
         autoAccept,
         attachments,
-      ).pipe(Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }))
+      ).pipe(
+        Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }),
+        // The chat's lock is held, so no other admission in this chat has taken a ticket.
+        Effect.ensuring(Effect.sync(() => admittingBattles.delete(id))),
+      )
       return yield* Effect.gen(function* () {
         const immediate = yield* lock.withPermitsIfAvailable(1)(admission)
         if (Option.isSome(immediate)) return immediate.value
@@ -9290,8 +9308,10 @@ export const layer: Layer.Layer<
       const worktrees = yield* loadedWorktrees(chat)
       if (worktrees.length === 0 || worktrees.some((directory) => preparations.has(directory))) return
       for (const directory of worktrees) {
+        // The retained winner's commands (its dev server) run on until the next send releases it, unless
+        // the folder had to start them itself.
+        if (yield* hostsRunningCommands(directory)) continue
         yield* stopPreparation(directory)
-        // The retained winner's commands (its dev server) run on until the next send releases it.
         yield* instances.disposeDirectory(directory, { keepShells: true })
       }
       yield* Effect.logInfo("Arena unloaded an idle chat", { chatID, worktrees: worktrees.length })

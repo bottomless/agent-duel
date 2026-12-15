@@ -158,6 +158,9 @@ export interface Interface {
   ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
+  // Agent Duel vendor patch: whether a running command was spawned by this Location itself, because there
+  // is no process daemon or it could not be reached. Closing the Location ends such a command.
+  readonly hostsRunning: () => Effect.Effect<boolean>
   readonly get: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
   // Resolves once the command reaches a terminal status, returning its final Info. Fails with
   // NotFoundError if the command is unknown or is removed before it terminates.
@@ -1064,6 +1067,9 @@ const layer = () =>
               .filter((run) => run.info.status === "running")
               .map((run) => run.info),
           ),
+        ),
+        hostsRunning: Effect.fn("Shell.hostsRunning")(() =>
+          Effect.sync(() => spawned.runs.list().some((run) => run.info.status === "running")),
         ),
         get,
         wait,

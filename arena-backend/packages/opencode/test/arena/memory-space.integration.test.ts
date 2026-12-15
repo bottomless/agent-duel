@@ -80,3 +80,31 @@ test("a full computer runs one battle at a time and takes the second once the fi
     router.restore()
   }
 }, 120_000)
+
+test("a full computer lets in only one of two battles sent at the same moment", async () => {
+  const low = spyOn(ArenaMemorySpace, "low").mockResolvedValue(true)
+  const memory = memoryStore()
+  process.env.OPENCODE_ARENA = "1"
+  process.env.OPENROUTER_API_KEY = "test-openrouter-key"
+  process.env.OPENCODE_ARENA_PROJECT_SPARES = "0"
+  setStoreForTest(memory.store)
+  const router = installOpenRouterStub({ promptCommands: (text) => (text.includes("slow") ? "sleep 4" : undefined) })
+  try {
+    const root = await checkout()
+    const chats = [await openChat(root), await openChat(root)]
+    // Neither battle is saved when the other one is checked.
+    const answers = await Promise.all(chats.map((chat) => send(root, chat, "slow task")))
+    const statuses = answers.map((answer) => answer.status).sort()
+    expect(statuses).toEqual([200, 400])
+    const refusedChat = chats[answers.findIndex((answer) => answer.status === 400)]!
+    expect((await answers.find((answer) => answer.status === 400)!.json()) as unknown).toMatchObject({
+      data: { code: "arena_low_memory" },
+    })
+    expect(await memory.store.turnsForChat(refusedChat)).toEqual([])
+    const started = (await json<PublicSnapshot>(answers.find((answer) => answer.status === 200)!)).turn!.id
+    await waitForTurn(memory.store, started, "awaiting_vote")
+  } finally {
+    low.mockRestore()
+    router.restore()
+  }
+}, 120_000)

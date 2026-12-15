@@ -1818,8 +1818,9 @@ Once a side's result is saved, the engine closes its folder (`releaseFinishedSid
 MCP and language servers the contestant started instead of leaving them until the vote. Its dev server
 runs in the process daemon and stays for Preview. A reply opens the folder again, so an MCP server
 starts afresh for it and keeps nothing from before. This happens before the side is marked finalized,
-which a reply waits for. On Windows a running command belongs to the folder, so one still running
-keeps the folder open until the vote.
+which a reply waits for. Where there is no daemon (Windows), or it could not be started or reached, the
+folder starts its commands itself (`Shell.hostsRunning`), so one still running keeps the folder open
+until the vote. Unloading an idle chat skips such a folder too.
 
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
@@ -2414,8 +2415,9 @@ A send is also refused when another chat's battle is still running and the compu
 for a second one (`arena/memory-space.ts`): macOS reports critical memory pressure, or Linux and
 Windows have less than 1 GiB available. The engine first closes idle chats' folders, without waiting
 for their usual five minutes, and checks again. A battle on its own always starts, since there would
-be nothing to wait for. The refusal carries `arena_low_memory`, and the app shows it as a dialog and
-keeps the draft.
+be nothing to wait for. A send counts as running from that check until its turn is saved, so of two
+sends in different chats at the same moment the later one sees the earlier. The refusal carries
+`arena_low_memory`, and the app shows it as a dialog and keeps the draft.
 
 A battle already awaiting its vote keeps its prompt, both results and vote controls after an engine
 restart. Reopen the workspace after signing back in; no daemon restart is required. Sign-out and
