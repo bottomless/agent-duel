@@ -5,6 +5,7 @@ import {
   encodeAttachmentsForSend,
   garbageCollectAttachments,
   persistAttachmentFromBytes,
+  storeAttachmentLocally,
 } from "./service";
 
 function createAttachment(input: Partial<AttachmentMetadata> = {}): AttachmentMetadata {
@@ -85,6 +86,31 @@ describe("attachment service", () => {
         mimeType: "image/png",
         fileName: "image.png",
         source: { kind: "bytes", bytes },
+      },
+    ]);
+  });
+
+  it("saves an image held in a message into the store, and returns a stored one as it is", async () => {
+    const store = createRecordingStore();
+    __setAttachmentStoreForTests(store);
+    const inline = createAttachment({
+      id: "msg-1:image:0",
+      storageType: "inline",
+      storageKey: "data:image/png;base64,AAAA",
+      fileName: "shot.png",
+    });
+    const stored = createAttachment({ id: "att_stored" });
+
+    await expect(storeAttachmentLocally(inline)).resolves.toMatchObject({
+      storageType: "web-indexeddb",
+      fileName: "shot.png",
+    });
+    await expect(storeAttachmentLocally(stored)).resolves.toBe(stored);
+    expect(store.savedSources).toEqual([
+      {
+        mimeType: "image/png",
+        fileName: "shot.png",
+        source: { kind: "data_url", dataUrl: "data:image/png;base64,AAAA" },
       },
     ]);
   });
