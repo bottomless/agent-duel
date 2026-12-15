@@ -9,19 +9,67 @@ import {
 import { startArenaTurn } from "@/arena/start";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { create } from "zustand";
+import type { TermsRefusalMark } from "@/accounts/session-rejected";
+
+export interface FailedFirstSendNoticeContent {
+  /** Why the send failed. */
+  error: string;
+  /** That the message is saved, and what to do before sending it again. */
+  nextStep: string;
+}
+
+/**
+ * A first send the control plane refused until the user accepts the current terms. New chat sends
+ * the saved message again once they are accepted, as the user meant to, from the same project.
+ */
+export interface SendAgainAfterTerms {
+  serverId: string;
+  /** The project New chat returned to. Another project never sends it. */
+  sourceDirectory: string;
+  /** Where the account stood at the refusal, to tell a later acceptance from the terms screen. */
+  refusal: TermsRefusalMark;
+}
 
 interface FailedFirstSendNoticeState {
-  message: string | null;
-  show: (message: string) => void;
+  notice: FailedFirstSendNoticeContent | null;
+  sendAgain: SendAgainAfterTerms | null;
+  show: (notice: FailedFirstSendNoticeContent, sendAgain?: SendAgainAfterTerms | null) => void;
   dismiss: () => void;
+  /** Takes the pending send, so it goes out once: true when there was one. */
+  claimSendAgain: () => boolean;
 }
 
 // Survives the redirect back to New chat, without persisting an old error across launches.
-export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set) => ({
-  message: null,
-  show: (message) => set({ message }),
-  dismiss: () => set({ message: null }),
+export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set, get) => ({
+  notice: null,
+  sendAgain: null,
+  show: (notice, sendAgain = null) => set({ notice, sendAgain }),
+  dismiss: () => set({ notice: null, sendAgain: null }),
+  claimSendAgain: () => {
+    if (get().sendAgain === null) return false;
+    set({ sendAgain: null });
+    return true;
+  },
 }));
+
+/**
+ * Whether New chat sends a first message the terms refused: only after the user accepted them,
+ * in the project and on the host it came from, once the screen can send.
+ */
+export function shouldSendAgainAfterTerms(input: {
+  sendAgain: SendAgainAfterTerms | null;
+  /** The user accepted the terms after the refusal, in the same session. */
+  termsAccepted: boolean;
+  serverId: string;
+  sourceDirectory: string | null;
+  canSend: boolean;
+}): boolean {
+  const { sendAgain } = input;
+  if (!sendAgain || !input.canSend || !input.termsAccepted) return false;
+  return (
+    sendAgain.serverId === input.serverId && sendAgain.sourceDirectory === input.sourceDirectory
+  );
+}
 
 /** No start was sent, or a settled start left no visible turn. Archive still checks at the engine. */
 export class UnadmittedFirstSendError extends Error {
@@ -126,6 +174,8 @@ export interface FailedFirstSend {
   workspaceId: string;
   error: unknown;
   draft: DraftInput;
+  /** Where the account stood when the terms refused this send; null for any other failure. */
+  termsRefusal?: TermsRefusalMark | null;
 }
 
 export interface FailedFirstSendDeps {
@@ -133,6 +183,8 @@ export interface FailedFirstSendDeps {
   readWorkspaceAgentIds: (serverId: string, workspaceId: string) => readonly string[];
   /** Where to go once the workspace is gone; read before it is archived. */
   resolveNewChatRoute: (serverId: string, workspaceId: string) => Href;
+  /** The project that New chat route opens, or null when it opens none; read before archiving. */
+  resolveNewChatSourceDirectory: (serverId: string, workspaceId: string) => string | null;
   saveNewChatDraft: (draft: DraftInput) => void;
   /**
    * Stop remembering the workspace as the last one open. Startup restores it before the workspace
@@ -141,7 +193,7 @@ export interface FailedFirstSendDeps {
    */
   forgetWorkspace: (serverId: string, workspaceId: string) => void;
   navigate: (route: Href) => void;
-  showError: (message: string) => void;
+  showError: (notice: FailedFirstSendNoticeContent, sendAgain: SendAgainAfterTerms | null) => void;
   retryMessage: string;
   diskFullMessage: string;
   archiveWorkspace: (
@@ -162,6 +214,7 @@ export async function returnFailedFirstSendToNewChat(
   if (workspaceAgentIds.some((agentId) => agentId !== createdAgentId)) return false;
 
   const route = deps.resolveNewChatRoute(input.serverId, input.workspaceId);
+  const sourceDirectory = deps.resolveNewChatSourceDirectory(input.serverId, input.workspaceId);
   const archived = await deps
     .archiveWorkspace(input.serverId, input.workspaceId, createdAgentId)
     .catch(() => false);
@@ -174,6 +227,11 @@ export async function returnFailedFirstSendToNewChat(
   const nextStep = /ENOSPC|no space left on device/i.test(message)
     ? deps.diskFullMessage
     : deps.retryMessage;
-  deps.showError(`${message}\n\n${nextStep}`);
+  const refusal = input.termsRefusal ?? null;
+  const sendAgain =
+    refusal !== null && sourceDirectory !== null
+      ? { serverId: input.serverId, sourceDirectory, refusal }
+      : null;
+  deps.showError({ error: message, nextStep }, sendAgain);
   return true;
 }

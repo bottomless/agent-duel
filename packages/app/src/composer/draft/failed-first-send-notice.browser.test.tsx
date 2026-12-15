@@ -30,7 +30,10 @@ it.each([true, false])(
   "keeps a long persistent failure out of the composer (centered=%s) and dismisses it",
   async (centered) => {
     act(() => {
-      useFailedFirstSendNotice.getState().show("Backup failed. ".repeat(1000));
+      useFailedFirstSendNotice.getState().show({
+        error: "Backup failed. ".repeat(1000),
+        nextStep: "Your message is saved. Resolve the error above, then send it again.",
+      });
       root.render(
         <View style={surfaceStyle}>
           <ComposerDock centered={centered}>

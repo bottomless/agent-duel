@@ -14,12 +14,38 @@ export class AccountSessionRejectedError extends Error {
   }
 }
 
-/** An Arena request the control plane refused until the user accepts the current terms. */
+/** Where the account stood when the terms refused a request. */
+export interface TermsRefusalMark {
+  readonly acceptances: number;
+  readonly sessionChanges: number;
+}
+
+/**
+ * An Arena request the control plane refused until the user accepts the current terms. Its mark
+ * tells a later acceptance from the terms screen apart, so a refused first send can go out again.
+ */
 export class AccountTermsRequiredError extends Error {
-  constructor() {
+  constructor(readonly refusal: TermsRefusalMark) {
     super(ACCOUNT_TERMS_REQUIRED_MESSAGE);
     this.name = "AccountTermsRequiredError";
   }
+}
+
+/**
+ * Whether the user accepted the terms on the terms screen after this refusal, in the session it
+ * came from. Signing out instead, or signing in again, never counts.
+ */
+export function acceptedTermsSince(
+  mark: TermsRefusalMark | null,
+  state: { termsAcceptances: number; sessionChanges: number } = useAccountSessionStore.getState(),
+): boolean {
+  if (mark === null) return false;
+  return state.sessionChanges === mark.sessionChanges && state.termsAcceptances > mark.acceptances;
+}
+
+/** `acceptedTermsSince`, kept current. */
+export function useAcceptedTermsSince(mark: TermsRefusalMark | null): boolean {
+  return useAccountSessionStore((state) => acceptedTermsSince(mark, state));
 }
 
 /**
@@ -37,8 +63,10 @@ export function noticeAccountSessionRejection(error: unknown): unknown {
     return new AccountSessionRejectedError();
   }
   if (code === ACCOUNT_TERMS_REQUIRED_CODE) {
+    // Marked before the check that can show the terms, so no acceptance can come first.
+    const { termsAcceptances, sessionChanges } = useAccountSessionStore.getState();
     requestAccountSessionCheck();
-    return new AccountTermsRequiredError();
+    return new AccountTermsRequiredError({ acceptances: termsAcceptances, sessionChanges });
   }
   return error;
 }

@@ -1,5 +1,13 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import type { ReactNode } from "react";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
@@ -12,7 +20,12 @@ import { ProjectCloudSyncCallout } from "@/arena/cloud-sync-callout";
 import { Composer } from "@/composer";
 import { ComposerDock } from "@/composer/dock";
 import { FailedFirstSendNotice } from "@/composer/draft/failed-first-send-notice";
-import { useFailedFirstSendNotice } from "@/composer/draft/failed-first-send";
+import {
+  shouldSendAgainAfterTerms,
+  useFailedFirstSendNotice,
+} from "@/composer/draft/failed-first-send";
+import { useAcceptedTermsSince } from "@/accounts/session-rejected";
+import type { ComposerTextSource } from "@/composer/text-source";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
@@ -1511,6 +1524,8 @@ export function NewWorkspaceScreen({
 
   const handleSubmitNewWorkspace = useCallback(
     async (payload: MessagePayload) => {
+      // This send is the user's own, so a refused one waiting for the terms must not follow it.
+      useFailedFirstSendNotice.getState().claimSendAgain();
       try {
         setErrorMessage(null);
         await composerState?.persistFormPreferences();
@@ -1587,6 +1602,22 @@ export function NewWorkspaceScreen({
       toast,
     ],
   );
+
+  useSendAgainAfterTerms({
+    serverId: selectedServerId,
+    sourceDirectory: selectedSourceDirectory,
+    readiness: {
+      isScreenFocused,
+      isDraftHydrated: chatDraft.isHydrated,
+      hasComposerState: composerState !== null,
+      hasClient: client !== null,
+      isConnected,
+      isPending,
+    },
+    textSource: chatDraft.textSource,
+    attachments: chatDraft.attachments,
+    send: handleSubmitNewWorkspace,
+  });
 
   const agentControlsWithDisabled = useMemo(
     () =>
@@ -1803,6 +1834,75 @@ function useNewWorkspaceComposerEditing() {
   return { chat, leaveFullscreen, isFullscreen };
 }
 
+const hasNoText = (text: string) => text.trim() === "";
+
+/**
+ * Sends the message a terms refusal put back here once the user accepts the terms, so accepting
+ * starts the battle they sent. The refused send was archived with no turn, so this is its only
+ * send. It goes once, as the composer shows it, to the project and host it came from.
+ */
+function useSendAgainAfterTerms(input: {
+  serverId: string;
+  sourceDirectory: string | null;
+  readiness: {
+    isScreenFocused: boolean;
+    isDraftHydrated: boolean;
+    hasComposerState: boolean;
+    hasClient: boolean;
+    isConnected: boolean;
+    isPending: boolean;
+  };
+  textSource: ComposerTextSource;
+  attachments: MessagePayload["attachments"];
+  send: (payload: MessagePayload) => Promise<void>;
+}) {
+  const { serverId, sourceDirectory, readiness, textSource, attachments, send } = input;
+  const canSend =
+    readiness.isScreenFocused &&
+    readiness.isDraftHydrated &&
+    readiness.hasComposerState &&
+    readiness.hasClient &&
+    readiness.isConnected &&
+    !readiness.isPending;
+  const sendAgain = useFailedFirstSendNotice((state) => state.sendAgain);
+  const termsAccepted = useAcceptedTermsSince(sendAgain?.refusal ?? null);
+  const isTextEmpty = useSyncExternalStore(
+    textSource.subscribe,
+    () => hasNoText(textSource.getSnapshot()),
+    () => hasNoText(textSource.getSnapshot()),
+  );
+  const hasContent = !isTextEmpty || attachments.length > 0;
+  useEffect(() => {
+    if (
+      !sourceDirectory ||
+      !shouldSendAgainAfterTerms({
+        sendAgain,
+        termsAccepted,
+        serverId,
+        sourceDirectory,
+        canSend: canSend && hasContent,
+      })
+    ) {
+      return;
+    }
+    const notice = useFailedFirstSendNotice.getState();
+    if (!notice.claimSendAgain()) return;
+    // The refusal is resolved; the send that follows shows its own outcome.
+    notice.dismiss();
+    void send({ text: textSource.getSnapshot().trim(), attachments, cwd: sourceDirectory });
+  }, [
+    attachments,
+    canSend,
+    hasContent,
+    send,
+    sendAgain,
+    serverId,
+    sourceDirectory,
+    termsAccepted,
+    textSource,
+  ]);
+}
+
 function NewWorkspaceLayout({
   isCompact,
   fullscreen,
@@ -1815,7 +1915,7 @@ function NewWorkspaceLayout({
   formStack: ReactNode;
   children: ReactNode;
 }) {
-  const hasFirstSendFailure = useFailedFirstSendNotice((state) => state.message !== null);
+  const hasFirstSendFailure = useFailedFirstSendNotice((state) => state.notice !== null);
   // No title: the fields name themselves and sit against the composer they set up. On compact
   // the free space above pushes them down onto the composer, where the thumb is.
   let setupFields = formStack;

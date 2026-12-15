@@ -51,6 +51,11 @@ returns the updated account. Pending saves disable duplicate actions; failures s
 retry. Account JSON includes `legalAcceptance: {termsVersion, privacyPolicyVersion, acceptedAt}`;
 missing records are never treated as acceptance. Both free and paid hosted accounts use this flow.
 
+When the terms refuse a first send from New chat, the new chat is archived with no turn and the
+message goes back to New chat. Once the user accepts on the terms screen, New chat sends it again,
+from the same project and in the same session, so the battle they sent starts. Signing out instead
+leaves it as a saved draft.
+
 `GET /api/auth/session` refreshes account metadata from the control plane because acceptance may
 change while the same 30-day signed token remains valid. WebSocket signature checks remain local.
 During an outage, a previously accepted, persisted account can continue local work; a user without

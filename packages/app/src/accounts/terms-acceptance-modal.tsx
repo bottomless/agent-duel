@@ -22,6 +22,7 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
   const [checked, setChecked] = useState(false);
   const queryClient = useQueryClient();
   const updateUser = useAccountSessionStore((store) => store.updateUser);
+  const noteTermsAccepted = useAccountSessionStore((store) => store.noteTermsAccepted);
   const clearSession = useAccountSessionStore((store) => store.clearSession);
   const acceptance = useMutation({
     mutationFn: () =>
@@ -33,6 +34,9 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
     onSuccess: (result) => {
       if (useAccountSessionStore.getState().session?.token !== session.token) return;
       queryClient.setQueryData(["accounts", "session", endpoint.baseUrl, session.token], result);
+      // Counted before the account changes, which brings the app back: a send the terms refused
+      // goes out again once the app is back.
+      noteTermsAccepted();
       updateUser(result.user);
     },
     onError: (error) => {
