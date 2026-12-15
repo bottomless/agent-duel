@@ -7,6 +7,7 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  providerUnavailableMessage,
   conversationBlockedError,
   readConversationBlocked,
   contentFilterRefusal,
@@ -1044,6 +1045,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      if (response.status === 429 || response.status === 503) payload.error.message = providerUnavailableMessage
       const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
       if (limit) {
         payload = { error: { message: battleLimitMessage(limit), type: limit } }

@@ -10,6 +10,7 @@ import { ArenaAttachments } from "./attachments"
 import { ArenaRuntime } from "./runtime"
 import {
   contentFilterMessage,
+  providerUnavailableMessage,
   paymentMessage,
   requestTooLargeMessage,
   SESSION_REJECTED_RETRY_MESSAGE,
@@ -280,6 +281,7 @@ function contains(value: unknown, blocked: ReadonlySet<string>): boolean {
 const neutralMessages = new Set<unknown>([
   ArenaResponseRecovery.IDLE_EXHAUSTED,
   ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
+  providerUnavailableMessage,
   requestTooLargeMessage,
   singleAgentAllowanceMessage,
 ])

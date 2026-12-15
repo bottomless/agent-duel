@@ -1389,6 +1389,38 @@ describe("OpenRouter proxy", () => {
     expect((await invoke()).status).toBe(429)
     expect(sent).toHaveLength(2)
 
+    // A fallback excluded by the account's data policy leaves the original route busy.
+    const noEligibleFallback = () =>
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message:
+              "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+          },
+        },
+        { status: 404 },
+      )
+    const limited = busy(429, "Amazon Bedrock")
+    limited.headers.set("retry-after", "3")
+    sent.length = 0
+    answers = [limited, noEligibleFallback()]
+    const transient = await invoke()
+    expect(transient.status).toBe(429)
+    expect(transient.headers.get("retry-after")).toBe("3")
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.provider).toEqual({ ...sol.routing, ignore: ["amazon-bedrock"] })
+    // The engine's next attempt starts with the original approved routing.
+    expect((await invoke()).status).toBe(200)
+    expect(sent[2]!.provider).toEqual(sol.routing)
+    answers = [noEligibleFallback()]
+    expect((await invoke()).status).toBe(404)
+    answers = [
+      busy(429, "Amazon Bedrock"),
+      Response.json({ error: { code: 404, message: "Model not found" } }, { status: 404 }),
+    ]
+    expect((await invoke()).status).toBe(404)
+
     // Other refusals are about the request, not the provider.
     sent.length = 0
     answers = [busy(400, "Amazon Bedrock")]
