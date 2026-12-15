@@ -3620,9 +3620,9 @@ export const layer: Layer.Layer<
       yield* discardSnapshotRepositories(store, chat._id)
       if (!options?.wait) {
         // Startup recovery of an archive and an eviction do not wait for the background sweep, so the
-        // empty pool is deleted once it ends, unless the chat's start lock is taken then. An eviction
-        // holds every start lock, so its pool may stay; startup retries an archived chat's.
-        yield* removeEmptyPool(chat).pipe(
+        // empty pool is deleted once it ends and the chat's start lock is free. An eviction holds
+        // every start lock while it runs, so the delete waits for them instead of skipping the pool.
+        yield* removeEmptyPool(chat, { waitForLock: true }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Arena could not delete a retired chat's empty worktree directory", {
               chatID: chat._id,
@@ -3668,9 +3668,13 @@ export const layer: Layer.Layer<
 
     /**
      * Delete a chat's worktree directory once its background deletes are done and nothing else is
-     * in it. A send holding the chat's start lock is building a pair beside the trash, so the pool stays.
+     * in it. A send holding the chat's start lock is building a pair beside the trash, so the pool
+     * stays: the delete skips a taken lock, or waits for it with `waitForLock` and looks again then.
      */
-    const removeEmptyPool = Effect.fn("Arena.removeEmptyPool")(function* (chat: ChatDocument) {
+    const removeEmptyPool = Effect.fn("Arena.removeEmptyPool")(function* (
+      chat: ChatDocument,
+      options?: { waitForLock?: boolean },
+    ) {
       const pool = slotPool(chat)
       // A removal may still be deleting a tree of the chat's trash in the background.
       const deadline = Date.now() + POOL_EMPTY_WAIT_MS
@@ -3681,13 +3685,12 @@ export const layer: Layer.Layer<
         }
         yield* Effect.sleep(Duration.millis(100))
       }
-      yield* turnStartLock(chat._id).withPermitsIfAvailable(1)(
-        Effect.gen(function* () {
-          const { entries, trash } = yield* poolContents(pool)
-          if (entries.length === 0 && trash === 0)
-            yield* Effect.promise(() => rm(pool, { recursive: true, force: true }))
-        }),
-      )
+      const lock = turnStartLock(chat._id)
+      const remove = Effect.gen(function* () {
+        const { entries, trash } = yield* poolContents(pool)
+        if (entries.length === 0 && trash === 0) yield* Effect.promise(() => rm(pool, { recursive: true, force: true }))
+      })
+      yield* options?.waitForLock ? lock.withPermits(1)(remove) : lock.withPermitsIfAvailable(1)(remove)
     })
 
     /** A pool's entries besides its trash, and how many trees its trash still holds. */

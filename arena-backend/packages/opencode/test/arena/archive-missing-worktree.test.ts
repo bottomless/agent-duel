@@ -45,7 +45,8 @@ afterEach(async () => {
   for (const step of restore.splice(0).reverse()) await step()
 })
 
-test("archives a chat whose New worktree folder automatic cleanup removed (#307)", async () => {
+/** A real engine over a temporary repository with one "New worktree" folder, and a stubbed control plane. */
+async function startArena() {
   const [{ Server }, credentials, { ArenaRuntime }] = await Promise.all([
     import("@/server/server"),
     import("@/arena/credentials"),
@@ -152,6 +153,11 @@ test("archives a chat whose New worktree folder automatic cleanup removed (#307)
     }
     throw new Error(`Timed out waiting for ${label}`)
   }
+  return { source, worktree, store, call, request, until }
+}
+
+test("archives a chat whose New worktree folder automatic cleanup removed (#307)", async () => {
+  const { source, worktree, store, call, request, until } = await startArena()
 
   const { data } = await request<{ data: { id: string } }>("/api/session", {
     location: { directory: worktree },
@@ -215,3 +221,61 @@ test("archives a chat whose New worktree folder automatic cleanup removed (#307)
   expect({ status: archived.status, body: body.slice(0, 400) }).toMatchObject({ status: 200 })
   expect((await store.chat(chat.id))?.status).toBe("archived")
 }, 120_000)
+
+test("evicting a checkout shared by several chats removes every chat's empty worktree folder", async () => {
+  const { worktree, source, store, call, request, until } = await startArena()
+  const chats: Array<{ id: string; turnID: string }> = []
+  for (const index of [1, 2, 3, 4]) {
+    const { data } = await request<{ data: { id: string } }>("/api/session", {
+      location: { directory: worktree },
+      model: { providerID: "arena", id: "medium" },
+    })
+    const { chat } = await request<Snapshot>(`/arena/sessions/${data.id}`)
+    const { turn } = await request<Snapshot>(`/arena/chats/${encodeURIComponent(chat.id)}/turns`, {
+      prompt: `Write work ${index}.`,
+    })
+    if (!turn) throw new Error("Battle was not admitted")
+    const route = `/arena/turns/${encodeURIComponent(turn.id)}`
+    await until("the vote", async () => {
+      const snapshot = await request<Snapshot>(route)
+      return snapshot.turn?.state === "awaiting_vote" && snapshot.runs.every((run) => run.selectable)
+        ? snapshot
+        : undefined
+    })
+    await request(`${route}/vote`, { vote: "a" })
+    chats.push({ id: chat.id, turnID: turn.id })
+  }
+  const pools = await Promise.all(
+    chats.map(async ({ turnID }) => {
+      const warm = await until("the warm pair", async () => {
+        const stored = await store.turn(turnID)
+        if (stored?.warmPreparation?.state === "failed")
+          throw new Error(`warm pair failed: ${stored.warmPreparation.error}`)
+        return stored?.state === "complete" && stored.warmPreparation?.state === "ready"
+          ? stored.warmPreparation
+          : undefined
+      })
+      return path.dirname(warm.worktrees.a!.directory)
+    }),
+  )
+  expect(new Set(pools).size).toBe(chats.length)
+
+  // Eviction holds every chat's start lock while it clears the pools, so each empty folder has to
+  // be deleted once the locks are free again, not skipped because its lock was taken.
+  const prepared = await call("/arena/checkout/prepare", source, { root: worktree })
+  expect(prepared.status).toBe(204)
+  for (const { id } of chats) expect((await store.chat(id))?.checkoutEvicted).toBe(true)
+  const remaining = async () =>
+    (
+      await Promise.all(
+        pools.map((pool) =>
+          stat(pool).then(
+            () => pool,
+            () => undefined,
+          ),
+        ),
+      )
+    ).filter(Boolean)
+  await until("every retired pool to go", async () => ((await remaining()).length === 0 ? true : undefined))
+  expect(await remaining()).toEqual([])
+}, 180_000)
