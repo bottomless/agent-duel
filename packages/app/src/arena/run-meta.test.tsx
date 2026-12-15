@@ -196,8 +196,9 @@ describe("ArenaRunMeta after the machine sleeps", () => {
     const view = render(<ArenaRunMeta run={pendingRun(start)} side="a" active />);
     expect(startedAt()).toBe(start.getTime());
     sleepFor(6 * HOUR);
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => vi.advanceTimersByTime(1_000));
     expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+    act(() => vi.advanceTimersByTime(9_000));
     const woke = new Date();
     view.rerender(
       <ArenaRunMeta run={pendingRun(start, { lastEventAt: woke.toISOString() })} side="a" active />,
@@ -250,10 +251,25 @@ describe("ArenaRunMeta after the machine sleeps", () => {
     const run = pendingRun(start);
     render(<ArenaRunMeta run={run} side="a" active={false} />);
     sleepFor(6 * HOUR);
-    act(() => vi.advanceTimersByTime(10_000));
+    act(() => vi.advanceTimersByTime(1_000));
     expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
     cleanup();
     render(<ArenaRunMeta run={run} side="a" active />);
+    expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+  });
+
+  it("keeps a sleep that falls between two mounts of the line, before any check sees it", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-04T10:00:00Z");
+    vi.setSystemTime(start);
+    const run = pendingRun(start);
+    render(<ArenaRunMeta run={run} side="a" active />);
+    act(() => vi.advanceTimersByTime(5_000));
+    sleepFor(6 * HOUR);
+    cleanup();
+    render(<ArenaRunMeta run={run} side="a" active />);
+    expect(startedAt()).toBe(start.getTime());
+    act(() => vi.advanceTimersByTime(1_000));
     expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
   });
 });

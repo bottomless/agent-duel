@@ -631,6 +631,8 @@ Product decisions that are settled, so they do not get relitigated per feature:
   settle whatever is still open.
   The live clock also leaves out a sleep of the machine that the renderer saw (the wall clock moved
   further than the monotonic one); the settled duration does not, so the number can rise when the run ends.
+  Sleep detection only runs while a running battle's heading is mounted, and the sleeps it records are
+  kept in memory, so reloading the window loses them.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
