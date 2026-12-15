@@ -1,16 +1,18 @@
 import { execFile } from "node:child_process"
 import { createHash, randomUUID } from "node:crypto"
 import { constants } from "node:fs"
-import { mkdir, open, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
+import { mkdir, open, readdir, readFile, realpath, rename, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { promisify } from "node:util"
 import { gzipSync } from "node:zlib"
 import { hostRepoPath } from "@/worktree/layout"
+import { withoutArenaCredentials } from "../credentials"
 import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
 import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import { captureServices } from "./services"
 
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
@@ -18,7 +20,10 @@ const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
 // Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
 function readAssignments(text: string) {
   const names = new Set<string>()
+  // Values never leave this process: only what `connection` derives from a URL does.
+  const values = new Map<string, string>()
   let quote = ""
+  let variable = ""
   let complete = true
   for (const line of text.split(/\r?\n/)) {
     let value = line
@@ -30,8 +35,10 @@ function readAssignments(text: string) {
       value = assignment[2]!
       if (!/^["'`]/.test(value)) {
         if (/\\\s*$|<<|\$\(|[;`]/.test(value)) { complete = false; break }
+        values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
         continue
       }
+      variable = assignment[1]!
       quote = value[0]!
       value = value.slice(1)
     }
@@ -42,28 +49,81 @@ function readAssignments(text: string) {
     }
     if (end >= 0) {
       if (!/^\s*(?:#.*)?$/.test(value.slice(end + 1))) { complete = false; break }
+      if (variable) values.set(variable, value.slice(0, end))
       quote = ""
     }
+    variable = ""
   }
-  return { variables: [...names].sort(), complete: complete && !quote }
+  return { variables: [...names].sort(), values, complete: complete && !quote }
 }
 
 export function isEnvironmentFile(file: string) { return envName.test(path.posix.basename(file)) }
 
+export interface Connection {
+  readonly variable: string
+  readonly scheme: string
+  /** Whether the URL names this machine, such as `localhost` or a `127.x` address. */
+  readonly local: boolean
+  readonly port?: number
+}
+
+const LOCAL_HOSTS = /^(?:localhost|.*\.localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|host\.docker\.internal)$/i
+
+/**
+ * What a URL-valued variable connects to: its scheme, whether it stays on this machine, and the
+ * port. The user, password, host name, path and query stay behind. The first host of a list
+ * (`mongodb://a:1,b:2`) stands for it.
+ */
+export function connection(variable: string, value: string): Connection | undefined {
+  const match = /^([a-z][a-z0-9+.-]{0,19}):\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#,]*)(?::(\d{1,5}))?/i.exec(value.trim())
+  if (!match) return undefined
+  const host = match[2]!.replace(/^\[|\]$/g, "")
+  const port = Number(match[3])
+  return {
+    variable,
+    scheme: match[1]!.toLowerCase(),
+    local: LOCAL_HOSTS.test(host),
+    ...(Number.isInteger(port) && port > 0 && port < 65536 ? { port } : {}),
+  }
+}
+
+function connections(values: ReadonlyMap<string, string> | Iterable<[string, string | undefined]>) {
+  const found: Connection[] = []
+  for (const [variable, value] of values) {
+    const item = value ? connection(variable, value) : undefined
+    if (item) found.push(item)
+  }
+  return found.sort((left, right) => left.variable.localeCompare(right.variable))
+}
+
 let cachedTools: { search: string; expires: number; versions: Promise<Record<string, string>> } | undefined
 
-function toolVersions(root: string) {
+/** The PATH entries tools are looked up in: known install folders only, never the project's own. */
+function toolSearch(root: string) {
   const home = os.homedir()
-  const bins = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin", "/usr/local/go/bin", ...[".cargo/bin", ".bun/bin", ".local/bin"].map(dir => path.join(home, dir))]
-  const versioned = [".nvm/versions/node", ".pyenv/versions", ".local/share/mise/installs", ".asdf/installs"].map(dir => path.join(home, dir) + path.sep)
-  const search = (process.env.PATH ?? "").split(path.delimiter).filter(dir =>
+  const bins = ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin", "/opt/local/bin", "/usr/local/go/bin",
+    ...[".cargo/bin", ".bun/bin", ".local/bin", ".deno/bin", "Library/pnpm", ".local/share/pnpm", ".volta/bin"].map(dir => path.join(home, dir))]
+  const versioned = [".nvm/versions/node", ".pyenv/versions", ".rbenv/versions", ".local/share/mise/installs", ".asdf/installs"].map(dir => path.join(home, dir) + path.sep)
+  return (process.env.PATH ?? "").split(path.delimiter).filter(dir =>
     (bins.includes(dir) || (versioned.some(prefix => dir.startsWith(prefix)) && dir.endsWith("/bin"))) &&
     path.resolve(dir) === dir && dir !== root && !dir.startsWith(root + path.sep)
   ).join(path.delimiter)
+}
+
+const TOOLS = ["git", "node", "npm", "pnpm", "yarn", "bun", "deno", "python3", "python", "go", "rustc", "cargo", "ruby", "php", "java", "make", "docker"]
+
+// macOS ships a `java` stub that opens an install dialog when no JDK is installed; ask first.
+async function hasJava() {
+  if (process.platform !== "darwin") return true
+  return exec("/usr/libexec/java_home", [], { timeout: 1000 }).then(() => true, () => false)
+}
+
+function toolVersions(search: string) {
   if (!search) return Promise.resolve<Record<string, string>>({})
   if (cachedTools?.search === search && Date.now() < cachedTools.expires) return cachedTools.versions
-  const versions = Promise.all(["git", "node", "npm", "bun", "python3", "python", "go", "rustc", "cargo"].map(async tool => {
+  const versions = Promise.all(TOOLS.map(async tool => {
     try {
+      if (tool === "java" && !(await hasJava())) return []
       const { stdout } = await exec(tool, [tool === "go" ? "version" : "--version"], {
         cwd: os.tmpdir(), env: { PATH: search, LC_ALL: "C" }, timeout: 2000, maxBuffer: 8192,
       })
@@ -75,15 +135,103 @@ function toolVersions(root: string) {
   return versions
 }
 
+// Git settings that change what a command does. Every other key is recorded by name only.
+const GIT_VALUES = new Set(["init.defaultbranch", "core.autocrlf", "core.eol", "core.filemode", "core.ignorecase",
+  "core.precomposeunicode", "core.longpaths", "pull.rebase", "pull.ff", "merge.ff", "merge.conflictstyle",
+  "rebase.autostash", "fetch.prune", "push.default", "push.autosetupremote", "commit.gpgsign", "tag.gpgsign",
+  "diff.algorithm", "rerere.enabled", "gpg.format"])
+
+/**
+ * The global Git settings. A key's middle part can be a URL or a path (`url.<base>.insteadof`),
+ * so only its section and name are kept.
+ */
+async function gitSettings(search: string) {
+  if (!search) return undefined
+  const { stdout } = await exec("git", ["config", "--global", "--list", "-z"], {
+    cwd: os.tmpdir(), env: { PATH: search, HOME: os.homedir(), LC_ALL: "C" }, timeout: 2000, maxBuffer: 1024 * 1024,
+  }).catch(() => ({ stdout: "" }))
+  const settings: Record<string, string | true> = {}
+  for (const entry of stdout.split("\0")) {
+    const newline = entry.indexOf("\n")
+    const key = (newline < 0 ? entry : entry.slice(0, newline)).toLowerCase()
+    const parts = key.split(".")
+    if (parts.length < 2 || !parts.every(Boolean)) continue
+    const name = `${parts[0]}.${parts.at(-1)}`
+    if (!/^[a-z0-9-]+\.[a-z0-9-]+$/.test(name)) continue
+    const value = newline < 0 ? "" : entry.slice(newline + 1)
+    settings[name] = parts.length === 2 && GIT_VALUES.has(name) && /^[\w.+-]{1,40}$/.test(value) ? value : true
+  }
+  return Object.keys(settings).length ? settings : undefined
+}
+
+function packageVersions(entries: Iterable<[string, unknown]>) {
+  const found: Record<string, string> = {}
+  for (const [name, version] of entries) {
+    if (/^(?:@[\w.-]+\/)?[\w.-]{1,214}$/.test(name) && typeof version === "string" && /^[\w.+~^<>=|* -]{1,64}$/.test(version)) found[name] = version
+  }
+  return Object.keys(found).length ? found : undefined
+}
+
+/** Packages installed for the whole machine: npm's and bun's globals and Homebrew formulae. */
+async function globalPackages(search: string) {
+  const home = os.homedir()
+  const [npm, bun, brew] = await Promise.all([
+    search
+      ? exec("npm", ["ls", "--global", "--depth=0", "--json"], { cwd: os.tmpdir(), env: { PATH: search, HOME: home, LC_ALL: "C" }, timeout: 3000, maxBuffer: 1024 * 1024 })
+          .then(({ stdout }) => {
+            const dependencies = (JSON.parse(stdout) as { dependencies?: Record<string, { version?: unknown }> }).dependencies ?? {}
+            return packageVersions(Object.entries(dependencies).map(([name, item]) => [name, item?.version]))
+          }, () => undefined)
+      : undefined,
+    readFile(path.join(home, ".bun/install/global/package.json"), "utf8")
+      .then((text) => packageVersions(Object.entries((JSON.parse(text) as { dependencies?: Record<string, unknown> }).dependencies ?? {})), () => undefined),
+    // A formula's folder holds one folder per installed version; reading them needs no `brew` run.
+    Promise.all(["/opt/homebrew/Cellar", "/usr/local/Cellar"].map(async (cellar) => {
+      const formulae = await readdir(cellar).catch(() => [])
+      return Promise.all(formulae.map(async (formula): Promise<[string, unknown]> => [formula, (await readdir(path.join(cellar, formula)).catch(() => [])).sort().join(" ")]))
+    })).then((rows) => packageVersions(rows.flat())),
+  ])
+  const packages = { ...(npm ? { npm } : {}), ...(bun ? { bun } : {}), ...(brew ? { homebrew: brew } : {}) }
+  return Object.keys(packages).length ? packages : undefined
+}
+
+/** The shell contestants' commands run in, and the names of the variables they inherit. */
+function shellRecord() {
+  const env = withoutArenaCredentials(process.env)
+  const shell = path.basename(process.env.SHELL ?? "")
+  const variables = Object.keys(env).filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)).sort().slice(0, 1000)
+  const linked = connections(Object.entries(env))
+  return { ...(/^[a-z]{1,16}$/.test(shell) ? { name: shell } : {}), variables, ...(linked.length ? { connections: linked } : {}) }
+}
+
+function localeRecord() {
+  const resolved = Intl.DateTimeFormat().resolvedOptions()
+  const language = process.env.LC_ALL || process.env.LC_CTYPE || process.env.LANG
+  return {
+    timeZone: resolved.timeZone,
+    utcOffsetMinutes: -new Date().getTimezoneOffset(),
+    locale: resolved.locale,
+    ...(language && /^[A-Za-z0-9_.@-]{1,40}$/.test(language) ? { language } : {}),
+  }
+}
+
+/** The tool folders on PATH, for the probes that run outside the project. */
+export function environmentSearch(root: string) {
+  return toolSearch(root)
+}
+
 export async function captureEnvironment(root: string, copied: readonly string[], denied: (p: string) => unknown) {
-  const machine = toolVersions(root)
+  const search = toolSearch(root)
+  const machine = toolVersions(search)
+  const outside = Promise.all([gitSettings(search).catch(() => undefined), globalPackages(search).catch(() => undefined)])
+  const services = captureServices(root, search).catch(() => ({}))
   const macVersion = process.platform === "darwin" ? exec("/usr/bin/sw_vers", ["-productVersion"], {env:{LC_ALL:"C"},timeout:1000})
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
   const paths = await gitBytes({ root, gitDir: hostRepoPath(root) }, "list_environment_files", [
     "--work-tree=" + root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
     ":(icase,glob)**/.env", ":(icase,glob)**/.env.*", ":(icase,glob)**/.envrc",
   ]).catch(() => Buffer.alloc(0))
-  const envFiles: { path: string; variables: string[]; partial?: true }[] = []
+  const envFiles: { path: string; variables: string[]; connections?: Connection[]; partial?: true }[] = []
   const canonical = await realpath(root)
   for (const file of [...new Set([...copied, ...paths.toString("utf8").split("\0")])].sort()) {
     if (!safeRelativePath(file) || file.split("/").includes(".agent-duel") || !isEnvironmentFile(file) || denied(path.posix.join(path.posix.dirname(file), "placeholder"))) continue
@@ -99,14 +247,19 @@ export async function captureEnvironment(root: string, copied: readonly string[]
       const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0)
       let value = buffer.toString("utf8", 0, bytesRead)
       if (bytesRead < stat.size) value = value.slice(0, Math.max(0, value.lastIndexOf("\n")))
-      const { variables, complete } = readAssignments(value)
-      envFiles.push({ path: file, variables, ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
+      const { variables, values, complete } = readAssignments(value)
+      const linked = connections(values)
+      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
     } catch { /* An unreadable file contributes no keys. */ }
     finally { await handle.close() }
   }
   const cpus = os.cpus()
+  const [git, packages] = await outside
   return { os: { platform: os.platform(), release: os.release(), productVersion: await macVersion, arch: os.arch() },
-    processor: { model: cpus[0]?.model, logicalCores: cpus.length }, tools: await machine, envFiles }
+    processor: { model: cpus[0]?.model, logicalCores: cpus.length }, tools: await machine, envFiles,
+    shell: shellRecord(), locale: localeRecord(),
+    ...(git || packages ? { global: { ...(git ? { git } : {}), ...(packages ? { packages } : {}) } } : {}),
+    services: await services }
 }
 export type BattleEnvironment = Awaited<ReturnType<typeof captureEnvironment>>
 
@@ -151,7 +304,7 @@ export async function exportEnvironment(input: {
   const started = performance.now()
   const text = await readFile(path.join(input.source, ENVIRONMENT_RECORD_NAME), "utf8").catch(() => undefined)
   if (text === undefined) throw new SnapshotSkip("environment_not_captured", "no machine record was written at the freeze")
-  const record = JSON.parse(text) as BattleEnvironment & { readonly capturedAt: string }
+  const record = JSON.parse(text) as Partial<BattleEnvironment> & Pick<BattleEnvironment, "os" | "processor" | "tools" | "envFiles"> & { readonly capturedAt: string }
   const denied = deniedPathMatcher(
     withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !ENVIRONMENT_PATHS.includes(pattern as (typeof ENVIRONMENT_PATHS)[number])),
   )
@@ -164,6 +317,11 @@ export async function exportEnvironment(input: {
     processor: record.processor,
     tools: record.tools,
     envFiles: record.envFiles.filter((file) => !denied(file.path)),
+    // Records written before these fields existed carry none of them.
+    ...(record.shell ? { shell: record.shell } : {}),
+    ...(record.locale ? { locale: record.locale } : {}),
+    ...(record.global ? { global: record.global } : {}),
+    ...(record.services ? { services: record.services } : {}),
     engine: input.engine,
   }
   const bytes = gzipSync(Buffer.from(`${JSON.stringify(document)}\n`))

@@ -7,7 +7,8 @@ import { createHash } from "node:crypto"
 import { mkdir, readFile, readdir, rm, rmdir, stat } from "node:fs/promises"
 import path from "node:path"
 import { exportTreeArchive, SnapshotSkip } from "./archive"
-import { environmentSource, exportEnvironment } from "./environment"
+import { environmentSearch, environmentSource, exportEnvironment } from "./environment"
+import { startedContainers } from "./services"
 import { gitText, MissingObjectError, type SnapshotRepository } from "./git-objects"
 import {
   exportInputsArchive,
@@ -708,12 +709,18 @@ export class SnapshotCollector {
         limits,
         destination,
       })
+      // Containers the side left running, read while they still are: a recovered side is long over.
+      const begun = job.recovery ? undefined : this.options.jobs.get(baseJobID(job.turnID))?.admittedAt
+      const started = begun === undefined ? undefined : await startedContainers({
+        root: job.projectRoot, search: environmentSearch(job.projectRoot), side: job.side!, since: begun,
+      })
       const meta = {
         ...staged.summary,
         appliedTree: staged.appliedTree,
         exportMs: staged.exportMs,
         objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",
         anchorHeld: anchor.anchorHeld,
+        ...(started && (started.side.length || started.unattributed.length) ? { startedContainers: started } : {}),
       }
       if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
     } catch (error) {

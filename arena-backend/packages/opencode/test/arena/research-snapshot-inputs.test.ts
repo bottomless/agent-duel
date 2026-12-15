@@ -3,7 +3,8 @@ import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
-import { environmentSource, exportEnvironment } from "../../src/arena/research-snapshot/environment"
+import { captureEnvironment, connection, environmentSource, exportEnvironment } from "../../src/arena/research-snapshot/environment"
+import { checkoutOf } from "../../src/arena/research-snapshot/services"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
   exportInputsArchive,
@@ -258,7 +259,13 @@ describe("staged inputs", () => {
     await symlink("run.sh", path.join(staged, "node_modules", "pkg", "link"))
     await writeFile(path.join(staged, "node_modules", "pkg", "server.pem"), "nested secret\n")
     await writeFile(path.join(staged, "local.db"), "db\n")
-    await writeFile(path.join(staged, ".env"), 'TOKEN="secret-value\nFAKE=not_a_key\n"\nexport API_URL=secret-url\n')
+    await writeFile(
+      path.join(staged, ".env"),
+      'TOKEN="secret-value\nFAKE=not_a_key\n"\nexport API_URL=secret-url\n' +
+        // Only the scheme, whether the host is this machine, and the port may leave.
+        "DATABASE_URL=postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable # local\n" +
+        "REMOTE='https://secret-host.example.com/secret-path'\n",
+    )
     await writeFile(path.join(staged, "node_modules/pkg/.ENV.local"), "INNER=secret-inner\n")
     await symlink(path.join(staged, ".env"), path.join(staged, "node_modules/pkg/.env.link"))
 
@@ -321,7 +328,18 @@ describe("staged inputs", () => {
     expect(environment.format).toBe("agent-duel-environment")
     expect(environment.baseTree).toBe("0".repeat(40))
     expect(environment.engine).toEqual({ agentDuelVersion: "test" })
-    expect(environment.envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]},{path:"node_modules/pkg/.ENV.local", variables:["INNER"]}])
+    const dotenv = {
+      path: ".env",
+      variables: ["API_URL", "DATABASE_URL", "REMOTE", "TOKEN"],
+      connections: [
+        { variable: "DATABASE_URL", scheme: "postgres", local: true, port: 5433 },
+        { variable: "REMOTE", scheme: "https", local: false },
+      ],
+    }
+    expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"] }])
+    expect(environment.locale.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
+    expect(environment.shell.variables).toContain("PATH")
+    expect(environment.services).toBeDefined()
     expect(environment.os.platform).toBe(process.platform)
     expect(environment.processor.logicalCores).toBeGreaterThan(0)
     expect(environment.tools.git).toMatch(/^\d+\.\d+/)
@@ -334,7 +352,7 @@ describe("staged inputs", () => {
       destination: path.join(dir.path, "environment-denied.json.gz"),
       engine: {},
     })
-    expect(JSON.parse(gunzipSync(await readFile(denied.path)).toString()).envFiles).toEqual([{path:".env", variables:["API_URL","TOKEN"]}])
+    expect(JSON.parse(gunzipSync(await readFile(denied.path)).toString()).envFiles).toEqual([dotenv])
     expect(await readFile(path.join(inputsSource(directory,"turn-1"), "ignored/node_modules/pkg/.ENV.local"), "utf8")).toBe("")
     const reasons = Object.fromEntries(meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
     expect(reasons[".env"]).toBe("denied_path")
@@ -735,5 +753,40 @@ describe("external reads", () => {
       [`blobs/${sha256("png bytes")}`, `blobs/${sha256("a,b\n")}`].sort(),
     )
     expect(JSON.stringify(meta)).not.toContain("spare.csv")
+  })
+})
+
+describe("machine record", () => {
+  test("reads where a URL points without its user, password, host or path", () => {
+    expect(connection("A", "mongodb://u:p@127.0.0.1:27018,other.example.com:27019/db")).toEqual({ variable: "A", scheme: "mongodb", local: true, port: 27018 })
+    expect(connection("B", "redis://[::1]:6380")).toEqual({ variable: "B", scheme: "redis", local: true, port: 6380 })
+    expect(connection("C", "mongodb+srv://cluster0.example.net/app")).toEqual({ variable: "C", scheme: "mongodb+srv", local: false })
+    expect(connection("D", "http://host.docker.internal:8080/x")).toEqual({ variable: "D", scheme: "http", local: true, port: 8080 })
+    expect(connection("E", "localhost:5432")).toBeUndefined()
+    expect(connection("F", "C:\\Users\\x")).toBeUndefined()
+  })
+
+  test("names the agents' variables but never Agent Duel's own credentials", async () => {
+    const dir = await tmpdir()
+    const before = { key: process.env.OPENROUTER_API_KEY, url: process.env.AGENT_DUEL_TEST_DATABASE_URL }
+    process.env.OPENROUTER_API_KEY = "secret-key"
+    process.env.AGENT_DUEL_TEST_DATABASE_URL = "postgres://secret-user@localhost:5434/secret-db"
+    try {
+      const record = await captureEnvironment(dir.path, [], () => false)
+      expect(record.shell.variables).toContain("AGENT_DUEL_TEST_DATABASE_URL")
+      expect(record.shell.variables).not.toContain("OPENROUTER_API_KEY")
+      expect(record.shell.connections).toContainEqual({ variable: "AGENT_DUEL_TEST_DATABASE_URL", scheme: "postgres", local: true, port: 5434 })
+      expect(JSON.stringify(record)).not.toContain("secret-")
+    } finally {
+      if (before.key === undefined) delete process.env.OPENROUTER_API_KEY
+      else process.env.OPENROUTER_API_KEY = before.key
+      if (before.url === undefined) delete process.env.AGENT_DUEL_TEST_DATABASE_URL
+      else process.env.AGENT_DUEL_TEST_DATABASE_URL = before.url
+    }
+  })
+
+  test("counts a compose folder inside the checkout as the project's, also from a staged worktree", () => {
+    expect(checkoutOf(path.join("/work", "app", ".agent-duel", "worktrees", "abc", "generation-1-a"))).toBe(path.join("/work", "app"))
+    expect(checkoutOf(path.join("/work", "app"))).toBe(path.join("/work", "app"))
   })
 })
