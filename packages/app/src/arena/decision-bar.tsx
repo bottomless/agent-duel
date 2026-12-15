@@ -1,3 +1,5 @@
+import type { ArenaSubscription } from "./stream-subscription";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -7,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
@@ -715,7 +718,6 @@ const useDismissedLimitDialogs = create<ReadonlySet<string>>(() => new Set<strin
 
 function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; message: string }) {
   const { t } = useTranslation();
-  const { isInteractive } = usePaneFocus();
   const dismissed = useDismissedLimitDialogs((keys) => keys.has(battleKey));
   const dismiss = useCallback(() => {
     useDismissedLimitDialogs.setState((keys) => new Set(keys).add(battleKey), true);
@@ -727,7 +729,7 @@ function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; 
     [dismiss, t],
   );
 
-  if (!isInteractive || dismissed) return null;
+  if (dismissed) return null;
   return (
     <AdaptiveModalSheet
       visible
@@ -739,6 +741,61 @@ function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; 
     >
       <Text style={styles.status}>{message}</Text>
     </AdaptiveModalSheet>
+  );
+}
+
+const noSubscription = () => () => {};
+const noTurn = () => undefined;
+
+/** Mounted across composer/bar swaps, so only a limit reached while viewing this battle opens a dialog. */
+export function LiveBattleLimitDialog({
+  subscription,
+  serverId,
+  turn,
+}: {
+  serverId: string;
+  turn: ArenaSnapshot["turn"];
+  subscription: Pick<ArenaSubscription, "listen" | "getUnlimitedTurnID"> | null;
+}) {
+  const { t } = useTranslation();
+  const { isInteractive } = usePaneFocus();
+  const key = turn && JSON.stringify([serverId, turn.id]);
+  const active = useRetainedPanelActive();
+  const unlimitedTurnID = useSyncExternalStore(
+    subscription?.listen ?? noSubscription,
+    subscription?.getUnlimitedTurnID ?? noTurn,
+    noTurn,
+  );
+  const baseline = useRef<string | undefined>(undefined);
+  const [witnessed, setWitnessed] = useState<string>();
+  const limit = turn?.spendingLimit;
+  useLayoutEffect(() => {
+    if (!active || !isInteractive || !key) {
+      baseline.current = undefined;
+      if (!active) setWitnessed(undefined);
+    } else if (limit) {
+      if (baseline.current === key) setWitnessed(key);
+      baseline.current = undefined;
+    } else if (unlimitedTurnID === turn?.id) {
+      baseline.current = key;
+    }
+  }, [active, isInteractive, key, limit, turn?.id, unlimitedTurnID]);
+  if (
+    !isInteractive ||
+    !key ||
+    key !== witnessed ||
+    !limit ||
+    turn?.resolution ||
+    (turn.state !== "awaiting_vote" && turn.state !== "awaiting_stop_resolution")
+  )
+    return null;
+  return (
+    <BattleSpendingLimitDialog
+      battleKey={key}
+      message={t(
+        limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
+      )}
+    />
   );
 }
 
@@ -792,14 +849,6 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
           <Text accessibilityRole="alert" style={styles.status}>
             {limitMessage}
           </Text>
-        ) : null}
-        {snapshot.turn &&
-        limitMessage &&
-        (phase.kind === "awaiting_vote" || phase.kind === "awaiting_stop_resolution") ? (
-          <BattleSpendingLimitDialog
-            battleKey={JSON.stringify([serverId, snapshot.turn.id])}
-            message={limitMessage}
-          />
         ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>

@@ -2966,8 +2966,10 @@ export class DaemonClient {
     prompt: string,
     target: ArenaReplyTarget,
     options?: ArenaPromptAttachments,
+    requestId?: string,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.reply.response">({
+      requestId,
       message: {
         type: "arena.turn.reply.request",
         agentId,

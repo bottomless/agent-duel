@@ -335,6 +335,9 @@ const ArenaResolutionSchema = z.discriminatedUnion("kind", [
 
 export const ArenaHistoryItemSchema = z
   .object({
+    unansweredReplies: z
+      .array(z.object({ text: z.string(), replyID: z.string().optional() }))
+      .optional(),
     id: z.string(),
     index: z.number(),
     state: ArenaBattleStateSchema,

@@ -159,7 +159,9 @@ import {
   resolveArenaComposerSubmit,
 } from "@/arena/composer-state";
 import { announceArenaReplySent } from "@/arena/reply-sent";
-import { ArenaDecisionBar } from "@/arena/decision-bar";
+import { useDraftStore } from "@/stores/draft-store";
+import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
+import { ArenaDecisionBar, LiveBattleLimitDialog } from "@/arena/decision-bar";
 import { useArenaReplyError } from "@/arena/use-reply-error";
 import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
@@ -2415,6 +2417,11 @@ const AgentComposerSection = memo(function AgentComposerSection({
           onHeightChange={onDecisionPillHeightChange}
         />
       ) : null}
+      <LiveBattleLimitDialog
+        subscription={arenaSession.subscription}
+        serverId={serverId}
+        turn={arenaSession.data?.turn}
+      />
       {composer}
     </View>
   );
@@ -2893,6 +2900,25 @@ function ActiveAgentComposer({
     () => deriveArenaReplyState(arenaSession.data, t),
     [arenaSession.data, t],
   );
+  const chatDraftKey = buildDraftStoreKey({ serverId, agentId });
+  const sendingDraft = useDraftStore((state) => Boolean(state.submittingDrafts[chatDraftKey]));
+  const { flushText } = agentInputDraft;
+  const turn = arenaSession.data?.turn;
+  const history = arenaSession.data?.history;
+  useEffect(() => {
+    if (!history || !draftHydrated || sendingDraft) return;
+    flushText();
+    recoverBattleReplyDrafts(chatDraftKey, history, turn);
+  }, [
+    chatDraftKey,
+    history,
+    turn,
+    draftHydrated,
+    sendingDraft,
+    composerIsEmpty,
+    agentInputDraft.attachments.length,
+    flushText,
+  ]);
   const conflictResolutionTurnID = useMemo(
     () => arenaConflictResolutionTurnID(arenaSession.data),
     [arenaSession.data],
@@ -2936,14 +2962,25 @@ function ActiveAgentComposer({
         throw new Error("Enter a reply for the battle.");
       }
       const release = retainArenaPromptImages(payload.attachments);
+      const replyID = crypto.randomUUID();
+      const forgetAttachments = rememberReplyAttachments(
+        chatDraftKey,
+        replyableBattleTurn,
+        replyID,
+        composerWorkspaceAttachment.userAttachmentsOnly(payload.attachments),
+      );
       try {
         await arenaReplyMutation.mutateAsync({
+          replyID,
           kind: "reply",
           turnId: replyableBattleTurn.id,
           prompt,
           target: action.target,
           attachments: payload.attachments,
         });
+      } catch (error) {
+        forgetAttachments();
+        throw error;
       } finally {
         release();
       }
@@ -2956,7 +2993,7 @@ function ActiveAgentComposer({
         });
       }
     },
-    [arenaReplyMutation, replyActions, replyableBattleTurn, toast],
+    [arenaReplyMutation, chatDraftKey, replyActions, replyableBattleTurn, toast],
   );
   useEffect(() => {
     const snapshot = arenaSession.data;

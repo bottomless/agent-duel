@@ -6086,6 +6086,7 @@ export class Session {
             msg.prompt,
             msg.target,
             await this.arenaPromptAttachments(msg),
+            msg.requestId,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({

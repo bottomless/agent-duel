@@ -106,6 +106,7 @@ const historyProjection = {
   appliedSide: 1,
   canonicalUserMessageID: 1,
   canonicalLastMessageID: 1,
+  unansweredReplies: 1,
   gitApplication: 1,
   transitionEvent: 1,
   transitionTimestamps: 1,

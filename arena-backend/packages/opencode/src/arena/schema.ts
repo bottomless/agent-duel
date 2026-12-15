@@ -213,6 +213,9 @@ const Resolution = Schema.Union([
 ])
 
 const HistoryItem = Schema.Struct({
+  unansweredReplies: Schema.optional(
+    Schema.Array(Schema.Struct({ text: Schema.String, replyID: Schema.optional(Schema.String) })),
+  ),
   id: Schema.String,
   index: Schema.Number,
   state: Schema.Literals(BattleState),

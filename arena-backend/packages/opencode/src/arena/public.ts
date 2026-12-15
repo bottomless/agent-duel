@@ -405,6 +405,9 @@ export function project(snapshot: BattleSnapshot) {
             baseSHA: turn.frozenBaseSHA,
             state: turn.state,
             comparisonState: turn.comparisonState,
+            ...(turn.state === "complete" && turn.unansweredReplies
+              ? { unansweredReplies: turn.unansweredReplies }
+              : {}),
             ...(spendingLimit ? { spendingLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
@@ -455,6 +458,7 @@ export function project(snapshot: BattleSnapshot) {
       id: item._id,
       index: item.turnIndex,
       state: item.state,
+      ...(item.state === "complete" && item.unansweredReplies ? { unansweredReplies: item.unansweredReplies } : {}),
       ...(item.resolution ? { resolution: resolution(item.resolution) } : {}),
       ...(item.vote ? { vote: item.vote } : {}),
       ...(item.voteDiscardedReason ? { voteDiscardedReason: item.voteDiscardedReason } : {}),

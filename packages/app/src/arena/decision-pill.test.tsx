@@ -43,6 +43,7 @@ vi.mock("./hosted-button", async (importOriginal) => ({
 
 import {
   ArenaDecisionBar,
+  LiveBattleLimitDialog,
   ArenaPastDecision,
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
@@ -649,30 +650,51 @@ describe("ArenaDecisionBar spending limit", () => {
   ] as const)(
     "opens once voting is ready for %s and keeps the bottom notice after dismissal",
     (limit, message) => {
-      const renderBar = (state: Turn["state"], focused = true, id: string = limit) => (
-        <PaneFocusProvider
-          value={createPaneFocusContextValue({ isWorkspaceFocused: true, isPaneFocused: focused })}
-        >
-          <ArenaDecisionBar
-            serverId="server"
-            agentId="agent"
-            snapshot={awaitingVote([], {
-              id,
-              state,
-              canTie: true,
-              canDiscardBattle: false,
-              spendingLimit: limit,
+      const liveStream = (unlimitedID: string | undefined) => ({
+        listen: () => () => {},
+        getUnlimitedTurnID: () => unlimitedID,
+      });
+      const renderBar = (
+        state: Turn["state"],
+        focused = true,
+        id: string = limit,
+        limited = true,
+        live = true,
+      ) => {
+        const snapshot = awaitingVote([], {
+          id,
+          state,
+          canTie: true,
+          canDiscardBattle: false,
+          spendingLimit: limited ? limit : undefined,
+        });
+        const subscription = live ? liveStream(limited ? undefined : id) : null;
+        return (
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({
+              isWorkspaceFocused: true,
+              isPaneFocused: focused,
             })}
-            onHeightChange={noop}
-          />
-        </PaneFocusProvider>
-      );
-      const view = render(renderBar("running"));
+          >
+            <LiveBattleLimitDialog
+              subscription={subscription}
+              serverId="server"
+              turn={snapshot.turn}
+            />
+            <ArenaDecisionBar
+              serverId="server"
+              agentId="agent"
+              snapshot={snapshot}
+              onHeightChange={noop}
+            />
+          </PaneFocusProvider>
+        );
+      };
+      const view = render(renderBar("running", true, limit, false));
+      view.rerender(renderBar("running"));
       expect(view.getByRole("alert").textContent).toBe(message);
       expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      view.rerender(renderBar("finalizing"));
-      expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
-      view.rerender(renderBar("awaiting_vote", false));
+      view.rerender(renderBar("finalizing", false));
       expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
       view.rerender(renderBar("awaiting_vote"));
       const dialog = view.getByTestId("arena-spending-limit-dialog");
@@ -682,8 +704,12 @@ describe("ArenaDecisionBar spending limit", () => {
       const reopened = render(renderBar("awaiting_vote"));
       expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
       expect(reopened.getByRole("alert").textContent).toBe(message);
+      reopened.rerender(renderBar("running", true, limit + "-next", false));
+      reopened.rerender(renderBar("running", false, limit + "-next", false));
+      // On reactivation the query can still show an unlimited snapshot from the closed stream.
+      reopened.rerender(renderBar("running", true, limit + "-next", false, false));
       reopened.rerender(renderBar("awaiting_stop_resolution", true, limit + "-next"));
-      expect(reopened.getByTestId("arena-spending-limit-dialog")).toBeDefined();
+      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
     },
   );
 });

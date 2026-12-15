@@ -38,6 +38,7 @@ export const PromptPayload = Schema.Struct({
   attachments: Schema.optional(Schema.Array(ArenaAttachments.Input)),
 })
 export const ReplyPayload = Schema.Struct({
+  replyID: Schema.optional(Schema.String),
   prompt: Schema.String,
   target: Schema.Literals(["a", "b", "both"]),
   attachments: Schema.optional(Schema.Array(ArenaAttachments.Input)),

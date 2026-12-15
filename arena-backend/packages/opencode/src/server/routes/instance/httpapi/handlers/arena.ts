@@ -130,7 +130,15 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("discardSteer", (ctx) => map(arena.discardSteer(ctx.params.runID, ctx.payload.messageIDs)))
       .handle("retryBattle", (ctx) => map(arena.retryBattle(ctx.params.turnID)))
       .handle("reply", (ctx) =>
-        map(arena.reply(ctx.params.turnID, ctx.payload.prompt, ctx.payload.target, ctx.payload.attachments)),
+        map(
+          arena.reply(
+            ctx.params.turnID,
+            ctx.payload.prompt,
+            ctx.payload.target,
+            ctx.payload.attachments,
+            ctx.payload.replyID,
+          ),
+        ),
       )
       .handle("vote", (ctx) =>
         map(

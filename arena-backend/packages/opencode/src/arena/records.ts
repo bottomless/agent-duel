@@ -457,6 +457,7 @@ export type TurnDocument = {
   discardReason?: DiscardReason
   voteParticipantID?: string
   selectedEarly?: boolean
+  unansweredReplies?: { text: string; replyID?: string }[]
   spendingLimit?: BattleLimit
   /** The per-battle refusal was checked against follow-up spend only. */
   followUpLimitChecked?: true
@@ -1151,6 +1152,7 @@ export type BattleHistoryTurn = Pick<
   | "acceptedFailedSide"
   | "userPrompt"
   | "selectedEarly"
+  | "unansweredReplies"
   | "appliedSide"
   | "canonicalUserMessageID"
   | "canonicalLastMessageID"
