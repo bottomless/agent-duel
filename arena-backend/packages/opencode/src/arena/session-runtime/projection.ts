@@ -14,6 +14,7 @@ import { BATTLE_RESUME_MESSAGE_PREFIX } from "../resume-note"
 import type { ArenaPart, ArenaToolState, ArenaTranscriptEntry, ArenaTranscript } from "./schema"
 import { ArenaResponseRecovery } from "../response-recovery"
 import { splitMessage } from "./message-attachments"
+import { typedWords } from "./message-skill"
 
 type CanonicalMessage = SessionMessage.Info
 
@@ -252,7 +253,7 @@ const userEntry = (
       sessionID: wireSessionID(sessionID),
       messageID: wireMessageID(message.id),
       type: "text",
-      text: words,
+      text: message.type === "user" ? typedWords(words, message.skills) : words,
       ...(message.type === "synthetic" ? { synthetic: true } : {}),
     },
     ...files.map((file, index) => canonicalFile(info.sessionID, message.id, file, index + 1)),
@@ -437,7 +438,7 @@ export function unansweredLimitedReply(messages: readonly CanonicalMessage[], tu
 
   function finishPrompt() {
     if (!prompt) return
-    const text = splitMessage(prompt.text, prompt.metadata).words
+    const text = typedWords(splitMessage(prompt.text, prompt.metadata).words, prompt.skills)
     const replyID = prompt.metadata?.arenaReplyID
     if (text) replies.push({ text, ...(typeof replyID === "string" ? { replyID } : {}) })
     if (!keepPrompt) omit.add(prompt.id)

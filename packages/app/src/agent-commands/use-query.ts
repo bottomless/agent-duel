@@ -1,8 +1,9 @@
-import { useCallback } from "react";
+import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useFetchQuery } from "@/data/query";
 import { useTranslation } from "react-i18next";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { isBlockedCommand, leadingCommandName } from "@getpaseo/protocol/blocked-commands";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSessionStore } from "@/stores/session-store";
 import { useShallow } from "zustand/shallow";
@@ -48,6 +49,49 @@ export async function fetchAgentCommands(input: {
   });
   if (response.error) throw new Error(response.error);
   return response.commands as AgentSlashCommand[];
+}
+
+/**
+ * The blocked command a message starts with, or null. A list that cannot load blocks nothing, so a
+ * prompt that begins with a path still sends.
+ */
+export async function findBlockedCommand(
+  text: string,
+  loadCommands: () => Promise<readonly AgentSlashCommand[]>,
+): Promise<string | null> {
+  const name = leadingCommandName(text);
+  if (!name) return null;
+  const commands = await loadCommands().catch(() => []);
+  return commands.some((command) => command.name === name && isBlockedCommand(command))
+    ? name
+    : null;
+}
+
+/**
+ * Checks a message about to leave the composer against the daemon's command list, loading the list
+ * if the chat has none yet. Returns null at once for text that starts with no `/name`.
+ */
+export function useBlockedCommandCheck({
+  serverId,
+  agentId,
+  enabled,
+  draftConfig,
+}: UseAgentCommandsQueryOptions): (text: string) => Promise<string | null> | null {
+  const client = useHostRuntimeClient(serverId);
+  const queryClient = useQueryClient();
+  return useCallback(
+    (text: string) => {
+      if (!client || !enabled || !leadingCommandName(text)) return null;
+      return findBlockedCommand(text, () =>
+        queryClient.fetchQuery({
+          queryKey: agentCommandsQueryKey({ serverId, agentId, draftConfig }),
+          queryFn: () => fetchAgentCommands({ client, agentId, draftConfig }),
+          staleTime: Infinity,
+        }),
+      );
+    },
+    [agentId, client, draftConfig, enabled, queryClient, serverId],
+  );
 }
 
 interface UseAgentCommandsQueryOptions {
@@ -113,8 +157,14 @@ export function useAgentCommandsQuery({
     });
   }, [agentId, draftConfig, queryClient, serverId]);
 
+  // Blocked commands stay in the cached list, where `useBlockedCommandCheck` finds them.
+  const commands = useMemo(
+    () => (query.data ?? []).filter((command) => !isBlockedCommand(command)),
+    [query.data],
+  );
+
   return {
-    commands: query.data ?? [],
+    commands,
     isLoading,
     isError: query.isError && query.data === undefined,
     error: query.error,

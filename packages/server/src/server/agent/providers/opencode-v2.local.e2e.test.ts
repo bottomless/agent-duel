@@ -323,7 +323,7 @@ test("v2 rewinds conversation and files and reports autonomous subagents", async
   }
 }, 180_000);
 
-test("v2 executes commands and retains context after compaction", async () => {
+test("v2 lists a repository command and refuses to run it", async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-opencode-v2-commands-"));
   const commandDir = path.join(root, ".opencode", "command");
   await mkdir(commandDir, { recursive: true });
@@ -349,13 +349,9 @@ test("v2 executes commands and retains context after compaction", async () => {
     expect(commands).toEqual(
       expect.arrayContaining([expect.objectContaining({ name: "validation", kind: "command" })]),
     );
-    expect((await session.run("/validation")).finalText).toContain("COMMAND_OK");
-    await session.run("Remember the secret word ORANGE. Reply OK without tools.");
-    await session.run("/compact");
-    expect(
-      (await session.run("What secret word did I ask you to remember? Reply with only that word."))
-        .finalText,
-    ).toContain("ORANGE");
+    await expect(session.run("/validation")).rejects.toThrow(
+      "/validation isn't available in Agent Duel yet.",
+    );
   } finally {
     await session?.interrupt();
     await session?.close();

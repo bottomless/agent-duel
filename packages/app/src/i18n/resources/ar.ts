@@ -798,6 +798,7 @@ export const ar: TranslationResources = {
       attachImageFailed: "تعذر إرفاق الصورة",
       imageLimitReached:
         "يمكن أن تتضمن رسالة المبارزة {{max}} صور كحد أقصى. لم تُرفق الصور الباقية.",
+      commandUnavailable: "لا يتوفر ‎/{{name}} في Agent Duel بعد.",
       tooManyImages: "يمكن أن تتضمن رسالة المبارزة {{max}} صور كحد أقصى. أزل {{count}} للإرسال.",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
@@ -2698,8 +2699,7 @@ export const ar: TranslationResources = {
     },
   },
   agentPlugins: {
-    description:
-      "المهارات والأوامر وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex وOpenCode.",
+    description: "المهارات وخوادم MCP من الإضافات التي ثبّتها في Claude Code وCodex وOpenCode.",
     callout: {
       title: "استخدم إضافاتك من Claude Code وCodex وOpenCode",
       description_one: "عثر Agent Duel على {{count}} إضافة يمكنه تحميلها في دردشاتك.",
@@ -2743,8 +2743,6 @@ export const ar: TranslationResources = {
       openCodeSetup: "إعداد OpenCode الخاص بك",
       skills_one: "{{count}} مهارة",
       skills_other: "{{count}} مهارات",
-      commands_one: "{{count}} أمر",
-      commands_other: "{{count}} أوامر",
       agents_one: "{{count}} وكيل",
       agents_other: "{{count}} وكلاء",
       mcp: "MCP: {{servers}}",

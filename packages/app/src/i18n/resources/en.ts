@@ -806,6 +806,7 @@ export const en = {
       attachImageFailed: "Failed to attach image",
       imageLimitReached:
         "A battle message can include up to {{max}} images. The rest were not attached.",
+      commandUnavailable: "/{{name}} isn't available in Agent Duel yet.",
       tooManyImages: "A battle message can include up to {{max}} images. Remove {{count}} to send.",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
@@ -2740,7 +2741,7 @@ export const en = {
   },
   agentPlugins: {
     description:
-      "Skills, commands and MCP servers from the plugins you installed in Claude Code, Codex and OpenCode.",
+      "Skills and MCP servers from the plugins you installed in Claude Code, Codex and OpenCode.",
     callout: {
       title: "Use your Claude Code, Codex and OpenCode plugins",
       description_one: "Agent Duel found {{count}} plugin it can load in your chats.",
@@ -2784,8 +2785,6 @@ export const en = {
       openCodeSetup: "Your OpenCode setup",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
-      commands_one: "{{count}} command",
-      commands_other: "{{count}} commands",
       agents_one: "{{count}} agent",
       agents_other: "{{count}} agents",
       mcp: "MCP: {{servers}}",

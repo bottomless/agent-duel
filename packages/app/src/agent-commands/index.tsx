@@ -1,12 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { ComposerEditingSession } from "@/composer/editing-session";
-import { agentCommandsQueryKey } from "./cache";
-import {
-  useAgentCommandsQuery,
-  type AgentSlashCommand,
-  type DraftCommandConfig,
-} from "./use-query";
+import { useAgentCommandsQuery, type DraftCommandConfig } from "./use-query";
 
 export type {
   AgentSlashCommand,
@@ -14,7 +8,7 @@ export type {
   DraftCommandTarget,
   AgentCommandsClient,
 } from "./use-query";
-export { fetchAgentCommands } from "./use-query";
+export { fetchAgentCommands, useBlockedCommandCheck } from "./use-query";
 
 type CommandQuery = ReturnType<typeof useAgentCommandsQuery>;
 const QueryContext = createContext<CommandQuery | null>(null);
@@ -71,7 +65,6 @@ export function AgentCommandsProvider({
   children: ReactNode;
 }) {
   const query = useAgentCommandsQuery({ serverId, agentId, enabled });
-  const queryClient = useQueryClient();
   const namesKey = JSON.stringify(
     [...new Set(query.commands.map((command) => command.name))].sort(),
   );
@@ -81,14 +74,9 @@ export function AgentCommandsProvider({
   );
   const insert = useCallback(
     (token: string) => {
-      const commands = queryClient.getQueryData<AgentSlashCommand[]>(
-        agentCommandsQueryKey({ serverId, agentId }),
-      );
-      if (token.startsWith("/") && commands?.some((command) => `/${command.name}` === token)) {
-        editingSession.insertCommand(token);
-      }
+      if (token.startsWith("/") && names.has(token.slice(1))) editingSession.insertCommand(token);
     },
-    [agentId, editingSession, queryClient, serverId],
+    [editingSession, names],
   );
   const hints = useMemo(() => ({ names, insert }), [names, insert]);
   return (

@@ -823,6 +823,7 @@ export const es: TranslationResources = {
       attachImageFailed: "No se pudo adjuntar la imagen",
       imageLimitReached:
         "Un mensaje de batalla puede incluir hasta {{max}} imágenes. Las demás no se adjuntaron.",
+      commandUnavailable: "/{{name}} aún no está disponible en Agent Duel.",
       tooManyImages:
         "Un mensaje de batalla puede incluir hasta {{max}} imágenes. Quita {{count}} para enviarlo.",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
@@ -2776,7 +2777,7 @@ export const es: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Habilidades, comandos y servidores MCP de los plugins que instalaste en Claude Code, Codex y OpenCode.",
+      "Habilidades y servidores MCP de los plugins que instalaste en Claude Code, Codex y OpenCode.",
     callout: {
       title: "Usa tus plugins de Claude Code, Codex y OpenCode",
       description_one: "Agent Duel encontró {{count}} plugin que puede cargar en tus chats.",
@@ -2823,8 +2824,6 @@ export const es: TranslationResources = {
       openCodeSetup: "Tu configuración de OpenCode",
       skills_one: "{{count}} habilidad",
       skills_other: "{{count}} habilidades",
-      commands_one: "{{count}} comando",
-      commands_other: "{{count}} comandos",
       agents_one: "{{count}} agente",
       agents_other: "{{count}} agentes",
       mcp: "MCP: {{servers}}",

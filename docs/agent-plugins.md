@@ -19,7 +19,8 @@ reads in place (see [Instruction files and your own skills](#instruction-files-a
 | The user's own OpenCode setup               | `~/.config/opencode` or `$OPENCODE_CONFIG_DIR`: both config files and the command, agent and skill folders | Global       |
 
 Skills, commands, agents and MCP servers convert. Hooks do not: each battle contestant would run
-them.
+them. An imported command reaches the engine but cannot be used: the app blocks it with the engine's
+own commands (**Slash commands and skills** under [A turn](arena.md#a-turn)), so the review and Settings do not count commands.
 
 Each contestant starts its own copy of every imported MCP server and calls it on its own, so a
 server with side effects (posting to Slack, writing to a database) acts once per side, and the vote

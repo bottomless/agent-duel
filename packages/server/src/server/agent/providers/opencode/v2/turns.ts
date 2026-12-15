@@ -14,16 +14,11 @@ import type {
 
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
-import {
-  attachmentMetadata,
-  buildPromptInput,
-  withoutPrefix,
-  type PromptInput,
-} from "./attachments.js";
+import { attachmentMetadata, buildPromptInput, type PromptInput } from "./attachments.js";
 
 import { usageFromV2 } from "./mapping.js";
 
-import { commands } from "./commands.js";
+import { resolveTypedCommand } from "./commands.js";
 
 import type { V2Api } from "./api.js";
 
@@ -463,39 +458,16 @@ export class SessionTurns {
     options?: AgentRunOptions,
     output?: ReturnType<typeof structuredOutput>,
   ) {
-    const command = input.text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
-    if (command?.[1] === "compact" || command?.[1] === "summarize") {
-      await this.options.client().session.compact({ sessionID: this.options.id });
-      return;
-    }
-    const selected = command
-      ? (await commands(this.options.client(), this.options.cwd)).find(
-          (item) => item.name === command[1],
-        )
-      : undefined;
-    if (selected && selected.kind !== "skill") {
-      await this.options.client().session.command({
-        sessionID: this.options.id,
-        name: selected.name,
-        text: command?.[2] ?? "",
-        files: input.files,
-      });
-      return;
-    }
-    const { attachments, ...content } = input;
-    // A skill prompt drops the command from the front of the text.
-    const cut = selected && command?.[2] ? input.text.length - command[2].length : 0;
+    const { attachments, ...content } = await resolveTypedCommand(
+      this.options.client(),
+      this.options.cwd,
+      input,
+    );
     await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...content,
-      ...(selected?.kind === "skill"
-        ? {
-            skills: [{ id: selected.name }],
-            text: command?.[2] ?? `Use the ${selected.name} skill.`,
-          }
-        : {}),
       metadata: {
-        ...attachmentMetadata(withoutPrefix(attachments, cut)),
+        ...attachmentMetadata(attachments),
         ...(options?.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
         ...(output ? { paseoOutputSchema: output.schema } : {}),
       },
@@ -506,7 +478,12 @@ export class SessionTurns {
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
     if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
-    const { attachments, ...content } = buildPromptInput(prompt);
+    const { attachments, ...content } = await resolveTypedCommand(
+      this.options.client(),
+      this.options.cwd,
+      buildPromptInput(prompt),
+    );
+    if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
     await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...content,

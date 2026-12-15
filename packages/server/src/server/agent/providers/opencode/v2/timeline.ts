@@ -5,6 +5,7 @@ import {
 } from "../../provider-image-output.js";
 import type { SessionMessageAssistantTool } from "@opencode/client";
 import { readMessage } from "./attachments.js";
+import { typedWords } from "./commands.js";
 import { STRUCTURED_OUTPUT_TOOL } from "./structured-output.js";
 import type { SessionMessageInfo } from "@opencode/client";
 import type { AgentStreamEvent, AgentTimelineItem } from "../../../agent-sdk-types.js";
@@ -126,9 +127,11 @@ export class V2Timeline {
     if (this.content.has(message.id)) return;
     this.content.set(message.id, message.text);
     const clientMessageId = message.metadata?.paseoClientMessageId;
+    const shown = readMessage(message.text, message.metadata);
     push({
       type: "user_message",
-      ...readMessage(message.text, message.metadata),
+      ...shown,
+      text: typedWords(shown.text, message.skills),
       messageId: message.id,
       ...(this.includeClientMessageId && typeof clientMessageId === "string"
         ? { clientMessageId }

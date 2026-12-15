@@ -465,7 +465,7 @@ function useCommandSourceNames(input: {
 
 // A draft's agentId is a draft key the daemon does not know, so a draft lists
 // commands by its config only, and not at all until that config is complete.
-function resolveDraftCommandContext(draft: DraftCommandTarget | undefined) {
+export function resolveDraftCommandContext(draft: DraftCommandTarget | undefined) {
   const queryDraftConfig = resolveDraftQueryConfig(draft);
   const isDraftContext = draft !== undefined;
   return {

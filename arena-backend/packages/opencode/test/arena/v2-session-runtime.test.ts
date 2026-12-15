@@ -21,6 +21,7 @@ import { Location } from "@opencode/core/location"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Provider } from "@opencode/core/provider"
 import { Agent } from "@opencode/core/agent"
+import { Skill } from "@opencode/core/skill"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { Model } from "@opencode/schema/model"
@@ -78,6 +79,7 @@ const arenaLayer = AppNodeBuilder.build(
     SessionStore.node,
     InstructionEntry.node,
     CoreSession.node,
+    LocationServiceMap.node,
     sessionNode,
     promptNode,
   ]),
@@ -1207,6 +1209,63 @@ describe("Arena V2 native session storage", () => {
       // The app reads the code and lets the steer move into the thread instead of reporting a failure.
       expect(late).toMatchObject({ code: "arena_steer_delivered" })
       expect(yield* arena.deliverPending(session.id)).toBe(0)
+    }),
+  )
+
+  it.effect("loads a typed skill for both contestants' prompts and steers, and shows what the user typed", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const locations = yield* LocationServiceMap.Service
+      const prompt = yield* ArenaPrompt
+      const arena = yield* ArenaSession
+      const attachment = {
+        type: "text" as const,
+        text: "Uploaded file: a.txt",
+        metadata: { arenaAttachment: { label: "a.txt", kind: "file" } },
+      }
+      for (const side of ["a", "b"]) {
+        const location = Location.Ref.make({ directory: AbsolutePath.make(`/arena-skill-test/${side}`) })
+        // Keep the location open: its skills live as long as it does.
+        const services = yield* Layer.build(locations.get(location))
+        yield* Skill.Service.use((skills) =>
+          skills.transform((editor) =>
+            editor.add({
+              id: Skill.ID.make("tdd"),
+              name: Skill.Name.make("tdd"),
+              path: AbsolutePath.make("/arena-skill-test/tdd.md"),
+              content: "Write the test first.",
+            }),
+          ),
+        ).pipe(Effect.provide(services))
+        const session = yield* sessions.create({ location })
+        const parts = (text: string) => [{ type: "text" as const, text }, attachment]
+        yield* prompt.prompt({ sessionID: session.id, parts: parts("/tdd fix it"), noReply: true })
+        yield* prompt.steer({ sessionID: session.id, parts: [{ type: "text", text: "/tdd" }] })
+        yield* prompt.steer({ sessionID: session.id, parts: [{ type: "text", text: "/usr/bin/python fails" }] })
+
+        const inbox = (yield* sessions.inbox(session.id)).flatMap((item) => (item.type === "user" ? [item.payload] : []))
+        expect(inbox.map((payload) => payload.text)).toEqual([
+          "fix it\n\nUploaded file: a.txt",
+          "Use the tdd skill.",
+          "/usr/bin/python fails",
+        ])
+        expect(inbox.map((payload) => payload.skills?.map((skill) => skill.id))).toEqual([["tdd"], ["tdd"], undefined])
+        expect(inbox[0]?.skills?.[0]?.text).toContain("Write the test first.")
+
+        const queued = yield* arena.pending({ sessionID: session.id })
+        const shown = queued.map((entry) => entry.parts.map((part) => (part.type === "text" ? part.text : part.type)))
+        expect(shown).toEqual([["/tdd fix it", "Uploaded file: a.txt"], ["/tdd"], ["/usr/bin/python fails"]])
+
+        // Writing a shown part back, as the vote's graft does, keeps the skill's name out of the stored text.
+        expect(yield* arena.deliverPending(session.id)).toBe(3)
+        const [first] = yield* arena.messages({ sessionID: session.id })
+        const part = first?.parts[0]
+        if (part?.type !== "text") throw new Error("typed words missing")
+        yield* arena.updatePart({ ...part, text: "/tdd fix that" })
+        const [stored] = yield* arena.canonicalMessages(session.id)
+        expect(stored).toMatchObject({ text: "fix that\n\nUploaded file: a.txt", skills: [{ id: "tdd" }] })
+        expect((yield* arena.messages({ sessionID: session.id }))[0]?.parts[0]).toMatchObject({ text: "/tdd fix that" })
+      }
     }),
   )
 

@@ -40,7 +40,8 @@ const MOCK_LOAD_TEST_COMMAND: AgentSlashCommand = {
   name: "mock",
   description: "Reply without starting a turn",
   argumentHint: "handled-command",
-  kind: "command",
+  // The app blocks every other kind.
+  kind: "skill",
 };
 export const MOCK_LOAD_TEST_HANDLED_COMMAND = `/${MOCK_LOAD_TEST_COMMAND.name} ${MOCK_LOAD_TEST_COMMAND.argumentHint}`;
 const MOCK_LOAD_TEST_MODE_ID = "load-test";
