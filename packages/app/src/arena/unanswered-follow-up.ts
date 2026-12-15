@@ -26,7 +26,10 @@ export function recoverBattleReplyDrafts(
   draftKey: string,
   history: readonly ReplyTurn[],
   current?: ReplyTurn,
+  hasQueuedFollowUp = false,
 ) {
+  // A queued next battle owns the empty composer until it starts or restores its failed prompt.
+  if (hasQueuedFollowUp) return;
   const store = useDraftStore.getState();
   const keep = new Set<string>();
   const turns = current ? [...history.filter((turn) => turn.id !== current.id), current] : history;

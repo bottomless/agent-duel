@@ -1,3 +1,4 @@
+import { RetainedPanelActivity } from "@/components/retained-panel";
 /**
  * @vitest-environment jsdom
  */
@@ -650,9 +651,9 @@ describe("ArenaDecisionBar spending limit", () => {
   ] as const)(
     "opens once voting is ready for %s and keeps the bottom notice after dismissal",
     (limit, message) => {
-      const liveStream = (unlimitedID: string | undefined) => ({
+      const liveStream = (turn: ArenaSnapshot["turn"]) => ({
         listen: () => () => {},
-        getUnlimitedTurnID: () => unlimitedID,
+        getLiveTurn: () => turn,
       });
       const renderBar = (
         state: Turn["state"],
@@ -660,6 +661,7 @@ describe("ArenaDecisionBar spending limit", () => {
         id: string = limit,
         limited = true,
         live = true,
+        active = true,
       ) => {
         const snapshot = awaitingVote([], {
           id,
@@ -668,32 +670,37 @@ describe("ArenaDecisionBar spending limit", () => {
           canDiscardBattle: false,
           spendingLimit: limited ? limit : undefined,
         });
-        const subscription = live ? liveStream(limited ? undefined : id) : null;
+        const subscription = live ? liveStream(snapshot.turn) : null;
         return (
-          <PaneFocusProvider
-            value={createPaneFocusContextValue({
-              isWorkspaceFocused: true,
-              isPaneFocused: focused,
-            })}
-          >
-            <LiveBattleLimitDialog
-              subscription={subscription}
-              serverId="server"
-              turn={snapshot.turn}
-            />
-            <ArenaDecisionBar
-              serverId="server"
-              agentId="agent"
-              snapshot={snapshot}
-              onHeightChange={noop}
-            />
-          </PaneFocusProvider>
+          <RetainedPanelActivity active={active}>
+            <PaneFocusProvider
+              value={createPaneFocusContextValue({
+                isWorkspaceFocused: true,
+                isPaneFocused: focused,
+              })}
+            >
+              <LiveBattleLimitDialog
+                subscription={subscription}
+                serverId="server"
+                turn={snapshot.turn}
+              />
+              <ArenaDecisionBar
+                serverId="server"
+                agentId="agent"
+                snapshot={snapshot}
+                onHeightChange={noop}
+              />
+            </PaneFocusProvider>
+          </RetainedPanelActivity>
         );
       };
       const view = render(renderBar("running", true, limit, false));
       view.rerender(renderBar("running"));
       expect(view.getByRole("alert").textContent).toBe(message);
       expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      view.rerender(renderBar("running", false, limit, true, false, false));
+      view.rerender(renderBar("running", true, limit, true, false));
+      view.rerender(renderBar("running"));
       view.rerender(renderBar("finalizing", false));
       expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
       view.rerender(renderBar("awaiting_vote"));
@@ -709,6 +716,13 @@ describe("ArenaDecisionBar spending limit", () => {
       // On reactivation the query can still show an unlimited snapshot from the closed stream.
       reopened.rerender(renderBar("running", true, limit + "-next", false, false));
       reopened.rerender(renderBar("awaiting_stop_resolution", true, limit + "-next"));
+      expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+      const parked = limit + "-parked";
+      reopened.rerender(renderBar("running", true, parked, false));
+      reopened.rerender(renderBar("running", true, parked));
+      reopened.rerender(renderBar("running", false, parked, true, false, false));
+      reopened.rerender(renderBar("running", true, parked, true, false));
+      reopened.rerender(renderBar("awaiting_vote", true, parked));
       expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
     },
   );

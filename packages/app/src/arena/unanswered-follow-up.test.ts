@@ -1,5 +1,11 @@
 import { beforeEach, expect, it } from "vitest";
 import type { UserComposerAttachment } from "@/attachments/types";
+import {
+  editQueuedComposerMessage,
+  sendQueuedComposerMessageNow,
+  type QueueWriter,
+  type QueuedComposerMessage,
+} from "@/composer/actions";
 import { submitAgentInput } from "@/composer/submit";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
@@ -86,3 +92,46 @@ it.each(["success", "failure"])(
     });
   },
 );
+
+it("keeps the unanswered reply pending until a failed queued battle returns its own draft", async () => {
+  const queued = { id: "queued", text: "Start another battle", arenaFollowUp: "battle" } as const;
+  let messages = new Map<string, QueuedComposerMessage[]>([
+    ["agent", [{ ...queued, attachments: [file] }]],
+  ]);
+  const queue: QueueWriter = {
+    read: (id) => messages.get(id) ?? [],
+    write: (update) => {
+      messages = update(messages);
+    },
+  };
+  const options = { agentId: "agent", messageId: queued.id, queue };
+  const attemptRecovery = () =>
+    recoverBattleReplyDrafts(
+      draftKey,
+      [],
+      turn,
+      queue.read("agent").some((row) => Boolean(row.arenaFollowUp)),
+    );
+  rememberReplyAttachments(draftKey, turn, "a", [file]);
+  const start = Promise.withResolvers<void>();
+  const send = sendQueuedComposerMessageNow({
+    ...options,
+    retainWhileSubmitting: true,
+    submitMessage: () => start.promise,
+  });
+  attemptRecovery();
+  expect(store().getDraftInput(draftKey)).toBeUndefined();
+  start.reject(new Error("offline"));
+  expect(await send).toEqual({ status: "failed", errorMessage: "offline" });
+  const draft = editQueuedComposerMessage(options);
+  if (!draft) throw new Error("Missing queued battle");
+  store().saveDraftInput({ draftKey, draft });
+  attemptRecovery();
+  expect(store().getDraftInput(draftKey)).toEqual({ text: queued.text, attachments: [file] });
+  store().clearDraftInput({ draftKey });
+  attemptRecovery();
+  expect(store().getDraftInput(draftKey)).toEqual({
+    text: "Check this\n\nCheck this",
+    attachments: [file],
+  });
+});

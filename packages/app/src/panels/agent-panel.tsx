@@ -2900,6 +2900,13 @@ function ActiveAgentComposer({
     () => deriveArenaReplyState(arenaSession.data, t),
     [arenaSession.data, t],
   );
+  const queuedArenaFollowUp = useSessionStore(
+    (state) =>
+      state.sessions[serverId]?.queuedMessages
+        .get(agentId)
+        ?.find((message) => message.arenaFollowUp !== undefined) ?? null,
+  );
+
   const chatDraftKey = buildDraftStoreKey({ serverId, agentId });
   const sendingDraft = useDraftStore((state) => Boolean(state.submittingDrafts[chatDraftKey]));
   const { flushText } = agentInputDraft;
@@ -2908,12 +2915,13 @@ function ActiveAgentComposer({
   useEffect(() => {
     if (!history || !draftHydrated || sendingDraft) return;
     flushText();
-    recoverBattleReplyDrafts(chatDraftKey, history, turn);
+    recoverBattleReplyDrafts(chatDraftKey, history, turn, Boolean(queuedArenaFollowUp));
   }, [
     chatDraftKey,
     history,
     turn,
     draftHydrated,
+    queuedArenaFollowUp,
     sendingDraft,
     composerIsEmpty,
     agentInputDraft.attachments.length,
@@ -2940,13 +2948,6 @@ function ActiveAgentComposer({
     }
     agentInputDraft.replaceText(ARENA_CONFLICT_RESOLUTION_PROMPT);
   }, [agentInputDraft, conflictResolutionTurnID]);
-  const queuedArenaFollowUp = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.queuedMessages
-        .get(agentId)
-        ?.find((message) => message.arenaFollowUp !== undefined) ?? null,
-  );
-
   const attemptedArenaFollowUps = useRef(new Set<string>());
   const submitBattleReply = useCallback(
     async (actionId: string, payload: MessagePayload) => {

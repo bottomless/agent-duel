@@ -746,6 +746,9 @@ function BattleSpendingLimitDialog({ battleKey, message }: { battleKey: string; 
 
 const noSubscription = () => () => {};
 const noTurn = () => undefined;
+function isLimitVoteReady(turn: NonNullable<ArenaSnapshot["turn"]>) {
+  return turn.state === "awaiting_vote" || turn.state === "awaiting_stop_resolution";
+}
 
 /** Mounted across composer/bar swaps, so only a limit reached while viewing this battle opens a dialog. */
 export function LiveBattleLimitDialog({
@@ -755,38 +758,57 @@ export function LiveBattleLimitDialog({
 }: {
   serverId: string;
   turn: ArenaSnapshot["turn"];
-  subscription: Pick<ArenaSubscription, "listen" | "getUnlimitedTurnID"> | null;
+  subscription: Pick<ArenaSubscription, "listen" | "getLiveTurn"> | null;
 }) {
   const { t } = useTranslation();
   const { isInteractive } = usePaneFocus();
   const key = turn && JSON.stringify([serverId, turn.id]);
   const active = useRetainedPanelActive();
-  const unlimitedTurnID = useSyncExternalStore(
+  const liveTurn = useSyncExternalStore(
     subscription?.listen ?? noSubscription,
-    subscription?.getUnlimitedTurnID ?? noTurn,
+    subscription?.getLiveTurn ?? noTurn,
     noTurn,
   );
   const baseline = useRef<string | undefined>(undefined);
   const [witnessed, setWitnessed] = useState<string>();
+  const parkedWitness = useRef<string | undefined>(undefined);
   const limit = turn?.spendingLimit;
   useLayoutEffect(() => {
-    if (!active || !isInteractive || !key) {
+    if (!active) {
+      if (witnessed) parkedWitness.current = witnessed;
+      setWitnessed(undefined);
       baseline.current = undefined;
-      if (!active) setWitnessed(undefined);
-    } else if (limit) {
+      return;
+    }
+    // A retained tab can return with a cached running turn after voting has already opened.
+    // Resume a previously witnessed limit only if this subscription still sees it settling.
+    if (parkedWitness.current && liveTurn) {
+      const parked = parkedWitness.current;
+      parkedWitness.current = undefined;
+      if (
+        parked === JSON.stringify([serverId, liveTurn.id]) &&
+        liveTurn.spendingLimit &&
+        !liveTurn.resolution &&
+        !isLimitVoteReady(liveTurn)
+      )
+        setWitnessed(parked);
+    }
+    if (!isInteractive || !key) baseline.current = undefined;
+    else if (limit) {
       if (baseline.current === key) setWitnessed(key);
       baseline.current = undefined;
-    } else if (unlimitedTurnID === turn?.id) {
+    } else if (liveTurn?.id === turn?.id && !liveTurn?.spendingLimit) {
       baseline.current = key;
     }
-  }, [active, isInteractive, key, limit, turn?.id, unlimitedTurnID]);
+  }, [active, isInteractive, key, limit, turn?.id, liveTurn, serverId, witnessed]);
   if (
+    !active ||
     !isInteractive ||
     !key ||
     key !== witnessed ||
     !limit ||
     turn?.resolution ||
-    (turn.state !== "awaiting_vote" && turn.state !== "awaiting_stop_resolution")
+    !isLimitVoteReady(turn)
   )
     return null;
   return (
