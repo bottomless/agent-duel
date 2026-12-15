@@ -4,7 +4,11 @@ import { getIsElectronRuntimeMac } from "@/constants/layout";
 import { useAggregatedAgents } from "./use-aggregated-agents";
 import { getDesktopHost } from "@/desktop/host";
 import { useSessionStore } from "@/stores/session-store";
-import { useArenaActivityStore, createArenaDockBadgeSelector } from "@/arena/activity-store";
+import {
+  useArenaActivityStore,
+  createArenaDockBadgeSelector,
+  isArenaActivityInterruptible,
+} from "@/arena/activity-store";
 import { arenaActivityStatus } from "@getpaseo/protocol/arena/activity";
 import { isNative } from "@/constants/platform";
 
@@ -25,6 +29,21 @@ const FAVICON_IMAGES: Record<ColorScheme, Record<FaviconStatus, { uri: string } 
   },
 };
 /* eslint-enable @typescript-eslint/no-require-imports */
+
+type ArenaHosts = ReturnType<typeof useArenaActivityStore.getState>["hosts"];
+
+function arenaActivities(arenaHosts: ArenaHosts) {
+  return Object.values(arenaHosts).flatMap((host) => Array.from(host.values()));
+}
+
+/** Whether quitting would interrupt anything: an agent working, or a battle. */
+function deriveRunningWork(
+  agents: ReturnType<typeof useAggregatedAgents>["agents"],
+  arenaHosts: ArenaHosts,
+): boolean {
+  if (agents.some((agent) => agent.status === "running")) return true;
+  return arenaActivities(arenaHosts).some(isArenaActivityInterruptible);
+}
 
 function deriveFaviconStatus(
   agents: ReturnType<typeof useAggregatedAgents>["agents"],
@@ -80,6 +99,17 @@ function getSystemColorScheme(): ColorScheme {
   return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
 }
 
+// Quit asks before stopping the daemon while this is true (`running-work.ts` in desktop).
+async function reportRunningWork(running: boolean) {
+  const desktopWindow = getDesktopHost()?.window?.getCurrentWindow?.();
+  if (!desktopWindow || typeof desktopWindow.setRunningWork !== "function") return;
+  try {
+    await desktopWindow.setRunningWork(running);
+  } catch (error) {
+    console.warn("[useFaviconStatus] Failed to report running work", error);
+  }
+}
+
 async function updateMacDockBadge(entries: Record<string, string>) {
   if (isNative || !getIsElectronRuntimeMac()) return;
 
@@ -122,7 +152,7 @@ export function useFaviconStatus() {
     if (isNative) return;
 
     let status = deriveFaviconStatus(agents);
-    const activities = Object.values(arenaHosts).flatMap((host) => Array.from(host.values()));
+    const activities = arenaActivities(arenaHosts);
     if (activities.some((activity) => arenaActivityStatus(activity).bucket === "running"))
       status = "running";
     else if (activities.some((activity) => activity.requiresDecision)) status = "attention";
@@ -132,4 +162,10 @@ export function useFaviconStatus() {
   useEffect(() => {
     void updateMacDockBadge(dockBadgeEntries);
   }, [dockBadgeEntries]);
+
+  const runningWork = useMemo(() => deriveRunningWork(agents, arenaHosts), [agents, arenaHosts]);
+  useEffect(() => {
+    if (isNative) return;
+    void reportRunningWork(runningWork);
+  }, [runningWork]);
 }

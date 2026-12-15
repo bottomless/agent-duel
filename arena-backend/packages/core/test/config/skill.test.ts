@@ -459,7 +459,15 @@ describe("ConfigSkillPlugin.Plugin", () => {
             await fs.mkdir(path.join(source, "deploy"), { recursive: true })
             await write(source, "deploy", "Deploy")
           })
-          yield* emitAndWait({ type: "create", path: source })
+          // The new watch is listed once its native subscription starts, a moment before its stream listens, so an event
+          // emitted in between is dropped. The rescan that adds the watch can also find the directory and load the skill
+          // by itself, before emitAndWait would subscribe. Wait for the skill, emitting again while it is missing.
+          const deadline = Date.now() + 10_000
+          while (!(yield* skill.list()).some((item) => item.id === Skill.ID.make("deploy"))) {
+            if (Date.now() > deadline) return yield* Effect.die(new Error("the deploy skill was never loaded"))
+            yield* watcher.emit({ type: "create", path: source })
+            yield* Effect.sleep("200 millis")
+          }
           expect((yield* skill.list()).map((item) => item.id)).toEqual([Skill.ID.make("deploy")])
         }),
       ),

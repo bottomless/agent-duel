@@ -22,6 +22,7 @@ import { AbsolutePath } from "@opencode/core/schema"
 import { Database } from "../../src/database/database"
 import { Bus } from "../../src/bus"
 import { tempGlobalLayer } from "../fixture/global"
+import { Watcher } from "@opencode/core/filesystem/watcher"
 import { offlineModels } from "../fixture/models"
 import { tmpdirScoped } from "../fixture/tmpdir"
 import { advance, drain } from "../lib/clock"
@@ -67,6 +68,7 @@ const instances = Layer.effect(
     const bindings: LayerNode.Replacements = [
       Global.node.replace(tempGlobalLayer),
       offlineModels,
+      Watcher.node.replace(Watcher.configured({ enabled: false })),
       ConfigPluginSource.node.replace(sourceLayer),
       Npm.node.replace(
         Layer.succeed(
@@ -317,6 +319,25 @@ describe("PluginSupervisor", () => {
       ),
     )
   }
+
+  // Agent Duel vendor patch: the Google AI plan provider is not registered (see plugin/internal.ts).
+  it.effect("does not register the Google AI plan provider", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const locations = yield* LocationServiceMap.Service
+      const inventory = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        return yield* plugins.list()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      const status = (id: string) => inventory.find((plugin) => plugin.id === id)?.state.status
+      expect(status("opencode.provider.google-ai-plan")).toBeUndefined()
+      expect(status("opencode.provider.google.vertex")).toBe("active")
+    }),
+  )
 
   // Agent Duel vendor patch: a project's opencode.json can come from a contestant's winning edit. Arena registers its
   // engine (contestant restrictions, Arena models) and web search through the SDK; compaction keeps background

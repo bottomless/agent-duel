@@ -105,6 +105,7 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
+import { labeledPromptAttachment, type LabeledPromptAttachment } from "./prompt-attachments.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -165,6 +166,18 @@ function submittedPromptImages(
   }
   return prompt.flatMap((block) =>
     block.type === "image" ? [{ mimeType: block.mimeType, data: block.data }] : [],
+  );
+}
+
+/** The attachments a submitted prompt carried, by label, so a reload shows them too. */
+function submittedPromptAttachments(prompt: AgentPromptInput): LabeledPromptAttachment[] {
+  if (typeof prompt === "string") {
+    return [];
+  }
+  return prompt.flatMap((block) =>
+    block.type === "image" || (block.type === "text" && !("mimeType" in block))
+      ? []
+      : [labeledPromptAttachment(block)],
   );
 }
 
@@ -1300,6 +1313,18 @@ export class AgentManager {
     for (const client of this.clients.values()) {
       const result = await client.writeGitMetadata?.(cwd, request, signal);
       if (result) return result;
+    }
+    return null;
+  }
+
+  /**
+   * The cloud sync client that syncs a project's folder, through the first provider that can tell.
+   * Rejects when that provider could not be asked, such as an engine that cannot start before the
+   * user signs in, so the caller asks again rather than remember "not synced".
+   */
+  async getCloudSyncProvider(cwd: string): Promise<string | null> {
+    for (const client of this.clients.values()) {
+      if (client.getCloudSyncProvider) return await client.getCloudSyncProvider(cwd);
     }
     return null;
   }
@@ -5954,10 +5979,12 @@ export class AgentManager {
     options?: { messageId?: string; providerMessageId?: string; turnId?: string },
   ): void {
     const images = submittedPromptImages(prompt);
+    const labeledAttachments = submittedPromptAttachments(prompt);
     const items = projectAgentMessages({
       type: "user_message",
       text: submittedPromptText(prompt),
       ...(images.length > 0 ? { images } : {}),
+      ...(labeledAttachments.length > 0 ? { labeledAttachments } : {}),
       clientMessageId,
       ...(options?.messageId ? { messageId: options.messageId } : {}),
     });

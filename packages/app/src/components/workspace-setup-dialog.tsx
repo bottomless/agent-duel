@@ -46,6 +46,7 @@ import {
   arenaDraftPreferenceKey,
   type ArenaThinkingLevel,
 } from "@/arena/constants";
+import { startArenaTurn } from "@/arena/start";
 import { arenaComposerMaxImages } from "@/arena/composer-state";
 import { copyArenaPreferences, useArenaPreferences } from "@/arena/preferences";
 import { markArenaBattleHandoff } from "@/arena/battle-handoff";
@@ -369,7 +370,7 @@ export function WorkspaceSetupDialog() {
         if (arenaPreferences.battleMode) {
           const connectedClient = withConnectedClient();
           const snapshot = await connectedClient.arenaResolve(agent.id);
-          const started = await connectedClient.arenaStart(agent.id, snapshot.chat.id, text, {
+          const started = await startArenaTurn(connectedClient, agent.id, snapshot.chat.id, text, {
             ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
             ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
           });

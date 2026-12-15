@@ -118,6 +118,7 @@ export interface DesktopWindowBridge {
     handler: (event: TEvent) => void,
   ) => Promise<() => void> | (() => void);
   setBadgeEntries?: (entries: Record<string, string>) => Promise<void>;
+  setRunningWork?: (running: boolean) => Promise<void>;
   onDragDropEvent?: <TEvent = unknown>(
     handler: (event: TEvent) => void,
   ) => Promise<() => void> | (() => void);
@@ -184,6 +185,10 @@ export interface DesktopHostBridge {
   notification?: DesktopNotificationBridge;
   accounts?: DesktopAccountsBridge;
   byok?: DesktopByokBridge;
+  /** A desktop build's optional native module. `call` answers null where the build has none. */
+  extension?: {
+    call(request: string): Promise<string | null>;
+  };
   opener?: DesktopOpenerBridge;
   editor?: DesktopEditorBridge;
   webUtils?: DesktopWebUtilsBridge;

@@ -1,7 +1,7 @@
 import { chmod, cp, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "fs/promises"
 import path from "path"
 import { cloneTree } from "../util/copy-tree"
-import { renameRetrying } from "../util/rename-retry"
+import { renameRetrying, transientCopyError } from "../util/rename-retry"
 
 export type CopyGitStateInput = {
   /** Canonical common git directory, absolute. */
@@ -15,7 +15,14 @@ export type CopyGitStateInput = {
   readonly excludeRefPrefixes?: readonly string[]
   /** Override the clone for filesystems without copy-on-write support in tests. */
   readonly clone?: typeof cloneTree
+  /** How many times the copy is tried; see `copyGitState`. */
+  readonly attempts?: number
+  /** The wait before the second attempt, growing by as much before each later one. */
+  readonly retryDelayMs?: number
 }
+
+const COPY_ATTEMPTS = 5
+const COPY_RETRY_DELAY_MS = 200
 
 /**
  * True for a top-level git directory entry that must not reach a host copy: the
@@ -41,6 +48,70 @@ export function isExcludedGitEntry(name: string) {
 }
 
 /**
+ * Loose objects at which a checkout's objects are packed. Battle results reach the checkout
+ * through small fetches, which git keeps loose, and a host copy copies every loose object as a file
+ * of its own: 6,000 of them took 1.5 s a copy on Windows, the same objects in one pack 65 ms. The
+ * auto maintenance that each of those fetches starts left all 6,000 loose.
+ */
+export const LOOSE_OBJECT_LIMIT = 1024
+
+/**
+ * The repack for `LOOSE_OBJECT_LIMIT`. A geometric repack packs every loose object, reachable or
+ * not, rolls the smaller packs up with them, and then deletes only what the new pack holds. Nothing
+ * is pruned, so an object the engine wrote without a ref, or one the developer's stash dropped,
+ * stays. `-l` leaves out the packs a checkout borrows through `objects/info/alternates`, as
+ * `git gc` does; without it a checkout cloned with `--reference` gets copies of its mirror's packs.
+ * Deleting a pack that a multi-pack-index covers deletes the index too, so one that exists is
+ * written again. Two threads and no bitmap keep it a background job on the developer's machine.
+ */
+export async function packLooseObjectsArgs(gitDir: string) {
+  const midx = await stat(path.join(gitDir, "objects", "pack", "multi-pack-index")).then(
+    () => true,
+    () => false,
+  )
+  return [
+    ...["-c", "pack.threads=2", "-c", "pack.windowMemory=64m"],
+    ...["repack", "-d", "-l", "-q", "-n", "--geometric=2", "--no-write-bitmap-index"],
+    ...(midx ? ["--write-midx"] : []),
+  ]
+}
+
+/**
+ * Temporary pack files in a git directory older than a day. A repack killed with the engine on
+ * Windows leaves its partial pack behind, which every host copy would then carry; git itself waits
+ * two weeks to prune one.
+ */
+export async function staleTemporaryPacks(gitDir: string) {
+  const directory = path.join(gitDir, "objects", "pack")
+  const cutoff = Date.now() - 24 * 60 * 60 * 1000
+  const names = (await readdir(directory).catch(() => [])).filter((name) => name.startsWith("tmp_"))
+  const stale = await Promise.all(
+    names.map((name) =>
+      stat(path.join(directory, name)).then(
+        (info) => (info.mtimeMs < cutoff ? path.join(directory, name) : undefined),
+        () => undefined,
+      ),
+    ),
+  )
+  return stale.filter((file): file is string => file !== undefined)
+}
+
+/** The loose objects in a git directory, counted without starting git. */
+export async function countLooseObjects(gitDir: string) {
+  const objects = path.join(gitDir, "objects")
+  const fanout = (await readdir(objects).catch(() => [])).filter((name) => /^[0-9a-f]{2}$/.test(name))
+  const counts = await Promise.all(
+    fanout.map((name) =>
+      readdir(path.join(objects, name)).then(
+        (entries) => entries.filter((entry) => /^[0-9a-f]{38}$|^[0-9a-f]{62}$/.test(entry)).length,
+        () => 0,
+      ),
+    ),
+  )
+  return counts.reduce((sum, count) => sum + count, 0)
+}
+
+/**
  * Copy a git directory into a new bare repository.
  *
  * The copy is what makes a contestant behave like the developer's checkout: the same
@@ -51,8 +122,27 @@ export function isExcludedGitEntry(name: string) {
  * directory still holds hundreds of refs and logs, and copying them file by file cost
  * 0.6-1.1 s a side on a 320 MB Next.js checkout against 0.2 s for the clone. Where that clone
  * is not a faithful copy, only `objects` is cloned and the rest copied through the filter.
+ *
+ * The source is a live git directory. A ref `git pack-refs` folds in, or a loose object a repack
+ * removes, can go between the listing and the read, and on Windows an antivirus or an editor can
+ * hold a file open without sharing it; robocopy then gives up on the file and `cp` fails with
+ * ENOENT or EBUSY. Either ended the battle. Each attempt starts again from an empty `.partial`,
+ * so the copy is run again for about two seconds before the error stands.
  */
 export async function copyGitState(input: CopyGitStateInput) {
+  const attempts = input.attempts ?? COPY_ATTEMPTS
+  const delayMs = input.retryDelayMs ?? COPY_RETRY_DELAY_MS
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await copyGitStateOnce(input)
+    } catch (error) {
+      if (attempt >= attempts || !transientCopyError(error)) throw error
+      await new Promise((resolve) => setTimeout(resolve, delayMs * attempt))
+    }
+  }
+}
+
+async function copyGitStateOnce(input: CopyGitStateInput) {
   const partial = `${input.target}.partial`
   const clone = input.clone ?? cloneTree
   await rm(partial, { recursive: true, force: true })

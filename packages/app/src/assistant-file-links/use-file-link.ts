@@ -89,6 +89,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
         target: resolution.target,
         workspaceRoot,
         getDirectorySuggestions: context.getDirectorySuggestions,
+        includeDirectories: true,
       });
     },
     enabled: false,
@@ -122,6 +123,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
           target: resolution.target,
           workspaceRoot,
           getDirectorySuggestions: context.getDirectorySuggestions,
+          includeDirectories: true,
         }),
       retry: 0,
       staleTime: Infinity,
@@ -210,6 +212,7 @@ function openAssistantFileLink(input: {
             target: capturedResolution.target,
             workspaceRoot: capturedConfig.workspaceRoot,
             getDirectorySuggestions: input.context.getDirectorySuggestions,
+            includeDirectories: true,
           }),
         retry: 0,
         staleTime: Infinity,

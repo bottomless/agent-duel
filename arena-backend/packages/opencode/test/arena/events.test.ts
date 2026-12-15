@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "async_hooks"
 import { describe, expect, test } from "bun:test"
 import { GlobalBus } from "@/bus/global"
 import { Recorder } from "@/arena/events"
@@ -161,6 +162,47 @@ describe("ArenaEvents", () => {
     recorder.close()
 
     expect(flushed).toBe(true)
+  })
+
+  test("does not keep the publisher's async context while its event waits in the queue", async () => {
+    const recorder = new Recorder(store({}))
+    const binding = {
+      turnID: "context-turn",
+      runID: "context-run",
+      rootSessionID: "context-session",
+      directory: "context-directory",
+      assignment: {
+        runID: "context-run",
+        rootSessionID: "context-session",
+        scopeID: "context-turn",
+        assignmentID: "context-assignment",
+        telemetry: true,
+      },
+    }
+    recorder.byDirectory.set(binding.directory, binding)
+    const behind = Promise.withResolvers<void>()
+    recorder.queues.set(binding.turnID, behind.promise)
+    const request = new AsyncLocalStorage<{ messages: string[] }>()
+    const published = (() => {
+      const context = { messages: ["x".repeat(100_000)] }
+      request.run(context, () =>
+        GlobalBus.emit("event", {
+          directory: binding.directory,
+          payload: { type: "session.status", properties: { sessionID: binding.rootSessionID } },
+        }),
+      )
+      return new WeakRef(context)
+    })()
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      Bun.gc(true)
+      expect(published.deref()).toBeUndefined()
+    } finally {
+      behind.resolve()
+      await recorder.queues.get(binding.turnID)
+      recorder.unregister(binding.runID)
+      recorder.close()
+    }
   })
 
   test("persists the next event as a gap and makes flush observe a failed write", async () => {

@@ -80,6 +80,7 @@ import { buildWorkspaceArchiveRedirectRoute } from "@/utils/workspace-archive-na
 import {
   firstAgentCreationFailed,
   hasDraftBattle,
+  readAdmittedFirstBattle,
   resolveFirstBattle,
   returnFailedFirstSendToNewChat,
   startFirstBattle,
@@ -95,7 +96,7 @@ import {
 } from "@/composer/draft/late-first-battle";
 import { openWorkspaceSidePanelTab } from "@/workspace/side-panel-command";
 import { noticeAccountSessionRejection } from "@/accounts/session-rejected";
-import { neutralBattleStartError } from "@/arena/battle-start-error";
+import { neutralBattleStartError } from "@/arena/request-error";
 import { forgetLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
 function presentBattleStartError(error: unknown): unknown {
@@ -232,7 +233,7 @@ async function startDraftBattle(input: {
       return;
     }
     const started = admitted
-      ? snapshot
+      ? await readAdmittedFirstBattle({ client, agentId, resolved: snapshot })
       : await startFirstBattle({
           client,
           agentId,

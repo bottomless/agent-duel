@@ -15,6 +15,10 @@ import {
   sessionShellPids,
   persistedProxyRoutes,
   reportMissingTool,
+  processTableSnapshot,
+  sameServices,
+  sharedProcessTable,
+  SHARED_PROCESS_TABLE_MS,
   serviceOwnerID,
   stopOwnedServices,
   terminalOpenUnder,
@@ -605,4 +609,57 @@ test("warns once per missing tool and stays quiet about other spawn failures", (
   reportMissingTool("arena-test-denied-tool", Object.assign(new Error("spawn denied"), { code: "EACCES" }), warn)
   expect(warnings).toHaveLength(1)
   expect(warnings[0]).toContain("`arena-test-missing-tool` is not on PATH")
+})
+
+test("an unchanged discovery is the same services whatever times it stamped", () => {
+  const at = (iso: string) => new Date(iso)
+  const discovery = (time: Date, port = 43121) => [
+    {
+      kind: "environment" as const,
+      command: "Arena preview environment",
+      args: [],
+      env: { PASEO_PORT: "43121" },
+      relativeCwd: ".",
+      listeners: [{ port: 43121, alias: "PASEO_PORT" as const, verifiedAt: time }],
+      proxyRoutes: [{ hostname: "a.localhost", port: 43121, alias: "PASEO_PORT" as const, active: true }],
+      capturedAt: time,
+      verifiedAt: time,
+    },
+    {
+      kind: "owned_process" as const,
+      command: "npm",
+      args: ["run", "dev"],
+      env: {},
+      relativeCwd: ".",
+      processGroupID: 7,
+      listeners: [{ port, verifiedAt: time }],
+      proxyRoutes: [],
+      capturedAt: time,
+      verifiedAt: time,
+    },
+  ]
+  // What the Store hands back: the same document after a JSON round trip.
+  const stored = JSON.parse(JSON.stringify(discovery(at("2026-12-05T10:00:00.000Z"))))
+  expect(sameServices(discovery(at("2026-12-05T19:24:00.000Z")), stored)).toBe(true)
+  expect(sameServices(discovery(at("2026-12-05T19:24:00.000Z"), 43122), stored)).toBe(false)
+  const inactive = discovery(at("2026-12-05T10:00:00.000Z"))
+  inactive[0]!.proxyRoutes[0]!.active = false
+  expect(sameServices(inactive, stored)).toBe(false)
+  expect(sameServices([], undefined)).toBe(false)
+  expect(sameServices(undefined, undefined)).toBe(true)
+})
+
+test("a process table snapshot reads the table once for every question asked of it", async () => {
+  const snapshot = processTableSnapshot()
+  const first = await snapshot.listProcesses!()
+  expect(await snapshot.listProcesses!()).toBe(first)
+  expect(snapshot.stopProcessGroup).toBeUndefined()
+  expect(snapshot.pauseProcessGroup).toBeUndefined()
+})
+
+test("periodic discovery shares one process table snapshot within its window", () => {
+  const now = Date.now() + 10_000_000
+  const shared = sharedProcessTable(now)
+  expect(sharedProcessTable(now + SHARED_PROCESS_TABLE_MS - 1)).toBe(shared)
+  expect(sharedProcessTable(now + SHARED_PROCESS_TABLE_MS)).not.toBe(shared)
 })

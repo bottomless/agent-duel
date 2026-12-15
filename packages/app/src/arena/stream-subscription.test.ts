@@ -1,8 +1,18 @@
 import type { ArenaDatabaseUpgrade } from "@getpaseo/protocol/arena-upgrade";
+import { QueryClient } from "@tanstack/react-query";
 import { describe, expect, it, vi } from "vitest";
-import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
-import { ArenaStreamPacketSchema, type ArenaStreamPacket } from "@getpaseo/protocol/arena/stream";
-import { ArenaSubscription, type ArenaStreamClient } from "./stream-subscription";
+import { ArenaSnapshotSchema, type ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import {
+  ArenaStreamPacketSchema,
+  applyArenaChanges,
+  type ArenaStreamPacket,
+} from "@getpaseo/protocol/arena/stream";
+import {
+  ArenaSubscription,
+  arenaSubscription,
+  showRetriedSummary,
+  type ArenaStreamClient,
+} from "./stream-subscription";
 import { ArenaChatTooLargeError } from "./chat-too-large";
 import { ArenaLoopbackRequiredError } from "./loopback-required";
 import { arenaRunStatusLabel } from "./run-stats";
@@ -206,6 +216,7 @@ describe("Arena UI subscription", () => {
         sequence: 2,
         frame: { kind: "changes", changes: [{ kind: "state", snapshot: fresh }] },
       });
+      await vi.advanceTimersByTimeAsync(100);
       expect(arenaRunStatusLabel(states.at(-1)!.runs[0]!, Date.now())).toBe("Working");
       client.isConnected = false;
       client.connection?.({ status: "disconnected" });
@@ -389,25 +400,31 @@ describe("Arena UI subscription", () => {
   });
 
   it("shares ownership and keeps the connection until the last consumer leaves", async () => {
-    const client = new Client();
-    const received: unknown[] = [];
-    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
-      received.push(state),
-    );
-    const a = stream.retain();
-    const b = stream.retain();
-    await Promise.resolve();
-    expect(client.subscriptions).toHaveLength(1);
-    client.emit(baseline());
-    a();
-    expect(client.unsubscriptions).toHaveLength(0);
-    client.emit({ generation: "g", sequence: 2, frame: { kind: "changes", changes: [] } });
-    expect(received).toHaveLength(2);
-    b();
-    await Promise.resolve();
-    expect(client.unsubscriptions).toHaveLength(1);
-    expect(client.listener).toBeUndefined();
-    expect(client.connection).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      const client = new Client();
+      const received: unknown[] = [];
+      const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+        received.push(state),
+      );
+      const a = stream.retain();
+      const b = stream.retain();
+      await Promise.resolve();
+      expect(client.subscriptions).toHaveLength(1);
+      client.emit(baseline());
+      a();
+      expect(client.unsubscriptions).toHaveLength(0);
+      client.emit({ generation: "g", sequence: 2, frame: { kind: "changes", changes: [] } });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(received).toHaveLength(2);
+      b();
+      await Promise.resolve();
+      expect(client.unsubscriptions).toHaveLength(1);
+      expect(client.listener).toBeUndefined();
+      expect(client.connection).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it("ignores duplicates and reopens after a gap without clearing content", async () => {
     const client = new Client();
@@ -455,6 +472,213 @@ describe("Arena UI subscription", () => {
   });
 });
 
+describe("Arena stream publishing", () => {
+  /** Ten state changes after the baseline, as the engine sends them while a render runs. */
+  function burst() {
+    return Array.from({ length: 10 }, (_, index) => {
+      const state = snapshot();
+      state.chat.canonicalSHA = `sha-${index + 2}`;
+      return {
+        generation: "g",
+        sequence: index + 2,
+        frame: { kind: "changes" as const, changes: [{ kind: "state" as const, snapshot: state }] },
+      };
+    });
+  }
+
+  it("draws a burst of changes once and still acknowledges every packet", async () => {
+    vi.useFakeTimers();
+    const client = new Client();
+    const published: ArenaSnapshot[] = [];
+    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+      published.push(state),
+    );
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      const base = snapshot();
+      client.emit({ generation: "g", sequence: 1, frame: { kind: "snapshot", snapshot: base } });
+      expect(published).toHaveLength(1);
+      const packets = burst();
+      for (const packet of packets) client.emit(packet);
+      // Each packet is acknowledged as it lands, so the daemon keeps sending while nothing redraws.
+      expect(client.acknowledgements).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+      expect(published).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(published).toHaveLength(2);
+      expect(published[1]).toStrictEqual(
+        packets.reduce((state, packet) => applyArenaChanges(state, packet.frame.changes), base),
+      );
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("draws a snapshot at once, in place of changes still waiting", async () => {
+    vi.useFakeTimers();
+    const client = new Client();
+    const published: ArenaSnapshot[] = [];
+    const stream = new ArenaSubscription(client, "agent", { kind: "current" }, (state) =>
+      published.push(state),
+    );
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      client.emit(baseline());
+      client.emit(burst()[0]!);
+      const rebuilt = snapshot();
+      rebuilt.chat.canonicalSHA = "rebuilt";
+      client.emit({ generation: "g", sequence: 3, frame: { kind: "snapshot", snapshot: rebuilt } });
+      expect(published.map((state) => state.chat.canonicalSHA)).toEqual(["sha", "rebuilt"]);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(published).toHaveLength(2);
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
+  });
+
+  it("never draws changes from before a battle action over its answer", async () => {
+    vi.useFakeTimers();
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = ["arena", "session", "server", "agent"];
+    const client = new Client();
+    const stream = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    const off = stream.retain();
+    try {
+      await Promise.resolve();
+      client.emit(baseline());
+      for (const packet of burst()) client.emit(packet);
+      const writes = vi.spyOn(queryClient, "setQueryData");
+      // The action pauses the stream, then writes its answer before the stream resumes.
+      const resume = stream.pause();
+      const answer = snapshot();
+      answer.chat.canonicalSHA = "answer";
+      queryClient.setQueryData(queryKey, answer);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(writes).toHaveBeenCalledTimes(1);
+      expect(queryClient.getQueryData(queryKey)).toBe(answer);
+      resume();
+    } finally {
+      off();
+      await Promise.resolve();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("Arena resnapshots", () => {
+  /** A battle whose sides each worked `steps` steps, one message and one part each. */
+  function worked(steps: number) {
+    const battle = snapshot();
+    battle.runs = ["a", "b"].map((side) => ({
+      id: side,
+      side: side === "a" ? "a" : "b",
+      sessionID: side,
+      descendantSessionIDs: [],
+      worktree: "/tmp/" + side,
+      worktreeName: side,
+      worktreeActive: true,
+      runState: "pending",
+      durationMs: null,
+      selectable: false,
+      applicable: false,
+      canRetry: false,
+      messages: Array.from({ length: steps }, (_, step) => ({
+        id: `m${step}`,
+        sessionID: side,
+        role: "assistant",
+      })),
+      parts: Object.fromEntries(
+        Array.from({ length: steps }, (_, step) => [
+          `m${step}`,
+          [
+            {
+              id: `p${step}`,
+              messageID: `m${step}`,
+              sessionID: side,
+              type: "tool",
+              state: { status: "completed", input: { step } },
+            },
+          ],
+        ]),
+      ),
+    }));
+    return battle;
+  }
+  const decoded = (battle: ArenaSnapshot): ArenaSnapshot => JSON.parse(JSON.stringify(battle));
+  /** How many parts of `next` are not objects `previous` already held. */
+  function replacedParts(previous: ArenaSnapshot | undefined, next: ArenaSnapshot | undefined) {
+    const held = new Set(
+      (previous?.runs ?? []).flatMap((run) => Object.values(run.parts ?? {}).flat()),
+    );
+    return (next?.runs ?? [])
+      .flatMap((run) => Object.values(run.parts ?? {}).flat())
+      .filter((part) => !held.has(part)).length;
+  }
+
+  it("keeps what is on screen when a battle action or a return resubscribes", async () => {
+    // The stream query turns structural sharing off (use-arena-stream.ts).
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { structuralSharing: false } },
+    });
+    const queryKey = ["arena", "session", "server", "agent"];
+    const shown = () => queryClient.getQueryData<ArenaSnapshot>(queryKey);
+    const client = new Client();
+    const battle = worked(500);
+    const stream = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    let off = stream.retain();
+    await Promise.resolve();
+    client.emit({ generation: "g", sequence: 1, frame: { kind: "snapshot", snapshot: battle } });
+    const onScreen = shown();
+    expect(onScreen).toBe(battle);
+
+    // A battle action pauses the stream; its new subscription starts with a full snapshot.
+    stream.pause()();
+    const again = decoded(battle);
+    expect(replacedParts(onScreen, again)).toBe(1_000);
+    client.emit({
+      generation: "action",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: again },
+    });
+    expect(replacedParts(onScreen, shown())).toBe(0);
+    expect(shown()).toBe(onScreen);
+
+    // Hiding the chat drops the subscription; the one that opens on return reads the screen.
+    off();
+    await Promise.resolve();
+    const reopened = arenaSubscription(queryClient, client, "agent", { kind: "current" }, queryKey);
+    expect(reopened).not.toBe(stream);
+    off = reopened.retain();
+    await Promise.resolve();
+    const returned = decoded(battle);
+    const failed = {
+      id: "p7",
+      messageID: "m7",
+      sessionID: "a",
+      type: "tool",
+      state: { status: "error" },
+    };
+    returned.runs[0].parts = { ...returned.runs[0].parts, m7: [failed] };
+    client.emit({
+      generation: "back",
+      sequence: 1,
+      frame: { kind: "snapshot", snapshot: returned },
+    });
+    expect(replacedParts(onScreen, shown())).toBe(1);
+    expect(shown()).toStrictEqual(returned);
+    expect(shown()?.runs[1]).toBe(onScreen?.runs[1]);
+    off();
+    await Promise.resolve();
+  });
+});
+
 it.each([false, true])(
   "snapshot and refresh deadlines only extend during upgrade: %s",
   async (upgrading) => {
@@ -492,3 +716,59 @@ it.each([false, true])(
     }
   },
 );
+
+describe("a retried summary's answer", () => {
+  const chatKey = ["arena", "session", "server", "agent"];
+  const turnKey = (turnId: string) => ["arena", "turn", "server", "agent", turnId];
+  /** The chat as the engine answers a summary retry: its current battle, last in its history. */
+  function current(turnId: string) {
+    const chat = snapshot();
+    chat.turn = {
+      id: turnId,
+      index: 2,
+      state: "complete",
+      prompt: "latest",
+      baseSHA: "sha",
+      comparisonState: "pending",
+      canVote: false,
+      canTie: false,
+      canDiscardBattle: false,
+      canResumeBattle: false,
+      canRetry: false,
+      canRetryResolution: false,
+      revealed: true,
+      createdAt: "t",
+      updatedAt: "t",
+    };
+    chat.history = [
+      { id: "older", index: 1, state: "complete", createdAt: "t", updatedAt: "t" },
+      { id: turnId, index: 2, state: "complete", createdAt: "t", updatedAt: "t" },
+    ];
+    return chat;
+  }
+
+  it("goes to the shown battle and the chat when it is the chat's latest battle", () => {
+    const queryClient = new QueryClient();
+    const answer = current("latest");
+    showRetriedSummary(
+      queryClient,
+      { turnId: "latest", turnKey: turnKey("latest"), chatKey },
+      answer,
+    );
+    expect(queryClient.getQueryData(turnKey("latest"))).toBe(answer);
+    expect(queryClient.getQueryData(chatKey)).toBe(answer);
+  });
+
+  it("leaves an older shown battle and the chat as they are", () => {
+    const queryClient = new QueryClient();
+    const shown = snapshot();
+    queryClient.setQueryData(turnKey("older"), shown);
+    showRetriedSummary(
+      queryClient,
+      { turnId: "older", turnKey: turnKey("older"), chatKey },
+      current("latest"),
+    );
+    expect(queryClient.getQueryData(turnKey("older"))).toBe(shown);
+    expect(queryClient.getQueryData(chatKey)).toBeUndefined();
+  });
+});

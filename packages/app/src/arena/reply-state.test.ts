@@ -62,6 +62,15 @@ function snapshot(
 }
 
 describe("deriveArenaReplyState", () => {
+  it("keeps the follow-up composer available to explain a refused send", () => {
+    const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
+    for (const spendingLimit of ["battle_spend_limit", "battle_follow_up_limit"] as const) {
+      const state = deriveArenaReplyState({ ...battle, turn: { ...battle.turn!, spendingLimit } });
+      expect(state.replyableBattleTurn?.id).toBe(battle.turn?.id);
+      expect(state.replyActions.map((action) => action.target)).toEqual(["a", "b", "both"]);
+    }
+  });
+
   it("offers steering actions while both contestants are running", () => {
     const result = deriveArenaReplyState(snapshot("running", { a: "pending", b: "pending" }));
 

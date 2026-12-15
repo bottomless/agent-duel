@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -304,7 +305,16 @@ function paneHeadingFit(widths: {
   return widths.preview > 0 ? "preview_below" : "status_below";
 }
 
-function BattlePane({
+/** How far below the top of `area` the top of `node` sits, in window pixels. */
+function measureTopWithin(area: View, node: View, onTop: (top: number) => void) {
+  area.measureInWindow((_areaX, areaY) => {
+    node.measureInWindow((_x, y) => onTop(y - areaY));
+  });
+}
+
+// A packet changes one side's run and renders the battle again. The other pane's props all stay
+// as they were, so it skips the render instead of working through its whole thread.
+const BattlePane = memo(function BattlePane({
   serverId,
   workspaceId,
   agentId,
@@ -472,10 +482,8 @@ function BattlePane({
     const anchor = messageAnchorsRef.current.get(messageId);
     const threadArea = threadAreaRef.current;
     if (!anchor || !threadArea) return;
-    threadArea.measureInWindow((_areaX, areaY) => {
-      anchor.measureInWindow((_x, y) => {
-        scrollTo(scrollOffsetRef.current + y - areaY - JUMP_TO_MESSAGE_INSET);
-      });
+    measureTopWithin(threadArea, anchor, (top) => {
+      scrollTo(scrollOffsetRef.current + top - JUMP_TO_MESSAGE_INSET);
     });
   }, []);
   const handleQuestionResponse = useCallback(
@@ -610,7 +618,7 @@ function BattlePane({
       </View>
     </View>
   );
-}
+});
 
 function runIsFinal(run: ArenaRun | undefined): boolean {
   return run !== undefined && run.runState !== "pending";

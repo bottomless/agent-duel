@@ -47,6 +47,7 @@ import type {
   ArenaComparisonFileDiff,
   ArenaEnvironmentStatus,
   ArenaEnvironmentTrim,
+  ArenaProjectCloudSync,
   ArenaReplyTarget,
   ArenaSingleAgentVote,
   ArenaReviewEvent,
@@ -129,6 +130,7 @@ import type {
   ProjectCreateDirectoryResponse,
   ProjectGitInitializeResponse,
   ProjectGitInspectResponse,
+  ProjectGitTrustResponse,
   ProjectRecentListResponse,
   OpenProjectResponseMessage,
   WorkspaceGithubSearchRepositoriesResponse,
@@ -957,6 +959,7 @@ export type ProjectCreateDirectoryPayload = ProjectCreateDirectoryResponse["payl
 export type ProjectGitInspectPayload = ProjectGitInspectResponse["payload"];
 export type ProjectRecentListPayload = ProjectRecentListResponse["payload"];
 export type ProjectGitInitializePayload = ProjectGitInitializeResponse["payload"];
+export type ProjectGitTrustPayload = ProjectGitTrustResponse["payload"];
 export type WorkspaceGithubSearchRepositoriesPayload =
   WorkspaceGithubSearchRepositoriesResponse["payload"];
 type ProjectGithubClonePayload = ProjectGithubCloneResponse["payload"];
@@ -2887,6 +2890,15 @@ export class DaemonClient {
     return { configured: payload.configured };
   }
 
+  /** The control plane's page for a battle turn's or rating's buttons, or null where there is none. */
+  async arenaHostedButtonUrl(kind: "battle" | "single", scopeId: string): Promise<string | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.hosted_button.get.response">({
+        message: { type: "arena.hosted_button.get.request", kind, scopeId },
+      });
+    return payload.url;
+  }
+
   async arenaResolve(agentId: string): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.session.resolve.response">({
@@ -2899,10 +2911,17 @@ export class DaemonClient {
     agentId: string,
     ratingId: string,
     vote: ArenaSingleAgentVote,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.single_agent.vote.response">({
-        message: { type: "arena.single_agent.vote.request", agentId, ratingId, vote },
+        message: {
+          type: "arena.single_agent.vote.request",
+          agentId,
+          ratingId,
+          vote,
+          ...(token ? { token } : {}),
+        },
       });
     return payload.snapshot;
   }
@@ -2947,8 +2966,10 @@ export class DaemonClient {
     prompt: string,
     target: ArenaReplyTarget,
     options?: ArenaPromptAttachments,
+    requestId?: string,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.reply.response">({
+      requestId,
       message: {
         type: "arena.turn.reply.request",
         agentId,
@@ -3006,6 +3027,7 @@ export class DaemonClient {
     turnId: string,
     vote: ArenaVote,
     acceptFailed?: boolean,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.vote.response">({
       message: {
@@ -3014,6 +3036,7 @@ export class DaemonClient {
         turnId,
         vote,
         ...(acceptFailed ? { acceptFailed } : {}),
+        ...(token ? { token } : {}),
       },
       timeout: 120_000,
     });
@@ -3040,6 +3063,7 @@ export class DaemonClient {
     turnId: string,
     resolution: "discard" | "apply_a" | "apply_b",
     discardReason?: ArenaDiscardReason,
+    token?: string,
   ): Promise<ArenaSnapshot> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.resolve_stop.response">({
@@ -3049,6 +3073,7 @@ export class DaemonClient {
           turnId,
           resolution,
           ...(discardReason ? { discardReason } : {}),
+          ...(token ? { token } : {}),
         },
         timeout: 120_000,
       });
@@ -3635,6 +3660,14 @@ export class DaemonClient {
     return this.sendNamespacedCorrelatedSessionRequest<"project.git.initialize.response">({
       requestId,
       message: { type: "project.git.initialize.request", cwd },
+    });
+  }
+
+  /** Trust the repository Git refused for `cwd`, in the user's global Git configuration. */
+  async trustProjectGit(cwd: string, requestId?: string): Promise<ProjectGitTrustPayload> {
+    return this.sendNamespacedCorrelatedSessionRequest<"project.git.trust.response">({
+      requestId,
+      message: { type: "project.git.trust.request", cwd },
     });
   }
 
@@ -4308,6 +4341,23 @@ export class DaemonClient {
       });
     if (!payload.status) throw new Error(payload.error ?? "Storage status is unavailable");
     return payload.status;
+  }
+
+  /**
+   * The cloud sync client that syncs a project's folder, or null when none does. Rejects when the
+   * daemon could not ask, such as before the engine can start.
+   */
+  async getArenaProjectCloudSync(
+    cwd: string,
+    requestId?: string,
+  ): Promise<ArenaProjectCloudSync | null> {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"arena.project.get_cloud_sync.response">({
+        requestId,
+        message: { type: "arena.project.get_cloud_sync.request", cwd },
+      });
+    if (payload.error) throw new Error(payload.error);
+    return payload.cloudSync;
   }
 
   async restoreWorkspace(workspaceId: string, requestId?: string): Promise<void> {

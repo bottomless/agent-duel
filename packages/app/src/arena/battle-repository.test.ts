@@ -18,6 +18,37 @@ function createClient(input: {
       calls.push(`initialize:${cwd}`);
       return { error: input.initializeError ?? null };
     },
+    async trustProjectGit(cwd) {
+      calls.push(`trust:${cwd}`);
+      return { error: null };
+    },
+  };
+  return { client, calls };
+}
+
+// Git refuses the repository above the folder until the user trusts it.
+function createUntrustedClient(trustError?: string) {
+  const calls: string[] = [];
+  let trusted = false;
+  const refusal =
+    "Git can't open this folder. fatal: detected dubious ownership in repository at 'F:/monorepo'";
+  const client: BattleRepositoryClient = {
+    async inspectProjectGit(cwd) {
+      calls.push(`inspect:${cwd}`);
+      return trusted
+        ? { state: "ready", error: null }
+        : { state: null, error: refusal, untrustedRepository: "F:/monorepo" };
+    },
+    async initializeProjectGit(cwd) {
+      calls.push(`initialize:${cwd}`);
+      return { error: null };
+    },
+    async trustProjectGit(cwd) {
+      calls.push(`trust:${cwd}`);
+      if (trustError) return { error: trustError };
+      trusted = true;
+      return { error: null };
+    },
   };
   return { client, calls };
 }
@@ -93,5 +124,46 @@ describe("ensureBattleRepository", () => {
       "Could not check the folder's Git state: no such directory",
     );
     expect(dialogs).toEqual([]);
+  });
+
+  it("asks to trust a repository Git refuses above the folder, then goes on", async () => {
+    const { client, calls } = createUntrustedClient();
+    const { dialogs, confirm } = recordConfirm(true);
+
+    await ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm });
+
+    expect(dialogs).toHaveLength(1);
+    expect(dialogs[0]).toMatchObject({
+      title: "Git doesn't trust this repository",
+      confirmLabel: "Trust repository",
+      cancelLabel: "Cancel",
+    });
+    // Names the repository it will trust, which is not the folder the user opened.
+    expect(dialogs[0]?.message).toContain("inside the repository F:/monorepo.");
+    expect(dialogs[0]?.message).toContain("safe.directory");
+    expect(calls).toEqual([
+      "inspect:F:/monorepo/app",
+      "trust:F:/monorepo/app",
+      "inspect:F:/monorepo/app",
+    ]);
+  });
+
+  it("keeps Git's reason and trusts nothing when the user cancels", async () => {
+    const { client, calls } = createUntrustedClient();
+    const { confirm } = recordConfirm(false);
+
+    await expect(
+      ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm }),
+    ).rejects.toThrow("Could not check the folder's Git state: Git can't open this folder.");
+    expect(calls).toEqual(["inspect:F:/monorepo/app"]);
+  });
+
+  it("reports a failed trust", async () => {
+    const { client } = createUntrustedClient("could not lock config file");
+    const { confirm } = recordConfirm(true);
+
+    await expect(
+      ensureBattleRepository({ client, cwd: "F:/monorepo/app", confirm }),
+    ).rejects.toThrow("Could not trust the repository: could not lock config file");
   });
 });

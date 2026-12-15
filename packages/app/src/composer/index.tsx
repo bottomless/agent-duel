@@ -4,6 +4,7 @@ import {
   type ComposerEditingSession,
 } from "./editing-session";
 import type { ComposerTextSource } from "./text-source";
+import { ComposerSendError, type ComposerSendErrorStore } from "./send-error";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { useStore } from "zustand";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -29,6 +30,8 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -896,6 +899,8 @@ interface ComposerProps {
   workspaceId?: string | null;
   isPaneFocused: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  /** A battle keeps its send error while the decision bar takes the composer's place. */
+  sendErrorStore?: ComposerSendErrorStore;
   submitActions?: readonly ComposerSubmitAction[];
   onSubmitAction?: (actionId: string, payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
@@ -1168,6 +1173,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  sendErrorStore,
   submitActions,
   onSubmitAction,
   onClientSlashCommand,
@@ -1321,13 +1327,17 @@ function ComposerContentImpl({
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
   const editingSession = useComposerEditingSession(inputMode, providedEditingSession);
   const isFullscreen = useComposerFullscreen(editingSession);
-  const [sendError, setSendError] = useState<string | null>(null);
+  const sendError = useMemo(
+    () => sendErrorStore ?? createStore<string | null>(() => null),
+    [sendErrorStore],
+  );
+  const setSendError = sendError.setState;
   const handleUserInputChange = useCallback(
     (text: string) => {
       setUserInput(text);
       setSendError(null);
     },
-    [setUserInput],
+    [setSendError, setUserInput],
   );
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -1483,6 +1493,7 @@ function ComposerContentImpl({
       clearDraft,
       onClientSlashCommand,
       resetSuppression,
+      setSendError,
       setSelectedAttachments,
       replaceUserInput,
     ],
@@ -1506,7 +1517,14 @@ function ComposerContentImpl({
       });
       return true;
     },
-    [blurOnSubmit, clearDraft, replaceUserInput, resetSuppression, setSelectedAttachments],
+    [
+      blurOnSubmit,
+      clearDraft,
+      replaceUserInput,
+      resetSuppression,
+      setSelectedAttachments,
+      setSendError,
+    ],
   );
 
   const { pickImages } = useImageAttachmentPicker();
@@ -1534,7 +1552,7 @@ function ComposerContentImpl({
         setSendError(t("composer.errors.imageLimitReached", { max: maxImages }));
       }
     },
-    [maxImages, setSelectedAttachments, t],
+    [maxImages, setSelectedAttachments, setSendError, t],
   );
 
   const addFiles = useCallback(
@@ -1717,49 +1735,60 @@ function ComposerContentImpl({
       forceSend?: boolean,
       actionId?: string,
     ) => {
-      const result = await submitAgentInput({
-        message: outgoingMessage,
-        attachments: outgoingAttachments,
-        hasExternalContent,
-        allowEmptySubmit,
-        forceSend,
-        submitBehavior,
-        isAgentRunning,
-        // Parent-managed submits are still valid submit paths even when the
-        // transport is disconnected, because the parent decides the failure mode.
-        canSubmit: Boolean(
-          sendAgentMessageRef.current || onSubmitMessageRef.current || onSubmitActionRef.current,
-        ),
-        queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
-          queueMessage(queuedText, queuedAttachments);
-        },
-        submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
-          if (submitBehavior !== "preserve-and-lock") {
-            beginSubmit(submitAttachments);
-          }
-          await submitMessage(submitText, submitAttachments, actionId);
-        },
-        clearDraft,
-        setUserInput: replaceUserInput,
-        setAttachments: (nextAttachments) => {
-          setSelectedAttachments(composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments));
-        },
-        setSendError,
-        setIsProcessing,
-        onSubmitError: (error) => {
-          console.error("[AgentInput] Failed to send message:", error);
-        },
-        failedToSendMessage: t("composer.errors.failedToSend"),
-      });
-      if (result === "queued" || result === "submitted") {
-        recordFeedbackMessageSent();
+      const finish = useDraftStore
+        .getState()
+        .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
+      try {
+        const result = await submitAgentInput({
+          message: outgoingMessage,
+          attachments: outgoingAttachments,
+          hasExternalContent,
+          allowEmptySubmit,
+          forceSend,
+          submitBehavior,
+          isAgentRunning,
+          // Parent-managed submits are still valid submit paths even when the
+          // transport is disconnected, because the parent decides the failure mode.
+          canSubmit: Boolean(
+            sendAgentMessageRef.current || onSubmitMessageRef.current || onSubmitActionRef.current,
+          ),
+          queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
+            queueMessage(queuedText, queuedAttachments);
+          },
+          submitMessage: async ({ message: submitText, attachments: submitAttachments }) => {
+            if (submitBehavior !== "preserve-and-lock") {
+              beginSubmit(submitAttachments);
+            }
+            await submitMessage(submitText, submitAttachments, actionId);
+          },
+          clearDraft,
+          setUserInput: replaceUserInput,
+          setAttachments: (nextAttachments) => {
+            setSelectedAttachments(
+              composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments),
+            );
+          },
+          setSendError,
+          setIsProcessing,
+          onSubmitError: (error) => {
+            console.error("[AgentInput] Failed to send message:", error);
+          },
+          failedToSendMessage: t("composer.errors.failedToSend"),
+        });
+        if (result === "queued" || result === "submitted") {
+          recordFeedbackMessageSent();
+        }
+        completeSubmit({
+          result,
+          outgoingAttachments,
+        });
+      } finally {
+        finish();
       }
-      completeSubmit({
-        result,
-        outgoingAttachments,
-      });
     },
     [
+      serverId,
+      agentId,
       allowEmptySubmit,
       beginSubmit,
       clearDraft,
@@ -1767,6 +1796,7 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
+      setSendError,
       setSelectedAttachments,
       replaceUserInput,
       submitBehavior,
@@ -1784,7 +1814,7 @@ function ComposerContentImpl({
       setSendError(t("composer.errors.tooManyImages", { max: maxImages, count: excess }));
       return true;
     },
-    [maxImages, t],
+    [maxImages, setSendError, t],
   );
 
   const handleSubmit = useCallback(
@@ -2020,7 +2050,7 @@ function ComposerContentImpl({
     const cancellation = cancelComposerAgent({
       client,
       agentId: targetAgentId,
-      isAgentRunning,
+      isAgentRunning: hasActiveTurn,
       isCancellingAgent,
       isConnected,
     });
@@ -2037,7 +2067,7 @@ function ComposerContentImpl({
         getHostRuntimeStore().settleAgentCancellation(serverId, targetAgentId, requestId);
       });
     messageInputRef.current?.focus();
-  }, [client, isAgentRunning, isCancellingAgent, isConnected, serverId]);
+  }, [client, hasActiveTurn, isCancellingAgent, isConnected, serverId]);
 
   const focusMessageInputForKeyboardAction = useCallback(() => {
     focusMessageInputWithPlatformStrategy(messageInputRef);
@@ -2073,7 +2103,7 @@ function ComposerContentImpl({
         setSendError(result.errorMessage);
       }
     },
-    [agentId, queueWriter, submitMessage, t],
+    [agentId, queueWriter, setSendError, submitMessage, t],
   );
 
   const handleQueue = useCallback(
@@ -2502,16 +2532,10 @@ function ComposerContentImpl({
 
   // Focusing the composer on a touch screen raises the on-screen keyboard over the conversation.
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint && hasFinePointer;
-  const submitLoadingPressHandler = isAgentRunning ? handleCancelAgent : undefined;
-  const sendErrorNode = useMemo(
-    () =>
-      sendError ? (
-        <Text accessibilityRole="alert" style={styles.sendErrorText}>
-          {sendError}
-        </Text>
-      ) : null,
-    [sendError],
-  );
+  // A battle applying its winner keeps the composer queueing, but the agent has no turn yet, so
+  // Stop and its shortcut wait for one. Cancelling now would reach an idle agent and do nothing.
+  const submitLoadingPressHandler = hasActiveTurn ? handleCancelAgent : undefined;
+  const sendErrorNode = useMemo(() => <ComposerSendError store={sendError} />, [sendError]);
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
@@ -2521,7 +2545,7 @@ function ComposerContentImpl({
       <ComposerKeyboardRegistration
         handlerId={keyboardHandlerIdRef.current}
         messageInputRef={messageInputRef}
-        isAgentRunning={isAgentRunning}
+        isAgentRunning={hasActiveTurn}
         isCancellingAgent={isCancellingAgent}
         isConnected={isConnected}
         handleCancelAgent={handleCancelAgent}
@@ -2591,7 +2615,7 @@ function ComposerContentImpl({
                   disabled={disabled || isSubmitLoading}
                   leftContent={leftContent}
                   beforeVoiceContent={beforeVoiceContent}
-                  activeActionContent={activeActionContent}
+                  activeActionContent={hasActiveTurn ? activeActionContent : undefined}
                   voiceServerId={serverId}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
@@ -2784,10 +2808,6 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   queueSendButton: {
     backgroundColor: theme.colors.accent,
-  },
-  sendErrorText: {
-    color: theme.colors.palette.red[500],
-    fontSize: theme.fontSize.base,
   },
 })) as unknown as Record<string, object>;
 

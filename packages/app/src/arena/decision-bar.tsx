@@ -1,3 +1,5 @@
+import type { ArenaSubscription } from "./stream-subscription";
+import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useTranslation } from "react-i18next";
 import {
   memo,
@@ -7,6 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
@@ -21,6 +24,11 @@ import type {
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { usePaneFocus } from "@/panels/pane-context";
+import type { BattleLimit } from "./limit-refusal";
+import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
 import { arenaSetupStatus } from "./transition-progress";
@@ -37,6 +45,7 @@ import {
   type ArenaDecisionPhase,
 } from "./decision-state";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
+import { useHostedButtonHovered, HostedButton } from "./hosted-button";
 
 function sideChoiceLabelKey(kind: "vote" | "accept"): string {
   return kind === "accept" ? "arena.acceptSide" : "arena.choose";
@@ -392,6 +401,7 @@ export function ArenaRunningPillButton({
   accessibilityLabel?: string;
 }) {
   const [hovered, setHovered] = useState(false);
+  const hostedHovered = useHostedButtonHovered();
   const handlePointerEnter = useCallback(() => setHovered(true), []);
   const handlePointerLeave = useCallback(() => setHovered(false), []);
   return (
@@ -407,7 +417,7 @@ export function ArenaRunningPillButton({
         style={[
           styles.sideChoice,
           styles.runningChoice,
-          hovered && !disabled ? runningHoverStyle(hoverSide) : null,
+          (hovered || hostedHovered) && !disabled ? runningHoverStyle(hoverSide) : null,
         ]}
         loading={loading}
         disabled={disabled}
@@ -424,36 +434,58 @@ export function ArenaRunningPillButton({
 export function VoteDecision({
   actions,
   disabled,
+  hostedUrl,
 }: {
   actions: ArenaBattleActions;
   disabled?: boolean;
+  hostedUrl: string | null;
 }) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
-  const tie = useCallback(() => {
-    void actions.tie();
-  }, [actions]);
+  const tie = useCallback(
+    (token?: string) => {
+      void actions.tie(token);
+    },
+    [actions],
+  );
+  const handleTie = useCallback(() => tie(), [tie]);
   // A tie keeps Agent A's work, which nothing on the button says; the tooltip says it before the
-  // vote. Hover rides a plain View (docs/hover.md): Button keeps its own hover handlers.
+  // vote. The hosted button's host is the trigger: the page covering the button reports the hover
+  // and focus that would otherwise never reach it, and takes the ghost button's hover colour too.
+  const [hovered, setHovered] = useState(false);
+  const handleHoverIn = useCallback(() => setHovered(true), []);
+  const handleHoverOut = useCallback(() => setHovered(false), []);
   return (
     <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
-        <View>
+        <HostedButton
+          url={hostedUrl}
+          choice="tie"
+          label={t("arena.tieBattle")}
+          hint={t("arena.tieHelp")}
+          disabled={pending || disabled}
+          onVote={tie}
+          onHoverIn={handleHoverIn}
+          onHoverOut={handleHoverOut}
+        >
           <Button
             variant="ghost"
             size="sm"
             style={styles.pillChoice}
-            textStyle={styles.choiceText}
+            textStyle={[
+              styles.choiceText,
+              hovered && !(pending || disabled) ? styles.choiceTextHovered : null,
+            ]}
             loading={pendingAction?.kind === "vote" && pendingAction.vote === "tie"}
             disabled={pending || disabled}
-            onPress={tie}
+            onPress={handleTie}
             accessibilityLabel={t("arena.tieBattle")}
             accessibilityHint={t("arena.tieHelp")}
             testID="arena-choose-tie"
           >
             {t("arena.tie")}
           </Button>
-        </View>
+        </HostedButton>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID="arena-tie-tooltip">
         <Text style={styles.tooltipText}>{t("arena.tieHelp")}</Text>
@@ -682,20 +714,152 @@ function DecisionContent({
   }
 }
 
+export interface BattleReplyAttempt {
+  turnId: string;
+  target: ArenaReplyTarget;
+  refusal?: BattleLimit;
+}
+
+function BattleSpendingLimitDialog({ message, dismiss }: { message: string; dismiss: () => void }) {
+  const { t } = useTranslation();
+  const header = useMemo(() => ({ title: t("arena.voteToContinue") }), [t]);
+  const footer = useMemo(
+    () => <Button onPress={dismiss}>{t("arena.reviewAnswers")}</Button>,
+    [dismiss, t],
+  );
+
+  return (
+    <AdaptiveModalSheet
+      visible
+      header={header}
+      onClose={dismiss}
+      desktopMaxWidth={440}
+      testID="arena-spending-limit-dialog"
+      footer={footer}
+    >
+      <Text style={styles.status}>{message}</Text>
+    </AdaptiveModalSheet>
+  );
+}
+
+const noSubscription = () => () => {};
+const noTurn = () => undefined;
+function isLimitVoteReady(turn: NonNullable<ArenaSnapshot["turn"]>) {
+  return turn.state === "awaiting_vote" || turn.state === "awaiting_stop_resolution";
+}
+
+function useWitnessedBattleLimit(
+  serverId: string,
+  turn: ArenaSnapshot["turn"],
+  subscription: Pick<ArenaSubscription, "listen" | "getLiveTurn"> | null,
+  active: boolean,
+  isInteractive: boolean,
+) {
+  const key = turn && JSON.stringify([serverId, turn.id]);
+  const liveTurn = useSyncExternalStore(
+    subscription?.listen ?? noSubscription,
+    subscription?.getLiveTurn ?? noTurn,
+    noTurn,
+  );
+  const baseline = useRef<string | undefined>(undefined);
+  const [witnessed, setWitnessed] = useState<string>();
+  const parkedWitness = useRef<string | undefined>(undefined);
+  const limit = turn?.spendingLimit;
+  useLayoutEffect(() => {
+    if (!active) {
+      if (witnessed) parkedWitness.current = witnessed;
+      setWitnessed(undefined);
+      baseline.current = undefined;
+      return;
+    }
+    // A retained tab can return with a cached running turn after voting has already opened.
+    // Resume a previously witnessed limit only if this subscription still sees it settling.
+    if (parkedWitness.current && liveTurn) {
+      const parked = parkedWitness.current;
+      parkedWitness.current = undefined;
+      if (
+        parked === JSON.stringify([serverId, liveTurn.id]) &&
+        liveTurn.spendingLimit &&
+        !liveTurn.resolution &&
+        !isLimitVoteReady(liveTurn)
+      )
+        setWitnessed(parked);
+    }
+    if (!isInteractive || !key) baseline.current = undefined;
+    else if (limit) {
+      if (baseline.current === key) setWitnessed(key);
+      baseline.current = undefined;
+    } else if (liveTurn?.id === turn?.id && !liveTurn?.spendingLimit) {
+      baseline.current = key;
+    }
+  }, [active, isInteractive, key, limit, turn?.id, liveTurn, serverId, witnessed]);
+  return key !== undefined && key === witnessed;
+}
+
+/** Mounted across composer/bar swaps, so only a limit reached while viewing this battle opens a dialog. */
+export function LiveBattleLimitDialog({
+  subscription,
+  serverId,
+  turn,
+  runs,
+  attempt,
+  dismiss,
+}: {
+  serverId: string;
+  turn: ArenaSnapshot["turn"];
+  runs: ArenaSnapshot["runs"] | undefined;
+  attempt: BattleReplyAttempt | null;
+  dismiss: () => void;
+  subscription: Pick<ArenaSubscription, "listen" | "getLiveTurn"> | null;
+}) {
+  const { t } = useTranslation();
+  const { isInteractive } = usePaneFocus();
+  const active = useRetainedPanelActive();
+  const witnessed = useWitnessedBattleLimit(serverId, turn, subscription, active, isInteractive);
+  const ownAttempt = attempt?.turnId === turn?.id ? attempt : null;
+  const refusal = ownAttempt?.refusal;
+  useLayoutEffect(() => {
+    if (refusal && (!active || !isInteractive)) dismiss();
+  }, [active, dismiss, isInteractive, refusal]);
+  if (!active || !isInteractive || !ownAttempt || !turn || turn.resolution) return null;
+  // A passive balance check also sets spendingLimit. Only a refused send or a run
+  // actually cut off on a side this pane sent to warrants an interruption.
+  const cutOff = runs?.some(
+    (run) => run.spendingEnded && (ownAttempt.target === "both" || ownAttempt.target === run.side),
+  );
+  const reason =
+    refusal ?? (witnessed && isLimitVoteReady(turn) && cutOff ? turn.spendingLimit : undefined);
+  if (!reason) return null;
+  return (
+    <BattleSpendingLimitDialog
+      dismiss={dismiss}
+      message={t(
+        reason === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
+      )}
+    />
+  );
+}
+
 /** The composer's fallback slot for retries and transitions around a resolution. */
 export const ArenaDecisionBar = memo(function ArenaDecisionBar({
   serverId,
   agentId,
   snapshot,
+  replyError,
   onHeightChange,
 }: {
   serverId: string;
   agentId: string;
   snapshot: ArenaSnapshot;
+  replyError?: ComposerSendErrorStore;
   onHeightChange: (height: number) => void;
 }) {
-  useTranslation();
+  const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
+  const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
+  const limitMessage =
+    limit &&
+    t(limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit");
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -707,7 +871,8 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
     },
     [onHeightChange],
   );
-  const shown = decisionBarShowsPhase(phase) && arenaSetupStatus(snapshot.turn) === null;
+  const shown =
+    (Boolean(limit) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
   useEffect(() => {
     if (shown) return;
     if (lastHeightRef.current === 0) return;
@@ -720,6 +885,12 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
       {/* The card's own padding sits inside the column; matching it here puts
           the bar's ends under the panes' edges, one border width short. */}
       <View style={styles.row}>
+        {replyError ? <ComposerSendError store={replyError} /> : null}
+        {limitMessage ? (
+          <Text accessibilityRole="alert" style={styles.status}>
+            {limitMessage}
+          </Text>
+        ) : null}
         <DecisionContent phase={phase} actions={actions} />
       </View>
     </DecisionBarFrame>
@@ -924,6 +1095,9 @@ const styles = StyleSheet.create((theme) => ({
   },
   choiceText: {
     fontWeight: theme.fontWeight.semibold,
+  },
+  choiceTextHovered: {
+    color: theme.colors.foreground,
   },
   sideA: {
     backgroundColor: sideSolid(theme, theme.colors.statusDotRunning),

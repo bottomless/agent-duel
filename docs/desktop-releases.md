@@ -45,6 +45,11 @@ creating a draft. Missing signing configuration fails the Windows job before
 dependencies are installed. Local Windows builds remain unsigned unless signing
 is configured explicitly.
 
+Both jobs add the hosted extension from a `bottomless/agent-duel-cloud` release. Store a
+fine-grained token that can read that repository's contents as the `HOSTED_EXTENSION_TOKEN`
+secret, and the release tag as the `HOSTED_EXTENSION_TAG` variable. The private repository
+documents when to change the tag.
+
 ## Start a release
 
 1. Update every workspace version with the existing version command and merge

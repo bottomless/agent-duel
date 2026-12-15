@@ -2,7 +2,6 @@ import { describe, expect, it } from "bun:test"
 import { existsSync } from "node:fs"
 import { AISDK } from "@opencode/core/aisdk"
 import { ai, AI, Media, MediaPart, Message, TextPart } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
 import { FetchHttpClient } from "effect/http"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { HttpServer } from "effect/http"
@@ -272,9 +271,7 @@ describe("Arena v2 engine runtime", () => {
     let subagentExecute: ((input: unknown, call: { sessionID: string }) => Effect.Effect<unknown>) | undefined
     const noOp = () => Effect.succeed(registrations)
     const aisdkLayer = AISDK.locationLayer
-    const clientLayer = AI.layer.pipe(
-      Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
-    )
+    const clientLayer = AI.layer.pipe(Layer.provide(FetchHttpClient.layer))
     const run = Effect.gen(function* () {
       const aisdk = yield* AISDK.Service
       const context: any = {
@@ -599,9 +596,7 @@ describe("Arena v2 engine runtime", () => {
     const callbacks = new Map<string, Array<(event: any) => Effect.Effect<void>>>()
     const registrations = { dispose: Effect.void }
     const noOp = () => Effect.succeed(registrations)
-    const clientLayer = AI.layer.pipe(
-      Layer.provide(RequestExecutor.layer.pipe(Layer.provide(FetchHttpClient.layer))),
-    )
+    const clientLayer = AI.layer.pipe(Layer.provide(FetchHttpClient.layer))
     const runHooks = (name: string, event: unknown) =>
       Effect.forEach(callbacks.get(name) ?? [], (callback) => callback(event), { discard: true })
     const run = Effect.gen(function* () {

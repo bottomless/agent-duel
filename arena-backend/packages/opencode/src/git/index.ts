@@ -2,6 +2,7 @@ import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { AppProcess } from "@opencode/util/process"
 import { FSUtil } from "@opencode/util/fs-util"
 import { GitLayout } from "@opencode/core/git-layout"
+import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { Effect, Layer, Context, Stream } from "effect"
 import { ChildProcess } from "effect/process"
 
@@ -154,7 +155,7 @@ export const layer = Layer.effect(
         const known = key === undefined ? undefined : layouts.get(key)
         if (known) return known
         const result = yield* appProcess.run(
-          ChildProcess.make("git", [...cfg, ...args], {
+          ChildProcess.make("git", [...cfg, ...safeDirectory(opts.cwd), ...args], {
             cwd: opts.cwd,
             env: opts.env,
             extendEnv: true,

@@ -12,7 +12,7 @@ interface Received {
 
 let server: Server | null = null;
 
-async function controlPlane(answer: "ok" | "hang" | "fail" = "ok") {
+async function controlPlane(answer: "ok" | "hang" | "fail" | "page" | "blocked" | "old" = "ok") {
   const received: Received[] = [];
   server = createServer((req, res) => {
     let body = "";
@@ -24,6 +24,22 @@ async function controlPlane(answer: "ok" | "hang" | "fail" = "ok") {
       if (answer === "hang") return;
       if (answer === "fail") {
         res.writeHead(500).end();
+        return;
+      }
+      // A captive portal or a proxy answers in place of the control plane.
+      if (answer === "page") {
+        res.writeHead(200, { "Content-Type": "text/html" }).end("<html>Sign in to Wi-Fi</html>");
+        return;
+      }
+      // A proxy or firewall refuses the request with its own page.
+      if (answer === "blocked") {
+        res.writeHead(403, { "Content-Type": "text/html" }).end("<html>Blocked by policy</html>");
+        return;
+      }
+      // A control plane that answers in a shape this build does not know.
+      if (answer === "old") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ enabled: false, methods: [] }));
         return;
       }
       if (req.url === "/api/auth/opened") {
@@ -186,6 +202,41 @@ describe("AccountsBackend", () => {
     } finally {
       timeout.mockRestore();
     }
+  });
+
+  it("tells a control plane that gave no answer from one that answered with an error", async () => {
+    const reasonOf = async (backend: AccountsBackend) => {
+      const error = await backend.methods().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(AccountsBackendUnavailableError);
+      return (error as AccountsBackendUnavailableError).reason;
+    };
+
+    expect(await reasonOf(new AccountsBackend("http://127.0.0.1:1", logger, "0.4.0-beta.28"))).toBe(
+      "unreachable",
+    );
+    for (const [answer, reason] of [
+      ["page", "unreachable"],
+      ["blocked", "unreachable"],
+      ["fail", "unavailable"],
+      ["old", "unavailable"],
+    ] as const) {
+      const { url } = await controlPlane(answer);
+      expect(await reasonOf(new AccountsBackend(url, logger, "0.4.0-beta.28"))).toBe(reason);
+      server?.closeAllConnections();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+    }
+  });
+
+  it("gives up on a sign-out the control plane does not answer, as a server that is not answering", async () => {
+    const { url } = await controlPlane("hang");
+    const started = Date.now();
+    const error = await new AccountsBackend(url, logger, "0.4.0-beta.28", { revokeTimeoutMs: 100 })
+      .revokeSession("token")
+      .catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(AccountsBackendUnavailableError);
+    expect((error as AccountsBackendUnavailableError).reason).toBe("unavailable");
+    expect(Date.now() - started).toBeLessThan(2000);
   });
 
   it("ignores a failed or unreachable app open", async () => {

@@ -34,6 +34,22 @@ function sideLabel(side: ArenaSide): string {
 }
 
 /**
+ * The composer slot owns reply errors, even while the decision bar replaces the input.
+ * A reply past a battle limit shows only the limit notice.
+ */
+function battleActionError(
+  feedback: ReturnType<typeof useArenaTurnFeedback>,
+  turnCreatedAt: string | undefined,
+): string | null {
+  if (feedback?.status !== "error") return null;
+  const belongsToTurn = !turnCreatedAt || (feedback.submittedAt ?? 0) >= Date.parse(turnCreatedAt);
+  if (!belongsToTurn) return null;
+  const kind = feedback.action?.kind;
+  if (kind === "reply" || kind === "interrupt_steer" || kind === "discard_steer") return null;
+  return toErrorMessage(feedback.error);
+}
+
+/**
  * The one home for everything a voter can do to a battle turn.
  *
  * The battle card (question and permission replies, summary retry) and the
@@ -54,14 +70,7 @@ export function useArenaBattleActions(
   const feedback = useArenaTurnFeedback(serverId, agentId);
   const pendingAction: ArenaTurnAction | null =
     feedback?.status === "pending" ? (feedback.action ?? null) : null;
-  const belongsToTurn =
-    !turn?.createdAt || (feedback?.submittedAt ?? 0) >= Date.parse(turn.createdAt);
-  const errorBelongsToBattle =
-    belongsToTurn &&
-    feedback?.action?.kind !== "interrupt_steer" &&
-    feedback?.action?.kind !== "discard_steer";
-  const actionError =
-    errorBelongsToBattle && feedback?.status === "error" ? toErrorMessage(feedback.error) : null;
+  const actionError = battleActionError(feedback, turn?.createdAt);
   const turnId = turn?.id;
   const turnState = turn?.state;
   const earlyConfirmation = useRef<AbortController | null>(null);
@@ -77,11 +86,11 @@ export function useArenaBattleActions(
   );
 
   const choose = useCallback(
-    async (side: ArenaSide) => {
+    async (side: ArenaSide, token?: string) => {
       if (!turnId) return;
       const early = turnState === "running";
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side });
+        await mutateTurn({ kind: "vote", turnId, vote: side, token });
         if (early) {
           toast.show(earlyBattleToast(), { variant: "info", durationMs: 4_000 });
         }
@@ -95,7 +104,7 @@ export function useArenaBattleActions(
   // An early pick cancels the other side, so it asks first; the losing work
   // is gone the moment the vote lands.
   const pickEarly = useCallback(
-    async (side: ArenaSide) => {
+    async (side: ArenaSide, token?: string) => {
       earlyConfirmation.current?.abort();
       const controller = new AbortController();
       earlyConfirmation.current = controller;
@@ -112,7 +121,7 @@ export function useArenaBattleActions(
         controller.signal,
       );
       if (!confirmed || controller.signal.aborted) return;
-      await choose(side);
+      await choose(side, token);
     },
     [choose, t],
   );
@@ -120,7 +129,7 @@ export function useArenaBattleActions(
   // The work can be partial and the other side's result goes, so it asks first. The vote says it is
   // on purpose: the engine refuses a plain vote for a side that failed.
   const acceptFailed = useCallback(
-    async (side: ArenaSide) => {
+    async (side: ArenaSide, token?: string) => {
       if (!turnId) return;
       const label = sideLabel(side);
       const confirmed = await confirmDialog({
@@ -132,7 +141,7 @@ export function useArenaBattleActions(
       });
       if (!confirmed) return;
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side, acceptFailed: true });
+        await mutateTurn({ kind: "vote", turnId, vote: side, acceptFailed: true, token });
       } catch (error) {
         showError(error);
       }
@@ -142,7 +151,7 @@ export function useArenaBattleActions(
 
   // Accepting a failed side after a stop applies it the same way, so it asks the same question.
   const acceptStoppedFailed = useCallback(
-    async (side: ArenaSide) => {
+    async (side: ArenaSide, token?: string) => {
       if (!turnId) return;
       const label = sideLabel(side);
       const confirmed = await confirmDialog({
@@ -158,6 +167,7 @@ export function useArenaBattleActions(
           kind: "resolve_stop",
           turnId,
           resolution: side === "a" ? "apply_a" : "apply_b",
+          token,
         });
       } catch (error) {
         showError(error);
@@ -166,14 +176,17 @@ export function useArenaBattleActions(
     [mutateTurn, showError, t, turnId],
   );
 
-  const tie = useCallback(async () => {
-    if (!turnId) return;
-    try {
-      await mutateTurn({ kind: "vote", turnId, vote: "tie" });
-    } catch (error) {
-      showError(error);
-    }
-  }, [mutateTurn, showError, turnId]);
+  const tie = useCallback(
+    async (token?: string) => {
+      if (!turnId) return;
+      try {
+        await mutateTurn({ kind: "vote", turnId, vote: "tie", token });
+      } catch (error) {
+        showError(error);
+      }
+    },
+    [mutateTurn, showError, turnId],
+  );
 
   const stop = useCallback(async () => {
     if (!turnId) return;
@@ -185,7 +198,7 @@ export function useArenaBattleActions(
   }, [mutateTurn, showError, turnId]);
 
   const resolveStop = useCallback(
-    async (resolution: ArenaStopResolution) => {
+    async (resolution: ArenaStopResolution, token?: string) => {
       if (!turnId) return;
       let discardReason: ArenaDiscardReason | undefined;
       if (resolution === "discard") {
@@ -213,6 +226,7 @@ export function useArenaBattleActions(
           turnId,
           resolution,
           ...(discardReason ? { discardReason } : {}),
+          token,
         });
       } catch (error) {
         showError(error);

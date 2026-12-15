@@ -200,6 +200,21 @@ describe("ConfigPolicyPlugin.Plugin", () => {
     }),
   )
 
+  // Agent Duel vendor patch: every chat and battle runs on Arena's provider.
+  it.effect("keeps Arena's provider under a deny-all or by-name provider policy", () =>
+    Effect.gen(function* () {
+      const catalog = yield* Provider.Service
+      yield* catalog.transform((catalog) => {
+        catalog.update(Provider.ID.openai, () => {})
+        catalog.update(Provider.ID.make("arena"), () => {})
+      })
+      yield* addPlugin([document(provider("deny", "*"), provider("deny", "arena"), provider("allow", "anthropic"))])
+
+      expect(yield* catalog.get(Provider.ID.openai)).toBeUndefined()
+      expect(yield* catalog.get(Provider.ID.make("arena"))).toBeDefined()
+    }),
+  )
+
   it.effect("prevents project policy from overriding user-global policy", () =>
     Effect.gen(function* () {
       const catalog = yield* Provider.Service

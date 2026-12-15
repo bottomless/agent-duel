@@ -37,10 +37,11 @@ vi.mock("./file-diff-query", async () =>
   (await import("./review-fixtures.test-helpers")).fileDiffQueryStandIn(),
 );
 
+import { HoldStreamPositionProvider, type HoldStreamPosition } from "@/agent-stream/hold-position";
 import { BattleReview } from "./battle-review";
 import { useArenaReviewStore } from "./review-state";
 import { useArenaDiffLayoutStore } from "./diff-layout";
-import { verdictFolds } from "./verdict-body";
+import { verdictFolds } from "./summary-fold";
 import { arenaChangesRows } from "./changes-rows";
 import { comparisonDiff, shortConflict, threeWayFile } from "./review-fixtures.test-helpers";
 
@@ -105,27 +106,36 @@ function render(input: {
   onOpenInPanel?: (file: string | null) => void;
   diff?: ReturnType<typeof shortConflict>;
   comparison?: typeof COMPARISON;
+  /** The chat's position hold, as its transcript provides it. */
+  hold?: HoldStreamPosition;
 }) {
   const diff = input.diff ?? shortConflict();
+  const review = (
+    <BattleReview
+      serverId="server-1"
+      agentId="agent-1"
+      turnId="turn-1"
+      summaryAvailable={input.summaryAvailable}
+      summaryPending={false}
+      summaryFailed={false}
+      waitingFor={input.waitingFor ?? null}
+      comparison={input.comparison ?? COMPARISON}
+      retrying={false}
+      onRetry={NOOP}
+      onRetryDiff={NOOP}
+      retryingDiff={false}
+      diff={diff}
+      diffError={null}
+      rows={arenaChangesRows(diff)}
+    />
+  );
   act(() => {
     root.render(
-      <BattleReview
-        serverId="server-1"
-        agentId="agent-1"
-        turnId="turn-1"
-        summaryAvailable={input.summaryAvailable}
-        summaryPending={false}
-        summaryFailed={false}
-        waitingFor={input.waitingFor ?? null}
-        comparison={input.comparison ?? COMPARISON}
-        retrying={false}
-        onRetry={NOOP}
-        onRetryDiff={NOOP}
-        retryingDiff={false}
-        diff={diff}
-        diffError={null}
-        rows={arenaChangesRows(diff)}
-      />,
+      input.hold ? (
+        <HoldStreamPositionProvider value={input.hold}>{review}</HoldStreamPositionProvider>
+      ) : (
+        review
+      ),
     );
   });
 }
@@ -253,6 +263,22 @@ describe("BattleReview", () => {
     expect(container.textContent).toContain("The judge's report");
   });
 
+  it("holds the summary where it is as it unfolds, so the rest opens below it", () => {
+    let foldedWhenHeld: boolean | null = null;
+    const hold = vi.fn<HoldStreamPosition>(() => {
+      foldedWhenHeld = byTestId("arena-verdict-more") !== null;
+    });
+    render({ summaryAvailable: true, hold });
+    layoutProse(900);
+    act(() => {
+      fireEvent.click(byTestId("arena-verdict-more") as HTMLElement);
+    });
+    expect(hold).toHaveBeenCalledTimes(1);
+    expect(hold).toHaveBeenCalledWith(byTestId("arena-verdict-body"));
+    expect(foldedWhenHeld).toBe(true);
+    expect(byTestId("arena-verdict-more")).toBeNull();
+  });
+
   it("folds a long report laid out on the answers' columns the same way", () => {
     const columnsReport = [
       "What each agent did",
@@ -303,6 +329,76 @@ describe("BattleReview", () => {
     }
     const sentenceA = byTestId("arena-summary-column-a");
     expect(sentenceA?.parentElement).toBe(byTestId("arena-summary-column-b")?.parentElement);
+  });
+
+  it("spans a brief's lead and closing line across both sides", () => {
+    const brief = [
+      "Agent A retries a failed upload; Agent B gives up after the first error.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "| --- | --- | --- |",
+      "| Failed upload | Retries three times | Shows the error |",
+      "",
+      "Neither tests a slow network.",
+    ].join("\n");
+    render({
+      summaryAvailable: true,
+      comparison: { state: "completed", output: brief } as never,
+    });
+    expect(byTestId("arena-summary-columns")).not.toBeNull();
+    // The lead is about both agents, so it sits in neither column.
+    expect(byTestId("arena-summary-column-a")).toBeNull();
+    const lead = Array.from(container.querySelectorAll("div")).find(
+      (node) =>
+        node.textContent ===
+        "Agent A retries a failed upload; Agent B gives up after the first error.",
+    );
+    expect(lead?.closest('[data-testid="arena-summary-rows"]')).toBeNull();
+    expect(byTestId("arena-summary-note")?.textContent).toBe("Neither tests a slow network.");
+    expect(
+      byTestId("arena-summary-note")?.closest('[data-testid="arena-summary-rows"]'),
+    ).toBeNull();
+    expect(byTestId("arena-summary-rows")?.textContent).toContain("Retries three times");
+  });
+
+  it("opens the change a summary value links to, marked on that side, until a tab is picked", () => {
+    const brief = [
+      "Agent A sets y to 20; Agent B sets it to 200.",
+      "",
+      "| Aspect | Agent A | Agent B |",
+      "| --- | --- | --- |",
+      "| New y | `y = 20` | `y = 200` |",
+    ].join("\n");
+    // B's link names a file Files changed does not list, so it leads nowhere and shows no icon.
+    const links = [
+      { row: 0, side: "a", file: "main.py", change: "add", line: 2, text: "y = 20" },
+      { row: 0, side: "b", file: "gone.py", change: "add", line: 2, text: "y = 200" },
+    ];
+    render({
+      summaryAvailable: true,
+      comparison: { state: "completed", output: brief, links } as never,
+    });
+    expect(byTestId("arena-summary-link-0-b")).toBeNull();
+    expect(byTestId("arena-inline-diff")).toBeNull();
+
+    act(() => fireEvent.click(byTestId("arena-summary-link-0-a") as HTMLElement));
+    const review = () => useArenaReviewStore.getState().byTurn["turn-1"];
+    expect(review()?.tab).toBe("changes");
+    expect(review()?.files).toEqual(["main.py"]);
+    // The diff brought it into view, so opening the file again leaves the chat where it is.
+    expect(review()?.link).toMatchObject({ file: "main.py", id: 1, shown: true });
+    // Only the linked line, on its side.
+    const marks = Array.from(container.querySelectorAll('[data-testid="arena-diff-link-mark"]'));
+    expect(marks).toHaveLength(1);
+    expect(marks[0]?.closest("[data-comparison-side]")?.getAttribute("data-comparison-side")).toBe(
+      "a",
+    );
+    expect(marks[0]?.parentElement?.textContent).toContain("y = 20");
+
+    act(() => fireEvent.click(byTestId("arena-review-tab-verdict") as HTMLElement));
+    act(() => fireEvent.click(byTestId("arena-review-tab-changes") as HTMLElement));
+    expect(review()?.link).toBeUndefined();
+    expect(container.querySelector('[data-testid="arena-diff-link-mark"]')).toBeNull();
   });
 
   it("folds only above the height a short report stays under", () => {

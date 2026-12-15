@@ -129,6 +129,15 @@ jobs:
           chmod +x "$bin/xcrun"
           echo "$bin" >> "$GITHUB_PATH"
 
+      - name: Fetch the hosted extension
+        env:
+          GH_TOKEN: ${{ secrets.HOSTED_EXTENSION_TOKEN }}
+          HOSTED_EXTENSION_TAG: ${{ vars.HOSTED_EXTENSION_TAG }}
+        run: |
+          mkdir -p packages/desktop/dist/native
+          gh release download "$HOSTED_EXTENSION_TAG" --repo bottomless/agent-duel-cloud \
+            --pattern extension-darwin-arm64.node --output packages/desktop/dist/native/extension.node --clobber
+
       - name: Build, sign, and notarize Apple Silicon app
         env:
           NODE_OPTIONS: --max-old-space-size=4096
@@ -262,6 +271,15 @@ jobs:
       - name: Install Arena dependencies
         working-directory: arena-backend
         run: bun install --frozen-lockfile
+
+      - name: Fetch the hosted extension
+        env:
+          GH_TOKEN: ${{ secrets.HOSTED_EXTENSION_TOKEN }}
+          HOSTED_EXTENSION_TAG: ${{ vars.HOSTED_EXTENSION_TAG }}
+        run: |
+          mkdir -p packages/desktop/dist/native
+          gh release download "$HOSTED_EXTENSION_TAG" --repo bottomless/agent-duel-cloud \
+            --pattern extension-win32-x64.node --output packages/desktop/dist/native/extension.node --clobber
 
       - name: Build and sign x64 installer
         env:

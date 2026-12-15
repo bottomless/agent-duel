@@ -213,6 +213,9 @@ const Resolution = Schema.Union([
 ])
 
 const HistoryItem = Schema.Struct({
+  unansweredReplies: Schema.optional(
+    Schema.Array(Schema.Struct({ text: Schema.String, replyID: Schema.optional(Schema.String) })),
+  ),
   id: Schema.String,
   index: Schema.Number,
   state: Schema.Literals(BattleState),
@@ -281,6 +284,7 @@ const PublicRun = Schema.Struct({
   portAliases: Schema.optional(Schema.Record(Schema.String, Schema.Number)),
   services: Schema.optional(Schema.Array(Service)),
   retention: Schema.optional(Schema.Literals(["none", "retained_until_next_send", "cleanup_failed"])),
+  spendingEnded: Schema.optional(Schema.Literal(true)),
   runState: Schema.Literals(["pending", "complete", "stopped", "error", "interrupted"]),
   error: Schema.optional(Schema.String),
   startedAt: Schema.optional(Schema.String),
@@ -303,12 +307,24 @@ const PublicRun = Schema.Struct({
   identity: Schema.optional(Identity),
   messages: Schema.optional(Schema.Array(Schema.Unknown)),
   parts: Schema.optional(Schema.Record(Schema.String, Schema.Array(Schema.Unknown))),
+  // The steers still waiting in the contestant's inbox, in `messages` with the rest.
+  queuedMessageIDs: Schema.optional(Schema.Array(Schema.String)),
   // How many of the thread's oldest messages were left out to keep the snapshot loadable.
   activityOmitted: Schema.optional(Schema.Number),
   status: Schema.optional(Schema.Unknown),
   permissions: Schema.optional(Schema.Array(Schema.Unknown)),
   questions: Schema.optional(Schema.Array(Schema.Unknown)),
   inspection: Schema.optional(Inspection),
+})
+
+// A brief's value and the line it is about (`comparison-links.ts`).
+const ComparisonLink = Schema.Struct({
+  row: Schema.Number,
+  side: Schema.Literals(Side),
+  file: Schema.String,
+  change: Schema.Literals(["add", "remove", "keep"]),
+  line: Schema.Number,
+  text: Schema.String,
 })
 
 export const Snapshot = Schema.Struct({
@@ -361,6 +377,7 @@ export const Snapshot = Schema.Struct({
       comparisonState: Schema.Literals(["pending", "running", "complete", "skipped", "failed"]),
       activeOperations: Schema.optional(ActiveOperations),
       operationProgress: Schema.optional(Schema.Array(OperationProgress)),
+      spendingLimit: Schema.optional(Schema.Literals(["battle_spend_limit", "battle_follow_up_limit"])),
       canVote: Schema.Boolean,
       canTie: Schema.Boolean,
       canDiscardBattle: Schema.Boolean,
@@ -381,6 +398,7 @@ export const Snapshot = Schema.Struct({
     Schema.Struct({
       state: Schema.Literals(["pending", "running", "complete", "failed"]),
       output: Schema.optional(Schema.String),
+      links: Schema.optional(Schema.Array(ComparisonLink)),
       title: Schema.optional(Schema.String),
       truncated: Schema.Boolean,
       omittedArtifacts: Schema.Array(Schema.String),

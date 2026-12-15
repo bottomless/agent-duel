@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import {
   useIsMutating,
@@ -18,7 +18,12 @@ import type {
   ArenaVote,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useArenaStream } from "./use-arena-stream";
-import { arenaSubscription } from "./stream-subscription";
+import { createArenaControlView } from "./control-view";
+import {
+  arenaSubscription,
+  showArenaSnapshot,
+  type ArenaSubscription,
+} from "./stream-subscription";
 import { useSessionStore } from "@/stores/session-store";
 import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
@@ -31,9 +36,10 @@ import {
   requestAccountSessionCheck,
 } from "@/accounts/session-rejected";
 import { arenaRunAccountWait } from "./run-stats";
-import { neutralBattleStartError } from "./battle-start-error";
+import { neutralBattleActionError, neutralBattleStartError } from "./request-error";
 import { encodeArenaPromptAttachments } from "./prompt-attachments";
 import { arenaSteerRefusalOr } from "./steer-refusal";
+import { battleLimitRefusalOr } from "./limit-refusal";
 import { startingPromptImages } from "./prompt-images";
 import type { UserMessageImageAttachment } from "@/types/stream";
 
@@ -64,41 +70,41 @@ export async function replaceArenaSessionSnapshot({
 }: ArenaSessionSnapshotWrite): Promise<void> {
   const queryKey = arenaSessionQueryKey(serverId, agentId);
   // Mutation callbacks invalidate the old stream before writing the acknowledgement.
-  queryClient.setQueryData(queryKey, snapshot);
+  const shown = showArenaSnapshot(queryClient, queryKey, snapshot);
   await queryClient.cancelQueries({ queryKey, exact: true });
-  queryClient.setQueryData(queryKey, snapshot);
+  // Cancelling can restore what a fetch replaced; otherwise the answer is still there.
+  if (queryClient.getQueryData(queryKey) !== shown) queryClient.setQueryData(queryKey, shown);
 }
 
 /**
- * How often a checkout stopped on conflicts is re-read while a callout stands over it.
- *
- * Everything else about a chat reaches the app as a push: the daemon writes it and the stream
- * carries it. Conflicts are the exception, because the thing that clears them is a file on disk.
- * Resolving them writes nothing the daemon can hear -- not from the user's own terminal, and not
- * from the agent the callout offered, whose edits are ordinary file writes either way. Nothing is
- * pushed, so the callout would stand over a resolved checkout until the next reload.
- *
- * Both callouts wait on the same kind of answer and so share the clock: a conflicted trunk, and a
- * promotion parked on the markers the winner left. This is the one thing still asked for on a
- * timer, and only while one of them is up.
+ * The chat's snapshot without the contestants' transcripts (`createArenaControlView`). It renders
+ * again when the battle's state changes, not for every packet a running contestant sends. Only
+ * the battle panes read the whole snapshot (`ArenaLiveBattle`).
  */
-const CONFLICT_REFRESH_MS = 5_000;
+export function useArenaSessionControl(serverId: string, agentId: string) {
+  const [controlView] = useState(createArenaControlView);
+  const query = useArenaStream(serverId, agentId, undefined, controlView);
+  useArenaSessionUpkeep(query);
+  return query;
+}
 
-export function useArenaSessionQuery(serverId: string, agentId: string) {
-  const query = useArenaStream(serverId, agentId);
+function useArenaSessionUpkeep(query: {
+  data: ArenaSnapshot | undefined;
+  error: Error | null;
+  subscription: ArenaSubscription | null;
+}) {
   const snapshot = query.data;
   const chat = snapshot?.chat;
   const conflicted =
     (chat !== undefined && activeTrunkConflicts(chat) !== null) ||
     arenaParkedPromotion(snapshot)?.kind === "conflicted";
-  const refresh = query.refetch;
+  const subscription = query.subscription;
   // A battle too large to load answers the same on every refresh, and refreshing clears the message.
   const tooLarge = query.error instanceof ArenaChatTooLargeError;
   useEffect(() => {
     if (!conflicted || tooLarge) return;
-    const timer = setInterval(() => void refresh(), CONFLICT_REFRESH_MS);
-    return () => clearInterval(timer);
-  }, [conflicted, tooLarge, refresh]);
+    return subscription?.watchConflicts();
+  }, [conflicted, tooLarge, subscription]);
   // A contestant whose model request the control plane refused waits for a new sign-in, with no
   // request of the user's to fail. Recheck the session so the app can ask for one. The network
   // wait is rechecked too: the daemon answers a 401 it could not check that way, and the recheck
@@ -107,7 +113,6 @@ export function useArenaSessionQuery(serverId: string, agentId: string) {
   useEffect(() => {
     if (accountWait) requestAccountSessionCheck();
   }, [accountWait]);
-  return query;
 }
 
 function pauseArena(
@@ -201,22 +206,28 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
         prompt,
         attachments: await encodeArenaPromptAttachments(attachments),
         onResolved: (current) => {
-          queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), current);
+          showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), current);
         },
       }).catch((error: unknown) => {
         throw neutralBattleStartError(noticeAccountSessionRejection(arenaSizeErrorOr(error)));
       });
     },
     onSuccess: (snapshot) => {
-      queryClient.setQueryData(arenaSessionQueryKey(serverId, agentId), snapshot);
+      showArenaSnapshot(queryClient, arenaSessionQueryKey(serverId, agentId), snapshot);
     },
   });
 }
 
 export type ArenaTurnAction =
-  | { kind: "single_agent_vote"; ratingId: string; vote: "up" | "down" }
+  | {
+      kind: "single_agent_vote";
+      ratingId: string;
+      vote: "up" | "down";
+      token?: string;
+    }
   | {
       kind: "reply";
+      replyID?: string;
       turnId: string;
       prompt: string;
       target: ArenaReplyTarget;
@@ -225,13 +236,20 @@ export type ArenaTurnAction =
   | { kind: "interrupt_steer"; runId: string; messageId: string }
   | { kind: "discard_steer"; runId: string; messageIds: string[] }
   | { kind: "retry_battle"; turnId: string }
-  | { kind: "vote"; turnId: string; vote: ArenaVote; acceptFailed?: boolean }
+  | {
+      kind: "vote";
+      turnId: string;
+      vote: ArenaVote;
+      acceptFailed?: boolean;
+      token?: string;
+    }
   | { kind: "stop"; turnId: string }
   | {
       kind: "resolve_stop";
       turnId: string;
       resolution: "discard" | "apply_a" | "apply_b";
       discardReason?: ArenaDiscardReason;
+      token?: string;
     }
   | { kind: "retry_comparison"; turnId: string }
   | {
@@ -277,6 +295,18 @@ export function useArenaTurnPending(serverId: string, agentId: string): boolean 
   return useIsMutating({ mutationKey: arenaTurnMutationKey(serverId, agentId) }) > 0;
 }
 
+/** A failed battle action as its callers get it, with the refusals the app words itself. */
+export function arenaTurnActionError(action: ArenaTurnAction, error: unknown): unknown {
+  const sized = arenaSizeErrorOr(error);
+  return neutralBattleActionError(
+    noticeAccountSessionRejection(
+      action.kind === "reply"
+        ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
+        : sized,
+    ),
+  );
+}
+
 export function useArenaTurnMutation(serverId: string, agentId: string) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -290,10 +320,7 @@ export function useArenaTurnMutation(serverId: string, agentId: string) {
       try {
         return await runArenaTurnAction(client, agentId, action);
       } catch (error) {
-        const sized = arenaSizeErrorOr(error);
-        throw noticeAccountSessionRejection(
-          action.kind === "reply" ? arenaSteerRefusalOr(sized, action.target) : sized,
-        );
+        throw arenaTurnActionError(action, error);
       }
     },
     onSuccess: (snapshot) =>
@@ -304,7 +331,7 @@ export function useArenaTurnMutation(serverId: string, agentId: string) {
 async function runArenaTurnAction(client: DaemonClient, agentId: string, action: ArenaTurnAction) {
   switch (action.kind) {
     case "single_agent_vote":
-      return client.arenaSingleAgentVote(agentId, action.ratingId, action.vote);
+      return client.arenaSingleAgentVote(agentId, action.ratingId, action.vote, action.token);
     case "reply":
       return client.arenaReply(
         agentId,
@@ -312,6 +339,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.prompt,
         action.target,
         await encodeArenaPromptAttachments(action.attachments),
+        action.replyID,
       );
     case "interrupt_steer":
       return client.arenaInterruptSteer(agentId, action.runId, action.messageId);
@@ -320,7 +348,13 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
     case "retry_battle":
       return client.arenaRetryBattle(agentId, action.turnId);
     case "vote":
-      return client.arenaVote(agentId, action.turnId, action.vote, action.acceptFailed);
+      return client.arenaVote(
+        agentId,
+        action.turnId,
+        action.vote,
+        action.acceptFailed,
+        action.token,
+      );
     case "stop":
       return client.arenaStop(agentId, action.turnId);
     case "resolve_stop":
@@ -329,6 +363,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.turnId,
         action.resolution,
         action.discardReason,
+        action.token,
       );
     case "retry_comparison":
       return client.arenaRetryComparison(agentId, action.turnId);

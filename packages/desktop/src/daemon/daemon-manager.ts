@@ -301,6 +301,24 @@ function assertBuiltInDaemonManagementEnabled(settings: DesktopSettings): void {
   }
 }
 
+/**
+ * A daemon a desktop launched in this home, still running from before this launch: kept through a
+ * quit so its agents and battles could finish (`quit-lifecycle.ts`). Taking it over lets this
+ * launch's quit and version check stop it again; without that it ran until the machine restarted.
+ * A daemon started from the CLI never carries `desktopManaged`, so it stays its owner's.
+ */
+async function adoptKeptDaemon(current: DesktopDaemonStatus): Promise<void> {
+  if (ownedLaunch || !current.desktopManaged) return;
+  if (current.status !== "running" && current.status !== "starting") return;
+  const instance = await readDaemonInstance(current.home);
+  if (!instance?.desktopManaged || instance.pid !== current.pid) return;
+  ownedLaunch = { home: current.home, instance };
+  logDesktopDaemonLifecycle("took over a daemon kept running after quit", {
+    pid: instance.pid,
+    startedAt: instance.startedAt,
+  });
+}
+
 async function startDaemon(): Promise<DesktopDaemonStatus> {
   assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
 
@@ -313,6 +331,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     error: current.error,
     desktopManaged: current.desktopManaged,
   });
+  await adoptKeptDaemon(current);
   if (current.status === "running" || current.status === "starting") {
     if (shouldRestartForVersion(current)) {
       logDesktopDaemonLifecycle("daemon version mismatch, restarting", {

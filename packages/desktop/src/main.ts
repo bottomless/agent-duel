@@ -18,6 +18,7 @@ import {
   autoUpdater as electronAutoUpdater,
   BrowserWindow,
   Menu,
+  dialog,
   ipcMain,
   nativeImage,
   net,
@@ -44,6 +45,7 @@ import {
   setupDragDropPrevention,
   buildStandardContextMenuItems,
 } from "./window/window-manager.js";
+import { createRunningWork, registerRunningWork } from "./window/running-work.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
@@ -101,6 +103,7 @@ import {
   createQuitLifecycle,
   registerExternalQuitSignals,
   stopDesktopManagedDaemonOnQuitIfNeeded,
+  type RunningWorkQuitChoice,
 } from "./daemon/quit-lifecycle.js";
 import { runDesktopStartup } from "./desktop-startup.js";
 import { startCrashReporting } from "./crash-reports.js";
@@ -115,6 +118,8 @@ import {
 import { AgentNavigationInbox, parseAgentDeepLinkFromArgv } from "./agent-navigation.js";
 import { createAccountsReturnServer } from "./features/accounts-return.js";
 import { registerEncryptedStorageHandlers } from "./features/encrypted-storage.js";
+import { registerExtensionHandlers } from "./features/extension.js";
+import { isDebuggingAllowed, refuseDebuggersInRelease } from "./features/debugging.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "paseo";
@@ -363,6 +368,7 @@ if (electronFlags) {
   }
   log.info("[electron-flags]", electronFlags);
 }
+refuseDebuggersInRelease();
 
 if (process.platform === "linux") {
   // Keep the desktop/dock identity independent of the wrapped Electron filename.
@@ -709,6 +715,7 @@ async function createWindow(
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: true,
+      devTools: isDebuggingAllowed(),
     },
   });
   applyDesktopWindowChromeMode({ win: mainWindow, mode: DESKTOP_WINDOW_CHROME_MODE });
@@ -995,6 +1002,7 @@ async function bootstrap(): Promise<void> {
   });
   registerDaemonManager();
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
+  registerRunningWork(runningWork);
   registerDialogHandlers();
   registerNotificationHandlers();
   const openExternalUrl = createExternalUrlOpener({ open: shell.openExternal });
@@ -1002,6 +1010,7 @@ async function bootstrap(): Promise<void> {
   registerEditorTargetHandlers();
   registerBrowserAutomationIpc();
   registerEncryptedStorageHandlers();
+  registerExtensionHandlers();
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
@@ -1059,6 +1068,27 @@ function showDaemonShutdownDialog(): void {
   }
 }
 
+const runningWork = createRunningWork();
+
+async function askAboutRunningWork(): Promise<RunningWorkQuitChoice> {
+  const options: Electron.MessageBoxOptions = {
+    type: "question",
+    message: "Agent Duel is still working",
+    detail:
+      "Keep it running in the background to finish, and see the results when you open Agent Duel again. If you stop it, working agents end as interrupted and a result being applied may need a retry.",
+    buttons: ["Keep running", "Stop and quit"],
+    defaultId: 0,
+    // Escape keeps the work: losing it is the choice that cannot be undone.
+    cancelId: 0,
+    noLink: true,
+  };
+  const parent = BrowserWindow.getFocusedWindow();
+  const { response } = parent
+    ? await dialog.showMessageBox(parent, options)
+    : await dialog.showMessageBox(options);
+  return response === 1 ? "stop" : "keep-running";
+}
+
 const quitLifecycle = createQuitLifecycle({
   app,
   closeTransportSessions: closeAllTransportSessions,
@@ -1066,6 +1096,8 @@ const quitLifecycle = createQuitLifecycle({
     stopDesktopManagedDaemonOnQuitIfNeeded({
       settingsStore: getDesktopSettingsStore(),
       isDesktopManagedDaemonRunning: isDesktopManagedDaemonRunningSync,
+      hasRunningWork: () => runningWork.hasRunningWork(),
+      askAboutRunningWork,
       stopDaemon: () => stopDesktopDaemonViaCli("quit"),
       showShutdownFeedback: showDaemonShutdownDialog,
     }),

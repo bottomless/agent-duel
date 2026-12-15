@@ -1,7 +1,6 @@
 export * as ConfigDiscovery from "./discovery.js"
 
 import { createHash } from "crypto"
-import os from "os"
 import path from "path"
 import { Effect } from "effect"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -10,6 +9,7 @@ import { Location } from "../location.js"
 import { Project } from "../project.js"
 import { AbsolutePath } from "../schema.js"
 import type { Options } from "../config.js"
+import { ConfigHost } from "#config-host"
 
 export const names = ["opencode.json", "opencode.jsonc"]
 
@@ -49,24 +49,41 @@ export function importedProjectDirectory(imported: string, root: string) {
   return AbsolutePath.make(path.join(imported, "projects", key))
 }
 
+/**
+ * Agent Duel vendor patch: the checkout a battle slot belongs to, and the counterpart there of a directory inside the
+ * slot. `slots` is a regular expression source for a slot's path below its checkout (`options.slots`).
+ */
+export function slotCheckout(directory: string, slots: string) {
+  const match = new RegExp(`^(.*?)/(?:${slots})(?=/|$)(.*)$`).exec(directory.split(path.sep).join("/"))
+  if (!match) return undefined
+  const root = (match[1] || "/").split("/").join(path.sep) || path.sep
+  return { root, start: path.join(root, ...match[2].split("/")) }
+}
+
 function ancestors(directory: string): string[] {
   const parent = path.dirname(directory)
   return parent === directory ? [directory] : [...ancestors(parent), directory]
 }
 
-/** Platform system configuration directory (`/Library/Application Support/opencode`, `/etc/opencode`, `%ProgramData%\opencode`). */
-export function systemDirectory(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env) {
+/** Platform system configuration directory (`/Library/Application Support/opencode`, `/etc/opencode`, `C:\ProgramData\opencode`). */
+export function systemDirectory(
+  platform: NodeJS.Platform = process.platform,
+  windowsDirectory = ConfigHost.windowsDirectory,
+) {
   if (platform === "darwin") return AbsolutePath.make("/Library/Application Support/opencode")
-  if (platform === "win32") return AbsolutePath.make(path.join(env.ProgramData || "C:\\ProgramData", "opencode"))
+  // ProgramData on the drive Windows runs from, never `%ProgramData%`: whoever launches OpenCode sets its environment,
+  // and managed policy must not follow it.
+  if (platform === "win32")
+    return AbsolutePath.make(path.win32.join(path.win32.parse(windowsDirectory()).root, "ProgramData", "opencode"))
   return AbsolutePath.make("/etc/opencode")
 }
 
 /** macOS MDM managed preferences plists, most specific first; the first one present wins. */
 export function preferencePaths(user: string) {
-  return [
-    AbsolutePath.make(path.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")),
-    AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist"),
-  ]
+  const machine = AbsolutePath.make("/Library/Managed Preferences/ai.opencode.managed.plist")
+  // Anything but one path segment could point the per-user plist outside Managed Preferences.
+  if (!user || user === "." || user === ".." || /[/\0]/.test(user)) return [machine]
+  return [AbsolutePath.make(path.posix.join("/Library/Managed Preferences", user, "ai.opencode.managed.plist")), machine]
 }
 
 // Keys macOS and MDM profiles inject into managed preferences that are not OpenCode config.
@@ -91,7 +108,13 @@ export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?:
   const fs = yield* FSUtil.Service
   const global = yield* Global.Service
   const location = yield* Location.Service
-  if (options?.global === false || options?.project === false || location.project.id === Project.ID.global) return
+  if (
+    options?.global === false ||
+    options?.userConfig === false ||
+    options?.project === false ||
+    location.project.id === Project.ID.global
+  )
+    return
   const directory = AbsolutePath.make(path.join(global.config, "project", location.project.id))
   return { path: directory, present: yield* fs.isDir(directory) }
 })
@@ -116,10 +139,29 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
     { concurrency: "unbounded" },
   )
   const current = yield* fs.resolve(location.directory)
+  // Agent Duel vendor patch: the project walk ends at the project root. Upstream walks on to the filesystem root, so
+  // every ancestor's opencode.json and .opencode dir loaded, the home folder's included. A battle slot walks its
+  // checkout instead of itself, so a side's own config files never load, whatever wrote them, and both sides load the
+  // same set.
+  const walk = yield* Effect.gen(function* () {
+    const slot = options?.slots ? slotCheckout(current, options.slots) : undefined
+    if (slot) return { start: slot.start, stop: slot.root }
+    const project = yield* fs.resolve(location.project.directory)
+    if (!FSUtil.contains(project, current)) return { start: location.directory, stop: location.directory }
+    const depth = path.relative(project, current).split(path.sep).filter(Boolean).length
+    return {
+      start: location.directory,
+      stop: path.resolve(location.directory, ...Array.from({ length: depth }, () => "..")),
+    }
+  })
   const directories =
-    globalRoots.slice(0, configDirectories.length).includes(current) || options?.project === false
+    options?.project === false
       ? []
-      : yield* fs.up({ targets: ["."], start: location.directory }).pipe(Effect.orDie)
+      : // The global config dir is also the server's base configuration location, so it reads its own nested
+        // project entries but never its ancestors'.
+        globalRoots.slice(0, configDirectories.length).includes(current)
+        ? [location.directory]
+        : yield* fs.up({ targets: ["."], start: walk.start, stop: walk.stop }).pipe(Effect.orDie)
   const candidates = [".claude", ".agents", ".opencode", ...names.toReversed()]
   const discovered = yield* Effect.forEach(
     directories,
@@ -179,19 +221,17 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   )
   const visible = visibleEntries.map((entry) => entry.item)
 
+  const userConfig = globalEnabled && options?.userConfig !== false
   // A custom system directory replaces platform discovery, so it also skips host MDM preferences.
   const preferences =
-    globalEnabled && (options?.system ?? true) === true && process.platform === "darwin"
-      ? (yield* Effect.filter(
-          preferencePaths(yield* Effect.try(() => os.userInfo().username).pipe(Effect.orElseSucceed(() => "user"))),
-          fs.isFile,
-        )).at(0)
+    userConfig && (options?.system ?? true) === true && process.platform === "darwin"
+      ? (yield* Effect.filter(preferencePaths(ConfigHost.userName()), fs.isFile)).at(0)
       : undefined
 
   return {
-    system: globalEnabled && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
+    system: userConfig && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
     preferences,
-    global: globalEnabled ? globalDirectory : undefined,
+    global: userConfig ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),
     project: yield* Effect.forEach(

@@ -35,7 +35,7 @@ export type GetDirectorySuggestions = (input: {
   query: string;
   cwd: string;
   includeFiles: true;
-  includeDirectories: false;
+  includeDirectories: boolean;
   matchMode: "suffix";
   limit: number;
 }) => Promise<DirectorySuggestionResult>;
@@ -60,6 +60,10 @@ export interface FetchDaemonResolutionInput {
   target: InlinePathTarget;
   workspaceRoot?: string;
   getDirectorySuggestions: GetDirectorySuggestions;
+  // Bare names from inline-code and linkified text can equally name a folder the
+  // agent listed. Nested-file fallback (resolveMissingNestedRelativeFile) leaves
+  // this off: a missing file never resolves to a directory.
+  includeDirectories?: boolean;
 }
 
 export class UnresolvedFileLinkError extends Error {
@@ -75,12 +79,20 @@ export async function fetchDaemonResolution({
   target,
   workspaceRoot,
   getDirectorySuggestions,
+  includeDirectories = false,
 }: FetchDaemonResolutionInput): Promise<InlinePathTarget> {
   const trimmedRoot = workspaceRoot?.trim();
   if (!trimmedRoot) {
     throw new UnresolvedFileLinkError(token);
   }
 
+  // The daemon's suffix search ranks directories ahead of same-rank files
+  // (compareKinds in directory-suggestions.ts) and the app asks for a single
+  // result, so a single includeDirectories request can return only the
+  // folder even when a same-named file also matches — the file entry never
+  // reaches the client to prefer. Ask for a file match first; only widen the
+  // search to directories when no file matches, so an existing file always
+  // wins without depending on the daemon's tie order or limit.
   let suggestions: DirectorySuggestionResult;
   try {
     suggestions = await getDirectorySuggestions({
@@ -95,7 +107,22 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
-  const match = suggestions.entries.find((entry) => entry.kind === "file");
+  let match = suggestions.entries.find((entry) => entry.kind === "file");
+  if (!match && includeDirectories) {
+    try {
+      suggestions = await getDirectorySuggestions({
+        query: ambiguousQuery,
+        cwd: trimmedRoot,
+        includeFiles: true,
+        includeDirectories: true,
+        matchMode: "suffix",
+        limit: 1,
+      });
+    } catch {
+      throw new UnresolvedFileLinkError(token);
+    }
+    match = suggestions.entries.find((entry) => entry.kind === "directory");
+  }
   if (!match || suggestions.error) {
     throw new UnresolvedFileLinkError(token);
   }

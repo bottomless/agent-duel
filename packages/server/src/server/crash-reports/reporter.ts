@@ -6,6 +6,7 @@ import {
   recordCrashReported,
   type CrashInput,
   type CrashRepeat,
+  type CrashReportSection,
 } from "./store.js";
 
 // A crash that repeats, such as an engine that cannot start, is reported once a day: the first
@@ -51,11 +52,17 @@ function withRepeats(message: string, previous: CrashRepeat): string {
 }
 
 /**
- * Writes a crash report synchronously, with the daemon log's tail followed by each of `logPaths`.
- * The same crash again within a day of its report is only counted. Does nothing until crash
- * reporting is configured.
+ * Writes a crash report synchronously, with `sections`, then the daemon log's tail followed by each
+ * of `logPaths`. The same crash again within a day of its report is only counted. Does nothing
+ * until crash reporting is configured.
  */
-export function reportCrash(crash: CrashInput, logPaths: readonly string[] = []): void {
+export function reportCrash(
+  crash: CrashInput,
+  attachments: {
+    readonly logPaths?: readonly string[];
+    readonly sections?: readonly CrashReportSection[];
+  } = {},
+): void {
   if (!reporting) return;
   const { home } = reporting;
   const key = crashKey(crash);
@@ -69,7 +76,8 @@ export function reportCrash(crash: CrashInput, logPaths: readonly string[] = [])
     home,
     crash: previous?.repeats ? { ...crash, message: withRepeats(crash.message, previous) } : crash,
     appVersion: reporting.appVersion,
-    logPaths: [reporting.logPath, ...logPaths],
+    logPaths: [reporting.logPath, ...(attachments.logPaths ?? [])],
+    sections: attachments.sections,
   });
   if (!report) return;
   recordCrashReported(home, key, now);

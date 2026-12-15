@@ -1,9 +1,12 @@
 import { describe, expect, test } from "bun:test"
-import { Schema } from "effect"
+import { Effect, Exit, Layer, Queue, Schema, Scope, Stream } from "effect"
+import { Bus } from "@opencode/core/bus"
+import { Session as CoreSession } from "@opencode/core/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Session } from "@opencode/schema/session"
+import { GlobalBus, type GlobalEvent } from "@/bus/global"
 import { project } from "@/arena/session-runtime/projection"
-import { utf16DeltaOffset } from "@/arena/v2-events"
+import { layer as bridgeLayer, utf16DeltaOffset } from "@/arena/v2-events"
 
 describe("Arena V2 event projection", () => {
   test("keeps reasoning, text, tool, and trailing text IDs aligned with canonical content order", () => {
@@ -52,5 +55,99 @@ describe("Arena V2 event projection", () => {
       state: { status: "completed", output: "Edited bridge-marker.txt" },
     })
     expect(utf16DeltaOffset("before 😀", "😀")).toBe(7)
+  })
+
+  test("a finished tool call publishes its own part, and the step's end republishes every part", async () => {
+    const sessionID = "ses_v2_parallel_tools"
+    const messageID = "msg_v2_parallel_tools"
+    const calls = Array.from({ length: 10 }, (_, index) => `call_${index}`)
+    const message = Schema.decodeUnknownSync(SessionMessage.Assistant)({
+      id: messageID,
+      type: "assistant",
+      agent: "build",
+      model: { providerID: "arena", id: "contestant" },
+      content: [
+        { type: "reasoning", text: "plan", time: { created: 1, completed: 2 } },
+        { type: "text", text: "Reading them all." },
+        ...calls.map((id) => ({
+          type: "tool",
+          id,
+          name: "read",
+          state: { status: "completed", input: { path: id }, content: [{ type: "text", text: id }], metadata: {} },
+          time: { created: 3, ran: 4, completed: 5 },
+        })),
+        { type: "text", text: "Done." },
+      ],
+      time: { created: 1 },
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    })
+    let loads = 0
+    const sessions = {
+      get: () => Effect.succeed({ id: sessionID, location: { directory: "/fixture" } }),
+      message: () => Effect.sync(() => (loads++, message)),
+    } as unknown as CoreSession.Interface
+    const emitted: Record<string, unknown>[] = []
+    const settled = new Map<string, () => void>()
+    const listener = (event: GlobalEvent) => {
+      emitted.push(event.payload)
+      settled.get(String(event.payload.type))?.()
+    }
+    GlobalBus.on("event", listener)
+    const events = Effect.runSync(Queue.unbounded<unknown>())
+    const bus = { subscribe: () => Stream.fromQueue(events) } as unknown as Bus.Interface
+    let sent = 0
+    const send = async (batch: readonly { type: string; data: Record<string, unknown> }[]) => {
+      const marker = `test.settled.${++sent}`
+      const done = new Promise<void>((resolve) => settled.set(marker, resolve))
+      for (const [index, event] of [...batch, { type: marker, data: {} }].entries())
+        Queue.offerUnsafe(events, {
+          id: `evt_${sent}_${index}`,
+          ...event,
+          data: { sessionID, ...event.data },
+        })
+      await done
+      return emitted.splice(0).filter((payload) => payload.type !== marker)
+    }
+    const count = (payloads: Record<string, unknown>[], type: string) =>
+      payloads.filter((payload) => payload.type === type)
+    const parts = (payloads: Record<string, unknown>[]) =>
+      count(payloads, "message.part.updated").map(
+        (payload) => (payload.properties as { part: Record<string, unknown> }).part,
+      )
+    const scope = Effect.runSync(Scope.make())
+    try {
+      await Effect.runPromise(
+        Layer.buildWithScope(
+          bridgeLayer.pipe(
+            Layer.provide(Layer.succeed(Bus.Service, bus)),
+            Layer.provide(Layer.succeed(CoreSession.Service, sessions)),
+          ),
+          scope,
+        ),
+      )
+      const completions = await send(
+        calls.map((id) => ({
+          type: "session.tool.success",
+          data: { assistantMessageID: messageID, id, name: "read", content: [{ type: "text", text: id }] },
+        })),
+      )
+      // One part per completion. The whole step (13 parts) used to follow each one: 140 parts.
+      expect(parts(completions).map((part) => part.callID)).toEqual(calls)
+      expect(parts(completions).map((part) => (part.state as { status: string }).status)).toEqual(
+        calls.map(() => "completed"),
+      )
+      expect(count(completions, "message.updated")).toHaveLength(calls.length)
+      expect(loads).toBe(calls.length)
+
+      const end = await send([{ type: "session.step.ended", data: { assistantMessageID: messageID } }])
+      expect(parts(end).map((part) => part.id)).toEqual(
+        project([message], Session.ID.make(sessionID))[0]!.parts.map((part) => part.id),
+      )
+      expect(count(end, "message.updated")).toHaveLength(1)
+    } finally {
+      GlobalBus.off("event", listener)
+      await Effect.runPromise(Scope.close(scope, Exit.void))
+    }
   })
 })

@@ -58,7 +58,44 @@ afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
+/**
+ * Hold `file` open with no sharing from another process, as an antivirus or an editor can on
+ * Windows, for `ms` milliseconds. Resolves once the file is held.
+ */
+async function holdOpen(file: string, ms: number) {
+  const script = `$f=[System.IO.File]::Open('${file}','Open','ReadWrite','None'); Write-Output held; Start-Sleep -Milliseconds ${ms}; $f.Close()`
+  const child = Bun.spawn(["powershell", "-NoProfile", "-Command", script], { stdout: "pipe", stderr: "ignore" })
+  const { value } = await child.stdout.getReader().read()
+  if (!new TextDecoder().decode(value).includes("held")) throw new Error("the file was not held")
+  return child
+}
+
 describe("copyGitState", () => {
+  test.skipIf(process.platform !== "win32")("waits out a ref file another process holds open", async () => {
+    const { root, head } = checkout()
+    const holder = await holdOpen(path.join(root, ".git", "refs", "heads", "feature"), 700)
+    const target = path.join(root, ".agent-duel", "held.git")
+
+    await copyGitState({ source: path.join(root, ".git"), target })
+    await holder.exited
+
+    expect(readFileSync(path.join(target, "refs", "heads", "feature"), "utf8").trim()).toBe(head)
+    expect(existsSync(`${target}.partial`)).toBe(false)
+  })
+
+  test.skipIf(process.platform !== "win32")("gives up on a file held longer than its attempts", async () => {
+    const { root } = checkout()
+    const holder = await holdOpen(path.join(root, ".git", "refs", "heads", "feature"), 5_000)
+    const target = path.join(root, ".agent-duel", "held.git")
+
+    const copied = copyGitState({ source: path.join(root, ".git"), target, attempts: 2, retryDelayMs: 50 })
+
+    await expect(copied).rejects.toMatchObject({ code: "EBUSY" })
+    holder.kill()
+    await holder.exited
+    expect(existsSync(target)).toBe(false)
+  })
+
   test.skipIf(process.platform === "win32")("preserves a private source git directory's permissions", async () => {
     const { root } = checkout()
     const source = path.join(root, ".git")

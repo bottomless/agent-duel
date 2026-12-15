@@ -108,8 +108,8 @@ function applyUpdate(value: unknown, update: Update) {
   })
   Object.entries(update.$addToSet ?? {}).forEach(([path, item]) => {
     const values = valueAt(value, path)
-    if (Array.isArray(values) && !values.includes(item)) values.push(item)
-    else if (!Array.isArray(values)) setAt(value, path, [item])
+    const items = record(item) && Array.isArray(item.$each) ? item.$each : [item]
+    setAt(value, path, [...new Set([...(Array.isArray(values) ? values : []), ...items])])
   })
   Object.entries(update.$pullAll ?? {}).forEach(([path, removed]) => {
     const values = valueAt(value, path)
@@ -263,6 +263,8 @@ export function memoryStore() {
       portCursors,
       forkLineages,
       artifactQueues: new Map<string, Promise<void>>(),
+      runArtifactBytes: new Map<string, number>(),
+      artifactDeletions: 0,
     }) as Store
   return {
     store: restart(),
@@ -422,6 +424,7 @@ export function installOpenRouterStub(options?: {
   const assignmentsByScope = new Map<string, TestAssignment>()
   const assignmentsByID = new Map<string, TestAssignment>()
   let assignmentSequence = 0
+  const resolvedTokens: Array<string | null | undefined> = []
   const execute = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
     const authorization = new Headers(init?.headers).get("Authorization")
@@ -430,11 +433,13 @@ export function installOpenRouterStub(options?: {
     }
     if (url.pathname === "/api/arena/assignments") {
       const body = JSON.parse(String(init?.body)) as {
-        action: "create" | "resolve"
+        action: "create" | "resolve" | "check_follow_up"
         kind: "battle" | "single"
         scopeID: string
         decision?: string
+        token?: string | null
       }
+      if (body.action === "check_follow_up") return Response.json({ assignments: [] })
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
       if (body.action === "create") {
@@ -472,6 +477,7 @@ export function installOpenRouterStub(options?: {
         })
       }
       assignmentSets.set(key, { ...set, decision: body.decision })
+      resolvedTokens.push(body.token)
       return Response.json({
         decision: body.decision,
         assignments: set.assignments.map(({ assignmentID, model }) => ({ assignmentID, model: model.displayName })),
@@ -553,6 +559,8 @@ export function installOpenRouterStub(options?: {
   return {
     calls,
     contestantRequests,
+    /** The `token` each first reveal carried. */
+    resolvedTokens,
     modelForAssignment: (assignmentID: string) => assignmentsByID.get(assignmentID)?.model.slug,
     utilityCalls: () => utilityCalls,
     /** Utility requests other than the chat's title alone; anything unrecognized counts as a report. */

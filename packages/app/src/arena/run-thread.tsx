@@ -2,6 +2,7 @@ import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import {
   Fragment,
+  memo,
   useCallback,
   useContext,
   useMemo,
@@ -120,8 +121,7 @@ function ArenaToolPart({
   runId?: string;
   pending: boolean;
 }) {
-  const [opened, setOpened] = useState(false);
-  const part = useFullToolPart(shown, runId, opened);
+  const { part, onOpenedChange } = useFullToolPart(shown, runId);
   const state = asRecord(part.state);
   const tool = typeof part.tool === "string" ? part.tool : "tool";
   const input = state?.input;
@@ -154,7 +154,7 @@ function ArenaToolPart({
         // A narrow window opens a call in a sheet that keeps the detail it opened with, so a shortened
         // call expands in place, where it loads whole.
         forceInline={arenaToolPartPreviewed(shown)}
-        onInlineDetailsExpandedChange={arenaToolPartPreviewed(shown) ? setOpened : undefined}
+        onInlineDetailsExpandedChange={arenaToolPartPreviewed(shown) ? onOpenedChange : undefined}
       />
     </ToolCallExpansionBoundary>
   );
@@ -171,7 +171,11 @@ function ToolCallExpansionBoundary({ children }: { children: ReactNode }) {
   );
 }
 
-function ArenaPart({
+// Every packet renders each segment of the running pane again. An unchanged part keeps every prop
+// (`ArenaActivityPartView`), so its row skips the render instead of drawing its text or call again.
+// The memo sits on the part, not the segment: a subagent's row reads its child session from the
+// run, which changes while every part of its segment stays the same.
+const ArenaPart = memo(function ArenaPart({
   value,
   cwd,
   runId,
@@ -248,7 +252,7 @@ function ArenaPart({
     return <ArenaToolPart part={part} cwd={cwd} runId={runId} pending={pending} />;
   }
   return null;
-}
+});
 
 function messageRole(message: unknown): string | null {
   return stringField(message, "role");
@@ -310,17 +314,14 @@ function buildRenderGroups(run: Pick<ArenaRun, "messages" | "parts" | "id">): Re
       continue;
     }
     if (messageRole(message) === "user") {
-      const parts = run.parts?.[id] ?? [];
-      if (parts.some((part) => stringField(part, "type") === "compaction")) {
+      const shown = userMessageShows(id, run.parts?.[id] ?? []);
+      if (shown === "compaction") {
         const group: CompactionGroup = { kind: "compaction", key: id };
         compactions.set(id, group);
         groups.push(group);
-        continue;
+      } else if (shown === "user") {
+        groups.push({ kind: "user", message });
       }
-      const content = arenaUserMessageContent(id, parts);
-      if (!content.text && content.images.length === 0 && content.attachments.length === 0)
-        continue;
-      groups.push({ kind: "user", message });
       continue;
     }
     const last = groups.at(-1);
@@ -331,6 +332,43 @@ function buildRenderGroups(run: Pick<ArenaRun, "messages" | "parts" | "id">): Re
     }
   }
   return groups;
+}
+
+/** How a user message shows in the thread: as a compaction, as itself, or not at all. */
+function userMessageShows(id: string, parts: readonly unknown[]): "compaction" | "user" | null {
+  if (parts.some((part) => stringField(part, "type") === "compaction")) return "compaction";
+  const content = arenaUserMessageContent(id, parts);
+  if (!content.text && content.images.length === 0 && content.attachments.length === 0) {
+    return null;
+  }
+  return "user";
+}
+
+/**
+ * The compaction a thread ends on, as `buildRenderGroups` groups it. A subagent's row shows it,
+ * and every packet draws that row again, so this reads back from the end of the transcript.
+ */
+function trailingCompaction(
+  run: Pick<ArenaRun, "messages" | "parts" | "id">,
+): CompactionGroup | undefined {
+  const messages = run.messages ?? [];
+  // A compaction keeps the last summary written for it: the first one met from the end.
+  const summaries = new Map<string, UnknownRecord>();
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (isCompactionSummary(message)) {
+      const parentID = stringField(message, "parentID");
+      const summary = asRecord(message);
+      if (parentID && summary && !summaries.has(parentID)) summaries.set(parentID, summary);
+      continue;
+    }
+    if (messageRole(message) !== "user") return undefined;
+    const id = messageId(message) ?? fallbackMessageId(run.id, message);
+    const shown = userMessageShows(id, run.parts?.[id] ?? []);
+    if (shown === "compaction") return { kind: "compaction", key: id, summary: summaries.get(id) };
+    if (shown === "user") return undefined;
+  }
+  return undefined;
 }
 
 interface AssistantPartsContext {
@@ -422,8 +460,10 @@ function ArenaActivityPartView({
       permission={permission}
       questionResponding={question?.id === respondingQuestionId}
       permissionResponding={permission?.id === respondingPermissionId}
-      onQuestionResponse={onQuestionResponse}
-      onPermissionResponse={onPermissionResponse}
+      // The pane binds these handlers to its run, so each packet brings new ones. Only the part
+      // waiting on an answer takes them; every other part keeps its props and skips the render.
+      onQuestionResponse={question ? onQuestionResponse : undefined}
+      onPermissionResponse={permission ? onPermissionResponse : undefined}
     />
   );
 }
@@ -433,6 +473,11 @@ function activityPartKey(entry: ArenaActivityPart): string {
 }
 
 function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsContext): boolean {
+  // Every packet draws each subagent's row again. With nothing waiting on an answer, no part of
+  // its transcript can be, so the walk is skipped.
+  if (context.pendingQuestions.length === 0 && context.pendingPermissions.length === 0) {
+    return false;
+  }
   const visited = new Set<string>();
   function needsInput(current: ArenaSessionThread): boolean {
     if (visited.has(current.id)) return false;
@@ -449,6 +494,32 @@ function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsC
     });
   }
   return needsInput(session);
+}
+
+/**
+ * A session's last work part. A subagent's row shows only its latest work, and every packet draws
+ * that row again, so this reads back from the end of the transcript.
+ */
+function latestSessionWork(messages: readonly unknown[], parts: ArenaRun["parts"]): unknown {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (messageRole(message) !== "assistant" || isCompactionSummary(message)) continue;
+    const id = messageId(message);
+    const work = id ? parts?.[id]?.findLast(arenaPartIsWork) : undefined;
+    if (work !== undefined) return work;
+  }
+  return undefined;
+}
+
+const NO_DETAILS = () => null;
+
+/**
+ * A row's details close over the run, so they are a new function on every packet. The badge is
+ * memoized and draws them only while open, so a closed row hands it one that never changes and
+ * skips the render when its label is the same.
+ */
+function openDetails(expanded: boolean, renderDetails: () => ReactNode): () => ReactNode {
+  return expanded ? renderDetails : NO_DETAILS;
 }
 
 function ArenaActivitySegmentView({
@@ -510,7 +581,7 @@ function ArenaActivitySegmentView({
           isError={presentation.kind === "tool" && presentation.failed}
           isExpanded={hasDetails && expanded}
           onToggle={hasDetails ? toggle : undefined}
-          renderDetails={hasDetails ? renderDetails : undefined}
+          renderDetails={hasDetails ? openDetails(expanded, renderDetails) : undefined}
           disableOuterSpacing
           borderlessWhenExpanded
           bandWhenExpanded
@@ -527,10 +598,10 @@ function ArenaActivitySegmentView({
 
 function segmentStandsAlone(
   segment: ArenaActivitySegment,
-  context: AssistantPartsContext,
+  subagents: AssistantPartsContext["subagents"],
 ): boolean {
   if (!segment.content) return false;
-  return isArenaQuestionPart(segment.content.part) || context.subagents.has(segment.content.part);
+  return isArenaQuestionPart(segment.content.part) || subagents.has(segment.content.part);
 }
 
 function ArenaEarlierActivity({
@@ -591,7 +662,7 @@ function ArenaEarlierActivity({
         icon={Layers2}
         isExpanded={expanded}
         onToggle={toggle}
-        renderDetails={renderDetails}
+        renderDetails={openDetails(expanded, renderDetails)}
         disableOuterSpacing
         borderlessWhenExpanded
         bandWhenExpanded
@@ -623,15 +694,26 @@ function ArenaActivityGroup({
     [context.run.parts, context.run.runState, context.subagents, isLatest, messageIds],
   );
   const awaitingResponse = isLatest && arenaRunIsAwaitingResponse(context.run);
-  const visibleSegments =
-    segments.length === 0 && awaitingResponse
-      ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
-      : segments;
-  const rows = projectArenaActivityRows(
-    visibleSegments,
-    context.run.runState,
-    (segment) => segmentStandsAlone(segment, context),
-    { superseded: !isLatest },
+  const visibleSegments = useMemo(
+    () =>
+      segments.length === 0 && awaitingResponse
+        ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
+        : segments,
+    [awaitingResponse, messageIds, segments],
+  );
+  // The fold walks the whole exchange, and a new fold makes the folded row summarize its work
+  // again, so it is worked out only when the segments change rather than on every render.
+  const { runState } = context.run;
+  const { subagents } = context;
+  const rows = useMemo(
+    () =>
+      projectArenaActivityRows(
+        visibleSegments,
+        runState,
+        (segment) => segmentStandsAlone(segment, subagents),
+        { superseded: !isLatest },
+      ),
+    [isLatest, runState, subagents, visibleSegments],
   );
   return rows.map((row) =>
     row.kind === "earlier" ? (
@@ -674,16 +756,13 @@ function ArenaSubagent({
     }),
     [context, session],
   );
-  const work = session.messages.flatMap((message) => {
-    if (messageRole(message) !== "assistant" || isCompactionSummary(message)) return [];
-    const id = messageId(message);
-    return id ? (context.run.parts?.[id] ?? []).filter(arenaPartIsWork) : [];
-  });
+  const latestWork = latestSessionWork(session.messages, context.run.parts);
   const awaitingResponse = arenaRunIsAwaitingResponse(childContext.run);
   const responding = arenaRunIsResponding(childContext.run);
   const needsInput = sessionNeedsInput(session, context);
   const workPresentation = presentArenaWork({
-    parts: work,
+    // Presenting the latest work reads only its last part.
+    parts: latestWork === undefined ? [] : [latestWork],
     runState: childContext.run.runState,
     isLatest: true,
     awaitingResponse,
@@ -699,14 +778,13 @@ function ArenaSubagent({
   };
   const status = statusLabels[childContext.run.runState];
   const pending = childContext.run.runState === "pending";
-  const lastGroup = buildRenderGroups(childContext.run).at(-1);
-  const compaction =
-    lastGroup?.kind === "compaction"
-      ? compactionPresentation(lastGroup, childContext.run.runState)
-      : null;
+  const lastCompaction = trailingCompaction(childContext.run);
+  const compaction = lastCompaction
+    ? compactionPresentation(lastCompaction, childContext.run.runState)
+    : null;
   const latest = compaction ? { kind: "reasoning" as const, ...compaction } : workPresentation;
   const hasActivity =
-    pending && (work.length > 0 || awaitingResponse || responding || latest.active);
+    pending && (latestWork !== undefined || awaitingResponse || responding || latest.active);
   const activityLabel = hasActivity ? latest.label : status;
   const showTool = hasActivity && latest.kind === "tool";
   let activityIcon = arenaWorkIcon(latest);
@@ -845,7 +923,10 @@ function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
   });
 }
 
-export function ArenaRunThread({
+// Every packet renders the battle again. A packet leaves the runs it does not touch as they were
+// (`applyArenaChanges` in the protocol), so the thread of the side it did not change skips the
+// render.
+export const ArenaRunThread = memo(function ArenaRunThread({
   run,
   applied = false,
   stoppedByEarlyPick = false,
@@ -945,7 +1026,7 @@ export function ArenaRunThread({
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
     </View>
   );
-}
+});
 
 const styles = StyleSheet.create((theme) => ({
   // One rhythm down the thread: a work row sits 13.5px between glyphs below its text and the

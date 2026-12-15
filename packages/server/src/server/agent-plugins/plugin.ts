@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import type {
   AgentPluginContents,
   AgentPluginKind,
@@ -13,6 +15,35 @@ export function presentFeatures(counts: Record<ImportFeature, number>): ImportFe
   return IMPORT_FEATURES.filter((feature) => counts[feature] > 0);
 }
 
+/**
+ * The engine's own agents (`arena-backend/packages/core/src/agent.ts` and the agents its plugins
+ * add). An imported agent by one of these names would replace the agent a contestant runs as, so
+ * none is imported.
+ */
+const ENGINE_AGENTS = new Set([
+  "build",
+  "plan",
+  "general",
+  "explore",
+  "title",
+  "summary",
+  "compaction",
+]);
+
+export function isEngineAgent(name: string): boolean {
+  return ENGINE_AGENTS.has(name.toLowerCase());
+}
+
+/** `isEngineAgent` for an agent file, by its path below the agents folder. */
+export function isEngineAgentFile(relative: string): boolean {
+  return isEngineAgent(
+    relative
+      .replace(/\.(md|toml)$/, "")
+      .split(path.sep)
+      .join("/"),
+  );
+}
+
 export type PluginImporter =
   | {
       kind: "rulesync";
@@ -25,6 +56,13 @@ export type PluginImporter =
       kind: "codex-plugin";
       skillsDir: string | null;
       mcpServers: Record<string, unknown>;
+    }
+  | {
+      // The user's own OpenCode config directory, which the engine no longer reads itself. Its
+      // commands, agents, skills and MCP servers are copied as OpenCode reads them; rulesync's
+      // OpenCode import refuses layouts OpenCode accepts. Plugins and settings stay out.
+      kind: "opencode";
+      root: string;
     };
 
 /** A plugin found on disk, before the user's decision about it is applied. */

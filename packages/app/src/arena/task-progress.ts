@@ -25,6 +25,23 @@ export function arenaTodoWriteTasks(part: unknown): ArenaTask[] | null {
   return todos.map(({ content, status }) => ({ content, status }));
 }
 
+// The running pane's footer looks for the checklist on every packet, and a run that never wrote one
+// would have every part read each time. A packet replaces the part lists it changes and never edits
+// one in place (`applyArenaChanges` in the protocol), so each list is read once. Keeping the result
+// also hands the memoized card the same checklist until it changes.
+const listTasks = new WeakMap<readonly unknown[], ArenaTask[] | null>();
+
+function latestListTasks(parts: readonly unknown[]): ArenaTask[] | null {
+  const cached = listTasks.get(parts);
+  if (cached !== undefined) return cached;
+  let tasks: ArenaTask[] | null = null;
+  for (let partIndex = parts.length - 1; partIndex >= 0 && tasks === null; partIndex -= 1) {
+    tasks = arenaTodoWriteTasks(parts[partIndex]);
+  }
+  listTasks.set(parts, tasks);
+  return tasks;
+}
+
 export function arenaRunTasks(run: ArenaRun): ArenaTask[] {
   const messages = arenaThreadMessages(run);
   for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
@@ -32,11 +49,9 @@ export function arenaRunTasks(run: ArenaRun): ArenaTask[] {
     if (record?.role !== "assistant") continue;
     if (typeof record.id !== "string") continue;
 
-    const parts = run.parts?.[record.id] ?? [];
-    for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
-      const snapshot = arenaTodoWriteTasks(parts[partIndex]);
-      if (snapshot !== null) return snapshot;
-    }
+    const parts = run.parts?.[record.id];
+    const tasks = parts ? latestListTasks(parts) : null;
+    if (tasks !== null) return tasks;
   }
 
   return [];

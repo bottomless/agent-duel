@@ -143,7 +143,9 @@ function stripMedia(value: unknown): { readonly value: unknown; readonly media: 
   const result: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(source)) {
     // Sealed replay state is duplicated across parts, not model-visible prompt content.
-    if (["providerState", "providerResultState", "providerMetadata", "providerOptions"].includes(key)) continue
+    // `native` is the name `@opencode/ai` gives provider metadata and options since OpenCode 2.5.
+    if (["providerState", "providerResultState", "providerMetadata", "providerOptions", "native"].includes(key))
+      continue
     if (payload?.has(key)) continue
     if (key === "input" || key === "arguments" || (type === "json" && key === "value")) {
       result[key] = item
@@ -162,8 +164,17 @@ export function requestTokenEstimate(request: unknown) {
   return Math.round(JSON.stringify(stripped.value).length / 4) + stripped.media * MEDIA_TOKENS
 }
 
-/** A first request and the request immediately after a checkpoint have no older exchange to shrink. */
-export function canCompactHistory(
+/**
+ * A first request and the request immediately after a checkpoint have no older exchange to shrink. Takes the messages
+ * Core built for the request: they start at the latest completed checkpoint, which they carry as a user message, so
+ * any model reply among them is newer. Core's step-limit instruction is an assistant message without an ID.
+ */
+export function canCompactHistory(messages: readonly { readonly role: string; readonly id?: string }[]) {
+  return messages.some((message) => message.role === "assistant" && message.id !== undefined)
+}
+
+/** Whether the stored history holds a settled model reply newer than its latest completed checkpoint. */
+export function repliedSinceCheckpoint(
   messages: readonly { readonly type: string; readonly status?: string; readonly finish?: string }[],
 ) {
   const last = messages.findLast(

@@ -1,6 +1,9 @@
 import { createAssistantMarkdownParser } from "./assistant-markdown-parser";
 
 const markdownRenderer = createAssistantMarkdownParser();
+// `.md`, `.sh`, `.rs` and `.py` are also country domains, so guessing links from bare text pastes
+// `filename.md` as a link to http://filename.md. Only a URL with its scheme becomes one.
+markdownRenderer.linkify.set({ fuzzyLink: false });
 
 type ClipboardMimeType = "text/plain" | "text/html";
 

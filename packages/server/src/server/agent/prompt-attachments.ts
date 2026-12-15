@@ -37,6 +37,28 @@ export function buildAgentPrompt(
   return blocks;
 }
 
+/** An attachment as history names it, without its text: an uploaded file, or text by its title. */
+export interface LabeledPromptAttachment {
+  label: string;
+  kind?: "file" | "text";
+}
+
+export function labeledPromptAttachment(attachment: AgentAttachment): LabeledPromptAttachment {
+  switch (attachment.type) {
+    case "uploaded_file":
+      return { label: attachment.fileName, kind: "file" };
+    case "text":
+      return { label: attachment.title?.trim() || "Text", kind: "text" };
+    case "review":
+      return { label: "Review comments", kind: "text" };
+    case "forge_change_request":
+    case "github_pr":
+    case "forge_issue":
+    case "github_issue":
+      return { label: `#${attachment.number} ${attachment.title}`, kind: "text" };
+  }
+}
+
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {
   switch (attachment.type) {
     case "forge_change_request": {

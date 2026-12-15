@@ -3,6 +3,7 @@ import { arenaActivityStatus, type ArenaActivity } from "@getpaseo/protocol/aren
 import {
   arenaDockBadgeEntries,
   createArenaDockBadgeSelector,
+  isArenaActivityInterruptible,
   useArenaActivityStore,
 } from "./activity-store";
 
@@ -84,6 +85,29 @@ describe("battle indicators", () => {
     const waitingForInput = structuredClone(current);
     waitingForInput.runs[1].needsInput = true;
     expect(arenaActivityStatus(waitingForInput).icon).toBe("alert");
+  });
+  it.each([
+    "early_selected",
+    "applying",
+    "canonicalizing",
+    "cleanup_pending",
+    "awaiting_stop_resolution",
+    "discarding",
+  ] as const)("asks before a quit while a decided battle is %s", (state) => {
+    const decided = activity({ state, resolved: true, requiresDecision: false });
+    expect(isArenaActivityInterruptible(decided)).toBe(true);
+    expect(isArenaActivityInterruptible({ ...decided, stale: true })).toBe(false);
+  });
+  it.each(["complete", "discarded", "application_failed", "canonicalization_failed"] as const)(
+    "does not ask before a quit once a decided battle is %s",
+    (state) => {
+      expect(
+        isArenaActivityInterruptible(activity({ state, resolved: true, requiresDecision: false })),
+      ).toBe(false);
+    },
+  );
+  it("does not ask before a quit while a battle waits for the vote", () => {
+    expect(isArenaActivityInterruptible(activity())).toBe(false);
   });
   it.each(["applying", "canonicalizing", "cleanup_pending"] as const)(
     "keeps the navigation idle after voting during %s",

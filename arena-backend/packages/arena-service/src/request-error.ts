@@ -17,6 +17,29 @@ function json(value: string): unknown {
   }
 }
 
+export const conversationBlockedMessage = "The provider declined to continue this conversation."
+const conversationBlockedType = "arena_conversation_blocked"
+
+export function conversationBlockedError() {
+  return { error: { type: conversationBlockedType, message: conversationBlockedMessage } }
+}
+
+export function readConversationBlocked(body: string | undefined) {
+  const value = body && json(body)
+  return isRecord(value) && isRecord(value.error) && value.error.type === conversationBlockedType
+}
+
+/** Use the structured refusal code. Provider prose can echo the user's input. */
+export function providerConversationBlocked(status: number, body: string) {
+  if (status !== 400) return false
+  const value = json(body)
+  if (!isRecord(value) || !isRecord(value.error)) return false
+  const raw = isRecord(value.error.metadata) ? value.error.metadata.raw : undefined
+  const parsed = typeof raw === "string" ? json(raw) : raw
+  const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : parsed
+  return value.error.code === "conversation_blocked" || (isRecord(error) && error.code === "conversation_blocked")
+}
+
 const INSPECTION_FAILED_CODE = /^(data_inspection_failed|DataInspectionFailed)$/i
 
 function hasInspectionFailedCode(part: unknown) {
@@ -28,6 +51,10 @@ function hasInspectionFailedCode(part: unknown) {
   )
 }
 
+function isPolicyViolation(error: unknown) {
+  return isRecord(error) && isRecord(error.metadata) && error.metadata.error_type === "content_policy_violation"
+}
+
 function isInspectionFailedError(error: unknown) {
   if (!isRecord(error)) return false
   const metadata = isRecord(error.metadata) ? error.metadata : undefined
@@ -37,19 +64,19 @@ function isInspectionFailedError(error: unknown) {
 }
 
 /** Only the service inspects the provider's structured error, never text that may quote the prompt. */
-export function inspectionFailed(status: number, body: string) {
-  if (status !== 400) return false
+export function providerContentRefusal(status: number, body: string) {
+  if (status !== 400 && status !== 403) return false
   const payload = json(body)
   if (!isRecord(payload)) return false
-  return isInspectionFailedError(isRecord(payload.error) ? payload.error : payload)
+  const error = isRecord(payload.error) ? payload.error : payload
+  return isPolicyViolation(error) || (status === 400 && isInspectionFailedError(error))
 }
 
-/** Structured `data_inspection_failed` error carried inside an HTTP 200 payload or SSE chunk. */
-export function inspectionFailedError(value: unknown) {
+/** Structured provider policy error inside an HTTP 200 payload or SSE chunk. */
+export function providerContentError(value: unknown) {
   if (!isRecord(value)) return false
-  return (
-    isInspectionFailedError(value.error) || (isRecord(value.response) && isInspectionFailedError(value.response.error))
-  )
+  const nested = isRecord(value.response) ? value.response.error : undefined
+  return [value.error, nested].some((error) => isPolicyViolation(error) || isInspectionFailedError(error))
 }
 
 export function readContentFilter(body: string | undefined) {
@@ -72,7 +99,7 @@ export function filteredStreamChunk(value: Record<string, unknown>, generationID
       }
     }
   }
-  if (inspectionFailedError(value) || (isRecord(value.error) && value.error.type === "content_filter")) {
+  if (providerContentError(value) || (isRecord(value.error) && value.error.type === "content_filter")) {
     return {
       id: generationID,
       choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }],
@@ -92,7 +119,7 @@ export function contentFilterFinish(value: unknown) {
 /** Any refusal shape a streamed chunk or a complete response can carry. */
 export function contentFilterRefusal(value: unknown) {
   return (
-    inspectionFailedError(value) ||
+    providerContentError(value) ||
     (isRecord(value) && isRecord(value.error) && value.error.type === "content_filter") ||
     contentFilterFinish(value)
   )

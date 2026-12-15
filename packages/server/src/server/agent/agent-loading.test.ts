@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { expect, test } from "vitest";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
@@ -288,6 +289,74 @@ test.each([false, true])(
     }
   },
 );
+
+function gate(): { open: () => void; opened: Promise<void> } {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
+
+test("a timeline request reads the agent a concurrent refresh reloads", async () => {
+  // Unarchiving a chat after a restart: the app's timeline request resumes the agent, and the
+  // refresh that follows finds it loaded and reloads it while the request is still building.
+  const loading = gate();
+  const finishLoading = gate();
+  const reloading = gate();
+  const finishReload = gate();
+  let armed = false;
+  let historyReads = 0;
+  let resumes = 0;
+  const ctx = await createDaemonTestContext({
+    agentClients: createTestAgentClients({
+      beforeStreamHistory: async () => {
+        if (!armed || ++historyReads !== 1) return;
+        loading.open();
+        await finishLoading.opened;
+      },
+      beforeResumeSession: async () => {
+        // The request's own resume is the first; the refresh's reload is the second.
+        if (!armed || ++resumes !== 2) return;
+        reloading.open();
+        await finishReload.opened;
+      },
+    }),
+  });
+  const cwd = await mkdtemp(path.join(tmpdir(), "timeline-reload-race-"));
+  try {
+    const agent = await ctx.client.createAgent({ provider: "codex", cwd });
+    await ctx.client.sendMessage(agent.id, "remember this conversation");
+    await ctx.client.waitForFinish(agent.id, 15000);
+    // Archive drops the runtime and its history. Restoring the workspace after a restart then
+    // unarchives the record without loading the agent.
+    const manager = ctx.daemon.daemon.agentManager;
+    await manager.archiveAgent(agent.id);
+    await manager.unarchiveSnapshot(agent.id);
+    armed = true;
+
+    const page = ctx.client.fetchAgentTimeline(agent.id);
+    page.catch(() => undefined);
+    await loading.opened;
+    const refreshed = ctx.client.refreshAgent(agent.id);
+    // The reload has closed the loaded agent and is starting its replacement.
+    await reloading.opened;
+    finishLoading.open();
+    await Promise.race([page.catch(() => undefined), delay(200)]);
+    finishReload.open();
+    await refreshed;
+
+    const current = await ctx.client.fetchAgentTimeline(agent.id);
+    await expect(page).resolves.toMatchObject({
+      agentId: agent.id,
+      epoch: current.epoch,
+      error: null,
+    });
+  } finally {
+    await ctx.cleanup();
+    await rm(cwd, { recursive: true, force: true });
+  }
+}, 30000);
 
 test("timeline requests read unarchived stored history with a deleted cwd", async () => {
   const ctx = await createDaemonTestContext();

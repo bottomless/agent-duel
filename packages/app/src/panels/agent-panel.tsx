@@ -12,6 +12,7 @@ import { usePendingArenaPrompt } from "@/arena/use-pending-arena-prompt";
 import { ArenaStreamStatus } from "@/arena/stream-status";
 import { useArenaLoopbackHidesHistoryError } from "@/arena/use-loopback-history";
 import { ArenaPartSourceContext } from "@/arena/full-tool-part";
+import { useInlinePathOpener } from "@/assistant-file-links/use-inline-path-opener";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -43,6 +44,7 @@ import { useRetainedPanelActive } from "@/components/retained-panel";
 import { RetainedChatContent } from "./retained-chat-content";
 import { DatabaseUpgradeChat, DatabaseImportError } from "./database-upgrade-chat";
 import { Composer } from "@/composer";
+import type { ComposerSendErrorStore } from "@/composer/send-error";
 import { AgentCommandsProvider } from "@/agent-commands";
 import {
   dispatchComposerAgentMessage,
@@ -134,7 +136,8 @@ import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agen
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
-import { ArenaBattleView, ArenaQueuedBattleView } from "@/arena/battle-view";
+import { ArenaQueuedBattleView } from "@/arena/battle-view";
+import { ArenaLiveBattle } from "@/arena/live-battle";
 import {
   activeTrunkConflicts,
   arenaParkedPromotion,
@@ -156,7 +159,15 @@ import {
   resolveArenaComposerSubmit,
 } from "@/arena/composer-state";
 import { announceArenaReplySent } from "@/arena/reply-sent";
-import { ArenaDecisionBar } from "@/arena/decision-bar";
+import { useDraftStore } from "@/stores/draft-store";
+import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
+import { BattleReplyLimitError } from "@/arena/limit-refusal";
+import {
+  ArenaDecisionBar,
+  LiveBattleLimitDialog,
+  type BattleReplyAttempt,
+} from "@/arena/decision-bar";
+import { useArenaReplyError } from "@/arena/use-reply-error";
 import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
 import { useArenaBattleActions } from "@/arena/use-battle-actions";
@@ -178,6 +189,8 @@ import { useArenaReplyComposerControls } from "@/arena/reply-target-control";
 import {
   arenaTurnStartRowIds,
   arenaKeptAnswerRowIds,
+  arenaOnScreenBattleRowIds,
+  arenaOnScreenTurnId,
   arenaChatCanStartBattle,
   arenaSummaryAnchors,
   arenaTurnFollowedUp,
@@ -188,7 +201,7 @@ import {
 import { arenaAgentPreferenceKey } from "@/arena/constants";
 import { applyArenaPreferencePatch, useArenaPreferences } from "@/arena/preferences";
 import {
-  useArenaSessionQuery,
+  useArenaSessionControl,
   useArenaStartMutation,
   useArenaStatusError,
   useArenaTurnMutation,
@@ -1451,6 +1464,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         failed={showHistorySyncError}
         isRetrying={isRetryingHistorySync}
         onRetry={retryTimelineSync}
+        bottomInset={decisionPillHeight}
       />
     </View>
   );
@@ -1556,6 +1570,7 @@ function ChatHistorySyncError({
   failed,
   isRetrying,
   onRetry,
+  bottomInset,
 }: {
   serverId: string;
   agentId: string;
@@ -1563,6 +1578,7 @@ function ChatHistorySyncError({
   failed: boolean;
   isRetrying: boolean;
   onRetry: () => void;
+  bottomInset: number;
 }) {
   const loopbackHidesError = useArenaLoopbackHidesHistoryError({
     serverId,
@@ -1571,19 +1587,27 @@ function ChatHistorySyncError({
     retryHistory: onRetry,
   });
   if (!failed || loopbackHidesError) return null;
-  return <TimelineSyncErrorCallout isRetrying={isRetrying} onRetry={onRetry} />;
+  return (
+    <TimelineSyncErrorCallout isRetrying={isRetrying} onRetry={onRetry} bottomInset={bottomInset} />
+  );
 }
 
+/**
+ * The battle's decision pill floats over the space just above the composer, where this callout
+ * sits, so `bottomInset` (the pill's height) lifts the callout clear of it.
+ */
 function TimelineSyncErrorCallout({
   isRetrying,
   onRetry,
+  bottomInset,
 }: {
   isRetrying: boolean;
   onRetry: () => void;
+  bottomInset: number;
 }) {
   const { t } = useTranslation();
   return (
-    <View style={styles.timelineSyncCalloutRail}>
+    <View style={[styles.timelineSyncCalloutRail, { marginBottom: bottomInset }]}>
       <View style={styles.timelineSyncCalloutContent}>
         <View style={styles.timelineSyncCallout} testID="agent-timeline-sync-error">
           <Text style={styles.timelineSyncCalloutText}>
@@ -1921,11 +1945,26 @@ function ArenaAgentStream({
           ?.find((message) => message.arenaFollowUp === "battle") ?? null)
       : null,
   );
-  const arenaSession = useArenaSessionQuery(serverId, agentId ?? "");
+  const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const arenaStatusError = useArenaStatusError(serverId, agentId, arenaSession.error);
+  // Read here once for the battle's rows, which would otherwise each subscribe for it.
+  const arenaClient = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const openArenaPath = useInlinePathOpener({
+    serverId,
+    workspaceId: agent.workspaceId,
+    workspaceRoot: agent.cwd,
+    openFile: (location, disposition) => onOpenWorkspaceFile?.({ location, disposition }),
+  });
   const arenaPartSource = useMemo(
-    () => ({ serverId, agentId: agent.id, workspaceRoot: agent.cwd, onOpenWorkspaceFile, toast }),
-    [agent.id, agent.cwd, serverId, onOpenWorkspaceFile, toast],
+    () => ({
+      serverId,
+      agentId: agent.id,
+      client: arenaClient,
+      workspaceRoot: agent.cwd,
+      openPath: openArenaPath,
+      toast,
+    }),
+    [agent.id, agent.cwd, arenaClient, serverId, openArenaPath, toast],
   );
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
   // The collapsed summary arrives in the same frame the panes leave in.
@@ -1983,18 +2022,24 @@ function ArenaAgentStream({
         arenaSummaryAnchors([latestSummary], presentedStream)[0] !== null),
     [latestSummary, presentedStream],
   );
-  // A battle opened with Show battle stands in for its kept answer.
+  // A battle opened with Show battle stands in for its kept answer, and the battle on screen for
+  // its prompt too.
   const shownTurnId = useArenaShownBattle(agentId);
+  const onScreenTurnId = arenaOnScreenTurnId(arenaSession.data);
   const shownStream = useMemo(() => {
-    const shown = shownTurnId ? battleHistory?.find((item) => item.id === shownTurnId) : undefined;
-    if (!shown) return presentedStream;
-    const hidden = arenaKeptAnswerRowIds(shown, presentedStream);
+    const find = (id: string | null) =>
+      id ? battleHistory?.find((item) => item.id === id) : undefined;
+    const shown = find(shownTurnId);
+    const hidden = new Set([
+      ...(shown ? arenaKeptAnswerRowIds(shown, presentedStream) : []),
+      ...arenaOnScreenBattleRowIds(find(onScreenTurnId), presentedStream),
+    ]);
     if (hidden.size === 0) return presentedStream;
     return {
       tail: presentedStream.tail.filter((item) => !hidden.has(item.id)),
       head: presentedStream.head.filter((item) => !hidden.has(item.id)),
     };
-  }, [battleHistory, presentedStream, shownTurnId]);
+  }, [battleHistory, presentedStream, shownTurnId, onScreenTurnId]);
   const chatHasRows = shownStream.tail.length + shownStream.head.length > 0;
   // A fork's boundary that nothing follows yet is the rule a live battle starts under, so the
   // battle draws none of its own (`ForkedChatBoundary`).
@@ -2051,16 +2096,17 @@ function ArenaAgentStream({
     );
   }, [agent.id, answeredTurnIds, serverId, summaryAnchorKey, summaryPlacement.inline, workspaceId]);
 
-  // The active battle owns setup progress and the contestant panes in the stream.
+  // The active battle owns setup progress and the contestant panes in the stream. It reads the
+  // transcripts itself, so this element, and the stream holding it, stay the same while the
+  // contestants stream.
+  const arenaLoaded = arenaSession.data !== undefined;
   const activeBattle = useMemo(() => {
-    const snapshot = arenaSession.data;
-    if (!snapshot || !arenaBattleOnScreen) return null;
+    if (!arenaLoaded || !arenaBattleOnScreen) return null;
     return (
-      <ArenaBattleView
+      <ArenaLiveBattle
         serverId={serverId}
         workspaceId={workspaceId}
         agentId={agent.id}
-        snapshot={snapshot}
         {...(startingBattle ? { startingPrompt: startingBattle } : {})}
         ruled={chatHasRows && !forkBoundaryEndsChat}
       />
@@ -2068,7 +2114,7 @@ function ArenaAgentStream({
   }, [
     agent.id,
     arenaBattleOnScreen,
-    arenaSession.data,
+    arenaLoaded,
     chatHasRows,
     forkBoundaryEndsChat,
     serverId,
@@ -2231,7 +2277,7 @@ function ArenaAgentStream({
         bottomOverlayHeight={bottomOverlayHeight}
         bottomOverlayTailClearance={bottomOverlayTailClearance}
         bottomOverlayControlClearance={bottomOverlayControlClearance}
-        arenaChat={arenaSession.data !== undefined}
+        arenaChat={arenaLoaded}
         arenaHistory={battleHistory}
       />
     </ArenaPartSourceContext.Provider>
@@ -2306,8 +2352,18 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onDecisionPillHeightChange: (height: number) => void;
   onMessageSent: () => void;
 }) {
-  const arenaSession = useArenaSessionQuery(serverId, agentId ?? "");
+  const arenaSession = useArenaSessionControl(serverId, agentId ?? "");
   const startingBattle = useStartingArenaBattle(serverId, agentId ?? "");
+  const replyError = useArenaReplyError(arenaSession.data?.turn);
+  const [replyAttempt, setReplyAttempt] = useState<BattleReplyAttempt | null>(null);
+  const dismissReplyLimit = useCallback(() => setReplyAttempt(null), []);
+  const noteReplyAttempt = useCallback((attempt: BattleReplyAttempt) => {
+    setReplyAttempt((previous) =>
+      previous?.turnId === attempt.turnId && previous.target !== attempt.target
+        ? { ...attempt, target: "both" }
+        : attempt,
+    );
+  }, []);
   const supportsArenaBattleReplies = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.arenaBattleReplies === true,
   );
@@ -2346,12 +2402,15 @@ const AgentComposerSection = memo(function AgentComposerSection({
         serverId={serverId}
         agentId={agentId}
         snapshot={arenaSession.data}
+        replyError={replyError}
         onHeightChange={onComposerHeightChange}
       />
     ) : (
       <ActiveAgentComposer
+        onReplyAttempt={noteReplyAttempt}
         agentId={agentId}
         serverId={serverId}
+        replyError={battleReplyAvailable ? replyError : undefined}
         isPaneFocused={isPaneFocused}
         cwd={cwd}
         isSubmitLoading={isSubmitLoading}
@@ -2373,6 +2432,22 @@ const AgentComposerSection = memo(function AgentComposerSection({
           onHeightChange={onDecisionPillHeightChange}
         />
       ) : null}
+      {battleReplyAvailable && arenaSession.data?.turn?.spendingLimit ? (
+        <ArenaDecisionBar
+          serverId={serverId}
+          agentId={agentId}
+          snapshot={arenaSession.data}
+          onHeightChange={onComposerHeightChange}
+        />
+      ) : null}
+      <LiveBattleLimitDialog
+        runs={arenaSession.data?.runs}
+        attempt={replyAttempt}
+        dismiss={dismissReplyLimit}
+        subscription={arenaSession.subscription}
+        serverId={serverId}
+        turn={arenaSession.data?.turn}
+      />
       {composer}
     </View>
   );
@@ -2549,7 +2624,7 @@ function useChatTasks({
   serverId: string;
   agentId: string;
 }): TodoEntry[] | undefined {
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const arenaPreferences = useArenaPreferences(arenaAgentPreferenceKey(serverId, agentId));
   const { battleIsActive } = useMemo(
     () => deriveArenaReplyState(arenaSession.data),
@@ -2566,10 +2641,10 @@ function useChatTasks({
     useShallow((state) => {
       const session = state.sessions[serverId];
       return tasksAfterBattle(
-        [
-          ...(session?.agentStreamTail.get(agentId) ?? []),
-          ...(session?.agentStreamHead.get(agentId) ?? []),
-        ],
+        {
+          tail: session?.agentStreamTail.get(agentId) ?? EMPTY_STREAM_ITEMS,
+          head: session?.agentStreamHead.get(agentId) ?? EMPTY_STREAM_ITEMS,
+        },
         battleEndedAt,
       );
     }),
@@ -2587,7 +2662,7 @@ function useSingleAgentComposerState({
   active: boolean;
 }) {
   const arenaPreferences = useArenaPreferences(arenaAgentPreferenceKey(serverId, agentId));
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const toast = useToast();
   const singleAgentRunning = useSessionStore((state) => {
@@ -2622,8 +2697,10 @@ function useSingleAgentComposerState({
 }
 
 function ActiveAgentComposer({
+  onReplyAttempt,
   agentId,
   serverId,
+  replyError,
   isPaneFocused,
   cwd,
   isSubmitLoading,
@@ -2634,8 +2711,10 @@ function ActiveAgentComposer({
   onComposerHeightChange,
   onMessageSent,
 }: {
+  onReplyAttempt: (attempt: BattleReplyAttempt) => void;
   agentId: string;
   serverId: string;
+  replyError?: ComposerSendErrorStore;
   isPaneFocused: boolean;
   cwd: string;
   isSubmitLoading: boolean;
@@ -2649,7 +2728,7 @@ function ActiveAgentComposer({
   const toast = useToast();
   const arenaPreferenceKey = arenaAgentPreferenceKey(serverId, agentId);
   const arenaPreferences = useArenaPreferences(arenaPreferenceKey);
-  const arenaSession = useArenaSessionQuery(serverId, agentId);
+  const arenaSession = useArenaSessionControl(serverId, agentId);
   const arenaStart = useArenaStartMutation(serverId, agentId);
   const arenaReplyMutation = useArenaTurnMutation(serverId, agentId);
   const offeredConflictResolutionTurnID = useRef<string | null>(null);
@@ -2849,6 +2928,33 @@ function ActiveAgentComposer({
     () => deriveArenaReplyState(arenaSession.data, t),
     [arenaSession.data, t],
   );
+  const queuedArenaFollowUp = useSessionStore(
+    (state) =>
+      state.sessions[serverId]?.queuedMessages
+        .get(agentId)
+        ?.find((message) => message.arenaFollowUp !== undefined) ?? null,
+  );
+
+  const chatDraftKey = buildDraftStoreKey({ serverId, agentId });
+  const sendingDraft = useDraftStore((state) => Boolean(state.submittingDrafts[chatDraftKey]));
+  const { flushText } = agentInputDraft;
+  const turn = arenaSession.data?.turn;
+  const history = arenaSession.data?.history;
+  useEffect(() => {
+    if (!history || !draftHydrated || sendingDraft) return;
+    flushText();
+    recoverBattleReplyDrafts(chatDraftKey, history, turn, Boolean(queuedArenaFollowUp));
+  }, [
+    chatDraftKey,
+    history,
+    turn,
+    draftHydrated,
+    queuedArenaFollowUp,
+    sendingDraft,
+    composerIsEmpty,
+    agentInputDraft.attachments.length,
+    flushText,
+  ]);
   const conflictResolutionTurnID = useMemo(
     () => arenaConflictResolutionTurnID(arenaSession.data),
     [arenaSession.data],
@@ -2870,13 +2976,6 @@ function ActiveAgentComposer({
     }
     agentInputDraft.replaceText(ARENA_CONFLICT_RESOLUTION_PROMPT);
   }, [agentInputDraft, conflictResolutionTurnID]);
-  const queuedArenaFollowUp = useSessionStore(
-    (state) =>
-      state.sessions[serverId]?.queuedMessages
-        .get(agentId)
-        ?.find((message) => message.arenaFollowUp !== undefined) ?? null,
-  );
-
   const attemptedArenaFollowUps = useRef(new Set<string>());
   const submitBattleReply = useCallback(
     async (actionId: string, payload: MessagePayload) => {
@@ -2891,18 +2990,43 @@ function ActiveAgentComposer({
       if (!prompt) {
         throw new Error("Enter a reply for the battle.");
       }
+      const attempt = { turnId: replyableBattleTurn.id, target: action.target };
+      if (replyableBattleTurn.spendingLimit) {
+        const limit = replyableBattleTurn.spendingLimit;
+        onReplyAttempt({ ...attempt, refusal: limit });
+        throw new BattleReplyLimitError(
+          limit,
+          t(
+            limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
+          ),
+        );
+      }
       const release = retainArenaPromptImages(payload.attachments);
+      const replyID = crypto.randomUUID();
+      const forgetAttachments = rememberReplyAttachments(
+        chatDraftKey,
+        replyableBattleTurn,
+        replyID,
+        composerWorkspaceAttachment.userAttachmentsOnly(payload.attachments),
+      );
       try {
         await arenaReplyMutation.mutateAsync({
+          replyID,
           kind: "reply",
           turnId: replyableBattleTurn.id,
           prompt,
           target: action.target,
           attachments: payload.attachments,
         });
+      } catch (error) {
+        forgetAttachments();
+        if (error instanceof BattleReplyLimitError)
+          onReplyAttempt({ ...attempt, refusal: error.limit });
+        throw error;
       } finally {
         release();
       }
+      onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
       const queuedMessage = arenaSteeringQueuedMessage(action);
       if (queuedMessage) {
@@ -2912,7 +3036,7 @@ function ActiveAgentComposer({
         });
       }
     },
-    [arenaReplyMutation, replyActions, replyableBattleTurn, toast],
+    [arenaReplyMutation, chatDraftKey, onReplyAttempt, replyActions, replyableBattleTurn, t, toast],
   );
   useEffect(() => {
     const snapshot = arenaSession.data;
@@ -3034,6 +3158,7 @@ function ActiveAgentComposer({
         <Composer
           agentId={agentId}
           serverId={serverId}
+          sendErrorStore={replyError}
           workspaceId={workspaceId}
           blurOnSubmit={isNative}
           isPaneFocused={isPaneFocused}

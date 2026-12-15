@@ -1,7 +1,7 @@
 import { createHash } from "crypto"
 import { isAssignmentDecision, type AssignmentDecision } from "./assignment-decision"
 import { isDuplicateKeyError, type ArenaCollection, type ArenaDb } from "./collection"
-import { authorize, type ArenaContext } from "./context"
+import { authorize, type ArenaContext, type ResolveDetails } from "./context"
 import type { StoredGenerationMetrics } from "./metrics"
 import { mediumModel } from "./default-pool"
 import { sampleOne, samplePair, type ModelProfile } from "./pool"
@@ -143,8 +143,19 @@ async function revealedAssignments(db: ArenaDb, document: AssignmentSetDocument)
   })
 }
 
+async function resolveExtension(
+  context: ArenaContext,
+  input: Record<string, unknown>,
+  details: Omit<ResolveDetails, "token">,
+) {
+  // The engine sends `token` only with a vote, null when the vote carried none.
+  if (!context.extendResolve || !("token" in input)) return {}
+  const token = input.token === null ? null : requiredString(input.token, "token")
+  return context.extendResolve({ ...details, token })
+}
+
 async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
-  requireOnly(input, ["action", "kind", "scopeID", "decision"])
+  requireOnly(input, ["action", "kind", "scopeID", "decision", "token"])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
   const scopeID = requiredString(input.scopeID, "scopeID")
@@ -155,9 +166,10 @@ async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, in
   const assignments = collection(db)
   const id = setID(userId, kind, scopeID)
   const at = context.now()
+  const extension = await resolveExtension(context, input, { callerID: userId, kind, scopeID, decision })
   const revealed = await assignments.findOneAndUpdate(
     { _id: id, userId, kind, scopeID, decision: { $exists: false } },
-    { $set: { decision, revealedAt: at } },
+    { $set: { ...extension, decision, revealedAt: at } },
     { returnDocument: "after" },
   )
   const document = revealed ?? (await assignments.findOne({ _id: id, userId, kind, scopeID }))

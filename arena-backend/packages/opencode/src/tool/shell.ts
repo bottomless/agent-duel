@@ -682,9 +682,10 @@ export const ShellTool = Tool.define(
               // A contestant command that binds a port of an earlier round, carried by a literal the
               // history rewrite keeps (user messages, file content, long JSON). The refusal names
               // this round's values; a failed lookup refuses nothing.
-              if (ctx.tmpDirectory && ArenaRuntime.enabled()) {
+              const runID = ArenaRuntime.registry.assignments.get(ctx.sessionID)?.runID
+              if (ctx.tmpDirectory && ArenaRuntime.enabled() && runID !== undefined) {
                 const refusal = yield* Effect.tryPromise(async () => {
-                  const environment = await ArenaPorts.environment(await ArenaRuntime.store(), ctx.sessionID)
+                  const environment = await ArenaPorts.environment(await ArenaRuntime.store(), runID)
                   return environment ? ArenaPorts.violation(environment, params.command) : undefined
                 }).pipe(Effect.orElseSucceed(() => undefined))
                 if (refusal) throw new Error(refusal)

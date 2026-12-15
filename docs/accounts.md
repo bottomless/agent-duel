@@ -118,6 +118,12 @@ research request. Signing out therefore revokes cloud access immediately. A disc
 learn about revocation; its locally verifiable token remains valid until the app removes it or its
 30-day expiry is reached.
 
+Sign-out always succeeds on this computer. The daemon forgets the session, then asks the control
+plane to revoke it for up to 12 seconds and only logs a failure. Do not hold sign-out back or warn
+while the control plane is unreachable: hosted battles cannot run then anyway, so signing out costs
+only a later sign-in. A revocation that never arrived leaves the server-side session live until its
+30-day expiry.
+
 ## How the session travels
 
 The daemon password and account session are separate credentials; a remote client presents both.
@@ -156,6 +162,17 @@ The daemon password and account session are separate credentials; a remote clien
   session is installed and the control plane has it. A control plane that does not accept that
   source answers 400 and the reports keep waiting, so deploy it before a release that sends them.
   The code is in `packages/server/src/server/crash-reports/`.
+- A report carries what it found in the feedback context's `log` lines, since the crash schema is
+  strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
+  the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
+  then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
+  grow its page file, and every process that asks for memory then fails at once. A healthy Mac keeps
+  a few hundred MB free, so its free memory says nothing and the report reads its memory pressure
+  and swap instead (`describeMacMemory`). The desktop log is
+  in local time and the daemon's in UTC, so the report records the UTC offset. Entries a process
+  logs on a timer would fill a tail in a quiet hour, so a tail keeps only the newest of each
+  (`store.ts`). Name a disk by what the app keeps on it, never by its path. A report recorded on the
+  next start, such as an unclean shutdown, describes that start.
 - The daemon reports the same crash once a day and counts the repeats into the next report
   (`reporter.ts`). The last report's time is kept in `crash-reports/repeats.state`, so a
   restarted app does not report it again. An engine that cannot start fails on every try, and the activity poll asks for
@@ -174,13 +191,22 @@ The daemon password and account session are separate credentials; a remote clien
   reason also covers a process the app ends itself, so a caller that does must say so: the macOS
   compositor watchdog announces its GPU restart before it kills (`noteGpuRestart`), and that end
   is not reported.
+- Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
+  the app's first minute goes only to the desktop log; one sooner, a second, or one after which no
+  new GPU process starts (`launch-failed`) is reported (`GPU_EXIT_STARTUP_MS`). Its message has no
+  numbers, so a GPU that fails on every start reads as one crash. On macOS and Linux Electron's exit
+  code for a child is a raw wait status, not the code (`childExit`). A child process's exit stays
+  `process: "app"`: the control plane answers 400 to a value its schema does not know, and the
+  reports keep waiting.
 - A daemon killed after it began a requested shutdown is a normal exit. Quitting the desktop app
   kills a daemon that is still stopping after 5 seconds, so the worker marks its running marker
   as stopping (`recordMarkerStopping`) before anything that can hang. A Windows shut down, restart
   or sign out skips `before-quit` and ends the app and the daemon without a signal. Only the app's
   windows hear of it (`session-end`), so the app marks every marker then (`recordSessionEnding`).
   The boot-time check in `claimRunningMarker` misses it: a shut down with Fast Startup keeps the
-  uptime.
+  uptime. Ending the daemon's process tree, by `taskkill /T /F` or by Windows, can end the engine
+  a moment before the daemon, so the daemon records an unexpected engine exit 2 seconds late, with
+  the time it happened, and a daemon ended with it records nothing (`ENGINE_EXIT_REPORT_DELAY_MS`).
 - The control plane counts each sign-in step anonymously per day, so the drop between installing and
   signing in can be read. Each app window load reports once through `POST /api/auth/opened`, from
   the screen it shows: `signed-in` or `signed-out`, `first` or `repeat`, and whether this install
@@ -304,6 +330,16 @@ The client must distinguish an invalid local session from a control-plane outage
 A valid signed session remains locally accepted during an outage; there is no network cache or
 grace timer in the daemon.
 
+The daemon's 503 says which outage it is: `control_plane_unreachable` when the control plane gave no
+answer (offline, DNS, a refused, blocked or timed-out connection, or a page that is not JSON, such as
+a captive portal's or a proxy's block page, whatever its status) and `control_plane_unavailable` when it
+answered with a 5xx, with JSON this build does not understand, or not before the request's own
+timeout (`CONTROL_PLANE_*` in `packages/protocol/src/accounts/schemas.ts`).
+The gate's unreachable screen tells the user to check the daemon only when the daemon itself did not
+answer; otherwise it names Agent Duel's server, and for no answer, the user's connection or VPN
+(`packages/app/src/accounts/unreachable.ts`). A screen that blamed a healthy daemon sent users to end
+it from the task manager, and each end then arrived as a crash report.
+
 A session the control plane revoked or expired still verifies locally, so the daemon learns of it
 only from a forwarded Arena request (`accounts/arena-runtime-router.ts`). A 401 there is not enough:
 the control plane passes a model provider's own 401 through unchanged. The daemon asks the control
@@ -332,8 +368,11 @@ longer supported) becomes `app_update_required`, counted the same way, with the 
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries
 a mark. The request whose own error has that mark fails with `arena_control_plane_failed`; a
-failure elsewhere at the same time does not change it. The comparison and metadata routes fail
-with their status only. Every other refusal reaches the app in its own words.
+failure elsewhere at the same time does not change it. An assignment request that got no answer at
+all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
+`control_plane_unreachable`, so a battle start or a follow-up says to check the connection or VPN.
+The comparison and metadata routes fail with their status only. Every other refusal reaches the app
+in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the
 daemon answers a contestant's 401 as "Waiting for network" and checks again after a backoff

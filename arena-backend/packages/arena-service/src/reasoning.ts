@@ -28,6 +28,17 @@ function reasoningDetails(value: Record<string, unknown>): unknown[] {
   return Array.isArray(value.reasoning_details) ? value.reasoning_details : []
 }
 
+// The same signed blocks `signed` looks for: an encrypted detail, or a `signature` on a text detail.
+function unsignedDetails(details: unknown[]) {
+  return details.flatMap((detail: unknown) => {
+    if (!record(detail)) return [detail]
+    if (detail.type === "reasoning.encrypted") return []
+    if (detail.signature === undefined) return [detail]
+    const { signature: _signature, ...unsigned } = detail
+    return [unsigned]
+  })
+}
+
 function signed(packet: Packet) {
   if (packet.kind === "responses") {
     const content = packet.value.encrypted_content
@@ -92,7 +103,7 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
   // An envelope sealed for another scope (an earlier single-agent message), assignment, account, or
   // server key does not open. Callers drop it: it reveals nothing, and only the current tool loop
   // needs its reasoning back.
-  function open(token: string, kind: Packet["kind"], signers?: Set<string | null>): Packet | undefined {
+  function open(token: string, kind: Packet["kind"]): Packet | undefined {
     try {
       const bytes = Buffer.from(token.slice(prefix.length), "base64url")
       const decipher = createDecipheriv("aes-256-gcm", key, bytes.subarray(0, 12))
@@ -109,15 +120,17 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
         decoded.kind !== kind
       )
         return undefined
-      if (gemini && (typeof decoded.signatureProvider === "string" || decoded.signatureProvider === null)) {
-        signers?.add(decoded.signatureProvider)
-      }
+      const signer =
+        gemini && (typeof decoded.signatureProvider === "string" || decoded.signatureProvider === null)
+          ? { signatureProvider: decoded.signatureProvider }
+          : {}
       return {
         kind,
         value: decoded.value,
         stream: decoded.stream,
         rendered: decoded.rendered,
         plaintextDeduplicated: decoded.plaintextDeduplicated === true,
+        ...signer,
       }
     } catch {
       return undefined
@@ -276,7 +289,16 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
     }
   }
 
-  function restoreMessage(message: Record<string, unknown>, signers?: Set<string | null>) {
+  // A packet another signer than `keep` signed loses its signatures. The text stays.
+  function dropped(packet: Packet, keep: string | undefined) {
+    return keep !== undefined && typeof packet.signatureProvider === "string" && packet.signatureProvider !== keep
+  }
+
+  function track(packet: Packet, signers: Set<string | null> | undefined) {
+    if (packet.signatureProvider !== undefined) signers?.add(packet.signatureProvider)
+  }
+
+  function restoreMessage(message: Record<string, unknown>, signers?: Set<string | null>, keep?: string) {
     if (message.role !== "assistant" || !Array.isArray(message.reasoning_details)) return message
     const details: unknown[] = []
     const restored: Record<string, unknown> = { ...message }
@@ -293,10 +315,12 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
         continue
       }
       redacted = true
-      const packet = open(detail.data, "chat", signers)
+      const packet = open(detail.data, "chat")
       if (!packet) continue
       rendered += packet.rendered
-      const packetDetails = reasoningDetails(packet.value)
+      const drop = dropped(packet, keep)
+      if (!drop) track(packet, signers)
+      const packetDetails = drop ? unsignedDetails(reasoningDetails(packet.value)) : reasoningDetails(packet.value)
       // Older envelopes and JSON replies did not filter plaintext before sealing. Prefer
       // their original provider details when present; never synthesize structured blocks.
       if (packet.plaintextDeduplicated || packetDetails.length === 0) appendPlaintext(restored, packet.value)
@@ -309,11 +333,49 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
     return restored
   }
 
+  function envelopes(input: Record<string, unknown>) {
+    const found: { token: string; kind: Packet["kind"] }[] = []
+    if (Array.isArray(input.messages)) {
+      for (const message of input.messages) {
+        if (!record(message) || message.role !== "assistant") continue
+        for (const detail of reasoningDetails(message)) {
+          if (record(detail) && typeof detail.data === "string" && detail.data.startsWith(prefix)) {
+            found.push({ token: detail.data, kind: "chat" })
+          }
+        }
+      }
+    }
+    if (Array.isArray(input.input)) {
+      for (const item of input.input) {
+        if (record(item) && item.type === "reasoning" && typeof item.encrypted_content === "string") {
+          if (item.encrypted_content.startsWith(prefix))
+            found.push({ token: item.encrypted_content, kind: "responses" })
+        }
+      }
+    }
+    return found
+  }
+
+  /**
+   * The newest named signer when the history holds signatures from more than one Gemini provider,
+   * which happens after a busy provider was left out (`provider-fallback.ts`). Neither provider
+   * accepts the other's signatures, so only the newest signer's stay.
+   */
+  function newestSigner(input: Record<string, unknown>) {
+    if (!gemini) return undefined
+    const named = envelopes(input).flatMap(({ token, kind }) => {
+      const signer = open(token, kind)?.signatureProvider
+      return typeof signer === "string" ? [signer] : []
+    })
+    return new Set(named).size > 1 ? named.at(-1) : undefined
+  }
+
   function restore(input: Record<string, unknown>, signers?: Set<string | null>): Record<string, unknown> {
+    const keep = newestSigner(input)
     const restored = { ...input }
     if (Array.isArray(input.messages))
       restored.messages = input.messages.map((message) =>
-        record(message) ? restoreMessage(message, signers) : message,
+        record(message) ? restoreMessage(message, signers, keep) : message,
       )
     if (Array.isArray(input.input)) {
       restored.input = input.input.flatMap((item) => {
@@ -324,8 +386,11 @@ export function createReasoningRedactor(apiKey: string, binding: Binding, modelS
           !item.encrypted_content.startsWith(prefix)
         )
           return [item]
-        const packet = open(item.encrypted_content, "responses", signers)
-        return packet ? [packet.value] : []
+        const packet = open(item.encrypted_content, "responses")
+        // A Responses reasoning item exists to carry its encrypted payload.
+        if (!packet || dropped(packet, keep)) return []
+        track(packet, signers)
+        return [packet.value]
       })
     }
     return restored

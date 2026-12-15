@@ -8,6 +8,7 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import {
   allocateBattleBaseRef,
   importResultRef,
+  importResultRefs,
   importWinnerRef,
   nextUnclaimedTurnIndex,
   refRoot,
@@ -148,6 +149,85 @@ test("only a continuing run's previous index tree can advance to a new one", asy
   expect(await run(importResultRef(admitted))).toBe(next)
   expect(await run(importResultRef(admitted))).toBe(next)
   expect(await revision(canonical, ref)).toBe(next)
+})
+
+test("a batch imports every ref from each of its sources, all of them or none", async () => {
+  const other = join(parent, "other")
+  await $`git init -q ${other}`.quiet()
+  await $`git -c user.name=Test -c user.email=test@localhost commit -qm other --allow-empty`.cwd(other).quiet()
+  await $`git -c user.name=Test -c user.email=test@localhost tag -a v1 -m release`.cwd(source).quiet()
+  const head = await revision(source, "HEAD")
+  const tree = await revision(source, "HEAD^{tree}")
+  const tag = await revision(source, "refs/tags/v1")
+  const otherHead = await revision(other, "HEAD")
+  await $`git update-ref refs/battles/batch/a-index ${tree}`.cwd(source).quiet()
+  const refs = [
+    {
+      kind: "result",
+      sourceRepository: source,
+      sourceRef: "HEAD",
+      destinationRef: "refs/battles/batch/a",
+      expectedCommit: head,
+    },
+    {
+      kind: "result",
+      sourceRepository: source,
+      sourceRef: "refs/battles/batch/a-index",
+      destinationRef: "refs/battles/batch/a-index",
+      expectedCommit: tree,
+      objectType: "tree",
+    },
+    {
+      kind: "winner",
+      sourceRepository: source,
+      sourceRef: "refs/tags/v1",
+      destinationRef: "refs/battles/batch/a-refs/tags/v1",
+      expected: tag,
+    },
+    {
+      kind: "winner",
+      sourceRepository: other,
+      sourceRef: "HEAD",
+      destinationRef: "refs/battles/batch/a-head",
+      expected: otherHead,
+    },
+  ] as const
+  expect(await run(importResultRefs({ canonical, refs }))).toEqual([head, tree, tag, otherHead])
+  expect(await run(importResultRefs({ canonical, refs }))).toEqual([head, tree, tag, otherHead])
+  for (const [ref, oid] of [
+    ["refs/battles/batch/a", head],
+    ["refs/battles/batch/a-index", tree],
+    ["refs/battles/batch/a-refs/tags/v1", tag],
+    ["refs/battles/batch/a-head", otherHead],
+  ] as const) {
+    expect(await revision(canonical, ref)).toBe(oid)
+  }
+  expect((await $`git cat-file -t refs/battles/batch/a-refs/tags/v1`.cwd(canonical).quiet().text()).trim()).toBe("tag")
+
+  const format = "--format=%(refname)"
+  const listed = async () =>
+    (await $`git for-each-ref ${format} refs/battles/batch/`.cwd(canonical).quiet().text()).trim()
+  const before = await listed()
+  const taken = "refs/battles/batch/b-taken"
+  await $`git update-ref ${taken} ${await revision(canonical, "HEAD")}`.cwd(canonical).quiet()
+  const winner = (destinationRef: string, sourceRepository = source, expected = head) =>
+    ({ kind: "winner", sourceRepository, sourceRef: "HEAD", destinationRef, expected }) as const
+  await expect(
+    run(importResultRefs({ canonical, refs: [winner("refs/battles/batch/b"), winner(taken, other, otherHead)] })),
+  ).rejects.toThrow("already points to")
+  await expect(
+    run(
+      importResultRefs({ canonical, refs: [winner("refs/battles/batch/c"), winner("refs/battles/batch/bad..name")] }),
+    ),
+  ).rejects.toThrow("invalid ref format")
+  // Only git sees this one, while it writes: `d/x` cannot exist beside `d`. The ref before it in
+  // the same transaction is not written either.
+  const blocking = "refs/battles/batch/d"
+  await $`git update-ref ${blocking} ${await revision(canonical, "HEAD")}`.cwd(canonical).quiet()
+  await expect(
+    run(importResultRefs({ canonical, refs: [winner("refs/battles/batch/a-written"), winner(`${blocking}/x`)] })),
+  ).rejects.toThrow(blocking)
+  expect(await listed()).toBe(`${before}\n${taken}\n${blocking}`.split("\n").sort().join("\n"))
 })
 
 test("the next unclaimed turn index is one past every turn namespace of the chat", async () => {

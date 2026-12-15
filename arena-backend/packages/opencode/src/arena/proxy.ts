@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto"
+import { battleLimitMessage, responseBattleLimit, type BattleLimit } from "./spending-limit"
 import { contestant } from "./model-profile"
 import type { GenerationFailureKind, GenerationFailurePhase, GenerationMetrics } from "./records"
 import {
@@ -6,6 +7,8 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  conversationBlockedError,
+  readConversationBlocked,
   contentFilterRefusal,
   filteredStreamChunk,
   networkUnavailableError,
@@ -50,6 +53,8 @@ export type Assignment = {
   readonly scopeID: string
   readonly assignmentID: string
   readonly telemetry: boolean
+  /** A battle run's chat, so the records of its model requests wake only that chat's streams. */
+  readonly chatID?: string
   /** First prompt in this scope; persisted by the single-agent rating record. */
   readonly reasoningFromMessageID?: string
   readonly modelSize?: "medium" | "frontier"
@@ -136,6 +141,7 @@ export type ProxyOptions = {
    * Runs when a content filter refuses a session's main request, before the model call sees the
    * refusal. Core starts the steps a refused run must not take as soon as that call fails.
    */
+  readonly spendingRefusal?: (assignment: Assignment, limit: BattleLimit, endsRun: boolean) => Promise<void>
   readonly contentFilter?: (sessionID: string) => Promise<void> | void
 }
 
@@ -648,22 +654,26 @@ function sanitizeStream(
   }
   // The connection died without a close. Fetch the recorded response once, from a new connection.
   const replay = async () => {
-    if (!recovery || replayed) return false
+    if (!recovery || replayed || settled || signal?.aborted) return false
     replayed = true
     recovery.abandon()
     void reader.cancel().catch(() => undefined)
     const response = await recovery.replay().catch(() => undefined)
+    if (settled || signal?.aborted) {
+      await response?.body?.cancel().catch(() => undefined)
+      return false
+    }
     const type = response?.headers.get("content-type") ?? ""
     if (!response?.ok || !response.body || !type.includes("text/event-stream")) {
       await response?.body?.cancel().catch(() => undefined)
-      console.warn("[arena-proxy] Contestant stream went quiet and could not be replayed", {
+      console.warn("[arena-proxy] Interrupted contestant stream could not be replayed", {
         generationID,
         status: response?.status,
         delivered,
       })
       return false
     }
-    console.warn("[arena-proxy] Contestant stream went quiet; replaying its response", { generationID, delivered })
+    console.warn("[arena-proxy] Replaying interrupted contestant stream", { generationID, delivered })
     tracked.replayedAt = Date.now()
     // The replay keeps its own heartbeats while it waits for the original response to finish.
     stallMs = stallDeadline(response.headers)
@@ -680,7 +690,14 @@ function sanitizeStream(
         // A pull that emits nothing may never be called again. Keep reading a fragmented SSE line.
         while (true) {
           reading = true
-          const next = await readWithin(reader, stallMs)
+          let next: Awaited<ReturnType<typeof readWithin>>
+          try {
+            next = await readWithin(reader, stallMs)
+          } catch (error) {
+            // The hosted call can finish after its client socket resets. Replay the same generation.
+            if (await replay()) continue
+            throw error
+          }
           reading = false
           if (settled) return
           if (next === "stalled") {
@@ -895,6 +912,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
+      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1" ? { "x-arena-follow-up": "1" } : {}),
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.
@@ -1026,8 +1044,14 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
+      if (limit) {
+        payload = { error: { message: battleLimitMessage(limit), type: limit } }
+        await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
+      }
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
+      if (response.status === 400 && readConversationBlocked(body)) payload = conversationBlockedError()
       if (response.status === 401 && readSessionRejected(body)) payload = sessionRejectedError()
       if (response.status === 402) payload = paymentError(readPaymentError(body) ?? "arena_payment_required")
       if (response.status === 503 && readNetworkUnavailable(body)) payload = networkUnavailableError()

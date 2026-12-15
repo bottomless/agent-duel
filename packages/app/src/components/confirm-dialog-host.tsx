@@ -193,15 +193,17 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
         </ScrollView>
         {/* Keyed per request so each new question remounts its buttons and takes focus again. */}
         <View key={id} style={styles.footer}>
-          <Button
-            ref={destructive ? focusOnAttach : undefined}
-            variant="secondary"
-            size="md"
-            onPress={cancel}
-            testID="confirm-dialog-cancel"
-          >
-            {request.cancelLabel ?? t("common.actions.cancel")}
-          </Button>
+          {request.cancelLabel !== null && (
+            <Button
+              ref={destructive ? focusOnAttach : undefined}
+              variant="secondary"
+              size="md"
+              onPress={cancel}
+              testID="confirm-dialog-cancel"
+            >
+              {request.cancelLabel ?? t("common.actions.cancel")}
+            </Button>
+          )}
           <Button
             ref={destructive ? undefined : focusOnAttach}
             variant={destructive ? "destructive" : "default"}

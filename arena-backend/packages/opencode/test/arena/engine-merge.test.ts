@@ -167,10 +167,28 @@ describe("engine merge ports", () => {
                     parts: [part],
                   },
                 ]),
+              projectMessages: () =>
+                Effect.succeed([
+                  {
+                    info: {
+                      id: to,
+                      sessionID: copiedID,
+                      role: "user",
+                      agent: "build",
+                      model: { providerID: Provider.ID.make("arena"), modelID: Model.ID.make("contestant") },
+                      time: { created: 0 },
+                    },
+                    parts: [part],
+                  },
+                ]),
               updatePart: (value) =>
                 Effect.sync(() => {
                   written.push(value)
                   return value
+                }),
+              updateParts: (values) =>
+                Effect.sync(() => {
+                  written.push(...values)
                 }),
             }),
             Layer.mock(MoveSessionService, { moveSession: () => Effect.void }),

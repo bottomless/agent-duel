@@ -6,6 +6,7 @@
  * worktree) started. A process whose parent has exited keeps that parent's pid as its parent, so
  * the dead parent's pid stays the group's id, the way a group outlives its leader.
  */
+import path from "path"
 import type { ProcessSnapshot, ServiceListener } from "./services"
 
 export type WindowsProcessRow = {
@@ -18,10 +19,20 @@ export type WindowsProcessRow = {
   readonly commandLine?: string
   readonly ownerID?: string
   readonly ownerRelativeCwd?: string
+  /** The contestant command this process belongs to (`COMMAND_ID_ENV`). */
+  readonly commandID?: string
 }
+
+/**
+ * Set on every contestant command and inherited by whatever it starts. Windows keeps no link from a
+ * process to a parent that exited, and Git Bash's `env` exits once it started npm's script: past it,
+ * only this marker ties a server to the command that launched it.
+ */
+export const COMMAND_ID_ENV = "PASEO_ARENA_COMMAND_ID"
 
 const OWNER_VARIABLE = "PASEO_ARENA_OWNER_ID="
 const RELATIVE_CWD_VARIABLE = "PASEO_ARENA_RELATIVE_CWD="
+const COMMAND_VARIABLE = `${COMMAND_ID_ENV}=`
 
 const SHELLS = new Set(["bash", "sh", "zsh", "fish", "nu", "pwsh", "powershell", "cmd"])
 // What makes a shell run one command and exit instead of holding a terminal.
@@ -31,10 +42,33 @@ function imageName(image: string) {
   return image.toLowerCase().replace(/\.exe$/, "")
 }
 
+const POSIX_SHELLS = new Set(["bash", "sh", "zsh", "fish"])
+// Options of the POSIX shells that take the next argument as their value, never a script.
+const OPTION_VALUES = new Set(["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+
+/**
+ * A POSIX shell running a script file. `npm`, `npx` and `yarn` are shell scripts Git Bash runs as
+ * `bash "/c/Program Files/nodejs/npm" start`, and every subshell it forks carries the same line.
+ * Read as a terminal, it ended the command's group there: the server under it fell into a group
+ * of its own, so a side waiting on `npm start` never saw it listen.
+ */
+function runsScript(image: string, commandLine: string) {
+  if (!POSIX_SHELLS.has(image)) return false
+  const [, ...args] = splitWindowsCommandLine(commandLine)
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index]!
+    if (OPTION_VALUES.has(arg)) index++
+    else if (arg === "--") return index + 1 < args.length
+    else if (!arg.startsWith("-") && !arg.startsWith("+")) return true
+  }
+  return false
+}
+
 /** An interactive shell: a terminal someone has open, never a service a turn started. */
 export function isSessionShell(row: Pick<WindowsProcessRow, "image" | "commandLine">) {
-  if (!SHELLS.has(imageName(row.image))) return false
-  return row.commandLine !== undefined && !ONE_SHOT.test(row.commandLine)
+  const image = imageName(row.image)
+  if (!SHELLS.has(image) || row.commandLine === undefined) return false
+  return !ONE_SHOT.test(row.commandLine) && !runsScript(image, row.commandLine)
 }
 
 /** This process and every process above it: the daemon, the app, the user's session. */
@@ -150,6 +184,58 @@ export function windowsSnapshots(rows: readonly WindowsProcessRow[], self = proc
 /** The live members of a group, never a protected process. */
 export function groupMembers(rows: readonly WindowsProcessRow[], group: number, self = process.pid) {
   return Array.from(groups(rows, self)).flatMap(([pid, member]) => (member === group ? [pid] : []))
+}
+
+/** Every process this one started, and what those started, while each parent is older than its child. */
+function descendantPids(rows: readonly WindowsProcessRow[], self: number) {
+  const children = new Map<number, WindowsProcessRow[]>()
+  for (const row of rows) {
+    if (row.pid === row.ppid) continue
+    children.set(row.ppid, [...(children.get(row.ppid) ?? []), row])
+  }
+  const created = new Map(rows.map((row) => [row.pid, row.created]))
+  const result = new Set<number>()
+  const queue = [self]
+  while (queue.length > 0) {
+    const parent = queue.pop()!
+    const born = created.get(parent) ?? 0n
+    for (const child of children.get(parent) ?? []) {
+      if (result.has(child.pid)) continue
+      // A pid reused after its parent exited names a stranger, not a child.
+      if (born !== 0n && child.created !== 0n && child.created < born) continue
+      result.add(child.pid)
+      queue.push(child.pid)
+    }
+  }
+  return result
+}
+
+/** A Windows path in the one spelling two of them can be compared in. */
+function comparablePath(value: string) {
+  return path.win32
+    .resolve(value)
+    .replace(/[\\/]+$/, "")
+    .toLowerCase()
+}
+
+/**
+ * The processes working in `directory` or below it, which keep Windows from moving or removing
+ * it. A leftover is the Arena's own: it carries a contestant command's marker or a worktree
+ * owner's, or the engine started it, like a server the stop at the vote missed. Anything else is
+ * someone's terminal or editor, which is never stopped.
+ */
+export function directoryHolders(rows: readonly WindowsProcessRow[], directory: string, self = process.pid) {
+  const guarded = protectedPids(rows, self)
+  const started = descendantPids(rows, self)
+  const root = comparablePath(directory)
+  const holders = rows.filter((row) => {
+    if (!row.cwd || guarded.has(row.pid)) return false
+    const cwd = comparablePath(row.cwd)
+    return cwd === root || cwd.startsWith(`${root}\\`)
+  })
+  const ours = (row: WindowsProcessRow) =>
+    row.commandID !== undefined || row.ownerID !== undefined || started.has(row.pid)
+  return { leftovers: holders.filter(ours), others: holders.filter((row) => !ours(row)) }
 }
 
 /** Split a command line the way `CommandLineToArgvW` does for the common cases. */
@@ -308,9 +394,10 @@ function inspect(w: Win32, pid: number) {
     const view = new DataView(bytes.buffer)
     const cwd = unicodeString(k, handle, view, PARAMETERS_CWD)
     const commandLine = unicodeString(k, handle, view, PARAMETERS_COMMAND_LINE)
-    // Only the two ownership markers are read out of the environment; nothing else leaves here.
+    // Only the Arena's own markers are read out of the environment; nothing else leaves here.
     let ownerID: string | undefined
     let ownerRelativeCwd: string | undefined
+    let commandID: string | undefined
     const environment = readEnvironment(k, handle, view, full !== undefined)
     if (environment) {
       for (const entry of utf16(environment).split("\0")) {
@@ -318,6 +405,7 @@ function inspect(w: Win32, pid: number) {
         const upper = entry.slice(0, RELATIVE_CWD_VARIABLE.length).toUpperCase()
         if (upper.startsWith(OWNER_VARIABLE)) ownerID = entry.slice(OWNER_VARIABLE.length)
         else if (upper.startsWith(RELATIVE_CWD_VARIABLE)) ownerRelativeCwd = entry.slice(RELATIVE_CWD_VARIABLE.length)
+        else if (upper.startsWith(COMMAND_VARIABLE)) commandID = entry.slice(COMMAND_VARIABLE.length)
       }
     }
     return {
@@ -326,6 +414,7 @@ function inspect(w: Win32, pid: number) {
       ...(commandLine ? { commandLine } : {}),
       ...(ownerID && /^[a-f0-9]{64}$/.test(ownerID) ? { ownerID } : {}),
       ...(ownerRelativeCwd ? { ownerRelativeCwd: safeDecode(ownerRelativeCwd) } : {}),
+      ...(commandID && /^[A-Za-z0-9-]{1,64}$/.test(commandID) ? { commandID } : {}),
     }
   } finally {
     k.CloseHandle(handle)
@@ -406,9 +495,39 @@ export async function readWindowsListeners(): Promise<readonly { readonly pid: n
 }
 
 export async function windowsGroupListeners(group: number): Promise<readonly ServiceListener[]> {
-  const members = new Set(groupMembers(await readWindowsProcesses(), group))
-  const ports = new Set((await readWindowsListeners()).filter((item) => members.has(item.pid)).map((item) => item.port))
+  return groupListeners(await readWindowsProcesses(), await readWindowsListeners(), group)
+}
+
+/** The ports a group's members listen on, out of a process table and a listener table already read. */
+export function groupListeners(
+  rows: readonly WindowsProcessRow[],
+  listeners: readonly { readonly pid: number; readonly port: number }[],
+  group: number,
+): readonly ServiceListener[] {
+  const members = new Set(groupMembers(rows, group))
+  const ports = new Set(listeners.filter((item) => members.has(item.pid)).map((item) => item.port))
   return Array.from(ports, (port) => ({ port }))
+}
+
+/**
+ * The ports a contestant command listens on, `pid` being the shell it ran in: its group's members
+ * and every process that carries its marker, which reaches a server whose parent chain broke.
+ */
+export function commandListeners(
+  rows: readonly WindowsProcessRow[],
+  listeners: readonly { readonly pid: number; readonly port: number }[],
+  pid: number,
+  self = process.pid,
+): readonly ServiceListener[] {
+  const commandID = rows.find((row) => row.pid === pid)?.commandID
+  const members = new Set(groupMembers(rows, pid, self))
+  if (commandID !== undefined) for (const row of rows) if (row.commandID === commandID) members.add(row.pid)
+  const ports = new Set(listeners.filter((item) => members.has(item.pid)).map((item) => item.port))
+  return Array.from(ports, (port) => ({ port }))
+}
+
+export async function windowsCommandListeners(pid: number) {
+  return commandListeners(await readWindowsProcesses(), await readWindowsListeners(), pid)
 }
 
 /**
@@ -417,17 +536,39 @@ export async function windowsGroupListeners(group: number): Promise<readonly Ser
  * stopped.
  */
 export async function terminateWindowsGroup(group: number) {
+  await terminateWindowsProcesses(groupMembers(await readWindowsProcesses(), group))
+}
+
+/**
+ * Terminate each process by pid. One that exits first is what was asked for. A target given with
+ * its start time is stopped only if the pid still names that process: between the read that chose
+ * it and this call it may have exited, and Windows may have handed its pid to another program.
+ */
+export async function terminateWindowsProcesses(
+  targets: readonly (number | { readonly pid: number; readonly created: bigint })[],
+) {
   const w = await api()
   if (!w) throw new Error("the Win32 API is unavailable")
   const k = w.kernel32
-  for (const pid of groupMembers(await readWindowsProcesses(), group)) {
-    const handle = k.OpenProcess(PROCESS_TERMINATE, 0, pid)
+  for (const target of targets) {
+    const pid = typeof target === "number" ? target : target.pid
+    const expected = typeof target === "number" ? undefined : target.created
+    const handle = k.OpenProcess(
+      expected === undefined ? PROCESS_TERMINATE : PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+      0,
+      pid,
+    )
     if (!handle) {
       const error = k.GetLastError()
       if (error === ERROR_INVALID_PARAMETER) continue
       throw new Error(`cannot open process ${pid} to stop it (Win32 error ${error})`)
     }
     try {
+      if (expected !== undefined) {
+        const times = new BigUint64Array(4)
+        const read = k.GetProcessTimes(handle, times.subarray(0, 1), times.subarray(1, 2), times.subarray(2, 3), times.subarray(3, 4))
+        if (expected === 0n || !read || times[0] !== expected) continue
+      }
       if (!k.TerminateProcess(handle, 1)) {
         const error = k.GetLastError()
         // Access is denied to a process that is already exiting.

@@ -78,9 +78,14 @@ describe("crash report sender", () => {
           agent: null,
           git: null,
           timeline: [],
-          log: ["engine started", "engine failed"],
+          log: report.logTail,
         }),
       },
+    ]);
+    expect(report.logTail.slice(-3)).toEqual([
+      "==> daemon.log <==",
+      "engine started",
+      "engine failed",
     ]);
     expect(pendingCrashReports(home)).toEqual([]);
   });

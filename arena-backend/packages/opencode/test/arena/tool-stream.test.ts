@@ -1,7 +1,6 @@
 import { describe, expect, test, spyOn } from "bun:test"
 import { castDraft, produce } from "immer"
 import { ai, AI, Message, StreamEvent } from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
 import { AISDK } from "@opencode/core/aisdk"
 import { Model } from "@opencode/core/model"
 import { Provider } from "@opencode/core/provider"
@@ -18,6 +17,7 @@ import { MockLanguageModelV3 } from "ai/test"
 import type { LanguageModelV3StreamPart } from "@ai-sdk/provider"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import { Effect, Layer, Schema, Stream } from "effect"
+import { HttpClient } from "effect/http"
 import { AssignmentRegistry, proxy } from "../../src/arena/proxy"
 import { toSessionError } from "@opencode/core/session/to-session-error"
 import { withHeldToolCalls } from "../../src/arena/engine-runtime/tool-stream"
@@ -25,8 +25,8 @@ import { withHeldToolCalls } from "../../src/arena/engine-runtime/tool-stream"
 const client = AI.layer.pipe(
   Layer.provide(
     Layer.succeed(
-      RequestExecutor.Service,
-      RequestExecutor.Service.of({ execute: () => Effect.die("Unexpected HTTP request") }),
+      HttpClient.HttpClient,
+      HttpClient.make(() => Effect.die("Unexpected HTTP request")),
     ),
   ),
 )
@@ -88,11 +88,13 @@ const events = (
         event.language = withHeldToolCalls(event.sdk.languageModel("contestant"))
       })
       const resolved = yield* aisdk.model(model)
-      const stream = AI.stream(ai.request({ model: resolved, messages: [...messages, Message.user("Go")] }))
+      const stream = ai.stream(ai.request({ model: resolved, messages: [...messages, Message.user("Go")] }))
       const result: StreamEvent[] = []
       yield* stream.pipe(
         Stream.runForEach((event) => Effect.sync(() => void result.push(event))),
-        Effect.catch((error) => Effect.sync(() => void result.push({ type: "failed", error } as unknown as StreamEvent))),
+        Effect.catch((error) =>
+          Effect.sync(() => void result.push({ type: "failed", error } as unknown as StreamEvent)),
+        ),
       )
       return result
     }).pipe(Effect.scoped, Effect.provide(Layer.mergeAll(AISDK.locationLayer, client))),
@@ -133,6 +135,7 @@ const failedHistory = (all: readonly StreamEvent[], providerID: string, type: st
         getModel: () => Effect.succeed(undefined),
         getLocation: () => Effect.succeed(undefined),
         getCurrentAssistant: () => Effect.succeed(messages.findLast((message) => message.type === "assistant")),
+        getLatestAssistant: () => Effect.succeed(messages.findLast((message) => message.type === "assistant")),
         getAssistant: (id) =>
           Effect.succeed(messages.find((message) => message.type === "assistant" && message.id === id)),
         getShell: () => Effect.succeed(undefined),
@@ -190,7 +193,7 @@ const failedHistory = (all: readonly StreamEvent[], providerID: string, type: st
         assistantMessageID: SessionMessage.ID.create(),
         agent: Agent.defaultID,
         model: ref,
-        providerMetadataKey: "openai",
+        metadataKey: "openai",
         started: 0,
       })
       for (const event of all) {

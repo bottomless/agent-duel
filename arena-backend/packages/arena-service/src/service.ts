@@ -1,5 +1,5 @@
 import type { ArenaDb } from "./collection"
-import type { ArenaContext, Caller, Fetch } from "./context"
+import type { ArenaContext, Caller, Fetch, ResolveExtension } from "./context"
 import { validateOpenRouter, type ModelPool } from "./pool"
 import { handleAssignmentsRequest } from "./assignments"
 import { handleComparisonRequest } from "./comparison"
@@ -66,6 +66,8 @@ export type ArenaServiceOptions = {
    * control plane sets it. Without one the media routes answer 404 and the engine sends media inline.
    */
   readonly mediaStore?: MediaStore
+  /** Runs at each reveal that carries a `token` field. Unset where nothing reads one. */
+  readonly extendResolve?: ResolveExtension
 }
 
 export type ArenaService = {
@@ -109,6 +111,7 @@ export function createArenaService(options: ArenaServiceOptions): ArenaService {
     mediaStore: options.mediaStore,
     mediaUploadLimit:
       options.mediaUploadLimit === null ? undefined : (options.mediaUploadLimit ?? defaultMediaUploadLimit),
+    extendResolve: options.extendResolve,
   }
   const assignments = (request: Request) => handleAssignmentsRequest(request, context)
   const openrouter = (request: Request) => handleOpenRouterRequest(request, context)

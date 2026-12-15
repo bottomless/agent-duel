@@ -60,6 +60,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       clear: () => ipcRenderer.invoke("paseo:byok:key:clear"),
     },
   },
+  extension: {
+    call: (request: string) =>
+      ipcRenderer.invoke("paseo:extension:call", request) as Promise<string | null>,
+  },
   events: {
     on: (event: string, handler: EventHandler): Promise<() => void> => {
       const listener = (_ipcEvent: Electron.IpcRendererEvent, payload: unknown) => {
@@ -95,6 +99,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       },
       setBadgeEntries: (entries: Record<string, string>) =>
         ipcRenderer.invoke("paseo:window:setBadgeEntries", entries),
+      setRunningWork: (running: boolean) =>
+        ipcRenderer.invoke("paseo:window:setRunningWork", running),
     }),
   },
   dialog: {

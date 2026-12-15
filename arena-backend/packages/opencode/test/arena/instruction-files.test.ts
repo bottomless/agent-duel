@@ -21,6 +21,14 @@ describe("engine instruction files", () => {
     expect(Server.routeOptions({}).instructions?.claude).toBe(true)
   })
 
+  // `userConfig: false` keeps the user's OpenCode config directory out of config discovery. The instruction plugin
+  // reads the global AGENTS.md in it by path, under the global switch, so that file must stay on.
+  test("leaving out the user's OpenCode config keeps their global AGENTS.md", () => {
+    const options = Server.routeOptions({})
+    expect(options.config?.userConfig).toBe(false)
+    expect(options.instructions?.global).not.toBe(false)
+  })
+
   test("an explicit option still wins", () => {
     process.env.AGENT_DUEL_IMPORTED_CONFIG = "/tmp/agent-plugins/opencode"
     expect(Server.routeOptions({ instructions: { claude: false } }).instructions?.claude).toBe(false)

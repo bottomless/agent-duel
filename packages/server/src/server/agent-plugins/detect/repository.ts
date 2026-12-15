@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { presentFeatures, type DetectedPlugin } from "../plugin.js";
+import { isEngineAgentFile, presentFeatures, type DetectedPlugin } from "../plugin.js";
 import {
   describeMcpServers,
   isRecord,
@@ -20,9 +20,9 @@ async function detectClaudeSetup(projectRoot: string): Promise<DetectedPlugin | 
   const commandFiles = (
     await listFiles(path.join(projectRoot, ".claude", "commands"), [".md"])
   ).map((file) => path.join(projectRoot, ".claude", "commands", file));
-  const agentFiles = (await listFiles(path.join(projectRoot, ".claude", "agents"), [".md"])).map(
-    (file) => path.join(projectRoot, ".claude", "agents", file),
-  );
+  const agentFiles = (await listFiles(path.join(projectRoot, ".claude", "agents"), [".md"]))
+    .filter((file) => !isEngineAgentFile(file))
+    .map((file) => path.join(projectRoot, ".claude", "agents", file));
   const mcpFile = path.join(projectRoot, ".mcp.json");
   const mcpServers = describeMcpServers(mcpServersOf(await readJsonObject(mcpFile)));
   const features = presentFeatures({
@@ -52,9 +52,9 @@ async function detectCodexSetup(projectRoot: string): Promise<DetectedPlugin | n
   const servers = describeMcpServers(
     config && isRecord(config.mcp_servers) ? config.mcp_servers : {},
   );
-  const agentFiles = (await listFiles(path.join(projectRoot, ".codex", "agents"), [".toml"])).map(
-    (file) => path.join(projectRoot, ".codex", "agents", file),
-  );
+  const agentFiles = (await listFiles(path.join(projectRoot, ".codex", "agents"), [".toml"]))
+    .filter((file) => !isEngineAgentFile(file))
+    .map((file) => path.join(projectRoot, ".codex", "agents", file));
   const features = presentFeatures({
     skills: 0,
     commands: 0,

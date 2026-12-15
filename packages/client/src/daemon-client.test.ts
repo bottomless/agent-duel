@@ -2077,6 +2077,62 @@ test("gets a structured plugin log snapshot", async () => {
   ]);
 });
 
+describe("Arena project cloud sync", () => {
+  const cwd = "C:\\Users\\me\\OneDrive\\Desktop\\app";
+
+  async function askCloudSync(payload: { cloudSync: unknown; error: string | null }) {
+    const mock = createMockTransport();
+    const client = new DaemonClient({
+      url: "ws://test",
+      clientId: "clsk_unit_test",
+      logger: createMockLogger(),
+      reconnect: { enabled: false },
+      transportFactory: () => mock.transport,
+    });
+    clients.push(client);
+    const connectPromise = client.connect();
+    mock.triggerOpen();
+    await connectPromise;
+
+    const result = client.getArenaProjectCloudSync(cwd);
+    const request = await vi.waitFor(() => {
+      const sent = mock.sent
+        .map(parseSentFrame)
+        .find((message) => message.type === "arena.project.get_cloud_sync.request");
+      if (!sent) throw new Error("The cloud sync request was not sent yet");
+      return sent;
+    });
+    expect(request).toEqual({
+      type: "arena.project.get_cloud_sync.request",
+      requestId: request.requestId,
+      cwd,
+    });
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "arena.project.get_cloud_sync.response",
+        payload: { requestId: request.requestId, cwd, ...payload },
+      }),
+    );
+    return result;
+  }
+
+  test("returns the sync client the daemon found", async () => {
+    const cloudSync = { provider: "OneDrive - Personal", suggestedFolder: "C:\\Users\\me\\dev" };
+
+    await expect(askCloudSync({ cloudSync, error: null })).resolves.toEqual(cloudSync);
+  });
+
+  test("returns null for a project outside a synced folder", async () => {
+    await expect(askCloudSync({ cloudSync: null, error: null })).resolves.toBeNull();
+  });
+
+  test("fails when the daemon could not check, so the caller asks again", async () => {
+    await expect(
+      askCloudSync({ cloudSync: null, error: "Arena credentials are unavailable" }),
+    ).rejects.toThrow("Arena credentials are unavailable");
+  });
+});
+
 describe("plugin catalog", () => {
   async function connectedClient(createStore?: (serverId: string) => PluginClientBundleStore) {
     const mock = createMockTransport();

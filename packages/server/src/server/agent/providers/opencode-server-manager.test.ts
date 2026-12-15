@@ -22,6 +22,8 @@ import type { ProcessTerminator, TreeKillTarget } from "../../../utils/tree-kill
 import type { AgentClient } from "../agent-sdk-types.js";
 import { ProviderSnapshotManager } from "../provider-snapshot-manager.js";
 import {
+  ENGINE_EXIT_REPORT_DELAY_MS,
+  ENGINE_STDERR_TAIL_CHARACTERS,
   OpenCodeServerManager,
   resolveOpenCodeServerLaunch,
   type OpenCodeCommandPrefixResolver,
@@ -35,9 +37,17 @@ import { findArenaLoopbackRequired } from "../../arena/loopback-required.js";
 import { createArenaByokService } from "../../accounts/byok.js";
 import { clearArenaCredentials, installArenaCredentials } from "../../accounts/credentials.js";
 
+// The crash store is on disk under the daemon's home; these tests only need what reaches it.
+const crashReports = vi.hoisted(() => ({ reportCrash: vi.fn() }));
+vi.mock("../../crash-reports/reporter.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../crash-reports/reporter.js")>()),
+  reportCrash: crashReports.reportCrash,
+}));
+
 afterEach(() => {
   vi.useRealTimers();
   clearArenaCredentials();
+  crashReports.reportCrash.mockClear();
 });
 
 describe("Agent Arena OpenCode launch", () => {
@@ -159,6 +169,53 @@ describe("OpenCodeServerManager generations", () => {
     const acquisition = await manager.acquireCurrent();
     expect(runtime.spawnCalls[0]!.options.envOverlay).not.toHaveProperty("OPENCODE_DB");
     expect(acquisition.environment).toMatchObject(env);
+    await acquisition.release();
+  });
+
+  test("keeps the user's own OpenCode variables out of the Arena engine", async () => {
+    installArenaCredentials({ mode: "byok", openRouterApiKey: "sk-or-v1-test" });
+    const { manager, runtime } = createTestManager([4106], {
+      launchKind: "arena-binary",
+      baseEnv: {
+        PATH: "/usr/bin",
+        PASEO_HOME: "/dev-home",
+        OPENCODE_ARENA: "0",
+        OPENCODE_DISABLE_CHANNEL_DB: "1",
+        OPENCODE_CONFIG_DIR: "/home/user/.config/opencode-alt",
+        OPENCODE_ARENA_BUILD_SHA: "0123456789abcdef",
+        OPENCODE_DB: "/dev-home/engine.db",
+      },
+    });
+    const acquisition = await manager.acquireCurrent();
+    const spawned = runtime.spawnCalls[0]!.options.baseEnv;
+    for (const environment of [acquisition.environment, spawned]) {
+      expect(environment).not.toHaveProperty("OPENCODE_ARENA");
+      expect(environment).not.toHaveProperty("OPENCODE_DISABLE_CHANNEL_DB");
+      expect(environment).toMatchObject({
+        PATH: "/usr/bin",
+        OPENCODE_ARENA_BUILD_SHA: "0123456789abcdef",
+        OPENCODE_CONFIG_DIR: "/home/user/.config/opencode-alt",
+        OPENCODE_DB: "/dev-home/engine.db",
+      });
+    }
+    await acquisition.release();
+  });
+
+  // A relative name resolves in OpenCode's data folder, where stock OpenCode keeps `opencode.db`, and the engine's
+  // ownership guard accepts that folder for the default home.
+  test.each([
+    "opencode.db",
+    "/home/user/.local/share/opencode/opencode.db",
+    "/dev-home-other/engine.db",
+  ])("keeps the user's OpenCode database %s from the Arena engine", async (database) => {
+    installArenaCredentials({ mode: "byok", openRouterApiKey: "sk-or-v1-test" });
+    const { manager, runtime } = createTestManager([4108], {
+      launchKind: "arena-binary",
+      baseEnv: { PATH: "/usr/bin", PASEO_HOME: "/dev-home", OPENCODE_DB: database },
+    });
+    const acquisition = await manager.acquireCurrent();
+    expect(acquisition.environment).not.toHaveProperty("OPENCODE_DB");
+    expect(runtime.spawnCalls[0]!.options.baseEnv).not.toHaveProperty("OPENCODE_DB");
     await acquisition.release();
   });
 
@@ -932,6 +989,86 @@ describe("OpenCodeServerManager generations", () => {
       ),
     );
     expect(getArenaDatabaseUpgrade()).toBeNull();
+    await acquired.release();
+    await manager.shutdown();
+  });
+
+  test("records an unexpected engine exit only once the daemon has outlived it", async () => {
+    vi.useFakeTimers();
+    const { manager, runtime } = createTestManager([4495, 4496], { autoAnnounce: false });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4495);
+    child.announceListening();
+    const acquired = await pending;
+
+    // Ending the daemon's process tree on a Windows quit can end the engine first, with exit code
+    // 1. A daemon ended a moment later must not have recorded it by then.
+    const exitedAt = Date.now();
+    child.exitNormally(1);
+    // Its last write ends inside a two-byte character, which the decoder holds until stderr ends.
+    child.stderr.emit("data", Buffer.from("written as it ended: ı").subarray(0, -1));
+    child.stderr.emit("end");
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS - 1);
+    expect(crashReports.reportCrash).not.toHaveBeenCalled();
+
+    // A daemon that lives on records it, with the stderr that arrived after the exit.
+    await vi.advanceTimersByTimeAsync(1);
+    expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(
+      {
+        process: "engine",
+        kind: "exit",
+        message: "The battle engine exited unexpectedly",
+        exitCode: 1,
+        signal: null,
+        occurredAt: exitedAt,
+      },
+      {
+        sections: [{ title: "engine stderr", lines: ["written as it ended: �"] }],
+        logPaths: [resolveEngineLogPath()],
+      },
+    );
+    await acquired.release();
+
+    // A stop the daemon asked for is still never recorded.
+    const restarted = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    runtime.processForPort(4496).announceListening();
+    await (await restarted).release();
+    await manager.shutdown();
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+    expect(runtime.terminatedPorts).toEqual([4496]);
+    expect(crashReports.reportCrash).toHaveBeenCalledTimes(1);
+  });
+
+  test("an engine crash carries its stderr whole: split characters and a line the cap cut before", async () => {
+    vi.useFakeTimers();
+    const { manager, runtime } = createTestManager([4497], { autoAnnounce: false });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4497);
+    child.announceListening();
+    const acquired = await pending;
+
+    // The last two lines are exactly as long as the tail's cap, so the cap drops the line before
+    // them whole and keeps the first of them. The second line's "ı" is two bytes, and a chunk ends
+    // between them.
+    const first = "panic: out of memory";
+    const second = `at C:\\Users\\Kullanıcı\\${"z".repeat(ENGINE_STDERR_TAIL_CHARACTERS - first.length - 23)}`;
+    const kept = Buffer.from(`${first}\n${second}`);
+    expect(kept.toString()).toHaveLength(ENGINE_STDERR_TAIL_CHARACTERS);
+    child.stderr.emit("data", Buffer.from("starting\n"));
+    const split = kept.indexOf("ı") + 1;
+    child.stderr.emit("data", kept.subarray(0, split));
+    child.stderr.emit("data", kept.subarray(split));
+    child.exitNormally(1);
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(expect.anything(), {
+      sections: [{ title: "engine stderr", lines: [first, second] }],
+      logPaths: [resolveEngineLogPath()],
+    });
     await acquired.release();
     await manager.shutdown();
   });

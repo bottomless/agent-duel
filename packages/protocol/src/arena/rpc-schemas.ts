@@ -3,6 +3,8 @@ import { z } from "zod";
 export const ArenaSideSchema = z.enum(["a", "b"]);
 export const ArenaReplyTargetSchema = z.enum(["a", "b", "both"]);
 export const ArenaVoteSchema = z.enum(["a", "b", "tie"]);
+/** Opaque to the app, daemon and engine; the control plane reads it at the reveal. */
+export const ArenaVoteTokenSchema = z.string().min(1).max(16_384);
 export const ArenaBattleStateSchema = z.enum([
   "creating",
   "worktrees_ready",
@@ -333,6 +335,9 @@ const ArenaResolutionSchema = z.discriminatedUnion("kind", [
 
 export const ArenaHistoryItemSchema = z
   .object({
+    unansweredReplies: z
+      .array(z.object({ text: z.string(), replyID: z.string().optional() }))
+      .optional(),
     id: z.string(),
     index: z.number(),
     state: ArenaBattleStateSchema,
@@ -372,6 +377,7 @@ export const ArenaRunSchema = z
     portAliases: z.record(z.string(), z.number()).optional(),
     services: z.array(ArenaServiceSchema).optional(),
     retention: z.enum(["none", "retained_until_next_send", "cleanup_failed"]).optional(),
+    spendingEnded: z.literal(true).optional(),
     runState: z.enum(["pending", "complete", "stopped", "error", "interrupted"]),
     error: z.string().optional(),
     startedAt: z.string().optional(),
@@ -405,6 +411,8 @@ export const ArenaRunSchema = z
     identity: ArenaIdentitySchema.optional(),
     messages: z.array(z.unknown()).optional(),
     parts: z.record(z.string(), z.array(z.unknown())).optional(),
+    /** The steers the model has not received yet. They are in `messages` too, at the end. */
+    queuedMessageIDs: z.array(z.string()).optional(),
     /** How many of the thread's oldest messages the engine left out to keep the battle loadable. */
     activityOmitted: z.number().optional(),
     status: z.unknown().optional(),
@@ -412,6 +420,18 @@ export const ArenaRunSchema = z
     questions: z.array(z.unknown()).optional(),
   })
   .passthrough();
+
+// One value of the difference summary's table and the line it is about: an added line numbered in
+// that side's file; a removed one, or one the side kept where the other removed it, numbered in the
+// base (`arena/comparison-links.ts` in the engine).
+export const ArenaSummaryLinkSchema = z.object({
+  row: z.number(),
+  side: ArenaSideSchema,
+  file: z.string(),
+  change: z.enum(["add", "remove", "keep"]),
+  line: z.number(),
+  text: z.string(),
+});
 
 export const ArenaSnapshotSchema = z
   .object({
@@ -501,6 +521,7 @@ export const ArenaSnapshotSchema = z
       comparisonState: z.enum(["pending", "running", "complete", "skipped", "failed"]),
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),
+      spendingLimit: z.enum(["battle_spend_limit", "battle_follow_up_limit"]).optional(),
       canVote: z.boolean(),
       // Both results can be chosen (`canTie` in the engine's `arena/domain.ts`).
       canTie: z.boolean(),
@@ -529,6 +550,7 @@ export const ArenaSnapshotSchema = z
       .object({
         state: z.enum(["pending", "running", "complete", "failed"]),
         output: z.string().optional(),
+        links: z.array(ArenaSummaryLinkSchema).optional(),
         title: z.string().optional(),
         truncated: z.boolean(),
         omittedArtifacts: z.array(z.string()),
@@ -677,6 +699,7 @@ export const ArenaSingleAgentVoteRequestSchema = z.object({
   ...ArenaAgentRequestFields,
   ratingId: z.string().optional(),
   vote: z.enum(["up", "down"]),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaSingleAgentVoteResponseSchema = z.object({
   type: z.literal("arena.single_agent.vote.response"),
@@ -708,6 +731,23 @@ export const ArenaByokStatusGetResponseSchema = z.object({
   payload: z.object({
     requestId: z.string(),
     ...ArenaByokStatusSchema.shape,
+  }),
+});
+/**
+ * The page the control plane serves over a vote button for one battle turn or single-agent rating. A
+ * daemon without a control plane, or one that could not reach it, answers null.
+ */
+export const ArenaHostedButtonGetRequestSchema = z.object({
+  type: z.literal("arena.hosted_button.get.request"),
+  requestId: z.string(),
+  kind: z.enum(["battle", "single"]),
+  scopeId: z.string().min(1),
+});
+export const ArenaHostedButtonGetResponseSchema = z.object({
+  type: z.literal("arena.hosted_button.get.response"),
+  payload: z.object({
+    requestId: z.string(),
+    url: z.string().url().nullable(),
   }),
 });
 export const ArenaByokKeySetResultSchema = z.object({ configured: z.boolean() });
@@ -878,6 +918,7 @@ export const ArenaTurnVoteRequestSchema = z.object({
   turnId: z.string(),
   vote: ArenaVoteSchema,
   acceptFailed: z.boolean().optional(),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnVoteResponseSchema = z.object({
   type: z.literal("arena.turn.vote.response"),
@@ -909,6 +950,7 @@ export const ArenaTurnResolveStopRequestSchema = z.object({
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.response"),
@@ -1046,7 +1088,32 @@ export const ArenaEnvironmentsGetStatusResponseSchema = z.object({
   }),
 });
 
+/** A project whose folder a cloud sync client syncs, on Windows; battles there fail or run slowly. */
+export const ArenaProjectCloudSyncSchema = z.object({
+  /** What the sync client calls itself (`OneDrive - Personal`); null when it names nothing. */
+  provider: z.string().nullable(),
+  /** A folder on the daemon's computer to suggest moving the project into. */
+  suggestedFolder: z.string(),
+});
+export const ArenaProjectGetCloudSyncRequestSchema = z.object({
+  type: z.literal("arena.project.get_cloud_sync.request"),
+  requestId: z.string(),
+  cwd: z.string(),
+});
+export const ArenaProjectGetCloudSyncResponseSchema = z.object({
+  type: z.literal("arena.project.get_cloud_sync.response"),
+  payload: z.object({
+    requestId: z.string(),
+    cwd: z.string(),
+    /** Null when nothing syncs the folder, or when Windows cannot tell. */
+    cloudSync: ArenaProjectCloudSyncSchema.nullable(),
+    /** Set when the engine could not be asked, such as before the user signs in; ask again later. */
+    error: z.string().nullable(),
+  }),
+});
+
 export type ArenaSnapshot = z.infer<typeof ArenaSnapshotSchema>;
+export type ArenaProjectCloudSync = z.infer<typeof ArenaProjectCloudSyncSchema>;
 export type ArenaEnvironmentStatus = z.infer<typeof ArenaEnvironmentStatusSchema>;
 export type ArenaEnvironmentTrim = z.infer<typeof ArenaEnvironmentTrimSchema>;
 export type ArenaRun = z.infer<typeof ArenaRunSchema>;
@@ -1059,6 +1126,7 @@ export type ArenaDivergenceStatus = z.infer<typeof ArenaDivergenceStatusSchema>;
 export type ArenaThreeWayFile = z.infer<typeof ArenaThreeWayFileSchema>;
 export type ArenaFileContent = z.infer<typeof ArenaFileContentSchema>;
 export type ArenaSide = z.infer<typeof ArenaSideSchema>;
+export type ArenaSummaryLink = z.infer<typeof ArenaSummaryLinkSchema>;
 export type ArenaReplyTarget = z.infer<typeof ArenaReplyTargetSchema>;
 export type ArenaVote = z.infer<typeof ArenaVoteSchema>;
 export type ArenaSingleAgentVote = "up" | "down";

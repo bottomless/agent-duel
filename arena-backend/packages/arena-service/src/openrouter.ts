@@ -10,8 +10,10 @@ import {
   contentFilterError,
   contentFilterRefusal,
   filteredStreamChunk,
-  inspectionFailed,
-  inspectionFailedError,
+  providerContentRefusal,
+  providerConversationBlocked,
+  conversationBlockedError,
+  providerContentError,
   isContextOverflow,
   networkUnavailableError,
   refusalUsage,
@@ -35,7 +37,8 @@ import {
   type GenerationCapture,
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
-import { geminiToolResultRetry } from "./gemini-tool-results"
+import { geminiRequestRetry } from "./gemini-request-retry"
+import { providerFallbackRetry, refusedProvider } from "./provider-fallback"
 import {
   fileInputRetry,
   hasFileInput,
@@ -128,7 +131,7 @@ function usage(value: unknown, latencyMs: number): UsageTotals | undefined {
 
 function finishReason(value: unknown) {
   if (!record(value)) return undefined
-  if (inspectionFailedError(value)) return "content_filter"
+  if (providerContentError(value)) return "content_filter"
   if (record(value.error) && value.error.type === "content_filter") return "content_filter"
   if (typeof value.status === "string" && ["completed", "incomplete", "failed"].includes(value.status)) {
     return value.status
@@ -294,23 +297,6 @@ function sanitizeLine(
       error: { message: "Arena contestant stream failed", type: "arena_stream_error" },
     })}`
   }
-}
-
-// OpenRouter names the provider that refused a call in the error's metadata, as `provider` or
-// `provider_name`.
-function refusedProvider(body: string) {
-  let payload: unknown
-  try {
-    payload = JSON.parse(body) as unknown
-  } catch {
-    payload = undefined
-  }
-  if (record(payload) && record(payload.error) && record(payload.error.metadata)) {
-    for (const value of [payload.error.metadata.provider, payload.error.metadata.provider_name]) {
-      if (typeof value === "string" && value) return value
-    }
-  }
-  return undefined
 }
 
 /** Writes the call's one row. */
@@ -658,7 +644,11 @@ async function logKeepAlive(response: Response | undefined, startedAt: number) {
   const text = await response?.text().catch(() => undefined)
   if (!response?.ok || text === undefined) {
     console.warn("[arena-service] Keep-alive ping failed", JSON.stringify({ status: response?.status ?? "unsent" }))
-    return response !== undefined && text !== undefined && inspectionFailed(response.status, text)
+    return (
+      response !== undefined &&
+      text !== undefined &&
+      (providerContentRefusal(response.status, text) || providerConversationBlocked(response.status, text))
+    )
   }
   const metrics = metricsCollector("keep-alive", startedAt)
   const values = (response.headers.get("content-type") ?? "").includes("text/event-stream")
@@ -730,7 +720,7 @@ async function sanitizeAssignedResponse(
     // only place the provider's reason is kept.
     logRefusal(refusal, response.status, upstream)
     const provider = refusedProvider(upstream)
-    const filtered = inspectionFailed(response.status, upstream)
+    const filtered = providerContentRefusal(response.status, upstream)
     await Promise.all([
       capture?.finish("failed"),
       recordCall({
@@ -742,6 +732,8 @@ async function sanitizeAssignedResponse(
       }),
     ])
     if (filtered) return Response.json(contentFilterError(), { status: 400, headers })
+    if (providerConversationBlocked(response.status, upstream))
+      return Response.json(conversationBlockedError(), { status: 400, headers })
     if (isContextOverflow(response.status, upstream)) {
       return Response.json(compactionRequiredError(true), { status: 413, headers })
     }
@@ -1099,23 +1091,38 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     }
     const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
     // After each refusal, try every fix that has not run yet: a file-input refusal can take two
-    // (without encrypted reasoning, then OCR), and the request they produce can still need Gemini's
-    // tool-result rewrite. Each fix runs at most once, so this ends after three retries.
-    let toolResultsRewritten = false
+    // (without encrypted reasoning, then OCR), the request they produce can still need Gemini's
+    // Gemini request rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
+    // Each fix runs at most once, so this ends after four retries.
+    let geminiRequestRewritten = false
+    let providerLeftOut = false
     const nextRetry = async (): Promise<
       { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
     > => {
       if (request.signal.aborted) return undefined
       const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
-      if (file || endpoint !== "chat" || toolResultsRewritten) return file
-      const toolResults = await geminiToolResultRetry(budget.request, response)
-      if (toolResults) toolResultsRewritten = true
-      return toolResults
+      if (file) return file
+      if (endpoint === "chat" && !geminiRequestRewritten) {
+        const rewritten = await geminiRequestRetry(budget.request, response)
+        if (rewritten) {
+          geminiRequestRewritten = true
+          return rewritten
+        }
+      }
+      if (providerLeftOut) return undefined
+      const fallback = await providerFallbackRetry(budget.request, response, routeAssignment.model)
+      if (fallback) providerLeftOut = true
+      return fallback
     }
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
-    for (let retries = 0; retries < 3 && retry; retries++) {
-      if (inspectionFailed(response.status, retry.refusal) || request.signal.aborted) break
+    for (let retries = 0; retries < 4 && retry; retries++) {
+      if (
+        providerContentRefusal(response.status, retry.refusal) ||
+        providerConversationBlocked(response.status, retry.refusal) ||
+        request.signal.aborted
+      )
+        break
       fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)

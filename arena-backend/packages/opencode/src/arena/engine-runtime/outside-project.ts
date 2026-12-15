@@ -42,7 +42,19 @@ function spellings(directory: string) {
   }
 }
 
+/**
+ * A Windows network path (`\\server\share\...`, also written `//server/share` or `\\?\UNC\...`). Windows answers
+ * a lookup on one only after it has tried the host, and a host that drops the connection holds the caller for
+ * about 21 s. The path checks run on the engine's only thread, so one such lookup stopped every chat (2026-12).
+ */
+export function isNetworkPath(target: string, platform: NodeJS.Platform = process.platform) {
+  if (platform !== "win32") return false
+  return /^\\\\(?:[?.]\\UNC\\|(?![?.]\\))/i.test(path.win32.resolve(target))
+}
+
 export function resolveExistingPrefix(target: string): string {
+  // Taken as written: it never lands inside a project on a local disk, so it stays outside without a lookup.
+  if (isNetworkPath(target)) return path.resolve(target)
   const parent = path.dirname(target)
   // fs.realpath normalizes `..` before following links. Resolve its parent first instead.
   if (target.split(path.sep).includes("..")) return path.resolve(resolveExistingPrefix(parent), path.basename(target))
@@ -267,8 +279,28 @@ function wordParts(word: string, name: string) {
     // in Git Bash on Windows.
     if (name === "patch" && switches[at] === "z" && !/[/\\]/.test(attached ?? "")) attached = undefined
   }
-  const pieces = word.search(/[=,:]/) < 0 ? [] : word.split(/[=,:]/)
-  return [word, ...(attached ? [attached] : []), ...pieces]
+  const separators = word.match(/[=,:]/g) ?? []
+  const pieces = separators.length ? word.split(/[=,:]/) : []
+  return [
+    word,
+    ...(attached ? [attached] : []),
+    ...pieces.flatMap((piece, at) => (at > 0 ? urlPiece(pieces[at - 1], separators[at - 1], piece) : [piece])),
+  ]
+}
+
+/**
+ * A URL inside a word (`--url=https://host/a`, `fetch('https://host/a')`), split at its `:`, leaves `//host/a`. That
+ * names no file, and Windows reads it as a network share. The whole word is still checked as a path. A `file:` URL
+ * keeps its path. A one-letter scheme is a drive (`C://x`), and a `..` segment keeps the piece: a program that takes
+ * the word as a path climbs out of the folder with it.
+ */
+function urlPiece(before: string, separator: string, piece: string): string[] {
+  if (separator !== ":" || !piece.startsWith("//")) return [piece]
+  const scheme = /(?<![A-Za-z0-9+.-])[A-Za-z][A-Za-z0-9+.-]+$/.exec(before)?.[0]
+  if (!scheme) return [piece]
+  if (scheme.toLowerCase() === "file") return [piece]
+  if (!/^\/\/[A-Za-z0-9[]/.test(piece) || piece.split(/[\\/]/).includes("..")) return [piece]
+  return []
 }
 
 function executableWords(words: readonly string[]): readonly string[] {
@@ -944,6 +976,8 @@ export async function shellOutsideDirectories(command: string, cwd: string, proj
     .filter((target) => !target.startsWith("/dev/") && !roots.some((root) => contains(root, target)))
     .map((target) => {
       if (target.length > 1 && target.endsWith("/")) return target.slice(0, -1)
+      // A share is not asked whether this is a folder; it is read as a file, as a path that does not exist yet is.
+      if (isNetworkPath(target)) return path.dirname(target)
       return statSync(target, { throwIfNoEntry: false })?.isDirectory() ? target : path.dirname(target)
     })
   return [...new Set(directories)].map((directory) => path.join(directory, "*"))

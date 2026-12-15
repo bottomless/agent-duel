@@ -42,9 +42,10 @@ test("an engine crash reads the same file the 2.0 log hook writes", async () => 
     expect(writer.status, writer.stderr).toBe(0);
     expect(await readFile(engineLog, "utf8")).toContain("engine report regression");
     configureCrashReporting({ home, appVersion: "merge-test", logPath: daemonLog });
-    reportCrash({ process: "engine", kind: "exit", message: "unexpected exit", exitCode: 1 }, [
-      engineLog,
-    ]);
+    reportCrash(
+      { process: "engine", kind: "exit", message: "unexpected exit", exitCode: 1 },
+      { logPaths: [engineLog] },
+    );
     const reports = pendingCrashReports(home);
     expect(reports).toHaveLength(1);
     expect(reports[0].logTail.join("\n")).toContain("daemon merge regression");

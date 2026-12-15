@@ -69,6 +69,22 @@ function transcript(outcome: "incomplete" | "failed" | "finished" | "stopped" | 
   ]
 }
 
+// A background shell result delivered mid-turn: the agent's last answer replies to it, not to the
+// prompt, and the reply to the prompt itself stopped on a tool call.
+function backgroundTranscript(): SessionV1.WithParts[] {
+  const [prompt, reply] = transcript("tools")
+  const result = MessageID.make("msg_background_result")
+  return [
+    prompt!,
+    reply!,
+    { info: { id: result, sessionID, role: "user", agent: "build", model, time: { created: 4 } }, parts: [] },
+    {
+      ...transcript("finished")[1]!,
+      info: { ...transcript("finished")[1]!.info, id: MessageID.make("msg_final_answer"), parentID: result },
+    } as SessionV1.WithParts,
+  ]
+}
+
 function chat(root: string, head: string): ChatDocument {
   return {
     _id: "rating-chat",
@@ -180,6 +196,37 @@ describe("Frontier rating outcomes", () => {
       }
     })
   }
+
+  test("a background result delivered mid-turn leaves the rating to the prompt's turn", async () => {
+    const directory = await mkdtemp(join(tmpdir(), "arena-rating-background-"))
+    const store = await connectLocalStore({ directory })
+    const assignment = spyOn(AssignmentClient, "createSingleAssignment").mockResolvedValue({
+      assignmentID: "fixture-assignment",
+    })
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            yield* arena.beginNormalTurn({ sessionID, messageID, model })
+            // The engine reconciles every message delivered during the execution.
+            yield* arena.recordNormalTurn({ sessionID, messageID })
+            yield* arena.recordNormalTurn({ sessionID, messageID: MessageID.make("msg_background_result") })
+          }),
+        ).pipe(Effect.provide(serviceLayer(backgroundTranscript()))),
+      )
+      const rating = await store.singleAgentRating(sessionID, messageID)
+      expect(rating?.completedAt).toBeInstanceOf(Date)
+      expect(rating?.stoppedAt).toBeUndefined()
+      expect((await store.pendingSingleAgentRating(sessionID))?._id).toBe(rating!._id)
+    } finally {
+      assignment.mockRestore()
+      await store.close()
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
 
   for (const outcome of ["incomplete", "failed", "finished", "stopped", "tools"] as const) {
     for (const completed of [false, true]) {

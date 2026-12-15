@@ -91,6 +91,49 @@ export function arenaRunClock(
   return { startedAt: clockStart + arenaRunWaitedMs(run, startedAt, heldAt), heldAt };
 }
 
+/** A stretch of wall-clock time the machine slept through. */
+export interface ArenaSleepInterval {
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * A wall-clock jump past the monotonic clock smaller than this is timer
+ * jitter or a small clock adjustment, not a sleep.
+ */
+export const ARENA_SUSPEND_MIN_MS = 60_000;
+
+/**
+ * How long the machine slept between two ticks: how much further the wall
+ * clock moved than the monotonic clock, which does not run while the machine
+ * sleeps. 0 when the difference is within what jitter explains.
+ */
+export function arenaSuspendGapMs(wallDeltaMs: number, monotonicDeltaMs: number): number {
+  const gapMs = wallDeltaMs - monotonicDeltaMs;
+  return gapMs >= ARENA_SUSPEND_MIN_MS ? gapMs : 0;
+}
+
+/**
+ * The time of the sleeps that the run's clock still counts: the part of each
+ * sleep inside the run, up to `to`, that is not already covered by a wait for
+ * the user (the engine's `userWaits` leave that time out of the clock).
+ */
+export function arenaRunSleptMs(
+  run: Pick<ArenaRun, "startedAt" | "userWaits">,
+  sleeps: readonly ArenaSleepInterval[],
+  to: number,
+): number {
+  const startedAt = parseTime(run.startedAt);
+  if (startedAt === null) return 0;
+  let sleptMs = 0;
+  for (const sleep of sleeps) {
+    const from = Math.max(startedAt, sleep.startMs);
+    const end = Math.min(to, sleep.endMs);
+    if (end > from) sleptMs += end - from - arenaRunWaitedMs(run, from, end);
+  }
+  return sleptMs;
+}
+
 export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
   switch (run.runState) {
     case "pending":

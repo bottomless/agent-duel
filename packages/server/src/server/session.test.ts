@@ -18,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "fs";
-import { tmpdir } from "os";
+import { homedir, tmpdir } from "os";
 import { join, resolve as resolvePath } from "path";
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -889,6 +889,72 @@ test("leaves out the client bundles a catalog request already holds", async () =
     },
   ]);
   await session.cleanup();
+});
+
+describe("Arena project cloud sync RPC", () => {
+  const cwd = "C:\\Users\\me\\OneDrive\\Desktop\\app";
+
+  async function askCloudSync(getCloudSyncProvider: (cwd: string) => Promise<string | null>) {
+    const messages: SessionOutboundMessage[] = [];
+    const asked: string[] = [];
+    const session = createSessionForTest({
+      messages,
+      agentManager: {
+        getCloudSyncProvider: async (root: string) => {
+          asked.push(root);
+          return getCloudSyncProvider(root);
+        },
+      },
+    });
+    await session.handleMessage({
+      type: "arena.project.get_cloud_sync.request",
+      requestId: "cloud-sync",
+      cwd,
+    });
+    expect(asked).toEqual([cwd]);
+    return messages;
+  }
+
+  function response(payload: { cloudSync: unknown; error: string | null }) {
+    return {
+      type: "arena.project.get_cloud_sync.response",
+      payload: { requestId: "cloud-sync", cwd, ...payload },
+    };
+  }
+
+  test("names the sync client and a folder to move the project to", async () => {
+    expect(await askCloudSync(async () => "OneDrive - Personal")).toEqual([
+      response({
+        cloudSync: { provider: "OneDrive - Personal", suggestedFolder: join(homedir(), "dev") },
+        error: null,
+      }),
+    ]);
+  });
+
+  test("reports a synced folder whose client gives no name", async () => {
+    expect(await askCloudSync(async () => "")).toEqual([
+      response({
+        cloudSync: { provider: null, suggestedFolder: join(homedir(), "dev") },
+        error: null,
+      }),
+    ]);
+  });
+
+  test("reports a project outside a synced folder", async () => {
+    expect(await askCloudSync(async () => null)).toEqual([
+      response({ cloudSync: null, error: null }),
+    ]);
+  });
+
+  // Before sign-in the engine cannot start. Answering "not synced" then would hide the warning
+  // for good, since the app keeps an answer for as long as it runs.
+  test("reports a failed check as an error, not as an unsynced project", async () => {
+    expect(
+      await askCloudSync(async () => {
+        throw new Error("Arena credentials are unavailable");
+      }),
+    ).toEqual([response({ cloudSync: null, error: "Arena credentials are unavailable" })]);
+  });
 });
 
 describe("workspace label subscriptions", () => {

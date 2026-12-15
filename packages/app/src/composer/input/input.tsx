@@ -866,10 +866,13 @@ function resolvePrimaryActionKind(input: {
   hasSendableContent: boolean;
   allowEmptySubmit: boolean;
   isAgentRunning: boolean;
+  hasActiveAction: boolean;
   isSubmitLoading: boolean;
 }): PrimaryActionKind {
   if (input.hasSendableContent || input.allowEmptySubmit) return "send";
-  if (input.isAgentRunning) return "active";
+  // Busy with nothing to stop, as while a battle applies its winner. Sends still queue, and the
+  // disabled Send keeps the disc instead of a Stop that cannot stop anything.
+  if (input.isAgentRunning && input.hasActiveAction) return "active";
   if (input.isSubmitLoading) return "send";
   return "none";
 }
@@ -1847,6 +1850,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }),
       allowEmptySubmit,
       isAgentRunning,
+      hasActiveAction: activeActionContent != null,
       isSubmitLoading,
     });
     const { canPressLoadingButton, isSendButtonDisabled, defaultActionQueues } =

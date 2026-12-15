@@ -23,6 +23,7 @@ function running(): ArenaRun {
     applicable: false,
     startedAt: "2026-10-05T12:00:00Z",
     promptMessageID: "prompt",
+    queuedMessageIDs: ["steer"],
     messages: [
       { id: "prompt", role: "user" },
       { id: "working", role: "assistant", parentID: "prompt" },
@@ -58,6 +59,7 @@ describe("queued Arena steering", () => {
   it("queues a steer that carries only an image, and keeps a file's text out of the message", () => {
     const run = running();
     run.messages?.push({ id: "image-only", role: "user" }, { id: "with-file", role: "user" });
+    run.queuedMessageIDs = ["steer", "image-only", "with-file"];
     run.parts = {
       ...run.parts,
       "image-only": [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
@@ -79,27 +81,21 @@ describe("queued Arena steering", () => {
     expect(JSON.stringify(queued)).not.toContain("SECRET_FILE_CONTENTS");
   });
 
-  it("does not mistake a later assistant message for delivery if it still answers the old prompt", () => {
-    const run = running();
-    run.messages?.push({ id: "old-continuation", role: "assistant", parentID: "prompt" });
-    expect(arenaQueuedSteering(run).map((message) => message.id)).toEqual(["steer"]);
-  });
-
-  it("clears all queued messages included in the next model iteration", () => {
+  // Production #10: the runner had taken the steer, the model had not answered it yet, and the
+  // queue still offered to delete it.
+  it("lets a steer leave the queue once the engine delivers it, before any answer names it", () => {
     const run = running();
     run.messages?.push({ id: "steer-2", role: "user" });
     run.parts = { ...run.parts, "steer-2": [{ type: "text", text: "Use port 3000." }] };
+    run.queuedMessageIDs = ["steer", "steer-2"];
     expect(arenaQueuedSteering(run).map((message) => message.id)).toEqual(["steer", "steer-2"]);
-    run.messages?.push({ id: "new-answer", role: "assistant", parentID: "steer-2" });
+    run.queuedMessageIDs = [];
     expect(arenaQueuedSteering(run)).toEqual([]);
   });
 
-  it("ignores a subagent's task prompt and does not count its replies as delivery", () => {
+  it("ignores a subagent's task prompt", () => {
     const run = running();
-    run.messages?.push(
-      { id: "child-prompt", role: "user", sessionID: "child" },
-      { id: "child-answer", role: "assistant", parentID: "child-prompt", sessionID: "child" },
-    );
+    run.messages?.push({ id: "child-prompt", role: "user", sessionID: "child" });
     run.parts = { ...run.parts, "child-prompt": [{ type: "text", text: "Find the config." }] };
     expect(arenaQueuedSteering(run).map((message) => message.id)).toEqual(["steer"]);
   });

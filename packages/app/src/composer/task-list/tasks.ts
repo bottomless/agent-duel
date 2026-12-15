@@ -23,17 +23,23 @@ export function ordinaryTaskListState({
   return { visible: true, battleEndedAt: latestBattle?.endedAt ?? null };
 }
 
+/**
+ * The current turn's newest task list. Reads back from the end of the live head into the loaded
+ * tail instead of joining them, because it runs on every session store update.
+ */
 export function tasksAfterBattle(
-  items: readonly StreamItem[],
+  stream: { tail: readonly StreamItem[]; head: readonly StreamItem[] },
   battleEndedAt: string | null,
 ): TodoEntry[] {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    const item = items[index];
-    if (item?.kind === "user_message") return [];
-    if (item?.kind !== "todo_list") continue;
-    // Winner tasks are replayed into the canonical chat with their original timestamps.
-    if (battleEndedAt && item.timestamp.getTime() <= Date.parse(battleEndedAt)) return [];
-    return item.items;
+  for (const items of [stream.head, stream.tail]) {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const item = items[index];
+      if (item?.kind === "user_message") return [];
+      if (item?.kind !== "todo_list") continue;
+      // Winner tasks are replayed into the canonical chat with their original timestamps.
+      if (battleEndedAt && item.timestamp.getTime() <= Date.parse(battleEndedAt)) return [];
+      return item.items;
+    }
   }
   return [];
 }

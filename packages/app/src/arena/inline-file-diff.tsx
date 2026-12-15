@@ -11,6 +11,7 @@ import type { ArenaChangesRow } from "./changes-rows";
 import type { ArenaDiffLayout } from "./diff-layout";
 import { BaseRelativeFileView } from "./base-relative-view";
 import { useArenaFileDiff } from "./file-diff-query";
+import type { ArenaReviewLink } from "./summary-link";
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -65,6 +66,8 @@ export function InlineFileDiff({
   revision,
   embedded = false,
   onColumns = false,
+  link,
+  onLinkShown,
 }: {
   serverId: string;
   agentId: string;
@@ -78,6 +81,9 @@ export function InlineFileDiff({
   embedded?: boolean;
   /** Under a row on the battle's answers' columns: A's code under A, B's under B. */
   onColumns?: boolean;
+  /** A summary value's link into this file, which the diff highlights and brings into view. */
+  link?: ArenaReviewLink;
+  onLinkShown?: (id: number) => void;
 }) {
   const { t } = useTranslation();
   const query = useArenaFileDiff({ serverId, agentId, turnId, file, revision });
@@ -100,6 +106,8 @@ export function InlineFileDiff({
         waitingFor={shown.waitingFor}
         embedded={embedded}
         onColumns={onColumns}
+        link={link}
+        onLinkShown={onLinkShown}
       />
     );
   }

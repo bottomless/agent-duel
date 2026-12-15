@@ -4,7 +4,7 @@ import { useSidebarCallouts } from "@/contexts/sidebar-callout-context";
 import { useToast } from "@/contexts/toast-context";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { foundSummary, waitsForReview } from "./describe";
+import { foundSummary, pluginLabel, waitsForReview } from "./describe";
 import { GlobalPluginsSheet } from "./global-sheet";
 import { useAgentPlugins } from "./use-agent-plugins";
 
@@ -67,7 +67,7 @@ function LocalPluginsCallout({ serverId }: { serverId: string }) {
     announced.current = key;
     const names = status.global.plugins
       .filter((plugin) => added.includes(plugin.id))
-      .map((plugin) => plugin.name)
+      .map((plugin) => pluginLabel(plugin, t))
       .join(", ");
     toast.show(t("agentPlugins.added", { names }), { testID: "agent-plugins-added-toast" });
     acknowledgeAdded(added);

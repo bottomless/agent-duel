@@ -784,6 +784,7 @@ export async function createPaseoDaemon(
     paseoHome: config.paseoHome,
     home: os.homedir(),
     configHome: process.env.XDG_CONFIG_HOME || undefined,
+    openCodeConfigDir: process.env.OPENCODE_CONFIG_DIR,
     runGit: runGitCommand,
   });
   void agentPlugins.start().catch((error) => {

@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
-import { resolveAndStartArenaTurn } from "./start";
+import { resolveAndStartArenaTurn, startArenaTurn } from "./start";
+import {
+  answerConfirmDialog,
+  registerConfirmDialogHost,
+  selectActiveConfirmDialog,
+  useConfirmDialogStore,
+} from "@/utils/confirm-dialog";
 
 function snapshot(chatId: string): ArenaSnapshot {
   return {
@@ -74,4 +80,34 @@ describe("resolveAndStartArenaTurn", () => {
     ).rejects.toThrow("Mongo unavailable");
     expect(client.arenaStart).not.toHaveBeenCalled();
   });
+});
+
+it("shows the drive and reserve in a dismissible low-disk dialog and preserves the refusal for draft recovery", async () => {
+  const unregister = registerConfirmDialogHost();
+  const message =
+    "The project drive needs at least 512 MiB free to start a battle. Free some space and try again.";
+  const error = Object.assign(new Error("transport details"), {
+    code: "arena_low_disk_space",
+    userMessage: message,
+  });
+  try {
+    const start = startArenaTurn(
+      { arenaStart: vi.fn().mockRejectedValue(error) },
+      "agent",
+      "chat",
+      "prompt",
+    );
+    await Promise.resolve();
+    const dialog = selectActiveConfirmDialog(useConfirmDialogStore.getState());
+    expect(dialog).toMatchObject({
+      title: "Low disk space",
+      message,
+      confirmLabel: "Dismiss",
+      cancelLabel: null,
+    });
+    answerConfirmDialog(dialog!.id, true);
+    await expect(start).rejects.toBe(error);
+  } finally {
+    unregister();
+  }
 });

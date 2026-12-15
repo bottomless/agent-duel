@@ -25,7 +25,7 @@ import {
   rememberArenaSeatTerminalId,
   useArenaSeatTerminal,
 } from "@/arena/seat-terminals";
-import { useArenaSessionQuery } from "@/arena/use-arena-session";
+import { useArenaSessionControl } from "@/arena/use-arena-session";
 import {
   buildTerminalsQueryKey,
   type ListTerminalsPayload,
@@ -138,7 +138,7 @@ function ArenaTerminalPanel() {
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const workspaceDirectory = useWorkspaceDirectory(serverId, workspaceId);
   const queryClient = useQueryClient();
-  const { data: snapshot } = useArenaSessionQuery(serverId, agentId);
+  const { data: snapshot } = useArenaSessionControl(serverId, agentId);
   // A reload wipes this panel's state, so the shell it opened is read back from the store.
   // Without that it would strand the shell and open a second one in the same worktree.
   const [state, setState] = useState<ArenaTerminalState>(() => ({

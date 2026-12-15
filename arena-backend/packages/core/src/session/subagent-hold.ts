@@ -4,14 +4,14 @@ import { Effect } from "effect"
 import type { SessionSchema } from "./schema.js"
 
 // Agent Duel: whoever stops a run decides what runs next, so a child's report must not wake its
-// parent after a stop. Held parents still receive the report in their inbox, and the next run that
-// the parent's owner starts delivers it.
+// parent after a stop, and neither must the result of a background command it started. Held sessions
+// still receive both in their inbox, and the next run that the session's owner starts delivers them.
 const held = new Set<SessionSchema.ID>()
 
-/** Stops child reports from starting a run of this parent. */
-export const hold = (parentSessionID: SessionSchema.ID) => Effect.sync(() => void held.add(parentSessionID))
+/** Stops child reports and background command results from starting a run of this session. */
+export const hold = (sessionID: SessionSchema.ID) => Effect.sync(() => void held.add(sessionID))
 
-/** Lets child reports start runs of this parent again. */
-export const release = (parentSessionID: SessionSchema.ID) => Effect.sync(() => void held.delete(parentSessionID))
+/** Lets child reports and background command results start runs of this session again. */
+export const release = (sessionID: SessionSchema.ID) => Effect.sync(() => void held.delete(sessionID))
 
-export const isHeld = (parentSessionID: SessionSchema.ID) => held.has(parentSessionID)
+export const isHeld = (sessionID: SessionSchema.ID) => held.has(sessionID)

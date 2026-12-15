@@ -3,6 +3,7 @@ import { HttpServerResponse } from "effect/http"
 import { HttpApiSchema } from "effect/http-api"
 import { HttpApiBuilder } from "effect/http-api"
 import { seedWorktreeIgnoredContent } from "@/arena/copy-snapshot"
+import { cloudSyncRoot } from "@/util/cloud-sync-root"
 import { forkSessionInto } from "@/arena/fork"
 import { generate as generateMetadata } from "@/arena/metadata"
 import { ArenaService } from "@/arena/service"
@@ -78,6 +79,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
             ctx.payload.ratingID,
             ctx.payload.vote,
             ctx.payload.participantID,
+            ctx.payload.token,
           ),
         ),
       )
@@ -128,10 +130,26 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("discardSteer", (ctx) => map(arena.discardSteer(ctx.params.runID, ctx.payload.messageIDs)))
       .handle("retryBattle", (ctx) => map(arena.retryBattle(ctx.params.turnID)))
       .handle("reply", (ctx) =>
-        map(arena.reply(ctx.params.turnID, ctx.payload.prompt, ctx.payload.target, ctx.payload.attachments)),
+        map(
+          arena.reply(
+            ctx.params.turnID,
+            ctx.payload.prompt,
+            ctx.payload.target,
+            ctx.payload.attachments,
+            ctx.payload.replyID,
+          ),
+        ),
       )
       .handle("vote", (ctx) =>
-        map(arena.vote(ctx.params.turnID, ctx.payload.vote, ctx.payload.participantID, ctx.payload.acceptFailed)),
+        map(
+          arena.vote(
+            ctx.params.turnID,
+            ctx.payload.vote,
+            ctx.payload.participantID,
+            ctx.payload.acceptFailed,
+            ctx.payload.token,
+          ),
+        ),
       )
       .handle("recordReview", (ctx) =>
         map(
@@ -144,7 +162,14 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("retryComparison", (ctx) => map(arena.retryComparison(ctx.params.turnID)))
       .handle("stop", (ctx) => map(arena.stop(ctx.params.turnID)))
       .handle("resolveStop", (ctx) =>
-        map(arena.resolveStop(ctx.params.turnID, ctx.payload.resolution, ctx.payload.discardReason)),
+        map(
+          arena.resolveStop(
+            ctx.params.turnID,
+            ctx.payload.resolution,
+            ctx.payload.discardReason,
+            ctx.payload.token,
+          ),
+        ),
       )
       .handle("inspectCheckout", (ctx) => map(arena.inspectCheckout(ctx.payload.root)))
       .handle("prepareCheckout", (ctx) =>
@@ -157,6 +182,16 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("removeOrphanPools", (ctx) => map(arena.removeOrphanPools(ctx.payload.checkouts)))
       .handle("prewarmProject", (ctx) =>
         map(arena.prewarmProject(ctx.payload.root).pipe(Effect.as(HttpApiSchema.NoContent.make()))),
+      )
+      .handle("projectCloudSync", (ctx) =>
+        Effect.promise(() => cloudSyncRoot(ctx.payload.root)).pipe(
+          Effect.tap((root) =>
+            root.kind === "unknown"
+              ? Effect.logWarning("cloud sync check failed", { root: ctx.payload.root, reason: root.reason })
+              : Effect.void,
+          ),
+          Effect.map((root) => ({ provider: root.kind === "synced" ? root.provider : null })),
+        ),
       )
       .handle("seedWorktree", (ctx) =>
         map(

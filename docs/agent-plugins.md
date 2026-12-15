@@ -1,6 +1,7 @@
 # Imported agent plugins
 
-Agent Duel loads the plugins a user installed in Claude Code and Codex into the battle engine. The
+Agent Duel loads the plugins a user installed in Claude Code and Codex, and their own OpenCode
+setup, into the battle engine. The
 daemon finds them, converts them with [rulesync](https://github.com/dyoshikawa/rulesync), and writes
 OpenCode config folders the engine reads. The same lists switch the instruction files the engine
 reads in place (see [Instruction files and your own skills](#instruction-files-and-your-own-skills)). Code: `packages/server/src/server/agent-plugins/`,
@@ -9,12 +10,13 @@ reads in place (see [Instruction files and your own skills](#instruction-files-a
 
 ## What gets imported
 
-| Source                                      | Where it is found                                                                        | Scope        |
-| ------------------------------------------- | ---------------------------------------------------------------------------------------- | ------------ |
-| Claude Code plugin, `user` scope            | `~/.claude/plugins/installed_plugins.json`, enabled unless `enabledPlugins` says `false` | Global       |
-| Claude Code plugin, `project`/`local` scope | Same file, with a `projectPath`                                                          | That project |
-| Codex plugin                                | `~/.codex/plugins/cache/<marketplace>/<plugin>/<newest version>`                         | Global       |
-| The repository's own setup                  | `.claude/commands`, `.claude/agents`, `.mcp.json`, `.codex/config.toml`, `.codex/agents` | That project |
+| Source                                      | Where it is found                                                                                          | Scope        |
+| ------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ------------ |
+| Claude Code plugin, `user` scope            | `~/.claude/plugins/installed_plugins.json`, enabled unless `enabledPlugins` says `false`                   | Global       |
+| Claude Code plugin, `project`/`local` scope | Same file, with a `projectPath`                                                                            | That project |
+| Codex plugin                                | `~/.codex/plugins/cache/<marketplace>/<plugin>/<newest version>`                                           | Global       |
+| The repository's own setup                  | `.claude/commands`, `.claude/agents`, `.mcp.json`, `.codex/config.toml`, `.codex/agents`                   | That project |
+| The user's own OpenCode setup               | `~/.config/opencode` or `$OPENCODE_CONFIG_DIR`: both config files and the command, agent and skill folders | Global       |
 
 Skills, commands, agents and MCP servers convert. Hooks do not: each battle contestant would run
 them.
@@ -27,7 +29,7 @@ may open a side's folder before its worktree is made, and a worktree's folder is
 removed. The builder adds an `ask` permission rule for each imported
 server (`<server>_*`), so Ask before tools asks before every call, as Claude Code does. Without it,
 Ask before tools asks only for work outside the project. Auto Accept runs them, and a rule in the
-user's own config ranks above the import. Skills in `.claude/skills` and `.agents/skills` are left out because the engine reads them
+project's `opencode.json` ranks above the import. Skills in `.claude/skills` and `.agents/skills` are left out because the engine reads them
 itself. A Codex plugin whose `.app.json` requires a ChatGPT app is left out of every list: its
 skills drive the app's tools, which run only through OpenAI's backend, so the user has nothing to
 decide. So is every plugin in the `openai-bundled`, `openai-bundled-alpha` and
@@ -35,6 +37,27 @@ decide. So is every plugin in the `openai-bundled`, `openai-bundled-alpha` and
 Visualize, Documents, Spreadsheets and the like) and switches them on in `~/.codex/config.toml`
 without asking, so neither the config entry nor the marketplace's install policy shows whether the
 user chose a plugin; the marketplace name does.
+
+The engine does not read the user's OpenCode config directory itself: a provider policy, a plugin or
+an agent override there changed every battle
+([what the engine leaves off](upstream-sync.md#opencode-features-agent-duel-leaves-off)). The
+OpenCode row brings back MCP servers, commands, agents and skills from it (`detect/opencode.ts`),
+from `$OPENCODE_CONFIG_DIR` when set, which OpenCode 2 reads in place of `~/.config/opencode`.
+
+This row skips rulesync, whose OpenCode import refuses what OpenCode loads: one skill without
+`name` and `description`, nested a folder deeper, or written as a loose `.md` file fails every
+skill, and agents in subfolders are dropped. The builder copies the files as the engine's own scan finds them, with
+inline `command` and `agent` entries, switched-on MCP servers and the MCP timeouts (`mcp.timeout`,
+or 1.x's `experimental.mcp_timeout`) added to the generated config as written, with the same `ask`
+rules. It merges `opencode.json` and `opencode.jsonc` as the engine
+does, and makes relative `{file:}` paths absolute, since OpenCode resolves them against the config's
+folder. Plugins, providers, provider policies, `small_model` and permissions stay out, and
+imported agents and commands lose their `model`, in files and inline, since it would send their
+calls to the user's own provider. An agent
+from any source named after one of the engine's built-in agents (`isEngineAgent` in `plugin.ts`) is
+skipped and not counted, since it would replace that agent. The row is never pending: the engine
+loaded this setup before the import existed, so it stays on until the user turns it off in the
+global review or Settings.
 
 ## Instruction files and your own skills
 
@@ -44,7 +67,7 @@ user's own setup only when they chose it:
 | Entry                                                | Files                                                                                    | Default                 |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------- | ----------------------- |
 | This project's instructions (`instructions:project`) | The `AGENTS.md`, or the `CLAUDE.md` where it has none, at the root and in each subfolder | On                      |
-| Your own instructions (`instructions:global`)        | `~/.config/opencode/AGENTS.md`, or `~/.claude/CLAUDE.md` without it                      | Off                     |
+| Your own instructions (`instructions:global`)        | `AGENTS.md` in OpenCode's config directory, or `~/.claude/CLAUDE.md` without it          | Off                     |
 | One entry per skill of your own (`skill:<name>`)     | Each skill in `~/.claude/skills` and `~/.agents/skills`                                  | On, after global review |
 
 The instruction entries are never pending. The project entry loads until the user turns it off on
@@ -70,9 +93,9 @@ message, so it stays in the history of a chat that loaded it before the switch w
 chat's later runs still record it; check a switch in a new chat. The daemon lists the subfolder
 files with `git ls-files`, and a project with only subfolder files still gets the entry.
 
-Files an `opencode.json` names in `instructions` follow the switch of the config that names them:
-the project's for a config inside the project, the global one for the user's OpenCode config. Config
-from anywhere else, such as `OPENCODE_CONFIG`, still loads its files.
+Files a project's `opencode.json` names in `instructions` follow the project's switch. The engine
+loads no other config that names any: the user's own OpenCode config stays out, and the imports carry
+none.
 
 The daemon writes each scope's switches as `agent-duel.json` into the imported folder, also when it
 holds no plugins: `{ "instructions": boolean }` for a project, plus `"skills": [names]` for the
@@ -105,7 +128,7 @@ session's directory, so a battle slot under `<checkout>/.agent-duel/` finds its 
 and both contestants load the same set. Keep the daemon's `projectKey` and the engine's
 `importedProjectDirectory` identical.
 
-Imports rank below the user's own config at each level. The engine watches the folders, so a
+Imports rank below the project's own config. The engine watches the folders, so a
 finished import loads without a restart. The builder replaces the files inside a folder, never the
 folder itself, because the engine's watch is on the folder.
 

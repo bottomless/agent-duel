@@ -1,3 +1,4 @@
+import { confirmedBattleLimit } from "./spending-limit"
 import { Schema } from "effect"
 import { basename } from "path"
 import {
@@ -20,6 +21,7 @@ import { ArenaSchema } from "./schema"
 import { ArenaResponseRecovery } from "./response-recovery"
 import {
   contentFilterMessage,
+  conversationBlockedMessage,
   requestTooLargeMessage,
   runAuthMessage,
   runPaymentMessage,
@@ -89,6 +91,7 @@ export type PublicRun = {
     }[]
   }[]
   readonly retention?: RunDocument["retention"]
+  readonly spendingEnded?: true
   readonly runState: RunDocument["runState"]
   readonly error?: string
   readonly startedAt?: Date
@@ -293,6 +296,9 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   }
   if (run.runState === "interrupted") return INTERRUPTED_RUN_MESSAGE
   if (!message) return undefined
+  // This refusal can distinguish providers while the vote is still blind.
+  if (message.includes(conversationBlockedMessage))
+    return revealed ? conversationBlockedMessage : "Contestant run failed"
   if (message.split("\n").includes(contentFilterMessage)) return contentFilterMessage
   for (const safe of [
     ArenaResponseRecovery.EXHAUSTED,
@@ -312,6 +318,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
 
 export function project(snapshot: BattleSnapshot) {
   const turn = snapshot.turn
+  const spendingLimit = turn && confirmedBattleLimit(turn)
   const revealed = identitiesRevealed(turn?.resolution)
   const byok = arenaCredentials()?.mode === "byok"
   // Progress is stored on the turn, so it can hold a step name from an older or newer build. The
@@ -399,6 +406,10 @@ export function project(snapshot: BattleSnapshot) {
             baseSHA: turn.frozenBaseSHA,
             state: turn.state,
             comparisonState: turn.comparisonState,
+            ...(turn.state === "complete" && turn.unansweredReplies
+              ? { unansweredReplies: turn.unansweredReplies }
+              : {}),
+            ...(spendingLimit ? { spendingLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
               ? {
@@ -448,6 +459,7 @@ export function project(snapshot: BattleSnapshot) {
       id: item._id,
       index: item.turnIndex,
       state: item.state,
+      ...(item.state === "complete" && item.unansweredReplies ? { unansweredReplies: item.unansweredReplies } : {}),
       ...(item.resolution ? { resolution: resolution(item.resolution) } : {}),
       ...(item.vote ? { vote: item.vote } : {}),
       ...(item.voteDiscardedReason ? { voteDiscardedReason: item.voteDiscardedReason } : {}),
@@ -506,6 +518,7 @@ export function project(snapshot: BattleSnapshot) {
             }
           : {}),
         ...(run.retention ? { retention: run.retention } : {}),
+        ...(run.spendingEnded ? { spendingEnded: true as const } : {}),
         runState: run.runState,
         error: runErrorMessage(run, revealed, byok),
         ...(run.startedAt ? { startedAt: run.startedAt } : {}),
@@ -534,6 +547,9 @@ export function project(snapshot: BattleSnapshot) {
           comparison: {
             state: snapshot.comparison.state,
             ...(snapshot.comparison.output ? { output: snapshot.comparison.output } : {}),
+            ...(snapshot.comparison.output && snapshot.comparison.links?.length
+              ? { links: snapshot.comparison.links }
+              : {}),
             ...(snapshot.comparison.title ? { title: snapshot.comparison.title } : {}),
             truncated: snapshot.comparison.truncated,
             omittedArtifacts: snapshot.comparison.omittedArtifacts,

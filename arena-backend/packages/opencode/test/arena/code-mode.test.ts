@@ -47,6 +47,7 @@ const retained = ["read", "write", "edit", "patch", "shell", "grep", "glob", "su
 const removed = [
   { name: "generate_image", path: "tools.generate_image" },
   { name: "generate_video", path: "tools.generate_video" },
+  { name: "classify", path: "tools.classify" },
   { name: "cd", path: "tools.cd" },
   { name: "list", namespace: "machine", path: "tools.machine.list" },
   { name: "copy", namespace: "machine", path: "tools.machine.copy" },
@@ -193,6 +194,13 @@ describe("Arena Code Mode policy", () => {
         for (const tool of removed) {
           expect(paths).not.toContain(tool.path)
           expect(prompt).not.toContain(tool.path)
+          // Since OpenCode 2.5 the catalog is partial and `execute` finds the rest with `search`.
+          const search = yield* h.run(
+            "a",
+            `return search({ query: ${JSON.stringify(tool.name)} }).items.map(item => item.path)`,
+          )
+          expect(search.metadata?.error).toBeUndefined()
+          expect(JSON.stringify(search.output)).not.toContain(tool.path)
           const result = yield* h.run("a", `return await ${tool.path}({})`)
           expect(result.output).toMatchObject({ error: true, toolCalls: [] })
         }

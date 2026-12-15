@@ -59,6 +59,29 @@ const MEDIA_RELAY_BYTES = REQUEST_BYTES_LIMIT
 
 const key = (upstream: string, digest: string) => `${upstream}|${digest}`
 
+// Each payload this process has looked at: its digest, or null when it stays inline. A request's
+// body is parsed afresh, so every image from an earlier step arrives again as a new string, and
+// decoding, re-encoding and hashing all of them again made two copies of every image on every call.
+// Keyed by a fingerprint rather than the payload, which would keep every image alive. The seed is
+// random per process, so a file cannot be built to share another's fingerprint.
+const looked = new Map<string, string | null>()
+const LOOKED_LIMIT = 1_024
+const SEED = crypto.getRandomValues(new BigUint64Array(1))[0]!
+const fingerprint = (mimeType: string, payload: string) =>
+  `${mimeType}:${payload.length}:${Bun.hash(payload, SEED).toString(36)}`
+
+/** A file named by its digest. Its bytes are decoded when an upload reads them, not before. */
+function namedFile(digest: string, mimeType: string, payload: string, decoded?: Buffer): Media {
+  let data = decoded
+  return {
+    digest,
+    mimeType,
+    get data() {
+      return (data ??= Buffer.from(payload, "base64"))
+    },
+  }
+}
+
 function walkStrings(value: unknown, replace: (text: string) => string | undefined): unknown {
   if (typeof value === "string") return replace(value) ?? value
   if (Array.isArray(value)) return value.map((item) => walkStrings(item, replace))
@@ -78,11 +101,21 @@ export function referenceMedia(body: Readonly<Record<string, unknown>>) {
     const mimeType = match?.[1]
     if (!match || !mimeType || !sendsByReference(mimeType)) return undefined
     const payload = text.slice(match[0].length)
-    const data = Buffer.from(payload, "base64")
-    if (data.byteLength === 0 || data.byteLength > MEDIA_UPLOAD_BYTES) return undefined
-    if (data.toString("base64") !== payload) return undefined
-    const digest = createHash("sha256").update(data).digest("hex")
-    if (!media.has(digest)) media.set(digest, { digest, mimeType, data })
+    const seen = fingerprint(mimeType, payload)
+    let digest = looked.get(seen)
+    let decoded: Buffer | undefined
+    if (digest === undefined) {
+      decoded = Buffer.from(payload, "base64")
+      digest =
+        decoded.byteLength === 0 || decoded.byteLength > MEDIA_UPLOAD_BYTES || decoded.toString("base64") !== payload
+          ? null
+          : createHash("sha256").update(decoded).digest("hex")
+      if (looked.size >= LOOKED_LIMIT) looked.delete(looked.keys().next().value!)
+    } else looked.delete(seen)
+    // Last in the map is the most recently used: the oldest goes first when it is full.
+    looked.set(seen, digest)
+    if (digest === null) return undefined
+    if (!media.has(digest)) media.set(digest, namedFile(digest, mimeType, payload, decoded))
     return mediaReference(digest, mimeType)
   }) as Record<string, unknown>
   return { body: referenced, media }

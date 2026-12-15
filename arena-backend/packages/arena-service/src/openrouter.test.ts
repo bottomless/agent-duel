@@ -458,6 +458,8 @@ describe("OpenRouter proxy", () => {
   })
 
   test.each([
+    [{ code: 403, metadata: { error_type: "content_policy_violation", provider_code: "SAFETY" } }, true],
+    [{ code: 403, metadata: { error_type: "access_denied" } }, false],
     [{ code: "data_inspection_failed", message: "private detail" }, true],
     [
       {
@@ -501,9 +503,21 @@ describe("OpenRouter proxy", () => {
       },
       true,
     ],
+    [
+      {
+        code: 400,
+        metadata: {
+          raw: JSON.stringify({
+            error: { type: "invalid_request_error", code: "conversation_blocked", message: "private provider detail" },
+          }),
+        },
+      },
+      "conversation_blocked",
+    ],
+    [{ code: 400, message: "Invalid tool argument: conversation_blocked" }, false],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
-    "returns a blinded terminal error only for a structured inspection refusal: %j",
+    "returns a blinded terminal error only for a structured policy refusal: %j",
     async (error, blocked) => {
       const db = fakeDb({
         assignmentSets: () => [
@@ -519,7 +533,7 @@ describe("OpenRouter proxy", () => {
         db: async () => db,
         fetch: async () => {
           calls++
-          return Response.json({ error }, { status: 400 })
+          return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
         },
       })
       const response = await proxy(
@@ -532,7 +546,14 @@ describe("OpenRouter proxy", () => {
           }),
         }),
       )
-      expect(response.status).toBe(400)
+      expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
+      if (blocked === "conversation_blocked") {
+        expect(await response.json()).toEqual({
+          error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
+        })
+        expect(calls).toBe(1)
+        return
+      }
       expect(await response.json()).toEqual({
         error: blocked
           ? { type: "content_filter", message: "A content filter blocked this response." }
@@ -543,6 +564,18 @@ describe("OpenRouter proxy", () => {
   )
 
   test.each([
+    [
+      {
+        code: 403,
+        message: "Gemini blocked the request: SAFETY.",
+        metadata: { error_type: "content_policy_violation", provider_code: "SAFETY" },
+      },
+      true,
+    ],
+    [
+      { code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } },
+      false,
+    ],
     [
       {
         code: 400,
@@ -571,7 +604,7 @@ describe("OpenRouter proxy", () => {
     ],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
   ] as const)(
-    "rewrites an HTTP 200 SSE structured inspection refusal into a content_filter finish: %j",
+    "rewrites an HTTP 200 SSE structured policy refusal into a content_filter finish: %j",
     async (error, blocked) => {
       const recorded: Record<string, unknown>[] = []
       const db = fakeDb({
@@ -615,6 +648,7 @@ describe("OpenRouter proxy", () => {
       expect(response.status).toBe(200)
       const body = await response.text()
       expect(body).not.toContain("Alibaba")
+      expect(body).not.toContain("Gemini blocked")
       expect(body).not.toContain("inappropriate content")
       expect(body).not.toContain("data_inspection_failed")
       const events = body
@@ -1238,16 +1272,18 @@ describe("OpenRouter proxy", () => {
     provider = "Google AI Studio"
     const studio = await answer([{ role: "user", content: "hi" }])
     const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
-    // Without a file part, two signers still cannot be routed.
-    expect((await invoke([vertex, studio, { role: "user", content: "go on" }])).status).toBe(400)
-    sent.length = 0
-    expect((await invoke([vertex, studio, file])).status).toBe(200)
-    expect(sent).toHaveLength(1)
-    expect(sent[0]!.provider).toEqual(gemini.routing)
-    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
+    // Only the newest signer's signatures go, pinned to it, with or without a file part.
+    for (const last of [{ role: "user", content: "go on" }, file]) {
+      sent.length = 0
+      expect((await invoke([vertex, studio, last])).status).toBe(200)
+      expect(sent).toHaveLength(1)
+      expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-ai-studio"] })
+      expect(JSON.stringify(sent[0]!.messages)).toContain("sig-Google AI Studio")
+      expect(JSON.stringify(sent[0]!.messages)).not.toContain('sig-Google"')
+    }
   })
 
-  test("drops Gemini text signatures too, so a file request with two signers goes out unpinned", async () => {
+  test("drops an older Gemini signer's text signatures and keeps the text", async () => {
     const gemini = { ...pool[0]!, slug: "google/gemini-4-carbon", canonicalSlug: "google/gemini-4-carbon" }
     const db = fakeDb({
       assignmentSets: () => [
@@ -1289,13 +1325,187 @@ describe("OpenRouter proxy", () => {
     const vertex = await answer([{ role: "user", content: "hi" }])
     provider = "Google AI Studio"
     const studio = await answer([{ role: "user", content: "hi" }])
-    const file = { role: "user", content: [{ type: "file", file: { filename: "paper.pdf", file_data: pdfData } }] }
     sent.length = 0
-    expect((await invoke([vertex, studio, file])).status).toBe(200)
+    expect((await invoke([vertex, studio, { role: "user", content: "go on" }])).status).toBe(200)
     expect(sent).toHaveLength(1)
-    expect(sent[0]!.provider).toEqual(gemini.routing)
-    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-")
+    expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-ai-studio"] })
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-vertex")
+    expect(JSON.stringify(sent[0]!.messages)).toContain("sig-studio")
     expect(JSON.stringify(sent[0]!.messages)).toContain("thought")
+  })
+
+  const busy = (status: number, provider: string) =>
+    Response.json(
+      { error: { message: "Provider returned error", code: status, metadata: { provider_name: provider } } },
+      { status },
+    )
+
+  test("retries a call a busy provider refused once without that provider", async () => {
+    const sol = {
+      ...pool[0]!,
+      slug: "openai/gpt-6.2-sol",
+      canonicalSlug: "openai/gpt-6.2-sol",
+      routing: { sort: "throughput", require_parameters: true, only: ["openai", "azure", "amazon-bedrock"] },
+    }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: sol }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let answers: Response[] = []
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        sent.push(JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>)
+        return answers.shift() ?? Response.json({ choices: [{ message: { role: "assistant", content: "ok" } }] })
+      },
+    })
+    const invoke = () =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages: [{ role: "user", content: "hi" }] }),
+        }),
+      )
+
+    for (const status of [429, 503]) {
+      sent.length = 0
+      answers = [busy(status, "Amazon Bedrock")]
+      expect((await invoke()).status).toBe(200)
+      expect(sent).toHaveLength(2)
+      expect(sent[0]!.provider).toEqual(sol.routing)
+      expect(sent[1]!.provider).toEqual({ ...sol.routing, ignore: ["amazon-bedrock"] })
+    }
+
+    // Once only: a second busy provider's refusal goes back to the engine, which retries it.
+    sent.length = 0
+    answers = [busy(429, "Amazon Bedrock"), busy(429, "Azure")]
+    expect((await invoke()).status).toBe(429)
+    expect(sent).toHaveLength(2)
+
+    // Other refusals are about the request, not the provider.
+    sent.length = 0
+    answers = [busy(400, "Amazon Bedrock")]
+    expect((await invoke()).status).toBe(400)
+    expect(sent).toHaveLength(1)
+  })
+
+  test("does not leave out the only provider a model's policy allows", async () => {
+    const model = {
+      ...pool[0]!,
+      routing: { sort: "throughput", require_parameters: true, only: ["amazon-bedrock/us-east-1"] },
+    }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model }] },
+      ],
+    })
+    let calls = 0
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async () => {
+        calls++
+        return busy(429, "Amazon Bedrock")
+      },
+    })
+    const response = await proxy(
+      new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Arena-Assignment-ID": "opaque-id",
+          "X-Arena-Scope-ID": "turn-1",
+        },
+        body: JSON.stringify({ model: "contestant", messages: [{ role: "user", content: "hi" }] }),
+      }),
+    )
+    expect(response.status).toBe(429)
+    expect(calls).toBe(1)
+  })
+
+  test("moves a Gemini side off its busy signer without the signatures, then pins it to the new signer", async () => {
+    const gemini = {
+      ...pool[0]!,
+      slug: "google/gemini-4-neon",
+      canonicalSlug: "google/gemini-4-neon",
+      routing: { sort: "throughput", require_parameters: true, only: ["google-vertex", "google-ai-studio"] },
+    }
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "turn-1", assignments: [{ assignmentID: "opaque-id", model: gemini }] },
+      ],
+    })
+    const sent: Record<string, unknown>[] = []
+    let refuse = false
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async (_input, init) => {
+        const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
+        sent.push(body)
+        if (refuse) {
+          refuse = false
+          return busy(503, "Google AI Studio")
+        }
+        // The provider OpenRouter would pick: the pinned one, or Vertex once AI Studio is left out.
+        const routing = body.provider as { only?: string[]; ignore?: string[] }
+        const studio = routing.only?.[0] === "google-ai-studio" || (sent.length === 1 && !routing.ignore)
+        const provider = studio ? "Google AI Studio" : "Google"
+        return Response.json({
+          provider,
+          choices: [
+            {
+              message: {
+                role: "assistant",
+                content: "ok",
+                reasoning_details: [
+                  { type: "reasoning.encrypted", data: `sig-${provider}`, format: "google-gemini-v1" },
+                ],
+              },
+            },
+          ],
+        })
+      },
+    })
+    const invoke = (messages: unknown[]) =>
+      proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-Arena-Assignment-ID": "opaque-id",
+            "X-Arena-Scope-ID": "turn-1",
+          },
+          body: JSON.stringify({ model: "contestant", messages }),
+        }),
+      )
+    const answer = async (messages: unknown[]) => {
+      const response = await invoke(messages)
+      expect(response.status).toBe(200)
+      const body = (await response.json()) as { choices: { message: Record<string, unknown> }[] }
+      return body.choices[0]!.message
+    }
+
+    const studio = await answer([{ role: "user", content: "hi" }])
+    sent.length = 0
+    refuse = true
+    const vertex = await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }])
+    expect(sent).toHaveLength(2)
+    expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-ai-studio"] })
+    expect(sent[1]!.provider).toEqual({ ...gemini.routing, ignore: ["google-ai-studio"] })
+    expect(JSON.stringify(sent[1]!.messages)).not.toContain("sig-")
+
+    sent.length = 0
+    await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }, vertex])
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-vertex"] })
+    expect(JSON.stringify(sent[0]!.messages)).toContain('sig-Google"')
+    expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-Google AI Studio")
   })
 
   test("sends a refused Claude file request to OCR with its reasoning, and starts there next time", async () => {
@@ -2230,7 +2440,7 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("tries a failed Claude ping once more, and answers the same way when both fail", async () => {
+  test("retries transient keep-alive failures once and stops on a blocked conversation", async () => {
     const claude = {
       displayName: "Hidden Model",
       slug: "anthropic/hidden-model",
@@ -2251,6 +2461,13 @@ describe("OpenRouter proxy", () => {
       () => {
         throw new TypeError("fetch failed")
       },
+      () =>
+        Response.json(
+          {
+            error: { metadata: { raw: JSON.stringify({ error: { code: "conversation_blocked" } }) } },
+          },
+          { status: 400 },
+        ),
     ]
     let sent = 0
     const proxy = openrouter({
@@ -2278,7 +2495,9 @@ describe("OpenRouter proxy", () => {
       expect(sent).toBe(2)
       const failed = await ping()
       expect(sent).toBe(4)
-      for (const answer of [recovered, failed]) {
+      const blocked = await ping()
+      expect(sent).toBe(5)
+      for (const answer of [recovered, failed, blocked]) {
         expect(answer.status).toBe(204)
         expect(answer.headers.get("X-Arena-Keep-Alive")).toBe("1")
       }
@@ -2286,6 +2505,7 @@ describe("OpenRouter proxy", () => {
         JSON.stringify({ status: 529 }),
         JSON.stringify({ status: "unsent" }),
         JSON.stringify({ status: "unsent" }),
+        JSON.stringify({ status: 400 }),
       ])
     } finally {
       info.mockRestore()
@@ -3391,7 +3611,23 @@ describe("OpenRouter proxy", () => {
     }
   })
 
-  test("records only the final call of the Gemini tool-result retry", async () => {
+  test.each([
+    {
+      label: "tool result",
+      messages: [{ role: "tool", content: "plain result" }],
+      refusal: "Request contains an invalid argument.",
+      retriedMessages: [{ role: "tool", content: '{"output":"plain result"}' }],
+    },
+    {
+      label: "assistant continuation",
+      messages: [{ role: "assistant", content: "Prior answer" }],
+      refusal: "Requests ending with a model turn are not supported.",
+      retriedMessages: [
+        { role: "assistant", content: "Prior answer" },
+        { role: "user", content: "Continue the previous response." },
+      ],
+    },
+  ])("records one completed generation after a Gemini $label retry", async ({ messages, refusal, retriedMessages }) => {
     const written: Record<string, unknown>[] = []
     const db = fakeDb({
       assignmentSets: () => [
@@ -3415,8 +3651,10 @@ describe("OpenRouter proxy", () => {
     try {
       const response = await openrouter({
         db: async () => db,
-        fetch: async () => {
+        fetch: async (_url, init) => {
           calls++
+          const sent = JSON.parse(await new Response(init?.body).text())
+          expect(sent.messages).toEqual(calls === 1 ? messages : retriedMessages)
           if (calls === 1) {
             return Response.json(
               {
@@ -3428,7 +3666,7 @@ describe("OpenRouter proxy", () => {
                       error: {
                         code: 400,
                         status: "INVALID_ARGUMENT",
-                        message: "Request contains an invalid argument.",
+                        message: refusal,
                       },
                     }),
                   },
@@ -3455,7 +3693,7 @@ describe("OpenRouter proxy", () => {
           },
           body: JSON.stringify({
             model: "contestant",
-            messages: [{ role: "tool", content: "plain result" }],
+            messages,
             stream: false,
           }),
         }),

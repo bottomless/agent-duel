@@ -1,6 +1,7 @@
+import { battleLimit } from "./spending-limit"
 import { randomBytes } from "crypto"
 import { REPLAY_PATH } from "@agent-duel/arena-service/stream-recovery"
-import { ArenaCredentialsError } from "./credentials"
+import { ArenaCredentialsError, arenaCredentials } from "./credentials"
 import { backend } from "./runtime"
 import {
   isAssignmentDecision,
@@ -36,8 +37,11 @@ async function request(input: Readonly<Record<string, unknown>>) {
     readonly assignments?: readonly unknown[]
     readonly decision?: unknown
     readonly decided?: unknown
+    readonly code?: unknown
     readonly error?: string
   }
+  const limit = response.status === 403 ? battleLimit(payload.code) : undefined
+  if (limit && input.action === "check_follow_up") return { assignments: [], limit }
   if (!response.ok) throw new Error(payload.error ?? `Arena assignment request failed with status ${response.status}`)
   if (!Array.isArray(payload.assignments)) throw new Error("Arena assignment response is invalid")
   return { assignments: payload.assignments, decision: payload.decision, decided: payload.decided }
@@ -169,6 +173,11 @@ export async function battleAssignmentsDecided(scopeID: string, assignmentID: st
   }
 }
 
+export async function checkBattleReply(scopeID: string) {
+  if (arenaCredentials()?.mode !== "hosted") return
+  return (await request({ action: "check_follow_up", scopeID })).limit
+}
+
 export async function createSingleAssignment(scopeID: string, modelSize: SingleAgentModelSize = "medium") {
   const { assignments: values } = await request({ action: "create", kind: "single", scopeID, modelSize })
   if (values.length !== 1) throw new Error("Arena single-agent assignment response must contain one contestant")
@@ -180,22 +189,38 @@ type ResolvedAssignments<D extends AssignmentDecision> = {
   readonly assignments: readonly RevealedAssignment[]
 }
 
+/** A vote as the reveal receives it: the app's token, opaque to the engine, null when it sent none. */
+export type CastVote = { readonly token: string | null }
+
+export function submittedVote(token: string | undefined): CastVote {
+  return { token: token ?? null }
+}
+
 export function resolveAssignments(
   kind: "battle",
   scopeID: string,
   decision: BattleAssignmentDecision,
+  vote?: CastVote,
 ): Promise<ResolvedAssignments<BattleAssignmentDecision>>
 export function resolveAssignments(
   kind: "single",
   scopeID: string,
   decision: SingleAssignmentDecision,
+  vote: CastVote,
 ): Promise<ResolvedAssignments<SingleAssignmentDecision>>
 export async function resolveAssignments(
   kind: "battle" | "single",
   scopeID: string,
   decision: AssignmentDecision,
+  vote?: CastVote,
 ): Promise<ResolvedAssignments<AssignmentDecision>> {
-  const payload = await request({ action: "resolve", kind, scopeID, decision })
+  const payload = await request({
+    action: "resolve",
+    kind,
+    scopeID,
+    decision,
+    ...(vote ? { token: vote.token } : {}),
+  })
   if (!isAssignmentDecision(kind, payload.decision)) {
     throw new Error("Arena resolved assignment decision is invalid")
   }

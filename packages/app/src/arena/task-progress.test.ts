@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { applyArenaChanges } from "@getpaseo/protocol/arena/stream";
 import { arenaRunTasks, arenaTodoWriteTasks, type ArenaTask } from "./task-progress";
 
 function run(
@@ -180,8 +181,9 @@ describe("arenaRunTasks", () => {
       expected,
     );
     const recovered = before.map(({ content }) => ({ content, status: "completed" as const }));
-    parts.assistant.push(todoWrite(recovered));
-    expect(arenaRunTasks(run(messages, parts, "prompt"))).toEqual(recovered);
+    // A packet replaces the part list it changes rather than editing it.
+    const recoveredParts = { assistant: [...parts.assistant, todoWrite(recovered)] };
+    expect(arenaRunTasks(run(messages, recoveredParts, "prompt"))).toEqual(recovered);
   });
 
   it("does not expose inherited tasks before the contestant starts", () => {
@@ -349,4 +351,93 @@ describe("arenaRunTasks", () => {
       expect(arenaRunTasks(archived)).toEqual(arenaRunTasks(live));
     },
   );
+});
+
+describe("arenaRunTasks on a running run", () => {
+  const STEPS = 1_000;
+  // Every part the lookup reads starts with its type.
+  const reads = { types: 0 };
+
+  function counted<T extends object>(part: T): T {
+    return new Proxy(part, {
+      get(target, key, receiver) {
+        if (key === "type") reads.types += 1;
+        return Reflect.get(target, key, receiver);
+      },
+    });
+  }
+
+  function bash(step: number, output = "ok") {
+    return counted({
+      id: `bash-${step}`,
+      sessionID: "session-a",
+      messageID: `m-${step}`,
+      type: "tool",
+      tool: "bash",
+      state: { status: "completed", input: { command: `npm test -- ${step}` }, output },
+    });
+  }
+
+  /** A side deep into its work that never wrote a checklist. */
+  function busyRun(): ArenaRun {
+    const messages: unknown[] = [{ id: "prompt", role: "user" }];
+    const parts: Record<string, unknown[]> = {};
+    for (let step = 0; step < STEPS; step += 1) {
+      messages.push({ id: `m-${step}`, role: "assistant" });
+      parts[`m-${step}`] = [
+        counted({ id: `text-${step}`, type: "text", text: `Step ${step}` }),
+        bash(step),
+      ];
+    }
+    return run(messages, parts, "prompt", "pending");
+  }
+
+  function battle(side: ArenaRun): ArenaSnapshot {
+    return {
+      chat: { id: "chat", status: "battle_active" },
+      turn: { id: "turn", index: 0, state: "running", prompt: "Fix the build" },
+      runs: [side],
+    } as unknown as ArenaSnapshot;
+  }
+
+  function only(snapshot: ArenaSnapshot): ArenaRun {
+    const side = snapshot.runs[0];
+    if (!side) throw new Error("The battle has no run");
+    return side;
+  }
+
+  it("reads only the part list a packet replaced", () => {
+    const before = busyRun();
+    expect(arenaRunTasks(before)).toEqual([]);
+
+    const after = only(
+      applyArenaChanges(battle(before), [
+        { kind: "part", runId: before.id, part: bash(STEPS - 1, "ok again") },
+      ]),
+    );
+    reads.types = 0;
+    expect(arenaRunTasks(after)).toEqual([]);
+
+    // The two parts of the replaced list, not the 2,000 of the run.
+    expect(reads.types).toBe(2);
+  });
+
+  it("keeps one checklist until a packet replaces the list that wrote it", () => {
+    const busy = busyRun();
+    const tasks: ArenaTask[] = [{ content: "Fix the build", status: "in_progress" }];
+    const planned: ArenaRun = {
+      ...busy,
+      parts: { ...busy.parts, "m-3": [...(busy.parts?.["m-3"] ?? []), todoWrite(tasks)] },
+    };
+    const first = arenaRunTasks(planned);
+    expect(first).toEqual(tasks);
+
+    const after = only(
+      applyArenaChanges(battle(planned), [
+        { kind: "part", runId: planned.id, part: bash(STEPS - 1, "ok again") },
+      ]),
+    );
+    // The footer's card is memoized, so the same checklist leaves it alone.
+    expect(arenaRunTasks(after)).toBe(first);
+  });
 });

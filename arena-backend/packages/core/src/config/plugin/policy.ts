@@ -11,6 +11,8 @@ import { WebSearch } from "../../websearch.js"
 import { ConfigIntegration } from "../integration.js"
 import { ConfigEntryObserver } from "./entry-observer.js"
 
+const ARENA_PROVIDER = "arena"
+
 export const Plugin = define({
   id: "opencode.config.policy",
   effect: Effect.fn(function* (ctx) {
@@ -58,6 +60,10 @@ export const Plugin = define({
       const suppliers = ConfigIntegration.suppliers(loaded.entries)
       const denied: string[] = []
       for (const record of providers.list()) {
+        // Agent Duel vendor patch: provider policy never removes Arena's provider, which Agent Duel's engine registers
+        // through the SDK and every chat and battle runs on. `enabled_providers` in a user's global OpenCode config
+        // otherwise fails every side with "Model unavailable: arena/contestant" before any request.
+        if (record.provider.id === ARENA_PROVIDER) continue
         const provider =
           ManagedPolicy.decision(statements, "provider.use", record.provider.id) === "deny" ||
           integrationDenied(

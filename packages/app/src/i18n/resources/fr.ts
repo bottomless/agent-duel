@@ -115,6 +115,7 @@ export const fr: TranslationResources = {
     promptAttachments:
       "Ce prompt contenait des pièces jointes. Renvoyez-le depuis la zone de saisie avec celles-ci.",
     couldntStart: "Impossible de lancer la bataille",
+    diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
     preparing: "Préparation",
@@ -126,7 +127,16 @@ export const fr: TranslationResources = {
     youChoseSideEarly: "Vous avez choisi {{side}} tôt",
     youCalledTie: "Vous avez déclaré une égalité",
     tieSideApplied: "Modifications de {{side}} appliquées",
+    voteToContinue: "Votez pour continuer",
+    reviewAnswers: "Examiner les réponses",
+    battleSpendLimit:
+      "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
+    battleFollowUpLimit:
+      "Votre budget de relance des batailles est épuisé. Vous pouvez toujours voter et poursuivre cette discussion.",
     actionFailed: "Échec de l’action de bataille",
+    requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
+    serverUnreachable:
+      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",
@@ -382,6 +392,7 @@ export const fr: TranslationResources = {
     startingPreview: "Démarrage de l’aperçu de {{agent}}",
     showDiff: "Afficher les différences de {{file}}",
     hideDiff: "Masquer les différences de {{file}}",
+    showChange: "Afficher la modification dans {{file}}",
     expandTransition: "Développer les détails de transition d’environnement",
     collapseTransition: "Réduire les détails de transition d’environnement",
     choseModel: "{{model}} choisi (agent {{side}})",
@@ -2150,6 +2161,11 @@ export const fr: TranslationResources = {
     declined: "Un duel a besoin d'un commit Git.",
     failed: "Impossible de créer le premier commit : {{error}}",
     inspectFailed: "Impossible de vérifier l'état Git du dossier : {{error}}",
+    untrustedTitle: "Git ne fait pas confiance à ce dépôt",
+    untrustedMessage:
+      "Ce dossier se trouve dans le dépôt {{repository}}. Git refuse de l'ouvrir car il appartient à un autre utilisateur, ou car son disque n'enregistre pas les propriétaires des fichiers. Lui faire confiance l'ajoute à vos paramètres Git (safe.directory), pour que Git et Agent Duel puissent l'utiliser.",
+    trustConfirm: "Faire confiance au dépôt",
+    trustFailed: "Impossible de faire confiance au dépôt : {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2761,11 +2777,22 @@ export const fr: TranslationResources = {
   sidebarCallout: {
     dismiss: "Ignorer",
   },
+  cloudSync: {
+    callout: {
+      title: "Ce projet est dans {{provider}}",
+      titleUnnamed: "Ce projet est dans un dossier synchronisé dans le cloud",
+      description:
+        "Les batailles écrivent des milliers de fichiers que {{provider}} synchronise, ce qui peut les faire échouer ou les ralentir. Quittez Agent Duel, déplacez le projet dans un dossier que {{provider}} ne synchronise pas, comme {{folder}}, puis ouvrez-le depuis là.",
+      descriptionUnnamed:
+        "Les batailles écrivent des milliers de fichiers qui sont synchronisés, ce qui peut les faire échouer ou les ralentir. Quittez Agent Duel, déplacez le projet dans un dossier non synchronisé, comme {{folder}}, puis ouvrez-le depuis là.",
+      continueAnyway: "Continuer quand même",
+    },
+  },
   agentPlugins: {
     description:
-      "Skills, commandes et serveurs MCP des plugins que vous avez installés dans Claude Code et Codex.",
+      "Skills, commandes et serveurs MCP des plugins que vous avez installés dans Claude Code, Codex et OpenCode.",
     callout: {
-      title: "Utilisez vos plugins Claude Code et Codex",
+      title: "Utilisez vos plugins Claude Code, Codex et OpenCode",
       description_one:
         "Agent Duel a trouvé {{count}} plugin qu’il peut charger dans vos discussions.",
       description_other:
@@ -2778,7 +2805,7 @@ export const fr: TranslationResources = {
         "Agent Duel a trouvé des plugins et des skills qu’il peut charger dans vos discussions.",
       review: "Examiner les plugins",
     },
-    added: "Ajoutés depuis Claude Code et Codex : {{names}}",
+    added: "Ajoutés depuis Claude Code, Codex et OpenCode : {{names}}",
     manage: "Gérer",
     sheet: {
       globalTitle: "Vos plugins",
@@ -2810,6 +2837,7 @@ export const fr: TranslationResources = {
     plugin: {
       repositoryClaude: "Configuration Claude Code de ce projet",
       repositoryCodex: "Configuration Codex de ce projet",
+      openCodeSetup: "Votre configuration OpenCode",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
       commands_one: "{{count}} commande",
@@ -2820,6 +2848,7 @@ export const fr: TranslationResources = {
       runs: "Exécute {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "Utilisateur",
       importFailed: "Impossible d’importer : {{reason}}",
     },
@@ -2838,7 +2867,7 @@ export const fr: TranslationResources = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "Aucun installé dans Claude Code ou Codex sur cet ordinateur.",
+      empty: "Aucun installé dans Claude Code, Codex ou OpenCode sur cet ordinateur.",
       notReviewed: "Choisissez les plugins qu’Agent Duel charge dans vos discussions.",
       review: "Examiner",
       scan: "Analyser à nouveau",

@@ -475,6 +475,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const rowVirtualizer = useVirtualizer({
     count: segments.historyVirtualized.length,
     enabled: shouldUseVirtualizer,
+    // History can become virtualized after the reader has already scrolled the mounted rows.
+    initialOffset: () => scrollContainerRef.current?.scrollTop ?? 0,
     initialRect: {
       width: scrollContainerRef.current?.clientWidth ?? 0,
       height: scrollContainerRef.current?.clientHeight ?? 0,
@@ -547,6 +549,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     if (followOutputRef.current) {
       setFollowOutput(false);
     }
+    // The hold starts from where the transcript is now. A caller that scrolled the element into
+    // place just before holding it, as a followed summary link does, made that scroll itself: its
+    // scroll event must not read as the reader scrolling, which releases the hold.
+    lastKnownScrollTopRef.current = scrollContainer.scrollTop;
     heldPositionRef.current = {
       element,
       viewportOffset:
@@ -570,11 +576,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       viewport: { top: viewport.top + clearance, bottom: viewport.bottom },
       element: element.getBoundingClientRect(),
     });
-    if (delta !== 0) {
-      scrollContainer.scrollTop += delta;
-      // The scroll event for this move must not read as the reader scrolling: that releases a hold.
-      lastKnownScrollTopRef.current = scrollContainer.scrollTop;
-    }
+    if (delta !== 0) scrollContainer.scrollTop += delta;
     // Held even when it did not move: content below it comes and goes, and the transcript's end
     // is not where the reader is looking. Rows this far from where the reader was are measured
     // only now, and would move the element again.

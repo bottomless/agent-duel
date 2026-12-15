@@ -3,6 +3,7 @@ import { recordAssignmentGenerationMetrics, reserveRoutingAssignment } from "./a
 import { connectMongoDb } from "./mongo"
 import type { ModelPool } from "./pool"
 import { createArenaService } from "./service"
+import type { ResolveDetails, ResolveExtension } from "./context"
 
 const uri = process.env.OPENCODE_ARENA_MONGODB_URI
 const database = `agent_duel_assignments_test_${crypto.randomUUID().replaceAll("-", "")}`
@@ -70,7 +71,12 @@ function request(body: unknown) {
 }
 
 function service(
-  options: { readonly userId?: string; readonly ids?: readonly string[]; readonly random?: readonly number[] } = {},
+  options: {
+    readonly userId?: string
+    readonly ids?: readonly string[]
+    readonly random?: readonly number[]
+    readonly extendResolve?: ResolveExtension
+  } = {},
 ) {
   const ids = [...(options.ids ?? ["assignment-a", "assignment-b"])]
   const random = [...(options.random ?? [0, 0.999])]
@@ -83,6 +89,7 @@ function service(
     random: () => random.shift() ?? 0,
     now: () => new Date("2000-01-01T00:00:00.000Z"),
     validateModels: async () => undefined,
+    extendResolve: options.extendResolve,
   })
 }
 
@@ -486,5 +493,57 @@ describe("Arena assignment control plane", () => {
 
     expect(response.status).toBe(200)
     expect(await mongo.db.collection("arenaAssignmentSets").findOne({ scopeID })).toBeDefined()
+  })
+
+  test("stores a deployment's fields with the first decision and returns none of them", async () => {
+    const received: ResolveDetails[] = []
+    const extending = service({
+      extendResolve: async (details) => {
+        received.push(details)
+        return { extra: received.length }
+      },
+    })
+    await extending.assignments(request({ action: "create", kind: "battle", scopeID: "turn-extended" }))
+
+    const first = await extending.assignments(
+      request({ action: "resolve", kind: "battle", scopeID: "turn-extended", decision: "select:a", token: "t-1" }),
+    )
+    expect(Object.keys((await first.json()) as Record<string, unknown>).sort()).toEqual(["assignments", "decision"])
+    await extending.assignments(
+      request({ action: "resolve", kind: "battle", scopeID: "turn-extended", decision: "select:a", token: null }),
+    )
+
+    expect(received).toEqual([
+      { callerID: "user-1", kind: "battle", scopeID: "turn-extended", decision: "select:a", token: "t-1" },
+      { callerID: "user-1", kind: "battle", scopeID: "turn-extended", decision: "select:a", token: null },
+    ])
+    const stored = await mongo.db.collection("arenaAssignmentSets").findOne({ scopeID: "turn-extended" })
+    expect(stored).toMatchObject({ decision: "select:a", extra: 1 })
+  })
+
+  test("runs no extension for a decision without a token field", async () => {
+    const received: ResolveDetails[] = []
+    const extending = service({
+      extendResolve: async (details) => {
+        received.push(details)
+        return {}
+      },
+    })
+    await extending.assignments(request({ action: "create", kind: "battle", scopeID: "turn-no-token" }))
+
+    const discard = await extending.assignments(
+      request({ action: "resolve", kind: "battle", scopeID: "turn-no-token", decision: "discard" }),
+    )
+    expect(await discard.json()).toMatchObject({ decision: "discard" })
+    expect(received).toEqual([])
+  })
+
+  test("accepts a token where no extension is configured", async () => {
+    await service().assignments(request({ action: "create", kind: "battle", scopeID: "turn-plain" }))
+
+    const vote = await service().assignments(
+      request({ action: "resolve", kind: "battle", scopeID: "turn-plain", decision: "tie", token: "t-1" }),
+    )
+    expect(await vote.json()).toMatchObject({ decision: "tie" })
   })
 })

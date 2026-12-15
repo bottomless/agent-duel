@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { execFileSync } from "child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs"
 import os from "os"
 import path from "path"
 import { parseIgnoredPaths } from "@/arena/warm"
-import { copyGitState } from "@/worktree/git-state"
+import { copyGitState, countLooseObjects, packLooseObjectsArgs } from "@/worktree/git-state"
 
 const roots: string[] = []
 
@@ -39,6 +39,33 @@ function checkout() {
   git(root, "add", ".")
   git(root, "commit", "-m", "first")
   return { root, head: git(root, "rev-parse", "HEAD"), branch: "main" }
+}
+
+/**
+ * Commits `count` new files under `directory`; their objects stay loose. Git's auto maintenance,
+ * which a commit starts, could pack them in the background while the test looks.
+ */
+function commitFiles(root: string, directory: string, count: number) {
+  git(root, "config", "maintenance.auto", "false")
+  git(root, "config", "gc.auto", "0")
+  mkdirSync(path.join(root, directory))
+  for (let index = 0; index < count; index++) {
+    writeFileSync(path.join(root, directory, `${index}.txt`), `${directory} ${index}\n`)
+  }
+  git(root, "add", ".")
+  git(root, "commit", "-m", directory)
+}
+
+function hashObject(root: string, content: string) {
+  return execFileSync("git", ["hash-object", "-w", "--stdin"], { cwd: root, encoding: "utf8", input: content }).trim()
+}
+
+function objects(repository: string) {
+  return git(repository, "cat-file", "--batch-all-objects", "--batch-check=%(objectname)").split("\n")
+}
+
+function packs(gitDir: string) {
+  return readdirSync(path.join(gitDir, "objects", "pack")).filter((name) => name.endsWith(".pack"))
 }
 
 /**
@@ -139,6 +166,60 @@ describe("a contestant worktree registered in a repository of its own", () => {
     const movedHost = host.replace(root, moved)
     expect(() => git(movedHost, "cat-file", "-e", `${head}^{commit}`)).not.toThrow()
   })
+
+  // Results reach the checkout loose, and a host copy copied each loose object as a file of its
+  // own. Packing them must not drop one: an object without a ref may still be the engine's.
+  // Its repacks take about 7 s on Windows, past the 5 s default.
+  test("is copied whole after the checkout's loose objects are packed", async () => {
+    const { root, head, branch } = checkout()
+    const gitDir = path.join(root, ".git")
+    // Two packs of about the same size, which the next pack rolls up, and a multi-pack-index over them.
+    commitFiles(root, "first", 600)
+    git(root, "repack", "-d", "-q")
+    commitFiles(root, "second", 500)
+    git(root, "repack", "-d", "-q")
+    git(root, "multi-pack-index", "write")
+    const rolledUp = packs(gitDir)
+    expect(rolledUp).toHaveLength(2)
+    commitFiles(root, "loose", 20)
+    const unreachable = hashObject(root, "no ref names this\n")
+    const before = objects(root)
+
+    git(root, ...(await packLooseObjectsArgs(gitDir)))
+
+    expect(await countLooseObjects(gitDir)).toBe(0)
+    expect(packs(gitDir)).toHaveLength(1)
+    expect(packs(gitDir).filter((pack) => rolledUp.includes(pack))).toEqual([])
+    expect(objects(root)).toEqual(before)
+    expect(existsSync(path.join(gitDir, "objects", "pack", "multi-pack-index"))).toBe(true)
+    expect(() => git(root, "multi-pack-index", "verify")).not.toThrow()
+    const { host } = await contestant(root, "agent-a", head, branch)
+    expect(objects(host)).toEqual(before)
+    expect(git(host, "cat-file", "-t", unreachable)).toBe("blob")
+  }, 60_000)
+
+  // A checkout cloned with `--reference` or `--shared` reads its mirror's packs; copying them into
+  // the checkout would make every host copy larger.
+  test("packs only the checkout's own objects when it borrows the rest", async () => {
+    const mirror = checkout()
+    commitFiles(mirror.root, "first", 300)
+    git(mirror.root, "repack", "-d", "-q")
+    commitFiles(mirror.root, "second", 250)
+    git(mirror.root, "repack", "-d", "-q")
+    const mirrorPacks = packs(path.join(mirror.root, ".git"))
+    const borrower = `${mirror.root}-borrower`
+    roots.push(borrower)
+    git(mirror.root, "clone", "-q", "--shared", mirror.root, borrower)
+    commitFiles(borrower, "own", 30)
+    const gitDir = path.join(borrower, ".git")
+    const own = await countLooseObjects(gitDir)
+
+    git(borrower, ...(await packLooseObjectsArgs(gitDir)))
+
+    expect(await countLooseObjects(gitDir)).toBe(0)
+    expect(git(borrower, "count-objects", "-v")).toContain(`in-pack: ${own}\n`)
+    expect(packs(path.join(mirror.root, ".git"))).toEqual(mirrorPacks)
+  })
 })
 
 describe("bringing a contestant's result back", () => {
@@ -172,9 +253,9 @@ describe("bringing a contestant's result back", () => {
     writeFileSync(path.join(directory, "file.txt"), "contestant")
     git(directory, "commit", "-am", "contestant work")
 
-    expect(() =>
-      git(root, "fetch", host, `+refs/heads/${branch}:refs/heads/${branch}`),
-    ).toThrow(/refusing to fetch into branch/)
+    expect(() => git(root, "fetch", host, `+refs/heads/${branch}:refs/heads/${branch}`)).toThrow(
+      /refusing to fetch into branch/,
+    )
   })
 
   // Removing the loser's worktree is a command against the repository that holds the

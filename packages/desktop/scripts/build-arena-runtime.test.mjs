@@ -85,6 +85,17 @@ console.log(JSON.stringify(await resolveBuildMetadata()));
   });
 });
 
+// The shell's redirection creates the probe file before `tty` writes to it, so an existing file can
+// still be empty. Waits up to five seconds for the whole line; returns what is there at the deadline.
+async function ttyProbe(file) {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    const written = existsSync(file) ? readFileSync(file, "utf8") : "";
+    if (written.endsWith("\n") || Date.now() >= deadline) return written;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+}
+
 test("the compiled engine starts with its native assets outside the checkout", async () => {
   const directory = mkdtempSync(path.join(os.tmpdir(), "agent-duel-engine-package-"));
   const executableName = process.platform === "win32" ? "agent-duel-arena.exe" : "agent-duel-arena";
@@ -128,7 +139,9 @@ test("the compiled engine starts with its native assets outside the checkout", a
         env: {
           ...process.env,
           PASEO_HOME: path.join(directory, "paseo"),
-          XDG_DATA_HOME: path.join(directory, "data"),
+          // A home other than ~/.paseo must hold its engine database (verifyDatabaseOwnership in
+          // arena/database-upgrade.ts), so the engine's data directory sits inside it.
+          XDG_DATA_HOME: path.join(directory, "paseo", "data"),
           XDG_CACHE_HOME: path.join(directory, "cache"),
           XDG_CONFIG_HOME: path.join(directory, "config"),
           XDG_STATE_HOME: path.join(directory, "state"),
@@ -198,12 +211,7 @@ test("the compiled engine starts with its native assets outside the checkout", a
         }),
       });
       expect(terminal.status).toBe(200);
-      const probe = path.join(directory, "pty-probe.txt");
-      const deadline = Date.now() + 5_000;
-      while (!existsSync(probe) && Date.now() < deadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(readFileSync(probe, "utf8")).toMatch(/^\/dev\/tty/);
+      expect(await ttyProbe(path.join(directory, "pty-probe.txt"))).toMatch(/^\/dev\/tty/);
       await fetch(new URL("/api/experimental/persistent-pty/shutdown", url), {
         method: "POST",
         headers: { "x-paseo-control-token": token },
@@ -233,12 +241,7 @@ test("the compiled engine starts with its native assets outside the checkout", a
         }),
       });
       expect(pty.status).toBe(200);
-      const bunPtyProbe = path.join(directory, "bun-pty-probe.txt");
-      const ptyDeadline = Date.now() + 5_000;
-      while (!existsSync(bunPtyProbe) && Date.now() < ptyDeadline) {
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-      expect(readFileSync(bunPtyProbe, "utf8")).toMatch(/^\/dev\/tty/);
+      expect(await ttyProbe(path.join(directory, "bun-pty-probe.txt"))).toMatch(/^\/dev\/tty/);
 
       expect(readdirSync(temp).filter((name) => name.startsWith(".bun-"))).toEqual([]);
       expect(output).not.toContain("watcher backend not supported");

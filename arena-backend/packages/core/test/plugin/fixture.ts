@@ -22,6 +22,7 @@ import { Global } from "@opencode/util/global"
 import { Form } from "@opencode/core/form"
 import { Generate } from "@opencode/core/generate"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
+import { Identity } from "@opencode/core/identity"
 import { Integration } from "@opencode/core/integration"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -142,6 +143,7 @@ export const makePluginTestLayer = (
       ModelsDev.node,
       Command.node,
       InstructionDiscovery.node,
+      Identity.node,
       Integration.node,
       Job.node,
       KV.node,

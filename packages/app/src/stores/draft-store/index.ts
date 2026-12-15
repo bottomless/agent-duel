@@ -42,6 +42,8 @@ import { hasDraftContent } from "@/composer/draft/input-draft-core";
 export type { DraftInput, DraftLifecycleState } from "./state";
 
 interface DraftStoreActions {
+  beginDraftSubmit: (draftKey: string) => () => void;
+  restoreBattleReply: (draftKey: string, turnId: string, draft: DraftInput) => boolean;
   getDraftInput: (draftKey: string) => DraftInput | undefined;
   hydrateDraftInput: (input: { draftKey: string }) => Promise<DraftInput | undefined>;
   saveDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
@@ -74,6 +76,7 @@ interface DraftStoreActions {
 }
 
 interface DraftStoreRuntimeState {
+  submittingDrafts: Record<string, number>;
   attachmentFocusRequestByDraftKey: Record<string, number>;
   /** Counts `replaceDraftText`, so a mounted input knows to show text it did not type. */
   textReplacementRequestByDraftKey: Record<string, number>;
@@ -268,6 +271,21 @@ export const useDraftStore = create<DraftStore>()(
       attachmentFocusRequestByDraftKey: {},
       textReplacementRequestByDraftKey: {},
       metadataByDraftKey: {},
+      submittingDrafts: {},
+      beginDraftSubmit: (draftKey) => {
+        set(({ submittingDrafts }) => ({
+          submittingDrafts: {
+            ...submittingDrafts,
+            [draftKey]: (submittingDrafts[draftKey] ?? 0) + 1,
+          },
+        }));
+        return () =>
+          set(({ submittingDrafts }) => {
+            const next = { ...submittingDrafts };
+            if (--next[draftKey] === 0) delete next[draftKey];
+            return { submittingDrafts: next };
+          });
+      },
 
       getDraftInput: (draftKey) => {
         const record = get().drafts[draftKey];
@@ -311,6 +329,32 @@ export const useDraftStore = create<DraftStore>()(
 
         scheduleAttachmentGc();
         return migratedDraft;
+      },
+
+      // Checkpoint the recovery with the text so reopening an edited or sent draft cannot replay it.
+      restoreBattleReply: (draftKey, turnId, draft) => {
+        const state = get();
+        const checkpoint = JSON.stringify([draftKey, turnId]);
+        if (state.restoredReplyTurns?.[checkpoint]) return true;
+        if (state.submittingDrafts[draftKey]) return false;
+        const current = state.getDraftInput(draftKey);
+        if (current && hasDraftContent(current)) return false;
+        set({
+          drafts: {
+            ...state.drafts,
+            [draftKey]: createDraftRecord({
+              draft,
+              lifecycle: "active",
+              previousVersion: state.drafts[draftKey]?.version,
+            }),
+          },
+          restoredReplyTurns: { ...state.restoredReplyTurns, [checkpoint]: true },
+          textReplacementRequestByDraftKey: {
+            ...state.textReplacementRequestByDraftKey,
+            [draftKey]: (state.textReplacementRequestByDraftKey[draftKey] ?? 0) + 1,
+          },
+        });
+        return true;
       },
 
       saveDraftInput: ({ draftKey, draft }) => {
@@ -476,7 +520,11 @@ export const useDraftStore = create<DraftStore>()(
       name: "paseo-drafts",
       version: DRAFT_STORE_VERSION,
       storage: draftPersistStorage,
-      partialize: ({ drafts, createModalDraft }) => ({ drafts, createModalDraft }),
+      partialize: ({ drafts, createModalDraft, restoredReplyTurns }) => ({
+        drafts,
+        createModalDraft,
+        restoredReplyTurns,
+      }),
       migrate: (state) =>
         migratePersistedState(state, {
           migrateLegacyImages,

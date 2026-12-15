@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { $ } from "bun"
-import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import { Effect, Exit } from "effect"
@@ -88,6 +88,8 @@ describe("Arena V2 instance context", () => {
       yield* Effect.promise(() => $`git add README.md`.cwd(directory).quiet())
       yield* Effect.promise(() => $`git commit -qm initial`.cwd(directory).quiet())
 
+      const exclude = path.join(directory, ".git", "info", "exclude")
+      yield* Effect.promise(() => writeFile(exclude, "local-cache/"))
       // Concurrent worktree calls (like battle sides A and B) must both succeed and refresh the cached Location.
       const [infoA, infoB] = yield* Effect.all(
         [
@@ -98,6 +100,14 @@ describe("Arena V2 instance context", () => {
       )
       expect(infoA.name).toBe("generation-1-a")
       expect(infoB.name).toBe("generation-1-b")
+      expect(yield* Effect.promise(() => readFile(exclude, "utf8"))).toBe("local-cache/\n/.agent-duel/\n")
+      for (const slot of [infoA, infoB]) {
+        if (!slot.host) throw new Error("Expected an isolated contestant host")
+        const host = slot.host
+        expect(yield* Effect.promise(() => readFile(path.join(host, "info", "exclude"), "utf8"))).toContain(
+          "local-cache/\n/.agent-duel/\n",
+        )
+      }
 
       const after = yield* store.load({ directory })
       expect(after.project.vcs).toBe("git")

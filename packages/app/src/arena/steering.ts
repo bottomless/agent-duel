@@ -21,24 +21,14 @@ export function arenaToolOutput(state: unknown): unknown {
 
 export function arenaQueuedSteering(run: ArenaRun): QueuedArenaSteer[] {
   if (run.runState !== "pending") return [];
-  // Subagent transcripts share the run's message list. Their task prompts and replies are not
-  // steering, and a subagent reply must not mark the contestant's own steer as received.
-  const messages = arenaThreadMessages(run)
-    .filter(isRecord)
-    .filter(
-      (message) => typeof message.sessionID !== "string" || message.sessionID === run.sessionID,
-    );
-  const indices = new Map(messages.map((message, index) => [message.id, index]));
-  let consumedThrough = -1;
-  for (const message of messages) {
-    if (message.role !== "assistant") continue;
-    const parentIndex = indices.get(message.parentID);
-    if (parentIndex !== undefined) consumedThrough = Math.max(consumedThrough, parentIndex);
-  }
-  // An assistant created after submission can still belong to the earlier prompt.
-  // Its parent identifies the input the model actually received, including batched steers.
-  return messages.slice(consumedThrough + 1).flatMap((message) => {
-    if (message.role !== "user" || typeof message.id !== "string") return [];
+  // The engine names the steers still in the contestant's inbox. Reading delivery off the thread
+  // instead, from an answer that names the steer, kept a delivered steer queued until the model
+  // streamed its first words, and deleting it then failed.
+  const queued = new Set(run.queuedMessageIDs ?? []);
+  if (queued.size === 0) return [];
+  return arenaThreadMessages(run).flatMap((message) => {
+    if (!isRecord(message) || typeof message.id !== "string" || !queued.has(message.id)) return [];
+    if (message.role !== "user") return [];
     // A steer can carry only an image or a file, and a file arrives as a text part: read the
     // message the way the thread does, so its words show and the file's contents do not.
     const content = arenaUserMessageContent(message.id, run.parts?.[message.id] ?? []);

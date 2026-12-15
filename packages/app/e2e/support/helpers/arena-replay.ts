@@ -22,9 +22,13 @@ const { DatabaseSync } = createRequire(__filename)("node:sqlite") as {
   };
 };
 
-/** Restore archived replies into the real local store without invoking a model. */
+/**
+ * Restore archived replies into the real local store without invoking a model. With
+ * `applyingWinner`, the vote is already cast and the turn rests where its winner is being applied.
+ */
 export async function seedArenaReplay(
   prepareReply: (worktree: string, side: "a" | "b") => Promise<string>,
+  options: { applyingWinner?: "a" | "b" } = {},
 ): Promise<SeededWorkspace & { agentId: string }> {
   const workspace = await seedWorkspace({ repoPrefix: "arena-reply-" });
   const client = await connectDaemonClient<ReplayClient>({ clientIdPrefix: "arena-replay" });
@@ -198,6 +202,26 @@ export async function seedArenaReplay(
         comparisonState: "skipped",
         createdAt: date,
         updatedAt: date,
+        ...(options.applyingWinner
+          ? {
+              state: "applying",
+              transitionTimestamps: { awaiting_vote: date, applying: date },
+              // A vote reveals who played each side.
+              placement: {
+                a: { ...assignment("a"), model: "Replay A" },
+                b: { ...assignment("b"), model: "Replay B" },
+              },
+              resolution: {
+                kind: "vote",
+                vote: options.applyingWinner,
+                appliedSide: options.applyingWinner,
+              },
+              vote: options.applyingWinner,
+              appliedSide: options.applyingWinner,
+              voteAt: date,
+              revealAt: date,
+            }
+          : {}),
       });
       put("chats", {
         ...chat,

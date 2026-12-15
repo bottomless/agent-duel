@@ -57,7 +57,6 @@ export PATH="$ROOT_DIR/node_modules/.bin:$PATH"
 # Build before touching runtime state so a failed build cannot leave a half-started stack.
 npm --prefix "$ROOT_DIR" run build:server
 npm --prefix "$DESKTOP_DIR" run build:main
-
 DEV_ROOT="${PASEO_DEV_ROOT:-$(default_dev_paseo_root)}"
 export PASEO_DEV_ROOT="$DEV_ROOT"
 export PASEO_HOME="${PASEO_HOME:-$DEV_ROOT/.dev/paseo-home}"

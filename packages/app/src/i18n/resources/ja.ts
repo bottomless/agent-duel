@@ -109,6 +109,8 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    diskFullDuringSetup:
+      "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
       "どちらも実行されなかったため、両モデルは非公開のままです。プロジェクトに変更はありません。",
     tryAgain: "再試行",
@@ -121,7 +123,15 @@ export const ja: TranslationResources = {
     youChoseSideEarly: "{{side}}を早期に選択しました",
     youCalledTie: "引き分けにしました",
     tieSideApplied: "{{side}}の変更を適用",
+    voteToContinue: "投票して続ける",
+    reviewAnswers: "回答を確認",
+    battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
+    battleFollowUpLimit:
+      "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
     actionFailed: "バトル操作に失敗しました",
+    requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
+    serverUnreachable:
+      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",
@@ -371,6 +381,7 @@ export const ja: TranslationResources = {
     startingPreview: "{{agent}}のプレビューを起動中",
     showDiff: "{{file}}の差分を表示",
     hideDiff: "{{file}}の差分を非表示",
+    showChange: "{{file}}の変更を表示",
     expandTransition: "環境切り替えの詳細を展開",
     collapseTransition: "環境切り替えの詳細を折りたたむ",
     choseModel: "{{model}}（エージェント{{side}}）を選択",
@@ -2117,6 +2128,11 @@ export const ja: TranslationResources = {
     declined: "バトルには Git コミットが必要です。",
     failed: "最初のコミットを作成できませんでした: {{error}}",
     inspectFailed: "フォルダーの Git の状態を確認できませんでした: {{error}}",
+    untrustedTitle: "Git はこのリポジトリを信頼していません",
+    untrustedMessage:
+      "このフォルダーはリポジトリ {{repository}} の中にあります。別のユーザーが所有しているか、ドライブがファイルの所有者を記録しないため、Git はこれを開きません。信頼すると Git の設定 (safe.directory) に追加され、Git と Agent Duel が使えるようになります。",
+    trustConfirm: "リポジトリを信頼",
+    trustFailed: "リポジトリを信頼できませんでした: {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2714,11 +2730,22 @@ export const ja: TranslationResources = {
   sidebarCallout: {
     dismiss: "閉じる",
   },
+  cloudSync: {
+    callout: {
+      title: "このプロジェクトは {{provider}} 内にあります",
+      titleUnnamed: "このプロジェクトはクラウド同期フォルダー内にあります",
+      description:
+        "バトルは数千のファイルを書き込み、{{provider}} がそれらを同期するため、失敗したり遅くなったりすることがあります。Agent Duel を終了してから、{{folder}} など {{provider}} が同期しないフォルダーにプロジェクトを移動し、そこから開いてください。",
+      descriptionUnnamed:
+        "バトルは数千のファイルを書き込み、それらが同期されるため、失敗したり遅くなったりすることがあります。Agent Duel を終了してから、{{folder}} など同期されないフォルダーにプロジェクトを移動し、そこから開いてください。",
+      continueAnyway: "このまま続ける",
+    },
+  },
   agentPlugins: {
     description:
-      "Claude Code と Codex にインストールしたプラグインのスキル、コマンド、MCP サーバー。",
+      "Claude Code、Codex、OpenCode にインストールしたプラグインのスキル、コマンド、MCP サーバー。",
     callout: {
-      title: "Claude Code と Codex のプラグインを使う",
+      title: "Claude Code、Codex、OpenCode のプラグインを使う",
       description_one: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
       description_other: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
       descriptionSkills_one: "Agent Duel がチャットで読み込めるスキルを {{count}} 件見つけました。",
@@ -2727,7 +2754,7 @@ export const ja: TranslationResources = {
       descriptionBoth: "Agent Duel がチャットで読み込めるプラグインとスキルを見つけました。",
       review: "プラグインを確認",
     },
-    added: "Claude Code と Codex から追加: {{names}}",
+    added: "Claude Code、Codex、OpenCode から追加: {{names}}",
     manage: "管理",
     sheet: {
       globalTitle: "あなたのプラグイン",
@@ -2759,6 +2786,7 @@ export const ja: TranslationResources = {
     plugin: {
       repositoryClaude: "このプロジェクトの Claude Code 設定",
       repositoryCodex: "このプロジェクトの Codex 設定",
+      openCodeSetup: "あなたの OpenCode の設定",
       skills_one: "スキル {{count}} 件",
       skills_other: "スキル {{count}} 件",
       commands_one: "コマンド {{count}} 件",
@@ -2769,6 +2797,7 @@ export const ja: TranslationResources = {
       runs: "{{command}} を実行",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "ユーザー",
       importFailed: "インポートできませんでした: {{reason}}",
     },
@@ -2787,7 +2816,8 @@ export const ja: TranslationResources = {
     },
     settings: {
       sectionTitle: "プラグイン",
-      empty: "このコンピューターの Claude Code や Codex にインストールされたものはありません。",
+      empty:
+        "このコンピューターの Claude Code、Codex、OpenCode にインストールされたものはありません。",
       notReviewed: "Agent Duel がチャットで読み込むプラグインを選択してください。",
       review: "確認",
       scan: "再スキャン",

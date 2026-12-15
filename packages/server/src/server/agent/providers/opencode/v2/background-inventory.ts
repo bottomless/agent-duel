@@ -29,6 +29,9 @@ export class OpenCodeBackgroundInventory {
   private inputs = new Map<string, unknown>();
   private descriptions = new Map<string, string>();
   private promoted = new Set<string>();
+  // Shells this session started. `shell.exited` and `shell.deleted` name only the shell, and
+  // every session on the runtime sees every shell's events.
+  private own = new Set<string>();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private current: InventoryEvent | null = null;
   private readonly listeners = new Set<() => void>();
@@ -198,6 +201,7 @@ export class OpenCodeBackgroundInventory {
     )
       return;
     if ("sessionID" in event.data && event.data.sessionID !== this.id) return;
+    if (!this.ownShellEvent(event)) return;
     if (!this.client) return;
     if (this.loading) {
       this.events.push(event);
@@ -208,6 +212,17 @@ export class OpenCodeBackgroundInventory {
       this.dirty = true;
       if (!this.retrying) this.refresh();
     }
+  }
+  /** Whether a shell event concerns one of this session's shells; other events pass. */
+  private ownShellEvent(event: RelevantEvent) {
+    if (event.type === "shell.created") {
+      if (event.data.info.metadata.sessionID !== this.id) return false;
+      this.own.add(event.data.info.id);
+      return true;
+    }
+    if (event.type === "shell.exited") return this.own.has(event.data.id);
+    if (event.type === "shell.deleted") return this.own.delete(event.data.id);
+    return true;
   }
   private apply(event: RelevantEvent) {
     if (event.type === "session.tool.input.started")
@@ -277,6 +292,8 @@ export class OpenCodeBackgroundInventory {
     this.timer.unref();
   }
   private publish(shells: ShellInfo[]) {
+    // A shell started before this inventory connected is known only from the roster.
+    for (const shell of shells) if (shell.metadata.sessionID === this.id) this.own.add(shell.id);
     const live = new Set(
       shells
         .filter((shell) => shell.status === "running" && shell.metadata.sessionID === this.id)

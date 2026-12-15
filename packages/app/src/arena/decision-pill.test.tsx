@@ -2,11 +2,27 @@
  * @vitest-environment jsdom
  */
 import React from "react";
-import { cleanup, render, within } from "@testing-library/react";
+import { RetainedPanelActivity } from "@/components/retained-panel";
+import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
 vi.stubGlobal("React", React);
+
+const testMocks = vi.hoisted(() => ({
+  hostedUrl: null as string | null,
+  actions: {
+    pending: false,
+    pendingAction: undefined,
+    choose: vi.fn(),
+    pickEarly: vi.fn(),
+    tie: vi.fn(),
+    stop: vi.fn(),
+    resolveStop: vi.fn(),
+    acceptStoppedFailed: vi.fn(),
+    retry: vi.fn(),
+  },
+}));
 
 // The decision bar these buttons come from also lays out the composer slot; the pill uses none of it.
 vi.mock("react-native-safe-area-context", () => ({
@@ -15,24 +31,26 @@ vi.mock("react-native-safe-area-context", () => ({
 
 // The pill only reads `pending` and the callbacks; the mutations themselves are the daemon's.
 vi.mock("./use-battle-actions", () => ({
-  useArenaBattleActions: () => ({
-    pending: false,
-    pendingAction: undefined,
-    choose: vi.fn(),
-    pickEarly: vi.fn(),
-    tie: vi.fn(),
-    stop: vi.fn(),
-    resolveStop: vi.fn(),
-    retry: vi.fn(),
-  }),
+  useArenaBattleActions: () => testMocks.actions,
+}));
+
+// No daemon serves a hosted button unless a test sets one, so every button takes its own click.
+// As with the real hook, a pill that names no turn gets none.
+vi.mock("./hosted-button", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./hosted-button")>()),
+  useHostedButtonUrl: (_serverId: string, _kind: string, scopeId: string | undefined) =>
+    scopeId === undefined ? null : testMocks.hostedUrl,
 }));
 
 import {
   ArenaDecisionBar,
+  LiveBattleLimitDialog,
+  type BattleReplyAttempt,
   ArenaPastDecision,
   STUCK_STOPPING_DISCARD_DELAY_MS,
 } from "./decision-bar";
 import { ArenaDecisionPill } from "./decision-pill";
+import { PaneFocusProvider, createPaneFocusContextValue } from "@/panels/pane-context";
 
 const noop = () => {};
 
@@ -104,7 +122,10 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
 }
 
 describe("ArenaDecisionPill", () => {
-  afterEach(cleanup);
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
 
   it("offers Retry and Discard, on the failure line, when both agents failed with no saved work", () => {
     const view = render(
@@ -289,6 +310,89 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-choose-tie")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).toBeNull();
     expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
+  });
+
+  it("votes for a side without a token when the app's own button takes the click", async () => {
+    const view = render(
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote([run({ id: "run-a", side: "a" }), run({ id: "run-b", side: "b" })], {
+          canTie: false,
+          canDiscardBattle: false,
+        })}
+        onHeightChange={noop}
+      />,
+    );
+
+    fireEvent.click(view.getByTestId("arena-choose-a"));
+
+    await waitFor(() => {
+      expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
+    });
+  });
+
+  describe("after a stop", () => {
+    const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
+    const stopped = (a: ArenaRun) =>
+      awaitingVote([a, run({ id: "run-b", side: "b", runState: "stopped" })], {
+        state: "awaiting_stop_resolution",
+        canTie: false,
+        canDiscardBattle: true,
+      });
+    const pill = (a: ArenaRun) => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={stopped(a)}
+        onHeightChange={noop}
+      />
+    );
+
+    afterEach(() => {
+      testMocks.hostedUrl = null;
+    });
+
+    function framedChoices(view: ReturnType<typeof render>) {
+      return [...view.container.querySelectorAll("iframe")].map((frame) =>
+        new URL(frame.src).searchParams.get("choice"),
+      );
+    }
+
+    function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
+      const frames = [...view.container.querySelectorAll("iframe")];
+      const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
+      if (!frame) throw new Error(`Side ${side} has no hosted button`);
+      const data = { channel: "agent-duel-hosted-button", type: "submit", token };
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
+    }
+
+    it("lays the hosted buttons over both sides' Choose, as at the vote, and none over Discard", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill(run({ runState: "stopped" })));
+      expect(framedChoices(view)).toEqual(["a", "b"]);
+    });
+
+    it("keeps a side without a token when the app's own button takes the click", () => {
+      const view = render(pill(run({ runState: "stopped" })));
+      fireEvent.click(view.getByTestId("arena-stopped-choose-a"));
+      expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_a", undefined);
+    });
+
+    it("keeps a side with the hosted button's token, as at the vote", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill(run({ runState: "stopped" })));
+      submit(view, "b", "token-b");
+      expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_b", "token-b");
+    });
+
+    it("accepts a failed side with the hosted button's token", () => {
+      testMocks.hostedUrl = hostedUrl;
+      const view = render(pill({ ...failed("a"), applicable: true }));
+      submit(view, "a", "token-a");
+      expect(testMocks.actions.acceptStoppedFailed).toHaveBeenCalledExactlyOnceWith("a", "token-a");
+      expect(testMocks.actions.resolveStop).not.toHaveBeenCalled();
+    });
   });
 
   const interrupted = (side: "a" | "b") =>
@@ -533,6 +637,141 @@ describe("ArenaPastDecision", () => {
       expect(taken.style.color).toBe(side.style.color);
       view.unmount();
     }
+  });
+});
+
+describe("ArenaDecisionBar spending limit", () => {
+  afterEach(cleanup);
+
+  it.each([
+    [
+      "battle_follow_up_limit",
+      "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
+    ],
+    ["battle_spend_limit", "This battle reached its spending limit. Vote to continue the chat."],
+  ] as const)("shows %s inline and interrupts only a local blocked follow-up", (limit, message) => {
+    const dismiss = vi.fn();
+    const liveStream = (turn: ArenaSnapshot["turn"]) => ({
+      listen: () => () => {},
+      getLiveTurn: () => turn,
+    });
+    const sentToBoth = (turnId: string): BattleReplyAttempt => ({ turnId, target: "both" });
+    const renderBar = (
+      state: Turn["state"],
+      {
+        focused = true,
+        id = limit as string,
+        limited = true,
+        live = true,
+        active = true,
+        attempt = sentToBoth(id),
+        spendingEnded = true,
+      }: {
+        focused?: boolean;
+        id?: string;
+        limited?: boolean;
+        live?: boolean;
+        active?: boolean;
+        attempt?: BattleReplyAttempt | null;
+        spendingEnded?: boolean;
+      } = {},
+    ) => {
+      const snapshot = awaitingVote(
+        [
+          {
+            ...run({ id: "run-a", side: "a", runState: "complete" }),
+            ...(spendingEnded ? { spendingEnded: true as const } : {}),
+          },
+        ],
+        {
+          id,
+          state,
+          canTie: true,
+          canDiscardBattle: false,
+          spendingLimit: limited ? limit : undefined,
+        },
+      );
+      const subscription = live ? liveStream(snapshot.turn) : null;
+      return (
+        <RetainedPanelActivity active={active}>
+          <PaneFocusProvider
+            value={createPaneFocusContextValue({
+              isWorkspaceFocused: true,
+              isPaneFocused: focused,
+            })}
+          >
+            <LiveBattleLimitDialog
+              runs={snapshot.runs}
+              attempt={attempt}
+              dismiss={dismiss}
+              subscription={subscription}
+              serverId="server"
+              turn={snapshot.turn}
+            />
+            <ArenaDecisionBar
+              serverId="server"
+              agentId="agent"
+              snapshot={snapshot}
+              onHeightChange={noop}
+            />
+          </PaneFocusProvider>
+        </RetainedPanelActivity>
+      );
+    };
+    // A new battle can acquire the account limit at the vote without any send in this window.
+    const passiveState = { attempt: null, spendingEnded: false };
+    const passive = render(renderBar("running", { ...passiveState, limited: false }));
+    passive.rerender(renderBar("awaiting_vote", passiveState));
+    expect(passive.getByRole("alert").textContent).toBe(message);
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    // Even an earlier successful follow-up does not make the passive balance check a refusal.
+    const sent = { turnId: limit, target: "a" } as const;
+    passive.rerender(renderBar("awaiting_vote", { attempt: sent, spendingEnded: false }));
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    passive.rerender(
+      renderBar("awaiting_vote", { attempt: { ...sent, refusal: limit }, spendingEnded: false }),
+    );
+    fireEvent.click(
+      within(passive.getByTestId("arena-spending-limit-dialog")).getByText("Review answers"),
+    );
+    expect(dismiss).toHaveBeenCalledOnce();
+    passive.rerender(renderBar("awaiting_vote", passiveState));
+    expect(passive.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    passive.unmount();
+    const view = render(renderBar("running", { limited: false }));
+    view.rerender(renderBar("running"));
+    expect(view.getByRole("alert").textContent).toBe(message);
+    expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    view.rerender(renderBar("running", { focused: false, live: false, active: false }));
+    view.rerender(renderBar("running", { live: false }));
+    view.rerender(renderBar("running"));
+    view.rerender(renderBar("finalizing", { focused: false }));
+    expect(view.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    view.rerender(renderBar("awaiting_vote"));
+    const dialog = view.getByTestId("arena-spending-limit-dialog");
+    expect(within(dialog).getByText(message)).toBeDefined();
+    fireEvent.click(within(dialog).getByText("Review answers"));
+    view.unmount();
+    const reopened = render(renderBar("awaiting_vote"));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    expect(reopened.getByRole("alert").textContent).toBe(message);
+    reopened.rerender(renderBar("running", { id: limit + "-next", limited: false }));
+    reopened.rerender(
+      renderBar("running", { focused: false, id: limit + "-next", limited: false }),
+    );
+    // On reactivation the query can still show an unlimited snapshot from the closed stream.
+    reopened.rerender(renderBar("running", { id: limit + "-next", limited: false, live: false }));
+    reopened.rerender(renderBar("awaiting_stop_resolution", { id: limit + "-next" }));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
+    const parked = limit + "-parked";
+    reopened.rerender(renderBar("running", { id: parked, limited: false }));
+    reopened.rerender(renderBar("running", { id: parked }));
+    reopened.rerender(
+      renderBar("running", { focused: false, id: parked, live: false, active: false }),
+    );
+    reopened.rerender(renderBar("running", { id: parked, live: false }));
+    reopened.rerender(renderBar("awaiting_vote", { id: parked }));
+    expect(reopened.queryByTestId("arena-spending-limit-dialog")).toBeNull();
   });
 });
 

@@ -51,19 +51,14 @@ export function localizeCanonicalPaths<T>(
   return rewrite(value, roots, input.worktree) as T
 }
 
-// Ordinary session forks relocate every path mention in their copied objects.
+// Ordinary session forks relocate every path mention in their copied objects. Returns `value` itself
+// when it names no path, so a fork can tell what it has to write. Encoded bytes stay as they are.
 export function localizeEmbeddedPaths<T>(value: T, input: LocalPaths): T {
   if (!input.canonical) return value
   const pattern = WINDOWS
     ? new RegExp(`${input.canonical.split(SEPARATORS).map(escapeRegExp).join("[\\\\/]")}(?=[\\\\/]|$)`, "gi")
     : new RegExp(`${escapeRegExp(input.canonical)}(?=/|$)`, "g")
-  const visit = (entry: unknown): unknown => {
-    if (typeof entry === "string") return entry.replace(pattern, () => input.worktree)
-    if (Array.isArray(entry)) return entry.map(visit)
-    if (!plainObject(entry)) return entry
-    return Object.fromEntries(Object.entries(entry).map(([key, item]) => [key, visit(item)]))
-  }
-  return visit(value) as T
+  return deepRewrite(value, (text) => (encodedBytes(text) ? text : text.replace(pattern, () => input.worktree))) as T
 }
 
 export function canonicalizeWorktreeCommand(command: string, input: CanonicalPaths) {
@@ -259,9 +254,11 @@ function arenaReferences(input: ArenaRoots): (text: string) => string {
     const git = `${canonical}${WINDOWS && canonical.includes("\\") ? "\\" : "/"}.git`
     return (text: string) => text.replace(slot, (_match, host?: string) => (host ? git : canonical))
   })
-  const temps = [input.temp, ...bashSpellings(input.temp)].map(
-    (temp) => new RegExp(`${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`, flags),
-  )
+  // A refusal names the directory as `$TMPDIR (<directory>)`; that becomes one `$TMPDIR`, not two.
+  const temps = [input.temp, ...bashSpellings(input.temp)].map((temp) => {
+    const directory = `${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`
+    return new RegExp(`\\$TMPDIR \\(${directory}\\)|${directory}`, flags)
+  })
   return (text) =>
     temps.reduce(
       (value, temp) => value.replace(temp, () => "$TMPDIR"),

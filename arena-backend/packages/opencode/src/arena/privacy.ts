@@ -249,10 +249,11 @@ function scrub(value: unknown, blocked: ReadonlySet<string>): unknown {
   )
 }
 
-function scrubRecord(value: Record<string, unknown>, blocked: ReadonlySet<string>) {
+/** `rebuilt` names a field the caller replaces; it keeps only its place in the key order. */
+function scrubRecord(value: Record<string, unknown>, blocked: ReadonlySet<string>, rebuilt?: string) {
   return Object.fromEntries(
     Object.entries(value).flatMap(([name, item]) =>
-      blocked.has(key(name)) ? [] : [[name, scrub(item, blocked)] as const],
+      blocked.has(key(name)) ? [] : [[name, name === rebuilt ? undefined : scrub(item, blocked)] as const],
     ),
   )
 }
@@ -382,41 +383,45 @@ function retryError(input: unknown) {
 function eventProperties(type: string, input: unknown) {
   if (!record(input)) return input
   const current = type.replace(/\.\d+$/, "")
-  // `session.next.tool.*` and permission requests carry callID outside the Part schema.
-  const safe = callIDsRecord(scrubRecord(input, metadataKeys))
+  // `session.next.tool.*` and permission requests carry callID outside the Part schema. A message,
+  // part, session or status that is rebuilt whole below stays out of the scrub, which would
+  // otherwise deep-copy it twice and throw both copies away.
+  const safe = (rebuilt?: string) => callIDsRecord(scrubRecord(input, metadataKeys, rebuilt))
   if (["session.created", "session.updated", "session.deleted"].includes(current)) {
-    return Schema.is(SessionV1.SessionInfo)(input.info) ? { ...safe, info: sessionInfo(input.info) } : safe
+    return Schema.is(SessionV1.SessionInfo)(input.info) ? { ...safe("info"), info: sessionInfo(input.info) } : safe()
   }
   if (current === "message.updated") {
-    return Schema.is(SessionV1.Info)(input.info) ? { ...safe, info: messageInfo(input.info) } : safe
+    return Schema.is(SessionV1.Info)(input.info) ? { ...safe("info"), info: messageInfo(input.info) } : safe()
   }
   if (current === "message.part.updated") {
-    return Schema.is(SessionV1.Part)(input.part) ? { ...safe, part: part(input.part) } : safe
+    return Schema.is(SessionV1.Part)(input.part) ? { ...safe("part"), part: part(input.part) } : safe()
   }
-  if (current === "session.error") return { ...safe, error: unknownError(input.error) }
+  if (current === "session.error") return { ...safe(), error: unknownError(input.error) }
   if (current === "session.status") {
-    return Schema.is(SessionStatusEvent.Info)(input.status) ? { ...safe, status: status(input.status) } : safe
+    return Schema.is(SessionStatusEvent.Info)(input.status)
+      ? { ...safe("status"), status: status(input.status) }
+      : safe()
   }
   if (["session.next.model.switched", "session.next.step.started"].includes(current)) {
-    return { ...safe, model: eventModel(input.model) }
+    return { ...safe(), model: eventModel(input.model) }
   }
-  if (current === "session.next.context.updated") return { ...safe, text: "" }
+  if (current === "session.next.context.updated") return { ...safe(), text: "" }
   if (current === "session.next.step.ended") {
     return {
-      ...safe,
+      ...safe(),
       cost: 0,
       tokens: eventTokens(input.tokens),
     }
   }
   if (["session.next.reasoning.started", "session.next.reasoning.ended"].includes(current)) {
-    return safe
+    return safe()
   }
   if (["session.next.tool.called", "session.next.tool.success", "session.next.tool.failed"].includes(current)) {
-    return { ...safe, provider: providerExecution(input.provider) }
+    return { ...safe(), provider: providerExecution(input.provider) }
   }
-  if (current === "session.next.retried") return { ...safe, error: retryError(input.error) }
-  if (current === "session.next.step.failed") return { ...safe, error: unknownError(input.error) }
-  return safe
+  if (current === "session.next.retried") return { ...safe(), error: retryError(input.error) }
+  if (current === "session.next.step.failed") return { ...safe(), error: unknownError(input.error) }
+  return safe()
 }
 
 function eventValue(input: unknown): unknown {

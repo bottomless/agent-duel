@@ -104,6 +104,8 @@ export const en = {
     promptUnavailable: "This battle's prompt is no longer available.",
     promptAttachments: "This prompt had attachments. Send it again from the composer with them.",
     couldntStart: "Battle couldn't start",
+    diskFullDuringSetup:
+      "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",
     tryAgain: "Try again",
     preparing: "Preparing",
@@ -116,7 +118,15 @@ export const en = {
     youChoseSideEarly: "You chose {{side}} early",
     youCalledTie: "You called a tie",
     tieSideApplied: "{{side}}'s changes applied",
+    voteToContinue: "Vote to continue",
+    reviewAnswers: "Review answers",
+    battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
+    battleFollowUpLimit:
+      "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
     actionFailed: "Battle action failed",
+    requestFailed: "Agent Duel could not complete this request. Try again.",
+    serverUnreachable:
+      "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",
     working: "working",
@@ -365,6 +375,7 @@ export const en = {
     startingPreview: "Starting {{agent}} preview",
     showDiff: "Show the diff of {{file}}",
     hideDiff: "Hide the diff of {{file}}",
+    showChange: "Show the change in {{file}}",
     expandTransition: "Expand environment transition details",
     collapseTransition: "Collapse environment transition details",
     choseModel: "Chose {{model}} (Agent {{side}})",
@@ -2102,6 +2113,11 @@ export const en = {
     declined: "A battle needs a Git commit.",
     failed: "Could not create the first commit: {{error}}",
     inspectFailed: "Could not check the folder's Git state: {{error}}",
+    untrustedTitle: "Git doesn't trust this repository",
+    untrustedMessage:
+      "This folder is inside the repository {{repository}}. Git won't open it because another user owns it, or because its drive doesn't record file owners. Trusting it adds it to your Git settings (safe.directory), so Git and Agent Duel can use it.",
+    trustConfirm: "Trust repository",
+    trustFailed: "Could not trust the repository: {{error}}",
   },
   desktop: {
     windowControls: {
@@ -2711,11 +2727,22 @@ export const en = {
   sidebarCallout: {
     dismiss: "Dismiss",
   },
+  cloudSync: {
+    callout: {
+      title: "This project is in {{provider}}",
+      titleUnnamed: "This project is in a cloud-synced folder",
+      description:
+        "Battles write thousands of files that {{provider}} syncs, which can make them fail or run slowly. Quit Agent Duel, move the project to a folder {{provider}} doesn't sync, such as {{folder}}, then open it from there.",
+      descriptionUnnamed:
+        "Battles write thousands of files that get synced, which can make them fail or run slowly. Quit Agent Duel, move the project to a folder that isn't synced, such as {{folder}}, then open it from there.",
+      continueAnyway: "Continue anyway",
+    },
+  },
   agentPlugins: {
     description:
-      "Skills, commands and MCP servers from the plugins you installed in Claude Code and Codex.",
+      "Skills, commands and MCP servers from the plugins you installed in Claude Code, Codex and OpenCode.",
     callout: {
-      title: "Use your Claude Code and Codex plugins",
+      title: "Use your Claude Code, Codex and OpenCode plugins",
       description_one: "Agent Duel found {{count}} plugin it can load in your chats.",
       description_other: "Agent Duel found {{count}} plugins it can load in your chats.",
       descriptionSkills_one: "Agent Duel found {{count}} skill it can load in your chats.",
@@ -2723,7 +2750,7 @@ export const en = {
       descriptionBoth: "Agent Duel found plugins and skills it can load in your chats.",
       review: "Review plugins",
     },
-    added: "Added from Claude Code and Codex: {{names}}",
+    added: "Added from Claude Code, Codex and OpenCode: {{names}}",
     manage: "Manage",
     sheet: {
       globalTitle: "Your plugins",
@@ -2754,6 +2781,7 @@ export const en = {
     plugin: {
       repositoryClaude: "This project's Claude Code setup",
       repositoryCodex: "This project's Codex setup",
+      openCodeSetup: "Your OpenCode setup",
       skills_one: "{{count}} skill",
       skills_other: "{{count}} skills",
       commands_one: "{{count}} command",
@@ -2764,6 +2792,7 @@ export const en = {
       runs: "Runs {{command}}",
       fromClaude: "Claude Code",
       fromCodex: "Codex",
+      fromOpenCode: "OpenCode",
       fromUser: "User",
       importFailed: "Couldn't import: {{reason}}",
     },
@@ -2782,7 +2811,7 @@ export const en = {
     },
     settings: {
       sectionTitle: "Plugins",
-      empty: "None installed in Claude Code or Codex on this computer.",
+      empty: "None installed in Claude Code, Codex or OpenCode on this computer.",
       notReviewed: "Choose which plugins Agent Duel loads in your chats.",
       review: "Review",
       scan: "Scan again",

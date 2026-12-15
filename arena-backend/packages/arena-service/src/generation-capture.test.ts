@@ -266,7 +266,12 @@ describe("generation capture", () => {
     expect(initial?.capture.response).toMatchObject({ state: "failed", status: 404, body: refusal })
   })
 
-  test.each([400, 429, 500])("stops after one retry and captures its %i refusal", async (status) => {
+  // A 429 gets one more retry, without the busy provider (`provider-fallback.ts`).
+  test.each([
+    { status: 400, sent: 2 },
+    { status: 429, sent: 3 },
+    { status: 500, sent: 2 },
+  ])("stops after $sent requests and captures the last $status refusal", async ({ status, sent }) => {
     const store = memoryDb({ model: gemini })
     let calls = 0
     const errors = spyOn(console, "error").mockImplementation(() => undefined)
@@ -276,7 +281,7 @@ describe("generation capture", () => {
         return new Response(geminiRefusal, { status: calls === 1 ? 400 : status })
       })
       const response = await send(contestantRequest([{ role: "tool", tool_call_id: "call-1", content: "output" }]))
-      expect(calls).toBe(2)
+      expect(calls).toBe(sent)
       expect(response.status).toBe(status)
       expect(await response.json()).toEqual({
         error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
@@ -285,7 +290,7 @@ describe("generation capture", () => {
       expect(loaded?.verified).toBe(true)
       expect(loaded!.body.messages).toEqual([{ role: "tool", tool_call_id: "call-1", content: '{"output":"output"}' }])
       expect(loaded!.capture.response).toMatchObject({ state: "failed", status, body: geminiRefusal })
-      expect(store.rows("arenaGenerationCaptures")).toHaveLength(2)
+      expect(store.rows("arenaGenerationCaptures")).toHaveLength(sent)
     } finally {
       errors.mockRestore()
     }

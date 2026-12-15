@@ -35,6 +35,7 @@ import {
 import { comparisonDiff, threeWayFile } from "./review-fixtures.test-helpers";
 import {
   arenaKeptAnswerRowIds,
+  arenaOnScreenBattleRowIds,
   arenaSummaryAnchor,
   arenaSummaryAnchors,
   arenaTurnFollowedUp,
@@ -335,6 +336,25 @@ describe("a battle with replies sent inside it", () => {
   it("anchors a turn grafted without the bound at its own prompt too", () => {
     const { canonicalLastMessageID: _omitted, ...older } = battle;
     expect(arenaSummaryAnchor(older, battleRows)).toBe("msg_0100");
+  });
+
+  it("leaves the prompt and kept answer to the battle on screen once they are in the chat", () => {
+    // A winner parked on a review is in the chat before an answer brings its panes back.
+    const stream = { tail: [...battleRows, ...later], head: [] };
+    expect([...arenaOnScreenBattleRowIds(battle, stream)]).toEqual([
+      "msg_0100",
+      "answer-1",
+      "msg_0120",
+      "answer-2",
+      "tool-2",
+      "msg_0150",
+      "answer-3",
+    ]);
+    // Before the graft lands, the battle draws its own prompt and the chat has nothing of it.
+    expect(arenaOnScreenBattleRowIds(battle, { tail: later, head: [] }).size).toBe(0);
+    const { canonicalUserMessageID: _none, ...ungrafted } = battle;
+    expect(arenaOnScreenBattleRowIds(ungrafted, stream).size).toBe(0);
+    expect(arenaOnScreenBattleRowIds(undefined, stream).size).toBe(0);
   });
 });
 
@@ -1203,24 +1223,66 @@ describe("pendingArenaPrompt", () => {
   });
 
   function observeBattle() {
-    const pending = pendingArenaPrompt({ snapshot: active, streamItems: [], pendingTurnId: null });
+    const pending = pendingArenaPrompt({
+      snapshot: active,
+      streamItems: [],
+      streamHead: [],
+      pendingTurnId: null,
+    });
     expect(pending).toBe(active.turn);
     return pending!.id;
   }
 
   it("keeps an observed battle prompt until its canonical row arrives", () => {
     const pendingTurnId = observeBattle();
-    expect(pendingArenaPrompt({ snapshot, streamItems: [], pendingTurnId })).toBe(snapshot.turn);
+    expect(pendingArenaPrompt({ snapshot, streamItems: [], streamHead: [], pendingTurnId })).toBe(
+      snapshot.turn,
+    );
     expect(
-      pendingArenaPrompt({ snapshot, streamItems: [canonicalPrompt], pendingTurnId }),
+      pendingArenaPrompt({
+        snapshot,
+        streamItems: [canonicalPrompt],
+        streamHead: [],
+        pendingTurnId,
+      }),
     ).toBeNull();
     expect(
       pendingArenaPrompt({
         snapshot,
         streamItems: [{ id: "user-1", kind: "user_message" }],
+        streamHead: [],
         pendingTurnId,
       }),
     ).toBeNull();
+  });
+
+  it("finds the canonical row in the live head as well as the loaded tail", () => {
+    const pendingTurnId = observeBattle();
+    const earlier = { id: "winner-tool", kind: "tool_call" as const };
+    expect(
+      pendingArenaPrompt({
+        snapshot,
+        streamItems: [earlier],
+        streamHead: [canonicalPrompt],
+        pendingTurnId,
+      }),
+    ).toBeNull();
+    expect(
+      pendingArenaPrompt({
+        snapshot,
+        streamItems: [canonicalPrompt],
+        streamHead: [earlier],
+        pendingTurnId,
+      }),
+    ).toBeNull();
+    expect(
+      pendingArenaPrompt({
+        snapshot,
+        streamItems: [earlier],
+        streamHead: [earlier],
+        pendingTurnId,
+      }),
+    ).toBe(snapshot.turn);
   });
 
   it("keeps the handoff through vote resolution for a winner or a tie", () => {
@@ -1231,13 +1293,19 @@ describe("pendingArenaPrompt", () => {
         ...active,
         turn: { ...active.turn!, state: "canonicalizing" as const, resolution },
       };
-      const pending = pendingArenaPrompt({ snapshot: resolving, streamItems: [], pendingTurnId });
+      const pending = pendingArenaPrompt({
+        snapshot: resolving,
+        streamItems: [],
+        streamHead: [],
+        pendingTurnId,
+      });
       expect(pending).toBe(resolving.turn);
       const completed = { ...snapshot, turn: { ...snapshot.turn!, resolution } };
       expect(
         pendingArenaPrompt({
           snapshot: completed,
           streamItems: [],
+          streamHead: [],
           pendingTurnId: pending!.id,
         }),
       ).toBe(completed.turn);
@@ -1271,7 +1339,8 @@ describe("pendingArenaPrompt", () => {
     expect(
       pendingArenaPrompt({
         snapshot,
-        streamItems: [...stream.head, ...stream.tail],
+        streamItems: stream.tail,
+        streamHead: stream.head,
         pendingTurnId,
       }),
     ).toBe(snapshot.turn);
@@ -1307,9 +1376,16 @@ describe("pendingArenaPrompt", () => {
     const unprojected = { tail: items, head: [] };
     expect(projectPendingArenaPrompt(unprojected, null)).toBe(unprojected);
     expect(projectPendingArenaPrompt(unprojected, active.turn!)).toBe(unprojected);
-    expect(pendingArenaPrompt({ snapshot, streamItems: items, pendingTurnId })).toBe(snapshot.turn);
     expect(
-      pendingArenaPrompt({ snapshot, streamItems: [...items, canonicalPrompt], pendingTurnId }),
+      pendingArenaPrompt({ snapshot, streamItems: items, streamHead: [], pendingTurnId }),
+    ).toBe(snapshot.turn);
+    expect(
+      pendingArenaPrompt({
+        snapshot,
+        streamItems: [...items, canonicalPrompt],
+        streamHead: [],
+        pendingTurnId,
+      }),
     ).toBeNull();
   });
 
@@ -1401,7 +1477,8 @@ describe("pendingArenaPrompt", () => {
     ];
     const input = {
       snapshot,
-      streamItems: [...tail, ...head],
+      streamItems: tail,
+      streamHead: head,
       pendingTurnId: observeBattle(),
       timelineRange: { epoch: "winner", startSeq: 10 },
     };
@@ -1446,7 +1523,7 @@ describe("pendingArenaPrompt", () => {
     expect(
       projectPendingArenaPrompt(
         { tail, head: [] },
-        pendingArenaPrompt({ snapshot, streamItems: tail, pendingTurnId }),
+        pendingArenaPrompt({ snapshot, streamItems: tail, streamHead: [], pendingTurnId }),
       ).tail,
     ).toHaveLength(1);
     expect(tail).toEqual([]);
@@ -1454,13 +1531,13 @@ describe("pendingArenaPrompt", () => {
     expect(
       projectPendingArenaPrompt(
         { tail: loaded, head: [] },
-        pendingArenaPrompt({ snapshot, streamItems: loaded, pendingTurnId }),
+        pendingArenaPrompt({ snapshot, streamItems: loaded, streamHead: [], pendingTurnId }),
       ).tail,
     ).toBe(loaded);
     expect(
       projectPendingArenaPrompt(
         { tail, head: [] },
-        pendingArenaPrompt({ snapshot, streamItems: tail, pendingTurnId: null }),
+        pendingArenaPrompt({ snapshot, streamItems: tail, streamHead: [], pendingTurnId: null }),
       ).tail,
     ).toBe(tail);
   });
@@ -1479,7 +1556,14 @@ describe("pendingArenaPrompt", () => {
       ],
     };
     expect(
-      pendingArenaPrompt({ snapshot, streamItems, pendingTurnId, timelineRange, promptIndex }),
+      pendingArenaPrompt({
+        snapshot,
+        streamItems,
+        streamHead: [],
+        pendingTurnId,
+        timelineRange,
+        promptIndex,
+      }),
     ).toBeNull();
     // A missing index, a different epoch, or a later accepted prompt proves nothing.
     for (const index of [
@@ -1491,6 +1575,7 @@ describe("pendingArenaPrompt", () => {
         pendingArenaPrompt({
           snapshot,
           streamItems,
+          streamHead: [],
           pendingTurnId,
           timelineRange,
           promptIndex: index,
@@ -1502,6 +1587,7 @@ describe("pendingArenaPrompt", () => {
       pendingArenaPrompt({
         snapshot,
         streamItems,
+        streamHead: [],
         pendingTurnId,
         promptIndex,
         timelineRange: { epoch: "winner-epoch", startSeq: 1 },
@@ -1515,7 +1601,9 @@ describe("pendingArenaPrompt", () => {
       kind: "tool_call" as const,
     }));
     for (const streamItems of [[], newerPage, [canonicalPrompt]]) {
-      expect(pendingArenaPrompt({ snapshot, streamItems, pendingTurnId: null })).toBeNull();
+      expect(
+        pendingArenaPrompt({ snapshot, streamItems, streamHead: [], pendingTurnId: null }),
+      ).toBeNull();
     }
   });
 
@@ -1523,6 +1611,7 @@ describe("pendingArenaPrompt", () => {
     const finished = pendingArenaPrompt({
       snapshot,
       streamItems: [canonicalPrompt],
+      streamHead: [],
       pendingTurnId: observeBattle(),
     });
     expect(finished).toBeNull();
@@ -1530,6 +1619,7 @@ describe("pendingArenaPrompt", () => {
       pendingArenaPrompt({
         snapshot,
         streamItems: [{ id: "winner-tool", kind: "tool_call" }],
+        streamHead: [],
         pendingTurnId: finished?.id ?? null,
       }),
     ).toBeNull();
@@ -1537,14 +1627,21 @@ describe("pendingArenaPrompt", () => {
 
   it("clears the handoff when the chat or turn changes, or the battle is discarded", () => {
     const pendingTurnId = observeBattle();
-    expect(pendingArenaPrompt({ snapshot: undefined, streamItems: [], pendingTurnId })).toBeNull();
+    expect(
+      pendingArenaPrompt({ snapshot: undefined, streamItems: [], streamHead: [], pendingTurnId }),
+    ).toBeNull();
     for (const turn of [
       { ...snapshot.turn!, id: "another-turn" },
       { ...snapshot.turn!, state: "discarded" as const },
       { ...snapshot.turn!, canonicalUserMessageID: undefined },
     ]) {
       expect(
-        pendingArenaPrompt({ snapshot: { ...snapshot, turn }, streamItems: [], pendingTurnId }),
+        pendingArenaPrompt({
+          snapshot: { ...snapshot, turn },
+          streamItems: [],
+          streamHead: [],
+          pendingTurnId,
+        }),
       ).toBeNull();
     }
   });

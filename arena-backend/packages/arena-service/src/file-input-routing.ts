@@ -1,5 +1,5 @@
 import { type ArenaCollection, type ArenaDb, isDuplicateKeyError } from "./collection"
-import { inspectionFailedError } from "./request-error"
+import { providerContentError } from "./request-error"
 import type { RequestEndpoint } from "./request-budget"
 import { CALIBRATION_TTL_MS, documentID, type CalibrationKey } from "./request-calibration"
 
@@ -147,7 +147,7 @@ async function fileInputRefusal(response: Response) {
     return undefined
   }
   const errorTypes = [payload.error.type, payload.error.error_type, payload.error_type]
-  if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || inspectionFailedError(payload)) return undefined
+  if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || providerContentError(payload)) return undefined
   if ("choices" in payload || "output" in payload || "response" in payload) return undefined
   return refusal
 }

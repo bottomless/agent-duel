@@ -30,6 +30,8 @@ import { SessionMessage } from "@opencode/schema/session-message"
 import { SessionEvent } from "@opencode/schema/session-event"
 import type { Tool } from "@opencode/schema/tool"
 import {
+  MessageID as ArenaMessageID,
+  MoveSessionService,
   Session as ArenaSession,
   SessionPrompt as ArenaPrompt,
   SessionStatus as ArenaStatus,
@@ -38,11 +40,15 @@ import {
   sessionNode,
   statusNode,
 } from "../../src/arena/session-runtime"
+import { forkSessionInto } from "../../src/arena/fork"
+import { InstanceStore } from "../../src/project/instance-store"
+import { Git } from "../../src/git"
 import {
   ARENA_SENT_AT,
   CONTINUE_AFTER_INCOMPLETE_STREAM,
   abandonedAttempts,
   messagesToGraft,
+  unansweredLimitedReply,
   project,
 } from "../../src/arena/session-runtime/projection"
 import { ArenaEngineIdle } from "../../src/arena/engine-runtime/idle"
@@ -828,6 +834,203 @@ describe("Arena V2 native session storage", () => {
     }),
   )
 
+  // A fork writes a long chat's changed parts in one batch, one write per message.
+  it.effect("keeps every changed part of a message written in one batch", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const arena = yield* ArenaSession
+      const session = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/arena-runtime-test") }),
+      })
+      const call = (id: string, command: string) => ({
+        type: "tool" as const,
+        id,
+        name: "shell",
+        state: {
+          status: "completed" as const,
+          input: { command },
+          content: [{ type: "text" as const, text: `ran ${command}` }],
+        },
+        time: { created: at, ran: at, completed: at },
+      })
+      yield* seedGraftMessage({
+        sessionID: session.id,
+        seq: 0,
+        message: {
+          id: SessionMessage.ID.make("msg_two_tools"),
+          type: "assistant",
+          agent: Agent.ID.make("build"),
+          model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+          content: [call("call_one", "ls /repo"), call("call_two", "cat /repo/a"), call("call_three", "pwd")],
+          time: { created: at, completed: at },
+          finish: "tool-calls",
+        },
+      })
+      const parts = project(yield* arena.canonicalMessages(session.id), session.id)[0]?.parts ?? []
+      const changed = parts.flatMap((part) =>
+        part.type === "tool" && part.state.status === "completed" && part.state.output.includes("/repo")
+          ? [{ ...part, state: { ...part.state, output: part.state.output.replace("/repo", "/side") } }]
+          : [],
+      )
+      expect(changed).toHaveLength(2)
+      yield* arena.updateParts(changed)
+      const [message] = yield* arena.canonicalMessages(session.id)
+      if (message?.type !== "assistant") throw new Error("assistant message missing")
+      expect(
+        message.content.map((item) =>
+          item.type === "tool" && item.state.status === "completed"
+            ? item.state.content.map((entry) => (entry.type === "text" ? entry.text : entry.type))
+            : [],
+        ),
+      ).toEqual([["ran ls /side"], ["ran cat /side/a"], ["ran pwd"]])
+    }),
+  )
+
+  it.effect("writes a screenshot the prune clears once, leaving the rows two writes left", () =>
+    Effect.gen(function* () {
+      const sessions = yield* CoreSession.Service
+      const arena = yield* ArenaSession
+      const database = yield* Database.Service
+      const source = yield* sessions.create({
+        location: Location.Ref.make({ directory: AbsolutePath.make("/repo") }),
+      })
+      const shot = (id: string, base64: string) => ({
+        type: "tool" as const,
+        id,
+        name: "read",
+        state: {
+          status: "completed" as const,
+          input: { path: "/repo/shot.png" },
+          content: [
+            { type: "text" as const, text: "Image read successfully" },
+            {
+              type: "file" as const,
+              uri: `data:image/png;base64,${base64}`,
+              mime: "image/png",
+              name: "/repo/shot.png",
+            },
+          ],
+        },
+        time: { created: at, ran: at, completed: at },
+      })
+      const assistant = (id: string, content: SessionMessage.AssistantContent[]): SessionMessage.Assistant => ({
+        id: SessionMessage.ID.make(id),
+        type: "assistant",
+        agent: Agent.ID.make("build"),
+        model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+        content,
+        time: { created: at, completed: at },
+        finish: "tool-calls",
+      })
+      const user = (id: string, text: string): SessionMessage.User => ({
+        id: SessionMessage.ID.make(id),
+        type: "user",
+        text,
+        time: { created: at },
+      })
+      // The earlier screenshot is before the turn boundary, so the copy clears it; the later one keeps its image.
+      const history = [
+        user("msg_shot_ask", "Look at /repo/shot.png"),
+        assistant("msg_shot_old", [shot("call_old", "T0xE")]),
+        user("msg_shot_turn", "Look again"),
+        assistant("msg_shot_new", [shot("call_new", "TkVX")]),
+      ]
+      for (const [seq, message] of history.entries()) yield* seedGraftMessage({ sessionID: source.id, seq, message })
+
+      const written: SessionMessage.Info[] = []
+      const recording = {
+        ...arena,
+        updateCanonicalMessage: (input: { sessionID: Session.ID; message: SessionMessage.Info }) => {
+          written.push(input.message)
+          return arena.updateCanonicalMessage(input)
+        },
+      }
+      // The order before this change: the rewritten row first, then its parts on top of the stored row.
+      const twoWrites = {
+        ...recording,
+        updateParts: (
+          parts: Parameters<typeof arena.updateParts>[0],
+          bases?: ReadonlyMap<string, SessionMessage.Info>,
+        ) =>
+          Effect.gen(function* () {
+            for (const base of bases?.values() ?? []) {
+              const owner = parts.find((part) => String(part.messageID) === String(base.id))!
+              yield* recording.updateCanonicalMessage({
+                sessionID: Session.ID.make(String(owner.sessionID)),
+                message: base,
+              })
+            }
+            yield* arena.updateParts(parts)
+          }),
+      }
+      const fork = (session: typeof arena) =>
+        forkSessionInto({
+          sessionID: source.id,
+          destination: "/side",
+          moveSession: false,
+          roots: { canonical: "/repo", worktree: "/side" },
+          pathMode: "transcript",
+          pruneToolOutputBefore: ArenaMessageID.make("msg_shot_turn"),
+          expireReasoning: true,
+          part: (part) => part,
+        }).pipe(
+          Effect.provideService(ArenaSession, session),
+          Effect.provideService(MoveSessionService, { moveSession: () => Effect.void }),
+          Effect.provideService(InstanceStore.Service, { provide: (_input, effect) => effect } as never),
+          Effect.provideService(Git.Service, {} as never),
+        )
+      const rows = (sessionID: string) =>
+        Effect.gen(function* () {
+          const id = Session.ID.make(sessionID)
+          const messages = yield* database.db
+            .select()
+            .from(SessionMessageTable)
+            .where(eq(SessionMessageTable.session_id, id))
+            .orderBy(SessionMessageTable.seq)
+            .all()
+          const parts = yield* database.db
+            .select()
+            .from(SessionPartTable)
+            .where(eq(SessionPartTable.session_id, id))
+            .orderBy(SessionPartTable.message_id, SessionPartTable.ordinal)
+            .all()
+          let text = JSON.stringify({
+            messages: messages.map(({ time_updated: _, ...row }) => row),
+            // A part row's times say when it was written, which differs between the two forks.
+            parts: parts.map(({ time_created: _, time_updated: __, ...row }) => row),
+          })
+          for (const message of messages) text = text.replaceAll(message.id, `message_${message.seq}`)
+          return text.replaceAll(sessionID, "copy")
+        })
+
+      const once = yield* fork(recording)
+      const onceWrites = written.splice(0)
+      const twice = yield* fork(twoWrites)
+      expect(written.some((message) => JSON.stringify(message).includes("T0xE"))).toBe(true)
+      expect(onceWrites.some((message) => JSON.stringify(message).includes("T0xE"))).toBe(false)
+      expect(yield* rows(String(once.id))).toEqual(yield* rows(String(twice.id)))
+
+      const copy = yield* arena.canonicalMessages(Session.ID.make(String(once.id)))
+      const results = copy.flatMap((message) =>
+        message.type === "assistant"
+          ? message.content.flatMap((item) =>
+              item.type === "tool" && item.state.status === "completed" ? [[item.state.input, item.state.content]] : [],
+            )
+          : [],
+      )
+      expect(results).toEqual([
+        [{ path: "/side/shot.png" }, [{ type: "text", text: "[Old tool result content cleared]" }]],
+        [
+          { path: "/side/shot.png" },
+          [
+            { type: "text", text: "Image read successfully" },
+            { type: "file", uri: "data:image/png;base64,TkVX", mime: "image/png", name: "/side/shot.png" },
+          ],
+        ],
+      ])
+    }),
+  )
+
   // OpenCode 2.4 stores an assistant's content in session_part rows and appends inline content after them on read.
   it.effect("rewrites and copies an assistant whose content is in part rows without repeating it", () =>
     Effect.gen(function* () {
@@ -959,7 +1162,14 @@ describe("Arena V2 native session storage", () => {
       yield* prompt.steer({
         sessionID: session.id,
         text: "STEER-TWO",
-        parts: [{ type: "file", url: "data:text/plain;base64,aGVsbG8=", filename: "note.txt" }],
+        parts: [
+          { type: "file", url: "data:text/plain;base64,aGVsbG8=", filename: "note.txt" },
+          {
+            type: "text",
+            text: "Uploaded file: a.txt",
+            metadata: { arenaAttachment: { label: "a.txt", kind: "file" } },
+          },
+        ],
         metadata: { [ARENA_SENT_AT]: 1_700_000_000_123 },
       })
       expect(yield* arena.messages({ sessionID: session.id })).toEqual([])
@@ -981,12 +1191,21 @@ describe("Arena V2 native session storage", () => {
       const delivered = yield* arena.messages({ sessionID: session.id })
       expect(delivered.map((entry) => entry.info.id)).toEqual([two])
       expect(delivered[0]?.parts[0]).toMatchObject({ type: "text", text: "STEER-TWO" })
+      // The attachment keeps its label, so the thread shows a chip instead of the text the model reads.
+      for (const entry of [queued[1], delivered[0]])
+        expect(entry?.parts.at(-1)).toMatchObject({
+          type: "text",
+          text: "Uploaded file: a.txt",
+          metadata: { arenaAttachment: { label: "a.txt", kind: "file" } },
+        })
       // Core stamps the delivery time on the row; the thread shows when the user sent it.
       expect(delivered[0]?.info.time.created).toBe(1_700_000_000_123)
 
       // A delivered steer is no longer the user's to withdraw: the model may already have read it.
       const late = yield* Effect.flip(arena.cancelPending({ sessionID: session.id, messageIDs: [two] }))
       expect(late.message).toBe("Arena pending steer was already consumed")
+      // The app reads the code and lets the steer move into the thread instead of reporting a failure.
+      expect(late).toMatchObject({ code: "arena_steer_delivered" })
       expect(yield* arena.deliverPending(session.id)).toBe(0)
     }),
   )
@@ -1347,6 +1566,48 @@ describe("Arena V2 abandoned attempts", () => {
     time: { created: time(4) },
   })
   const text = (value: string) => ({ type: "text" as const, text: value })
+
+  test("recovers a limited follow-up while retaining the prompt for any tool work", () => {
+    const opening = user("msg_a")
+    const followUp = { ...user("msg_b"), metadata: { arenaFollowUp: "turn" } }
+    const command = assistant("msg_c", {
+      finish: "tool-calls",
+      content: [
+        text("I will check the tests."),
+        {
+          type: "tool",
+          id: "call",
+          name: "bash",
+          state: { status: "completed", input: {}, content: [] },
+          time: { created: time(1), ran: time(1), completed: time(2) },
+        },
+      ],
+    })
+    const refused = assistant("msg_d", { content: [], error: cut })
+    const recover = (rows: SessionMessage.Info[]) => unansweredLimitedReply(rows, "turn", opening.id)
+    expect(recover([opening, followUp, command, refused])).toEqual({
+      replies: [{ text: followUp.text }],
+      omit: new Set([refused.id]),
+    })
+    expect(recover([opening, followUp, refused])).toEqual({
+      replies: [{ text: followUp.text }],
+      omit: new Set([followUp.id, refused.id]),
+    })
+    const second = {
+      ...user("msg_e"),
+      text: "And explain why.",
+      metadata: { arenaFollowUp: "turn", arenaReplyID: "second" },
+    }
+    expect(recover([opening, followUp, command, second, refused])).toEqual({
+      replies: [{ text: followUp.text }, { text: second.text, replyID: "second" }],
+      omit: new Set([second.id, refused.id]),
+    })
+    expect(recover([opening, followUp, assistant("msg_c"), second, refused])?.replies).toEqual([
+      { text: second.text, replyID: "second" },
+    ])
+    expect(recover([opening, followUp, assistant("msg_c"), refused])).toBeUndefined()
+    expect(recover([opening, refused])).toBeUndefined()
+  })
 
   test("finds every half answer and its continuation note after the run's prompt, and nothing else", () => {
     const ranTool: SessionMessage.Assistant["content"][number] = {

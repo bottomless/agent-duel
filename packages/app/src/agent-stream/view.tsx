@@ -42,7 +42,6 @@ import {
   TodoListCard,
   CompactionMarker,
   MessageOuterSpacingProvider,
-  type InlinePathTarget,
 } from "@/components/message";
 import { ThinkingBlock } from "@/components/thinking-block";
 import { PlanCard } from "@/components/plan-card";
@@ -60,7 +59,6 @@ import type {
 import type { AgentScreenAgent } from "@/hooks/use-agent-screen-state-machine";
 import { useSessionStore } from "@/stores/session-store";
 import { useRevealedText } from "@/hooks/use-revealed-text";
-import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { resolveContentMaxWidth, useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
@@ -103,6 +101,7 @@ import {
   type TurnContentStrategy,
 } from "./turn-footer";
 import {
+  BottomOverlayClearanceProvider,
   resolveBottomOverlayTailClearance,
   resolveBottomOverlayTailInset,
 } from "./bottom-overlay-inset";
@@ -113,14 +112,9 @@ import {
 } from "./bottom-anchor-controller";
 import { createAssistantImageOccurrenceKey } from "@/assistant-image/acquisition-cache";
 import { AssistantSelectionCopySurface } from "@/assistant-selection-copy/surface";
-import { AssistantFileLinkResolverProvider, createInlinePathOpener } from "@/assistant-file-links";
-import { useOpenOutsideWorkspaceFolder } from "@/workspace/open-in-file-manager/outside-folder";
-import {
-  createWorkspaceFileTabTarget,
-  type WorkspaceFileLocation,
-  type OpenFileDisposition,
-  type WorkspaceFileOpenRequest,
-} from "@/workspace/file-open";
+import { AssistantFileLinkResolverProvider } from "@/assistant-file-links";
+import { useInlinePathOpener } from "@/assistant-file-links/use-inline-path-opener";
+import { createWorkspaceFileTabTarget, type WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { useForkAgent } from "@/hooks/use-fork-agent";
@@ -128,7 +122,6 @@ import { isWeb } from "@/constants/platform";
 import { ICON_SIZE, SPACING, type Theme } from "@/styles/theme";
 import { recordRenderProfileReasons } from "@/utils/render-profiler";
 import { useRetainedPanelActive } from "@/components/retained-panel";
-import { openWorkspaceSidePanelTab } from "@/workspace/side-panel-command";
 import { arenaChatPendingWorkStart, orderArenaChat, orderArenaChatHead } from "@/arena/chat-order";
 import {
   ArenaChatSubagent,
@@ -582,6 +575,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [pendingMessageSubmissions],
     );
     const isMobile = useIsCompactFormFactor();
+    // The floating decision row covers the chat's end, so the end keeps clear of it, and so does
+    // what its rows bring into view there.
+    const bottomOverlayClearance = resolveBottomOverlayTailClearance({
+      trackClearance: bottomOverlayTailClearance,
+      overlayHeight: bottomOverlayHeight ?? 0,
+      transcriptClearance: resolveComposerTranscriptClearance(isMobile),
+    });
     const streamRenderStrategy = useMemo(
       () =>
         resolveStreamRenderStrategy({
@@ -621,11 +621,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
 
     const workspaceRoot = context.cwd?.trim() || "";
-    const { revealDirectory } = useFileExplorerActions({
-      serverId: resolvedServerId,
-      workspaceId: context.workspaceId,
-      workspaceRoot,
-    });
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -646,8 +641,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       : agentHistoryPagination;
 
     const isActive = useRetainedPanelActive();
-    const openInlineFile = useStableEvent(
-      (location: WorkspaceFileLocation, disposition: OpenFileDisposition) => {
+    const handleInlinePathPress = useInlinePathOpener({
+      serverId: resolvedServerId,
+      workspaceId: context.workspaceId,
+      workspaceRoot,
+      resolveRelativeFiles: true,
+      openFile: (location, disposition) => {
         if (onOpenWorkspaceFile) {
           onOpenWorkspaceFile({ location, disposition });
         } else if (context.workspaceId) {
@@ -658,37 +657,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           });
         }
       },
-    );
-    const openInlineDirectory = useStableEvent((directoryPath: string) => {
-      void revealDirectory(directoryPath);
-      openWorkspaceSidePanelTab({
-        serverId: resolvedServerId,
-        workspaceId: context.workspaceId,
-        target: { kind: "files" },
-      });
     });
-    const openInlineOutsideDirectory = useOpenOutsideWorkspaceFolder(resolvedServerId);
-    const inlinePathOpener = useMemo(
-      () =>
-        createInlinePathOpener({
-          workspaceRoot,
-          resolveRelativeFiles: true,
-          client,
-          openFile: openInlineFile,
-          openDirectory: openInlineDirectory,
-          openOutsideDirectory: openInlineOutsideDirectory,
-        }),
-      [workspaceRoot, client, openInlineFile, openInlineDirectory, openInlineOutsideDirectory],
-    );
-    useEffect(() => {
-      if (!isActive) inlinePathOpener.cancel();
-      return () => inlinePathOpener.cancel();
-    }, [inlinePathOpener, isActive]);
-    const handleInlinePathPress = useStableEvent(
-      (target: InlinePathTarget, disposition: OpenFileDisposition) => {
-        if (isActive) void inlinePathOpener.open(target, disposition);
-      },
-    );
 
     const handleToolCallOpenFile = useStableEvent((filePath: string) => {
       handleInlinePathPress({ raw: filePath, path: filePath }, "preferred");
@@ -1457,13 +1426,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
       const existingTailSpacing =
         auxiliary.turnFooter && !auxiliary.pendingPermissions ? TURN_FOOTER_BOTTOM_SPACING : 0;
-      // The floating decision row covers the chat's end, so the end keeps clear of it.
       const bottomOverlayInset = resolveBottomOverlayTailInset({
-        requiredTailClearance: resolveBottomOverlayTailClearance({
-          trackClearance: bottomOverlayTailClearance,
-          overlayHeight: bottomOverlayHeight ?? 0,
-          transcriptClearance: resolveComposerTranscriptClearance(isMobile),
-        }),
+        requiredTailClearance: bottomOverlayClearance,
         existingTailSpacing,
       });
       return renderLiveAuxiliaryNode({
@@ -1477,9 +1441,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       auxiliary.pendingPermissions,
       auxiliary.turnFooter,
       forkBoundaryAfterFooter,
-      bottomOverlayHeight,
-      bottomOverlayTailClearance,
-      isMobile,
+      bottomOverlayClearance,
       liveContent,
     ]);
 
@@ -1540,6 +1502,36 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () => [...effectiveStreamItems, ...(effectiveStreamHead ?? [])],
       [effectiveStreamItems, effectiveStreamHead],
     );
+    // The rows learn how much of the chat's bottom its floating controls cover.
+    const streamViewport = (
+      <BottomOverlayClearanceProvider value={bottomOverlayClearance}>
+        {streamRenderStrategy.render({
+          readingRowReplacements: presentation.readingRowReplacements,
+          agentId,
+          segments: renderModel.segments,
+          historyRowRevision,
+          liveHeadRowRevision,
+          boundary,
+          renderers,
+          listEmptyComponent,
+          viewportRef,
+          routeBottomAnchorRequest,
+          isAuthoritativeHistoryReady,
+          isInitialHistoryLoading,
+          revealInitialHistory,
+          onNearBottomChange: nearBottom.set,
+          onNearHistoryStart: loadOlder,
+          isLoadingOlderHistory: isLoadingOlder,
+          hasOlderHistory: hasOlder,
+          olderHistoryProgressKey: progressKey,
+          scrollEnabled: streamScrollEnabled,
+          listStyle: stylesheet.list,
+          baseListContentContainerStyle: stylesheet.listContentContainer,
+          forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+          contentMaxWidth,
+        })}
+      </BottomOverlayClearanceProvider>
+    );
     return (
       <ChatFind
         agentId={agentId}
@@ -1563,31 +1555,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                     footerEnds={turnFooterEnds}
                     userRowIds={userRowIds}
                   >
-                    {streamRenderStrategy.render({
-                      readingRowReplacements: presentation.readingRowReplacements,
-                      agentId,
-                      segments: renderModel.segments,
-                      historyRowRevision,
-                      liveHeadRowRevision,
-                      boundary,
-                      renderers,
-                      listEmptyComponent,
-                      viewportRef,
-                      routeBottomAnchorRequest,
-                      isAuthoritativeHistoryReady,
-                      isInitialHistoryLoading,
-                      revealInitialHistory,
-                      onNearBottomChange: nearBottom.set,
-                      onNearHistoryStart: loadOlder,
-                      isLoadingOlderHistory: isLoadingOlder,
-                      hasOlderHistory: hasOlder,
-                      olderHistoryProgressKey: progressKey,
-                      scrollEnabled: streamScrollEnabled,
-                      listStyle: stylesheet.list,
-                      baseListContentContainerStyle: stylesheet.listContentContainer,
-                      forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-                      contentMaxWidth,
-                    })}
+                    {streamViewport}
                   </ArenaRowLayoutProvider>
                 </UserMessageExpansionContext.Provider>
               </ToolCallExpansionContext.Provider>
