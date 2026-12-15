@@ -101,6 +101,10 @@ describe("passthrough CLI", () => {
     "--use-gl=egl",
     "--enable-wayland-ime",
     "--wayland-text-input-version=3",
+    "--password-store=basic",
+    "--gtk-version=4",
+    "--force-device-scale-factor=1.5",
+    "--use-angle=gl",
   ])("opens the app when a Chromium switch %s is passed", (flag) => {
     expect(
       parsePassthroughCliArgs({
@@ -119,6 +123,40 @@ describe("passthrough CLI", () => {
         forceCli: false,
       }),
     ).toEqual(["status"]);
+  });
+
+  it("opens the app for the Wayland launch command line", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/agent-duel", "--ozone-platform=wayland"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toBeNull();
+  });
+
+  it("does not filter CLI arguments after the command or --", () => {
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Agent Duel", "run", "--", "--disable-gpu causes a black screen"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["run", "--", "--disable-gpu causes a black screen"]);
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Agent Duel", "--ozone-platform=wayland", "run", "--use-gl=egl is broken"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["run", "--use-gl=egl is broken"]);
+    expect(
+      parsePassthroughCliArgs({
+        argv: ["/usr/bin/Agent Duel", "--", "--disable-gpu"],
+        isDefaultApp: false,
+        forceCli: false,
+      }),
+    ).toEqual(["--", "--disable-gpu"]);
   });
 
   it("ignores Electron remote debugging switches", () => {
