@@ -1821,7 +1821,8 @@ field. Each layer has its own file:
   other providers are idle. So a 429 or 503 from the provider a call went to gets one retry with
   that provider in `provider.ignore`, without Gemini signatures (`arena-service/src/provider-fallback.ts`).
   OpenRouter then holds the session on the provider that answered, so the side's later calls stay on it
-  and off the busy one. The engine's retry path takes any refusal after that.
+  and off the busy one. If OpenRouter reports that the account's data policy excludes every fallback,
+  the engine retries the original route with its usual backoff and retry limit.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers

@@ -1236,7 +1236,12 @@ describe("ArenaProxy", () => {
       [offline, offline],
       [
         { error: { message: "provider/hidden-model is down", type: "arena_network_unavailable_soon" } },
-        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        {
+          error: {
+            message: "The model service is temporarily unavailable. Try again shortly.",
+            type: "arena_upstream_error",
+          },
+        },
       ],
     ] as const) {
       const registry = new AssignmentRegistry()

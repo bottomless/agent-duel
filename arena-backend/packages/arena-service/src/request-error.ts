@@ -17,6 +17,8 @@ function json(value: string): unknown {
   }
 }
 
+export const providerUnavailableMessage = "The model service is temporarily unavailable. Try again shortly."
+
 export const conversationBlockedMessage = "The provider declined to continue this conversation."
 const conversationBlockedType = "arena_conversation_blocked"
 
