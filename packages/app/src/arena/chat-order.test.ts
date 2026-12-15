@@ -79,6 +79,17 @@ describe("orderArenaChat", () => {
     expect(orderArenaChat(items)).toBe(items);
   });
 
+  it("keeps the work above an answer that only a compaction follows", () => {
+    const compaction: StreamItem = {
+      kind: "compaction",
+      id: "compacted",
+      timestamp: new Date(0),
+      status: "completed",
+    };
+    const items = [user("u1"), call("read"), text("answer"), compaction];
+    expect(orderArenaChat(items)).toBe(items);
+  });
+
   it("puts reasoning written after an ended turn's last text above that text", () => {
     const items = [user("u1"), text("t1"), call("a"), text("t2"), thought("r"), user("u2")];
 
