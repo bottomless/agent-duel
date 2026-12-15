@@ -1060,13 +1060,15 @@ async function hostMetadataFingerprint(commonGitDir: string) {
     hash.update("\0")
   }
   // Every read is independent and the list is short, so they run together instead of one file
-  // at a time: a warm host claim touched each in turn on the startup path.
+  // at a time: a warm host claim touched each in turn on the startup path. packed-refs is the
+  // exception: it is read after the loose refs below, because git packs loose refs between the
+  // two reads — a packed-refs snapshot from before the pack would name refs the loose scan no
+  // longer sees, and the fingerprint would miss the change.
   const read = (path: string) => readFile(path).catch(() => undefined)
-  const [metadata, hooks, stash, packed] = await Promise.all([
+  const [metadata, hooks, stash] = await Promise.all([
     Promise.all(HOST_METADATA_FILES.map((name) => read(join(commonGitDir, name)))),
     readdir(join(commonGitDir, "hooks")).catch(() => [] as string[]),
     Promise.all([read(join(commonGitDir, "refs/stash")), read(join(commonGitDir, "logs/refs/stash"))]),
-    readFile(join(commonGitDir, "packed-refs"), "utf8").catch(() => ""),
   ] as const)
   HOST_METADATA_FILES.forEach((name, index) => {
     const data = metadata[index]
@@ -1094,6 +1096,7 @@ async function hostMetadataFingerprint(commonGitDir: string) {
     )
     for (const file of files) add(`${namespace}/${file.name}`, file.data)
   }
+  const packed = await readFile(join(commonGitDir, "packed-refs"), "utf8").catch(() => "")
   add(
     "packed-refs",
     packed
