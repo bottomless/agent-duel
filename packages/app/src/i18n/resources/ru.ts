@@ -224,6 +224,7 @@ export const ru: TranslationResources = {
     noChanges: "Нет изменений",
     retrying: "Повторная попытка…",
     retry: "Повторить",
+    waitingTerms: "Ожидание принятия условий",
     waitingSignIn: "Ожидание входа",
     waitingNetwork: "Ожидание сети",
     continuingLimit: "Продолжение после лимита ответа",

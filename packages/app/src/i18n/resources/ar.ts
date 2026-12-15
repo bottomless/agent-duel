@@ -220,6 +220,7 @@ export const ar: TranslationResources = {
     noChanges: "لا تغييرات",
     retrying: "جارٍ إعادة المحاولة…",
     retry: "إعادة المحاولة",
+    waitingTerms: "بانتظار قبول الشروط",
     waitingSignIn: "بانتظار تسجيل الدخول",
     waitingNetwork: "بانتظار الشبكة",
     continuingLimit: "متابعة بعد حد الاستجابة",

@@ -224,6 +224,7 @@ export const ko: TranslationResources = {
     noChanges: "변경 사항 없음",
     retrying: "다시 시도 중…",
     retry: "다시 시도",
+    waitingTerms: "약관 동의 대기 중",
     waitingSignIn: "로그인 대기 중",
     waitingNetwork: "네트워크 대기 중",
     continuingLimit: "응답 한도 이후 계속 진행 중",

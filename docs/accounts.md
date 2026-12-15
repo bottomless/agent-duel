@@ -363,7 +363,8 @@ clears the daemon's rejection and is forwarded again. Drafts live in the persist
 Other control-plane answers to an Arena request get their own RPC codes
 (`accounts/control-plane-outcomes.ts`). A 403 `terms_acceptance_required` becomes
 `account_terms_required` by the same counting, because terms hold for the whole account: the app
-reloads the account in place, and the terms show. A 403 `app_update_required` (this build is no
+reloads the account in place, and the terms show. During generation the contestant waits while
+the app opens the same terms dialog. Accepting lets the pending model request resume. A 403 `app_update_required` (this build is no
 longer supported) becomes `app_update_required`, counted the same way, with the control plane's
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries

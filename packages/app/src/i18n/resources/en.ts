@@ -219,6 +219,7 @@ export const en = {
     noChanges: "No changes",
     retrying: "Retrying…",
     retry: "Retry",
+    waitingTerms: "Waiting for terms acceptance",
     waitingSignIn: "Waiting for sign-in",
     waitingNetwork: "Waiting for network",
     continuingLimit: "Continuing after response limit",
