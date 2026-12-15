@@ -2,10 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   applyDictationTranscript,
   computeCanStartDictation,
-  resolveDictationPreviewText,
+  resolveDictationComposerView,
+  runDictationAwareSend,
+  runDictationButtonPress,
   type MessageInputEnterContext,
   resolveActiveSendBehavior,
-  resolveComposerSurfacePresentation,
   resolveComposerSurfaceText,
   resolveGlyphRailOffset,
   resolveMessageInputEnterAction,
@@ -42,22 +43,6 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
       }),
   };
 }
-
-describe("composer surface presentation", () => {
-  it("shows only the input when no overlay is active", () => {
-    expect(resolveComposerSurfacePresentation(false)).toEqual({
-      input: { opacity: 1, pointerEvents: "auto" },
-      overlay: { opacity: 0, pointerEvents: "none" },
-    });
-  });
-
-  it("shows only the overlay while the dictation overlay is up", () => {
-    expect(resolveComposerSurfacePresentation(true)).toEqual({
-      input: { opacity: 0, pointerEvents: "none" },
-      overlay: { opacity: 1, pointerEvents: "auto" },
-    });
-  });
-});
 
 describe("computeCanStartDictation", () => {
   it("returns false when socket is disconnected", () => {
@@ -568,41 +553,118 @@ describe("fullscreen glyph rail", () => {
   });
 });
 
-describe("resolveDictationPreviewText", () => {
-  it("shows the live partial only while recording", () => {
+describe("dictation in the composer", () => {
+  const recording = resolveDictationComposerView({
+    isRecording: true,
+    isProcessing: false,
+    status: "recording",
+    partialTranscript: "  hello \n world ",
+  });
+
+  function press(view: typeof recording) {
+    const calls: string[] = [];
+    runDictationButtonPress({
+      view,
+      start: () => void calls.push("start"),
+      insert: () => void calls.push("insert"),
+    });
+    return calls;
+  }
+
+  function send(view: typeof recording) {
+    const calls: string[] = [];
+    runDictationAwareSend({
+      view,
+      insertAndSend: () => void calls.push("insert and send"),
+      send: () => void calls.push("send draft"),
+    });
+    return calls;
+  }
+
+  it("keeps the composer normal when not dictating", () => {
     expect(
-      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "hello" }),
-    ).toBe("hello");
-    expect(
-      resolveDictationPreviewText({ isRecording: false, status: "idle", text: "hello" }),
+      resolveDictationComposerView({
+        isRecording: false,
+        isProcessing: false,
+        status: "idle",
+        partialTranscript: "stale",
+      }),
     ).toBeNull();
   });
 
-  it("hides the partial while paused", () => {
-    expect(
-      resolveDictationPreviewText({ isRecording: true, status: "paused", text: "hello" }),
-    ).toBeNull();
+  it("shows the whole live transcript, whitespace collapsed, without truncating it", () => {
+    expect(recording).toMatchObject({ phase: "recording", transcript: "hello world" });
+    const long = Array.from({ length: 200 }, (_, i) => `w${i}`).join(" ");
+    const view = resolveDictationComposerView({
+      isRecording: true,
+      isProcessing: false,
+      status: "recording",
+      partialTranscript: long,
+    });
+    expect(view?.transcript).toBe(long);
   });
 
-  it("collapses whitespace and returns null when empty", () => {
-    expect(
-      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "  a \n b  " }),
-    ).toBe("a b");
-    expect(
-      resolveDictationPreviewText({ isRecording: true, status: "recording", text: "   " }),
-    ).toBeNull();
+  it("keeps the transcript visible while paused", () => {
+    const view = resolveDictationComposerView({
+      isRecording: true,
+      isProcessing: false,
+      status: "paused",
+      partialTranscript: "so far",
+    });
+    expect(view).toMatchObject({ phase: "paused", transcript: "so far", canConfirm: true });
   });
 
-  it("keeps the newest words when the text is long", () => {
-    const text = `${"word ".repeat(80)}latest`;
-    const result = resolveDictationPreviewText({ isRecording: true, status: "recording", text });
-    expect(result).toBe(`…${"word ".repeat(26)}latest`);
+  it("starts on the first mic press and inserts on the second", () => {
+    expect(press(null)).toEqual(["start"]);
+    expect(press(recording)).toEqual(["insert"]);
   });
 
-  it("does not leave a stray space after the ellipsis when the window starts on a space", () => {
-    const text = `${"x".repeat(10)} ${"y".repeat(139)}`;
-    expect(resolveDictationPreviewText({ isRecording: true, status: "recording", text })).toBe(
-      `…${"y".repeat(139)}`,
-    );
+  it("inserts and sends from the send button while dictating, and sends the draft otherwise", () => {
+    expect(send(recording)).toEqual(["insert and send"]);
+    expect(send(null)).toEqual(["send draft"]);
+  });
+
+  it("cancels on Escape only while recording", () => {
+    const calls: string[] = [];
+    const actions = (isRecording: boolean) => ({
+      focusInput: () => undefined,
+      isDictationRecording: () => isRecording,
+      markTranscriptForSend: () => void calls.push("send transcript"),
+      confirmDictation: () => void calls.push("confirm"),
+      cancelDictation: () => void calls.push("cancel"),
+      startDictation: () => void calls.push("start"),
+    });
+    expect(runMessageInputKeyboardAction("dictation-cancel", actions(true))).toBe(true);
+    expect(runMessageInputKeyboardAction("dictation-cancel", actions(false))).toBe(false);
+    expect(calls).toEqual(["cancel"]);
+  });
+
+  it("holds the transcript text while processing and ignores mic and send", () => {
+    const view = resolveDictationComposerView({
+      isRecording: false,
+      isProcessing: true,
+      status: "recording",
+      partialTranscript: "almost done",
+    });
+    expect(view).toMatchObject({
+      phase: "processing",
+      transcript: "almost done",
+      canConfirm: false,
+      canRetry: false,
+    });
+    expect(press(view)).toEqual([]);
+    expect(send(view)).toEqual([]);
+  });
+
+  it("offers retry, not insert, after a failure", () => {
+    const view = resolveDictationComposerView({
+      isRecording: false,
+      isProcessing: false,
+      status: "failed",
+      partialTranscript: "",
+    });
+    expect(view).toMatchObject({ phase: "failed", canConfirm: false, canRetry: true });
+    expect(press(view)).toEqual([]);
+    expect(send(view)).toEqual([]);
   });
 });

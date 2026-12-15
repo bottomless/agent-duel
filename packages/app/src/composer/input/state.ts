@@ -14,32 +14,6 @@ export function resolveActiveSendBehavior(
   return sendBehavior === "queue" && hasPendingPermission ? "interrupt" : sendBehavior;
 }
 
-interface ComposerSurfaceState {
-  opacity: 0 | 1;
-  pointerEvents: "auto" | "none";
-}
-
-export interface ComposerSurfacePresentation {
-  input: ComposerSurfaceState;
-  overlay: ComposerSurfaceState;
-}
-
-const INPUT_PRESENTATION: ComposerSurfacePresentation = {
-  input: { opacity: 1, pointerEvents: "auto" },
-  overlay: { opacity: 0, pointerEvents: "none" },
-};
-
-const OVERLAY_PRESENTATION: ComposerSurfacePresentation = {
-  input: { opacity: 0, pointerEvents: "none" },
-  overlay: { opacity: 1, pointerEvents: "auto" },
-};
-
-export function resolveComposerSurfacePresentation(
-  showOverlay: boolean,
-): ComposerSurfacePresentation {
-  return showOverlay ? OVERLAY_PRESENTATION : INPUT_PRESENTATION;
-}
-
 interface SendActionContext {
   defaultSendBehavior: SendBehavior;
   isAgentRunning: boolean;
@@ -236,30 +210,74 @@ export function resolveRetainedSelection(
   return { start, end };
 }
 
-const DICTATION_PREVIEW_MAX_CHARS = 140;
+export type DictationComposerPhase = "recording" | "paused" | "processing" | "failed";
 
-interface DictationPreviewInput {
-  isRecording: boolean;
-  status: DictationStatus;
-  text: string;
+export interface DictationComposerView {
+  phase: DictationComposerPhase;
+  /** Live words, shown muted and read-only after the draft until the user confirms. */
+  transcript: string;
+  /** Whether the Send button inserts and sends the transcript. */
+  canConfirm: boolean;
+  canRetry: boolean;
 }
 
 /**
- * Text shown (read-only, never in the editable draft) while dictating, so the
- * user can see what is being heard. Keeps the newest words when it is long.
+ * What the composer shows while dictating: null when it behaves normally. The draft
+ * itself is never touched; the transcript only joins it on insert.
  */
-export function resolveDictationPreviewText(input: DictationPreviewInput): string | null {
-  if (!input.isRecording || input.status === "paused") {
+export function resolveDictationComposerView(input: {
+  isRecording: boolean;
+  isProcessing: boolean;
+  status: DictationStatus;
+  partialTranscript: string;
+}): DictationComposerView | null {
+  const failed = input.status === "failed";
+  if (!input.isRecording && !input.isProcessing && !failed) {
     return null;
   }
-  const collapsed = input.text.replace(/\s+/g, " ").trim();
-  if (!collapsed) {
-    return null;
+  let phase: DictationComposerPhase = "recording";
+  if (failed) phase = "failed";
+  else if (input.isProcessing) phase = "processing";
+  else if (input.status === "paused") phase = "paused";
+  return {
+    phase,
+    transcript: input.partialTranscript.replace(/\s+/g, " ").trim(),
+    canConfirm: phase === "recording" || phase === "paused",
+    canRetry: phase === "failed",
+  };
+}
+
+interface DictationPressContext {
+  view: DictationComposerView | null;
+  start: () => void | Promise<void>;
+  /** Stops recording and inserts the transcript without sending. */
+  insert: () => void | Promise<void>;
+}
+
+/** The mic button: starts, or while recording stops and inserts. Inert while busy or failed. */
+export function runDictationButtonPress(ctx: DictationPressContext): void {
+  if (!ctx.view) {
+    void ctx.start();
+    return;
   }
-  if (collapsed.length <= DICTATION_PREVIEW_MAX_CHARS) {
-    return collapsed;
+  if (ctx.view.canConfirm) {
+    void ctx.insert();
   }
-  const tail = collapsed.slice(-DICTATION_PREVIEW_MAX_CHARS);
-  const firstSpace = tail.indexOf(" ");
-  return `…${firstSpace >= 0 ? tail.slice(firstSpace + 1) : tail}`;
+}
+
+interface DictationSendContext {
+  view: DictationComposerView | null;
+  insertAndSend: () => void | Promise<void>;
+  send: () => void;
+}
+
+/** The send button: while dictating it inserts the transcript and sends; otherwise a normal send. */
+export function runDictationAwareSend(ctx: DictationSendContext): void {
+  if (!ctx.view) {
+    ctx.send();
+    return;
+  }
+  if (ctx.view.canConfirm) {
+    void ctx.insertAndSend();
+  }
 }

@@ -2,12 +2,12 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { useMemo } from "react";
 import { View, Text, Pressable } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
-import { X, ArrowUp, RefreshCcw, Check, Mic, Pencil } from "lucide-react-native";
+import { X, ArrowUp, RefreshCcw, Check, Mic } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import { VolumeMeter } from "./volume-meter";
 import { isWeb } from "@/constants/platform";
-import { FOOTER_HEIGHT } from "@/constants/layout";
 import type { DictationStatus } from "@/hooks/use-dictation";
+import type { DictationComposerView } from "@/composer/input/state";
 
 interface DictationControlsProps {
   volume: number;
@@ -138,148 +138,81 @@ export function DictationControls({
 }
 
 /**
- * Full-width overlay variant for the agent input footer.
- * Uses blue background with white icons.
+ * Dictation state shown inside the composer, under the draft. The live transcript is
+ * muted and read-only; it wraps and grows like a message so the whole sentence can be
+ * checked before it is inserted. Processing, paused and failed states keep to the
+ * same place, and a failure offers retry or discard.
  */
-export function DictationOverlay({
-  volume,
-  duration,
-  isRecording,
-  isProcessing,
-  status,
+export function DictationComposerPanel({
+  view,
   errorText,
-  previewText,
-  onCancel,
-  onAccept,
-  onAcceptAndSend,
   onRetry,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
+}: {
+  view: Pick<DictationComposerView, "phase" | "transcript" | "canRetry">;
   errorText?: string;
-  previewText: string | null;
+  onRetry?: () => void;
+  onDiscard?: () => void;
 }) {
+  const { phase, transcript } = view;
   const { theme } = useUnistyles();
   const { t } = useTranslation();
-  const isFailed = status === "failed";
-  const showActiveState = isRecording || isProcessing || isFailed;
-  const actionsDisabled = isProcessing;
-  const handleCancel = isFailed && onDiscard ? onDiscard : onCancel;
 
-  const containerStyle = useMemo(
-    () => [overlayStyles.container, { backgroundColor: theme.colors.accent }],
-    [theme.colors.accent],
-  );
-  const overlayCancelButtonStyle = useMemo(
-    () => [
-      overlayStyles.cancelButton,
-      actionsDisabled && !isFailed && overlayStyles.buttonDisabled,
-    ],
-    [actionsDisabled, isFailed],
-  );
-  const overlayTimerTextStyle = useMemo(
-    () => [overlayStyles.timerText, { color: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayTranscriptTextStyle = useMemo(
-    () => [overlayStyles.transcriptText, { color: theme.colors.accentForeground, opacity: 0.95 }],
-    [theme.colors.accentForeground],
-  );
-  const overlayRetryButtonStyle = useMemo(
-    () => [overlayStyles.actionButton, { backgroundColor: theme.colors.accentForeground }],
-    [theme.colors.accentForeground],
-  );
-  const overlayConfirmButtonStyle = overlayRetryButtonStyle;
-
-  const showPreviewSlot = isRecording && status !== "paused" && !isFailed && !isProcessing;
-
-  if (!showActiveState) {
-    return null;
-  }
+  let statusText: string | null = null;
+  if (phase === "paused") statusText = t("message.dictation.paused");
+  else if (phase === "processing") statusText = t("message.dictation.processing");
+  else if (phase === "failed") {
+    statusText = errorText
+      ? t("message.dictation.failed", { error: errorText })
+      : t("message.dictation.failedRetry");
+  } else if (!transcript) statusText = t("message.dictation.listening");
 
   return (
-    <View style={containerStyle}>
-      <Pressable
-        onPress={handleCancel}
-        disabled={actionsDisabled && !isFailed}
-        accessibilityRole="button"
-        accessibilityLabel={t("message.dictation.cancel")}
-        style={overlayCancelButtonStyle}
-      >
-        <X size={theme.iconSize.lg} color={theme.colors.accentForeground} strokeWidth={2.5} />
-      </Pressable>
-
-      <View style={overlayStyles.centerContainer}>
-        <View style={overlayStyles.meterRow}>
-          <VolumeMeter
-            volume={volume}
-            isMuted={false}
-            isSpeaking={false}
-            orientation="horizontal"
-            variant="compact"
-            color={theme.colors.accentForeground}
-          />
-          <Text style={overlayTimerTextStyle}>{formatDuration(duration)}</Text>
+    <View style={panelStyles.container} testID="composer-dictation-panel">
+      {transcript ? (
+        <Text style={panelStyles.transcript} testID="composer-dictation-transcript">
+          {transcript}
+        </Text>
+      ) : null}
+      {statusText ? (
+        <View style={panelStyles.statusRow}>
+          {phase === "processing" ? (
+            <LoadingSpinner size="small" color={theme.colors.foregroundMuted} />
+          ) : null}
+          <Text
+            style={panelStyles.statusText}
+            accessibilityRole={phase === "failed" ? "alert" : undefined}
+            accessibilityLiveRegion="polite"
+            testID="composer-dictation-status"
+          >
+            {statusText}
+          </Text>
         </View>
-        {showPreviewSlot ? (
-          <Text style={overlayStyles.previewSlot}>
-            <Text style={overlayStyles.previewText}>{previewText}</Text>
-          </Text>
-        ) : null}
-        {status === "paused" ? (
-          <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
-            {t("message.dictation.paused")}
-          </Text>
-        ) : null}
-        {isFailed ? (
-          <Text numberOfLines={2} style={overlayTranscriptTextStyle}>
-            {errorText
-              ? t("message.dictation.failed", { error: errorText })
-              : t("message.dictation.failedRetry")}
-          </Text>
-        ) : null}
-      </View>
-
-      <View style={overlayStyles.actionButtonsContainer}>
-        {actionsDisabled ? (
-          <View style={overlayStyles.loadingContainer}>
-            <LoadingSpinner size="small" color={theme.colors.accentForeground} />
-          </View>
-        ) : null}
-        {!actionsDisabled && isFailed ? (
+      ) : null}
+      {view.canRetry ? (
+        <View style={panelStyles.statusRow}>
           <Pressable
             onPress={onRetry}
             accessibilityRole="button"
             accessibilityLabel={t("message.dictation.retry")}
-            style={overlayRetryButtonStyle}
+            style={panelStyles.actionButton}
+            testID="composer-dictation-retry"
           >
-            <RefreshCcw size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
+            <RefreshCcw size={theme.iconSize.sm} color={theme.colors.foreground} />
+            <Text style={panelStyles.actionText}>{t("message.dictation.retry")}</Text>
           </Pressable>
-        ) : null}
-        {!actionsDisabled && !isFailed ? (
-          <>
-            <Pressable
-              onPress={onAccept}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insert")}
-              style={[overlayStyles.actionButton, OVERLAY_ACCEPT_BUTTON_BG]}
-            >
-              <Pencil
-                size={theme.iconSize.lg}
-                color={theme.colors.accentForeground}
-                strokeWidth={2.5}
-              />
-            </Pressable>
-            <Pressable
-              onPress={onAcceptAndSend}
-              accessibilityRole="button"
-              accessibilityLabel={t("message.dictation.insertAndSend")}
-              style={overlayConfirmButtonStyle}
-            >
-              <ArrowUp size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
-            </Pressable>
-          </>
-        ) : null}
-      </View>
+          <Pressable
+            onPress={onDiscard}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.cancel")}
+            style={panelStyles.actionButton}
+            testID="composer-dictation-discard"
+          >
+            <X size={theme.iconSize.sm} color={theme.colors.foreground} />
+            <Text style={panelStyles.actionText}>{t("message.dictation.cancel")}</Text>
+          </Pressable>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -351,103 +284,40 @@ const styles = StyleSheet.create((theme) => ({
   },
 }));
 
-const OVERLAY_BUTTON_SIZE = 44;
-const PREVIEW_LINE_HEIGHT = 16;
-const OVERLAY_VERTICAL_PADDING = (FOOTER_HEIGHT - OVERLAY_BUTTON_SIZE) / 2;
-
-const overlayStyles = StyleSheet.create((theme) => ({
+const panelStyles = StyleSheet.create((theme) => ({
   container: {
-    flexDirection: "row",
-    alignItems: "center",
-    width: "100%",
-    borderRadius: theme.borderRadius["2xl"],
-    justifyContent: "space-between",
-    paddingHorizontal: theme.spacing[4],
-    paddingVertical: OVERLAY_VERTICAL_PADDING,
-    height: FOOTER_HEIGHT,
-  },
-  cancelButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: "rgba(0, 0, 0, 0.15)",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  centerContainer: {
-    flex: 1,
-    flexDirection: "column",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[1],
-  },
-  meterRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: theme.spacing[4],
-  },
-  timerText: {
-    fontSize: theme.fontSize.lg,
-    fontWeight: theme.fontWeight.semibold,
-    fontVariant: ["tabular-nums"],
-  },
-  transcriptText: {
-    fontSize: theme.fontSize.base,
-    fontWeight: theme.fontWeight.normal,
-    textAlign: "center",
-    paddingHorizontal: theme.spacing[2],
-    opacity: 0.9,
-  },
-  // Fixed-height slot so the meter does not move when the first partial arrives.
-  // The line never wraps; it is end-aligned inside a clipping box so overflow is
-  // cut from the start and the newest words stay visible (React Native Web has no
-  // head ellipsis). The slot is a Text so it gets the same dir="auto" as the line:
-  // flex-end then follows the text's own direction, and right-to-left transcripts
-  // (Arabic, Hebrew, Persian) keep their newest words visible too. A Text defaults
-  // to inline/row, hence the explicit column flex.
-  // While it fits, it fills the slot and is centered under the meter.
-  previewSlot: {
-    display: "flex",
-    flexDirection: "column",
-    alignSelf: "stretch",
-    height: PREVIEW_LINE_HEIGHT,
-    overflow: "hidden",
-    alignItems: "flex-end",
-    justifyContent: "center",
-  },
-  previewText: {
-    color: theme.colors.accentForeground,
-    fontSize: theme.fontSize.sm,
-    lineHeight: PREVIEW_LINE_HEIGHT,
-    fontWeight: theme.fontWeight.normal,
-    textAlign: "center",
-    minWidth: "100%",
-    flexShrink: 0,
-    opacity: 0.7,
-    ...(isWeb ? { whiteSpace: "pre" as const } : null),
-  },
-  actionButtonsContainer: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: theme.spacing[2],
   },
+  transcript: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.normal,
+    ...(isWeb ? { whiteSpace: "pre-wrap" as const, overflowWrap: "anywhere" as const } : null),
+  },
+  statusRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
+  },
+  statusText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.normal,
+  },
   actionButton: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    borderRadius: theme.borderRadius.full,
+    flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
   },
-  buttonDisabled: {
-    opacity: 0.5,
-  },
-  loadingContainer: {
-    width: OVERLAY_BUTTON_SIZE,
-    height: OVERLAY_BUTTON_SIZE,
-    alignItems: "center",
-    justifyContent: "center",
+  actionText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
 }));
-
-const OVERLAY_ACCEPT_BUTTON_BG = { backgroundColor: "rgba(255, 255, 255, 0.25)" };

@@ -1,8 +1,8 @@
-import React, { act } from "react";
+import React, { act, useMemo } from "react";
 import { createRoot } from "react-dom/client";
-import { within } from "@testing-library/dom";
+import { fireEvent, within } from "@testing-library/dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { DictationOverlay } from "./dictation-controls";
+import { DictationComposerPanel } from "./dictation-controls";
 
 // App sources compile against the classic JSX runtime, which expects React on the global.
 beforeEach(() => vi.stubGlobal("React", React));
@@ -13,95 +13,83 @@ afterEach(() => {
   for (const unmount of unmounts.splice(0)) unmount();
 });
 
-const noop = () => {};
+interface PanelProps {
+  phase: "recording" | "paused" | "processing" | "failed";
+  transcript: string;
+  errorText?: string;
+  onRetry?: () => void;
+  onDiscard?: () => void;
+}
 
-function renderOverlay(previewText: string | null) {
+function Panel({ phase, transcript, ...rest }: PanelProps) {
+  const view = useMemo(
+    () => ({ phase, transcript, canRetry: phase === "failed" }),
+    [phase, transcript],
+  );
+  return <DictationComposerPanel view={view} {...rest} />;
+}
+
+function renderPanel(props: PanelProps) {
   const container = document.createElement("div");
-  container.style.width = "500px";
+  container.style.width = "320px";
   document.body.appendChild(container);
   const root = createRoot(container);
   unmounts.push(() => {
     act(() => root.unmount());
     container.remove();
   });
-  const setPreviewText = (text: string | null) =>
-    act(() =>
-      root.render(
-        <DictationOverlay
-          volume={0.2}
-          duration={3}
-          isRecording
-          isProcessing={false}
-          status="recording"
-          previewText={text}
-          onCancel={noop}
-          onAccept={noop}
-          onAcceptAndSend={noop}
-        />,
-      ),
-    );
-  setPreviewText(previewText);
-  return { container, setPreviewText };
+  act(() => root.render(<Panel {...props} />));
+  return container;
 }
 
-/** Box of the rendered glyphs, not of the element that holds them. */
-function inkRect(element: HTMLElement): DOMRect {
-  const range = document.createRange();
-  range.selectNodeContents(element);
-  return range.getBoundingClientRect();
-}
+it("wraps a long transcript and grows with it so the whole sentence stays visible", () => {
+  const short = renderPanel({ phase: "recording", transcript: "hello" });
+  const shortHeight = within(short).getByTestId("composer-dictation-transcript").offsetHeight;
 
-function horizontalCenter(rect: DOMRect): number {
-  return rect.left + rect.width / 2;
-}
-
-it("shows the live partial while recording and keeps the newest words visible", () => {
-  const { container } = renderOverlay(`${"word ".repeat(60)}latest`);
-  const line = within(container).getByText(/latest$/);
-  const slot = line.parentElement as HTMLElement;
-  expect(getComputedStyle(slot).overflow).toBe("hidden");
-  expect(getComputedStyle(line).whiteSpace).toBe("pre");
-  const lineRect = line.getBoundingClientRect();
-  const slotRect = slot.getBoundingClientRect();
-  expect(lineRect.width).toBeGreaterThan(slotRect.width);
-  expect(Math.round(lineRect.right)).toBeLessThanOrEqual(Math.round(slotRect.right));
+  const long = renderPanel({
+    phase: "recording",
+    transcript: `${"word ".repeat(80)}latest`,
+  });
+  const line = within(long).getByTestId("composer-dictation-transcript");
+  expect(getComputedStyle(line).whiteSpace).toBe("pre-wrap");
+  expect(line.offsetHeight).toBeGreaterThan(shortHeight * 2);
+  expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+  expect(line.textContent).toMatch(/latest$/);
 });
 
-it("keeps the meter in place when the first partial arrives", () => {
-  const { container, setPreviewText } = renderOverlay(null);
-  const timerTop = within(container).getByText("00:03").getBoundingClientRect().top;
-
-  setPreviewText("hello");
-
-  expect(within(container).getByText("00:03").getBoundingClientRect().top).toBe(timerTop);
-  const pill = container.firstElementChild as HTMLElement;
-  expect(within(container).getByText("hello").getBoundingClientRect().bottom).toBeLessThanOrEqual(
-    pill.getBoundingClientRect().bottom,
+it("wraps right-to-left text without clipping its end", () => {
+  const container = renderPanel({
+    phase: "recording",
+    transcript: `${"كلمة ".repeat(60)}أخيرة`,
+  });
+  const line = within(container).getByTestId("composer-dictation-transcript");
+  expect(line.scrollWidth).toBeLessThanOrEqual(line.clientWidth);
+  expect(line.getBoundingClientRect().right).toBeLessThanOrEqual(
+    container.getBoundingClientRect().right,
   );
 });
 
-it("centers a short partial under the meter", () => {
-  const { container } = renderOverlay("hello");
-  const meterRow = within(container).getByText("00:03").parentElement as HTMLElement;
-  const text = inkRect(within(container).getByText("hello"));
-  expect(horizontalCenter(text)).toBeCloseTo(horizontalCenter(meterRow.getBoundingClientRect()), 0);
+it("keeps retry and discard inside the panel after a failure", () => {
+  const onRetry = vi.fn();
+  const onDiscard = vi.fn();
+  const container = renderPanel({
+    phase: "failed",
+    transcript: "",
+    errorText: "network down",
+    onRetry,
+    onDiscard,
+  });
+  expect(within(container).getByTestId("composer-dictation-status")).toBeTruthy();
+  fireEvent.click(within(container).getByTestId("composer-dictation-retry"));
+  fireEvent.click(within(container).getByTestId("composer-dictation-discard"));
+  expect(onRetry).toHaveBeenCalledTimes(1);
+  expect(onDiscard).toHaveBeenCalledTimes(1);
 });
 
-it.each([
-  ["English", `${"word ".repeat(60)}latest`, /latest$/, "latest"],
-  ["Arabic", `${"كلمة ".repeat(60)}أخيرة`, /أخيرة$/, "أخيرة"],
-])("keeps the last word of a long %s line inside the slot", (_name, text, pattern, lastWord) => {
-  const { container } = renderOverlay(text);
-  const line = within(container).getByText(pattern);
-  const slot = line.parentElement as HTMLElement;
-  const textNode = line.firstChild as Text;
-  const start = textNode.data.lastIndexOf(lastWord);
-  const range = document.createRange();
-  range.setStart(textNode, start);
-  range.setEnd(textNode, start + lastWord.length);
-  const word = range.getBoundingClientRect();
-  const slotRect = slot.getBoundingClientRect();
-  expect(word.width).toBeGreaterThan(0);
-  expect(Math.round(word.left)).toBeGreaterThanOrEqual(Math.round(slotRect.left));
-  expect(Math.round(word.right)).toBeLessThanOrEqual(Math.round(slotRect.right));
+it("offers no retry while recording or processing", () => {
+  for (const phase of ["recording", "paused", "processing"] as const) {
+    const container = renderPanel({ phase, transcript: "so far" });
+    expect(within(container).queryByTestId("composer-dictation-retry")).toBeNull();
+    expect(within(container).queryByTestId("composer-dictation-discard")).toBeNull();
+  }
 });

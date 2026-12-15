@@ -992,6 +992,8 @@ export const ptBR: TranslationResources = {
       insertAndSend: "Inserir transcrição e enviar",
       failed: "Falha no ditado: {{error}}",
       failedRetry: "Falha no ditado. Toque para tentar novamente.",
+      listening: "Ouvindo…",
+      processing: "Transcrevendo…",
     },
     question: {
       responseFailed: "Não foi possível enviar sua resposta. Tente novamente.",
