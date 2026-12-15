@@ -4410,7 +4410,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
    * A battle whose winner rewrites the first line of `shared.txt` and adds `winner.txt`, applied and
    * cut off. `during` is what the developer did in the checkout while the battle ran.
    */
-  const cutOffApply = (during: (root: string) => Effect.Effect<unknown>) =>
+  const cutOffApply = (during: (root: string) => Effect.Effect<unknown>, winnerCommits = false) =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
       const candidate = yield* scopedTmpdir()
@@ -4423,6 +4423,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
       yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate.path}'`).pipe(Effect.ignore))
       yield* write(`${candidate.path}/shared.txt`, tenLines("1 winner", "10"))
       yield* write(`${candidate.path}/winner.txt`, "winner\n")
+      if (winnerCommits) yield* sh(candidate.path, "git add -A && git commit -q -m winner")
       const result = yield* finalize({
         worktree: candidate.path,
         baseSHA: frozenHead,
@@ -4440,6 +4441,7 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
         finalIndexTree: result.finalIndexTree,
         safetyRef,
         retainSafetyRef: true,
+        ...(winnerCommits ? { checkoutAction: { action: "agent" as const, agent: result.agentCommit! } } : {}),
       })
       expect(promoted.conflicts).toEqual([])
       expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
@@ -4516,6 +4518,62 @@ describe("ArenaGit restore of a cut-off apply the developer worked in since", ()
       expect(yield* refs(root)).toContain(safetyRef)
     }),
   )
+
+  // Their own file, which the apply left alone: the newer copy replaces the one in the snapshot.
+  for (const recorded of [true, false]) {
+    it.live(
+      `keeps a newer copy of a file of the developer's that the apply left alone (applied state ${recorded ? "recorded" : "not recorded"})`,
+      () =>
+        Effect.gen(function* () {
+          const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
+          if (!recorded) yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+          yield* write(`${root}/notes.txt`, "notes, more since\n")
+          expect(yield* restore()).toBe(true)
+          expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+          expect(yield* read(`${root}/shared.txt`)).toBe(tenLines("1", "10"))
+          expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+          expect(yield* refs(root)).toBe("")
+        }),
+    )
+  }
+
+  // A restore that stops after its reset leaves the checkout without the snapshot's files, so a
+  // file written since is not known to be a newer copy of the one the snapshot holds.
+  it.live("refuses a file of the developer's written again after a restore stopped halfway", () =>
+    Effect.gen(function* () {
+      const { root, restore } = yield* cutOffApply((root) => write(`${root}/notes.txt`, "notes\n"))
+      yield* sh(root, `git update-ref ${safetyRef}-restoring ${safetyRef} && git reset -q --hard ${safetyRef}^`)
+      yield* sh(root, "git clean -fdq")
+      yield* write(`${root}/notes.txt`, "notes, from memory\n")
+      const refused = yield* restore().pipe(Effect.flip)
+      expect(refused.message).toContain("notes.txt")
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, from memory\n")
+      // Moved away, as the message asks: the snapshot's copy comes back and the marker goes.
+      yield* Effect.promise(() => fs.rename(`${root}/notes.txt`, `${root}/../notes-from-memory.txt`))
+      expect(yield* restore()).toBe(true)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes\n")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // The apply moves HEAD to the winner's commit. That is the apply's doing, not the developer's, so a
+  // caller that leaves a moved checkout alone still gets this one put back.
+  for (const recorded of [true, false]) {
+    it.live(
+      `puts back a checkout whose HEAD the apply itself moved (applied state ${recorded ? "recorded" : "not recorded"})`,
+      () =>
+        Effect.gen(function* () {
+          const { root, before, restore } = yield* cutOffApply(() => Effect.void, true)
+          expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(before.head)
+          if (!recorded) yield* sh(root, `git update-ref -d ${safetyRef}-applied`)
+          expect(yield* restore({ leaveMoved: true })).toBe(true)
+          expect(yield* sh(root, "git rev-parse HEAD")).toBe(before.head)
+          expect(yield* Effect.promise(() => fs.exists(`${root}/winner.txt`))).toBe(false)
+          expect(yield* sh(root, "git status --short")).toBe("")
+          expect(yield* refs(root)).toBe("")
+        }),
+    )
+  }
 
   // Each kept file was one more argument to a `git ls-tree`, and the operating system refuses a
   // command line that long (about 1 MB on macOS, 32,767 characters on Windows).

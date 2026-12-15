@@ -4417,6 +4417,10 @@ const targetWrittenRef = (safetyRef: string) => `${safetyRef}-target-written`
 const appliedStateRef = (safetyRef: string) => `${safetyRef}-applied`
 // The developer's edits since a cut-off apply, held while the snapshot is put back.
 const laterEditsRef = (safetyRef: string) => `${safetyRef}-later-edits`
+// Set when a restore starts to change the checkout. Its reset takes the snapshot's content out until
+// the snapshot is back, so after a stop there a file may differ from the snapshot without the
+// developer having changed it.
+const restoreStartedRef = (safetyRef: string) => `${safetyRef}-restoring`
 
 /** Promote real contestant commits, preserving their OIDs when the frozen branch is unchanged. */
 export const applyPromotionState = Effect.fn("ArenaGit.applyPromotionState")(function* (input: {
@@ -4890,6 +4894,7 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       targetExistingRef(input.safetyRef),
       targetWrittenRef(input.safetyRef),
       appliedStateRef(input.safetyRef),
+      restoreStartedRef(input.safetyRef),
     ])
   }
   return { resultingHead, conflicts, publicConflicts, atRisk: [], safetyRef: input.safetyRef } satisfies PromoteWinnerStateResult
@@ -5552,6 +5557,7 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     yield* deleteRefs(git, root, "delete_winner_branch_marker", [
       promotionBranchMarkerRef(input.safetyRef),
       appliedStateRef(input.safetyRef),
+      restoreStartedRef(input.safetyRef),
     ])
     return
   }
@@ -5563,6 +5569,7 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
     appliedStateRef(input.safetyRef),
+    restoreStartedRef(input.safetyRef),
   ])
 })
 
@@ -5635,6 +5642,12 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
     return yield* Effect.fail(new OperationError("inspect_target_branch_marker", "Failed to inspect existing-branch recovery state"))
   }
   const movedExistingBranch = existingMarker.exitCode === 0
+  const markStarted = run(git, root, "mark_restore_started", [
+    "update-ref",
+    "--no-deref",
+    restoreStartedRef(input.safetyRef),
+    input.safetyRef,
+  ])
   if (movedExistingBranch && !input.targetBranch) {
     return yield* Effect.fail(new OperationError("restore_target_branch", "Existing-branch recovery is missing its target branch"))
   }
@@ -5654,11 +5667,13 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
         new OperationError("restore_target_branch", `The target branch ${input.targetBranch} moved during recovery`),
       )
     }
+    yield* markStarted
     yield* run(git, root, "detach_from_target_branch", ["checkout", "--detach", "--force", currentTip])
     if (currentTip !== savedTip) {
       yield* run(git, root, "restore_target_branch_tip", ["update-ref", targetRef, savedTip, currentTip])
     }
   }
+  yield* markStarted
   yield* run(git, root, "reset_failed_promotion", ["reset", "--hard", originalHead])
   yield* run(git, root, "clean_failed_promotion", ["clean", "-fd", "--", "."])
   if (createdTargetBranch || movedExistingBranch) {
@@ -5713,6 +5728,7 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
     appliedStateRef(input.safetyRef),
+    restoreStartedRef(input.safetyRef),
     ...(input.laterEdits ? [laterEditsRef(input.safetyRef)] : []),
   ])
   return true
@@ -5723,7 +5739,8 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
  * A file is theirs when it holds none of what the snapshot, the commit the apply started from, the
  * staged snapshot (a restore stopped halfway leaves it) or the apply itself put there, and it is kept
  * as they left it. One they had also changed before the apply fails the restore before anything is
- * put back, since keeping either version would lose the other.
+ * put back when the apply changed it too, or an earlier restore stopped halfway, since keeping either
+ * version would then lose the other.
  */
 export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recoverFailedPromotionKeepingLaterEdits")(
   function* (
@@ -5732,7 +5749,8 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
       readonly resultCommit?: string
       /**
        * Leave the checkout as it is when its HEAD is neither where the apply started nor where the apply
-       * put it: the developer committed or switched branch since, and the reset would rewind that.
+       * put it: the developer committed or switched branch since, and the reset would rewind that. It
+       * needs the recorded applied state, which says where the apply put HEAD.
        */
       readonly leaveMoved?: boolean
     },
@@ -5747,9 +5765,11 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
     // No snapshot: nothing to put back, and the restore reports a ref it cannot read.
     if (!started) return yield* recoverFailedPromotion(input)
     const applied = yield* revision(appliedStateRef(input.safetyRef))
-    if (input.leaveMoved) {
+    // Only the recorded state says where the apply put HEAD. Without it the restore goes by its own
+    // checks, as it did before.
+    if (input.leaveMoved && applied) {
       const head = yield* read(git, root, "read_later_edits_head", ["rev-parse", "--verify", "HEAD"])
-      if (head !== started && head !== (applied && (yield* revision(`${applied}^`)))) return false
+      if (head !== started && head !== (yield* revision(`${applied}^`))) return false
     }
     const held = laterEditsRef(input.safetyRef)
     const heldTree = yield* revision(`${held}^{tree}`)
@@ -5778,7 +5798,15 @@ export const recoverFailedPromotionKeepingLaterEdits = Effect.fn("ArenaGit.recov
     }
     if (later.size === 0 && !heldTree) return yield* recoverFailedPromotion(input)
     const snapshot = yield* differing(started, input.safetyRef)
-    const both = [...later.keys()].filter((path) => snapshot.has(path))
+    // A file of theirs the apply left alone is only a newer copy of the one in the snapshot, unless a
+    // restore stopped halfway and took the snapshot's copy away first. Without a recorded applied
+    // state, the winner's own changes stand in for what the apply changed.
+    const changed = (yield* revision(restoreStartedRef(input.safetyRef)))
+      ? undefined
+      : applied
+        ? yield* differing(input.safetyRef, applied)
+        : wrote && (yield* differing(started, wrote))
+    const both = [...later.keys()].filter((path) => snapshot.has(path) && (!changed || changed.has(path)))
     if (both.length > 0) {
       return yield* Effect.fail(
         new OperationError(

@@ -1062,9 +1062,12 @@ test("archive that puts back a cut-off apply keeps what the developer changed si
 }, 60_000)
 
 // Keeping the developer's later version of a file they had also changed before the apply would lose
-// the snapshot's, and putting the snapshot's back would lose theirs, so nothing is put back.
+// the snapshot's, and putting the snapshot's back would lose theirs, so nothing is put back. The
+// seed's checkout has lost `notes.txt`, which the apply never touched: a restore that stopped
+// after its reset leaves that, and its marker.
 test("archive of a cut-off apply fails and changes nothing when a file changed both before it and after", async () => {
-  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root) => {
+  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root, safetyRef) => {
+    await $`git update-ref ${safetyRef}-restoring ${safetyRef}`.cwd(root).quiet()
     await writeFile(path.join(root, "notes.txt"), "notes written again after\n")
     await writeFile(path.join(root, "later.txt"), "new after\n")
   })
@@ -1136,7 +1139,15 @@ test("archive keeps edits made since a try held older ones", async () => {
 // takes the chat and leaves the checkout, with the snapshot still under its ref.
 test("archive leaves a cut-off apply's checkout as it is once the developer has committed in it", async () => {
   let tip = ""
-  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root) => {
+  const { root, archived, status, safetyKept, cleanup } = await archiveAfterFailedRecovery(async (root, safetyRef) => {
+    // What the apply records before it writes: the snapshot's files with the winner's, on the commit
+    // it ends on. It is how the restore tells the commit below from one the apply made.
+    const inApplied = { ...process.env, GIT_INDEX_FILE: path.join(root, ".git", "applied-index") }
+    await $`git read-tree ${safetyRef}`.cwd(root).env(inApplied).quiet()
+    await $`git add winner.txt`.cwd(root).env(inApplied).quiet()
+    const tree = (await $`git write-tree`.cwd(root).env(inApplied).text()).trim()
+    const applied = (await $`git commit-tree ${tree} -p HEAD -m applied`.cwd(root).text()).trim()
+    await $`git update-ref ${safetyRef}-applied ${applied}`.cwd(root).quiet()
     await writeFile(path.join(root, "app.txt"), "app, committed after\n")
     await $`git commit -am "developer: after the cut-off"`.cwd(root).quiet()
     tip = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
