@@ -109,10 +109,14 @@ for the base and is skipped with it, and a control plane that does not name its 
   (`kondo-rules.ts`), identify ignored dependency and build directories from frozen project
   markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
   candidates when detection fails.
-- **`environment`**, one per battle: OS, CPU, detected tool versions and the variable names (never
-  values) of staged dotenv files, as gzip-compressed JSON. It is taken in the same gated step as
-  `inputs` but kept apart, so a failed copy or an `inputs` upload that never fits cannot lose it.
-  Historical recovery has no machine record.
+- **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
+  and language; the names (never values) of staged dotenv variables and of the variables
+  contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
+  from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
+  containers and service programs already running (`services.ts`), asking only a Docker that is
+  up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
+  `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
+  side's capture also lists containers created since the battle began.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
