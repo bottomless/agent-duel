@@ -11858,7 +11858,7 @@ export const layer: Layer.Layer<
                 return
               }
               const safetyRef = `${refRoot(turn)}/public-safety`
-              yield* withRepositoryMutation(
+              const changedSince = yield* withRepositoryMutation(
                 chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
                 withGit(
                   recoverFailedPromotion({
@@ -11869,7 +11869,33 @@ export const layer: Layer.Layer<
                     ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
                   }),
                 ),
-              ).pipe(Effect.mapError(error))
+              ).pipe(
+                Effect.as(undefined),
+                Effect.catch((cause) =>
+                  cause instanceof PublicEditsAtRiskError ? Effect.succeed(cause) : Effect.fail(cause),
+                ),
+                Effect.mapError(error),
+              )
+              if (changedSince) {
+                // Something the apply wrote changed after the quit, so nothing was put back. The turn waits
+                // as an apply that could not be undone, with what changed named, for the developer.
+                yield* promise(() =>
+                  store.updateTurn(turn._id, {
+                    gitApplication: {
+                      ...turn.gitApplication,
+                      state: "manual",
+                      reason: changedSince.message,
+                      partial: {
+                        ...(chat.arenaBranch ? { expectedBranch: chat.arenaBranch } : {}),
+                        ...(chat.canonicalCheckout?.detached ? { expectedDetached: true } : {}),
+                        ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+                      },
+                    },
+                  }),
+                )
+                yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
+                return
+              }
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left

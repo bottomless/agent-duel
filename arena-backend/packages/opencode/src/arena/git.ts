@@ -4431,6 +4431,16 @@ const targetTipRef = (safetyRef: string) => `${safetyRef}-target-tip`
 const targetExistingRef = (safetyRef: string) => `${safetyRef}-target-existing`
 /** The commit the promotion moved an existing target branch to, so recovery knows it as its own. */
 const targetWrittenRef = (safetyRef: string) => `${safetyRef}-target-written`
+// What the apply writes, recorded before it writes it: the working tree and the index it leaves, each
+// on the commit HEAD ends on. Until then they hold the safety snapshot, which reads as nothing written.
+// A restore after a quit puts back only what still holds what the apply wrote (`undoApply`).
+const appliedRef = (safetyRef: string) => `${safetyRef}-applied`
+const appliedIndexRef = (safetyRef: string) => `${safetyRef}-applied-index`
+const recordApplied = (git: Git.Interface, root: string, safetyRef: string, worktree: string, index: string) =>
+  updateRefs(git, root, "record_applied_state", [
+    `update ${appliedRef(safetyRef)} ${worktree}`,
+    `update ${appliedIndexRef(safetyRef)} ${index}`,
+  ])
 
 /** Promote real contestant commits, preserving their OIDs when the frozen branch is unchanged. */
 export const applyPromotionState = Effect.fn("ArenaGit.applyPromotionState")(function* (input: {
@@ -4596,6 +4606,7 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     const safetyIndexCommit = yield* snapshotCommit(git, root, publicIndexTree, currentHead, "Agent Duel public index snapshot")
     yield* preserveRef(git, root, input.safetyRef, safetyCommit)
     yield* preserveRef(git, root, indexSafetyRef, safetyIndexCommit)
+    yield* recordApplied(git, root, input.safetyRef, safetyCommit, safetyIndexCommit)
     if (existingTargetTip) {
       yield* preserveRef(git, root, targetTipRef(input.safetyRef), existingTargetTip)
       yield* preserveRef(git, root, targetExistingRef(input.safetyRef), existingTargetTip)
@@ -4843,6 +4854,8 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       targetTipRef(input.safetyRef),
       targetExistingRef(input.safetyRef),
       targetWrittenRef(input.safetyRef),
+      appliedRef(input.safetyRef),
+      appliedIndexRef(input.safetyRef),
     ]) {
       yield* run(git, root, "drop_unused_safety_ref", ["update-ref", "-d", ref])
     }
@@ -4853,6 +4866,14 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       ),
     )
   }
+
+  yield* recordApplied(
+    git,
+    root,
+    input.safetyRef,
+    yield* snapshotCommit(git, root, worktreeTree, resultingHead, "Agent Duel applied state"),
+    yield* snapshotCommit(git, root, indexTree, resultingHead, "Agent Duel applied index"),
+  )
 
   // 4. Write the result. This is the only step that changes the checkout. A worktree the target
   // branch is taken from is detached at its own commit, which leaves its index and files alone.
@@ -4894,6 +4915,8 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
       targetTipRef(input.safetyRef),
       targetExistingRef(input.safetyRef),
       targetWrittenRef(input.safetyRef),
+      appliedRef(input.safetyRef),
+      appliedIndexRef(input.safetyRef),
     ])
   }
   return { resultingHead, conflicts, publicConflicts, atRisk: [], safetyRef: input.safetyRef } satisfies PromoteWinnerStateResult
@@ -5553,7 +5576,11 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     return yield* Effect.fail(new OperationError("verify_winner_conflicts", `Unresolved files: ${conflicts.join(", ")}`))
   }
   if (input.retainSafetyRef) {
-    yield* run(git, root, "delete_winner_branch_marker", ["update-ref", "-d", promotionBranchMarkerRef(input.safetyRef)])
+    yield* deleteRefs(git, root, "delete_winner_branch_marker", [
+      promotionBranchMarkerRef(input.safetyRef),
+      appliedRef(input.safetyRef),
+      appliedIndexRef(input.safetyRef),
+    ])
     return
   }
   yield* deleteRefs(git, root, "delete_winner_safety_refs", [
@@ -5563,6 +5590,8 @@ export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")
     targetTipRef(input.safetyRef),
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
+    appliedRef(input.safetyRef),
+    appliedIndexRef(input.safetyRef),
   ])
 })
 
@@ -5636,6 +5665,24 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
   if (movedExistingBranch && !input.targetBranch) {
     return yield* Effect.fail(new OperationError("restore_target_branch", "Existing-branch recovery is missing its target branch"))
   }
+  // An apply by a build that records what it writes; one cut off by an earlier build is put back below.
+  // The record's index half marks it: both halves are written at once, and builds from #430's review
+  // wrote an `-applied` ref alone.
+  const recorded = yield* git.run(["show-ref", "--verify", "--quiet", appliedIndexRef(input.safetyRef)], {
+    cwd: root,
+  })
+  if (recorded.exitCode !== 0 && recorded.exitCode !== 1) {
+    return yield* Effect.fail(new OperationError("inspect_applied_state", "Failed to inspect what the apply wrote"))
+  }
+  if (recorded.exitCode === 0) {
+    return yield* undoApply(git, root, {
+      ...input,
+      indexRef,
+      originalHead,
+      targetBranch: createdTargetBranch || movedExistingBranch ? input.targetBranch : undefined,
+      movedExistingBranch,
+    })
+  }
   if (movedExistingBranch) {
     // HEAD is still on the target branch. A `reset --hard` now would drag that branch along,
     // so detach first, then put the branch back where it was.
@@ -5698,6 +5745,165 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
     targetTipRef(input.safetyRef),
     targetExistingRef(input.safetyRef),
     targetWrittenRef(input.safetyRef),
+  ])
+  return true
+})
+
+/**
+ * Put back what a cut-off apply wrote, by its record, and nothing else: no reset and no clean. Each
+ * path it wrote must hold, in the working tree and in the index, what the snapshot has or what the
+ * apply wrote, and each ref it moved its old value or the apply's. Either is fine, so a quit before
+ * the apply reached a file, or during an earlier restore, changes nothing. Anything else was changed
+ * after the quit: nothing is written, the refs stay, and the error names what changed.
+ */
+const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
+  git: Git.Interface,
+  root: string,
+  input: {
+    readonly safetyRef: string
+    readonly indexRef: string
+    readonly originalHead: string
+    readonly expectedBranch?: string
+    readonly expectedDetached?: boolean
+    /** The branch the apply switched to, created or moved; absent when it switched to none. */
+    readonly targetBranch?: string
+    readonly movedExistingBranch: boolean
+  },
+) {
+  const { safetyRef, originalHead } = input
+  const [resultingHead, appliedTree, appliedIndexTree, snapshotTree, snapshotIndexTree] = (yield* read(
+    git,
+    root,
+    "read_applied_state",
+    [
+      "rev-parse",
+      `${appliedRef(safetyRef)}^`,
+      `${appliedRef(safetyRef)}^{tree}`,
+      `${appliedIndexRef(safetyRef)}^{tree}`,
+      `${safetyRef}^{tree}`,
+      `${input.indexRef}^{tree}`,
+    ],
+  )).split(/\r?\n/)
+  if (!resultingHead || !appliedTree || !appliedIndexTree || !snapshotTree || !snapshotIndexTree) {
+    return yield* Effect.fail(new OperationError("read_applied_state", "git rev-parse returned too few objects"))
+  }
+  const tip = (ref: string) =>
+    git
+      .run(["rev-parse", "--verify", "--quiet", ref], { cwd: root })
+      .pipe(Effect.map((found) => (found.exitCode === 0 ? output(found) : undefined)))
+
+  // The refs the apply moved, each back only while it holds what the apply wrote.
+  const branch = yield* readBranch(git, root)
+  const source = input.expectedBranch ? `refs/heads/${input.expectedBranch}` : undefined
+  const undo: string[][] = []
+  const moved: string[] = []
+  if (input.targetBranch) {
+    const target = `refs/heads/${input.targetBranch}`
+    if (branch === input.targetBranch) {
+      if (source && (yield* tip(source)) === originalHead) undo.push(["symbolic-ref", "HEAD", source])
+      else if (source) moved.push(input.expectedBranch!)
+      else if (input.expectedDetached) undo.push(["update-ref", "--no-deref", "HEAD", originalHead])
+      else
+        return yield* Effect.fail(new OperationError("restore_winner_branch", "Original checkout identity is missing"))
+    }
+    const before = input.movedExistingBranch
+      ? yield* read(git, root, "read_saved_target_tip", ["rev-parse", "--verify", targetTipRef(safetyRef)])
+      : undefined
+    const now = yield* tip(target)
+    if (now === resultingHead) {
+      undo.push(before ? ["update-ref", target, before, resultingHead] : ["update-ref", "-d", target, resultingHead])
+    } else if (now !== before) moved.push(input.targetBranch)
+  } else if (resultingHead !== originalHead) {
+    // The branch the apply started on, or its detached HEAD, moved to the winner's commits.
+    const now = source ? yield* tip(source) : branch === undefined ? yield* tip("HEAD") : undefined
+    if (now === resultingHead) undo.push(["update-ref", "--no-deref", source ?? "HEAD", originalHead, resultingHead])
+    else if (now !== originalHead) moved.push(input.expectedBranch ?? "HEAD")
+  }
+
+  const refuse = (paths: readonly string[], changed: string, first: string) =>
+    Effect.fail(
+      new PublicEditsAtRiskError(
+        paths,
+        `Arena stopped while applying the winning changes, and ${changed} after that. Your workspace was left as it is so nothing is lost, and your work from before the apply is saved in ${safetyRef}. To restore the workspace, or to discard the winning changes, first ${first}.`,
+      ),
+    )
+  // A merge stopped on a conflict cannot be read as a tree, and it is the developer's to finish.
+  const unmerged = yield* conflictPaths(git, root)
+  if (unmerged.length > 0) {
+    return yield* refuse(unmerged, `a merge left conflicts in ${unmerged.join(", ")}`, "finish or abort that merge")
+  }
+
+  // The paths the apply wrote, read as the apply verifies its own write: a path the winner's
+  // half-written rules ignore is still read, and so is a snapshot file they now ignore.
+  const current = yield* readWorkingTree(git, root, { trackedTree: appliedTree, keepFilesOf: snapshotTree })
+  const currentIndex = yield* readIndexTree(git, root, "read_restore_index")
+  // The paths two trees differ on, each with the second tree's entry; undefined where it has none.
+  const differing = (from: string, to: string) =>
+    run(git, root, "read_applied_delta", ["diff-tree", "-r", "-z", "--no-renames", from, to]).pipe(
+      Effect.map((listed) => {
+        const fields = listed.text().split("\0")
+        const entries = new Map<string, string | undefined>()
+        for (let i = 0; i + 1 < fields.length; i += 2) {
+          const [, mode, , oid] = fields[i]!.slice(1).split(" ")
+          entries.set(fields[i + 1]!, mode === "000000" ? undefined : `${mode} ${oid}`)
+        }
+        return entries
+      }),
+    )
+  const wrote = yield* differing(appliedTree, snapshotTree)
+  const wroteIndex = yield* differing(appliedIndexTree, snapshotIndexTree)
+  const sinceApplied = yield* differing(current, appliedTree)
+  const sinceSnapshot = yield* differing(current, snapshotTree)
+  const sinceAppliedIndex = yield* differing(currentIndex, appliedIndexTree)
+  const sinceSnapshotIndex = yield* differing(currentIndex, snapshotIndexTree)
+  // Git writes a file over what stands in its way: a directory where the file goes, or a file where
+  // one of its directories goes. A removal follows a link where one of its directories was. So a path
+  // there counts as one the restore writes.
+  const dirsOf = (path: string) =>
+    path
+      .split("/")
+      .slice(0, -1)
+      .map((_, i, parts) => parts.slice(0, i + 1).join("/"))
+  const written = new Set([...wrote].flatMap(([path, entry]) => (entry && !entry.startsWith("160000") ? [path] : [])))
+  const dirs = new Set([...wrote.keys()].flatMap(dirsOf))
+  const inTheWay = (path: string) => dirs.has(path) || dirsOf(path).some((dir) => written.has(dir))
+  const kept = [...new Set([...wrote.keys(), ...wroteIndex.keys(), ...[...sinceApplied.keys()].filter(inTheWay)])]
+    .filter(
+      (path) =>
+        (sinceApplied.has(path) && sinceSnapshot.has(path)) ||
+        (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)),
+    )
+    .sort()
+  if (kept.length > 0 || moved.length > 0) {
+    const changed = [...kept, ...moved.map((name) => (name === "HEAD" ? name : `the branch ${name}`))].join(", ")
+    return yield* refuse(kept, `${changed} changed`, "put those back as they were before the apply")
+  }
+
+  // Files first: their write refuses before it changes anything. Every step can run again.
+  yield* writeTreeToWorktree(git, root, appliedTree, snapshotTree)
+  const removed = [...wroteIndex].filter(([, entry]) => !entry).map(([path]) => `${path}\0`)
+  const replaced = [...wroteIndex].flatMap(([path, entry]) => (entry ? [`${entry} 0\t${path}\0`] : []))
+  if (removed.length > 0) {
+    yield* run(git, root, "restore_index_removals", ["update-index", "-z", "--force-remove", "--stdin"], {
+      stdin: Stream.make(new TextEncoder().encode(removed.join(""))),
+    })
+  }
+  if (replaced.length > 0) {
+    yield* run(git, root, "restore_index_entries", ["update-index", "-z", "--index-info"], {
+      stdin: Stream.make(new TextEncoder().encode(replaced.join(""))),
+    })
+  }
+  for (const args of undo) yield* run(git, root, "restore_applied_ref", args)
+  yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
+  yield* deleteRefs(git, root, "delete_failed_promotion_refs", [
+    safetyRef,
+    input.indexRef,
+    promotionBranchMarkerRef(safetyRef),
+    targetTipRef(safetyRef),
+    targetExistingRef(safetyRef),
+    targetWrittenRef(safetyRef),
+    appliedRef(safetyRef),
+    appliedIndexRef(safetyRef),
   ])
   return true
 })
