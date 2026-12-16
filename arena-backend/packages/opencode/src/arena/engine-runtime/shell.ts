@@ -13,6 +13,11 @@ export const MAX_FOREGROUND_TIMEOUT_MS = 10 * 60 * 1_000
  * result, so a shorter limit dropped results the model said it would report.
  */
 export const BACKGROUND_WAIT_LIMIT_MS = 60 * 60 * 1_000
+/**
+ * How long after a background command exits a side waits for its result. Core delivers it as the command
+ * exits, so it normally arrives within milliseconds; one that never arrives must not hold the side.
+ */
+export const RESULT_DELIVERY_GRACE_MS = 60 * 1_000
 
 const gates = KeyedMutex.makeUnsafe<string>()
 const turns = new Map<string, object>()
@@ -59,6 +64,8 @@ export interface PendingShell {
   readonly running: boolean
   /** When the command started, in epoch milliseconds. */
   readonly started: number
+  /** When the command exited, in epoch milliseconds, once it has. */
+  readonly completed?: number
   /** The shell's process, which leads the process group a server listens from. */
   readonly pid?: number
 }
@@ -90,6 +97,7 @@ export function pendingShellsOf(
         shellID: item.shellID,
         running: item.status === "running",
         started: item.time.started,
+        ...(item.time.completed === undefined ? {} : { completed: item.time.completed }),
         ...(pid === undefined ? {} : { pid }),
       },
     ]
@@ -124,8 +132,9 @@ export const SERVER_CHECK_INTERVAL_MS = 1_000
  * and a result that arrives after that is dropped (`shellNotification`). A command listening on a port is
  * a server kept for Preview, so it does not hold the side. Neither does a command still running an hour
  * after it started (`BACKGROUND_WAIT_LIMIT_MS`), which may never end, nor a finished command whose result has
- * not arrived ten minutes after it started: Core delivers a result as the command exits, so that result
- * would otherwise hold the side until the child wait limit.
+ * not arrived a minute after it exited (`RESULT_DELIVERY_GRACE_MS`), which would otherwise hold the side until
+ * the child wait limit. The grace counts from the exit, so a command that ran past the foreground limit
+ * still holds the side while Core delivers its result.
  */
 export function awaitedShells(
   shells: readonly PendingShell[],
@@ -135,13 +144,15 @@ export function awaitedShells(
   return Effect.gen(function* () {
     let count = 0
     for (const shell of shells) {
-      const age = now - shell.started
       // Core keeps a finished command listed until its result is delivered, so that result is on its way.
       if (!shell.running) {
-        if (age < MAX_FOREGROUND_TIMEOUT_MS) count++
+        // A job stored without its exit time (none is expected) falls back to the foreground limit.
+        const waited = shell.completed === undefined ? now - shell.started : now - shell.completed
+        const grace = shell.completed === undefined ? MAX_FOREGROUND_TIMEOUT_MS : RESULT_DELIVERY_GRACE_MS
+        if (waited < grace) count++
         continue
       }
-      if (age >= BACKGROUND_WAIT_LIMIT_MS) continue
+      if (now - shell.started >= BACKGROUND_WAIT_LIMIT_MS) continue
       if (shell.pid !== undefined && (yield* isServer(shell.pid))) continue
       count++
     }

@@ -1739,7 +1739,8 @@ answer the user votes on. A command listening on a port is a server: it does not
 stays available for Preview under the
 [contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
 waiting for a command still running an hour after it started, which may never end, and for a finished
-command whose result has not arrived ten minutes after it started. The model is told it will be resumed
+command whose result has not arrived a minute after it exited. That minute counts from the exit, so a
+command that ran past the foreground limit still holds the side while its result is delivered. The model is told it will be resumed
 with the result, and builds and test suites often run past ten minutes, so the running limit is longer
 than the foreground limit. The side does not wait at all for a command
 that died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
