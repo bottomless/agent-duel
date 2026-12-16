@@ -9,7 +9,7 @@ export async function buildWindowsGitLauncher(output: string) {
   const source = path.join(import.meta.dirname, "ContestantGit.cs")
   await promisify(execFile)(
     compiler,
-    ["/nologo", "/noconfig", "/target:exe", "/platform:anycpu", "/out:" + output, source],
+    ["/nologo", "/noconfig", "/reference:System.dll", "/target:exe", "/platform:anycpu", "/out:" + output, source],
     {
       windowsHide: true,
     },
