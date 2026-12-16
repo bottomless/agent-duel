@@ -18,6 +18,7 @@ import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { reasoningContext } from "../reasoning"
+import { followUpTarget, type FollowUpTarget } from "../spending-limit"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
@@ -228,7 +229,9 @@ const WORKTREE_ADVICE = new Set([
 ])
 
 // A contestant and its children share the registry assignment, even across worktree plugin instances.
-const deliveredFollowUps = new WeakSet<Assignment>()
+// The value is the target of the newest pre-vote follow-up the contestant received, which its calls
+// carry so the control plane charges them to that target's allowance.
+const deliveredFollowUps = new WeakMap<Assignment, FollowUpTarget>()
 
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
@@ -338,18 +341,14 @@ function install(context: Context, options: InstalledOptions) {
 
     const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
       const assignment = options.assignments.assignments.get(String(event.sessionID))
-      if (
-        !assignment?.telemetry ||
-        assignment.rootSessionID !== String(event.sessionID) ||
-        deliveredFollowUps.has(assignment)
-      )
+      if (!assignment?.telemetry || assignment.rootSessionID !== String(event.sessionID)) return
+      // A compacted history can drop the follow-up itself; the contestant keeps the last target seen.
+      for (let index = event.messages.length - 1; index >= 0; index--) {
+        const message = event.messages[index]
+        if (message.role !== "user" || message.metadata?.arenaFollowUp !== assignment.scopeID) continue
+        deliveredFollowUps.set(assignment, followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")))
         return
-      if (
-        event.messages.some(
-          (message) => message.role === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
-        )
-      )
-        deliveredFollowUps.add(assignment)
+      }
     }
     const prepareContext = (event: {
       model: Model.Ref
@@ -504,9 +503,10 @@ function install(context: Context, options: InstalledOptions) {
               context.session.get({ sessionID: event.sessionID }).pipe(
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
+                  const followUp = assignment && deliveredFollowUps.get(assignment)
                   event.headers = {
                     ...event.headers,
-                    ...(assignment && deliveredFollowUps.has(assignment) ? { "x-arena-follow-up": "1" } : {}),
+                    ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),
                     ...requestHeaders({
                       sessionID,
                       kind: event.kind,

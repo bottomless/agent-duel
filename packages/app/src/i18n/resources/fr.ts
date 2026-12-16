@@ -134,6 +134,10 @@ export const fr: TranslationResources = {
       "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
     battleFollowUpLimit:
       "Votre budget de relance des batailles est épuisé. Vous pouvez toujours voter et poursuivre cette discussion.",
+    followUpOneLimit:
+      "Votre budget de relance pour un seul agent est épuisé. Vous pouvez toujours envoyer aux deux, ou voter et poursuivre cette discussion.",
+    followUpBothLimit:
+      "Votre budget de relance pour les deux agents est épuisé. Vous pouvez toujours envoyer à l’agent A ou à l’agent B, ou voter et poursuivre cette discussion.",
     actionFailed: "Échec de l’action de bataille",
     requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
     serverUnreachable:

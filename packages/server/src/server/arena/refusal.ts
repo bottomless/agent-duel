@@ -8,6 +8,7 @@ const ARENA_REFUSAL_CODES = new Set([
   "arena_low_disk_space",
   "battle_spend_limit",
   "battle_follow_up_limit",
+  "battle_follow_up_both_limit",
   "arena_steer_delivered",
 ]);
 

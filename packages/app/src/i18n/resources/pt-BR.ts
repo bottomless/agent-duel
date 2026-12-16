@@ -133,6 +133,10 @@ export const ptBR: TranslationResources = {
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
       "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
+    followUpOneLimit:
+      "Você usou todo o saldo para perguntas adicionais a um só agente. Você ainda pode enviar para Ambos, ou votar e continuar esta conversa.",
+    followUpBothLimit:
+      "Você usou todo o saldo para perguntas adicionais a Ambos. Você ainda pode enviar para o Agente A ou o Agente B, ou votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:

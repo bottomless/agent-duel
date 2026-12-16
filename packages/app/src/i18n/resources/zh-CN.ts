@@ -123,6 +123,9 @@ export const zhCN: TranslationResources = {
     reviewAnswers: "查看回答",
     battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
     battleFollowUpLimit: "你的对战追问额度已用完。你仍可以投票并继续此对话。",
+    followUpOneLimit: "你对单个智能体的追问额度已用完。你仍可以发送给双方，或投票并继续此对话。",
+    followUpBothLimit:
+      "你对双方的追问额度已用完。你仍可以发送给智能体 A 或智能体 B，或投票并继续此对话。",
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",

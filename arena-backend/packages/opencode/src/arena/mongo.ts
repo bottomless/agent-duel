@@ -48,6 +48,7 @@ import type {
 } from "./records"
 import type { PortCursor } from "./preview"
 import { workedMs } from "./user-wait"
+import { limitUpdate, type BattleLimit, type FollowUpTarget } from "./spending-limit"
 
 const PORT_CURSOR_ID = "contestant-ports"
 
@@ -1585,6 +1586,13 @@ export class Store {
       { returnDocument: "after" },
     )
     if (updated) this.changed({ chatID: updated.chatID })
+  }
+
+  /** Keeps a control-plane refusal of a reply to `target` on the turn (`limitUpdate`). */
+  async recordBattleLimit(turnID: string, limit: BattleLimit, target: FollowUpTarget) {
+    const turn = await this.turns.findOne({ _id: turnID })
+    if (!turn) return
+    await this.updateTurn(turnID, limitUpdate(turn, limit, target))
   }
 
   async updateTurn(turnID: string, patch: Partial<Omit<TurnDocument, "_id" | "chatID" | "turnIndex">>) {

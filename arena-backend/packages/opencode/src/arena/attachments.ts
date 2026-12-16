@@ -30,6 +30,8 @@ export type Summary = AttachmentSummary
  */
 export type ContestantPrompt = {
   readonly replyID?: string
+  /** On a pre-vote reply: whether it went to one contestant or both, for the follow-up allowances. */
+  readonly followUpTarget?: "one" | "both"
   readonly parts: readonly ArenaPromptPart[]
   readonly readable: readonly string[]
 }

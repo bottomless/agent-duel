@@ -71,6 +71,29 @@ describe("deriveArenaReplyState", () => {
     }
   });
 
+  it("leaves Both alone once the allowance for replies to one agent is used up", () => {
+    const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
+    const state = deriveArenaReplyState({
+      ...battle,
+      turn: { ...battle.turn!, followUpTargetLimit: "one" },
+    });
+    expect(state.replyActions).toEqual([
+      { target: "both", label: "Message both", steering: false, isDefault: true },
+    ]);
+  });
+
+  it("leaves A and B once the allowance for replies to both is used up", () => {
+    const battle = snapshot("running", { a: "pending", b: "complete" });
+    const state = deriveArenaReplyState({
+      ...battle,
+      turn: { ...battle.turn!, followUpTargetLimit: "both" },
+    });
+    expect(state.replyActions).toEqual([
+      { target: "a", label: "Steer A", steering: true, isDefault: true },
+      { target: "b", label: "Message B", steering: false },
+    ]);
+  });
+
   it("offers steering actions while both contestants are running", () => {
     const result = deriveArenaReplyState(snapshot("running", { a: "pending", b: "pending" }));
 

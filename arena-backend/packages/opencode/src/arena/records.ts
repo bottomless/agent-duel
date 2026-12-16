@@ -1,5 +1,5 @@
 import type { PushProposal, PushOutcome } from "./winner-push"
-import type { BattleLimit } from "./spending-limit"
+import type { FollowUpTarget, TurnBattleLimit } from "./spending-limit"
 import type {
   BattleState,
   DiscardReason,
@@ -459,9 +459,11 @@ export type TurnDocument = {
   voteParticipantID?: string
   selectedEarly?: boolean
   unansweredReplies?: { text: string; replyID?: string }[]
-  spendingLimit?: BattleLimit
+  spendingLimit?: TurnBattleLimit
   /** The per-battle refusal was checked against follow-up spend only. */
   followUpLimitChecked?: true
+  /** The follow-up target whose hosted allowance is used up while the other target can still take replies. */
+  followUpTargetLimit?: FollowUpTarget
   /** Replies sent to the contestants while the battle ran. */
   steerCount?: number
   appliedSide?: Side
