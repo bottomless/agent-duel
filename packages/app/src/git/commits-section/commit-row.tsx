@@ -11,7 +11,8 @@ interface CommitRowProps {
   commit: ClassifiedCheckoutCommit;
   isFirst: boolean;
   isLast: boolean;
-  onCommitPress: (sha: string) => void;
+  /** Absent when there is nowhere to open the commit: the row is then plain text. */
+  onCommitPress?: (sha: string) => void;
 }
 
 function commitRowPressableStyle({
@@ -28,16 +29,11 @@ export const CommitRow = memo(function CommitRow({
   onCommitPress,
 }: CommitRowProps) {
   const handlePress = useCallback(() => {
-    onCommitPress(commit.sha);
+    onCommitPress?.(commit.sha);
   }, [commit.sha, onCommitPress]);
 
-  return (
-    <Pressable
-      accessibilityRole="button"
-      testID={`commit-row-${commit.shortSha}`}
-      onPress={handlePress}
-      style={commitRowPressableStyle}
-    >
+  const content = (
+    <>
       <CommitGraphNode commit={commit} isFirst={isFirst} isLast={isLast} />
       <View style={styles.commitDetails}>
         <Text dataSet={CODE_SURFACE_DATASET} style={styles.shortSha} numberOfLines={1}>
@@ -48,6 +44,24 @@ export const CommitRow = memo(function CommitRow({
         </Text>
       </View>
       <CommitTimestamp authorDate={commit.authorDate} />
+    </>
+  );
+
+  if (!onCommitPress) {
+    return (
+      <View testID={`commit-row-${commit.shortSha}`} style={styles.row}>
+        {content}
+      </View>
+    );
+  }
+  return (
+    <Pressable
+      accessibilityRole="button"
+      testID={`commit-row-${commit.shortSha}`}
+      onPress={handlePress}
+      style={commitRowPressableStyle}
+    >
+      {content}
       <View style={styles.caret}>
         <ThemedChevron size={14} uniProps={chevronColorMapping} />
       </View>

@@ -55,9 +55,7 @@ export function localizeCanonicalPaths<T>(
 // when it names no path, so a fork can tell what it has to write. Encoded bytes stay as they are.
 export function localizeEmbeddedPaths<T>(value: T, input: LocalPaths): T {
   if (!input.canonical) return value
-  const pattern = WINDOWS
-    ? new RegExp(`${input.canonical.split(SEPARATORS).map(escapeRegExp).join("[\\\\/]")}(?=[\\\\/]|$)`, "gi")
-    : new RegExp(`${escapeRegExp(input.canonical)}(?=/|$)`, "g")
+  const pattern = new RegExp(`${pathPattern(input.canonical)}(?=${SLASH}|[ \\t]*$)`, WINDOWS ? "gim" : "gm")
   return deepRewrite(value, (text) => (encodedBytes(text) ? text : text.replace(pattern, () => input.worktree))) as T
 }
 

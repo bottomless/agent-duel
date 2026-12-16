@@ -161,7 +161,11 @@ import {
 import { announceArenaReplySent } from "@/arena/reply-sent";
 import { useDraftStore } from "@/stores/draft-store";
 import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
-import { BattleReplyLimitError } from "@/arena/limit-refusal";
+import {
+  BattleReplyLimitError,
+  battleLimitMessageKey,
+  turnLimitMessageKey,
+} from "@/arena/limit-refusal";
 import {
   ArenaDecisionBar,
   LiveBattleLimitDialog,
@@ -185,6 +189,7 @@ import {
   canDrainArenaFollowUp,
   deriveArenaReplyState,
 } from "@/arena/reply-state";
+import { isArenaSessionCommand } from "@/arena/session-command";
 import { useArenaReplyComposerControls } from "@/arena/reply-target-control";
 import {
   arenaTurnStartRowIds,
@@ -2321,6 +2326,14 @@ function DraftComposerSection({
   );
 }
 
+/** A battle that still takes replies shows its limit notice above the composer, not in its place. */
+function limitNoticeSnapshot(
+  snapshot: ArenaSnapshot | undefined,
+  replyAvailable: boolean,
+): ArenaSnapshot | undefined {
+  return replyAvailable && turnLimitMessageKey(snapshot?.turn) ? snapshot : undefined;
+}
+
 const AgentComposerSection = memo(function AgentComposerSection({
   agentId,
   serverId,
@@ -2422,6 +2435,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
         onMessageSent={onMessageSent}
       />
     );
+  const limitNotice = limitNoticeSnapshot(arenaSession.data, battleReplyAvailable);
   return (
     <View style={styles.composerSlot}>
       {arenaSession.data ? (
@@ -2432,11 +2446,11 @@ const AgentComposerSection = memo(function AgentComposerSection({
           onHeightChange={onDecisionPillHeightChange}
         />
       ) : null}
-      {battleReplyAvailable && arenaSession.data?.turn?.spendingLimit ? (
+      {limitNotice ? (
         <ArenaDecisionBar
           serverId={serverId}
           agentId={agentId}
-          snapshot={arenaSession.data}
+          snapshot={limitNotice}
           onHeightChange={onComposerHeightChange}
         />
       ) : null}
@@ -2996,9 +3010,7 @@ function ActiveAgentComposer({
         onReplyAttempt({ ...attempt, refusal: limit });
         throw new BattleReplyLimitError(
           limit,
-          t(
-            limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
-          ),
+          t(battleLimitMessageKey(limit, replyableBattleTurn)),
         );
       }
       const release = retainArenaPromptImages(payload.attachments);
@@ -3028,7 +3040,9 @@ function ActiveAgentComposer({
       }
       onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
-      const queuedMessage = arenaSteeringQueuedMessage(action);
+      const queuedMessage = isArenaSessionCommand(prompt)
+        ? null
+        : arenaSteeringQueuedMessage(action);
       if (queuedMessage) {
         toast.show(queuedMessage, {
           variant: "success",

@@ -216,6 +216,8 @@ interface ChangesSurfaceProps {
   readOnly?: boolean;
   /** The comparison to open on until the person picks one. Defaults to all changes. */
   defaultComparison?: "uncommitted" | "base" | "all";
+  /** Measure changes and commits from this commit instead of the checkout's base branch. */
+  comparisonBase?: string;
 }
 
 type PressableStyleFn = (
@@ -1211,8 +1213,11 @@ function DiffBodyContent({
   return children;
 }
 
+const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
+
 function computeBaseRefLabel(baseRef: string | undefined, fallbackLabel: string): string {
   if (!baseRef) return fallbackLabel;
+  if (FULL_COMMIT_ID.test(baseRef)) return baseRef.slice(0, 7);
   const trimmed = baseRef.replace(/^refs\/(heads|remotes)\//, "").trim();
   return trimmed.startsWith("origin/") ? trimmed.slice("origin/".length) : trimmed;
 }
@@ -1441,6 +1446,8 @@ function ChangesCommits({
   presentation,
   serverId,
   cwd,
+  baseRef,
+  readOnly,
   collapsed,
   onCommitPress,
   onCollapsedChange,
@@ -1448,6 +1455,8 @@ function ChangesCommits({
   presentation: ChangesPresentation;
   serverId: string;
   cwd: string;
+  baseRef: string | undefined;
+  readOnly: boolean;
   collapsed: boolean;
   onCommitPress: (sha: string) => void;
   onCollapsedChange: (collapsed: boolean) => void;
@@ -1457,7 +1466,9 @@ function ChangesCommits({
     <CommitsSection
       serverId={serverId}
       cwd={cwd}
-      onCommitPress={onCommitPress}
+      baseRef={baseRef}
+      // A contestant's worktree is not a workspace, so a commit tab has nowhere to open.
+      onCommitPress={readOnly ? undefined : onCommitPress}
       collapsed={collapsed}
       onCollapsedChange={onCollapsedChange}
     />
@@ -1533,6 +1544,7 @@ export function ChangesSurface({
   branchTargets,
   readOnly: readOnlyProp,
   defaultComparison,
+  comparisonBase,
 }: ChangesSurfaceProps) {
   const readOnly = readOnlyProp === true;
   const { settings: appSettings } = useAppSettings();
@@ -1642,6 +1654,7 @@ export function ChangesSurface({
     workspaceId: workspaceId ?? undefined,
     cwd,
     defaultComparison,
+    comparisonBase,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: enabled !== false,
   });
@@ -2062,6 +2075,8 @@ export function ChangesSurface({
         presentation={presentation}
         serverId={serverId}
         cwd={cwd}
+        baseRef={comparisonBase}
+        readOnly={readOnly}
         onCommitPress={handleCommitPress}
         collapsed={instanceState.commitsCollapsed}
         onCollapsedChange={handleCommitsCollapsedChange}

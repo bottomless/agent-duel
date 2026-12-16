@@ -80,12 +80,12 @@ export function SingleAgentSizeControl({
           <Text style={styles.label}>{modelSizeLabel}</Text>
           <ThemedChevronDown size={12} uniProps={mutedMapping} />
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" offset={8} width={260}>
+        <DropdownMenuContent side="top" align="start" offset={8} width={300}>
           <DropdownMenuItem
             selected={value === "medium"}
             disabled={disabled}
             onSelect={selectMedium}
-            description={t("arena.unlimitedModel", { model: "GPT Luna 5.6 Xhigh" })}
+            description={t("arena.noRatingModel", { model: "GPT Luna 5.6 Xhigh" })}
             testID="arena-single-agent-size-medium"
           >
             {t("arena.medium")}

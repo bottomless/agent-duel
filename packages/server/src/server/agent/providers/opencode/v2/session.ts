@@ -207,6 +207,7 @@ export class OpenCodeV2Session implements AgentSession {
       client: () => this.client,
       id: info.id,
       cwd: config.cwd,
+      arena: this.arenaEnabled,
       signal: this.abort.signal,
       logger: this.logger,
       sessionIdleTime: () => this.info.time.idle,

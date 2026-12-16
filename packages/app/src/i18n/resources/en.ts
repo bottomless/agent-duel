@@ -37,7 +37,8 @@ export const en = {
     stoppedCommand: "stopped",
     failedCommand: "failed",
     modelSizesHelp: "About model sizes and required ratings",
-    mediumHelp: "Medium uses {{model}} and can be used unlimitedly without a rating.",
+    mediumHelp:
+      "Medium uses {{model}} and needs no rating. It counts toward your weekly single-agent allowance, which grows as you review and vote on battles.",
     frontierHelp:
       "With frontier, the model stays hidden until you rate it. After the agent finishes, you must give a thumbs up or thumbs down to continue. Chat controls stay disabled until your rating is saved.",
     modelSizeLabel: "Model size: {{size}}",
@@ -45,7 +46,7 @@ export const en = {
     frontier: "Frontier",
     mediumValue: "medium",
     frontierValue: "frontier",
-    unlimitedModel: "{{model}} · Unlimited use",
+    noRatingModel: "{{model}} · No rating needed",
     lastRatedModel: "Last rated model: {{model}}",
     battle: "Battle",
     battleMode: "Battle mode",
@@ -123,6 +124,10 @@ export const en = {
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit:
       "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
+    followUpOneLimit:
+      "Your follow-up allowance for one agent is used up. You can still send to Both, or vote and continue this chat.",
+    followUpBothLimit:
+      "Your follow-up allowance for Both is used up. You can still send to Agent A or Agent B, or vote and continue this chat.",
     actionFailed: "Battle action failed",
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:
@@ -1618,6 +1623,7 @@ export const en = {
           title: "Commits",
           countLabel: "{{count}} workspace commits",
           noneAhead: "No commits ahead of {{baseRef}} yet",
+          noneThisTurn: "No commits this turn yet",
           fileDiffEmpty: "No changes to display",
           fileDiffError: "Failed to load file diff",
           loading: "Loading commits…",

@@ -11,6 +11,7 @@ import {
   contentFilterRefusal,
   filteredStreamChunk,
   providerContentRefusal,
+  providerTemporarilyUnavailable,
   providerConversationBlocked,
   conversationBlockedError,
   providerContentError,
@@ -750,6 +751,13 @@ async function sanitizeAssignedResponse(
     }
     if (isContextOverflow(response.status, upstream)) {
       return Response.json(compactionRequiredError(true), { status: 413, headers })
+    }
+    // Answered as a busy provider: the engine retries the side, then offers Retry without a limit.
+    if (providerTemporarilyUnavailable(response.status, upstream)) {
+      return Response.json(
+        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        { status: 503, headers },
+      )
     }
     if (response.status === 402) {
       let payload: unknown = null

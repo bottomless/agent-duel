@@ -40,7 +40,8 @@ export const ja: TranslationResources = {
     stoppedCommand: "停止済み",
     failedCommand: "失敗",
     modelSizesHelp: "モデルサイズと必須評価について",
-    mediumHelp: "中サイズは{{model}}を使用し、評価なしで無制限に利用できます。",
+    mediumHelp:
+      "中サイズは{{model}}を使用し、評価は不要です。シングルエージェントの週間利用枠を消費します。利用枠はバトルを確認して投票すると増えます。",
     frontierHelp:
       "最先端サイズでは評価するまでモデルを非公開にします。エージェントの完了後、高評価または低評価を付けると続行できます。評価が保存されるまでチャット操作は無効です。",
     modelSizeLabel: "モデルサイズ: {{size}}",
@@ -48,7 +49,7 @@ export const ja: TranslationResources = {
     frontier: "最先端",
     mediumValue: "中",
     frontierValue: "最先端",
-    unlimitedModel: "{{model}} · 無制限利用",
+    noRatingModel: "{{model}} · 評価不要",
     lastRatedModel: "最後に評価したモデル: {{model}}",
     battle: "バトル",
     battleMode: "バトルモード",
@@ -128,6 +129,10 @@ export const ja: TranslationResources = {
     battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
       "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
+    followUpOneLimit:
+      "1つのエージェントへの追加質問の利用枠を使い切りました。両方には送信できます。投票して、このチャットを続けることもできます。",
+    followUpBothLimit:
+      "両方への追加質問の利用枠を使い切りました。エージェントAまたはエージェントBには送信できます。投票して、このチャットを続けることもできます。",
     actionFailed: "バトル操作に失敗しました",
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:
@@ -1630,6 +1635,7 @@ export const ja: TranslationResources = {
           title: "コミット",
           countLabel: "ワークスペースのコミット数: {{count}}",
           noneAhead: "{{baseRef}} より先のコミットはまだありません",
+          noneThisTurn: "このターンのコミットはまだありません",
           fileDiffEmpty: "表示する変更はありません",
           fileDiffError: "ファイル差分の読み込みに失敗しました",
           loading: "コミットを読み込み中…",

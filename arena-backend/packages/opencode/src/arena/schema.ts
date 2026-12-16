@@ -378,6 +378,7 @@ export const Snapshot = Schema.Struct({
       activeOperations: Schema.optional(ActiveOperations),
       operationProgress: Schema.optional(Schema.Array(OperationProgress)),
       spendingLimit: Schema.optional(Schema.Literals(["battle_spend_limit", "battle_follow_up_limit"])),
+      followUpTargetLimit: Schema.optional(Schema.Literals(["one", "both"])),
       canVote: Schema.Boolean,
       canTie: Schema.Boolean,
       canDiscardBattle: Schema.Boolean,

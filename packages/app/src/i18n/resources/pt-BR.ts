@@ -41,7 +41,8 @@ export const ptBR: TranslationResources = {
     stoppedCommand: "parado",
     failedCommand: "falhou",
     modelSizesHelp: "Sobre tamanhos de modelo e avaliações obrigatórias",
-    mediumHelp: "O nível médio usa {{model}} e pode ser usado sem limites e sem avaliação.",
+    mediumHelp:
+      "O nível médio usa {{model}} e não exige avaliação. Ele conta para o seu saldo semanal de agente único, que aumenta quando você revisa e vota em batalhas.",
     frontierHelp:
       "No nível de ponta, o modelo fica oculto até sua avaliação. Após o agente terminar, dê gostei ou não gostei para continuar. Os controles ficam desativados até a avaliação ser salva.",
     modelSizeLabel: "Tamanho do modelo: {{size}}",
@@ -49,7 +50,7 @@ export const ptBR: TranslationResources = {
     frontier: "De ponta",
     mediumValue: "médio",
     frontierValue: "de ponta",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sem avaliação",
     lastRatedModel: "Último modelo avaliado: {{model}}",
     battle: "Batalha",
     battleMode: "Modo batalha",
@@ -132,6 +133,10 @@ export const ptBR: TranslationResources = {
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
       "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
+    followUpOneLimit:
+      "Você usou todo o saldo para perguntas adicionais a um só agente. Você ainda pode enviar para Ambos, ou votar e continuar esta conversa.",
+    followUpBothLimit:
+      "Você usou todo o saldo para perguntas adicionais a Ambos. Você ainda pode enviar para o Agente A ou o Agente B, ou votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:
@@ -1646,6 +1651,7 @@ export const ptBR: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits do espaço de trabalho",
           noneAhead: "Ainda não há commits à frente de {{baseRef}}",
+          noneThisTurn: "Ainda não há commits neste turno",
           fileDiffEmpty: "Nenhuma alteração para exibir",
           fileDiffError: "Falha ao carregar diff do arquivo",
           loading: "Carregando commits…",

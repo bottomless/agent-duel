@@ -621,9 +621,15 @@ a group, drawn with the stack icon. Changing the view keeps both panes mounted, 
 the active battle open and its threads height-limited so the prompt and composer remain
 reachable. The card has no link back to the history: the conversation is right above it.
 
-Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
-battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
-finish or retry their opening answers even when follow-ups require a vote.
+Hosted pre-vote replies have two seven-day allowances across the account’s battles: one for replies
+to A or B alone, and a larger one for replies to both, which keep the battle a comparison. Each
+reply's model calls carry `x-arena-follow-up-target` (`one` or `both`) so the control plane charges
+the right one; older desktops send no target and count as `one`. Each allowance refuses only its own
+target: the turn keeps the refused target in `followUpTargetLimit`, its segments in the target control
+go disabled, and the notice names the target that still takes replies. Once both are refused the turn
+gets `spendingLimit` and every reply waits for the vote. Each battle also has its own limit on
+pre-vote follow-up spend. Both contestants can finish or retry their opening answers even when
+follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Checking the allowance when voting
 opens, or reopening a finished battle, shows only this notice. Show the dialog when the user tries
 to send a blocked reply, or once voting opens if the allowance cut off a reply they sent here. An immediate refusal keeps the reply in the composer. If the selected
@@ -1526,6 +1532,46 @@ reply takes the same attachments as a chat message, and both contestants get ide
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.
 
+**Slash commands** (`arena/command.ts`). A message whose first word is the exact name of a command or
+skill runs it, for a first prompt, a follow-up and a steer. Any other text that starts with a slash is
+a sentence and goes out as one. Core's commands send their own prompt, under an ID and a model of
+their own, and a battle can use neither: the vote, steers and Retry are keyed on the prompt's ID, and
+the draw chose the model. So Arena runs the command with a capture (`core/src/command-capture.ts`, a
+vendor patch) and sends the captured text itself. The model a command names is dropped. A command that
+asks for a subagent becomes a prompt that tells the contestant to start it, on the contestant's model.
+
+Each side gets the command expanded in its own worktree, since a template can hold paths and shell
+output. A command marked `portable` (`/init`, `/review`, `/goal`, an MCP prompt) gives the same text
+everywhere, so it runs at the checkout when the message is sent, where a missing argument is still an
+error in the composer, and any checkout path in it is renamed for each side. A skill does the same: it
+goes as text and not as Core's skill attachment, which would name the checkout's copy of its files. A
+template's own shell command cannot run there, because it would act on the user's files, so its failure
+fails the side. An installed plugin's command is refused, whichever API it uses: it can call the engine
+from outside the run that captures it.
+
+A template can run for minutes before its side has a prompt, and no cancel reaches it there. So Stop and
+an early vote end the wait themselves (`unlessHalted`), and the run keeps the unexpanded message
+(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID. Until that message is in the side's
+session, the side takes no steer, which the model would otherwise read first.
+
+The message is stored as the typed words plus a text item tagged `command`, beside the attachment
+items. The thread, the queue and the chat show the words, and the model reads both. The judge gets the
+instructions too (`commandInstructions` on the turn). Rewriting a path moves what follows it, so the
+graft and the fork rewrite such a message piece by piece and move its ranges (`messagePieces`).
+
+`/compact` sends no prompt. Between battles it compacts the chat, draws no pair, and waits for the
+result. During a battle a working side compacts at its next step. A finished side is reopened like a
+follow-up, so its transcript is archived again and no vote can land in between.
+
+`/goal <objective>` gives each side its own goal. The goal's rounds run inside the side's run, so the
+battle waits for them, up to `BATTLE_GOAL_ROUNDS` per side. Arena owns a contestant's goal: while the
+side runs, an interrupt does not pause it (`core/src/plugin/goal-hold.ts`), because Send now interrupts
+and goes straight on. When the side settles for any reason, Arena pauses a goal that is still active,
+and a Retry arms it again. A goal is set just before its message is sent, so a steer withdrawn from the
+queue, or a Battle off prompt the session refuses, puts back the goal it replaced. `/goal pause` and `/goal clear` act at once on each targeted side that has a
+goal, and are neither a message nor a steer. The winner's messages reach the chat and its goal does
+not. A battle that starts pauses the chat's own goal, and `/goal resume` then needs Battle off.
+
 **Setup** (`arena/service.ts`, `executeBattle`). Per side: a slot from the pool (see above) at the
 chat/generation path, on the exact developer branch name (or detached `HEAD`), synced to the frozen
 state. Nothing else prepares it — `paseo.json` lifecycle hooks and project start commands do not
@@ -1671,7 +1717,12 @@ no child works, and every result has reached the parent. Join with `prompts.join
 on an idle session pays to answer the last message again.
 
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
-and the engine log, and let the battle reach a decision. Do not show a countdown.
+and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
+any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
+the user's machine or account, which a side's main agent waits out with no limit. Counting it failed
+a side after a child's four hours offline as "background work timed out". A session shows that wait
+only between reconnect attempts, so treat the side as paused until a minute after the wait was last
+seen (`CHILD_WAIT_PAUSE_HOLD_MS`), or the attempts of one outage count.
 
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a
@@ -1734,10 +1785,13 @@ background command its contestant started, as it waits for background child agen
 command's result reaches the contestant, so a build or test that outlives its call is part of the
 answer the user votes on. A command listening on a port is a server: it does not hold the side and
 stays available for Preview under the
-[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). Neither does a
-command started more than the ten-minute foreground limit ago, which a command that never ends, or a
-result that never arrives, would otherwise turn into a side that never ends. Nor does a command that
-died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
+[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
+waiting for a command still running an hour after it started, which may never end, and for a finished
+command whose result has not arrived a minute after it exited. That minute counts from the exit, so a
+command that ran past the foreground limit still holds the side while its result is delivered. The model is told it will be resumed
+with the result, and builds and test suites often run past ten minutes, so the running limit is longer
+than the foreground limit. The side does not wait at all for a command
+that died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
 forced stop (seen on a Windows dev-stack quit and a macOS kill), a resumed side still finds the job,
 running or finished with its result undelivered. Nothing will end it or deliver that result: Core does
 that only in its own restart recovery, which the Arena engine does not run. A job whose shell the
@@ -1951,7 +2005,13 @@ Keep complete small changes grouped by agent against the base. Do not collapse s
 or add a third A/B view when both base patches fit: extra directions can reverse attribution.
 For large changes, keep base-to-result changes alongside direct A/B differences. The base
 establishes who changed what and exposes shared mistakes; A/B differences keep a small divergence
-visible beside large generated files. A side's activity and answers never establish who changed what: from the
+visible beside large generated files. Over the budget, files share it by weight (tests half,
+lockfiles and snapshots a quarter), a file that needs less leaves the rest to the others, and a
+cut keeps changed lines over context and whole lines from both ends. An even split once cut both
+agents' implementations to their first and last lines while four test files took two thirds of
+the evidence; with only git activity left to compare, the report compared commits and pull
+request checks. A later turn also gets the request before it and the answer it accepted: a prompt
+such as "sounds good, do it" names nothing, and the plan it follows does. A side's activity and answers never establish who changed what: from the
 second turn on, each contestant's history holds the earlier winners' work as its own, so its text
 can recap code it never touched, and a judge that read the recap as an edit credited that side
 with the previous winner's work. A later turn's request therefore names the files the chat
@@ -2257,6 +2317,13 @@ went idle. A battle's Stop ends a side's commands too. The daemon sends every St
 the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record
 so analysis can separate votes on stopped turns from votes on finished ones.
 
+[Slash commands](#a-turn) reach the engine as prompts too. The daemon marks the prompt
+(`arenaCommand`, `v2/turns.ts`) and `prepareNativePrompt` adds the command's text, because the engine's
+own command route sends a prompt with no assignment. `/compact` has no prompt to bring one, so it gets
+an assignment that records no rating (`assignCompaction`). A goal keeps OpenCode's 50 rounds here.
+`/goal pause` and `/goal clear` send no message: the engine answers the prompt with none (`data: null`),
+and the daemon ends the turn itself.
+
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain
 the canonical rows so the transcript hash stays stable. Follow the sealed-reasoning contract under
@@ -2419,11 +2486,15 @@ An offline machine spends no retry. When a contestant request cannot reach the n
 fails or there is no route), the daemon's runtime proxy in a hosted build, or the in-process service
 in a BYOK build, answers 503 `arena_network_unavailable`. The hosted proxy answers the same in
 these connection failures: the control plane refused the connection (`ECONNREFUSED`), or the connect
-timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`). Then no request was written, so runs wait out a restart.
-Every failure after a connection exists is a 502 that spends the retry budget: a reset, a closed
-socket, or a TLS handshake drop. The control plane can have started the model call, and every wait
-would start another. Node reports a reset immediately after connect the same way as one after the request
-(`read ECONNRESET`). An HTTP error from the control plane passes through. On a 503 the contestant
+timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`), so runs wait out a restart. It also answers 503
+when the connection broke before any answer: a reset, a closed socket, or a TLS handshake drop
+(`contestantWaitsForNetwork`). The control plane can have started the model call by then, and each
+attempt can start another, as Retry did before. As 502s they spent the two-minute window instead: on
+a network that reset a quarter of the connections, a side failed whenever enough resets lined up. A
+headers or body timeout is the control plane taking the request and answering slowly, so it stays a
+502 that spends the retry budget. So does any other failure, a certificate that fails validation
+included: a wrong clock or a proxy that intercepts HTTPS fails every attempt the same way, and as a
+wait it would show **Waiting for network** forever instead of an error. An HTTP error from the control plane passes through. On a 503 the contestant
 waits with backoff capped at 10 seconds for as long as the network is gone, shows **Waiting for
 network**. These persistent waits have no wall-clock limit. A closed lid is the common
 case: macOS wakes briefly for Power Nap before Wi-Fi reconnects, and the window's monotonic clock
@@ -2480,7 +2551,11 @@ Each side gets two retries of failures the model caused (`MAX_MANUAL_RUN_RETRIES
 `modelRetries`): every retry is paid for, and a failure that keeps repeating is answered by the other
 side or a new prompt. A failure from outside the model spends none, because Retry succeeds once its
 cause clears: payment, a rate limit, an outage, the network, an exhausted model timeout, or an
-engine error. `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
+engine error. A provider holding back OpenRouter's own account is an outage: it hits every user of
+that model, so the hosted proxy answers it as a 503 (`providerTemporarilyUnavailable`). That covers
+a suspended model (OpenRouter's 403 with `provider_error_code: model_access_suspended`) and a
+provider refusing the account (OpenRouter's 502 with `provider_error_code` 401 or 403, as Google
+answered Gemini calls for ten minutes on 2026-12-15). `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
 it in the run's `failure`, which a later save failure does not overwrite. Runs from before that
 field are sorted from their error (`runFailure`).
 

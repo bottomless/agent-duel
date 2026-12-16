@@ -40,7 +40,8 @@ export const ar: TranslationResources = {
     stoppedCommand: "متوقف",
     failedCommand: "فشل",
     modelSizesHelp: "حول أحجام النماذج والتقييمات المطلوبة",
-    mediumHelp: "يستخدم المستوى المتوسط {{model}} ويمكن استخدامه بلا حدود ودون تقييم.",
+    mediumHelp:
+      "يستخدم المستوى المتوسط {{model}} ولا يتطلب تقييمًا. يُحتسب من رصيدك الأسبوعي للوكيل الفردي، الذي يزداد عندما تراجع المعارك وتصوّت عليها.",
     frontierHelp:
       "في المستوى المتقدم، يبقى النموذج مخفياً حتى تقيّمه. بعد انتهاء الوكيل، يجب أن تقيّمه بإعجاب أو عدم إعجاب للمتابعة. تبقى عناصر تحكم المحادثة معطلة حتى حفظ تقييمك.",
     modelSizeLabel: "حجم النموذج: {{size}}",
@@ -48,7 +49,7 @@ export const ar: TranslationResources = {
     frontier: "متقدم",
     mediumValue: "متوسط",
     frontierValue: "متقدم",
-    unlimitedModel: "{{model}} · استخدام بلا حدود",
+    noRatingModel: "{{model}} · بلا تقييم",
     lastRatedModel: "آخر نموذج قُيّم: {{model}}",
     battle: "معركة",
     battleMode: "وضع المعركة",
@@ -124,6 +125,10 @@ export const ar: TranslationResources = {
     battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
     battleFollowUpLimit:
       "استنفدت رصيد متابعات المعارك. لا يزال بإمكانك التصويت ومتابعة هذه المحادثة.",
+    followUpOneLimit:
+      "استنفدت رصيد المتابعات لوكيل واحد. لا يزال بإمكانك الإرسال إلى كلاهما، أو التصويت ومتابعة هذه المحادثة.",
+    followUpBothLimit:
+      "استنفدت رصيد المتابعات لكليهما. لا يزال بإمكانك الإرسال إلى الوكيل A أو الوكيل B، أو التصويت ومتابعة هذه المحادثة.",
     actionFailed: "فشل إجراء المعركة",
     requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
     serverUnreachable:
@@ -1598,6 +1603,7 @@ export const ar: TranslationResources = {
           title: "الإيداعات",
           countLabel: "{{count}} من إيداعات مساحة العمل",
           noneAhead: "لا توجد إيداعات متقدمة على {{baseRef}} بعد",
+          noneThisTurn: "لا توجد إيداعات في هذه الجولة بعد",
           fileDiffEmpty: "لا توجد تغييرات لعرضها",
           fileDiffError: "تعذّر تحميل فروق الملف",
           loading: "جارٍ تحميل الإيداعات…",

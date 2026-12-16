@@ -41,7 +41,8 @@ export const es: TranslationResources = {
     stoppedCommand: "detenido",
     failedCommand: "falló",
     modelSizesHelp: "Sobre tamaños de modelos y calificaciones obligatorias",
-    mediumHelp: "El tamaño medio usa {{model}} y se puede usar sin límite ni calificación.",
+    mediumHelp:
+      "El tamaño medio usa {{model}} y no requiere calificación. Cuenta para tu saldo semanal de agente único, que aumenta cuando revisas y votas batallas.",
     frontierHelp:
       "Con el nivel de vanguardia, el modelo se oculta hasta que lo calificas. Cuando termine el agente, debes indicar me gusta o no me gusta para continuar. Los controles siguen desactivados hasta guardar la calificación.",
     modelSizeLabel: "Tamaño del modelo: {{size}}",
@@ -49,7 +50,7 @@ export const es: TranslationResources = {
     frontier: "Vanguardia",
     mediumValue: "medio",
     frontierValue: "vanguardia",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sin calificación",
     lastRatedModel: "Último modelo calificado: {{model}}",
     battle: "Batalla",
     battleMode: "Modo batalla",
@@ -132,6 +133,10 @@ export const es: TranslationResources = {
     battleSpendLimit: "Esta batalla alcanzó su límite de gasto. Vota para continuar el chat.",
     battleFollowUpLimit:
       "Has agotado tu saldo para mensajes de seguimiento en batallas. Aún puedes votar y continuar este chat.",
+    followUpOneLimit:
+      "Has agotado tu saldo para mensajes de seguimiento a un solo agente. Aún puedes enviar a Ambos, o votar y continuar este chat.",
+    followUpBothLimit:
+      "Has agotado tu saldo para mensajes de seguimiento a Ambos. Aún puedes enviar al Agente A o al Agente B, o votar y continuar este chat.",
     actionFailed: "Falló la acción de batalla",
     requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
     serverUnreachable:
@@ -1656,6 +1661,7 @@ export const es: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits del espacio de trabajo",
           noneAhead: "Aún no hay commits por delante de {{baseRef}}",
+          noneThisTurn: "Aún no hay commits en este turno",
           fileDiffEmpty: "No hay cambios para mostrar",
           fileDiffError: "Error al cargar el diff del archivo",
           loading: "Cargando commits…",

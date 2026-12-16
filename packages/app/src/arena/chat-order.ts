@@ -66,6 +66,8 @@ function orderTurn(turn: StreamItem[]): StreamItem[] {
   const output: StreamItem[] = [];
   let leading: StreamItem[] = [];
   let segmentStarted = false;
+  // A compaction between battles is no turn of its own, so it lands behind the answer before it.
+  const lastShown = turn.findLastIndex((item) => item.kind !== "compaction");
   for (const [index, item] of turn.entries()) {
     if (segmentStarted) {
       output.push(item);
@@ -78,7 +80,7 @@ function orderTurn(turn: StreamItem[]): StreamItem[] {
     if (item.kind === "assistant_message") {
       segmentStarted = true;
       // The turn's only row after its work is its answer: the work stays above it.
-      if (index === turn.length - 1) output.push(...leading, item);
+      if (index === lastShown) output.push(...leading, item);
       else output.push(item, ...leading);
       leading = [];
       continue;

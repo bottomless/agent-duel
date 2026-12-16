@@ -248,6 +248,55 @@ describe("Arena ignored-content snapshot", () => {
     expect(cloned.entries.find((entry) => entry.relativePath === "ignored")?.logicalBytes).toBe(0)
   })
 
+  test("counts every file in a plain copy and allows exactly the byte limit", async () => {
+    const root = await repository()
+    try {
+      await mkdir(join(root, "ignored"))
+      await Promise.all(Array.from({ length: 16 }, (_, i) => writeFile(join(root, "ignored", String(i)), "abcd")))
+
+      for (const scan of [false, true]) {
+        const snapshot = (ignoredTotalMaxBytes: number) =>
+          createIgnoredContentSnapshot({
+            canonical: root,
+            clone: async () => undefined,
+            policy: { ignoredTotalMaxBytes },
+            scan,
+          })
+        expect((await snapshot(63)).entries).toMatchObject([
+          { relativePath: "ignored", state: "omitted", omissionReason: "ignored_total_limit" },
+        ])
+        expect((await snapshot(64)).entries).toMatchObject([
+          { relativePath: "ignored", state: "copied", logicalBytes: 64 },
+        ])
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("charges nested files against the remaining budget across ignored roots", async () => {
+    const root = await repository("first/\nsecond/\n")
+    try {
+      for (const name of ["first", "second"]) {
+        await mkdir(join(root, name, "nested"), { recursive: true })
+        await writeFile(join(root, name, "a"), "abc")
+        await writeFile(join(root, name, "nested", "b"), "def")
+        await writeFile(join(root, name, "nested", "c"), "ghi")
+      }
+      const manifest = await createIgnoredContentSnapshot({
+        canonical: root,
+        clone: async () => undefined,
+        policy: { ignoredTotalMaxBytes: 17 },
+      })
+      expect(manifest.entries).toMatchObject([
+        { relativePath: "first", state: "copied", logicalBytes: 9 },
+        { relativePath: "second", state: "omitted", omissionReason: "ignored_total_limit" },
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test.skipIf(cannotDenyReads)("leaves out of both contestants alike what this process cannot read", async () => {
     // A root-owned file from a `sudo` run, or a folder a container wrote as another user.
     const root = await repository("secret/\nlocked/\n*.secret\n")

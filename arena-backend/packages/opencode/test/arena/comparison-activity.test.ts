@@ -438,6 +438,20 @@ describe("Arena comparison activity", () => {
     expect(result.git.map((action) => action.action)).toEqual(["rewrote history or branches", "force-pushed"])
   })
 
+  test("leaves out git that failed or ran in a checkout the side made elsewhere", () => {
+    const result = turn(
+      shell(
+        'W="$TMPDIR/wt-merge-check"; git worktree add --detach -q "$W" HEAD && cd "$W" && git merge --no-commit origin/feature',
+        "merge rc=0",
+        0,
+      ),
+      shell('cd "$TMPDIR/probe" && git rebase origin/main', "Successfully rebased", 0),
+      shell("git merge origin/feature", "", null, "error"),
+      shell("git checkout -b feature && git commit -am 'Add search'", "[feature 1a2b3c] Add search", 0),
+    )
+    expect(result.git.map((action) => action.action)).toEqual(["committed"])
+  })
+
   test("knows make targets, test scripts by name and xcodebuild's test action", () => {
     const kinds = (command: string) => turn(shell(command, "", 0)).checks.map((check) => check.kind)
     expect(kinds("make -C app -j4 CI=1 test")).toEqual(["tests"])

@@ -40,7 +40,8 @@ export const zhCN: TranslationResources = {
     stoppedCommand: "已停止",
     failedCommand: "失败",
     modelSizesHelp: "关于模型规格和必需评价",
-    mediumHelp: "中等规格使用 {{model}}，无需评价即可无限使用。",
+    mediumHelp:
+      "中等规格使用 {{model}}，无需评价。它会计入你每周的单智能体额度，审阅对战并投票可增加额度。",
     frontierHelp:
       "选择前沿规格时，模型身份将在评价前保持隐藏。智能体完成后，必须点赞或点踩才能继续。聊天控件会保持禁用，直到评价保存完成。",
     modelSizeLabel: "模型规格：{{size}}",
@@ -48,7 +49,7 @@ export const zhCN: TranslationResources = {
     frontier: "前沿",
     mediumValue: "中等",
     frontierValue: "前沿",
-    unlimitedModel: "{{model}} · 无限使用",
+    noRatingModel: "{{model}} · 无需评价",
     lastRatedModel: "最近评价的模型：{{model}}",
     battle: "对战",
     battleMode: "对战模式",
@@ -122,6 +123,9 @@ export const zhCN: TranslationResources = {
     reviewAnswers: "查看回答",
     battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
     battleFollowUpLimit: "你的对战追问额度已用完。你仍可以投票并继续此对话。",
+    followUpOneLimit: "你对单个智能体的追问额度已用完。你仍可以发送给双方，或投票并继续此对话。",
+    followUpBothLimit:
+      "你对双方的追问额度已用完。你仍可以发送给智能体 A 或智能体 B，或投票并继续此对话。",
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
@@ -1568,6 +1572,7 @@ export const zhCN: TranslationResources = {
           title: "提交",
           countLabel: "{{count}} 个工作区提交",
           noneAhead: "尚无领先于 {{baseRef}} 的提交",
+          noneThisTurn: "本轮尚无提交",
           fileDiffEmpty: "没有可显示的更改",
           fileDiffError: "加载文件差异失败",
           loading: "正在加载提交…",

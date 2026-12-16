@@ -74,6 +74,24 @@ export function providerContentRefusal(status: number, body: string) {
   return isPolicyViolation(error) || (status === 400 && isInspectionFailedError(error))
 }
 
+// Provider codes for a hold the provider lifts on its own, such as Anthropic suspending a model for
+// the account OpenRouter calls it with. Every user's calls to that model fail until it lifts.
+const temporaryProviderCodes = new Set(["model_access_suspended"])
+// A provider refusing OpenRouter's own account, which OpenRouter answers 502 with the provider's
+// status as the code: on 2026-12-15 Google answered Gemini calls for ten minutes with 403
+// "Access requires an eligible paid billing account in a supported region".
+const refusedAccountCodes = new Set(["401", "403"])
+
+/** A provider refusal that only waiting fixes, not this request or this user. */
+export function providerTemporarilyUnavailable(status: number, body: string) {
+  if (status !== 403 && status !== 502) return false
+  const payload = json(body)
+  if (!isRecord(payload) || !isRecord(payload.error) || !isRecord(payload.error.metadata)) return false
+  const code = payload.error.metadata.provider_error_code
+  if (typeof code !== "string") return false
+  return status === 403 ? temporaryProviderCodes.has(code) : refusedAccountCodes.has(code)
+}
+
 /** Structured provider policy error inside an HTTP 200 payload or SSE chunk. */
 export function providerContentError(value: unknown) {
   if (!isRecord(value)) return false
@@ -316,8 +334,10 @@ export function termsRequiredError() {
 
 export function readTermsRequired(body: string | undefined) {
   const payload = body && json(body)
-  return isRecord(payload) && (payload.code === termsRequiredCode ||
-    (isRecord(payload.error) && payload.error.type === termsRequiredCode))
+  return (
+    isRecord(payload) &&
+    (payload.code === termsRequiredCode || (isRecord(payload.error) && payload.error.type === termsRequiredCode))
+  )
 }
 
 // A contestant request answers 401 with this when the control plane refused the user's session,

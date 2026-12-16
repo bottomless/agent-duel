@@ -170,6 +170,51 @@ describe("listCheckoutCommits", () => {
     expect(commits[0]?.isOnBase).toBe(true);
   });
 
+  // A battle contestant works on the developer's branch name in its own repository, so the
+  // commits it makes move the base branch along with HEAD.
+  it("counts commits on the base branch itself from a given commit", async () => {
+    const { repoDir } = initRepoOnMain();
+    const turnStart = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    commitFile(repoDir, "a.txt", "a\n", "Add a");
+    commitFile(repoDir, "b.txt", "b\n", "Add b");
+
+    const { baseRef, commits } = await listCheckoutCommits({ cwd: repoDir, baseRef: turnStart });
+
+    expect(baseRef).toBe(turnStart);
+    expect(commits.map((entry) => [entry.subject, entry.isOnBase])).toEqual([
+      ["Add b", false],
+      ["Add a", false],
+      ["initial", true],
+    ]);
+    const diff = await getCheckoutDiff(repoDir, { mode: "base", baseRef: turnStart });
+    expect(diff.diff).toContain("a.txt");
+    expect(diff.diff).toContain("b.txt");
+  });
+
+  it("counts commits on a detached HEAD from a given commit", async () => {
+    const { repoDir } = initRepoOnMain();
+    const turnStart = execFileSync("git", ["rev-parse", "HEAD"], {
+      cwd: repoDir,
+      encoding: "utf8",
+    }).trim();
+    git(["checkout", "--detach"], repoDir);
+    commitFile(repoDir, "a.txt", "a\n", "Add a");
+
+    const { commits } = await listCheckoutCommits({ cwd: repoDir, baseRef: turnStart });
+
+    expect(commits.filter((entry) => !entry.isOnBase).map((entry) => entry.subject)).toEqual([
+      "Add a",
+    ]);
+  });
+
+  it("refuses a base that is not a commit", async () => {
+    const { repoDir } = initRepoOnMain();
+    await expect(listCheckoutCommits({ cwd: repoDir, baseRef: "no-such-ref" })).rejects.toThrow();
+  });
+
   it("keeps recent history when the saved base branch no longer exists", async () => {
     const { repoDir, tempDir } = initRepoOnMain();
     const worktreesRoot = join(tempDir, "worktrees");
