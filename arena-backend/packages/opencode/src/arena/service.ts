@@ -177,7 +177,6 @@ import {
   type RefWrite,
   PublicEditsAtRiskError,
   recoverFailedPromotion,
-  recoverFailedPromotionKeepingLaterEdits,
   removeRef,
   repositoryKey,
   requireBattleGit,
@@ -11644,7 +11643,19 @@ export const layer: Layer.Layer<
                 yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
                 return
               }
-              yield* restoreBeforeApply(chat, turn, winner)
+              const safetyRef = `${refRoot(turn)}/public-safety`
+              yield* withRepositoryMutation(
+                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+                withGit(
+                  recoverFailedPromotion({
+                    canonical: chat.repository.root,
+                    safetyRef,
+                    expectedBranch: chat.arenaBranch,
+                    expectedDetached: chat.canonicalCheckout?.detached,
+                    ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+                  }),
+                ),
+              ).pipe(Effect.mapError(error))
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left
@@ -13813,46 +13824,6 @@ export const layer: Layer.Layer<
       )
     })
 
-    /**
-     * Put the checkout back as it was before an apply a quit cut off, from the snapshot the apply took first.
-     * What the developer changed since stays. `mayLeave` is for a caller that does not need the checkout
-     * put back (archive): a checkout they committed in or switched since is left as it is, snapshot
-     * refs included, and a file an older build's apply left no record of stops the restore.
-     */
-    const restoreBeforeApply = (
-      chat: ChatDocument,
-      turn: TurnDocument,
-      winner: RunDocument | undefined,
-      mayLeave?: boolean,
-    ) =>
-      withRepositoryMutation(
-        chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-        withGit(
-          recoverFailedPromotionKeepingLaterEdits({
-            canonical: chat.repository.root,
-            safetyRef: `${refRoot(turn)}/public-safety`,
-            expectedBranch: chat.arenaBranch,
-            expectedDetached: chat.canonicalCheckout?.detached,
-            ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
-            ...(winner?.finalCommit ? { resultCommit: winner.finalCommit } : {}),
-            ...(mayLeave ? { mayLeave } : {}),
-          }),
-        ),
-      ).pipe(Effect.mapError(error))
-
-    /** An apply a quit cut off before it wrote its outcome: the turn recovery puts back (`restoreBeforeApply`). */
-    const cutOffMidApply = (turn: TurnDocument) =>
-      turn.state === "applying" &&
-      turn.applyBaseChoice !== "discard_winner" &&
-      !!turn.appliedSide &&
-      !!turn.resolution &&
-      turn.resolution.kind !== "aborted" &&
-      !(turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA) &&
-      turn.gitApplication?.state !== "conflicted" &&
-      turn.gitApplication?.state !== "manual" &&
-      turn.gitApplication?.state !== "blocked" &&
-      turn.gitApplication?.state !== "failed"
-
     const archiveChat = Effect.fn("Arena.archiveChat")(function* (store: Store, found: ChatDocument) {
       let chat: ChatDocument = (yield* promise(() => store.chat(found._id))) ?? found
       const archivedChatID = chat._id
@@ -13914,17 +13885,9 @@ export const layer: Layer.Layer<
         } else if (unrecovered.has(chat._id) && !backgroundApplies.has(chat._id) && !recoveryTries.has(chat._id)) {
           // Nothing runs in a chat recovery could not recover, so a turn it left between two steps never
           // settles either. The archive takes it as it is, and no try starts under it.
+          // The checkout and the snapshot refs of an apply a quit cut off stay as they are: putting the
+          // snapshot back resets and cleans the whole checkout, which loses what the developer did since.
           archivingUnrecovered.add(chat._id)
-          // Except the checkout of an apply a quit cut off: put back as recovery would, from the snapshot
-          // the apply took first. With no Git to read, the snapshot stays where the apply wrote it, and
-          // so it does in a checkout the developer has committed in or switched since: the archive
-          // has no retry to leave that to, and putting it back would rewind their commits.
-          if (!gitless && cutOffMidApply(turn)) {
-            const winner = (yield* promise(() => store.runsForTurn(turn._id))).find(
-              (run) => run.side === turn.appliedSide,
-            )
-            yield* restoreBeforeApply(chat, turn, winner, true)
-          }
           break
         }
 
