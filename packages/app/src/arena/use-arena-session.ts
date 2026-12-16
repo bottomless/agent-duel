@@ -241,6 +241,7 @@ export type ArenaTurnAction =
       turnId: string;
       vote: ArenaVote;
       acceptFailed?: boolean;
+      pushChoiceId?: string;
       token?: string;
     }
   | { kind: "stop"; turnId: string }
@@ -354,6 +355,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.vote,
         action.acceptFailed,
         action.token,
+        action.pushChoiceId,
       );
     case "stop":
       return client.arenaStop(agentId, action.turnId);
