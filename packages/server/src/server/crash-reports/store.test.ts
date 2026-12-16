@@ -16,6 +16,7 @@ import {
   recordMarkerExit,
   recordMarkerStopping,
   recordSessionEnding,
+  withdrawSessionEnding,
   releaseRunningMarker,
   releaseStoppedMarker,
   removeCrashReport,
@@ -59,6 +60,30 @@ describe("crash report store", () => {
     expect(pendingCrashReports(home).map((pending) => pending.id)).toEqual([report?.id]);
 
     removeCrashReport(home, report!.id);
+    expect(pendingCrashReports(home)).toEqual([]);
+  });
+
+  it("records nothing for a process that died on a nearly full disk", () => {
+    // Production, Dec 15: the engine and the daemon of a Windows machine with 249 MiB and then
+    // 24 MiB free, which the app restarted by itself.
+    const checked: string[] = [];
+    const report = recordCrashReport({
+      home,
+      crash: {
+        process: "daemon",
+        kind: "exit",
+        message: "The daemon exited",
+        exitCode: 4294930435,
+      },
+      appVersion: "0.4.0-beta.30",
+      isDiskNearlyFull: (disksOf) => {
+        checked.push(disksOf);
+        return true;
+      },
+    });
+
+    expect(report).toBeNull();
+    expect(checked).toEqual([home]);
     expect(pendingCrashReports(home)).toEqual([]);
   });
 
@@ -443,6 +468,27 @@ describe("running marker", () => {
         claimRunningMarker({ home, name, version: "2", isAlive: () => false, bootedAt: 0 }),
       ).toBeNull();
     }
+  });
+
+  it("reports a later crash again when an update install did not end the app after all", () => {
+    const directory = crashReportsDirectory(home);
+    claimRunningMarker({ home, name: "app", version: "1" });
+    writeFileSync(
+      path.join(directory, "daemon.running"),
+      JSON.stringify({ pid: 999_999, version: "1", startedAt: "2026-10-25T01:00:00.000Z" }),
+    );
+    recordMarkerStopping(home, "app");
+    const appBefore = readFileSync(path.join(directory, "app.running"), "utf8");
+
+    const marks = recordSessionEnding(home);
+    // The install failed or was cancelled, so the app and the daemon keep running.
+    withdrawSessionEnding(marks);
+
+    // The app's own stop stays; the daemon's later end is reported.
+    expect(readFileSync(path.join(directory, "app.running"), "utf8")).toBe(appBefore);
+    expect(
+      claimRunningMarker({ home, name: "daemon", version: "2", isAlive: () => false, bootedAt: 0 }),
+    ).not.toBeNull();
   });
 
   it("keeps a stop already under way as it was when the session ends", () => {

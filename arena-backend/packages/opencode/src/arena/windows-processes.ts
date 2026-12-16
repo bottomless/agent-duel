@@ -6,6 +6,7 @@
  * worktree) started. A process whose parent has exited keeps that parent's pid as its parent, so
  * the dead parent's pid stays the group's id, the way a group outlives its leader.
  */
+import path from "path"
 import type { ProcessSnapshot, ServiceListener } from "./services"
 
 export type WindowsProcessRow = {
@@ -183,6 +184,58 @@ export function windowsSnapshots(rows: readonly WindowsProcessRow[], self = proc
 /** The live members of a group, never a protected process. */
 export function groupMembers(rows: readonly WindowsProcessRow[], group: number, self = process.pid) {
   return Array.from(groups(rows, self)).flatMap(([pid, member]) => (member === group ? [pid] : []))
+}
+
+/** Every process this one started, and what those started, while each parent is older than its child. */
+function descendantPids(rows: readonly WindowsProcessRow[], self: number) {
+  const children = new Map<number, WindowsProcessRow[]>()
+  for (const row of rows) {
+    if (row.pid === row.ppid) continue
+    children.set(row.ppid, [...(children.get(row.ppid) ?? []), row])
+  }
+  const created = new Map(rows.map((row) => [row.pid, row.created]))
+  const result = new Set<number>()
+  const queue = [self]
+  while (queue.length > 0) {
+    const parent = queue.pop()!
+    const born = created.get(parent) ?? 0n
+    for (const child of children.get(parent) ?? []) {
+      if (result.has(child.pid)) continue
+      // A pid reused after its parent exited names a stranger, not a child.
+      if (born !== 0n && child.created !== 0n && child.created < born) continue
+      result.add(child.pid)
+      queue.push(child.pid)
+    }
+  }
+  return result
+}
+
+/** A Windows path in the one spelling two of them can be compared in. */
+function comparablePath(value: string) {
+  return path.win32
+    .resolve(value)
+    .replace(/[\\/]+$/, "")
+    .toLowerCase()
+}
+
+/**
+ * The processes working in `directory` or below it, which keep Windows from moving or removing
+ * it. A leftover is the Arena's own: it carries a contestant command's marker or a worktree
+ * owner's, or the engine started it, like a server the stop at the vote missed. Anything else is
+ * someone's terminal or editor, which is never stopped.
+ */
+export function directoryHolders(rows: readonly WindowsProcessRow[], directory: string, self = process.pid) {
+  const guarded = protectedPids(rows, self)
+  const started = descendantPids(rows, self)
+  const root = comparablePath(directory)
+  const holders = rows.filter((row) => {
+    if (!row.cwd || guarded.has(row.pid)) return false
+    const cwd = comparablePath(row.cwd)
+    return cwd === root || cwd.startsWith(`${root}\\`)
+  })
+  const ours = (row: WindowsProcessRow) =>
+    row.commandID !== undefined || row.ownerID !== undefined || started.has(row.pid)
+  return { leftovers: holders.filter(ours), others: holders.filter((row) => !ours(row)) }
 }
 
 /** Split a command line the way `CommandLineToArgvW` does for the common cases. */
@@ -483,17 +536,39 @@ export async function windowsCommandListeners(pid: number) {
  * stopped.
  */
 export async function terminateWindowsGroup(group: number) {
+  await terminateWindowsProcesses(groupMembers(await readWindowsProcesses(), group))
+}
+
+/**
+ * Terminate each process by pid. One that exits first is what was asked for. A target given with
+ * its start time is stopped only if the pid still names that process: between the read that chose
+ * it and this call it may have exited, and Windows may have handed its pid to another program.
+ */
+export async function terminateWindowsProcesses(
+  targets: readonly (number | { readonly pid: number; readonly created: bigint })[],
+) {
   const w = await api()
   if (!w) throw new Error("the Win32 API is unavailable")
   const k = w.kernel32
-  for (const pid of groupMembers(await readWindowsProcesses(), group)) {
-    const handle = k.OpenProcess(PROCESS_TERMINATE, 0, pid)
+  for (const target of targets) {
+    const pid = typeof target === "number" ? target : target.pid
+    const expected = typeof target === "number" ? undefined : target.created
+    const handle = k.OpenProcess(
+      expected === undefined ? PROCESS_TERMINATE : PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+      0,
+      pid,
+    )
     if (!handle) {
       const error = k.GetLastError()
       if (error === ERROR_INVALID_PARAMETER) continue
       throw new Error(`cannot open process ${pid} to stop it (Win32 error ${error})`)
     }
     try {
+      if (expected !== undefined) {
+        const times = new BigUint64Array(4)
+        const read = k.GetProcessTimes(handle, times.subarray(0, 1), times.subarray(1, 2), times.subarray(2, 3), times.subarray(3, 4))
+        if (expected === 0n || !read || times[0] !== expected) continue
+      }
       if (!k.TerminateProcess(handle, 1)) {
         const error = k.GetLastError()
         // Access is denied to a process that is already exiting.

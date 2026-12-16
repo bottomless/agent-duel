@@ -18,7 +18,8 @@ const MessageAttachmentsSchema = z.object({
   items: z
     .array(
       RangeSchema.extend({
-        tag: z.object({ label: z.string(), kind: z.enum(["file", "text"]).optional() }),
+        // The engine adds a "command" item: the instructions a slash command sent after the words.
+        tag: z.object({ label: z.string(), kind: z.enum(["file", "text", "command"]).optional() }),
       }),
     )
     .min(1),
@@ -92,8 +93,12 @@ export function readMessage(
   const parsed = MessageAttachmentsSchema.safeParse(metadata?.[MESSAGE_ATTACHMENTS_KEY]);
   if (!parsed.success) return { text };
   const { words, items } = parsed.data;
+  const labeledAttachments = items.flatMap(({ tag: { label, kind } }) => {
+    if (kind === "command") return [];
+    return [kind ? { label, kind } : { label }];
+  });
   return {
     text: text.slice(words.start, words.end),
-    labeledAttachments: items.map((item) => item.tag),
+    ...(labeledAttachments.length > 0 ? { labeledAttachments } : {}),
   };
 }

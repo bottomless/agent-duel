@@ -40,7 +40,8 @@ export const ru: TranslationResources = {
     stoppedCommand: "остановлено",
     failedCommand: "ошибка",
     modelSizesHelp: "О размерах моделей и обязательных оценках",
-    mediumHelp: "Средний уровень использует {{model}} без ограничений и обязательных оценок.",
+    mediumHelp:
+      "Средний уровень использует {{model}} и не требует оценки. Он расходует ваш недельный лимит одиночного агента, который растёт, когда вы проверяете битвы и голосуете.",
     frontierHelp:
       "В передовом уровне модель скрыта до оценки. После завершения агента поставьте положительную или отрицательную оценку для продолжения. Управление чатом недоступно до сохранения оценки.",
     modelSizeLabel: "Размер модели: {{size}}",
@@ -48,7 +49,7 @@ export const ru: TranslationResources = {
     frontier: "Передовой",
     mediumValue: "средний",
     frontierValue: "передовой",
-    unlimitedModel: "{{model}} · Без ограничений",
+    noRatingModel: "{{model}} · Без оценки",
     lastRatedModel: "Последняя оценённая модель: {{model}}",
     battle: "Битва",
     battleMode: "Режим битвы",
@@ -109,6 +110,8 @@ export const ru: TranslationResources = {
     promptUnavailable: "Запрос этой битвы больше недоступен.",
     promptAttachments: "У запроса были вложения. Отправьте его снова из поля ввода с ними.",
     couldntStart: "Не удалось начать битву",
+    diskFullDuringSetup:
+      "При подготовке битвы закончилось место на диске. Освободите место и попробуйте снова.",
     neitherRan: "Ни один агент не запустился, оба остаются скрытыми. Проект не изменён.",
     tryAgain: "Повторить",
     preparing: "Подготовка",
@@ -124,8 +127,15 @@ export const ru: TranslationResources = {
     reviewAnswers: "Посмотреть ответы",
     battleSpendLimit: "Достигнут лимит расходов на эту битву. Проголосуйте, чтобы продолжить чат.",
     battleFollowUpLimit:
-      "Лимит дополнительных запросов в битвах исчерпан. Проголосуйте, чтобы продолжить чат.",
+      "Лимит дополнительных запросов в битвах исчерпан. Вы по-прежнему можете проголосовать и продолжить этот чат.",
+    followUpOneLimit:
+      "Лимит дополнительных запросов к одному агенту исчерпан. Вы по-прежнему можете отправить обоим или проголосовать и продолжить этот чат.",
+    followUpBothLimit:
+      "Лимит дополнительных запросов к обоим агентам исчерпан. Вы по-прежнему можете отправить агенту A или агенту B или проголосовать и продолжить этот чат.",
     actionFailed: "Действие битвы не выполнено",
+    requestFailed: "Agent Duel не смог выполнить этот запрос. Попробуйте ещё раз.",
+    serverUnreachable:
+      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
     trunkUnavailable: "Основная ветка недоступна",
     fewerFiles: "Показать меньше файлов",
     working: "работает",
@@ -219,6 +229,7 @@ export const ru: TranslationResources = {
     noChanges: "Нет изменений",
     retrying: "Повторная попытка…",
     retry: "Повторить",
+    waitingTerms: "Ожидание принятия условий",
     waitingSignIn: "Ожидание входа",
     waitingNetwork: "Ожидание сети",
     continuingLimit: "Продолжение после лимита ответа",
@@ -374,6 +385,7 @@ export const ru: TranslationResources = {
     startingPreview: "Запуск предпросмотра {{agent}}",
     showDiff: "Показать изменения {{file}}",
     hideDiff: "Скрыть изменения {{file}}",
+    showChange: "Показать изменение в {{file}}",
     expandTransition: "Развернуть сведения о переходе окружения",
     collapseTransition: "Свернуть сведения о переходе окружения",
     choseModel: "Выбран {{model}} (агент {{side}})",
@@ -1623,6 +1635,7 @@ export const ru: TranslationResources = {
           title: "Коммиты",
           countLabel: "Коммитов в рабочем пространстве: {{count}}",
           noneAhead: "Пока нет коммитов, отсутствующих в {{baseRef}}",
+          noneThisTurn: "В этом ходе пока нет коммитов",
           fileDiffEmpty: "Нет изменений для отображения",
           fileDiffError: "Не удалось загрузить дифф файла",
           loading: "Загрузка коммитов…",
@@ -2111,8 +2124,6 @@ export const ru: TranslationResources = {
   },
   battleStart: {
     failed: "Не удалось начать битву. Попробуйте ещё раз.",
-    unreachable:
-      "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
   },
   battleRepository: {
     title: "Agent Duel нужен коммит",

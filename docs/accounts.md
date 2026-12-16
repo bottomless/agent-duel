@@ -166,7 +166,9 @@ The daemon password and account session are separate credentials; a remote clien
   strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
   the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
   then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
-  grow its page file, and every process that asks for memory then fails at once. A healthy Mac keeps
+  grow its page file, and every process that asks for memory then fails at once. So no report is
+  recorded while a disk the app depends on has less than 512 MiB free (`isDiskNearlyFull`): the
+  machine failed, and the app restarts what died once the user frees space. A healthy Mac keeps
   a few hundred MB free, so its free memory says nothing and the report reads its memory pressure
   and swap instead (`describeMacMemory`). The desktop log is
   in local time and the daemon's in UTC, so the report records the UTC offset. Entries a process
@@ -363,15 +365,17 @@ clears the daemon's rejection and is forwarded again. Drafts live in the persist
 Other control-plane answers to an Arena request get their own RPC codes
 (`accounts/control-plane-outcomes.ts`). A 403 `terms_acceptance_required` becomes
 `account_terms_required` by the same counting, because terms hold for the whole account: the app
-reloads the account in place, and the terms show. A 403 `app_update_required` (this build is no
+reloads the account in place, and the terms show. During generation the contestant waits while
+the app opens the same terms dialog. Accepting lets the pending model request resume. A 403 `app_update_required` (this build is no
 longer supported) becomes `app_update_required`, counted the same way, with the control plane's
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries
 a mark. The request whose own error has that mark fails with `arena_control_plane_failed`; a
 failure elsewhere at the same time does not change it. An assignment request that got no answer at
 all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
-`control_plane_unreachable`, so a battle start says to check the connection or VPN. The comparison and metadata routes fail
-with their status only. Every other refusal reaches the app in its own words.
+`control_plane_unreachable`, so a battle start or a follow-up says to check the connection or VPN.
+The comparison and metadata routes fail with their status only. Every other refusal reaches the app
+in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the
 daemon answers a contestant's 401 as "Waiting for network" and checks again after a backoff

@@ -48,6 +48,7 @@ import type {
 } from "./records"
 import type { PortCursor } from "./preview"
 import { workedMs } from "./user-wait"
+import { limitUpdate, type BattleLimit, type FollowUpTarget } from "./spending-limit"
 
 const PORT_CURSOR_ID = "contestant-ports"
 
@@ -106,6 +107,7 @@ const historyProjection = {
   appliedSide: 1,
   canonicalUserMessageID: 1,
   canonicalLastMessageID: 1,
+  unansweredReplies: 1,
   gitApplication: 1,
   transitionEvent: 1,
   transitionTimestamps: 1,
@@ -913,6 +915,24 @@ export class Store {
     if (current.state !== from || current.resolution) {
       return { turn: current, claimed: false as const, comparisonID: current.comparisonID }
     }
+    // Restoring released worktrees can fail before a single run is reset. Keep the vote
+    // and comparison intact, but never undo a Stop or a later claim.
+    const prior = {
+      state: from,
+      finalizedSides: current.finalizedSides ?? [],
+      selectableSides: current.selectableSides ?? [],
+      comparisonState: current.comparisonState,
+      comparisonID: current.comparisonID,
+      transitionTimestamps: { ...current.transitionTimestamps },
+    }
+    const rollback = async () => {
+      const restored = await this.turns.findOneAndUpdate(
+        { _id: turnID, state: "running", "transitionTimestamps.running": at, resolution: { $exists: false } },
+        { $set: { ...prior, updatedAt: new Date() } },
+        { returnDocument: "after" },
+      )
+      if (restored) this.changed({ chatID: restored.chatID })
+    }
     const updated = await this.turns.findOneAndUpdate(
       { _id: turnID, state: from, resolution: { $exists: false } },
       {
@@ -931,7 +951,7 @@ export class Store {
       { returnDocument: "after" },
     )
     if (updated) this.changed({ chatID: updated.chatID })
-    if (updated) return { turn: updated, claimed: true as const, comparisonID: current.comparisonID }
+    if (updated) return { turn: updated, claimed: true as const, comparisonID: prior.comparisonID, rollback }
     const latest = await this.turns.findOne({ _id: turnID })
     if (!latest) throw new Error(`Arena turn not found: ${turnID}`)
     return { turn: latest, claimed: false as const, comparisonID: latest.comparisonID }
@@ -959,6 +979,29 @@ export class Store {
     const current = await this.turns.findOne({ _id: turnID })
     if (!current) throw new Error(`Arena turn not found: ${turnID}`)
     return { turn: current, claimed: false as const, comparisonID: undefined }
+  }
+
+  // The other contestant may finish during a restore. Merge only the sides we claimed
+  // back into the running turn, preserving that result and any intervening Stop.
+  async restoreRunningReplySides(turn: TurnDocument, runs: readonly RunDocument[]) {
+    const restored = await this.turns.findOneAndUpdate(
+      {
+        _id: turn._id,
+        state: "running",
+        "transitionTimestamps.running": turn.transitionTimestamps.running,
+        resolution: { $exists: false },
+      },
+      {
+        $addToSet: {
+          finalizedSides: { $each: runs.map((run) => run.side) },
+          selectableSides: { $each: runs.filter((run) => run.selectable).map((run) => run.side) },
+        },
+        $set: { updatedAt: new Date() },
+      },
+      { returnDocument: "after" },
+    )
+    if (restored) this.changed({ chatID: restored.chatID })
+    return restored
   }
 
   async claimTurnFinalization(turnID: string, at = new Date()) {
@@ -1023,6 +1066,8 @@ export class Store {
           finalizedAt: "",
           finalizationTimings: "",
           suggestedTitle: "",
+          // One target's allowance can end a run while the other still takes replies.
+          spendingEnded: "",
         },
       },
       { returnDocument: "after" },
@@ -1532,6 +1577,27 @@ export class Store {
       { returnDocument: "after" },
     )
     if (updated) this.changed({ chatID: updated.chatID })
+  }
+
+  /** Keeps a control-plane refusal of a reply to `target` on the turn (`limitUpdate`). */
+  async recordBattleLimit(turnID: string, limit: BattleLimit, target: FollowUpTarget) {
+    // A vote-time check and a send can refuse different targets at once; each write is conditional
+    // on the state it merged, so neither refusal is lost.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const turn = await this.turns.findOne({ _id: turnID })
+      if (!turn) return
+      const updated = await this.turns.findOneAndUpdate(
+        {
+          _id: turnID,
+          spendingLimit: turn.spendingLimit ?? { $exists: false },
+          followUpTargetLimit: turn.followUpTargetLimit ?? { $exists: false },
+        },
+        { $set: { ...limitUpdate(turn, limit, target), updatedAt: new Date() } },
+        { returnDocument: "after" },
+      )
+      if (updated) return this.changed({ chatID: updated.chatID })
+    }
+    throw new Error(`Arena could not record the battle limit for turn ${turnID}`)
   }
 
   async updateTurn(turnID: string, patch: Partial<Omit<TurnDocument, "_id" | "chatID" | "turnIndex">>) {

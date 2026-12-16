@@ -108,8 +108,8 @@ function applyUpdate(value: unknown, update: Update) {
   })
   Object.entries(update.$addToSet ?? {}).forEach(([path, item]) => {
     const values = valueAt(value, path)
-    if (Array.isArray(values) && !values.includes(item)) values.push(item)
-    else if (!Array.isArray(values)) setAt(value, path, [item])
+    const items = record(item) && Array.isArray(item.$each) ? item.$each : [item]
+    setAt(value, path, [...new Set([...(Array.isArray(values) ? values : []), ...items])])
   })
   Object.entries(update.$pullAll ?? {}).forEach(([path, removed]) => {
     const values = valueAt(value, path)
@@ -433,12 +433,13 @@ export function installOpenRouterStub(options?: {
     }
     if (url.pathname === "/api/arena/assignments") {
       const body = JSON.parse(String(init?.body)) as {
-        action: "create" | "resolve"
+        action: "create" | "resolve" | "check_follow_up"
         kind: "battle" | "single"
         scopeID: string
         decision?: string
         token?: string | null
       }
+      if (body.action === "check_follow_up") return Response.json({ assignments: [] })
       const key = `${body.kind}:${body.scopeID}`
       let set = assignmentSets.get(key)
       if (body.action === "create") {

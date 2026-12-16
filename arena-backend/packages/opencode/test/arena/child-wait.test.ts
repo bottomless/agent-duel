@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test"
-import { Cause, Deferred, Effect, Exit, Fiber, Logger } from "effect"
+import { Cause, Deferred, Duration, Effect, Exit, Fiber, Logger } from "effect"
 import { TestClock } from "effect/testing"
-import { CHILD_WAIT_TIMEOUT_MS, withChildWaitLimit } from "@/arena/child-wait"
+import { CHILD_WAIT_CHECK_MS, CHILD_WAIT_PAUSE_HOLD_MS, CHILD_WAIT_TIMEOUT_MS, withChildWaitLimit } from "@/arena/child-wait"
 
 const run = <A, E>(effect: Effect.Effect<A, E>) =>
   effect.pipe(Effect.provide(TestClock.layer()), Effect.scoped, Effect.runPromise)
@@ -46,6 +46,66 @@ describe("Arena background child wait limit", () => {
         expect(side.events).toEqual(["wait ended", "cancel children"])
         yield* TestClock.adjust("1 hour")
         expect(side.events).toHaveLength(2)
+      }),
+    ))
+
+  test("time the side waits for the network does not count toward the limit", () =>
+    run(
+      Effect.gen(function* () {
+        const limitMs = 3 * CHILD_WAIT_CHECK_MS
+        const network = { waiting: true }
+        const events: string[] = []
+        const fiber = yield* withChildWaitLimit(Effect.never, {
+          runID: "side-b",
+          limitMs,
+          paused: Effect.sync(() => network.waiting),
+          cancel: Effect.sync(() => {
+            events.push("cancel children")
+          }),
+        }).pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        // Four hours offline, as on 2026-12-15, use none of the limit.
+        yield* TestClock.adjust("4 hours")
+        expect(events).toEqual([])
+        network.waiting = false
+        // The pause holds a minute past the outage, then the limit counts again.
+        yield* TestClock.adjust(Duration.millis(CHILD_WAIT_PAUSE_HOLD_MS + limitMs - 1))
+        expect(events).toEqual([])
+        yield* TestClock.adjust(Duration.millis(2 * CHILD_WAIT_CHECK_MS))
+        const result = yield* Fiber.join(fiber)
+        expect(Exit.isFailure(result)).toBe(true)
+        expect(events).toEqual(["cancel children"])
+      }),
+    ))
+
+  test("reconnect attempts during one outage do not count toward the limit", () =>
+    run(
+      Effect.gen(function* () {
+        const limitMs = 10 * 60_000
+        const network = { waiting: true }
+        const events: string[] = []
+        const fiber = yield* withChildWaitLimit(Effect.never, {
+          runID: "side-b",
+          limitMs,
+          paused: Effect.sync(() => network.waiting),
+          cancel: Effect.sync(() => {
+            events.push("cancel children")
+          }),
+        }).pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        // Two hours offline: each reconnect attempt shows busy for 20 seconds, then Waiting for network
+        // for 10 seconds until the next one, so most checks land on an attempt.
+        for (let cycle = 0; cycle < 240; cycle++) {
+          network.waiting = false
+          yield* TestClock.adjust("20 seconds")
+          network.waiting = true
+          yield* TestClock.adjust("10 seconds")
+        }
+        expect(events).toEqual([])
+        network.waiting = false
+        yield* TestClock.adjust(Duration.millis(CHILD_WAIT_PAUSE_HOLD_MS + limitMs + 2 * CHILD_WAIT_CHECK_MS))
+        expect(Exit.isFailure(yield* Fiber.join(fiber))).toBe(true)
+        expect(events).toEqual(["cancel children"])
       }),
     ))
 

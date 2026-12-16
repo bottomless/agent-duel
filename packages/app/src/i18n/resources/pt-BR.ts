@@ -41,7 +41,8 @@ export const ptBR: TranslationResources = {
     stoppedCommand: "parado",
     failedCommand: "falhou",
     modelSizesHelp: "Sobre tamanhos de modelo e avaliações obrigatórias",
-    mediumHelp: "O nível médio usa {{model}} e pode ser usado sem limites e sem avaliação.",
+    mediumHelp:
+      "O nível médio usa {{model}} e não exige avaliação. Ele conta para o seu saldo semanal de agente único, que aumenta quando você revisa e vota em batalhas.",
     frontierHelp:
       "No nível de ponta, o modelo fica oculto até sua avaliação. Após o agente terminar, dê gostei ou não gostei para continuar. Os controles ficam desativados até a avaliação ser salva.",
     modelSizeLabel: "Tamanho do modelo: {{size}}",
@@ -49,7 +50,7 @@ export const ptBR: TranslationResources = {
     frontier: "De ponta",
     mediumValue: "médio",
     frontierValue: "de ponta",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sem avaliação",
     lastRatedModel: "Último modelo avaliado: {{model}}",
     battle: "Batalha",
     battleMode: "Modo batalha",
@@ -113,6 +114,8 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    diskFullDuringSetup:
+      "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
       "Nenhum agente foi executado, então ambos continuam ocultos. Seu projeto não mudou.",
     tryAgain: "Tentar novamente",
@@ -129,8 +132,15 @@ export const ptBR: TranslationResources = {
     reviewAnswers: "Revisar respostas",
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
-      "Você usou todo o saldo para perguntas adicionais em batalhas. Vote para continuar a conversa.",
+      "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
+    followUpOneLimit:
+      "Você usou todo o saldo para perguntas adicionais a um só agente. Você ainda pode enviar para Ambos, ou votar e continuar esta conversa.",
+    followUpBothLimit:
+      "Você usou todo o saldo para perguntas adicionais a Ambos. Você ainda pode enviar para o Agente A ou o Agente B, ou votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
+    requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
+    serverUnreachable:
+      "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
     trunkUnavailable: "Trunk indisponível",
     fewerFiles: "Mostrar menos arquivos",
     working: "trabalhando",
@@ -224,6 +234,7 @@ export const ptBR: TranslationResources = {
     noChanges: "Sem alterações",
     retrying: "Tentando novamente…",
     retry: "Tentar novamente",
+    waitingTerms: "Aguardando a aceitação dos termos",
     waitingSignIn: "Aguardando login",
     waitingNetwork: "Aguardando rede",
     continuingLimit: "Continuando após o limite de resposta",
@@ -381,6 +392,7 @@ export const ptBR: TranslationResources = {
     startingPreview: "Iniciando prévia de {{agent}}",
     showDiff: "Mostrar diff de {{file}}",
     hideDiff: "Ocultar diff de {{file}}",
+    showChange: "Mostrar a alteração em {{file}}",
     expandTransition: "Expandir detalhes da transição de ambiente",
     collapseTransition: "Recolher detalhes da transição de ambiente",
     choseModel: "Escolhido {{model}} (agente {{side}})",
@@ -1638,6 +1650,7 @@ export const ptBR: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits do espaço de trabalho",
           noneAhead: "Ainda não há commits à frente de {{baseRef}}",
+          noneThisTurn: "Ainda não há commits neste turno",
           fileDiffEmpty: "Nenhuma alteração para exibir",
           fileDiffError: "Falha ao carregar diff do arquivo",
           loading: "Carregando commits…",
@@ -2127,8 +2140,6 @@ export const ptBR: TranslationResources = {
   },
   battleStart: {
     failed: "Não foi possível iniciar a batalha. Tente novamente.",
-    unreachable:
-      "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
   },
   battleRepository: {
     title: "O Agent Duel precisa de um commit",

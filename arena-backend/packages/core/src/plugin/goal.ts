@@ -7,11 +7,13 @@ import { Goal } from "@opencode/schema/goal"
 import { Session } from "@opencode/schema/session"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { CommandCapture } from "../command-capture.js"
 import { KV } from "../kv.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
+import { GoalHold } from "./goal-hold.js"
 
 export const MAX_OBJECTIVE = 4_000
 export const MAX_ROUNDS = 50
@@ -21,12 +23,13 @@ export const WAIT_LIMIT = Duration.minutes(30)
 // Identifies this server process. A goal armed by an earlier process comes back paused instead of resuming on its own.
 // Created on first use: Workers forbid random values while a module loads.
 let processBoot: string | undefined
-const boot = () => (processBoot ??= crypto.randomUUID())
+// Agent Duel vendor patch: exported, as `PREFIX` is, for Arena to end and re-arm a contestant's goal.
+export const boot = () => (processBoot ??= crypto.randomUUID())
 
 type State = Goal.State
 const decodeState = Schema.decodeUnknownOption(Goal.State)
 // Storage key prefix of a Session's goal. Plugin storage is the plugin's own, so children and forks start without one.
-const PREFIX = "session:"
+export const PREFIX = "session:"
 
 const Verdict = Schema.Struct({
   verdict: Schema.Literals(["done", "continue", "blocked", "paused", "wait"]),
@@ -308,6 +311,8 @@ export const Plugin = define({
             return watch(sessionID).pipe(
               Effect.catchCause((cause) => Effect.logWarning("failed to watch a waiting goal", { sessionID, cause })),
             )
+          // Agent Duel vendor patch: see `goal-hold.ts`.
+          if (GoalHold.isHeld(sessionID)) return Effect.void
           // Shutdown keeps the goal active; the next process sees the boot change and pauses it.
           if (event.type === "session.execution.interrupted" && event.data.reason !== "user") return Effect.void
           const reason =
@@ -352,17 +357,25 @@ export const Plugin = define({
       editor.add({
         name: "goal",
         description: "keep working until an objective is met [pause|resume|clear]",
+        // Agent Duel vendor patch: see `CommandDefinition` in `@opencode/plugin`.
+        portable: true,
         execute: (input) =>
           Effect.gen(function* () {
             const text = unquote(input.prompt.text.trim())
             const control = text.toLowerCase()
             const goal = yield* read(input.sessionID)
+            // Agent Duel vendor patch: a captured command changes the goal only once its message is sure to be sent.
+            const capture = yield* CommandCapture.forSession(input.sessionID)
+            const set = (next: State | undefined) =>
+              capture
+                ? Effect.sync(() => void (capture.commit = write(input.sessionID, next)))
+                : write(input.sessionID, next)
             if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
 
             if (control === "pause") {
               if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
               // The user's command wins over the loop, so it writes without the loop's guard.
-              return yield* write(input.sessionID, {
+              return yield* set({
                 ...goal,
                 status: "paused",
                 reason: "Paused by the user",
@@ -381,7 +394,7 @@ export const Plugin = define({
                 boot: boot(),
                 updatedAt: yield* Clock.currentTimeMillis,
               }
-              yield* write(input.sessionID, resumed)
+              yield* set(resumed)
               return yield* ctx.session.synthetic({
                 sessionID: input.sessionID,
                 text: continuation(resumed, ["The user resumed the goal."]),
@@ -390,7 +403,7 @@ export const Plugin = define({
             }
             if (control === "clear") {
               if (!goal) return yield* Effect.fail(new Error("No goal is set."))
-              return yield* write(input.sessionID, undefined)
+              return yield* set(undefined)
             }
 
             if (text.length > MAX_OBJECTIVE)
@@ -402,14 +415,15 @@ export const Plugin = define({
               objective: text,
               status: "active",
               rounds: 0,
-              maxRounds: MAX_ROUNDS,
+              maxRounds: capture?.goalRounds ?? MAX_ROUNDS,
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }
-            yield* write(input.sessionID, created)
+            yield* set(created)
             const session = yield* ctx.session.get({ sessionID: input.sessionID })
             // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.
             if (
+              !capture &&
               isExactRootFallback({
                 title: session.title,
                 time: { created: DateTime.toEpochMillis(session.time.created) },
@@ -479,7 +493,8 @@ function parseVerdict(text: string): Verdict | undefined {
 }
 
 // `/goal "Ship the release"` and `/goal Ship the release` set the same objective.
-function unquote(text: string) {
+// Agent Duel vendor patch: exported, for Arena to tell `/goal "clear"` from an objective.
+export function unquote(text: string) {
   const quoted = /^(["'“‘])([\s\S]*)(["'”’])$/.exec(text)
   if (!quoted) return text
   const pairs: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’" }

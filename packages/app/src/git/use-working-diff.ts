@@ -26,6 +26,8 @@ interface UseWorkingDiffOptions {
   presentation?: string;
   /** The comparison to open on until the person picks one. */
   defaultComparison?: WorkingDiffComparison;
+  /** Measure changes from this commit instead of the checkout's base branch. */
+  comparisonBase?: string;
 }
 
 export function useWorkingDiff({
@@ -37,6 +39,7 @@ export function useWorkingDiff({
   queryScope,
   presentation,
   defaultComparison,
+  comparisonBase,
 }: UseWorkingDiffOptions) {
   const {
     status,
@@ -54,7 +57,8 @@ export function useWorkingDiff({
     (state) => state.sessions[serverId]?.serverInfo?.features?.diffSubscription === true,
   );
   // COMPAT(diffSubscription): added in v0.15.0, remove after 2027-05-06.
-  const baseRef = (modernDiff ? gitStatus?.comparisonBaseRef : gitStatus?.baseRef) ?? undefined;
+  const baseRef =
+    comparisonBase ?? (modernDiff ? gitStatus?.comparisonBaseRef : gitStatus?.baseRef) ?? undefined;
   const currentBranchName =
     gitStatus?.currentBranch && gitStatus.currentBranch !== "HEAD" ? gitStatus.currentBranch : null;
 

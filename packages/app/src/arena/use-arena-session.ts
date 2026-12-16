@@ -29,6 +29,7 @@ import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
 import { ensureBattleRepository } from "./battle-repository";
 import type { ComposerAttachment } from "@/attachments/types";
+import { isArenaSessionCommand } from "./session-command";
 import { resolveAndStartArenaTurn } from "./start";
 import { ArenaChatTooLargeError, arenaSizeErrorOr } from "./chat-too-large";
 import {
@@ -36,7 +37,7 @@ import {
   requestAccountSessionCheck,
 } from "@/accounts/session-rejected";
 import { arenaRunAccountWait } from "./run-stats";
-import { neutralBattleStartError } from "./battle-start-error";
+import { neutralBattleActionError, neutralBattleStartError } from "./request-error";
 import { encodeArenaPromptAttachments } from "./prompt-attachments";
 import { arenaSteerRefusalOr } from "./steer-refusal";
 import { battleLimitRefusalOr } from "./limit-refusal";
@@ -105,8 +106,8 @@ function useArenaSessionUpkeep(query: {
     if (!conflicted || tooLarge) return;
     return subscription?.watchConflicts();
   }, [conflicted, tooLarge, subscription]);
-  // A contestant whose model request the control plane refused waits for a new sign-in, with no
-  // request of the user's to fail. Recheck the session so the app can ask for one. The network
+  // A contestant whose model request the control plane refused can need sign-in or updated terms, with no
+  // request of the user's to fail. Recheck the session to show the account prompt. The network
   // wait is rechecked too: the daemon answers a 401 it could not check that way, and the recheck
   // (repeated until the control plane answers) brings sign-in once it is back.
   const accountWait = accountWaitOf(snapshot?.runs ?? []);
@@ -175,7 +176,8 @@ export function useStartingArenaBattle(
       };
     },
   });
-  return pending.at(-1) ?? null;
+  const latest = pending.at(-1);
+  return latest && !isArenaSessionCommand(latest.prompt) ? latest : null;
 }
 
 export function useArenaStartMutation(serverId: string, agentId: string) {
@@ -227,6 +229,7 @@ export type ArenaTurnAction =
     }
   | {
       kind: "reply";
+      replyID?: string;
       turnId: string;
       prompt: string;
       target: ArenaReplyTarget;
@@ -297,10 +300,12 @@ export function useArenaTurnPending(serverId: string, agentId: string): boolean 
 /** A failed battle action as its callers get it, with the refusals the app words itself. */
 export function arenaTurnActionError(action: ArenaTurnAction, error: unknown): unknown {
   const sized = arenaSizeErrorOr(error);
-  return noticeAccountSessionRejection(
-    action.kind === "reply"
-      ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
-      : sized,
+  return neutralBattleActionError(
+    noticeAccountSessionRejection(
+      action.kind === "reply"
+        ? battleLimitRefusalOr(arenaSteerRefusalOr(sized, action.target))
+        : sized,
+    ),
   );
 }
 
@@ -336,6 +341,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.prompt,
         action.target,
         await encodeArenaPromptAttachments(action.attachments),
+        action.replyID,
       );
     case "interrupt_steer":
       return client.arenaInterruptSteer(agentId, action.runId, action.messageId);
@@ -387,5 +393,6 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
 function accountWaitOf(runs: readonly Pick<ArenaRun, "runState" | "status">[]) {
   const waits = new Set(runs.map(arenaRunAccountWait));
   if (waits.has("sign-in")) return "sign-in";
+  if (waits.has("terms")) return "terms";
   return waits.has("network") ? "network" : null;
 }

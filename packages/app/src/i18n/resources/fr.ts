@@ -41,7 +41,8 @@ export const fr: TranslationResources = {
     stoppedCommand: "arrêté",
     failedCommand: "échec",
     modelSizesHelp: "À propos des tailles de modèle et des évaluations requises",
-    mediumHelp: "Le niveau moyen utilise {{model}} sans limite d’utilisation et sans évaluation.",
+    mediumHelp:
+      "Le niveau moyen utilise {{model}} sans évaluation. Il est décompté de votre budget hebdomadaire d’agent unique, qui augmente quand vous examinez des batailles et votez.",
     frontierHelp:
       "Avec le niveau de pointe, le modèle reste masqué jusqu’à votre évaluation. Après la fin de l’agent, donnez un avis positif ou négatif pour continuer. Les commandes du chat restent désactivées jusqu’à l’enregistrement.",
     modelSizeLabel: "Taille du modèle : {{size}}",
@@ -49,7 +50,7 @@ export const fr: TranslationResources = {
     frontier: "De pointe",
     mediumValue: "moyen",
     frontierValue: "de pointe",
-    unlimitedModel: "{{model}} · Utilisation illimitée",
+    noRatingModel: "{{model}} · Sans évaluation",
     lastRatedModel: "Dernier modèle évalué : {{model}}",
     battle: "Bataille",
     battleMode: "Mode bataille",
@@ -115,6 +116,7 @@ export const fr: TranslationResources = {
     promptAttachments:
       "Ce prompt contenait des pièces jointes. Renvoyez-le depuis la zone de saisie avec celles-ci.",
     couldntStart: "Impossible de lancer la bataille",
+    diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
     preparing: "Préparation",
@@ -131,8 +133,15 @@ export const fr: TranslationResources = {
     battleSpendLimit:
       "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
     battleFollowUpLimit:
-      "Votre budget de relance des batailles est épuisé. Votez pour continuer la discussion.",
+      "Votre budget de relance des batailles est épuisé. Vous pouvez toujours voter et poursuivre cette discussion.",
+    followUpOneLimit:
+      "Votre budget de relance pour un seul agent est épuisé. Vous pouvez toujours envoyer aux deux, ou voter et poursuivre cette discussion.",
+    followUpBothLimit:
+      "Votre budget de relance pour les deux agents est épuisé. Vous pouvez toujours envoyer à l’agent A ou à l’agent B, ou voter et poursuivre cette discussion.",
     actionFailed: "Échec de l’action de bataille",
+    requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
+    serverUnreachable:
+      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",
@@ -228,6 +237,7 @@ export const fr: TranslationResources = {
     noChanges: "Aucune modification",
     retrying: "Nouvelle tentative…",
     retry: "Réessayer",
+    waitingTerms: "En attente de l’acceptation des conditions",
     waitingSignIn: "En attente de connexion",
     waitingNetwork: "En attente du réseau",
     continuingLimit: "Reprise après la limite de réponse",
@@ -388,6 +398,7 @@ export const fr: TranslationResources = {
     startingPreview: "Démarrage de l’aperçu de {{agent}}",
     showDiff: "Afficher les différences de {{file}}",
     hideDiff: "Masquer les différences de {{file}}",
+    showChange: "Afficher la modification dans {{file}}",
     expandTransition: "Développer les détails de transition d’environnement",
     collapseTransition: "Réduire les détails de transition d’environnement",
     choseModel: "{{model}} choisi (agent {{side}})",
@@ -1655,6 +1666,7 @@ export const fr: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits de l’espace de travail",
           noneAhead: "Aucun commit en avance sur {{baseRef}} pour l’instant",
+          noneThisTurn: "Aucun commit pendant ce tour pour l’instant",
           fileDiffEmpty: "Aucune modification à afficher",
           fileDiffError: "Impossible de charger le diff du fichier",
           loading: "Chargement des commits…",
@@ -2145,8 +2157,6 @@ export const fr: TranslationResources = {
   },
   battleStart: {
     failed: "Le duel n'a pas pu démarrer. Réessayez.",
-    unreachable:
-      "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
   },
   battleRepository: {
     title: "Agent Duel a besoin d'un commit",

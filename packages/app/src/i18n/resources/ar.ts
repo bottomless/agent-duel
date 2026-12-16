@@ -40,7 +40,8 @@ export const ar: TranslationResources = {
     stoppedCommand: "متوقف",
     failedCommand: "فشل",
     modelSizesHelp: "حول أحجام النماذج والتقييمات المطلوبة",
-    mediumHelp: "يستخدم المستوى المتوسط {{model}} ويمكن استخدامه بلا حدود ودون تقييم.",
+    mediumHelp:
+      "يستخدم المستوى المتوسط {{model}} ولا يتطلب تقييمًا. يُحتسب من رصيدك الأسبوعي للوكيل الفردي، الذي يزداد عندما تراجع المعارك وتصوّت عليها.",
     frontierHelp:
       "في المستوى المتقدم، يبقى النموذج مخفياً حتى تقيّمه. بعد انتهاء الوكيل، يجب أن تقيّمه بإعجاب أو عدم إعجاب للمتابعة. تبقى عناصر تحكم المحادثة معطلة حتى حفظ تقييمك.",
     modelSizeLabel: "حجم النموذج: {{size}}",
@@ -48,7 +49,7 @@ export const ar: TranslationResources = {
     frontier: "متقدم",
     mediumValue: "متوسط",
     frontierValue: "متقدم",
-    unlimitedModel: "{{model}} · استخدام بلا حدود",
+    noRatingModel: "{{model}} · بلا تقييم",
     lastRatedModel: "آخر نموذج قُيّم: {{model}}",
     battle: "معركة",
     battleMode: "وضع المعركة",
@@ -107,6 +108,7 @@ export const ar: TranslationResources = {
     promptUnavailable: "لم يعد طلب هذه المعركة متاحاً.",
     promptAttachments: "كان لهذا الطلب مرفقات. أعد إرساله من محرر الرسالة مع مرفقاته.",
     couldntStart: "تعذر بدء المعركة",
+    diskFullDuringSetup: "امتلأ القرص أثناء تجهيز المواجهة. حرّر بعض المساحة وحاول مجددًا.",
     neitherRan: "لم يعمل أي من الوكيلين، لذا تظل هويتاهما مخفيتين. لم يتغير مشروعك.",
     tryAgain: "حاول مجدداً",
     preparing: "جارٍ التحضير",
@@ -121,8 +123,16 @@ export const ar: TranslationResources = {
     voteToContinue: "صوّت للمتابعة",
     reviewAnswers: "مراجعة الإجابات",
     battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
-    battleFollowUpLimit: "استنفدت رصيد متابعات المعارك. صوّت لمتابعة المحادثة.",
+    battleFollowUpLimit:
+      "استنفدت رصيد متابعات المعارك. لا يزال بإمكانك التصويت ومتابعة هذه المحادثة.",
+    followUpOneLimit:
+      "استنفدت رصيد المتابعات لوكيل واحد. لا يزال بإمكانك الإرسال إلى كلاهما، أو التصويت ومتابعة هذه المحادثة.",
+    followUpBothLimit:
+      "استنفدت رصيد المتابعات لكليهما. لا يزال بإمكانك الإرسال إلى الوكيل A أو الوكيل B، أو التصويت ومتابعة هذه المحادثة.",
     actionFailed: "فشل إجراء المعركة",
+    requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
+    serverUnreachable:
+      "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
     trunkUnavailable: "الجذع غير متاح",
     fewerFiles: "عرض ملفات أقل",
     working: "يعمل",
@@ -215,6 +225,7 @@ export const ar: TranslationResources = {
     noChanges: "لا تغييرات",
     retrying: "جارٍ إعادة المحاولة…",
     retry: "إعادة المحاولة",
+    waitingTerms: "بانتظار قبول الشروط",
     waitingSignIn: "بانتظار تسجيل الدخول",
     waitingNetwork: "بانتظار الشبكة",
     continuingLimit: "متابعة بعد حد الاستجابة",
@@ -370,6 +381,7 @@ export const ar: TranslationResources = {
     startingPreview: "جارٍ بدء معاينة {{agent}}",
     showDiff: "عرض فروق {{file}}",
     hideDiff: "إخفاء فروق {{file}}",
+    showChange: "عرض التغيير في {{file}}",
     expandTransition: "توسيع تفاصيل انتقال البيئة",
     collapseTransition: "طي تفاصيل انتقال البيئة",
     choseModel: "اختير {{model}} (الوكيل {{side}})",
@@ -1590,6 +1602,7 @@ export const ar: TranslationResources = {
           title: "الإيداعات",
           countLabel: "{{count}} من إيداعات مساحة العمل",
           noneAhead: "لا توجد إيداعات متقدمة على {{baseRef}} بعد",
+          noneThisTurn: "لا توجد إيداعات في هذه الجولة بعد",
           fileDiffEmpty: "لا توجد تغييرات لعرضها",
           fileDiffError: "تعذّر تحميل فروق الملف",
           loading: "جارٍ تحميل الإيداعات…",
@@ -2076,8 +2089,6 @@ export const ar: TranslationResources = {
   },
   battleStart: {
     failed: "تعذّر بدء المعركة. حاول مرة أخرى.",
-    unreachable:
-      "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
   },
   battleRepository: {
     title: "يحتاج Agent Duel إلى commit",

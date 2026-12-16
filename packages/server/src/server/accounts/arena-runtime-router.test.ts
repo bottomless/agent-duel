@@ -115,6 +115,7 @@ describe("Arena runtime proxy", () => {
     });
     const research = await post("/api/research");
     expect(research.status).toBe(401);
+    expect((await post("/api/research/snapshots")).status).toBe(401);
     expect(upstream).toHaveBeenCalledOnce();
     // A research upload retries on its own schedule; it is not a refused user request.
     expect(arenaSessionRefusals()).toBe(refusalsBefore + 2);
@@ -249,6 +250,8 @@ describe("Arena runtime proxy", () => {
           "X-Arena-Scope-ID": "battle-1",
           "X-Arena-Generation-ID": "gen_00000000000000000000000000000001",
           "X-Arena-Compaction": "auto",
+          "X-Arena-Follow-Up": "1",
+          "X-Arena-Follow-Up-Target": "both",
         },
         body: JSON.stringify({ model: "contestant", stream: true }),
       },
@@ -271,6 +274,9 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("x-agent-duel-os")).toBe(process.platform);
     expect(new Headers(init?.headers).get("x-agent-duel-arch")).toBe(process.arch);
     expect(new Headers(init?.headers).get("x-arena-compaction")).toBe("auto");
+    // The control plane charges a follow-up to the allowance for its target: one agent or both.
+    expect(new Headers(init?.headers).get("x-arena-follow-up")).toBe("1");
+    expect(new Headers(init?.headers).get("x-arena-follow-up-target")).toBe("both");
   });
 
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {
@@ -379,12 +385,21 @@ describe("Arena runtime proxy", () => {
         body: JSON.stringify({ model: "contestant" }),
       });
 
-    // The shapes Node's fetch gives (probed against real sockets in the round-6 test).
+    // The shapes Node's fetch gives (probed against real sockets in the round-6 test). A connection
+    // that broke before any answer waits too: a network that resets some of them would otherwise
+    // fail the side once a two-minute window of resets lines up.
     for (const error of [
       failure("getaddrinfo ENOTFOUND control.agentduel.test", "ENOTFOUND", "getaddrinfo"),
       failure("connect ECONNREFUSED 127.0.0.1:8813", "ECONNREFUSED", "connect"),
       failure("Connect Timeout Error", "UND_ERR_CONNECT_TIMEOUT"),
       refusedEverywhere,
+      failure("read ECONNRESET", "ECONNRESET", "read"),
+      failure("other side closed", "UND_ERR_SOCKET"),
+      failure(
+        "Client network socket disconnected before secure TLS connection was established",
+        "ECONNRESET",
+      ),
+      failure("write EPIPE", "EPIPE", "write"),
     ]) {
       upstream.mockRejectedValueOnce(error);
       const contestant = await send("/api/openrouter/api/v1/chat/completions");
@@ -394,19 +409,15 @@ describe("Arena runtime proxy", () => {
       });
     }
 
-    // Closed after connecting: the control plane can have started the model call, so a wait
-    // would start another one on every attempt. These spend the retry budget.
-    // A reset just after connect is also `read ECONNRESET`, so it cannot be told from one after
-    // the request was written.
+    // The control plane took the request and is slow to answer: the retry budget, as for an answer.
+    // So does a certificate that fails validation, which fails every attempt the same way.
     for (const error of [
-      failure("read ECONNRESET", "ECONNRESET", "read"),
-      failure("other side closed", "UND_ERR_SOCKET"),
-      failure(
-        "Client network socket disconnected before secure TLS connection was established",
-        "ECONNRESET",
-      ),
-      failure("write EPIPE", "EPIPE", "write"),
       failure("Headers Timeout Error", "UND_ERR_HEADERS_TIMEOUT"),
+      failure("Body Timeout Error", "UND_ERR_BODY_TIMEOUT"),
+      failure("certificate has expired", "CERT_HAS_EXPIRED"),
+      failure("unable to verify the first certificate", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+      failure("self-signed certificate in certificate chain", "SELF_SIGNED_CERT_IN_CHAIN"),
+      new Error("not a network failure"),
     ]) {
       upstream.mockRejectedValueOnce(error);
       expect((await send("/api/openrouter/api/v1/chat/completions")).status).toBe(502);

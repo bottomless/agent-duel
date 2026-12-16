@@ -40,7 +40,8 @@ export const ja: TranslationResources = {
     stoppedCommand: "停止済み",
     failedCommand: "失敗",
     modelSizesHelp: "モデルサイズと必須評価について",
-    mediumHelp: "中サイズは{{model}}を使用し、評価なしで無制限に利用できます。",
+    mediumHelp:
+      "中サイズは{{model}}を使用し、評価は不要です。シングルエージェントの週間利用枠を消費します。利用枠はバトルを確認して投票すると増えます。",
     frontierHelp:
       "最先端サイズでは評価するまでモデルを非公開にします。エージェントの完了後、高評価または低評価を付けると続行できます。評価が保存されるまでチャット操作は無効です。",
     modelSizeLabel: "モデルサイズ: {{size}}",
@@ -48,7 +49,7 @@ export const ja: TranslationResources = {
     frontier: "最先端",
     mediumValue: "中",
     frontierValue: "最先端",
-    unlimitedModel: "{{model}} · 無制限利用",
+    noRatingModel: "{{model}} · 評価不要",
     lastRatedModel: "最後に評価したモデル: {{model}}",
     battle: "バトル",
     battleMode: "バトルモード",
@@ -109,6 +110,8 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    diskFullDuringSetup:
+      "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
       "どちらも実行されなかったため、両モデルは非公開のままです。プロジェクトに変更はありません。",
     tryAgain: "再試行",
@@ -125,8 +128,15 @@ export const ja: TranslationResources = {
     reviewAnswers: "回答を確認",
     battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
-      "バトルの追加質問の利用枠を使い切りました。投票してチャットを続けてください。",
+      "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
+    followUpOneLimit:
+      "1つのエージェントへの追加質問の利用枠を使い切りました。両方には送信できます。投票して、このチャットを続けることもできます。",
+    followUpBothLimit:
+      "両方への追加質問の利用枠を使い切りました。エージェントAまたはエージェントBには送信できます。投票して、このチャットを続けることもできます。",
     actionFailed: "バトル操作に失敗しました",
+    requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
+    serverUnreachable:
+      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",
@@ -220,6 +230,7 @@ export const ja: TranslationResources = {
     noChanges: "変更なし",
     retrying: "再試行中…",
     retry: "再試行",
+    waitingTerms: "利用規約への同意を待機中",
     waitingSignIn: "サインイン待ち",
     waitingNetwork: "ネットワーク待ち",
     continuingLimit: "応答上限後に続行中",
@@ -376,6 +387,7 @@ export const ja: TranslationResources = {
     startingPreview: "{{agent}}のプレビューを起動中",
     showDiff: "{{file}}の差分を表示",
     hideDiff: "{{file}}の差分を非表示",
+    showChange: "{{file}}の変更を表示",
     expandTransition: "環境切り替えの詳細を展開",
     collapseTransition: "環境切り替えの詳細を折りたたむ",
     choseModel: "{{model}}（エージェント{{side}}）を選択",
@@ -1622,6 +1634,7 @@ export const ja: TranslationResources = {
           title: "コミット",
           countLabel: "ワークスペースのコミット数: {{count}}",
           noneAhead: "{{baseRef}} より先のコミットはまだありません",
+          noneThisTurn: "このターンのコミットはまだありません",
           fileDiffEmpty: "表示する変更はありません",
           fileDiffError: "ファイル差分の読み込みに失敗しました",
           loading: "コミットを読み込み中…",
@@ -2111,8 +2124,6 @@ export const ja: TranslationResources = {
   },
   battleStart: {
     failed: "バトルを開始できませんでした。もう一度お試しください。",
-    unreachable:
-      "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
   },
   battleRepository: {
     title: "Agent Duel にはコミットが必要です",

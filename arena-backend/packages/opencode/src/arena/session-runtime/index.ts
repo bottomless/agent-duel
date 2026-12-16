@@ -6,6 +6,8 @@ import { Database } from "@opencode/core/database/database"
 import { Form } from "@opencode/core/form"
 import { Permission as CorePermission } from "@opencode/core/permission"
 import { Job } from "@opencode/core/job"
+import { KV } from "@opencode/core/kv"
+import { GoalHold } from "@opencode/core/plugin/goal-hold"
 import { Shell } from "@opencode/core/shell"
 import { Location } from "@opencode/core/location"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -17,6 +19,7 @@ import { SessionMessageTable, SessionPartTable } from "@opencode/core/session/sq
 import { StepFailedError } from "@opencode/core/session/error"
 import { SubagentHold } from "@opencode/core/session/subagent-hold"
 import { toSessionError } from "@opencode/core/session/to-session-error"
+import type { Goal } from "@opencode/schema/goal"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Model } from "@opencode/schema/model"
@@ -43,6 +46,8 @@ import { shellRestartInput } from "@/arena/shell-restart"
 import { backgroundWaitInput, battleResumeInput } from "@/arena/resume-note"
 import { cancelSessionShells, knownShells, pendingShellsOf, type PendingShell } from "@/arena/engine-runtime/shell"
 import { EXTERNAL_WRITE } from "@/arena/contestant"
+import { ArenaCommands, type ArenaCommand, type CommandExpansion } from "@/arena/command"
+import { ArenaGoal } from "@/arena/goal"
 import type {
   ArenaMessageInfo,
   ArenaModel,
@@ -207,6 +212,32 @@ export interface PromptInterface {
   /** The session's background shell commands whose result has not reached it: running, or being delivered. */
   readonly pendingShells: (sessionID: SessionSchema.ID) => Effect.Effect<readonly PendingShell[], Error>
   readonly prepare: () => Effect.Effect<void, Error>
+  /** What a message that starts with a slash asks for in the current directory; nothing for plain text. */
+  readonly resolveCommand: (text: string) => Effect.Effect<ArenaCommand | undefined, Error>
+  /** What a command would send to the session, run in the current directory. Sends and changes nothing. */
+  readonly expandCommand: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly command: Exclude<ArenaCommand, { kind: "compact" }>
+    readonly goalRounds?: number
+  }) => Effect.Effect<CommandExpansion, Error>
+  /** Compacts the session at its next step boundary. `wait` returns when it ended, and fails if it failed. */
+  readonly compact: (input: {
+    readonly sessionID: SessionSchema.ID
+    readonly wait: boolean
+  }) => Effect.Effect<void, Error>
+  /** Keeps interrupts from pausing the session's goal, until `endGoal`. */
+  readonly holdGoal: (sessionID: SessionSchema.ID) => Effect.Effect<void, Error>
+  /** Pauses the goal if it is still active, so nothing continues it. */
+  readonly endGoal: (sessionID: SessionSchema.ID, reason: string) => Effect.Effect<void, Error>
+  /** Continues a goal that `endGoal` or a restart cut off. */
+  readonly rearmGoal: (sessionID: SessionSchema.ID) => Effect.Effect<void, Error>
+  readonly goal: (sessionID: SessionSchema.ID) => Effect.Effect<Goal.State | undefined, Error>
+  /** Puts back the goal the session had before this one, if this one is still current. */
+  readonly restoreGoal: (
+    sessionID: SessionSchema.ID,
+    goalID: string,
+    previous: Goal.State | undefined,
+  ) => Effect.Effect<void, Error>
 }
 
 export class SessionPrompt extends Context.Service<SessionPrompt, PromptInterface>()(
@@ -915,7 +946,7 @@ export const node = sessionNode
 const promptLayer: Layer.Layer<
   SessionPrompt,
   never,
-  CoreSession.Service | Session | Directory | Job.Service
+  CoreSession.Service | Session | Directory | Job.Service | KV.Service
 > = Layer.effect(
   SessionPrompt,
   Effect.gen(function* () {
@@ -923,6 +954,7 @@ const promptLayer: Layer.Layer<
     const arena = yield* Session
     const directory = yield* Directory
     const jobs = yield* Job.Service
+    const kv = yield* KV.Service
     // A failed drain comes back as an error, not as the errored assistant that 1.x returned.
     // Settle on that assistant instead, so the run fails the way Arena classifies (and offers
     // Retry for). Interruption is not an error here and still ends the loop.
@@ -1083,6 +1115,33 @@ const promptLayer: Layer.Layer<
           }),
         ),
       prepare: () => Effect.void,
+      resolveCommand: (text) =>
+        normalizeError(
+          directory.ref().pipe(Effect.flatMap((ref) => directory.provide(ref, ArenaCommands.resolve(text)))),
+        ),
+      expandCommand: (input) =>
+        normalizeError(
+          directory.ref().pipe(Effect.flatMap((ref) => directory.provide(ref, ArenaCommands.expand(input)))),
+        ),
+      compact: ({ sessionID, wait }) =>
+        normalizeError(
+          Effect.gen(function* () {
+            const admitted = yield* sessions.compact({ sessionID, delivery: "steer" })
+            if (!wait) return
+            yield* sessions.wait(sessionID)
+            const messages = yield* sessions.messages({ sessionID, type: "compaction", order: "desc", limit: 1 })
+            const compaction = messages[0]
+            if (compaction?.type !== "compaction" || compaction.id !== admitted.id)
+              return yield* Effect.fail(new Error("The compaction did not finish"))
+            if (compaction.status === "failed") return yield* Effect.fail(new Error(compaction.error.message))
+          }),
+        ),
+      holdGoal: (sessionID) => GoalHold.hold(sessionID),
+      endGoal: (sessionID, reason) => normalizeError(ArenaGoal.end(kv, sessionID, reason)),
+      rearmGoal: (sessionID) => normalizeError(ArenaGoal.rearm(kv, sessionID)),
+      goal: (sessionID) => normalizeError(ArenaGoal.read(kv, sessionID)),
+      restoreGoal: (sessionID, goalID, previous) =>
+        normalizeError(ArenaGoal.restore(kv, sessionID, goalID, previous)),
     })
   }),
 )
@@ -1090,7 +1149,7 @@ const promptLayer: Layer.Layer<
 export const promptNode = makeGlobalNode({
   service: SessionPrompt,
   layer: promptLayer,
-  deps: [CoreSession.node, sessionNode, directoryNode, Job.node],
+  deps: [CoreSession.node, sessionNode, directoryNode, Job.node, KV.node],
 })
 
 const statusLayer: Layer.Layer<SessionStatus, never, CoreSession.Service> = Layer.effect(

@@ -34,6 +34,11 @@ function labeledAttachment(part: Record<string, unknown>): LabeledAttachment | u
     : { label: tag.label };
 }
 
+/** The instructions a slash command sent after the user's words, which the message does not show. */
+function isCommandText(part: Record<string, unknown>): boolean {
+  return record(record(part.metadata)?.arenaAttachment)?.kind === "command";
+}
+
 function previewed(part: Record<string, unknown>): boolean {
   return Array.isArray(part.previewed) && part.previewed.includes("url");
 }
@@ -80,6 +85,7 @@ export function arenaUserMessageContent(
   parts.forEach((value, index) => {
     const part = record(value);
     if (part?.type === "text" && typeof part.text === "string") {
+      if (isCommandText(part)) return;
       const attachment = labeledAttachment(part);
       if (attachment !== undefined) attachments.push(attachment);
       else if (part.synthetic !== true) text.push(part.text);

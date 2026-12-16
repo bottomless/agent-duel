@@ -1,5 +1,11 @@
 import { randomUUID } from "crypto"
-import { battleLimitMessage, responseBattleLimit, type BattleLimit } from "./spending-limit"
+import {
+  battleLimitMessage,
+  followUpTarget,
+  responseBattleLimit,
+  type BattleLimit,
+  type FollowUpTarget,
+} from "./spending-limit"
 import { contestant } from "./model-profile"
 import type { GenerationFailureKind, GenerationFailurePhase, GenerationMetrics } from "./records"
 import {
@@ -7,6 +13,9 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  providerUnavailableMessage,
+  conversationBlockedError,
+  readConversationBlocked,
   contentFilterRefusal,
   filteredStreamChunk,
   networkUnavailableError,
@@ -17,6 +26,8 @@ import {
   readNetworkUnavailable,
   readPaymentError,
   readSessionRejected,
+  readTermsRequired,
+  termsRequiredError,
   readSingleAgentAllowance,
   refusalUsage,
   retryableStreamError,
@@ -79,8 +90,14 @@ export type RequestMetadata = {
  */
 export class ArenaWaitError extends Error {
   override readonly name = "ArenaWaitError"
-  constructor(readonly wait: "network" | "sign-in") {
-    super(wait === "network" ? "Arena network is unavailable" : "Arena session was rejected")
+  constructor(readonly wait: "network" | "sign-in" | "terms") {
+    super(
+      {
+        network: "Arena network is unavailable",
+        "sign-in": "Arena session was rejected",
+        terms: "Arena terms must be accepted",
+      }[wait],
+    )
   }
 }
 
@@ -139,7 +156,12 @@ export type ProxyOptions = {
    * Runs when a content filter refuses a session's main request, before the model call sees the
    * refusal. Core starts the steps a refused run must not take as soon as that call fails.
    */
-  readonly spendingRefusal?: (assignment: Assignment, limit: BattleLimit, endsRun: boolean) => Promise<void>
+  readonly spendingRefusal?: (
+    assignment: Assignment,
+    limit: BattleLimit,
+    endsRun: boolean,
+    target: FollowUpTarget,
+  ) => Promise<void>
   readonly contentFilter?: (sessionID: string) => Promise<void> | void
 }
 
@@ -839,6 +861,7 @@ async function keepAlivePing(
   url: string,
   assignment: Assignment,
   body: Readonly<Record<string, unknown>>,
+  followUp: Readonly<Record<string, string>>,
 ): Promise<PingResult> {
   try {
     const response = await execute(url, {
@@ -846,6 +869,8 @@ async function keepAlivePing(
       headers: {
         "X-Arena-Assignment-ID": assignment.assignmentID,
         "X-Arena-Scope-ID": assignment.scopeID,
+        // A ping during a follow-up is charged to that follow-up's allowance.
+        ...followUp,
         [KEEP_ALIVE_HEADER]: "1",
         "Content-Type": "application/json",
         Accept: "text/event-stream, application/json",
@@ -900,8 +925,17 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
     const classification = request.headers.get("x-arena-generation-classification")
     // What goes to the control plane: the body itself, or the body naming its uploaded media.
     let outgoing: Readonly<Record<string, unknown>> = rewritten
+    const followUpHeaders: Record<string, string> =
+      assignment.telemetry && request.headers.get("x-arena-follow-up") === "1"
+        ? {
+            "x-arena-follow-up": "1",
+            "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+          }
+        : {}
     const ping: Ping | undefined =
-      classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing) : undefined
+      classification === "generation"
+        ? () => keepAlivePing(execute, url, assignment, outgoing, followUpHeaders)
+        : undefined
     // A compaction ends the wait with no ping: the next call continues its summary, not this prompt.
     if (classification === "generation" || classification === "compaction") {
       endWait = options.keepAlive?.begin(sessionID, ping)
@@ -910,7 +944,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
-      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1" ? { "x-arena-follow-up": "1" } : {}),
+      ...followUpHeaders,
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.
@@ -1042,13 +1076,22 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      if (response.status === 429 || response.status === 503) payload.error.message = providerUnavailableMessage
       const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
       if (limit) {
         payload = { error: { message: battleLimitMessage(limit), type: limit } }
-        await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
+        await options.spendingRefusal?.(
+          assignment,
+          limit,
+          sessionID === assignment.rootSessionID && kind !== "utility",
+          followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+        )
       }
+      const termsWait = response.status === 403 && readTermsRequired(body)
+      if (termsWait) payload = termsRequiredError()
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
+      if (response.status === 400 && readConversationBlocked(body)) payload = conversationBlockedError()
       if (response.status === 401 && readSessionRejected(body)) payload = sessionRejectedError()
       if (response.status === 402) payload = paymentError(readPaymentError(body) ?? "arena_payment_required")
       if (response.status === 503 && readNetworkUnavailable(body)) payload = networkUnavailableError()
@@ -1065,26 +1108,20 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       )
       // A refused attempt is a failed generation, not a completed one. A wait for the user's network
       // or sign-in is not the provider failing, and telemetry keeps the two apart.
-      const networkWait = readNetworkUnavailable(body)
-      const signInWait = response.status === 401 && readSessionRejected(body)
+      const wait =
+        response.status === 503 && readNetworkUnavailable(body)
+          ? "network"
+          : response.status === 401 && readSessionRejected(body)
+            ? "sign-in"
+            : termsWait
+              ? "terms"
+              : undefined
+      const waitKinds = { network: "network_wait", "sign-in": "sign_in_wait", terms: "terms_wait" } as const
       await telemetry?.error?.(
         metadata,
-        networkWait
-          ? new ArenaWaitError("network")
-          : signInWait
-            ? new ArenaWaitError("sign-in")
-            : new Error(`Arena upstream status ${response.status}`),
+        wait ? new ArenaWaitError(wait) : new Error(`Arena upstream status ${response.status}`),
         new Date(),
-        {
-          phase: "http",
-          kind: networkWait
-            ? "network_wait"
-            : signInWait
-              ? "sign_in_wait"
-              : filtered
-                ? "content_filter"
-                : "http_status",
-        },
+        { phase: "http", kind: wait ? waitKinds[wait] : filtered ? "content_filter" : "http_status" },
       )
       headers.set("content-type", "application/json")
       return Response.json(payload, { status: response.status, headers })

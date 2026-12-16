@@ -17,6 +17,31 @@ function json(value: string): unknown {
   }
 }
 
+export const providerUnavailableMessage = "The model service is temporarily unavailable. Try again shortly."
+
+export const conversationBlockedMessage = "The provider declined to continue this conversation."
+const conversationBlockedType = "arena_conversation_blocked"
+
+export function conversationBlockedError() {
+  return { error: { type: conversationBlockedType, message: conversationBlockedMessage } }
+}
+
+export function readConversationBlocked(body: string | undefined) {
+  const value = body && json(body)
+  return isRecord(value) && isRecord(value.error) && value.error.type === conversationBlockedType
+}
+
+/** Use the structured refusal code. Provider prose can echo the user's input. */
+export function providerConversationBlocked(status: number, body: string) {
+  if (status !== 400) return false
+  const value = json(body)
+  if (!isRecord(value) || !isRecord(value.error)) return false
+  const raw = isRecord(value.error.metadata) ? value.error.metadata.raw : undefined
+  const parsed = typeof raw === "string" ? json(raw) : raw
+  const error = isRecord(parsed) && isRecord(parsed.error) ? parsed.error : parsed
+  return value.error.code === "conversation_blocked" || (isRecord(error) && error.code === "conversation_blocked")
+}
+
 const INSPECTION_FAILED_CODE = /^(data_inspection_failed|DataInspectionFailed)$/i
 
 function hasInspectionFailedCode(part: unknown) {
@@ -47,6 +72,24 @@ export function providerContentRefusal(status: number, body: string) {
   if (!isRecord(payload)) return false
   const error = isRecord(payload.error) ? payload.error : payload
   return isPolicyViolation(error) || (status === 400 && isInspectionFailedError(error))
+}
+
+// Provider codes for a hold the provider lifts on its own, such as Anthropic suspending a model for
+// the account OpenRouter calls it with. Every user's calls to that model fail until it lifts.
+const temporaryProviderCodes = new Set(["model_access_suspended"])
+// A provider refusing OpenRouter's own account, which OpenRouter answers 502 with the provider's
+// status as the code: on 2026-12-15 Google answered Gemini calls for ten minutes with 403
+// "Access requires an eligible paid billing account in a supported region".
+const refusedAccountCodes = new Set(["401", "403"])
+
+/** A provider refusal that only waiting fixes, not this request or this user. */
+export function providerTemporarilyUnavailable(status: number, body: string) {
+  if (status !== 403 && status !== 502) return false
+  const payload = json(body)
+  if (!isRecord(payload) || !isRecord(payload.error) || !isRecord(payload.error.metadata)) return false
+  const code = payload.error.metadata.provider_error_code
+  if (typeof code !== "string") return false
+  return status === 403 ? temporaryProviderCodes.has(code) : refusedAccountCodes.has(code)
 }
 
 /** Structured provider policy error inside an HTTP 200 payload or SSE chunk. */
@@ -279,6 +322,22 @@ export function readNetworkUnavailable(body: string | undefined) {
     return false
   }
   return isRecord(payload) && isRecord(payload.error) && payload.error.type === networkUnavailableType
+}
+
+// The cloud returns its top-level code to the local proxy. Model clients receive the fixed error below.
+const termsRequiredCode = "terms_acceptance_required"
+export const TERMS_WAIT_MESSAGE = "Waiting for terms acceptance"
+
+export function termsRequiredError() {
+  return { error: { type: termsRequiredCode, message: TERMS_WAIT_MESSAGE } }
+}
+
+export function readTermsRequired(body: string | undefined) {
+  const payload = body && json(body)
+  return (
+    isRecord(payload) &&
+    (payload.code === termsRequiredCode || (isRecord(payload.error) && payload.error.type === termsRequiredCode))
+  )
 }
 
 // A contestant request answers 401 with this when the control plane refused the user's session,

@@ -40,7 +40,8 @@ export const ko: TranslationResources = {
     stoppedCommand: "중지됨",
     failedCommand: "실패",
     modelSizesHelp: "모델 크기 및 필수 평가 정보",
-    mediumHelp: "중간 크기는 {{model}}을 사용하며 평가 없이 무제한으로 사용할 수 있습니다.",
+    mediumHelp:
+      "중간 크기는 {{model}}을 사용하며 평가가 필요 없습니다. 주간 단일 에이전트 한도에서 차감되며, 배틀을 검토하고 투표하면 한도가 늘어납니다.",
     frontierHelp:
       "최첨단 크기는 평가할 때까지 모델이 비공개로 유지됩니다. 에이전트가 완료되면 좋아요 또는 싫어요로 평가해야 계속할 수 있습니다. 평가가 저장될 때까지 채팅 컨트롤이 비활성화됩니다.",
     modelSizeLabel: "모델 크기: {{size}}",
@@ -48,7 +49,7 @@ export const ko: TranslationResources = {
     frontier: "최첨단",
     mediumValue: "중간",
     frontierValue: "최첨단",
-    unlimitedModel: "{{model}} · 무제한 사용",
+    noRatingModel: "{{model}} · 평가 불필요",
     lastRatedModel: "최근 평가한 모델: {{model}}",
     battle: "배틀",
     battleMode: "배틀 모드",
@@ -109,6 +110,8 @@ export const ko: TranslationResources = {
     promptAttachments:
       "첨부 파일이 있던 프롬프트입니다. 작성창에서 첨부 파일과 함께 다시 보내세요.",
     couldntStart: "배틀을 시작하지 못했습니다",
+    diskFullDuringSetup:
+      "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
       "어느 에이전트도 실행되지 않아 둘 다 공개되지 않습니다. 프로젝트는 변경되지 않았습니다.",
     tryAgain: "다시 시도",
@@ -124,8 +127,16 @@ export const ko: TranslationResources = {
     voteToContinue: "계속하려면 투표하세요",
     reviewAnswers: "답변 검토",
     battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
-    battleFollowUpLimit: "배틀 후속 질문 한도를 모두 사용했습니다. 채팅을 계속하려면 투표하세요.",
+    battleFollowUpLimit:
+      "배틀 후속 질문 한도를 모두 사용했습니다. 투표하고 이 채팅을 계속할 수 있습니다.",
+    followUpOneLimit:
+      "에이전트 하나에 보내는 후속 질문 한도를 모두 사용했습니다. 둘 다에게는 계속 보낼 수 있고, 투표하고 이 채팅을 계속할 수도 있습니다.",
+    followUpBothLimit:
+      "둘 다에게 보내는 후속 질문 한도를 모두 사용했습니다. 에이전트 A나 에이전트 B에게는 계속 보낼 수 있고, 투표하고 이 채팅을 계속할 수도 있습니다.",
     actionFailed: "배틀 작업 실패",
+    requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
+    serverUnreachable:
+      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",
@@ -218,6 +229,7 @@ export const ko: TranslationResources = {
     noChanges: "변경 사항 없음",
     retrying: "다시 시도 중…",
     retry: "다시 시도",
+    waitingTerms: "약관 동의 대기 중",
     waitingSignIn: "로그인 대기 중",
     waitingNetwork: "네트워크 대기 중",
     continuingLimit: "응답 한도 이후 계속 진행 중",
@@ -374,6 +386,7 @@ export const ko: TranslationResources = {
     startingPreview: "{{agent}} 미리 보기 시작 중",
     showDiff: "{{file}}의 차이 보기",
     hideDiff: "{{file}}의 차이 숨기기",
+    showChange: "{{file}}의 변경 보기",
     expandTransition: "환경 전환 세부 정보 펼치기",
     collapseTransition: "환경 전환 세부 정보 접기",
     choseModel: "{{model}} 선택 (에이전트 {{side}})",
@@ -1606,6 +1619,7 @@ export const ko: TranslationResources = {
           title: "커밋",
           countLabel: "워크스페이스 커밋 {{count}}개",
           noneAhead: "아직 {{baseRef}}보다 앞서 커밋이 없습니다.",
+          noneThisTurn: "이번 턴에는 아직 커밋이 없습니다.",
           fileDiffEmpty: "표시할 변경사항이 없습니다.",
           fileDiffError: "파일 diff를 불러오지 못했습니다.",
           loading: "커밋 로드 중…",
@@ -2092,8 +2106,6 @@ export const ko: TranslationResources = {
   },
   battleStart: {
     failed: "배틀을 시작하지 못했습니다. 다시 시도하세요.",
-    unreachable:
-      "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
   },
   battleRepository: {
     title: "Agent Duel에는 커밋이 필요합니다",

@@ -1,4 +1,5 @@
-import type { BattleLimit } from "./spending-limit"
+import type { ContestantPrompt } from "./attachments"
+import type { FollowUpTarget, TurnBattleLimit } from "./spending-limit"
 import type {
   BattleState,
   DiscardReason,
@@ -398,6 +399,8 @@ export type TurnDocument = {
   readonly userPrompt: string
   /** What the prompt carried besides its text; the contestants' sessions hold the attachments themselves. */
   readonly userAttachments?: readonly AttachmentSummary[]
+  /** The text a command sent in place of `userPrompt`, which the judge reads beside it. */
+  readonly commandInstructions?: string
   readonly frozenBaseSHA: string
   readonly baseSnapshot?: {
     readonly canonicalHead: string
@@ -457,9 +460,12 @@ export type TurnDocument = {
   discardReason?: DiscardReason
   voteParticipantID?: string
   selectedEarly?: boolean
-  spendingLimit?: BattleLimit
+  unansweredReplies?: { text: string; replyID?: string }[]
+  spendingLimit?: TurnBattleLimit
   /** The per-battle refusal was checked against follow-up spend only. */
   followUpLimitChecked?: true
+  /** The follow-up target whose hosted allowance is used up while the other target can still take replies. */
+  followUpTargetLimit?: FollowUpTarget
   /** Replies sent to the contestants while the battle ran. */
   steerCount?: number
   appliedSide?: Side
@@ -553,6 +559,14 @@ export type LoadedSetup = {
   readonly skills: ReadonlyArray<{ readonly name: string; readonly scope: LoadedSetupScope }>
 }
 
+/** The prompt as it was before its command ran, under the ID the side's session was to store it by. */
+export type UnsentPrompt = {
+  readonly messageID: string
+  /** A reply, rather than the battle's own prompt. */
+  readonly followUp: boolean
+  readonly prompt: Omit<ContestantPrompt, "expansions">
+}
+
 export type RunDocument = {
   spendingEnded?: boolean
   readonly _id: Identifier
@@ -609,6 +623,13 @@ export type RunDocument = {
    */
   userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
+  /** The contestant was given a goal, which a Retry of this run continues. */
+  goal?: boolean
+  /**
+   * A command's message from before its side runs the command until the side ends. A failure or a
+   * restart in between leaves it out of the session, and Retry then sends it from here.
+   */
+  unsentPrompt?: UnsentPrompt | null
   error?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
@@ -706,6 +727,7 @@ export type GenerationFailureKind =
   | "http_status"
   | "network_wait"
   | "sign_in_wait"
+  | "terms_wait"
   | "stream_stalled"
   | "stream_cut_off"
   | "stream_read"
@@ -750,7 +772,7 @@ export type GenerationDocument = {
    * The attempt failed on the user's side, and the engine waited instead of retrying: no network, or
    * a session the control plane rejected. Not a provider error, and its resend is not a retry.
    */
-  wait?: "network" | "sign-in"
+  wait?: "network" | "sign-in" | "terms"
   requestArtifactID?: Identifier
   responseArtifactID?: Identifier
   readonly payloadHashes?: {
@@ -831,6 +853,22 @@ export type ArtifactDocument = {
   readonly createdAt: Date
 }
 
+/**
+ * One value of the brief's table and the line it is about: an added or removed line in that side's
+ * base patch, or a line it kept where the other side's patch removes it (`comparison-links.ts`).
+ */
+export type ComparisonLink = {
+  /** The table row, from 0, in the order the app shows the rows. */
+  readonly row: number
+  readonly side: Side
+  readonly file: string
+  readonly change: "add" | "remove" | "keep"
+  /** An added line's number in that side's file; a removed or kept line's in the base. */
+  readonly line: number
+  /** The line as the patch has it, so the app can still find it where its own diff numbers lines otherwise. */
+  readonly text: string
+}
+
 export type ComparisonDocument = {
   readonly _id: Identifier
   readonly turnID: Identifier
@@ -855,6 +893,8 @@ export type ComparisonDocument = {
   /** Set when no report was written because a side failed; the record then only names the chat. */
   readonly skipReason?: "failed_side"
   output?: string
+  /** The changed lines the brief's values are about, which the app opens from the summary. */
+  links?: ReadonlyArray<ComparisonLink>
   /** The chat's name, which only the first turn's comparison writes. */
   title?: string
   usage?: UsageTotals
@@ -1133,6 +1173,7 @@ export type BattleHistoryTurn = Pick<
   | "acceptedFailedSide"
   | "userPrompt"
   | "selectedEarly"
+  | "unansweredReplies"
   | "appliedSide"
   | "canonicalUserMessageID"
   | "canonicalLastMessageID"

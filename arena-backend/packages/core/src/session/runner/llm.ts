@@ -50,6 +50,9 @@ const MAX_MEDIA_RECOVERIES = 4
 const CONTINUE_AFTER_OUTPUT_LIMIT =
   "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
 
+const START_AFTER_REASONING_LIMIT =
+  "The last attempt reached its output limit before producing an answer or tool call. Take one small step on the user's task now: give a short answer or make one necessary tool call."
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -59,6 +62,14 @@ const layer = Layer.effect(
     const flags = yield* Flag.Service
     const lifecycle = yield* LocationLifecycle.Service
     const store = yield* SessionStore.Service
+    const reasoningOnly = Effect.fnUntraced(function* (id: SessionMessage.ID) {
+      const message = (yield* store.messageWithRefs(id))?.message
+      return (
+        message?.type === "assistant" &&
+        (message.content.some((part) => part.type === "reasoning") || (message.tokens?.reasoning ?? 0) > 0) &&
+        message.content.every((part) => part.type === "reasoning" || (part.type === "text" && !part.text.trim()))
+      )
+    })
     const context = yield* SessionContext.Service
     const modelTransport = yield* SessionModelTransport.Service
     const db = (yield* Database.Service).db
@@ -483,6 +494,7 @@ const layer = Layer.effect(
             const recent = yield* db
               .select({
                 type: SessionMessageTable.type,
+                id: SessionMessageTable.id,
                 finish: sql<string | null>`json_extract(${SessionMessageTable.data}, '$.finish')`,
               })
               .from(SessionMessageTable)
@@ -506,7 +518,24 @@ const layer = Layer.effect(
                 },
               })
             if (outcome.needsContinuation) return true
-            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_OUTPUT_LIMIT })
+            const onlyReasoning = yield* reasoningOnly(assistantMessageID)
+            const previous = recent[1]
+            if (
+              onlyReasoning &&
+              previous?.type === "assistant" &&
+              previous.finish === "length" &&
+              (yield* reasoningOnly(previous.id))
+            )
+              return yield* new StepFailedError({
+                error: {
+                  type: "output-limit",
+                  message: "The model reached its output limit twice without producing an answer or tool call.",
+                },
+              })
+            yield* bus.publish(SessionEvent.Synthetic, {
+              sessionID,
+              text: onlyReasoning ? START_AFTER_REASONING_LIMIT : CONTINUE_AFTER_OUTPUT_LIMIT,
+            })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {

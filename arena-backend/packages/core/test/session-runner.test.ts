@@ -7337,7 +7337,9 @@ describe("SessionRunnerLLM", () => {
   for (const type of ["text", "reasoning"] as const) {
     scenario(`continues ${type} after an output token limit`, function* (s) {
       const nudge =
-        "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
+        type === "reasoning"
+          ? "The last attempt reached its output limit before producing an answer or tool call. Take one small step on the user's task now: give a short answer or make one necessary tool call."
+          : "Your last response hit the output token limit (stop reason: length). Do not apologize, recap, or repeat yourself. Break the remaining work into smaller pieces."
       const partial =
         type === "text"
           ? [
@@ -7374,6 +7376,22 @@ describe("SessionRunnerLLM", () => {
       expect(yield* recordedEventTypes(sessionID)).not.toContain("session.retry.scheduled.1")
     })
   }
+
+  scenario("stops after one reasoning-only output token limit recovery and resets on new input", function* (s) {
+    const truncated = () =>
+      TestLLM.complete(
+        { reason: "length" },
+        StreamEvent.reasoningStart({ id: "thinking" }),
+        StreamEvent.reasoningDelta({ id: "thinking", text: "Still thinking" }),
+        StreamEvent.reasoningEnd({ id: "thinking" }),
+      )
+    yield* s.llm.push(truncated(), truncated())
+    expect(yield* s.runPrompt("Work on the task").pipe(Effect.flip)).toMatchObject({ error: { type: "output-limit" } })
+    expect(s.requests).toHaveLength(2)
+    yield* s.llm.push(truncated(), TestLLM.text("Done", "done"))
+    yield* s.runPrompt("Try this new task")
+    expect(s.requests).toHaveLength(4)
+  })
 
   scenario("compacts when the provider cuts an oversized prompt to its window and replies with nothing", function* (s) {
     // Xiaomi MiMo answers an oversized prompt with HTTP 200, finish "length", no output, and a prompt count that fills

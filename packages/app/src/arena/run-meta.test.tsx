@@ -8,9 +8,10 @@ import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
 
 vi.stubGlobal("React", React);
 
-// The live clock is the only thing here that reaches for Reanimated, and this
-// test is about the settled line.
-vi.mock("@/components/message", () => ({ LiveElapsed: () => null }));
+// The live clock is the only thing here that reaches for Reanimated; the stand-in
+// keeps the start it is given, which is all the sleep tests read.
+const liveElapsed = vi.hoisted(() => vi.fn((_props: { startedAt: Date }) => null));
+vi.mock("@/components/message", () => ({ LiveElapsed: liveElapsed }));
 
 import { ArenaRunMeta } from "./run-meta";
 
@@ -160,5 +161,115 @@ describe("ArenaRunMeta", () => {
 
     expect(view.queryByTestId("arena-run-diff-open-a")).toBeNull();
     expect(view.getByTestId("arena-run-diff-a").textContent).toBe("No changes");
+  });
+});
+
+describe("ArenaRunMeta after the machine sleeps", () => {
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  const HOUR = 3_600_000;
+  // The sleeps a test records stay app-wide, so each test runs on a day of its own.
+  // A sleep stops the monotonic clock while the wall clock moves on.
+  function sleepFor(ms: number) {
+    vi.setSystemTime(Date.now() + ms);
+  }
+  function pendingRun(start: Date, extra: Partial<ArenaRun> = {}): ArenaRun {
+    return {
+      ...FINISHED_RUN,
+      runState: "pending",
+      durationMs: null,
+      startedAt: start.toISOString(),
+      lastEventAt: start.toISOString(),
+      diff: undefined,
+      ...extra,
+    };
+  }
+  const startedAt = () => liveElapsed.mock.lastCall?.[0].startedAt.getTime();
+
+  it("leaves the sleep out of the live clock but keeps the wall clock for the stall line", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-01T10:00:00Z");
+    vi.setSystemTime(start);
+    const view = render(<ArenaRunMeta run={pendingRun(start)} side="a" active />);
+    expect(startedAt()).toBe(start.getTime());
+    sleepFor(6 * HOUR);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+    act(() => vi.advanceTimersByTime(9_000));
+    const woke = new Date();
+    view.rerender(
+      <ArenaRunMeta run={pendingRun(start, { lastEventAt: woke.toISOString() })} side="a" active />,
+    );
+    expect(view.getByTestId("arena-run-meta-a").textContent).toBe("Working·");
+    act(() => vi.advanceTimersByTime(90_000));
+    expect(view.getByTestId("arena-run-meta-a").textContent).toBe("No recent activity·");
+  });
+
+  it("leaves out a sleep before a question, and one during it only once", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-02T10:00:00Z");
+    vi.setSystemTime(start);
+    const view = render(<ArenaRunMeta run={pendingRun(start)} side="a" active />);
+    act(() => vi.advanceTimersByTime(30 * 60_000));
+    sleepFor(2 * HOUR);
+    act(() => vi.advanceTimersByTime(30 * 60_000));
+    const askedAt = new Date().toISOString();
+    view.rerender(
+      <ArenaRunMeta
+        run={pendingRun(start, {
+          questions: [{ id: "question" }],
+          userWaits: [{ startedAt: askedAt }],
+        })}
+        side="a"
+        active
+      />,
+    );
+    expect(view.getByTestId("arena-run-elapsed-a").textContent).toBe("1h");
+    sleepFor(8 * HOUR);
+    act(() => vi.advanceTimersByTime(5 * 60_000));
+    expect(view.getByTestId("arena-run-elapsed-a").textContent).toBe("1h");
+    const answeredAt = new Date();
+    view.rerender(
+      <ArenaRunMeta
+        run={pendingRun(start, {
+          userWaits: [{ startedAt: askedAt, endedAt: answeredAt.toISOString() }],
+        })}
+        side="a"
+        active
+      />,
+    );
+    expect(startedAt()).toBe(answeredAt.getTime() - HOUR);
+  });
+
+  it("keeps a sleep an inactive panel saw off the clock after the line remounts", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-03T10:00:00Z");
+    vi.setSystemTime(start);
+    const run = pendingRun(start);
+    render(<ArenaRunMeta run={run} side="a" active={false} />);
+    sleepFor(6 * HOUR);
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+    cleanup();
+    render(<ArenaRunMeta run={run} side="a" active />);
+    expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+  });
+
+  it("keeps a sleep that falls between two mounts of the line, before any check sees it", () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-04T10:00:00Z");
+    vi.setSystemTime(start);
+    const run = pendingRun(start);
+    render(<ArenaRunMeta run={run} side="a" active />);
+    act(() => vi.advanceTimersByTime(5_000));
+    sleepFor(6 * HOUR);
+    cleanup();
+    render(<ArenaRunMeta run={run} side="a" active />);
+    expect(startedAt()).toBe(start.getTime());
+    act(() => vi.advanceTimersByTime(1_000));
+    expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
   });
 });

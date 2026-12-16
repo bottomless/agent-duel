@@ -11,6 +11,9 @@ import {
   contentFilterRefusal,
   filteredStreamChunk,
   providerContentRefusal,
+  providerTemporarilyUnavailable,
+  providerConversationBlocked,
+  conversationBlockedError,
   providerContentError,
   isContextOverflow,
   networkUnavailableError,
@@ -36,7 +39,7 @@ import {
 } from "./generation-capture"
 import { geminiSignatureRouting } from "./gemini-signature-routing"
 import { geminiRequestRetry } from "./gemini-request-retry"
-import { providerFallbackRetry, refusedProvider } from "./provider-fallback"
+import { noPolicyEligibleFallback, providerFallbackRetry, refusedProvider } from "./provider-fallback"
 import {
   fileInputRetry,
   hasFileInput,
@@ -642,7 +645,11 @@ async function logKeepAlive(response: Response | undefined, startedAt: number) {
   const text = await response?.text().catch(() => undefined)
   if (!response?.ok || text === undefined) {
     console.warn("[arena-service] Keep-alive ping failed", JSON.stringify({ status: response?.status ?? "unsent" }))
-    return response !== undefined && text !== undefined && providerContentRefusal(response.status, text)
+    return (
+      response !== undefined &&
+      text !== undefined &&
+      (providerContentRefusal(response.status, text) || providerConversationBlocked(response.status, text))
+    )
   }
   const metrics = metricsCollector("keep-alive", startedAt)
   const values = (response.headers.get("content-type") ?? "").includes("text/event-stream")
@@ -704,6 +711,7 @@ async function sanitizeAssignedResponse(
   recovery?: () => ReplayRecorder | undefined,
   capture?: ResponseCapture,
   signal?: AbortSignal,
+  busyRoute?: { status: number; retryAfter: string | null },
 ) {
   const { generationID } = refusal
   const headers = assignedHeaders(response.headers)
@@ -726,8 +734,30 @@ async function sanitizeAssignedResponse(
       }),
     ])
     if (filtered) return Response.json(contentFilterError(), { status: 400, headers })
+    if (providerConversationBlocked(response.status, upstream))
+      return Response.json(conversationBlockedError(), { status: 400, headers })
+    // The original route can serve the request again after backoff. Keep the fallback's real
+    // refusal in diagnostics, and let the engine's bounded retry start with the original policy.
+    if (busyRoute && response.status === 404 && noPolicyEligibleFallback(upstream)) {
+      if (busyRoute.retryAfter) headers.set("retry-after", busyRoute.retryAfter)
+      else headers.delete("retry-after")
+      return Response.json(
+        { error: { type: "arena_upstream_error", message: "Arena contestant request failed" } },
+        {
+          status: busyRoute.status,
+          headers,
+        },
+      )
+    }
     if (isContextOverflow(response.status, upstream)) {
       return Response.json(compactionRequiredError(true), { status: 413, headers })
+    }
+    // Answered as a busy provider: the engine retries the side, then offers Retry without a limit.
+    if (providerTemporarilyUnavailable(response.status, upstream)) {
+      return Response.json(
+        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        { status: 503, headers },
+      )
     }
     if (response.status === 402) {
       let payload: unknown = null
@@ -1087,9 +1117,11 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     // Gemini request rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
     // Each fix runs at most once, so this ends after four retries.
     let geminiRequestRewritten = false
+    type BusyRoute = { status: number; retryAfter: string | null }
     let providerLeftOut = false
+    let busyRoute: BusyRoute | undefined
     const nextRetry = async (): Promise<
-      { request: Record<string, unknown>; refusal: string; step?: FileInputStep } | undefined
+      { request: Record<string, unknown>; refusal: string; step?: FileInputStep; busy?: BusyRoute } | undefined
     > => {
       if (request.signal.aborted) return undefined
       const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
@@ -1103,13 +1135,19 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       }
       if (providerLeftOut) return undefined
       const fallback = await providerFallbackRetry(budget.request, response, routeAssignment.model)
-      if (fallback) providerLeftOut = true
-      return fallback
+      if (!fallback) return undefined
+      providerLeftOut = true
+      return { ...fallback, busy: { status: response.status, retryAfter: response.headers.get("retry-after") } }
     }
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
     for (let retries = 0; retries < 4 && retry; retries++) {
-      if (providerContentRefusal(response.status, retry.refusal) || request.signal.aborted) break
+      if (
+        providerContentRefusal(response.status, retry.refusal) ||
+        providerConversationBlocked(response.status, retry.refusal) ||
+        request.signal.aborted
+      )
+        break
       fileStep = retry.step ?? fileStep
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
@@ -1138,6 +1176,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       }
       request.signal.throwIfAborted()
       await response.body?.cancel()
+      busyRoute = retry.busy
       budget = retryBudget
       if (capture) {
         capture = generationCapture(db, { ...refusal, endpoint }, context.now)
@@ -1188,6 +1227,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       recovery,
       responseCapture,
       request.signal,
+      busyRoute,
     )
   } catch (error) {
     // A rejected fetch, an unreadable body or malformed JSON: close the call with what it ended as.

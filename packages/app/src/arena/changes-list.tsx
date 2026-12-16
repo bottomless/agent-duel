@@ -1,5 +1,14 @@
 import { useTranslation } from "react-i18next";
-import { memo, useCallback, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { Text, View, type LayoutChangeEvent, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { ChevronDown, ChevronRight, ChevronUp } from "lucide-react-native";
@@ -82,10 +91,15 @@ export const ArenaChangesList = memo(function ArenaChangesList({
   const visible = showAll ? rows : [...rows.slice(0, VISIBLE_ROWS), ...pinned];
   const hidden = rows.length - visible.length;
   const footer = hidden > 0 || (showAll && rows.length > VISIBLE_ROWS);
-  const { width, onLayout } = useContainerWidth();
+  const listRef = useRef<View>(null);
+  const { width, onLayout } = useWidthBeforePaint(listRef);
+  if (width === null) {
+    return <View ref={listRef} onLayout={onLayout} testID="arena-changes-list" />;
+  }
   const split = width >= SPLIT_MIN_WIDTH;
   return (
     <View
+      ref={listRef}
       style={split ? styles.splitList : styles.list}
       onLayout={onLayout}
       testID="arena-changes-list"
@@ -125,6 +139,25 @@ export const ArenaChangesList = memo(function ArenaChangesList({
     </View>
   );
 });
+
+/**
+ * The list's width, read before its first paint: null until then, while the list shows nothing.
+ * Its diffs then mount on the answers' columns from the start. Moved onto them a frame later, a diff
+ * narrows and re-wraps every line above the one a followed summary link just brought into view,
+ * which pushes that line down the chat.
+ */
+function useWidthBeforePaint(list: RefObject<View | null>): {
+  width: number | null;
+  onLayout: (event: LayoutChangeEvent) => void;
+} {
+  const { width, onLayout } = useContainerWidth();
+  const [firstWidth, setFirstWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const node = list.current;
+    setFirstWidth(node instanceof HTMLElement ? node.getBoundingClientRect().width : 0);
+  }, [list]);
+  return { width: firstWidth === null ? null : width || firstWidth, onLayout };
+}
 
 // ViewStyle has no "sticky", hence the cast, as in battle-view.tsx. Every view on the web is its own
 // stacking layer, so the row only has to rise over its diff, whose header slides under it at the end.

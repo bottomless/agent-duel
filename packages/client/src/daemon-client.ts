@@ -2966,8 +2966,10 @@ export class DaemonClient {
     prompt: string,
     target: ArenaReplyTarget,
     options?: ArenaPromptAttachments,
+    requestId?: string,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.reply.response">({
+      requestId,
       message: {
         type: "arena.turn.reply.request",
         agentId,
@@ -5707,14 +5709,15 @@ export class DaemonClient {
 
   async listCheckoutCommits(
     cwd: string,
-    requestId?: string,
+    options: { baseRef?: string; requestId?: string } = {},
   ): Promise<{ baseRef: string | null; commits: CheckoutCommit[] }> {
     const payload =
       await this.sendNamespacedCorrelatedSessionRequest<"checkout.commits.list.response">({
-        requestId,
+        requestId: options.requestId,
         message: {
           type: "checkout.commits.list.request",
           cwd,
+          ...(options.baseRef === undefined ? {} : { baseRef: options.baseRef }),
         },
         timeout: 60000,
       });

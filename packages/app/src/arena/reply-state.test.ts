@@ -62,17 +62,36 @@ function snapshot(
 }
 
 describe("deriveArenaReplyState", () => {
-  it("closes pre-vote follow-ups when the shared balance or battle limit is exhausted", () => {
+  it("keeps the follow-up composer available to explain a refused send", () => {
     const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
     for (const spendingLimit of ["battle_spend_limit", "battle_follow_up_limit"] as const) {
       const state = deriveArenaReplyState({ ...battle, turn: { ...battle.turn!, spendingLimit } });
-      expect(state).toEqual({
-        battleIsActive: true,
-        canQueueNextTurn: false,
-        replyableBattleTurn: null,
-        replyActions: [],
-      });
+      expect(state.replyableBattleTurn?.id).toBe(battle.turn?.id);
+      expect(state.replyActions.map((action) => action.target)).toEqual(["a", "b", "both"]);
     }
+  });
+
+  it("leaves Both alone once the allowance for replies to one agent is used up", () => {
+    const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
+    const state = deriveArenaReplyState({
+      ...battle,
+      turn: { ...battle.turn!, followUpTargetLimit: "one" },
+    });
+    expect(state.replyActions).toEqual([
+      { target: "both", label: "Message both", steering: false, isDefault: true },
+    ]);
+  });
+
+  it("leaves A and B once the allowance for replies to both is used up", () => {
+    const battle = snapshot("running", { a: "pending", b: "complete" });
+    const state = deriveArenaReplyState({
+      ...battle,
+      turn: { ...battle.turn!, followUpTargetLimit: "both" },
+    });
+    expect(state.replyActions).toEqual([
+      { target: "a", label: "Steer A", steering: true, isDefault: true },
+      { target: "b", label: "Message B", steering: false },
+    ]);
   });
 
   it("offers steering actions while both contestants are running", () => {

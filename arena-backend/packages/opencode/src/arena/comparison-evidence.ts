@@ -2,6 +2,20 @@ import { parsePatch, type StructuredPatchHunk } from "diff"
 import { parseTree, type ParseError, type Node } from "jsonc-parser"
 
 const BUDGET = 64_000
+// A file under a tests folder or named as a test.
+export const TEST_FILE =
+  /(^|\/)(tests?|__tests__)\/.*\.[a-z]+$|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rs)$/i
+// Lockfiles, snapshots, source maps and minified bundles: a tool wrote them.
+const GENERATED =
+  /(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|uv\.lock|Gemfile\.lock|composer\.lock|go\.sum|Podfile\.lock)$|\.(snap|map)$|\.min\.(js|css)$/
+// Beside a source file, a test or a generated file says less about what a result does. An even
+// split once gave four test files two thirds of the evidence while both agents' implementations
+// were cut to their first and last lines, and the report compared commits instead.
+function weight(name: string) {
+  if (GENERATED.test(name)) return 0.25
+  if (TEST_FILE.test(name)) return 0.5
+  return 1
+}
 
 export interface ComparisonFileFact {
   readonly file: string
@@ -214,7 +228,7 @@ function wholeJSON(file: FilePatch | undefined) {
   return { before, after }
 }
 
-function filePatches(patch: string, truncated: boolean) {
+export function filePatches(patch: string, truncated: boolean) {
   const sources = patch.split(/(?=^diff --git )/m).filter((value) => value.trim())
   return sources.map((source, index): FilePatch => {
     const header = source.split("\n", 1)[0]!
@@ -260,21 +274,81 @@ function renderPatch(file: FilePatch | undefined, limit: number, gitTruncated: b
   if (file.source.length <= limit) return { text: file.source, partial: false }
   const header = `${excerpt(file.metadata, 600)}\n[PARTIAL file evidence]\n`
   if (!file.hunks.length) return { text: `${header}[File metadata exceeds evidence budget]`, partial: true }
-  const available = Math.max(0, limit - header.length - 100)
-  const count = Math.min(file.hunks.length, Math.max(1, Math.floor(available / 1000)))
-  const share = Math.max(180, Math.floor(available / count))
-  const parts = Array.from({ length: count }, (_, index) => {
-    const position = count === 1 ? 0 : Math.round((index * (file.hunks.length - 1)) / (count - 1))
-    const hunk = file.hunks[position]!
-    const text = sides(hunk)
-    const size = Math.max(90, Math.floor((share - 200) / 2))
-    const newline = hunk.lines.some((line) => line.startsWith("\\")) ? "\n[Patch includes a final-newline change]" : ""
-    return `Hunk ${position + 1}/${file.hunks.length}; base ${hunk.oldStart}+${hunk.oldLines}, result ${hunk.newStart}+${hunk.newLines}\nBefore:\n${excerpt(text.before, size)}\nAfter:\n${excerpt(text.after, size)}${newline}`
-  })
+  // Changed lines first: context is what both sides share. A hunk that still does not fit keeps
+  // its start and end whole lines, so a line a Where line copies is never cut.
+  const hunks = file.hunks.map(compactHunk)
+  const shares = allocate(
+    hunks.map((hunk) => ({ demand: hunk.length, weight: 1 })),
+    Math.max(0, limit - header.length - 60),
+  )
+  const parts = hunks.flatMap((hunk, index) =>
+    shares[index]! >= hunk.length ? [hunk] : shares[index]! >= 200 ? [cutLines(hunk, shares[index]!)] : [],
+  )
+  const omitted = hunks.length - parts.length
   return {
-    text: `${header}${parts.join("\n")}\n[${file.hunks.length - count} additional hunks omitted]`,
+    text: `${header}${parts.join("\n")}${omitted > 0 ? `\n[${omitted} additional hunks omitted]` : ""}`,
     partial: true,
   }
+}
+
+/** A hunk's changed lines with one line of context on each side; longer context runs are counted. */
+function compactHunk(hunk: StructuredPatchHunk) {
+  const changed = (line: string | undefined) => line?.startsWith("+") || line?.startsWith("-")
+  const lines: string[] = []
+  let gap = 0
+  hunk.lines.forEach((line, index) => {
+    if (changed(line) || line.startsWith("\\") || changed(hunk.lines[index - 1]) || changed(hunk.lines[index + 1])) {
+      if (gap > 0) lines.push(`[${gap} unchanged line${gap === 1 ? "" : "s"}]`)
+      gap = 0
+      lines.push(line)
+      return
+    }
+    gap++
+  })
+  return `@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@\n${lines.join("\n")}`
+}
+
+/** Keeps whole lines from both ends, more of the start, which sets out what follows. */
+function cutLines(value: string, limit: number) {
+  const lines = value.split("\n")
+  const room = limit - 70
+  let head = 0
+  let headChars = 0
+  while (head < lines.length && headChars + lines[head]!.length + 1 <= (room * 2) / 3)
+    headChars += lines[head++]!.length + 1
+  let tail = lines.length
+  let tailChars = 0
+  while (tail > head && headChars + tailChars + lines[tail - 1]!.length + 1 <= room)
+    tailChars += lines[--tail]!.length + 1
+  const middle = lines.slice(head, tail).join("\n")
+  // A line longer than the room left, such as a minified one, is cut inside rather than dropped.
+  const left = limit - headChars - tailChars
+  const kept = left > 200 ? excerpt(middle, left) : `[... ${middle.length} characters omitted; excerpt only ...]`
+  return [...lines.slice(0, head), kept, ...lines.slice(tail)].join("\n")
+}
+
+/**
+ * Splits `total` so that no demand gets more than it asks for, and the rest share what remains in
+ * proportion to their weights: what a small file leaves goes to the larger ones.
+ */
+function allocate(demands: readonly { readonly demand: number; readonly weight: number }[], total: number) {
+  const shares = demands.map(() => 0)
+  let left = Math.max(0, total)
+  let open = demands.flatMap((item, index) => (item.demand > 0 ? [index] : []))
+  while (open.length > 0) {
+    const level = left / open.reduce((sum, index) => sum + demands[index]!.weight, 0)
+    const settled = open.filter((index) => demands[index]!.demand <= level * demands[index]!.weight)
+    if (settled.length === 0) {
+      for (const index of open) shares[index] = Math.floor(level * demands[index]!.weight)
+      break
+    }
+    for (const index of settled) {
+      shares[index] = demands[index]!.demand
+      left -= demands[index]!.demand
+    }
+    open = open.filter((index) => !settled.includes(index))
+  }
+  return shares
 }
 
 function renderDifference(file: FilePatch, limit: number) {
@@ -292,6 +366,16 @@ function renderDifference(file: FilePatch, limit: number) {
     text: `${heading}${parts.join("\n")}\n[Partial A/B excerpts; ${file.hunks.length - count} additional hunks omitted]`,
     partial: true,
   }
+}
+
+/** The A/B difference within `share`: the JSON one when there is one, else the direct Git patch. */
+function renderDirect(file: ReturnType<typeof prepareFile>, share: number) {
+  if (file.differences) {
+    const limit = Math.max(180, share)
+    return { text: excerpt(file.differences, limit), partial: file.differences.length > limit }
+  }
+  if (file.direct && !file.shared && share > 300) return renderDifference(file.direct, share)
+  return undefined
 }
 
 interface FilePair {
@@ -382,63 +466,52 @@ export function prepareEvidence(input: EvidenceInput) {
   if (!cappedGit && full.length <= BUDGET && !files.some((file) => file.a?.unavailable || file.b?.unavailable))
     return { text: full, partial: false }
 
-  // Share the budget across files first; short files donate unused space. A
-  // single generated file cannot crowd out a later source file or B-only edit.
+  // Files share the budget by weight, and what a short file does not need goes to the others, so a
+  // generated file cannot crowd out a source file and a test file cannot crowd out the code it tests.
   const selected = files.slice(0, 80)
   const header = `Evidence inventory: ${files.length} changed files; ${files.length - selected.length} files omitted from this request.\nAll excerpts are relative to the shared base. Missing excerpts are unknown, not deletions.\n`
   let partial = cappedGit || selected.length < files.length
-  let remaining = BUDGET - header.length
-  const pieces: string[] = []
-  for (let index = 0; index < selected.length; index++) {
-    const file = selected[index]!
-    const budget = Math.floor(remaining / (selected.length - index))
-    const notes = excerpt(file.notes, Math.min(8000, Math.floor(budget / 3)))
+  const notes = selected.map((file) => excerpt(file.notes, 2_000))
+  const patchSize = (patch: FilePatch | undefined) => (patch && !patch.unavailable ? patch.source.length : 120)
+  const whole = selected.map((file, index) => {
+    const body = file.shared ? patchSize(file.a) + 50 : patchSize(file.a) + patchSize(file.b) + 20
+    return notes[index]!.length + body + 10
+  })
+  const allotments = allocate(
+    selected.map((file, index) => ({ demand: whole[index]!, weight: weight(file.name) })),
+    BUDGET - header.length,
+  )
+  const rendered = selected.map((file, index) => {
+    const budget = allotments[index]!
+    const note = notes[index]!
+    partial ||= note !== file.notes
     // Complete JSON can be compared before budgeting. Send changed positions,
     // not clipped arrays that can be mistaken for the entire result. Base
     // comparisons remain necessary when both contestants make the same mistake.
-    if (
-      file.baseA &&
-      (file.shared || file.baseB) &&
-      (file.a?.source.length ?? 0) + (file.b?.source.length ?? 0) > budget - notes.length
-    ) {
+    if (file.baseA && (file.shared || file.baseB) && whole[index]! > budget) {
       const sections = [file.differences, file.baseA, file.baseB].filter((value): value is string => !!value)
-      const share = Math.floor((budget - notes.length - 250) / Math.max(1, sections.length))
+      const share = Math.floor((budget - note.length - 250) / Math.max(1, sections.length))
       const body = sections.map((section) => excerpt(section, Math.max(90, share))).join("\n")
-      const part = `${notes}\nComputed JSON comparisons against the base; facts apply to this file only. Preservation is verified only where explicitly stated.\n${body}\n\n`
-      const safe =
-        part.length <= budget
-          ? part
-          : `File: ${excerpt(JSON.stringify(file.name), 200)}\n[Content omitted: evidence budget]\n`
-      pieces.push(safe)
-      remaining -= safe.length
+      const part = `${note}\nComputed JSON comparisons against the base; facts apply to this file only. Preservation is verified only where explicitly stated.\n${body}\n\n`
       // Summarizing fully compared contents is not missing evidence. Omitted
-      // changes, value excerpts, metadata or budget clipping still are.
-      partial ||=
-        !file.jsonComplete ||
-        notes !== file.notes ||
-        safe !== part ||
-        sections.some((section) => section.length > Math.max(90, share))
-      continue
+      // changes, value excerpts or budget clipping still are.
+      partial ||= !file.jsonComplete || sections.some((section) => section.length > Math.max(90, share))
+      return { file, head: part, body: "", direct: undefined, budget, cut: true }
     }
-    const directBudget =
-      file.direct && !file.shared && !file.differences ? Math.floor((budget - notes.length - 200) / 3) : 0
-    const renderedDirect = file.differences
-      ? {
-          text: excerpt(file.differences, Math.max(180, Math.floor((budget - notes.length - 200) / 3))),
-          partial: file.differences.length > Math.max(180, Math.floor((budget - notes.length - 200) / 3)),
-        }
-      : directBudget > 300
-        ? renderDifference(file.direct!, directBudget)
-        : undefined
-    const bodyBudget = budget - notes.length - (renderedDirect?.text.length ?? 0) - 200
+    const fits = whole[index]! <= budget
+    // Cut base patches leave the direct A/B difference a third of the file's share: it keeps a small
+    // divergence in the middle of a long line visible. Whole ones get it only from what is left over.
+    const directShare = fits ? 0 : Math.floor((budget - note.length - 200) / 3)
+    const direct = fits ? undefined : renderDirect(file, directShare)
+    const bodyBudget = budget - note.length - (direct?.text.length ?? 0) - 200
     const aSize = file.a?.source.length ?? 0
     const bSize = file.b?.source.length ?? 0
     const half = Math.floor(bodyBudget / 2)
-    const limitA = bSize < half ? bodyBudget - bSize : half
-    const limitB = aSize < half ? bodyBudget - aSize : half
+    const limitA = fits ? aSize : bSize < half ? bodyBudget - bSize : half
+    const limitB = fits ? bSize : aSize < half ? bodyBudget - aSize : half
     const renderedA = renderPatch(
       file.a,
-      file.shared ? bodyBudget : limitA,
+      file.shared ? (fits ? aSize : bodyBudget) : limitA,
       input.baseToATruncated || (file.fact?.changedA === true && !file.a),
     )
     const renderedB = file.shared
@@ -447,18 +520,32 @@ export function prepareEvidence(input: EvidenceInput) {
     const content = file.shared
       ? `Shared base-to-result content for A and B:\n${renderedA.text}`
       : `Agent A:\n${renderedA.text}\nAgent B:\n${renderedB.text}`
-    partial ||= renderedA.partial || renderedB.partial || !!renderedDirect?.partial || notes !== file.notes
-    const part = `${notes}\n${renderedDirect ? renderedDirect.text + "\n" : ""}${content}\n\n`
+    partial ||= renderedA.partial || renderedB.partial || !!direct?.partial
+    return { file, head: `${note}\n`, body: `${content}\n\n`, direct, budget, cut: !fits }
+  })
+  // What the files left over shows the A/B differences of files whose base patches came whole.
+  const used = rendered.reduce(
+    (sum, part) => sum + part.head.length + part.body.length + (part.direct?.text.length ?? 0) + 1,
+    0,
+  )
+  const extras = rendered.map((part) =>
+    part.cut || part.file.shared ? 0 : ((part.file.differences ?? part.file.direct?.source)?.length ?? -120) + 120,
+  )
+  const extraShares = allocate(
+    rendered.map((part, index) => ({ demand: extras[index]!, weight: weight(part.file.name) })),
+    BUDGET - header.length - used,
+  )
+  const pieces = rendered.map((part, index) => {
+    const direct =
+      part.direct ?? (extraShares[index]! > 300 ? renderDirect(part.file, extraShares[index]! - 20) : undefined)
+    if (direct && !part.direct) partial ||= direct.partial
+    const text = `${part.head}${direct ? direct.text + "\n" : ""}${part.body}`
     // Never fall back to raw prefix slicing. If overhead exhausts this file's
     // allocation, keep its identity and mark its entire content unavailable.
-    const safe =
-      part.length <= budget
-        ? part
-        : `File: ${excerpt(JSON.stringify(file.name), 200)}\n[Content omitted: evidence budget]\n`
-    partial ||= safe !== part
-    pieces.push(safe)
-    remaining -= safe.length
-  }
+    if (!part.cut || text.length <= part.budget) return text
+    partial = true
+    return `File: ${excerpt(JSON.stringify(part.file.name), 200)}\n[Content omitted: evidence budget]\n`
+  })
   const text = header + pieces.join("")
   return { text, partial }
 }

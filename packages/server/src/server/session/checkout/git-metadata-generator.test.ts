@@ -173,7 +173,7 @@ describe("createGitMetadataGenerator", () => {
     expect(signal?.aborted).toBe(true);
   });
 
-  it("suggests a branch name from the chat title and the uncommitted changes", async () => {
+  it("suggests a branch name from the uncommitted changes, not the chat title", async () => {
     const root = mkdtempSync(join(tmpdir(), "git-metadata-generator-"));
     roots.push(root);
     writeFileSync(
@@ -186,11 +186,30 @@ describe("createGitMetadataGenerator", () => {
     const branch = await generatorFor(diffSource, writer).suggestBranchName("/repo", "Add retries");
 
     expect(branch).toBe("feat/retry-backoff");
-    expect(requests[0]?.request).toMatchObject({
+    expect(requests[0]?.request).toEqual({
       kind: "branch_name",
+      changes: [
+        "Files changed:",
+        "M\tsrc/foo.ts\t(+3 -1)",
+        "A\tsrc/bar.ts\t(+5 -0)",
+        "",
+        "diff --git a/src/foo.ts b/src/foo.ts\n+added\n",
+      ].join("\n"),
       instructions: "Prefix with feat/",
     });
-    expect(requests[0]?.request.changes).toMatch(/^Add retries\n\nFiles changed:\n/);
+  });
+
+  it("names a branch from the chat title only when there are no uncommitted changes", async () => {
+    const empty = createDiffSource({ diff: "", structured: [] });
+    const { writer, requests } = createWriter(async () => ({ branch: "add-retries" }));
+
+    const branch = await generatorFor(empty.diffSource, writer).suggestBranchName(
+      "/repo",
+      "Add retries",
+    );
+
+    expect(branch).toBe("add-retries");
+    expect(requests[0]?.request.changes).toBe("Add retries");
   });
 
   it("offers no branch name without a title or changes, or when the answer is unusable", async () => {

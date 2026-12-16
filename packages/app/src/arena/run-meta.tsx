@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ArenaRun, ArenaSide } from "@getpaseo/protocol/arena/rpc-schemas";
@@ -11,8 +11,10 @@ import {
   arenaRunElapsedMs,
   arenaRunFilesLabel,
   arenaRunStatusLabel,
+  arenaRunSleptMs,
   type ArenaRunClock,
 } from "./run-stats";
+import { getArenaSleeps, subscribeArenaSleeps } from "./run-sleep";
 import { PressHighlight } from "@/components/ui/press-highlight";
 
 // Stall detection only has to notice a run going quiet, not count seconds.
@@ -22,6 +24,10 @@ const STALL_CHECK_INTERVAL_MS = 10_000;
 // the line reserves that height so the pane header does not grow when one side
 // finishes and its stat appears while the other side is still working.
 export const ARENA_RUN_META_HEIGHT = 20;
+
+function subscribeNothing(): () => void {
+  return () => {};
+}
 
 /**
  * One contestant's status line: state, time worked, and the size of its
@@ -54,6 +60,11 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
   const { t } = useTranslation();
   const [now, setNow] = useState(() => Date.now());
   const isPending = run.runState === "pending";
+  // Sleeps are recorded app-wide, so they survive a remount and a hidden panel.
+  const sleeps = useSyncExternalStore(
+    isPending ? subscribeArenaSleeps : subscribeNothing,
+    getArenaSleeps,
+  );
   useEffect(() => {
     if (!isPending || !active) return;
     setNow(Date.now());
@@ -68,12 +79,16 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
       userWaits: run.userWaits,
     });
   }, [isPending, run.startedAt, run.priorDurationMs, run.userWaits]);
-  const liveStartMs = clock?.heldAt === null ? clock.startedAt : null;
+  // The clock leaves out the user's waits; a sleep inside one is already out.
+  const sleptMs = clock
+    ? arenaRunSleptMs(run, sleeps, clock.heldAt ?? Number.POSITIVE_INFINITY)
+    : 0;
+  const liveStartMs = clock?.heldAt === null ? clock.startedAt + sleptMs : null;
   const liveStartedAt = useMemo(
     () => (liveStartMs === null ? null : new Date(liveStartMs)),
     [liveStartMs],
   );
-  const fixedMs = fixedElapsedMs(run, clock, now);
+  const fixedMs = fixedElapsedMs(run, clock, now, sleptMs);
   const filesLabel = arenaRunFilesLabel(run.diff);
   return (
     <View style={styles.row} testID={`arena-run-meta-${side}`}>
@@ -125,10 +140,15 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
  * The time to show as it stands: a held clock's while the run waits for the
  * user, or a settled run's. Null while the clock ticks.
  */
-function fixedElapsedMs(run: ArenaRun, clock: ArenaRunClock | null, now: number): number | null {
+function fixedElapsedMs(
+  run: ArenaRun,
+  clock: ArenaRunClock | null,
+  now: number,
+  sleptMs: number,
+): number | null {
   if (clock === null) return arenaRunElapsedMs(run, now);
   if (clock.heldAt === null) return null;
-  return Math.max(0, clock.heldAt - clock.startedAt);
+  return Math.max(0, clock.heldAt - clock.startedAt - sleptMs);
 }
 
 /** The change's size, and where the worktree is live, the way into it. */

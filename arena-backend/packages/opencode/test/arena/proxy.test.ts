@@ -420,6 +420,23 @@ describe("ArenaProxy", () => {
     ])
   })
 
+  test("passes on the blocked conversation code without exposing upstream details", async () => {
+    const registry = new AssignmentRegistry()
+    registry.assign("session-root", assignment)
+    const response = await proxy(request(), registry, {
+      upstream: "https://unit.invalid",
+      fetch: async () =>
+        Response.json(
+          { error: { type: "arena_conversation_blocked", message: "private provider detail" } },
+          { status: 400 },
+        ),
+    })
+    expect(response.status).toBe(400)
+    expect(await response.json()).toEqual({
+      error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
+    })
+  })
+
   test("keeps the usage the service sends with a filtered complete response, and none of it reaches the model call", async () => {
     const registry = new AssignmentRegistry()
     registry.assign("session-root", assignment)
@@ -505,11 +522,18 @@ describe("ArenaProxy", () => {
       })
     await answer(503, { error: { message: "Arena network is unavailable", type: "arena_network_unavailable" } })
     await answer(401, { error: { message: "Sign in again", type: "arena_session_rejected" } })
+    const terms = await answer(403, { error: "private upstream detail", code: "terms_acceptance_required" })
+    expect(await terms.json()).toEqual({
+      error: { type: "terms_acceptance_required", message: "Waiting for terms acceptance" },
+    })
+    await answer(403, { error: "terms_acceptance_required" })
     await answer(503, { error: { message: "overloaded" } })
     await answer(401, { error: { message: "invalid key" } })
     expect(errors.map((error) => (error instanceof ArenaWaitError ? error.wait : "provider"))).toEqual([
       "network",
       "sign-in",
+      "terms",
+      "provider",
       "provider",
       "provider",
     ])
@@ -1219,7 +1243,12 @@ describe("ArenaProxy", () => {
       [offline, offline],
       [
         { error: { message: "provider/hidden-model is down", type: "arena_network_unavailable_soon" } },
-        { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } },
+        {
+          error: {
+            message: "The model service is temporarily unavailable. Try again shortly.",
+            type: "arena_upstream_error",
+          },
+        },
       ],
     ] as const) {
       const registry = new AssignmentRegistry()

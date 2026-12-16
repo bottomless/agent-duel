@@ -8,6 +8,7 @@ export {
   describeUncleanShutdown,
   recordCrashReport,
   recordSessionEnding,
+  withdrawSessionEnding,
   releaseRunningMarker,
   releaseStoppedMarker,
   type CrashReportSection,

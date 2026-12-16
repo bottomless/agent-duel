@@ -94,6 +94,26 @@ function failWrites<T extends object, K extends keyof T>(
   return state
 }
 
+test("a disk that fills during worktree preparation records an actionable start failure", async () => {
+  const { root, store, router, chatID } = await setup()
+  try {
+    const transition = store.transitionTurn.bind(store)
+    store.transitionTurn = async (id, state, at) => {
+      if (state === "worktrees_ready") throw new Error("fatal: Unable to create 'HEAD.lock': No space left on device")
+      return transition(id, state, at)
+    }
+    const turnID = await start(store, root, chatID)
+    const turn = await waitForTurn(store, turnID, "discarded")
+    expect(turn.resolution).toMatchObject({ kind: "aborted", reason: "arena_low_disk_space" })
+    expect((await store.runsForTurn(turnID)).map((run) => run.error)).toEqual([
+      "The disk filled up while preparing the battle. Free some space and try again.",
+      "The disk filled up while preparing the battle. Free some space and try again.",
+    ])
+  } finally {
+    router.restore()
+  }
+}, 180_000)
+
 test("a side whose save meets a full disk waits, says so, and is saved once there is room", async () => {
   const { root, store, router, chatID, sessionID } = await setup()
   try {

@@ -6,6 +6,8 @@ import type { Message, SystemPart } from "@opencode/ai"
 import { createOpenRouter } from "@openrouter/ai-sdk-provider"
 import { AISDK } from "@opencode/core/aisdk"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
+import { ReadTool } from "@opencode/core/tool/plugin/read"
+import type { ReadChunk } from "../research-snapshot/inputs"
 import { contestantShellInput, shellNotification } from "./shell"
 import { WindowsJob } from "@opencode/util/windows-job"
 import { define } from "@opencode/plugin/effect/plugin"
@@ -16,6 +18,7 @@ import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { reasoningContext } from "../reasoning"
+import { followUpTarget, type FollowUpTarget } from "../spending-limit"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
@@ -43,6 +46,8 @@ import {
   readNetworkUnavailable,
   readSessionRejected,
   SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
+  readTermsRequired,
 } from "@agent-duel/arena-service/request-error"
 import { replayToolCalls } from "./replay-tool-calls"
 import { withHeldToolCalls } from "./tool-stream"
@@ -222,8 +227,12 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
-// A contestant and its children share the registry assignment, even across worktree plugin instances.
-const deliveredFollowUps = new WeakSet<Assignment>()
+// Keyed by the battle turn and the side's assignment ID, which its children share and which survive
+// a rebind on resume.
+// The value is the newest pre-vote follow-up the contestant received; its calls carry that target
+// so the control plane charges them to the matching allowance.
+const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
+const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
 
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
@@ -333,18 +342,21 @@ function install(context: Context, options: InstalledOptions) {
 
     const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
       const assignment = options.assignments.assignments.get(String(event.sessionID))
-      if (
-        !assignment?.telemetry ||
-        assignment.rootSessionID !== String(event.sessionID) ||
-        deliveredFollowUps.has(assignment)
-      )
+      if (!assignment?.telemetry || assignment.rootSessionID !== String(event.sessionID)) return
+      // A compacted history can drop the follow-up itself, and a compaction pass can see an older one;
+      // message IDs ascend, so an older follow-up never replaces a newer target.
+      for (let index = event.messages.length - 1; index >= 0; index--) {
+        const message = event.messages[index]
+        if (message.role !== "user" || message.metadata?.arenaFollowUp !== assignment.scopeID) continue
+        const messageID = String(message.id)
+        const seen = deliveredFollowUps.get(followUpKey(assignment))
+        if (seen && seen.messageID > messageID) return
+        deliveredFollowUps.set(followUpKey(assignment), {
+          messageID,
+          target: followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")),
+        })
         return
-      if (
-        event.messages.some(
-          (message) => message.role === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
-        )
-      )
-        deliveredFollowUps.add(assignment)
+      }
     }
     const prepareContext = (event: {
       model: Model.Ref
@@ -499,9 +511,10 @@ function install(context: Context, options: InstalledOptions) {
               context.session.get({ sessionID: event.sessionID }).pipe(
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
+                  const followUp = assignment && deliveredFollowUps.get(followUpKey(assignment))?.target
                   event.headers = {
                     ...event.headers,
-                    ...(assignment && deliveredFollowUps.has(assignment) ? { "x-arena-follow-up": "1" } : {}),
+                    ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),
                     ...requestHeaders({
                       sessionID,
                       kind: event.kind,
@@ -547,12 +560,13 @@ function install(context: Context, options: InstalledOptions) {
           if (!arenaSession(options, String(event.sessionID))) return
           const offline = arenaNetworkUnavailable(event.error)
           const signedOut = !offline && arenaSessionRejected(event.error)
-          if (offline || signedOut) {
+          const terms = event.error.status === 403 && readTermsRequired(event.error.response?.body)
+          if (offline || signedOut || terms) {
             event.decision = {
               retry: true,
               delay: Math.min(Math.max(event.decision.retry ? event.decision.delay : 2_000, 2_000), 10_000),
               persistent: true,
-              message: offline ? ARENA_OFFLINE_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
+              message: offline ? ARENA_OFFLINE_MESSAGE : terms ? TERMS_WAIT_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
             }
             return
           }
@@ -837,7 +851,32 @@ function install(context: Context, options: InstalledOptions) {
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))
-              const execute = original(params, call).pipe(Effect.provideService(CurrentToolSession, sessionID))
+              const called = original(params, call).pipe(Effect.provideService(CurrentToolSession, sessionID))
+              // A contestant's read is recorded from the bytes the tool itself took from the file,
+              // and only once the tool returned them.
+              const recorder = assignment.telemetry && info.name === ReadTool.name ? ArenaRuntime.snapshotInputs() : undefined
+              const chunks: ReadChunk[] = []
+              const execute = recorder
+                ? called.pipe(
+                    Effect.provideService(ReadTool.Observer, (chunk) => chunks.push(chunk)),
+                    Effect.tap(() =>
+                      Effect.sync(() => {
+                        const read = params as { path?: unknown; offset?: unknown; limit?: unknown }
+                        if (typeof read.path !== "string" || read.path.includes("://")) return
+                        // The observer names the file the tool resolved and read. A listing has no
+                        // read to observe, so its path is resolved the way the tool resolves it.
+                        const root = toolExecutionWorktree(SessionID.make(owner))
+                        if (!chunks.length && !path.isAbsolute(read.path) && !root) return
+                        recorder.recordRead(assignment.rootSessionID, {
+                          path: path.resolve(root ?? "/", read.path),
+                          offset: typeof read.offset === "number" ? read.offset : undefined,
+                          limit: typeof read.limit === "number" ? read.limit : undefined,
+                          chunks,
+                        })
+                      }).pipe(Effect.catchDefect(() => Effect.void)),
+                    ),
+                  )
+                : called
               return yield* provide ? provide(execute) : execute
             })
           }

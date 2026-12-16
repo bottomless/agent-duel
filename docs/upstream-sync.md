@@ -96,6 +96,11 @@ battle:
   compacted mid-turn. Check every new field that holds a message ID.
 - **New synthetic messages.** Contestants and retries are forks of the chat, and the graft copies
   their messages into it. Check what upstream adds to a session on its own (v2.3.2's fork notice).
+- **Slash commands.** Arena captures what a command sends through `ctx.session`
+  (`core/src/command-capture.ts`, `plugin/host.ts`). A command that reaches the session any other way
+  sends its prompt outside the battle. A command whose text names no file and runs no shell needs
+  `portable: true`, or its errors show on a side instead of in the composer. Check new built-in
+  commands, and the goal plugin's own writes (`capture` and `GoalHold` in `plugin/goal.ts`).
 - **New defaults.** Upstream turns on features that change a battle (v2.3.2's background
   compaction). Compare the requests a contestant sends before and after the sync: the tools, the
   system prompt, the messages, and any request after the turn.
@@ -111,6 +116,13 @@ battle:
   ended before its result arrived.
 - **The test harness.** A service an upstream tool starts reading breaks every engine test that
   builds that tool (v2.3.2's write tools read Config and Flag).
+- **The read tool's file reads.** `ReadTool.Observer` in `core/src/tool/plugin/read.ts` (vendor
+  patch) wraps the `Files` the tool reads through, so the research snapshot records the bytes a
+  contestant's read took from the file (the `reads` artifact in [arena.md](arena.md)). It sees only reads
+  that go through `ReadToolFileSystem.read(target.environment.files, …)`. If upstream reads a file
+  another way (a new stream API, a cache, a second code path for media), those reads go unrecorded
+  with no error. After a sync, read an authorized input file in a battle and check that the side's
+  `reads` archive holds its bytes with `complete: true`.
 
 ## Test it
 
@@ -190,6 +202,8 @@ Record each decision against an upstream feature here, with where it is cut.
 | MCP connection sharing (v2.5.1)                                      | Off, whatever a config's `pool` says; both sides of a battle run in one engine, so a shared connection would carry one side's MCP session into the other side and the user's other chats (2026-12-10)                                                                                                                                                                   | `makeEntry` in `core/src/mcp/index.ts` (vendor patch)                                                                                                                                                  |
 | Google AI plan provider (always loaded since v2.5.1)                 | Off; it signs in with the user's Google plan, which Arena never routes to (2026-12-10)                                                                                                                                                                                                                                                                                  | `core/src/plugin/internal.ts` (vendor patch)                                                                                                                                                           |
 | 413 recovery (v2.5.1)                                                | Off; a 413 fails the side as before, without trimming older images or summarizing. Contestants re-read the trimmed images, and on Claude each trim rewrote the whole cached prompt; it also started a paid summary before Arena's own irreducible refusal (2026-12-11)                                                                                                  | `runner/step.ts` in `core/src/session` (vendor patch)                                                                                                                                                  |
+| A command's own `model`, and its subagent run by the engine          | Dropped in chats and battles; the assignment chooses the model, and a subagent command asks the model to start the subagent ([slash commands](arena.md#a-turn)) (2026-12-15)                                                                                                                                                                                            |
+| Commands of a project's plugins                                      | Refused; a plugin module calls the engine from a runtime of its own, so Arena cannot capture what its command sends and it would bypass the battle (2026-12-15)                                                                                                                                                                                                         |
 
 ## Paseo
 
