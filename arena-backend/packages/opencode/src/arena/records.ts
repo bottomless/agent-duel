@@ -165,6 +165,12 @@ export type SlotSyncTimings = {
   readonly ignoredMs?: number
   readonly verifyMs?: number
   readonly recloned?: number
+  /** Whole roots whose clone failed after the probe succeeded, including those over the limit. */
+  readonly cloneFallbacks?: number
+  /** Logical file bytes copied on that fallback. Excludes omitted files and successful explicit clones. */
+  readonly fallbackBytes?: number
+  /** Failed clones for which the per-file or total limit prevented a plain copy. */
+  readonly copyLimitSkips?: number
   readonly kept?: number
   /** Directory roots kept in place with only the paths written under them brought over, and those paths. */
   readonly patched?: number

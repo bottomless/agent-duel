@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { describe, expect, test } from "bun:test"
-import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "fs/promises"
+import { chmod, cp, lstat, mkdir, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from "fs/promises"
 import { tmpdir } from "os"
 import { join } from "path"
 import {
@@ -17,7 +17,9 @@ import {
   PATCH_PATH_LIMIT,
   planIgnoredResync,
   recordIgnoredSeed,
+  type Clone,
   type CopyManifest,
+  type IgnoredResyncApplyInput,
   type RootObservation,
   type SlotRootRecord,
 } from "@/arena/copy-snapshot"
@@ -248,6 +250,28 @@ describe("Arena ignored-content snapshot", () => {
     expect(cloned.entries.find((entry) => entry.relativePath === "ignored")?.logicalBytes).toBe(0)
   })
 
+  test("bounds a plain seed when the probe succeeds but the ignored tree cannot be cloned", async () => {
+    const root = await repository()
+    const targetRoot = await contestant("fallback")
+    try {
+      await mkdir(join(root, "ignored"))
+      await writeFile(join(root, "ignored", "big.bin"), "x".repeat(256))
+      const manifest = await createIgnoredContentSnapshot({
+        canonical: root,
+        policy: { ignoredTotalMaxBytes: 32 },
+        clone: async () => "clonefile",
+      })
+      expect(manifest.entries).toMatchObject([{ relativePath: "ignored", state: "copied", logicalBytes: 0 }])
+
+      const seeded = await copyIgnoredSeed({ targetRoot, manifest, clone: async () => undefined })
+      expect(seeded).toEqual({ entries: 0, cloned: 0, copied: 0 })
+      expect(await exists(join(targetRoot, "ignored"))).toBe(false)
+    } finally {
+      await rm(targetRoot, { recursive: true, force: true })
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("counts every file in a plain copy and allows exactly the byte limit", async () => {
     const root = await repository()
     try {
@@ -425,7 +449,171 @@ async function inode(path: string) {
   return (await lstat(path)).ino
 }
 
+async function syncEmptySlot(
+  manifest: CopyManifest,
+  side: string,
+  options: Pick<IgnoredResyncApplyInput, "clone" | "copy">,
+) {
+  const targetRoot = join(manifest.canonicalRoot, ".agent-duel", side)
+  await mkdir(targetRoot, { recursive: true })
+  const plan = await planIgnoredResync({ targetRoot, manifest, slotRoots: [], canonical: quiet, slot: quiet })
+  return applyIgnoredResync({ targetRoot, manifest, plan, concurrency: 4, ...options })
+}
+
 describe("Arena ignored-content resync", () => {
+  test("reports an oversized root to the pair check when only one side fails to clone it", async () => {
+    const root = await repository("deps/\n")
+    try {
+      await mkdir(join(root, "deps"))
+      await writeFile(join(root, "deps", "file"), "x".repeat(256))
+      const manifest = await createIgnoredContentSnapshot({
+        canonical: root,
+        clone: async () => "clonefile",
+        policy: { ignoredTotalMaxBytes: 32 },
+        scan: true,
+      })
+      const copy = async () => {
+        throw new Error("An oversized copy must never start")
+      }
+      const [a, b] = await Promise.all([
+        syncEmptySlot(manifest, "a", { clone: async () => undefined, copy }),
+        syncEmptySlot(manifest, "b", {
+          copy,
+          clone: async (source, target) => {
+            await cp(source, target, { recursive: true })
+            return "clonefile"
+          },
+        }),
+      ])
+      expect(a.leftOut).toEqual(["deps"])
+      expect(a).toMatchObject({ cloneFallbacks: 1, fallbackBytes: 0, copyLimitSkips: 1 })
+      expect(a.records.has("deps")).toBe(false)
+      expect(await exists(join(root, ".agent-duel", "a", "deps"))).toBe(false)
+      expect(b.leftOut).toEqual([])
+      expect(b).toMatchObject({ cloneFallbacks: 0, fallbackBytes: 0, copyLimitSkips: 0 })
+      expect(b.records.has("deps")).toBe(true)
+      expect(differentlyLeftOut(a.leftOut, b.leftOut)).toEqual(["deps"])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("charges clone fallbacks in root order regardless of which clone fails first", async () => {
+    const root = await repository("*.secret\ndeps/\n")
+    try {
+      await mkdir(join(root, "deps", "pkg"), { recursive: true })
+      await writeFile(join(root, "a.secret"), "1234")
+      await writeFile(join(root, "b.secret"), "12345")
+      await writeFile(join(root, "deps", "pkg", "file"), "123456")
+      await writeFile(join(root, "z.secret"), "z")
+      const manifest = await createIgnoredContentSnapshot({
+        canonical: root,
+        policy: { ignoredFileMaxBytes: 4, ignoredTotalMaxBytes: 10 },
+        clone: async () => "clonefile",
+      })
+      const sync = async (side: string, clone: Clone) => {
+        const targetRoot = join(root, ".agent-duel", side)
+        const result = await syncEmptySlot(manifest, side, { clone })
+        expect(await readFile(join(targetRoot, "deps", "pkg", "file"), "utf8")).toBe("123456")
+        expect(await exists(join(targetRoot, "b.secret"))).toBe(false)
+        return result
+      }
+
+      // The last root fails first on one side. Both still spend exactly 4 + 6 bytes.
+      const last = Promise.withResolvers<void>()
+      const [a, b] = await Promise.all([
+        sync("a", async (source) => {
+          if (source.endsWith("a.secret")) await last.promise
+          if (source.endsWith("z.secret")) last.resolve()
+          return undefined
+        }),
+        sync("b", async () => undefined),
+      ])
+      expect(a.leftOut).toEqual(["b.secret", "z.secret"])
+      for (const side of [a, b]) {
+        expect(side).toMatchObject({ cloneFallbacks: 4, fallbackBytes: 10, copyLimitSkips: 2 })
+      }
+      expect([...a.records.keys()]).toEqual(["a.secret", "deps"])
+      expect(differentlyLeftOut(a.leftOut, b.leftOut)).toEqual([])
+      expect(await exists(join(root, ".agent-duel", "a", "z.secret"))).toBe(false)
+
+      // A successful clone costs no plain-copy bytes, so this side can also afford z.secret.
+      const cloned = await sync("c", async (source, target) => {
+        if (!source.endsWith("deps")) return undefined
+        await cp(source, target, { recursive: true })
+        return "clonefile"
+      })
+      expect(await readFile(join(root, ".agent-duel", "c", "z.secret"), "utf8")).toBe("z")
+      expect(cloned).toMatchObject({ cloneFallbacks: 3, fallbackBytes: 5, copyLimitSkips: 1 })
+      expect(differentlyLeftOut(a.leftOut, cloned.leftOut)).toEqual(["z.secret"])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("distinguishes a planned plain copy and a vanished root from a limit skip", async () => {
+    const root = await repository("*.secret\n")
+    try {
+      const file = join(root, "config.secret")
+      await writeFile(file, "abc")
+      const plain = await createIgnoredContentSnapshot({ canonical: root, clone: async () => undefined })
+      const planned = await syncEmptySlot(plain, "a", { clone: async () => undefined })
+      expect(planned).toMatchObject({ cloneFallbacks: 0, fallbackBytes: 0, copyLimitSkips: 0 })
+      expect(await readFile(join(root, ".agent-duel", "a", "config.secret"), "utf8")).toBe("abc")
+
+      await writeFile(join(root, "empty.secret"), "")
+      const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: async () => "clonefile" })
+      await rm(file)
+      const missing = await syncEmptySlot(manifest, "b", { clone: async () => undefined })
+      expect(missing).toMatchObject({
+        cloneFallbacks: 2,
+        fallbackBytes: 0,
+        copyLimitSkips: 0,
+        leftOut: ["config.secret"],
+      })
+      expect(await readFile(join(root, ".agent-duel", "b", "empty.secret"), "utf8")).toBe("")
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  test("bounds a failed clone inside a patched root before copying the changed subtree", async () => {
+    const root = await repository("deps/\n")
+    const targetRoot = join(root, ".agent-duel", "slot")
+    try {
+      await mkdir(join(root, "deps"))
+      await writeFile(join(root, "deps", "old"), "ok")
+      const snapshot = () =>
+        createIgnoredContentSnapshot({
+          canonical: root,
+          policy: { ignoredTotalMaxBytes: 32 },
+          clone: async () => "clonefile",
+        })
+      const before = await snapshot()
+      await copyIgnoredSeed({ targetRoot, manifest: before })
+      const records = await recordIgnoredSeed({ targetRoot, manifest: before })
+      await mkdir(join(root, "deps", "new"))
+      await writeFile(join(root, "deps", "new", "big.bin"), "x".repeat(256))
+      const manifest = await snapshot()
+      const plan = await planIgnoredResync({
+        targetRoot,
+        manifest,
+        records,
+        slotRoots: ["deps"],
+        slot: quiet,
+        canonical: { complete: true, changed: new Set(["deps"]), paths: new Map([["deps", new Set(["new"])]]) },
+      })
+      expect(plan.patch.get("deps")).toEqual(["new"])
+      const applied = await applyIgnoredResync({ targetRoot, manifest, plan, clone: async () => undefined })
+      expect(applied).toMatchObject({ cloneFallbacks: 1, fallbackBytes: 0, copyLimitSkips: 1 })
+      expect(applied.leftOut).toEqual(["deps"])
+      expect(applied.records.has("deps")).toBe(false)
+      expect(await exists(join(targetRoot, "deps"))).toBe(false)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   test("keeps the roots nothing touched and recreates symlinks", async () => {
     const root = await repository("ignored/\n*.secret\nlink-root\n")
     await mkdir(join(root, "ignored", "nested"), { recursive: true })
@@ -1425,7 +1613,7 @@ describe("Arena ignored content another process is changing", () => {
     await mkdir(join(root, "dist"))
     await writeFile(join(root, "dist", "app.js"), "app\n")
     await writeFile(join(root, "dist", "other.js"), "other\n")
-    const manifest = await createIgnoredContentSnapshot({ canonical: root })
+    const manifest = await createIgnoredContentSnapshot({ canonical: root, clone: async () => "clonefile" })
     const targetRoot = join(await mkdtemp(join(tmpdir(), "arena-slot-test-")), "slot")
     await $`git clone -q ${root} ${targetRoot}`
     const applied = await applyIgnoredResync({
@@ -1441,6 +1629,7 @@ describe("Arena ignored content another process is changing", () => {
       },
     })
     expect(applied.leftOut).toEqual(["dist/app.js"])
+    expect(applied).toMatchObject({ cloneFallbacks: 1, fallbackBytes: 6, copyLimitSkips: 0 })
     expect(applied.records.has("dist")).toBe(false)
     expect(await readFile(join(targetRoot, "dist", "other.js"), "utf8")).toBe("other\n")
   })
