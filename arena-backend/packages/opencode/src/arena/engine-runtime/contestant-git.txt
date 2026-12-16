@@ -3,7 +3,7 @@
 # to the blocked origin in this contestant's checkout.
 git=$ARENA_REAL_GIT
 [ "$1" = push ] || exec "$git" "$@"
-[ "$("$git" rev-parse --show-toplevel 2>/dev/null)" = "$ARENA_PUSH_WORKTREE" ] || exec "$git" "$@"
+[ "$("$git" rev-parse --show-toplevel 2>/dev/null)" -ef "$ARENA_PUSH_WORKTREE" ] || exec "$git" "$@"
 case "$("$git" remote get-url --push --all origin 2>/dev/null)" in
   file://*/HEAD/push-disabled-during-battle) ;;
   *) exec "$git" "$@" ;;

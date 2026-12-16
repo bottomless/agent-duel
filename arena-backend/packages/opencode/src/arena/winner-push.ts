@@ -1,42 +1,59 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtemp, open, writeFile, realpath, rm } from "node:fs/promises"
+import { copyFile, mkdtemp, open, writeFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { constants } from "node:fs"
 import { tmpdir } from "node:os"
 import { Effect } from "effect"
 import { Git } from "@/git"
+import { ShellSelect } from "@opencode/core/shell/select"
+import { buildWindowsGitLauncher } from "./engine-runtime/windows-git-launcher"
 import script from "./engine-runtime/contestant-git.txt"
 
 export type PushProposal = { id: string; branch: string; commit: string; origin: string }
 export type PushOutcome = { branch: string; state: "published" | "failed" }
 
 // The shim belongs to the engine. Only the receipt lives in a contestant-writable directory.
+declare const ARENA_BUNDLED_GIT_LAUNCHER: string
 let shim: Promise<string> | undefined
 async function installShim() {
   const bin = await mkdtemp(path.join(tmpdir(), "arena-git-"))
-  await writeFile(path.join(bin, "git"), script, { mode: 0o700 })
+  if (process.platform === "win32") {
+    const exe = path.join(bin, "git.exe")
+    if (typeof ARENA_BUNDLED_GIT_LAUNCHER === "string") {
+      await copyFile(path.join(path.dirname(process.execPath), ARENA_BUNDLED_GIT_LAUNCHER), exe)
+    } else {
+      await buildWindowsGitLauncher(exe)
+    }
+    await writeFile(path.join(bin, "contestant-git.sh"), script)
+  } else {
+    await writeFile(path.join(bin, "git"), script, { mode: 0o700 })
+  }
   return bin
 }
 
 export async function contestantGitEnvironment(tmp: string, worktree: string, searchPath: string | undefined) {
-  if (process.platform === "win32") return {}
   // Nested engines can inherit another contestant's shim. Only delegate to a real Git.
   const basePath = (searchPath ?? process.env.PATH ?? "")
     .split(path.delimiter)
     .filter((entry) => !/^arena-git-[A-Za-z0-9]{6}$/.test(path.basename(entry)))
     .join(path.delimiter)
   if (!basePath) return {}
-  const git = Bun.which("git", { PATH: basePath })
+  const windows = process.platform === "win32"
+  const git = Bun.which(windows ? "git.exe" : "git", { PATH: basePath })
   if (!git) return {}
+  const bash = windows ? ShellSelect.gitbash({ gitbash: process.env.OPENCODE_GIT_BASH_PATH }, basePath) : undefined
+  if (windows && !bash) return {}
   const bin = await (shim ??= installShim().catch((error) => {
     shim = undefined
     throw error
   }))
+  const shellPath = (file: string) => file.split(path.sep).join("/")
   return {
     PATH: [bin, basePath].join(path.delimiter),
-    ARENA_REAL_GIT: git,
-    ARENA_PUSH_RECEIPT: path.join(tmp, "origin-pushes"),
-    ARENA_PUSH_WORKTREE: await realpath(worktree).catch(() => worktree),
+    ...(bash ? { ARENA_GIT_BASH: bash } : {}),
+    ARENA_REAL_GIT: shellPath(git),
+    ARENA_PUSH_RECEIPT: shellPath(path.join(tmp, "origin-pushes")),
+    ARENA_PUSH_WORKTREE: shellPath(await realpath(worktree).catch(() => worktree)),
   }
 }
 

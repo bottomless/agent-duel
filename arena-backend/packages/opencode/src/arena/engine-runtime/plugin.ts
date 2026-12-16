@@ -690,8 +690,11 @@ function install(context: Context, options: InstalledOptions) {
         if (assignment?.telemetry) {
           event.outputDirectory = tmpDirectory(owner)
           const gitEnv = yield* Effect.tryPromise(() =>
-            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env.PATH),
+            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env.PATH ?? event.env.Path),
           ).pipe(Effect.orElseSucceed(() => ({})))
+          // Windows env objects can contain Path. A child that sees both spellings can inherit
+          // the original search path and skip the contestant launcher.
+          if (process.platform === "win32" && "PATH" in gitEnv) delete event.env.Path
           Object.assign(event.env, gitEnv)
         }
         // Ties what the command starts to it, so a side does not wait on a server it launched.

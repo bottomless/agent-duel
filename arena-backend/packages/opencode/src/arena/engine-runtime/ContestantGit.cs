@@ -1,0 +1,27 @@
+// Windows shells and programs resolve git.exe. Pass the caller's command line straight
+// to Git; only a push needs Git Bash to run the same recorder as macOS and Linux.
+using System;
+using System.Diagnostics;
+using System.IO;
+
+internal static class ContestantGit
+{
+    public static int Main(string[] args)
+    {
+        string command = Environment.CommandLine;
+        int end = command.StartsWith("\"") ? command.IndexOf('"', 1) + 1 : command.IndexOfAny(new[] { ' ', '\t' });
+        string tail = end < 0 ? "" : command.Substring(end).TrimStart(' ', '\t');
+        string program = Environment.GetEnvironmentVariable("ARENA_REAL_GIT");
+        if (args.Length > 0 && args[0] == "push")
+        {
+            program = Environment.GetEnvironmentVariable("ARENA_GIT_BASH");
+            string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "contestant-git.sh").Replace('\\', '/');
+            tail = "--noprofile --norc \"" + script + "\" " + tail;
+        }
+        using (var child = Process.Start(new ProcessStartInfo(program, tail) { UseShellExecute = false }))
+        {
+            child.WaitForExit();
+            return child.ExitCode;
+        }
+    }
+}

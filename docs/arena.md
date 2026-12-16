@@ -975,7 +975,7 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
-contestant host. Fetch still works. On macOS and Linux, a contestant that tries to push its
+contestant host. Fetch still works. A contestant that tries to push its
 committed tip to a single branch defaults to **Choose & push** when voting opens. The button menu
 shows the destination and lets you choose that contestant locally instead. To keep the vote blind,
 Arena offers only branches already in your checkout or named in your prompt. A contestant-created

@@ -3098,13 +3098,12 @@ describe("ArenaGit", () => {
     }),
   )
 
-  const contestantShellTest = process.platform === "win32" ? it.live.skip : it.live
-  contestantShellTest("publishes only a verified contestant commit to its recorded origin branch", () =>
+  it.live("publishes only a verified contestant commit to its recorded origin branch", () =>
     Effect.gen(function* () {
       const canonical = (yield* scopedTmpdir({ git: true })).path
       const tmp = (yield* scopedTmpdir()).path
       const remote = path.join(tmp, "remote.git")
-      const worktree = path.join(tmp, "contestant")
+      const worktree = path.join(tmp, "contestant worktree")
       yield* Effect.promise(() => $`git clone --bare ${canonical} ${remote}`.quiet())
       yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical).quiet())
       yield* Effect.promise(() => $`git commit --allow-empty -m winner`.cwd(canonical).quiet())
@@ -3125,7 +3124,7 @@ describe("ArenaGit", () => {
       expect(yield* knownPushDestination(canonical, "Fix the tests", "codex/new-work")).toBe(false)
       const push = (args: string[]) =>
         Effect.promise(() =>
-          $`sh -c ${'git push "$@"'} sh ${args}`
+          $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'git push "$@"'} sh ${args}`
             .env({ ...process.env, ...env })
             .cwd(worktree)
             .quiet()
@@ -3158,6 +3157,29 @@ describe("ArenaGit", () => {
       const blocked = yield* push(["origin", "HEAD:fixture"])
       expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
       expect(blocked.exitCode).not.toBe(0)
+      if (process.platform === "win32") {
+        // A native caller can pass quoting and shell metacharacters as ordinary data.
+        const value = 'spaces & %PATH% "quoted" trailing\\'
+        const launcher = path.join(env.PATH!.split(path.delimiter)[0], "git.exe")
+        const passthrough = Bun.spawnSync([launcher, "-c", "arena.argument=" + value, "config", "--get", "arena.argument"], {
+          cwd: worktree,
+          env: { ...process.env, ...env },
+        })
+        expect(passthrough.exitCode).toBe(0)
+        expect(passthrough.stdout.toString().trimEnd()).toBe(value)
+        for (const shell of [
+          ["cmd.exe", "/d", "/c", "git push origin HEAD:fixture"],
+          ["powershell.exe", "-NoProfile", "-Command", "git push origin HEAD:fixture; exit $LASTEXITCODE"],
+        ]) {
+          yield* Effect.promise(() => clearPushReceipt(tmp))
+          const attempt = yield* Effect.promise(() =>
+            $`${shell}`.env({ ...process.env, ...env }).cwd(worktree).quiet().nothrow(),
+          )
+          expect(attempt.exitCode).not.toBe(0)
+          expect(attempt.stderr.toString()).toContain("Arena recorded this attempt")
+          expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe("fixture")
+        }
+      }
       const proposal = yield* readPushProposal(tmp, worktree, tip)
       expect(proposal).toMatchObject({ commit: tip, branch: "fixture" })
       expect(yield* readPushProposal(tmp, worktree, "stale")).toBeNull()
