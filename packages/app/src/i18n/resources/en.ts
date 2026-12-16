@@ -37,7 +37,8 @@ export const en = {
     stoppedCommand: "stopped",
     failedCommand: "failed",
     modelSizesHelp: "About model sizes and required ratings",
-    mediumHelp: "Medium uses {{model}} and can be used unlimitedly without a rating.",
+    mediumHelp:
+      "Medium uses {{model}} and needs no rating. It counts toward your weekly single-agent allowance, which grows as you review and vote on battles.",
     frontierHelp:
       "With frontier, the model stays hidden until you rate it. After the agent finishes, you must give a thumbs up or thumbs down to continue. Chat controls stay disabled until your rating is saved.",
     modelSizeLabel: "Model size: {{size}}",
@@ -45,7 +46,7 @@ export const en = {
     frontier: "Frontier",
     mediumValue: "medium",
     frontierValue: "frontier",
-    unlimitedModel: "{{model}} · Unlimited use",
+    noRatingModel: "{{model}} · No rating needed",
     lastRatedModel: "Last rated model: {{model}}",
     battle: "Battle",
     battleMode: "Battle mode",

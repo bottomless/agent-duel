@@ -40,7 +40,8 @@ export const ja: TranslationResources = {
     stoppedCommand: "停止済み",
     failedCommand: "失敗",
     modelSizesHelp: "モデルサイズと必須評価について",
-    mediumHelp: "中サイズは{{model}}を使用し、評価なしで無制限に利用できます。",
+    mediumHelp:
+      "中サイズは{{model}}を使用し、評価は不要です。シングルエージェントの週間利用枠を消費します。利用枠はバトルを確認して投票すると増えます。",
     frontierHelp:
       "最先端サイズでは評価するまでモデルを非公開にします。エージェントの完了後、高評価または低評価を付けると続行できます。評価が保存されるまでチャット操作は無効です。",
     modelSizeLabel: "モデルサイズ: {{size}}",
@@ -48,7 +49,7 @@ export const ja: TranslationResources = {
     frontier: "最先端",
     mediumValue: "中",
     frontierValue: "最先端",
-    unlimitedModel: "{{model}} · 無制限利用",
+    noRatingModel: "{{model}} · 評価不要",
     lastRatedModel: "最後に評価したモデル: {{model}}",
     battle: "バトル",
     battleMode: "バトルモード",

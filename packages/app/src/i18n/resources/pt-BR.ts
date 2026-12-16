@@ -41,7 +41,8 @@ export const ptBR: TranslationResources = {
     stoppedCommand: "parado",
     failedCommand: "falhou",
     modelSizesHelp: "Sobre tamanhos de modelo e avaliações obrigatórias",
-    mediumHelp: "O nível médio usa {{model}} e pode ser usado sem limites e sem avaliação.",
+    mediumHelp:
+      "O nível médio usa {{model}} e não exige avaliação. Ele conta para o seu saldo semanal de agente único, que aumenta quando você revisa e vota em batalhas.",
     frontierHelp:
       "No nível de ponta, o modelo fica oculto até sua avaliação. Após o agente terminar, dê gostei ou não gostei para continuar. Os controles ficam desativados até a avaliação ser salva.",
     modelSizeLabel: "Tamanho do modelo: {{size}}",
@@ -49,7 +50,7 @@ export const ptBR: TranslationResources = {
     frontier: "De ponta",
     mediumValue: "médio",
     frontierValue: "de ponta",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sem avaliação",
     lastRatedModel: "Último modelo avaliado: {{model}}",
     battle: "Batalha",
     battleMode: "Modo batalha",

@@ -40,7 +40,8 @@ export const ru: TranslationResources = {
     stoppedCommand: "остановлено",
     failedCommand: "ошибка",
     modelSizesHelp: "О размерах моделей и обязательных оценках",
-    mediumHelp: "Средний уровень использует {{model}} без ограничений и обязательных оценок.",
+    mediumHelp:
+      "Средний уровень использует {{model}} и не требует оценки. Он расходует ваш недельный лимит одиночного агента, который растёт, когда вы проверяете битвы и голосуете.",
     frontierHelp:
       "В передовом уровне модель скрыта до оценки. После завершения агента поставьте положительную или отрицательную оценку для продолжения. Управление чатом недоступно до сохранения оценки.",
     modelSizeLabel: "Размер модели: {{size}}",
@@ -48,7 +49,7 @@ export const ru: TranslationResources = {
     frontier: "Передовой",
     mediumValue: "средний",
     frontierValue: "передовой",
-    unlimitedModel: "{{model}} · Без ограничений",
+    noRatingModel: "{{model}} · Без оценки",
     lastRatedModel: "Последняя оценённая модель: {{model}}",
     battle: "Битва",
     battleMode: "Режим битвы",

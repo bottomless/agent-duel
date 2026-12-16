@@ -40,7 +40,8 @@ export const ko: TranslationResources = {
     stoppedCommand: "중지됨",
     failedCommand: "실패",
     modelSizesHelp: "모델 크기 및 필수 평가 정보",
-    mediumHelp: "중간 크기는 {{model}}을 사용하며 평가 없이 무제한으로 사용할 수 있습니다.",
+    mediumHelp:
+      "중간 크기는 {{model}}을 사용하며 평가가 필요 없습니다. 주간 단일 에이전트 한도에서 차감되며, 배틀을 검토하고 투표하면 한도가 늘어납니다.",
     frontierHelp:
       "최첨단 크기는 평가할 때까지 모델이 비공개로 유지됩니다. 에이전트가 완료되면 좋아요 또는 싫어요로 평가해야 계속할 수 있습니다. 평가가 저장될 때까지 채팅 컨트롤이 비활성화됩니다.",
     modelSizeLabel: "모델 크기: {{size}}",
@@ -48,7 +49,7 @@ export const ko: TranslationResources = {
     frontier: "최첨단",
     mediumValue: "중간",
     frontierValue: "최첨단",
-    unlimitedModel: "{{model}} · 무제한 사용",
+    noRatingModel: "{{model}} · 평가 불필요",
     lastRatedModel: "최근 평가한 모델: {{model}}",
     battle: "배틀",
     battleMode: "배틀 모드",

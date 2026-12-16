@@ -40,7 +40,8 @@ export const ar: TranslationResources = {
     stoppedCommand: "متوقف",
     failedCommand: "فشل",
     modelSizesHelp: "حول أحجام النماذج والتقييمات المطلوبة",
-    mediumHelp: "يستخدم المستوى المتوسط {{model}} ويمكن استخدامه بلا حدود ودون تقييم.",
+    mediumHelp:
+      "يستخدم المستوى المتوسط {{model}} ولا يتطلب تقييمًا. يُحتسب من رصيدك الأسبوعي للوكيل الفردي، الذي يزداد عندما تراجع المعارك وتصوّت عليها.",
     frontierHelp:
       "في المستوى المتقدم، يبقى النموذج مخفياً حتى تقيّمه. بعد انتهاء الوكيل، يجب أن تقيّمه بإعجاب أو عدم إعجاب للمتابعة. تبقى عناصر تحكم المحادثة معطلة حتى حفظ تقييمك.",
     modelSizeLabel: "حجم النموذج: {{size}}",
@@ -48,7 +49,7 @@ export const ar: TranslationResources = {
     frontier: "متقدم",
     mediumValue: "متوسط",
     frontierValue: "متقدم",
-    unlimitedModel: "{{model}} · استخدام بلا حدود",
+    noRatingModel: "{{model}} · بلا تقييم",
     lastRatedModel: "آخر نموذج قُيّم: {{model}}",
     battle: "معركة",
     battleMode: "وضع المعركة",
