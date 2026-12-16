@@ -72,6 +72,43 @@ describe("agent timeline content", () => {
     });
   });
 
+  test("leaves a message's images that do not fit out whole, last first, instead of cutting them", () => {
+    const first = { mimeType: "image/png", data: "A".repeat(100 * 1024) };
+    const second = { mimeType: "image/png", data: "B".repeat(200 * 1024) };
+    expect(
+      limitAgentTimelineItemContent({
+        type: "user_message",
+        text: "two screenshots",
+        messageId: "message",
+        images: [first, second],
+      }),
+    ).toEqual({
+      type: "user_message",
+      text: "two screenshots",
+      messageId: "message",
+      images: [first],
+    });
+    expect(
+      limitAgentTimelineItemContent({
+        type: "user_message",
+        text: "one screenshot",
+        images: [{ mimeType: "image/png", data: "C".repeat(400 * 1024) }],
+      }),
+    ).toEqual({ type: "user_message", text: "one screenshot" });
+  });
+
+  test("keeps a message's small images whole when only its text is too long", () => {
+    const image = { mimeType: "image/png", data: "A".repeat(1024) };
+    const item = limitAgentTimelineItemContent({
+      type: "user_message",
+      text: "t".repeat(300 * 1024),
+      images: [image],
+    });
+    if (item.type !== "user_message") throw new Error("shape");
+    expect(item.images).toEqual([image]);
+    expect(item.text).toMatch(/^t+…\[truncated /);
+  });
+
   test("gives non-tool items a 256 KiB budget", () => {
     const text = "a".repeat(10 * 1024 * 1024);
     const item = limitAgentTimelineItemContent({ type: "assistant_message", text });

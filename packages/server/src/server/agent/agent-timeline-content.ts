@@ -141,5 +141,17 @@ export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTim
     MARKER_COST * size.stringLengths.filter((length) => length > SHORT_STRING).length;
   const available = (budget * 15) / 16 - Math.min(size.nodeCost, budget / 2) - markerCost;
   const stringCap = Math.max(SHORT_STRING, findStringCap(size.stringLengths, available));
-  return cut(item, 0, { stringCap, remaining: budget }) as AgentTimelineItem;
+  const limited = cut(item, 0, { stringCap, remaining: budget }) as AgentTimelineItem;
+  // A cut image cannot be decoded, and a rewind would put it back to fail on send. Leave a
+  // message's images out whole, last first, so those kept keep the index history names them by.
+  if (
+    item.type === "user_message" &&
+    limited.type === "user_message" &&
+    limited.images !== item.images
+  ) {
+    const { images = [], ...rest } = item;
+    const kept = images.slice(0, -1);
+    return limitAgentTimelineItemContent(kept.length > 0 ? { ...rest, images: kept } : rest);
+  }
+  return limited;
 }
