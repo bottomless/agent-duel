@@ -35,6 +35,7 @@ import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { usePaneFocus } from "@/panels/pane-context";
 import { battleLimitMessageKey, turnLimitMessageKey, type BattleLimit } from "./limit-refusal";
+import { deriveArenaReplyState } from "./reply-state";
 import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
@@ -975,7 +976,10 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
 }) {
   const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
-  const limitKey = turnLimitMessageKey(snapshot.turn);
+  const limitKey = turnLimitMessageKey(
+    snapshot.turn,
+    deriveArenaReplyState(snapshot).replyActions.length > 0,
+  );
   const limitMessage = limitKey && t(limitKey);
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);

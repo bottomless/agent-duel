@@ -861,6 +861,7 @@ async function keepAlivePing(
   url: string,
   assignment: Assignment,
   body: Readonly<Record<string, unknown>>,
+  followUp: Readonly<Record<string, string>>,
 ): Promise<PingResult> {
   try {
     const response = await execute(url, {
@@ -868,6 +869,8 @@ async function keepAlivePing(
       headers: {
         "X-Arena-Assignment-ID": assignment.assignmentID,
         "X-Arena-Scope-ID": assignment.scopeID,
+        // A ping during a follow-up is charged to that follow-up's allowance.
+        ...followUp,
         [KEEP_ALIVE_HEADER]: "1",
         "Content-Type": "application/json",
         Accept: "text/event-stream, application/json",
@@ -922,8 +925,17 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
     const classification = request.headers.get("x-arena-generation-classification")
     // What goes to the control plane: the body itself, or the body naming its uploaded media.
     let outgoing: Readonly<Record<string, unknown>> = rewritten
+    const followUpHeaders: Record<string, string> =
+      assignment.telemetry && request.headers.get("x-arena-follow-up") === "1"
+        ? {
+            "x-arena-follow-up": "1",
+            "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+          }
+        : {}
     const ping: Ping | undefined =
-      classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing) : undefined
+      classification === "generation"
+        ? () => keepAlivePing(execute, url, assignment, outgoing, followUpHeaders)
+        : undefined
     // A compaction ends the wait with no ping: the next call continues its summary, not this prompt.
     if (classification === "generation" || classification === "compaction") {
       endWait = options.keepAlive?.begin(sessionID, ping)
@@ -932,12 +944,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
-      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1"
-        ? {
-            "x-arena-follow-up": "1",
-            "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
-          }
-        : {}),
+      ...followUpHeaders,
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.

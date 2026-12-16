@@ -39,12 +39,17 @@ export function battleLimitMessageKey(
     : "arena.battleFollowUpLimit";
 }
 
-/** The notice an unresolved turn shows for its limit, if it has one. */
+/**
+ * The notice an unresolved turn shows for its limit, if it has one. With `canReply` false the other
+ * target cannot take a reply either (a side failed), so the notice does not offer it.
+ */
 export function turnLimitMessageKey(
   turn: Pick<Turn, "resolution" | "spendingLimit" | "followUpTargetLimit"> | undefined,
+  canReply = true,
 ): BattleLimitMessageKey | undefined {
   if (!turn || turn.resolution) return undefined;
   if (turn.spendingLimit) return battleLimitMessageKey(turn.spendingLimit, turn);
+  if (turn.followUpTargetLimit && !canReply) return "arena.battleFollowUpLimit";
   if (turn.followUpTargetLimit === "one") return "arena.followUpOneLimit";
   if (turn.followUpTargetLimit === "both") return "arena.followUpBothLimit";
   return undefined;

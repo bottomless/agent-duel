@@ -228,10 +228,10 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
-// A contestant and its children share the registry assignment, even across worktree plugin instances.
-// The value is the target of the newest pre-vote follow-up the contestant received, which its calls
-// carry so the control plane charges them to that target's allowance.
-const deliveredFollowUps = new WeakMap<Assignment, FollowUpTarget>()
+// Keyed by the side's assignment ID, which its children share and which survives a rebind on resume.
+// The value is the newest pre-vote follow-up the contestant received; its calls carry that target
+// so the control plane charges them to the matching allowance.
+const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
 
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
@@ -342,11 +342,18 @@ function install(context: Context, options: InstalledOptions) {
     const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
       const assignment = options.assignments.assignments.get(String(event.sessionID))
       if (!assignment?.telemetry || assignment.rootSessionID !== String(event.sessionID)) return
-      // A compacted history can drop the follow-up itself; the contestant keeps the last target seen.
+      // A compacted history can drop the follow-up itself, and a compaction pass can see an older one;
+      // message IDs ascend, so an older follow-up never replaces a newer target.
       for (let index = event.messages.length - 1; index >= 0; index--) {
         const message = event.messages[index]
         if (message.role !== "user" || message.metadata?.arenaFollowUp !== assignment.scopeID) continue
-        deliveredFollowUps.set(assignment, followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")))
+        const messageID = String(message.id)
+        const seen = deliveredFollowUps.get(assignment.assignmentID)
+        if (seen && seen.messageID > messageID) return
+        deliveredFollowUps.set(assignment.assignmentID, {
+          messageID,
+          target: followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")),
+        })
         return
       }
     }
@@ -503,7 +510,7 @@ function install(context: Context, options: InstalledOptions) {
               context.session.get({ sessionID: event.sessionID }).pipe(
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
-                  const followUp = assignment && deliveredFollowUps.get(assignment)
+                  const followUp = assignment && deliveredFollowUps.get(assignment.assignmentID)?.target
                   event.headers = {
                     ...event.headers,
                     ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),

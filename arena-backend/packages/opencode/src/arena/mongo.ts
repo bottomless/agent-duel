@@ -1066,6 +1066,8 @@ export class Store {
           finalizedAt: "",
           finalizationTimings: "",
           suggestedTitle: "",
+          // One target's allowance can end a run while the other still takes replies.
+          spendingEnded: "",
         },
       },
       { returnDocument: "after" },
@@ -1590,9 +1592,23 @@ export class Store {
 
   /** Keeps a control-plane refusal of a reply to `target` on the turn (`limitUpdate`). */
   async recordBattleLimit(turnID: string, limit: BattleLimit, target: FollowUpTarget) {
-    const turn = await this.turns.findOne({ _id: turnID })
-    if (!turn) return
-    await this.updateTurn(turnID, limitUpdate(turn, limit, target))
+    // A vote-time check and a send can refuse different targets at once; each write is conditional
+    // on the state it merged, so neither refusal is lost.
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const turn = await this.turns.findOne({ _id: turnID })
+      if (!turn) return
+      const updated = await this.turns.findOneAndUpdate(
+        {
+          _id: turnID,
+          spendingLimit: turn.spendingLimit ?? { $exists: false },
+          followUpTargetLimit: turn.followUpTargetLimit ?? { $exists: false },
+        },
+        { $set: { ...limitUpdate(turn, limit, target), updatedAt: new Date() } },
+        { returnDocument: "after" },
+      )
+      if (updated) return this.changed({ chatID: updated.chatID })
+    }
+    throw new Error(`Arena could not record the battle limit for turn ${turnID}`)
   }
 
   async updateTurn(turnID: string, patch: Partial<Omit<TurnDocument, "_id" | "chatID" | "turnIndex">>) {

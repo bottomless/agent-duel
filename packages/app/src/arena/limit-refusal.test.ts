@@ -61,4 +61,8 @@ test("an unresolved turn shows the notice for its limit", () => {
   expect(
     turnLimitMessageKey({ spendingLimit: "battle_follow_up_limit", followUpTargetLimit: "one" }),
   ).toBe("arena.battleFollowUpLimit");
+  // No other target remains (a side failed), so the notice offers none.
+  expect(turnLimitMessageKey({ followUpTargetLimit: "one" }, false)).toBe(
+    "arena.battleFollowUpLimit",
+  );
 });
