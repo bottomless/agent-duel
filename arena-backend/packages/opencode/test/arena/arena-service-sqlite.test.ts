@@ -63,6 +63,7 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
   const directory = await mkdtemp(path.join(os.tmpdir(), "arena-service-sqlite-"))
   const store = await connectLocalStore({ directory })
   const upstream: Upstream[] = []
+  const endpointRequests: string[] = []
   let catalogRequests = 0
   const fetch: Fetch = async (url, init) => {
     if (String(url) === "https://openrouter.ai/api/v1/models/user") {
@@ -70,12 +71,24 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
       const data = [...pool, mediumModel].map((profile, index) => ({
         canonical_slug: profile.canonicalSlug,
         context_length: profile.contextWindow,
-        top_provider: { max_completion_tokens: [131_072, null, 450_000, 128_000][index] },
+        top_provider: { max_completion_tokens: [450_000, null, 450_000, 128_000][index] },
         architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
         supported_parameters: ["reasoning", "reasoning_effort", "tool_choice", "tools"],
         reasoning: { supported_efforts: ["high", "xhigh"] },
       }))
       return Response.json({ data })
+    }
+    if (String(url).endsWith("/endpoints")) {
+      endpointRequests.push(String(url))
+      const limits = String(url).includes(glm.slug) ? [450_000, 131_072] : [450_000]
+      const endpoints = limits.map((limit, index) => ({
+        tag: `host-${index}/fp8`,
+        quantization: "fp8",
+        max_completion_tokens: limit,
+        pricing: { prompt: "0.000001", completion: "0.000002" },
+        supported_parameters: ["tools", "reasoning", "reasoning_effort", "max_tokens"],
+      }))
+      return Response.json({ data: { endpoints } })
     }
     const body = upstreamBody(init?.body)
     upstream.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization"), body })
@@ -105,6 +118,7 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
   return {
     db: store.db,
     upstream,
+    endpointRequests,
     get catalogRequests() {
       return catalogRequests
     },
@@ -164,6 +178,10 @@ describe("Arena service on the desktop SQLite local store", () => {
     const redrawnOpen = await arena.assignments({ action: "create", kind: "battle", scopeID: "turn-reused" })
     expect(await redrawnOpen.json()).toEqual({ assignments: pair, decided: false })
     expect(arena.catalogRequests).toBe(1)
+    expect(arena.endpointRequests).toEqual([
+      `https://openrouter.ai/api/v1/models/${glm.slug}/endpoints`,
+      `https://openrouter.ai/api/v1/models/${grok.slug}/endpoints`,
+    ])
 
     const resolved = await arena.assignments({
       action: "resolve",
@@ -178,7 +196,7 @@ describe("Arena service on the desktop SQLite local store", () => {
   // Sets used to be looked up by the dotted path "assignments.assignmentID",
   // which matches 0 rows here because the query emulation cannot reach into an
   // array, so every contestant call answered 403.
-  test("routes contestant calls for both battle sides (a dotted-path assignment lookup matches 0 rows on SQLite)", async () => {
+  test("keeps both providers available on the first request even when one accepts the full output", async () => {
     await using arena = await localService({ ids: ["assignment-a", "assignment-b"], random: [0, 0.999] })
 
     const created = await arena.assignments({ action: "create", kind: "battle", scopeID: "turn-1" })
@@ -287,6 +305,7 @@ describe("Arena service on the desktop SQLite local store", () => {
     expect(await routed.text()).not.toContain(qwen.slug)
     expect(arena.upstream).toHaveLength(1)
     expect(arena.upstream[0]?.body).toMatchObject({ model: qwen.slug, provider: qwen.routing, max_tokens: 32_000 })
+    expect(arena.endpointRequests).toEqual([])
 
     expect((await arena.contestant("turn-other", "assignment-single")).status).toBe(403)
     expect(arena.upstream).toHaveLength(1)

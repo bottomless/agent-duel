@@ -6,6 +6,7 @@ import { handleComparisonRequest } from "./comparison"
 import type { MediaStore } from "./media-store"
 import { defaultMetadataRateLimit, handleMetadataRequest, type MetadataRateLimit } from "./metadata"
 import { endpointLabelReader } from "./endpoint-label"
+import { endpointOutputReader } from "./endpoint-output"
 import { handleOpenRouterRequest } from "./openrouter"
 import { defaultMediaUploadLimit, type MediaUploadLimit } from "./media-limit"
 import { defaultWebSearchRateLimit, handleWebSearchRequest, type WebSearchRateLimit } from "./websearch"
@@ -93,6 +94,7 @@ export function createArenaService(options: ArenaServiceOptions): ArenaService {
     random: options.random ?? Math.random,
     uuid: options.uuid ?? (() => crypto.randomUUID()),
     now,
+    readEndpointOutput: endpointOutputReader(fetch, now),
     validateModels:
       options.validateModels ??
       ((apiKey) =>

@@ -2269,17 +2269,18 @@ A steer queued behind the refused step starts no step; it is delivered unanswere
 that fails without a retry (see the steer rules above). The engine proxy runs the side's failure
 handler before it hands the refusal to the model call.
 
-The desktop lets Core budget up to 256,000 output tokens for either contestant. The service saves
-OpenRouter's `top_provider.max_completion_tokens` with the private draw and fits the reply to that
-limit, the endpoint policy and the remaining window. Keep a smaller request from Core. Missing
-catalog limits, including on older draws, fall back to 32,000 or less on a small window. Title
-and other utility calls keep their smaller budget so they do not reserve a full reply.
+The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
+filters endpoints by requested output length even when the call succeeds. Using the top provider's
+limit alone can silently drop a cheaper or faster provider. At the draw, the service checks the
+selected models' endpoint lists and saves the largest output shared by the routes that could
+serve the previous budget. Keep that limit private and respect smaller requests, model limits
+and remaining context. Missing catalog data and older draws keep the previous budget of 32,000
+or less on a small window. Title and other utility calls keep their smaller budget.
 
-OpenRouter filters endpoints by requested output length. If it reports that no endpoint accepts
-the requested parameters before generation starts, the service retries a larger request once at
-32,000 with the same model and routing. Other 404s do not trigger this retry. Deploy the updated
-arena-service on the control plane before releasing the desktop. Both sides have to allow the
-larger request.
+Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
+parameters before generation starts, the service retries a larger request once at 32,000 with
+the same model and routing. Other 404s do not trigger this retry. Deploy the updated arena-service
+on the control plane before releasing the desktop. Both sides have to allow the larger request.
 
 A reply at its output limit continues from saved output and tool results under the same assignment. Never
 replay completed tools. Leave unfinished calls unexecuted and request smaller writes or patches.
@@ -2291,7 +2292,8 @@ of transport retries.
 
 OpenRouter can report a truncated tool call as `tool_calls`, even in its native finish reason.
 Check incomplete arguments against the actual outgoing limit in the service, including usage arriving
-after the finish chunk. The desktop sees only its own ceiling. A complete call at the cap stays valid.
+after the finish chunk. The desktop can also recognize a cutoff at the old service's fixed 32,000
+while the control plane is being upgraded. A complete call at the cap stays valid.
 Normalize before the SDK flushes arguments, or incomplete JSON can become an executable empty object.
 
 The OpenRouter SDK ends a tool call as soon as its arguments parse as JSON and sends a delta for each

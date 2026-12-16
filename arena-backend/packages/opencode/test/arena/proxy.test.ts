@@ -159,6 +159,30 @@ describe("ArenaProxy", () => {
   test.each([
     { name: "incomplete at cap", args: '{"content":"partial', tokens: 4096, limit: 4096, finish: "length", calls: 0 },
     {
+      name: "incomplete at the previous service cap",
+      args: '{"content":"partial',
+      tokens: 32_000,
+      limit: 256_000,
+      finish: "length",
+      calls: 0,
+    },
+    {
+      name: "complete at the previous service cap",
+      args: '{"content":"complete"}',
+      tokens: 32_000,
+      limit: 256_000,
+      finish: "tool-calls",
+      calls: 1,
+    },
+    {
+      name: "malformed between the previous service cap and the requested limit",
+      args: '{"content":"partial',
+      tokens: 32_001,
+      limit: 256_000,
+      finish: "tool-calls",
+      calls: 1,
+    },
+    {
       name: "incomplete above cap",
       args: '{"content":"partial',
       tokens: 4097,

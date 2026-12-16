@@ -135,7 +135,7 @@ export function filteredStreamChunk(value: Record<string, unknown>, generationID
 // Some routes report tool_calls for truncated JSON even in native_finish_reason. Usage can
 // arrive after that finish chunk. Correct the final reason before the SDK flushes pending calls
 // as {}, while continuing to forward complete tools and partial output immediately.
-export function normalizeToolCutoff(limit: unknown) {
+export function normalizeToolCutoff(limit: unknown, previousLimit?: number) {
   const choices = new Map<number, { finish?: string; arguments: Map<number, string> }>()
   let tokens = 0
   return (value: unknown): unknown => {
@@ -159,7 +159,7 @@ export function normalizeToolCutoff(limit: unknown) {
         state.arguments.set(call.index, (state.arguments.get(call.index) ?? "") + args)
       }
     }
-    if (!Number.isFinite(tokens) || tokens < limit) return value
+    if (!Number.isFinite(tokens) || (tokens < limit && tokens !== previousLimit)) return value
     const normalized = [...value.choices]
     for (const [index, state] of choices) {
       if (state.finish !== "tool_calls") continue

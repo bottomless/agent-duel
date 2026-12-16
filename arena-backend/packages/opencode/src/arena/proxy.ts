@@ -27,6 +27,7 @@ import {
   singleAgentAllowanceError,
 } from "@agent-duel/arena-service/request-error"
 import { COMPACTION_HEADER, COMPACTION_OFFER } from "@agent-duel/arena-service/request-budget"
+import { DEFAULT_MODEL_OUTPUT_LIMIT } from "@agent-duel/arena-service/pool"
 import { HEARTBEAT_HEADER, REPLAY_PATH, REPLAY_UNAVAILABLE_LINE } from "@agent-duel/arena-service/stream-recovery"
 import { KEEP_ALIVE_HEADER } from "@agent-duel/arena-service/keep-alive"
 import { mediaUnavailableError, readMediaMissing, readMediaUnavailable } from "@agent-duel/arena-service/media"
@@ -506,7 +507,9 @@ function sanitizeStream(
   onEnd?: (complete: boolean) => void,
   onBlocked?: () => Promise<void>,
 ) {
-  const normalize = normalizeToolCutoff(maxTokens)
+  // A control plane still on the fixed budget can end a partial tool at exactly 32k without
+  // reporting length. A larger desktop request would otherwise let the SDK emit an empty call.
+  const normalize = normalizeToolCutoff(maxTokens, DEFAULT_MODEL_OUTPUT_LIMIT)
   let reader = stream.getReader()
   let decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -1067,7 +1070,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
         response.body,
         generationID,
         metadata,
-        rewritten.max_tokens,
+        rewritten.max_tokens ?? rewritten.max_completion_tokens,
         telemetry,
         request.signal,
         recovery,

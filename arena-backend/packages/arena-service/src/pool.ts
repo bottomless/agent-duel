@@ -3,7 +3,7 @@ export type ModelProfile = {
   readonly slug: string
   readonly canonicalSlug: string
   readonly contextWindow: number
-  /** OpenRouter's advertised output at the time of the draw. Absent on older assignments. */
+  /** Output shared by the draw's eligible endpoints. Absent on older assignments. */
   readonly maxCompletionTokens?: number
   /** Private endpoint limits. These are never part of a public assignment response. */
   readonly limits?: {
