@@ -1,3 +1,4 @@
+import type { PushProposal, PushOutcome } from "./winner-push"
 import type { BattleLimit } from "./spending-limit"
 import type {
   BattleState,
@@ -499,7 +500,10 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
+  requestedPush?: PushProposal
+  pushClaimedAt?: Date
   gitApplication?: {
+    readonly push?: PushOutcome
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string
     readonly resultCommit?: string
@@ -639,6 +643,7 @@ export type RunDocument = {
   questionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
   toolCount: number
   testCommands: string[]
+  pushProposal?: PushProposal | null
   rawHead?: string
   finalBranch?: string
   branchChanged?: boolean

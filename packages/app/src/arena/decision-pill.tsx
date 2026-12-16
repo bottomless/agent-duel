@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   ArenaRunningPillButton,
+  ArenaVoteWithPushOption,
   ArenaSideChoiceButton,
   ArenaBalancedChoiceGroup,
   ArenaChoiceGroup,
@@ -24,12 +25,16 @@ import { isArenaBattleOnScreen } from "./summary-anchor";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
 import { useHostedButtonUrl, HostedButton } from "./hosted-button";
 
+type PushChoice = NonNullable<ArenaSnapshot["runs"][number]["pushChoice"]>;
+
 function BattlePaneDecision({
   side,
   phase,
   actions,
   hostedUrl,
+  pushChoice,
 }: {
+  pushChoice?: PushChoice;
   side: ArenaSide;
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
@@ -117,6 +122,18 @@ function BattlePaneDecision({
           testID={`arena-accept-failed-${side}`}
         />
       </HostedButton>
+    );
+  }
+  if (pushChoice) {
+    return (
+      <ArenaVoteWithPushOption
+        key={pushChoice.id}
+        side={side}
+        destination={pushChoice}
+        actions={actions}
+        hostedUrl={hostedUrl}
+        loading={pendingVote}
+      />
     );
   }
   return (
@@ -355,7 +372,9 @@ function DecisionChoices({
   phase,
   actions,
   hostedUrl,
+  runs,
 }: {
+  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -381,10 +400,22 @@ function DecisionChoices({
   // A failed side shows Accept in its Choose's place, or nothing if its result was not saved. Its
   // Retry is the battle's, on the failure line above.
   const sideA = (
-    <BattlePaneDecision side="a" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+    <BattlePaneDecision
+      side="a"
+      pushChoice={runs.find((run) => run.side === "a")?.pushChoice}
+      phase={phase}
+      actions={actions}
+      hostedUrl={hostedUrl}
+    />
   );
   const sideB = (
-    <BattlePaneDecision side="b" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+    <BattlePaneDecision
+      side="b"
+      pushChoice={runs.find((run) => run.side === "b")?.pushChoice}
+      phase={phase}
+      actions={actions}
+      hostedUrl={hostedUrl}
+    />
   );
   let middle: ReactNode = null;
   if (phase.kind === "awaiting_vote" && phase.canTie) {
@@ -464,7 +495,9 @@ function DecisionRow({
   phase,
   actions,
   hostedUrl,
+  runs,
 }: {
+  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -473,7 +506,7 @@ function DecisionRow({
     return <RunningSides phase={phase} actions={actions} hostedUrl={hostedUrl} />;
   }
   if (!pillHasChoice(phase)) return null;
-  return <DecisionChoices phase={phase} actions={actions} hostedUrl={hostedUrl} />;
+  return <DecisionChoices runs={runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />;
 }
 
 /**
@@ -522,7 +555,7 @@ export function ArenaDecisionPill({
       ) : (
         <>
           <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
+          <DecisionRow runs={snapshot.runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />
         </>
       )}
     </View>

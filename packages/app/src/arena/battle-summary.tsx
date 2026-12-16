@@ -224,6 +224,22 @@ function RevealedIdentity({
   );
 }
 
+function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
+  const { t } = useTranslation();
+  const push = item.gitApplication?.push;
+  if (!push) return null;
+  const failed = push.state === "failed";
+  return (
+    <Text
+      accessibilityLiveRegion="polite"
+      testID={`arena-push-result-${item.id}`}
+      style={failed ? styles.conflictBadge : styles.mutedBadge}
+    >
+      {t(failed ? "arena.winnerPushFailed" : "arena.winnerPublished", { branch: push.branch })}
+    </Text>
+  );
+}
+
 function BattleOutcome({ item }: { item: ArenaHistoryItem }) {
   const { t } = useTranslation();
   // A failed side kept after Stop has no vote, but it is named the way an accepted one is.
@@ -260,6 +276,7 @@ function BattleOutcome({ item }: { item: ArenaHistoryItem }) {
       {gitNotice && gitNotice.tone !== "info" ? (
         <Text style={styles.conflictBadge}>{gitNotice.title}</Text>
       ) : null}
+      <WinnerPushResult item={item} />
       {item.selectedEarly ? (
         <Text style={styles.mutedBadge}>{t("arena.earlyDecision")}</Text>
       ) : null}
@@ -649,6 +666,7 @@ function ExpandedBattleSummary({
           <ShownBattleReview serverId={serverId} agentId={agentId} item={item} />
         </SummaryStackedBreakpoint.Provider>
       </View>
+      <WinnerPushResult item={item} />
       <ShownBattleEnd agentId={agentId} item={item} />
     </View>
   );
@@ -896,6 +914,7 @@ function DecidedBattleSummary({
     <View style={styles.keptNotice} testID={`arena-summary-${item.id}`}>
       {keptModel(item) ? null : <ArenaUnkeptLine agentId={agentId} item={item} />}
       {keptModel(item) && !answered ? <ArenaEmptyKeptLine agentId={agentId} item={item} /> : null}
+      <WinnerPushResult item={item} />
       <CollapsedGitConflicts serverId={serverId} workspaceId={workspaceId} item={item} />
     </View>
   );

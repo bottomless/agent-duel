@@ -493,6 +493,12 @@ export const ru: TranslationResources = {
     discardBattle: "Отменить битву",
     acceptSide: "Принять {{side}}",
     acceptedFailedNote: "(ошибка, принято)",
+    voteOptions: "Параметры голосования за {{side}}",
+    chooseAndPushShort: "Выбрать {{side}} и отправить",
+    chooseAndPush: "Выбрать {{side}} и отправить в origin/{{branch}}",
+    winnerPublished: "Отправлено в origin/{{branch}}",
+    winnerPushFailed:
+      "Результат сохранён локально. Перед повторной отправкой проверьте origin/{{branch}}.",
     acceptFailedTitle: "Принять незавершённую работу агента {{side}}?",
     acceptFailedHelp:
       "Агент {{side}} завершился с ошибкой, поэтому его работа может быть неполной. Его файлы и переписка станут историей этого чата, а работа другого агента будет отброшена. Это не считается голосом.",

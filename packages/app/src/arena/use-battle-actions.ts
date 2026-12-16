@@ -86,11 +86,11 @@ export function useArenaBattleActions(
   );
 
   const choose = useCallback(
-    async (side: ArenaSide, token?: string) => {
+    async (side: ArenaSide, token?: string, pushChoiceId?: string) => {
       if (!turnId) return;
       const early = turnState === "running";
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side, token });
+        await mutateTurn({ kind: "vote", turnId, vote: side, token, pushChoiceId });
         if (early) {
           toast.show(earlyBattleToast(), { variant: "info", durationMs: 4_000 });
         }

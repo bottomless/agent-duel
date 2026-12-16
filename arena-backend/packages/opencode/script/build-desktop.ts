@@ -12,6 +12,7 @@ import { chmodSync, copyFileSync, existsSync, readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
 import type { BunPlugin } from "bun"
+import { buildWindowsGitLauncher } from "../src/arena/engine-runtime/windows-git-launcher"
 import { desktopProviders } from "./desktop-providers"
 
 const [outfile, rawDefines] = process.argv.slice(2)
@@ -23,6 +24,10 @@ const { platform, arch } = process
 // Windows has no hardened runtime, and opencode-pty has no Windows build: there the engine keeps
 // Bun's embedded copies.
 const unix = platform !== "win32"
+if (!unix) {
+  await buildWindowsGitLauncher(path.join(outdir, "arena-contestant-git.exe"))
+  define.ARENA_BUNDLED_GIT_LAUNCHER = JSON.stringify("arena-contestant-git.exe")
+}
 const engine = createRequire(path.resolve(import.meta.dirname, "../package.json"))
 const core = createRequire(path.resolve(import.meta.dirname, "../../core/package.json"))
 const packageDir = (from: NodeJS.Require, name: string) => path.dirname(from.resolve(`${name}/package.json`))
