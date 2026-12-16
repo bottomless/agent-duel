@@ -41,7 +41,8 @@ export const fr: TranslationResources = {
     stoppedCommand: "arrêté",
     failedCommand: "échec",
     modelSizesHelp: "À propos des tailles de modèle et des évaluations requises",
-    mediumHelp: "Le niveau moyen utilise {{model}} sans limite d’utilisation et sans évaluation.",
+    mediumHelp:
+      "Le niveau moyen utilise {{model}} sans évaluation. Il est décompté de votre budget hebdomadaire d’agent unique, qui augmente quand vous examinez des batailles et votez.",
     frontierHelp:
       "Avec le niveau de pointe, le modèle reste masqué jusqu’à votre évaluation. Après la fin de l’agent, donnez un avis positif ou négatif pour continuer. Les commandes du chat restent désactivées jusqu’à l’enregistrement.",
     modelSizeLabel: "Taille du modèle : {{size}}",
@@ -49,7 +50,7 @@ export const fr: TranslationResources = {
     frontier: "De pointe",
     mediumValue: "moyen",
     frontierValue: "de pointe",
-    unlimitedModel: "{{model}} · Utilisation illimitée",
+    noRatingModel: "{{model}} · Sans évaluation",
     lastRatedModel: "Dernier modèle évalué : {{model}}",
     battle: "Bataille",
     battleMode: "Mode bataille",

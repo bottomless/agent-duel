@@ -41,7 +41,8 @@ export const es: TranslationResources = {
     stoppedCommand: "detenido",
     failedCommand: "falló",
     modelSizesHelp: "Sobre tamaños de modelos y calificaciones obligatorias",
-    mediumHelp: "El tamaño medio usa {{model}} y se puede usar sin límite ni calificación.",
+    mediumHelp:
+      "El tamaño medio usa {{model}} y no requiere calificación. Cuenta para tu saldo semanal de agente único, que aumenta cuando revisas y votas batallas.",
     frontierHelp:
       "Con el nivel de vanguardia, el modelo se oculta hasta que lo calificas. Cuando termine el agente, debes indicar me gusta o no me gusta para continuar. Los controles siguen desactivados hasta guardar la calificación.",
     modelSizeLabel: "Tamaño del modelo: {{size}}",
@@ -49,7 +50,7 @@ export const es: TranslationResources = {
     frontier: "Vanguardia",
     mediumValue: "medio",
     frontierValue: "vanguardia",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sin calificación",
     lastRatedModel: "Último modelo calificado: {{model}}",
     battle: "Batalla",
     battleMode: "Modo batalla",
