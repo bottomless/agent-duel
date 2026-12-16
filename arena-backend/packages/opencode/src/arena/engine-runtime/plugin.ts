@@ -228,10 +228,12 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
-// Keyed by the side's assignment ID, which its children share and which survives a rebind on resume.
+// Keyed by the battle turn and the side's assignment ID, which its children share and which survive
+// a rebind on resume.
 // The value is the newest pre-vote follow-up the contestant received; its calls carry that target
 // so the control plane charges them to the matching allowance.
 const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
+const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
 
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
@@ -348,9 +350,9 @@ function install(context: Context, options: InstalledOptions) {
         const message = event.messages[index]
         if (message.role !== "user" || message.metadata?.arenaFollowUp !== assignment.scopeID) continue
         const messageID = String(message.id)
-        const seen = deliveredFollowUps.get(assignment.assignmentID)
+        const seen = deliveredFollowUps.get(followUpKey(assignment))
         if (seen && seen.messageID > messageID) return
-        deliveredFollowUps.set(assignment.assignmentID, {
+        deliveredFollowUps.set(followUpKey(assignment), {
           messageID,
           target: followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")),
         })
@@ -510,7 +512,7 @@ function install(context: Context, options: InstalledOptions) {
               context.session.get({ sessionID: event.sessionID }).pipe(
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
-                  const followUp = assignment && deliveredFollowUps.get(assignment.assignmentID)?.target
+                  const followUp = assignment && deliveredFollowUps.get(followUpKey(assignment))?.target
                   event.headers = {
                     ...event.headers,
                     ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),
