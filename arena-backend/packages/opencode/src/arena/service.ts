@@ -5724,8 +5724,15 @@ export const layer: Layer.Layer<
     // Goals set by a steer that may still wait in the queue, by the steer's message ID.
     const queuedGoals = new Map<
       string,
-      { readonly sessionID: SessionID; readonly goalID: string; readonly previous: Goal.State | undefined }
+      {
+        readonly sessionID: SessionID
+        readonly goalID: string
+        readonly previous: Goal.State | undefined
+        /** Its place among the queued goals. */
+        readonly at: number
+      }
     >()
+    let goalsQueued = 0
 
     /** Put back the goal each of these steers replaced, for steers the contestant never read. */
     const withdrawGoals = Effect.fnUntraced(function* (messageIDs: readonly string[]) {
@@ -5733,11 +5740,13 @@ export const layer: Layer.Layer<
         const queued = queuedGoals.get(messageID)
         if (!queued) continue
         queuedGoals.delete(messageID)
-        // A goal queued after this one would bring this one back when it is withdrawn in turn.
-        for (const [id, later] of queuedGoals) {
-          if (later.sessionID === queued.sessionID && later.previous?.id === queued.goalID)
-            queuedGoals.set(id, { ...later, previous: queued.previous })
+        // Goals queued after this one decide what the goal is now. None may bring this one back when it
+        // is withdrawn in turn.
+        const later = [...queuedGoals].filter(([, other]) => other.sessionID === queued.sessionID && other.at > queued.at)
+        for (const [id, other] of later) {
+          if (other.previous?.id === queued.goalID) queuedGoals.set(id, { ...other, previous: queued.previous })
         }
+        if (later.length > 0) continue
         yield* prompts.restoreGoal(queued.sessionID, queued.goalID, queued.previous)
       }
     })
@@ -5805,16 +5814,16 @@ export const layer: Layer.Layer<
      * Run what prepares a side's prompt, giving up once the side is halted. A command can run for as
      * long as its shell command does, and no cancel reaches it: the session has no prompt yet.
      */
-    const unlessHalted = <A, E, R>(store: Store, run: SideRuntime, work: Effect.Effect<A, E, R>) =>
+    const unlessHalted = <A, E, R>(halted: Effect.Effect<boolean, Error>, work: Effect.Effect<A, E, R>) =>
       Effect.gen(function* () {
-        const halted = Effect.gen(function* () {
-          while (!(yield* sideHalted(store, run))) yield* Effect.sleep(CHILD_POLL_INTERVAL)
+        const halt = Effect.gen(function* () {
+          while (!(yield* halted)) yield* Effect.sleep(CHILD_POLL_INTERVAL)
         })
         const result = yield* Effect.raceFirst(
           work.pipe(Effect.map((value) => ({ value }))),
-          halted.pipe(Effect.as(undefined)),
+          halt.pipe(Effect.as(undefined)),
         )
-        return result && !(yield* sideHalted(store, run)) ? result : undefined
+        return result && !(yield* halted) ? result : undefined
       })
 
     /**
@@ -5835,8 +5844,7 @@ export const layer: Layer.Layer<
       const ready = prompt.expansions?.[run.side]
       const side = { sessionID: run.sessionID, worktree: run.worktree.directory }
       const prepared = yield* unlessHalted(
-        store,
-        run,
+        sideHalted(store, run),
         Effect.gen(function* () {
           if (ready) return ready
           // The command's files can be among the ignored content still being copied.
@@ -8761,7 +8769,8 @@ export const layer: Layer.Layer<
       }
       // A steer would reach the model before the message it follows.
       for (const run of working) {
-        if (yield* unsentPrompt(run)) {
+        const starting = run.startedAt === undefined && parseCommand(turn.userPrompt) !== undefined
+        if (starting || (yield* unsentPrompt(run))) {
           const side = run.side.toUpperCase()
           return yield* Effect.fail(
             new Error(`Agent ${side} is still running the command you sent. Send your message once it has started.`),
@@ -8774,21 +8783,30 @@ export const layer: Layer.Layer<
       const expansions: Partial<Record<Side, CommandExpansion>> = {}
       if (command && command.kind !== "compact") {
         let shared: CommandExpansion | undefined
+        // The battle's end also ends the command, which would go on working in a side's files.
+        const battleClosed = promise(() => store.turn(turn._id)).pipe(
+          Effect.map((now) => now?.state !== "running" && now?.state !== "awaiting_vote"),
+        )
         for (const run of selectedRuns) {
           if (run.filesReleasedAt && !isPortable(command)) continue
-          const expansion =
-            shared ??
-            (yield* expandForSide(
-              { sessionID: SessionID.make(run.rootSessionID), worktree: run.worktree },
-              command,
-              canonical,
-            ).pipe(
-              Effect.mapError((cause) =>
-                command.name === "goal" && selectedRuns.length > 1
-                  ? new Error(`Side ${run.side.toUpperCase()}: ${cause.message}`)
-                  : cause,
-              ),
-            ))
+          const prepared = shared
+            ? { value: shared }
+            : yield* unlessHalted(
+                battleClosed,
+                expandForSide(
+                  { sessionID: SessionID.make(run.rootSessionID), worktree: run.worktree },
+                  command,
+                  canonical,
+                ).pipe(
+                  Effect.mapError((cause) =>
+                    command.name === "goal" && selectedRuns.length > 1
+                      ? new Error(`Side ${run.side.toUpperCase()}: ${cause.message}`)
+                      : cause,
+                  ),
+                ),
+              )
+          if (!prepared) return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+          const expansion = prepared.value
           if (expansion) expansions[run.side] = expansion
           if (isPortable(command) && !expansion?.goalID) shared = expansion
         }
@@ -8878,7 +8896,7 @@ export const layer: Layer.Layer<
                     const goalID = expansion?.goalID
                     if (goalID && goalMessageID) {
                       const previous = yield* prompts.goal(sessionID)
-                      queuedGoals.set(goalMessageID, { sessionID, goalID, previous })
+                      queuedGoals.set(goalMessageID, { sessionID, goalID, previous, at: goalsQueued++ })
                     }
                     yield* commitCommand(run._id, sessionID, expansion)
                     if (goalID) yield* promise(() => store.updateRun(run._id, { goal: true }))

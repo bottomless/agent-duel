@@ -26,6 +26,7 @@ type Snapshot = {
     readonly sessionID: string
     readonly runState: string
     readonly selectable: boolean
+    readonly worktree: string
   }[]
 }
 
@@ -591,6 +592,13 @@ test("withdrawing a queued goal brings back the one it replaced", async () => {
   expect(goalOf(run.sessionID)).toMatchObject({ objective: "Write the tests" })
   await discard(second.id)
   expect(goalOf(run.sessionID)).toMatchObject({ objective: "Ship it", status: "active" })
+
+  // Both resumes are of the same goal: the first one's withdrawal leaves the second's.
+  for (const text of ["/goal pause", "/goal resume", "/goal pause", "/goal resume"])
+    expect((await battle.reply(text, "a")).status).toBe(200)
+  const [earlier] = await inbox()
+  await discard(earlier!.id)
+  expect(goalOf(run.sessionID)).toMatchObject({ objective: "Ship it", status: "active" })
   release()
   await battle.voted()
   expect(goalOf(run.sessionID)).toMatchObject({ objective: "Ship it", status: "complete" })
@@ -660,7 +668,7 @@ test("a steer waits for the battle's own command, and one whose command outlasts
   const [first] = completions.filter((item) => item.side === "b" && item.tools)
   expect(textOf(first!)).toContain("/check the parser")
 
-  const battle = await chat(shellCommand("sleep 4; echo ready"))
+  const battle = await chat(shellCommand("sleep 4; touch after-stop; echo ready"))
   respond = async (completion) => {
     if (completion.tools) await new Promise(() => {})
     return "Done."
@@ -675,8 +683,9 @@ test("a steer waits for the battle's own command, and one whose command outlasts
   expect((await failure(await late)).data.message).toBe(
     "The battle changed before your reply was delivered. Send it again.",
   )
-  await Bun.sleep(500)
+  await Bun.sleep(5_000)
   expect(completions).toEqual([])
+  for (const run of current.runs!) expect(await Bun.file(path.join(run.worktree, "after-stop")).exists()).toBe(false)
 }, 60_000)
 
 test("a goal cleared in any quotes sends no side a message", async () => {
