@@ -179,25 +179,37 @@ export function ArenaVoteWithPushOption({
   return (
     <View style={styles.splitVote}>
       <View style={styles.splitPrimary}>
-        <HostedButton
-          url={hostedUrl}
-          choice={side}
-          label={push ? fullLabel : choose}
-          disabled={actions.pending}
-          onVote={vote}
-        >
-          <ArenaSideChoiceButton
-            side={side}
-            kind="vote"
-            split
-            label={push ? chooseAndPush : choose}
-            accessibilityLabel={push ? fullLabel : choose}
-            disabled={actions.pending}
-            loading={loading}
-            onPress={press}
-            testID={push ? `arena-choose-push-${side}` : `arena-choose-${side}`}
-          />
-        </HostedButton>
+        <Tooltip delayDuration={250} enabledOnDesktop={push} enabledOnMobile={false}>
+          <TooltipTrigger asChild>
+            <HostedButton
+              url={hostedUrl}
+              choice={side}
+              label={push ? fullLabel : choose}
+              disabled={actions.pending}
+              onVote={vote}
+            >
+              <ArenaSideChoiceButton
+                side={side}
+                kind="vote"
+                split
+                label={push ? chooseAndPush : choose}
+                accessibilityLabel={push ? fullLabel : choose}
+                disabled={actions.pending}
+                loading={loading}
+                onPress={press}
+                testID={push ? `arena-choose-push-${side}` : `arena-choose-${side}`}
+              />
+            </HostedButton>
+          </TooltipTrigger>
+          <TooltipContent
+            side="top"
+            align="center"
+            offset={8}
+            testID={`arena-push-tooltip-${side}`}
+          >
+            <Text style={styles.tooltipText}>{fullLabel}</Text>
+          </TooltipContent>
+        </Tooltip>
       </View>
       <DropdownMenu>
         <DropdownMenuTrigger
