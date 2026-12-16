@@ -1021,6 +1021,56 @@ describe("OpenRouter proxy", () => {
     })
   })
 
+  test("answers a provider refusing OpenRouter's account as a busy provider, and passes other provider errors", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "refused", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    // OpenRouter's answer while Google refused its Gemini calls on 2026-12-15.
+    const providerError = (code: string) =>
+      Response.json(
+        {
+          error: {
+            message: "Provider returned error",
+            code: 502,
+            metadata: {
+              raw: JSON.stringify({
+                error: {
+                  code: Number(code),
+                  message:
+                    "Access requires an eligible paid billing account in a supported region, subject to our terms and policies.",
+                  status: "PERMISSION_DENIED",
+                },
+              }),
+              provider_name: "Google",
+              is_byok: false,
+              provider_error_code: code,
+            },
+          },
+        },
+        { status: 502 },
+      )
+    const send = async (code: string) => {
+      const proxy = openrouter({ db: async () => db, fetch: async () => providerError(code) })
+      return proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "refused" },
+          body: JSON.stringify({ model: "contestant", messages: [] }),
+        }),
+      )
+    }
+    const refused = await send("403")
+    expect(refused.status).toBe(503)
+    expect(await refused.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+    expect((await send("401")).status).toBe(503)
+    // Any other provider failure keeps its status.
+    expect((await send("500")).status).toBe(502)
+  })
+
   test.each(["done", "eof", "unterminated-eof"])(
     "flushes buffered reasoning at %s without a finish event",
     async (ending) => {

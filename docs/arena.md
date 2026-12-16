@@ -2482,9 +2482,11 @@ Each side gets two retries of failures the model caused (`MAX_MANUAL_RUN_RETRIES
 `modelRetries`): every retry is paid for, and a failure that keeps repeating is answered by the other
 side or a new prompt. A failure from outside the model spends none, because Retry succeeds once its
 cause clears: payment, a rate limit, an outage, the network, an exhausted model timeout, or an
-engine error. A provider's temporary suspension of a model (OpenRouter's 403 with
-`provider_error_code: model_access_suspended`) is an outage: it hits every user of that model, so
-the hosted proxy answers it as a 503 (`providerTemporarilyUnavailable`). `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
+engine error. A provider holding back OpenRouter's own account is an outage: it hits every user of
+that model, so the hosted proxy answers it as a 503 (`providerTemporarilyUnavailable`). That covers
+a suspended model (OpenRouter's 403 with `provider_error_code: model_access_suspended`) and a
+provider refusing the account (OpenRouter's 502 with `provider_error_code` 401 or 403, as Google
+answered Gemini calls for ten minutes on 2026-12-15). `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
 it in the run's `failure`, which a later save failure does not overwrite. Runs from before that
 field are sorted from their error (`runFailure`).
 
