@@ -124,6 +124,10 @@ export const en = {
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit:
       "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
+    followUpOneLimit:
+      "Your follow-up allowance for one agent is used up. You can still send to Both, or vote and continue this chat.",
+    followUpBothLimit:
+      "Your follow-up allowance for Both is used up. You can still send to Agent A or Agent B, or vote and continue this chat.",
     actionFailed: "Battle action failed",
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:

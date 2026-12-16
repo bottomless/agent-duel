@@ -1,5 +1,11 @@
 import { randomUUID } from "crypto"
-import { battleLimitMessage, responseBattleLimit, type BattleLimit } from "./spending-limit"
+import {
+  battleLimitMessage,
+  followUpTarget,
+  responseBattleLimit,
+  type BattleLimit,
+  type FollowUpTarget,
+} from "./spending-limit"
 import { contestant } from "./model-profile"
 import type { GenerationFailureKind, GenerationFailurePhase, GenerationMetrics } from "./records"
 import {
@@ -150,7 +156,12 @@ export type ProxyOptions = {
    * Runs when a content filter refuses a session's main request, before the model call sees the
    * refusal. Core starts the steps a refused run must not take as soon as that call fails.
    */
-  readonly spendingRefusal?: (assignment: Assignment, limit: BattleLimit, endsRun: boolean) => Promise<void>
+  readonly spendingRefusal?: (
+    assignment: Assignment,
+    limit: BattleLimit,
+    endsRun: boolean,
+    target: FollowUpTarget,
+  ) => Promise<void>
   readonly contentFilter?: (sessionID: string) => Promise<void> | void
 }
 
@@ -850,6 +861,7 @@ async function keepAlivePing(
   url: string,
   assignment: Assignment,
   body: Readonly<Record<string, unknown>>,
+  followUp: Readonly<Record<string, string>>,
 ): Promise<PingResult> {
   try {
     const response = await execute(url, {
@@ -857,6 +869,8 @@ async function keepAlivePing(
       headers: {
         "X-Arena-Assignment-ID": assignment.assignmentID,
         "X-Arena-Scope-ID": assignment.scopeID,
+        // A ping during a follow-up is charged to that follow-up's allowance.
+        ...followUp,
         [KEEP_ALIVE_HEADER]: "1",
         "Content-Type": "application/json",
         Accept: "text/event-stream, application/json",
@@ -911,8 +925,17 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
     const classification = request.headers.get("x-arena-generation-classification")
     // What goes to the control plane: the body itself, or the body naming its uploaded media.
     let outgoing: Readonly<Record<string, unknown>> = rewritten
+    const followUpHeaders: Record<string, string> =
+      assignment.telemetry && request.headers.get("x-arena-follow-up") === "1"
+        ? {
+            "x-arena-follow-up": "1",
+            "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+          }
+        : {}
     const ping: Ping | undefined =
-      classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing) : undefined
+      classification === "generation"
+        ? () => keepAlivePing(execute, url, assignment, outgoing, followUpHeaders)
+        : undefined
     // A compaction ends the wait with no ping: the next call continues its summary, not this prompt.
     if (classification === "generation" || classification === "compaction") {
       endWait = options.keepAlive?.begin(sessionID, ping)
@@ -921,7 +944,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
-      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1" ? { "x-arena-follow-up": "1" } : {}),
+      ...followUpHeaders,
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.
@@ -1057,7 +1080,12 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
       if (limit) {
         payload = { error: { message: battleLimitMessage(limit), type: limit } }
-        await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
+        await options.spendingRefusal?.(
+          assignment,
+          limit,
+          sessionID === assignment.rootSessionID && kind !== "utility",
+          followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+        )
       }
       const termsWait = response.status === 403 && readTermsRequired(body)
       if (termsWait) payload = termsRequiredError()

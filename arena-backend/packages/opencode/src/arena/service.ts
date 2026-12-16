@@ -101,7 +101,7 @@ import {
   type CastVote,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
-import { BattleLimitError, confirmedBattleLimit } from "./spending-limit"
+import { BattleLimitError, confirmedBattleLimit, confirmedLimitFor, followUpTarget } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -2346,7 +2346,11 @@ export const layer: Layer.Layer<
       const store = yield* getStore
       const turn = snapshot.turn
       if (afterSequence < 0 && turn && !turn.resolution && turn.spendingLimit && !confirmedBattleLimit(turn)) {
-        yield* promise(async () => store.recheckLegacyBattleLimit(turn._id, await checkBattleReply(turn._id))).pipe(
+        yield* promise(async () => {
+          // A turn from before the per-battle check counted follow-ups only; the one-contestant check stands in.
+          const limit = await checkBattleReply(turn._id, "one")
+          return store.recheckLegacyBattleLimit(turn._id, limit === "battle_follow_up_both_limit" ? undefined : limit)
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Arena could not recheck a saved battle limit", { turnID: turn._id, cause }),
           ),
@@ -5746,7 +5750,13 @@ export const layer: Layer.Layer<
                 sessionID: run.sessionID,
                 messageID: promptMessageID,
                 ...(preservePromptBoundary
-                  ? { metadata: { arenaFollowUp: run.turnID, ...(prompt.replyID && { arenaReplyID: prompt.replyID }) } }
+                  ? {
+                      metadata: {
+                        arenaFollowUp: run.turnID,
+                        ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                        ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
+                      },
+                    }
                   : {}),
                 model: {
                   providerID: ProviderV2.ID.make("arena"),
@@ -6446,14 +6456,18 @@ export const layer: Layer.Layer<
       )
       if (!inputs) return
       yield* promise(() => store.transitionTurn(turn._id, "awaiting_vote"))
-      // A final response can spend the last dollar without another model call to refuse.
+      // A final response can spend the last dollar without another model call to refuse. Both
+      // follow-up allowances are checked, one after the other, so the second sees the first's refusal.
       // Voting remains available while the account check runs or the control plane is offline.
-      yield* promise(() => checkBattleReply(turn._id)).pipe(
-        Effect.flatMap((limit) =>
-          limit
-            ? promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
-            : Effect.void,
-        ),
+      yield* Effect.forEach(
+        ["one", "both"] as const,
+        (target) =>
+          promise(async () => {
+            const limit = await checkBattleReply(turn._id, target)
+            if (limit) await store.recordBattleLimit(turn._id, limit, target)
+          }),
+        { discard: true },
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not refresh the battle allowance", { turnID: turn._id, cause }),
         ),
@@ -8299,7 +8313,9 @@ export const layer: Layer.Layer<
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
-      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, { ...prompt, replyID }))
+      const chatID = yield* continuationLocks.withLock(id)(
+        admitReply(store, id, target, { ...prompt, replyID, followUpTarget: followUpTarget(target) }),
+      )
       return yield* respond(store, chatID, true)
     })
 
@@ -8324,11 +8340,12 @@ export const layer: Layer.Layer<
       if (selected.some((run) => !run)) {
         return yield* Effect.fail(new Error("Arena reply target is unavailable"))
       }
-      const confirmed = confirmedBattleLimit(turn)
-      const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id)))
+      // One allowance for replies to one contestant and one for replies to both; each refuses only its own.
+      const replyTarget = followUpTarget(target)
+      const confirmed = confirmedLimitFor(turn, replyTarget)
+      const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id, replyTarget)))
       if (limit) {
-        if (!confirmed)
-          yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
+        if (!confirmed) yield* promise(() => store.recordBattleLimit(turn._id, limit, replyTarget))
         return yield* Effect.fail(new BattleLimitError(limit))
       }
       const selectedRuns = selected as RunDocument[]
@@ -8416,6 +8433,7 @@ export const layer: Layer.Layer<
                         [ARENA_SENT_AT]: sentAt,
                         arenaFollowUp: turn._id,
                         ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                        ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
                       },
                     }),
                   ),
