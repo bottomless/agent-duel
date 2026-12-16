@@ -7,6 +7,12 @@ import type { Job as JobInfo } from "@opencode/schema/job"
 import { Shell as ShellSchema } from "@opencode/schema/shell"
 
 export const MAX_FOREGROUND_TIMEOUT_MS = 10 * 60 * 1_000
+/**
+ * How long after its start a side waits for a background command that still runs. Builds and test suites
+ * that outlive their call often run past ten minutes, and the model is told it will be resumed with the
+ * result, so a shorter limit dropped results the model said it would report.
+ */
+export const BACKGROUND_WAIT_LIMIT_MS = 60 * 60 * 1_000
 
 const gates = KeyedMutex.makeUnsafe<string>()
 const turns = new Map<string, object>()
@@ -116,9 +122,10 @@ export const SERVER_CHECK_INTERVAL_MS = 1_000
  * The background commands a side still waits for, as it waits for background child agents, so a build or
  * test that outlives its call reaches the contestant before the vote. A side ends when its contestant stops,
  * and a result that arrives after that is dropped (`shellNotification`). A command listening on a port is
- * a server kept for Preview, so it does not hold the side. Neither does a command started more than the
- * foreground limit ago: one that never ends, or whose result never arrives, would otherwise hold the side
- * until the child wait limit.
+ * a server kept for Preview, so it does not hold the side. Neither does a command still running an hour
+ * after it started (`BACKGROUND_WAIT_LIMIT_MS`), which may never end, nor a finished command whose result has
+ * not arrived ten minutes after it started: Core delivers a result as the command exits, so that result
+ * would otherwise hold the side until the child wait limit.
  */
 export function awaitedShells(
   shells: readonly PendingShell[],
@@ -128,12 +135,13 @@ export function awaitedShells(
   return Effect.gen(function* () {
     let count = 0
     for (const shell of shells) {
-      if (now - shell.started >= MAX_FOREGROUND_TIMEOUT_MS) continue
+      const age = now - shell.started
       // Core keeps a finished command listed until its result is delivered, so that result is on its way.
       if (!shell.running) {
-        count++
+        if (age < MAX_FOREGROUND_TIMEOUT_MS) count++
         continue
       }
+      if (age >= BACKGROUND_WAIT_LIMIT_MS) continue
       if (shell.pid !== undefined && (yield* isServer(shell.pid))) continue
       count++
     }

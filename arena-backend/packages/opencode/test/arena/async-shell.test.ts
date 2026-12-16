@@ -28,6 +28,7 @@ import {
   closeShellTurn,
   contestantShellInput,
   knownShells,
+  BACKGROUND_WAIT_LIMIT_MS,
   MAX_FOREGROUND_TIMEOUT_MS,
   openShellTurn,
   pendingShellsOf,
@@ -373,7 +374,7 @@ test("open contestants receive completed output; ordinary sessions keep Core's d
   })
 }, 30_000)
 
-test("a side waits for its running commands and undelivered results, not for a server or a command past the limit", async () => {
+test("a side waits up to an hour for its running commands and briefly for undelivered results, not for a server", async () => {
   const now = 1_000_000_000
   const servers = new Set([3])
   const checked: number[] = []
@@ -391,12 +392,15 @@ test("a side waits for its running commands and undelivered results, not for a s
   expect(await awaited([{ shellID: "sh_done", running: false, started: now - 200_000, pid: 2 }])).toBe(1)
   // A server is kept for Preview, and a command still running after the limit would hold the side forever.
   expect(await awaited([{ shellID: "sh_server", running: true, started: now - 130_000, pid: 3 }])).toBe(0)
-  const hung = { shellID: "sh_hung", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
-  expect(await awaited([hung])).toBe(0)
-  // A result that never arrives stops holding the side at the same limit.
-  expect(await awaited([{ ...hung, shellID: "sh_lost", running: false }])).toBe(0)
+  // A test suite still running past the foreground limit holds the side, up to the background wait limit.
+  const slow = { shellID: "sh_slow", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
+  expect(await awaited([slow])).toBe(1)
+  expect(await awaited([{ ...slow, started: now - BACKGROUND_WAIT_LIMIT_MS + 1 }])).toBe(1)
+  expect(await awaited([{ ...slow, shellID: "sh_hung", started: now - BACKGROUND_WAIT_LIMIT_MS }])).toBe(0)
+  // A result that never arrives stops holding the side ten minutes after its command started.
+  expect(await awaited([{ shellID: "sh_lost", running: false, started: now - MAX_FOREGROUND_TIMEOUT_MS }])).toBe(0)
   expect(await awaited([{ shellID: "sh_unknown", running: true, started: now - 1_000 }])).toBe(1)
-  expect(checked).toEqual([1, 3])
+  expect(checked).toEqual([1, 3, 4, 4])
 })
 
 test("a job whose shell this engine does not have ran under an engine that died, so no side waits for it", () => {

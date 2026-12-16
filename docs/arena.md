@@ -1737,10 +1737,12 @@ background command its contestant started, as it waits for background child agen
 command's result reaches the contestant, so a build or test that outlives its call is part of the
 answer the user votes on. A command listening on a port is a server: it does not hold the side and
 stays available for Preview under the
-[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). Neither does a
-command started more than the ten-minute foreground limit ago, which a command that never ends, or a
-result that never arrives, would otherwise turn into a side that never ends. Nor does a command that
-died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
+[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
+waiting for a command still running an hour after it started, which may never end, and for a finished
+command whose result has not arrived ten minutes after it started. The model is told it will be resumed
+with the result, and builds and test suites often run past ten minutes, so the running limit is longer
+than the foreground limit. The side does not wait at all for a command
+that died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
 forced stop (seen on a Windows dev-stack quit and a macOS kill), a resumed side still finds the job,
 running or finished with its result undelivered. Nothing will end it or deliver that result: Core does
 that only in its own restart recovery, which the Arena engine does not run. A job whose shell the
