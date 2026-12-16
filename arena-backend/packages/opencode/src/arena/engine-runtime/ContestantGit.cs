@@ -16,7 +16,8 @@ internal static class ContestantGit
         {
             program = Environment.GetEnvironmentVariable("ARENA_GIT_BASH");
             string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "contestant-git.sh").Replace('\\', '/');
-            tail = "--noprofile --norc \"" + script + "\" " + tail;
+            // The recorder is a POSIX script. Do not source the contestant's Bash startup file a second time.
+            tail = "--posix \"" + script + "\" " + tail;
         }
         using (var child = Process.Start(new ProcessStartInfo(program, tail) { UseShellExecute = false }))
         {

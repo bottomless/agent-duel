@@ -3115,9 +3115,22 @@ describe("ArenaGit", () => {
       yield* Effect.promise(() =>
         $`git config arena.originPushFingerprint ${target!.fingerprint}`.cwd(worktree).quiet(),
       )
-      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, undefined))
+      const shellEnv = { ...process.env }
+      if (process.platform === "win32") {
+        shellEnv.BASH_ENV = path.join(tmp, "user bash startup").replaceAll("\\", "/")
+        yield* Effect.promise(() => fs.writeFile(shellEnv.BASH_ENV!, "export ARENA_TEST_SOURCED=yes\n"))
+      }
+      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, shellEnv))
+      if (env.ARENA_GIT_BASH) {
+        const startup = yield* Effect.promise(() =>
+          $`${env.ARENA_GIT_BASH} -c ${'echo "$ARENA_TEST_SOURCED"; command -v git'}`
+            .env({ ...shellEnv, ...env }).cwd(worktree).quiet().text(),
+        )
+        expect(startup.trim().split(/\r?\n/)[0]).toBe("yes")
+        expect(startup).toContain("arena-git-")
+      }
       expect(env.PATH?.split(path.delimiter).slice(1).join(path.delimiter)).toBe(process.env.PATH)
-      const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, env.PATH))
+      const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, { ...process.env, ...env }))
       expect(nested.ARENA_REAL_GIT).toBe(env.ARENA_REAL_GIT)
       expect(nested.PATH).toBe(env.PATH)
       expect(yield* knownPushDestination(canonical, "Push to origin/new-work.", "new-work")).toBe(true)
@@ -3150,7 +3163,8 @@ describe("ArenaGit", () => {
         .trim()
         .slice("refs/heads/".length)
       yield* Effect.promise(() => $`git tag ${branch}`.cwd(worktree).quiet())
-      yield* push(["origin", "HEAD"])
+      const attemptedHead = yield* push(["origin", "HEAD"])
+      expect(attemptedHead.stderr.toString()).toContain("Arena recorded this attempt")
       expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe(branch)
       yield* Effect.promise(() => clearPushReceipt(tmp))
       expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()

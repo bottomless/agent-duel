@@ -7,6 +7,7 @@ import { Effect } from "effect"
 import { Git } from "@/git"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { buildWindowsGitLauncher } from "./engine-runtime/windows-git-launcher"
+import bashInit from "./engine-runtime/git-bash-env.txt"
 import script from "./engine-runtime/contestant-git.txt"
 
 export type PushProposal = { id: string; branch: string; commit: string; origin: string }
@@ -25,15 +26,16 @@ async function installShim() {
       await buildWindowsGitLauncher(exe)
     }
     await writeFile(path.join(bin, "contestant-git.sh"), script)
+    await writeFile(path.join(bin, "bash-env"), bashInit)
   } else {
     await writeFile(path.join(bin, "git"), script, { mode: 0o700 })
   }
   return bin
 }
 
-export async function contestantGitEnvironment(tmp: string, worktree: string, searchPath: string | undefined) {
+export async function contestantGitEnvironment(tmp: string, worktree: string, env: NodeJS.ProcessEnv = process.env) {
   // Nested engines can inherit another contestant's shim. Only delegate to a real Git.
-  const basePath = (searchPath ?? process.env.PATH ?? "")
+  const basePath = (env.PATH ?? env.Path ?? process.env.PATH ?? "")
     .split(path.delimiter)
     .filter((entry) => !/^arena-git-[A-Za-z0-9]{6}$/.test(path.basename(entry)))
     .join(path.delimiter)
@@ -48,9 +50,16 @@ export async function contestantGitEnvironment(tmp: string, worktree: string, se
     throw error
   }))
   const shellPath = (file: string) => file.split(path.sep).join("/")
+  const startup = shellPath(path.join(bin, "bash-env"))
+  const inheritedStartup =
+    env.BASH_ENV &&
+    path.basename(env.BASH_ENV) === "bash-env" &&
+    /^arena-git-[A-Za-z0-9]{6}$/.test(path.basename(path.dirname(env.BASH_ENV)))
+      ? env.ARENA_USER_BASH_ENV
+      : env.BASH_ENV
   return {
     PATH: [bin, basePath].join(path.delimiter),
-    ...(bash ? { ARENA_GIT_BASH: bash } : {}),
+    ...(bash ? { ARENA_GIT_BASH: bash, BASH_ENV: startup, ARENA_USER_BASH_ENV: inheritedStartup ?? "" } : {}),
     ARENA_REAL_GIT: shellPath(git),
     ARENA_PUSH_RECEIPT: shellPath(path.join(tmp, "origin-pushes")),
     ARENA_PUSH_WORKTREE: shellPath(await realpath(worktree).catch(() => worktree)),

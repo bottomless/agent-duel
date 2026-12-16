@@ -690,7 +690,7 @@ function install(context: Context, options: InstalledOptions) {
         if (assignment?.telemetry) {
           event.outputDirectory = tmpDirectory(owner)
           const gitEnv = yield* Effect.tryPromise(() =>
-            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env.PATH ?? event.env.Path),
+            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env),
           ).pipe(Effect.orElseSucceed(() => ({})))
           // Windows env objects can contain Path. A child that sees both spellings can inherit
           // the original search path and skip the contestant launcher.
