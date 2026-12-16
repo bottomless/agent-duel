@@ -517,24 +517,56 @@ export function recordMarkerStopping(home: string, name: string): void {
  * The installer likewise ends a daemon the app could not stop. Synchronous: the system may end the
  * process as soon as the app has handled the notice.
  */
-export function recordSessionEnding(home: string): void {
-  const directory = crashReportsDirectory(home);
-  let names: string[];
-  try {
-    names = readdirSync(directory).filter((name) => name.endsWith(".running"));
-  } catch {
-    return;
-  }
+export function recordSessionEnding(home: string): SessionEndingMarks {
   const stoppingAt = new Date().toISOString();
-  for (const name of names) {
-    const file = path.join(directory, name);
+  const marked: { file: string; pid: number }[] = [];
+  for (const file of runningMarkerFiles(home)) {
     try {
       const marker = runningMarkerSchema.parse(JSON.parse(readFileSync(file, "utf8")));
       if (marker.stoppingAt) continue;
       writeFileSync(file, JSON.stringify({ ...marker, stoppingAt }));
+      marked.push({ file, pid: marker.pid });
     } catch {
       // Unreadable: the next start reads it as no marker, so it reports nothing either.
     }
+  }
+  return { stoppingAt, marked };
+}
+
+/** The markers `recordSessionEnding` marked, to take back with `withdrawSessionEnding`. */
+export interface SessionEndingMarks {
+  readonly stoppingAt: string;
+  readonly marked: readonly { readonly file: string; readonly pid: number }[];
+}
+
+/**
+ * Takes back what `recordSessionEnding` wrote when the end did not come: an update install that
+ * failed or was cancelled leaves the app and its daemon running, and a crash of theirs later must
+ * still be reported. Only the markers it marked change, so a stop already under way keeps its own.
+ */
+export function withdrawSessionEnding(marks: SessionEndingMarks): void {
+  for (const { file, pid } of marks.marked) {
+    try {
+      const { stoppingAt, ...marker } = runningMarkerSchema.parse(
+        JSON.parse(readFileSync(file, "utf8")),
+      );
+      // A new run's marker, or a stop of its own written since, is not ours to take back.
+      if (marker.pid !== pid || stoppingAt !== marks.stoppingAt) continue;
+      writeFileSync(file, JSON.stringify(marker));
+    } catch {
+      // Unreadable or gone: nothing of ours to take back.
+    }
+  }
+}
+
+function runningMarkerFiles(home: string): string[] {
+  const directory = crashReportsDirectory(home);
+  try {
+    return readdirSync(directory)
+      .filter((name) => name.endsWith(".running"))
+      .map((name) => path.join(directory, name));
+  } catch {
+    return [];
   }
 }
 

@@ -16,6 +16,7 @@ import {
   recordMarkerExit,
   recordMarkerStopping,
   recordSessionEnding,
+  withdrawSessionEnding,
   releaseRunningMarker,
   releaseStoppedMarker,
   removeCrashReport,
@@ -467,6 +468,27 @@ describe("running marker", () => {
         claimRunningMarker({ home, name, version: "2", isAlive: () => false, bootedAt: 0 }),
       ).toBeNull();
     }
+  });
+
+  it("reports a later crash again when an update install did not end the app after all", () => {
+    const directory = crashReportsDirectory(home);
+    claimRunningMarker({ home, name: "app", version: "1" });
+    writeFileSync(
+      path.join(directory, "daemon.running"),
+      JSON.stringify({ pid: 999_999, version: "1", startedAt: "2026-10-25T01:00:00.000Z" }),
+    );
+    recordMarkerStopping(home, "app");
+    const appBefore = readFileSync(path.join(directory, "app.running"), "utf8");
+
+    const marks = recordSessionEnding(home);
+    // The install failed or was cancelled, so the app and the daemon keep running.
+    withdrawSessionEnding(marks);
+
+    // The app's own stop stays; the daemon's later end is reported.
+    expect(readFileSync(path.join(directory, "app.running"), "utf8")).toBe(appBefore);
+    expect(
+      claimRunningMarker({ home, name: "daemon", version: "2", isAlive: () => false, bootedAt: 0 }),
+    ).not.toBeNull();
   });
 
   it("keeps a stop already under way as it was when the session ends", () => {
