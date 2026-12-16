@@ -380,12 +380,21 @@ describe("Arena runtime proxy", () => {
         body: JSON.stringify({ model: "contestant" }),
       });
 
-    // The shapes Node's fetch gives (probed against real sockets in the round-6 test).
+    // The shapes Node's fetch gives (probed against real sockets in the round-6 test). A connection
+    // that broke before any answer waits too: a network that resets some of them would otherwise
+    // fail the side once a two-minute window of resets lines up.
     for (const error of [
       failure("getaddrinfo ENOTFOUND control.agentduel.test", "ENOTFOUND", "getaddrinfo"),
       failure("connect ECONNREFUSED 127.0.0.1:8813", "ECONNREFUSED", "connect"),
       failure("Connect Timeout Error", "UND_ERR_CONNECT_TIMEOUT"),
       refusedEverywhere,
+      failure("read ECONNRESET", "ECONNRESET", "read"),
+      failure("other side closed", "UND_ERR_SOCKET"),
+      failure(
+        "Client network socket disconnected before secure TLS connection was established",
+        "ECONNRESET",
+      ),
+      failure("write EPIPE", "EPIPE", "write"),
     ]) {
       upstream.mockRejectedValueOnce(error);
       const contestant = await send("/api/openrouter/api/v1/chat/completions");
@@ -395,19 +404,11 @@ describe("Arena runtime proxy", () => {
       });
     }
 
-    // Closed after connecting: the control plane can have started the model call, so a wait
-    // would start another one on every attempt. These spend the retry budget.
-    // A reset just after connect is also `read ECONNRESET`, so it cannot be told from one after
-    // the request was written.
+    // The control plane took the request and is slow to answer: the retry budget, as for an answer.
     for (const error of [
-      failure("read ECONNRESET", "ECONNRESET", "read"),
-      failure("other side closed", "UND_ERR_SOCKET"),
-      failure(
-        "Client network socket disconnected before secure TLS connection was established",
-        "ECONNRESET",
-      ),
-      failure("write EPIPE", "EPIPE", "write"),
       failure("Headers Timeout Error", "UND_ERR_HEADERS_TIMEOUT"),
+      failure("Body Timeout Error", "UND_ERR_BODY_TIMEOUT"),
+      new Error("not a network failure"),
     ]) {
       upstream.mockRejectedValueOnce(error);
       expect((await send("/api/openrouter/api/v1/chat/completions")).status).toBe(502);

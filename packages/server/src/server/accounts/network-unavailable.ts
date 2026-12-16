@@ -20,13 +20,13 @@ const offlineCodes = new Set([
   "ETIMEDOUT",
 ]);
 
-// The connection was never made, so no request reached the control plane and nothing ran. Only
-// two failures say so for certain: the connect was refused, or it timed out. Everything after a
-// connection exists (a reset, a closed socket, a TLS handshake drop, a headers timeout) is
-// ambiguous, because the request can have been written and the control plane can have started the
-// model call; it goes to the retry budget. Node reports a reset just after connect with syscall
-// `read`, the same as a reset after the request, so it cannot be told apart.
+// The connection was never made, so no request reached the control plane and nothing ran: the
+// connect was refused, or it timed out.
 const notConnectedCodes = new Set(["ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
+
+// The control plane took the request and is slow to answer it. That is the request's own trouble,
+// not the network's.
+const slowAnswerCodes = new Set(["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
 
 function codeOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || !("code" in value)) return undefined;
@@ -45,20 +45,32 @@ function codesOf(error: Error): string[] {
 
 /**
  * Whether a fetch to the control plane threw before the request could reach it: this machine is
- * offline (no route, no DNS), or the connect was refused or timed out. A contestant waits for it
- * as for the network, and its next attempt is the reachability check. Every other failure, and
- * every HTTP error answer, goes the normal way under the contestant's retry budget.
+ * offline (no route, no DNS), or the connect was refused or timed out.
  */
-export function requestNeverReachedControlPlane(error: unknown): boolean {
+function requestNeverReachedControlPlane(error: unknown): boolean {
   if (!(error instanceof Error)) return false;
   return codesOf(error).some((code) => offlineCodes.has(code) || notConnectedCodes.has(code));
+}
+
+/**
+ * Whether a contestant waits for the network after this failure instead of spending its two-minute
+ * retry window: the request never reached the control plane, or the connection broke before any
+ * answer (a reset, a closed socket, a TLS drop). A broken connection can come after the request was
+ * written, so a wait can send a model call the control plane already started again; Retry already
+ * did. Dec 15: on a network that reset about a quarter of the connections, sides failed every few
+ * hours while most attempts went through.
+ */
+export function contestantWaitsForNetwork(error: unknown): boolean {
+  if (requestNeverReachedControlPlane(error)) return true;
+  if (!(error instanceof TypeError) || !(error.cause instanceof Error)) return false;
+  return !codesOf(error).some((code) => slowAnswerCodes.has(code));
 }
 
 /**
  * Whether a fetch to the control plane threw without an answer: the request never reached it, or
  * the connection broke before an answer came (a reset, a TLS failure). Node's fetch reports every
  * network failure as a `TypeError` whose cause names it. What the user can do is the same for all
- * of them, so this is for wording a failure; the retry budget goes by the stricter check above.
+ * of them, so this is for wording a failure.
  */
 export function controlPlaneGaveNoAnswer(error: unknown): boolean {
   return (

@@ -2419,11 +2419,13 @@ An offline machine spends no retry. When a contestant request cannot reach the n
 fails or there is no route), the daemon's runtime proxy in a hosted build, or the in-process service
 in a BYOK build, answers 503 `arena_network_unavailable`. The hosted proxy answers the same in
 these connection failures: the control plane refused the connection (`ECONNREFUSED`), or the connect
-timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`). Then no request was written, so runs wait out a restart.
-Every failure after a connection exists is a 502 that spends the retry budget: a reset, a closed
-socket, or a TLS handshake drop. The control plane can have started the model call, and every wait
-would start another. Node reports a reset immediately after connect the same way as one after the request
-(`read ECONNRESET`). An HTTP error from the control plane passes through. On a 503 the contestant
+timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`), so runs wait out a restart. It also answers 503
+when the connection broke before any answer: a reset, a closed socket, or a TLS handshake drop
+(`contestantWaitsForNetwork`). The control plane can have started the model call by then, and each
+attempt can start another, as Retry did before. As 502s they spent the two-minute window instead: on
+a network that reset a quarter of the connections, a side failed whenever enough resets lined up. A
+headers or body timeout is the control plane taking the request and answering slowly, so it stays a
+502 that spends the retry budget. An HTTP error from the control plane passes through. On a 503 the contestant
 waits with backoff capped at 10 seconds for as long as the network is gone, shows **Waiting for
 network**. These persistent waits have no wall-clock limit. A closed lid is the common
 case: macOS wakes briefly for Power Nap before Wi-Fi reconnects, and the window's monotonic clock
