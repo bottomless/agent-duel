@@ -4162,7 +4162,7 @@ export const layer: Layer.Layer<
             recloned: applied.recloned,
             cloneFallbacks: applied.cloneFallbacks,
             fallbackBytes: applied.fallbackBytes,
-            copyLimitSkips: applied.copyLimitSkips,
+            fallbackMs: applied.fallbackMs,
             kept: applied.kept,
             patched: applied.patched,
             patchedPaths: applied.patchedPaths,

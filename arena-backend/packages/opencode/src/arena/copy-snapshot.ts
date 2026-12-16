@@ -231,7 +231,7 @@ export type IgnoredResyncResult = {
   readonly recloned: number
   readonly cloneFallbacks: number
   readonly fallbackBytes: number
-  readonly copyLimitSkips: number
+  readonly fallbackMs: number
   readonly kept: number
   /** Roots patched in place, and the entries under them written again to do it. */
   readonly patched: number
@@ -239,10 +239,11 @@ export type IgnoredResyncResult = {
   /** Roots the plan patched that were cloned whole instead, and why. */
   readonly unpatched: Readonly<Record<string, string>>
   /**
-   * Paths left out relative to the checkout. A root can disappear, be unreadable, or exceed
-   * the plain-copy limit after its clone failed. A file under it can also be held open.
-   * Verification allows these omissions and compares them across sides. A root with an
-   * entry left out has no record.
+   * What this copy left out, relative to the checkout: a whole root a build took out of the
+   * checkout while it was read, or one this process could not read at all, as a database file
+   * another program holds; or an entry under a root, as one file held open in `dist/`. The
+   * worktree goes without them, so a check of it must not count a root among them as missing,
+   * even once the checkout holds it again. A root with an entry left out has no record.
    */
   readonly leftOut: readonly string[]
 }
@@ -462,8 +463,8 @@ function seedTrash(canonical: string) {
  *
  * Decided once per snapshot from a probe file under Arena's own excluded state directory,
  * because the probe has to sit on the checkout's volume and the temp directory may not.
- * A successful probe defers the byte check until a real clone fails. A successful clone
- * shares the source blocks, so there is no plain copy to charge.
+ * The recorded method distinguishes an unexpected clone failure from a planned plain copy.
+ * A successful probe keeps dependency trees out of the snapshot's size walk.
  */
 async function probeClone(canonical: string, clone: Clone) {
   const directory = localStatePath(canonical)
@@ -568,14 +569,14 @@ async function measureTree(root: string, limit: number) {
  * measured at once, as `treeDigest` reads them: one `lstat` after another took 1s for a 14k-file
  * `node_modules` on Windows, the one platform that measures before every cold send.
  */
-async function treeBytes(root: string, limit: number) {
+async function treeBytes(root: string, limit: number, signal?: AbortSignal) {
   let total = 0
   const walk = async (directory: string): Promise<void> => {
-    if (total > limit) return
+    if (total > limit || signal?.aborted) return
     const entries = await readdir(directory, { withFileTypes: true }).catch(() => [])
     await Promise.all(
       entries.map(async (entry) => {
-        if (total > limit) return
+        if (total > limit || signal?.aborted) return
         const path = join(directory, entry.name)
         if (entry.isDirectory()) return walk(path)
         if (!entry.isFile()) return
@@ -845,74 +846,52 @@ async function copyReadable(input: {
   return unreadable
 }
 
+/** Measure time with at least one fallback running, even when several roots copy at once. */
+function trackCloneFallbacks(signal?: AbortSignal) {
+  let active = 0
+  let started = 0
+  let elapsed = 0
+  let cloneFallbacks = 0
+  let fallbackBytes = 0
+  return {
+    start() {
+      cloneFallbacks++
+      if (active++ === 0) started = performance.now()
+      return {
+        [Symbol.dispose]() {
+          if (--active === 0) elapsed += performance.now() - started
+        },
+      }
+    },
+    async copied(target: string, knownBytes?: number) {
+      // Only a successful whole-directory fallback lacks a size. Measure the result after
+      // the copy, outside its timer. A retry already counted its files as it copied them.
+      const bytes = knownBytes ?? (await treeBytes(target, Infinity, signal))
+      fallbackBytes += bytes
+    },
+    totals: () => ({ cloneFallbacks, fallbackBytes, fallbackMs: Math.round(elapsed) }),
+  }
+}
+
+type CloneFallbacks = ReturnType<typeof trackCloneFallbacks>
+
 type Seeded = {
   readonly kind: "cloned" | "copied" | "left-out"
-  readonly fallbackBytes?: number
+  readonly retryBytes?: number
   /** What of the root was left out, relative to the checkout: the root itself when `left-out`. */
   readonly omitted: readonly string[]
 }
 
-/** The size admitted for a plain copy, including zero for an empty root. */
-type ReserveCopy = (source: string) => Promise<number | undefined>
-
-/**
- * A successful probe left the roots unmeasured. Try the real clones concurrently, but let
- * failed ones claim bytes in root order. Otherwise clone completion order can give the two
- * sides different files.
- */
-async function seedEntries<T>(
-  input: Pick<IgnoredResyncApplyInput, "manifest" | "concurrency" | "signal">,
-  entries: readonly CopyManifestEntry[],
-  visit: (entry: CopyManifestEntry, reserve?: ReserveCopy) => Promise<T>,
-) {
-  const policy = input.manifest.resolvedPolicy
-  let copiedBytes = 0
-  let cloneFallbacks = 0
-  let copyLimitSkips = 0
-  let previous = Promise.resolve()
-  const results = await mapConcurrent(entries, input.concurrency ?? 4, async (entry) => {
-    // A plain-copy manifest already charged every admitted root at snapshot time.
-    if (entry.method === "copy") return visit(entry)
-    const earlier = previous
-    const done = Promise.withResolvers<void>()
-    previous = earlier.then(() => done.promise)
-    const reserve = async (source: string) => {
-      await earlier
-      input.signal?.throwIfAborted()
-      cloneFallbacks++
-      const stats = await lstat(source).catch(unlessRefused)
-      if (!stats || entryType(stats) !== entry.type) return undefined
-      const file = entry.type === "file"
-      const bytes = file ? stats.size : await treeBytes(source, policy.ignoredTotalMaxBytes - copiedBytes)
-      input.signal?.throwIfAborted()
-      const decide = file ? decideIgnoredCopy : decideIgnoredTreeCopy
-      const decision = decide(entry.relativePath, bytes, copiedBytes, policy)
-      if (decision.state === "omit") {
-        if (decision.reason === "ignored_file_too_large" || decision.reason === "ignored_total_limit") copyLimitSkips++
-        return undefined
-      }
-      copiedBytes += bytes
-      // Once charged, the copy can run alongside the next root.
-      done.resolve()
-      return bytes
-    }
-    return visit(entry, reserve).finally(done.resolve)
-  })
-  return { results, cloneFallbacks, copyLimitSkips }
-}
-
 /** Put one recorded root from the checkout at its place in a contestant directory. */
-async function seedEntry(input: {
-  readonly source: string
-  readonly target: string
-  readonly entry: CopyManifestEntry
-  readonly clone: Clone
-  readonly trash: string
-  readonly reserve: ReserveCopy | undefined
-  readonly signal?: AbortSignal
-  readonly copy?: typeof copyDirectory
-}): Promise<Seeded> {
-  const { source, target, entry, clone, trash, signal, copy = copyDirectory } = input
+async function seedEntry(
+  source: string,
+  target: string,
+  entry: CopyManifestEntry,
+  clone: Clone,
+  trash: string,
+  options: Pick<IgnoredResyncApplyInput, "signal" | "copy"> & { fallbacks?: CloneFallbacks } = {},
+): Promise<Seeded> {
+  const { signal, copy = copyDirectory, fallbacks } = options
   // Whatever is already at the target is not from the base tree: git only collapses a
   // directory it tracks nothing under, and the worktree was reset to the base tree before
   // it was seeded. It is a previous seed that was not cleared, and it goes the way a
@@ -929,13 +908,11 @@ async function seedEntry(input: {
   // Staged beside the trash: outside every worktree, so no watch sees the tree being built.
   const staging = join(dirname(trash), STAGING_DIRNAME)
   if (await clone(source, target, { staging, signal })) return { kind: "cloned", omitted: [] }
-  const fallbackBytes = input.reserve && (await input.reserve(source))
-  if (input.reserve && fallbackBytes === undefined) return absent
-  signal?.throwIfAborted()
+  using _timer = fallbacks?.start()
   let vanished: string | undefined
   try {
     await copy(source, target, signal)
-    return { kind: "copied", omitted: [], fallbackBytes }
+    return { kind: "copied", omitted: [] }
   } catch (cause) {
     unlessRefused(cause)
     // The fallback lists the directory again, after the vanished child is already gone.
@@ -984,7 +961,7 @@ async function seedEntry(input: {
   const omitted = unreadable.map((path) =>
     [entry.relativePath, ...relative(source, path).split(sep).filter(Boolean)].join("/"),
   )
-  return { kind: "copied", omitted, fallbackBytes: input.reserve ? progress.bytes : undefined }
+  return { kind: "copied", omitted, retryBytes: progress.bytes }
 }
 
 /**
@@ -1005,11 +982,11 @@ export async function copyIgnoredSeed(input: SeedCopyInput): Promise<SeedCopyRes
   const trash = input.trash ?? seedTrash(canonical)
   await mkdir(targetRoot, { recursive: true })
   const entries = copiedEntries(input.manifest)
-  const { results } = await seedEntries(input, entries, async (entry, reserve) => {
+  const results = await mapConcurrent(entries, input.concurrency ?? 4, async (entry) => {
     const source = join(canonical, entry.relativePath)
     const target = join(targetRoot, entry.relativePath)
     if (!pathInside(canonical, source) || !pathInside(targetRoot, target) || target === targetRoot) return undefined
-    return (await seedEntry({ source, target, entry, clone, trash, reserve })).kind
+    return (await seedEntry(source, target, entry, clone, trash)).kind
   })
   const cloned = results.filter((result) => result === "cloned").length
   const copiedCount = results.filter((result) => result === "copied").length
@@ -1449,7 +1426,7 @@ async function patchEntry(input: {
   readonly targetRoot: string
   readonly under: string
   readonly clone: Clone
-  readonly measured: boolean
+  readonly fallbacks?: CloneFallbacks
   readonly trash: string
   readonly listing: (directory: string) => Promise<ReadonlyMap<string, readonly string[]>>
 }) {
@@ -1474,16 +1451,15 @@ async function patchEntry(input: {
     }
     const cloned = type === "file" ? await cloneFile(source, target) : await input.clone(source, target)
     if (cloned) continue
-    // A patch cannot omit a child and still certify the root. Retry an unmeasured root
-    // whole so the seed can apply the same copy limit as on a fresh worktree.
-    if (!input.measured) throw new Error(`Could not clone patched path: ${input.under}`)
-    if (type === "file") {
-      // A whole-root clone keeps each file's times, so a patched file does too.
-      await copyFile(source, target, constants.COPYFILE_EXCL)
-      await lutimes(target, stats.atime, stats.mtime)
-      continue
+    {
+      using _timer = input.fallbacks?.start()
+      if (type === "file") {
+        // A whole-root clone keeps each file's times, so a patched file does too.
+        await copyFile(source, target, constants.COPYFILE_EXCL)
+        await lutimes(target, stats.atime, stats.mtime)
+      } else await copyDirectory(source, target)
     }
-    await copyDirectory(source, target)
+    await input.fallbacks?.copied(target, type === "file" ? stats.size : undefined)
   }
 }
 
@@ -1496,19 +1472,19 @@ async function patchRoot(input: {
   readonly canonical: string
   readonly targetRoot: string
   readonly realRoot: string
-  readonly entry: CopyManifestEntry
+  readonly relativePath: string
   readonly paths: readonly string[]
   readonly clone: Clone
+  readonly fallbacks?: CloneFallbacks
   readonly trash: string
   readonly concurrency: number
 }) {
-  const { relativePath, method } = input.entry
-  const canonicalRoot = join(input.canonical, relativePath)
-  const targetRoot = join(input.targetRoot, relativePath)
+  const canonicalRoot = join(input.canonical, input.relativePath)
+  const targetRoot = join(input.targetRoot, input.relativePath)
   // Checked by the plan too; the apply may come a moment later.
   const resolvedRoot = await realpath(targetRoot)
   if (!pathInside(input.realRoot, resolvedRoot) || resolvedRoot === input.realRoot) {
-    throw new Error(`Patched root resolves outside the worktree: ${relativePath}`)
+    throw new Error(`Patched root resolves outside the worktree: ${input.relativePath}`)
   }
   const entries = await patchEntries(canonicalRoot, targetRoot, input.paths)
   const listings = new Map<string, Promise<ReadonlyMap<string, readonly string[]>>>()
@@ -1533,7 +1509,7 @@ async function patchRoot(input: {
       targetRoot,
       under,
       clone: input.clone,
-      measured: method === "copy",
+      fallbacks: input.fallbacks,
       trash: input.trash,
       listing,
     }),
@@ -1594,6 +1570,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       if (sameIdentity(identity(stats), record.targetIdentity)) kept.set(relativePath, record)
     }),
   )
+  const fallbacks = trackCloneFallbacks(input.signal)
   const patched = new Map<string, SlotRootRecord>()
   const unpatched: Record<string, string> = {}
   const leftOut: string[] = []
@@ -1613,9 +1590,10 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       canonical,
       targetRoot,
       realRoot,
-      entry,
+      relativePath,
       paths,
       clone,
+      fallbacks: entry.method === "copy" ? undefined : fallbacks,
       trash,
       concurrency,
     }).catch((cause: unknown) => {
@@ -1636,8 +1614,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
   const reclone = Array.from(entries.values()).filter(
     (entry) => !kept.has(entry.relativePath) && !patched.has(entry.relativePath),
   )
-  let fallbackBytes = 0
-  const { results: cloned, ...fallbacks } = await seedEntries(input, reclone, async (entry, reserve) => {
+  const cloned = await mapConcurrent(reclone, concurrency, async (entry) => {
     input.signal?.throwIfAborted()
     const source = join(canonical, entry.relativePath)
     const target = join(targetRoot, entry.relativePath)
@@ -1654,21 +1631,19 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
       input.manifest.scan && entry.type === "directory"
         ? (entry.sourceTree ?? (await treeDigest(source).catch(unlessRefused)))
         : undefined
-    const seeded = await seedEntry({
-      source,
-      target,
-      entry,
-      clone,
-      trash,
-      reserve,
+    const metrics = entry.method === "copy" ? undefined : fallbacks
+    const seeded = await seedEntry(source, target, entry, clone, trash, {
       signal: input.signal,
       copy: input.copy,
+      fallbacks: metrics,
     })
-    fallbackBytes += seeded.fallbackBytes ?? 0
     leftOut.push(...seeded.omitted)
     if (seeded.kind === "left-out") return undefined
     const stats = await lstat(target)
     if (entryType(stats) !== entry.type) throw new Error(`Copied-content type changed for ${entry.relativePath}`)
+    if (seeded.kind === "copied") {
+      await metrics?.copied(target, seeded.retryBytes ?? (stats.isFile() ? stats.size : undefined))
+    }
     // Copied without some of its entries, the root is not what the checkout holds. With no record
     // the next sync copies it again rather than keeping it as it is.
     if (seeded.omitted.length > 0) return undefined
@@ -1687,8 +1662,7 @@ export async function applyIgnoredResync(input: IgnoredResyncApplyInput): Promis
     records,
     discarded: discarded.length,
     recloned: reclone.length,
-    ...fallbacks,
-    fallbackBytes,
+    ...fallbacks.totals(),
     kept: kept.size,
     patched: patched.size,
     patchedPaths,
