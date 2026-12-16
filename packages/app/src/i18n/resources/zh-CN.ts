@@ -471,11 +471,6 @@ export const zhCN: TranslationResources = {
     discardBattle: "放弃对战",
     acceptSide: "接受 {{side}}",
     acceptedFailedNote: "（失败，已接受）",
-    voteOptions: "{{side}} 的投票选项",
-    chooseAndPushShort: "选择 {{side}} 并推送",
-    chooseAndPush: "选择 {{side}} 并推送到 origin/{{branch}}",
-    winnerPublished: "已推送到 origin/{{branch}}",
-    winnerPushFailed: "获胜结果已保存在本地。再次推送前请检查 origin/{{branch}}。",
     acceptFailedTitle: "接受智能体 {{side}} 失败的工作？",
     acceptFailedHelp:
       "智能体 {{side}} 在完成前失败，其工作可能不完整。它的文件和对话将成为此聊天的历史，另一个智能体的工作将被丢弃。这不计为投票。",

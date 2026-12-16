@@ -59,13 +59,6 @@ import {
 import { Config } from "@/config/config"
 import { InstanceStore } from "@/project/instance-store"
 import { Git } from "@/git"
-import {
-  clearPushReceipt,
-  knownPushDestination,
-  publishWinner,
-  readPushProposal,
-  type PushProposal,
-} from "./winner-push"
 import { Image } from "@/image/image"
 import { ARENA_OFFLINE_MESSAGE, SessionRetry } from "@/session/retry"
 import { ArenaResponseRecovery } from "./response-recovery"
@@ -1545,7 +1538,6 @@ export interface Interface {
     /** The voter is taking a failed side's work on purpose; see `canAcceptFailed`. */
     acceptFailed?: boolean,
     token?: string,
-    pushChoiceId?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly recordReview: (
     turnID: string,
@@ -5401,17 +5393,9 @@ export const layer: Layer.Layer<
           { files: 0, additions: 0, deletions: 0 },
         )
         const branchChanged = result.branch !== stored?.branchAtRun
-        const attempt = yield* withGit(
-          readPushProposal(ArenaContestant.tmpDirectory(run.sessionID), run.worktree.directory, result.rawHead),
-        )
-        const pushProposal =
-          attempt && (yield* withGit(knownPushDestination(chat.repository.root, turn.userPrompt, attempt.branch)))
-            ? attempt
-            : null
         yield* promise(() =>
           store.updateRun(run.runID, {
             rawHead: result.rawHead,
-            pushProposal,
             ...(result.branch ? { finalBranch: result.branch } : {}),
             branchChanged,
             refChanges,
@@ -5714,9 +5698,6 @@ export const layer: Layer.Layer<
       // A new loop for this run opens its turn to steers again, and no longer carries an earlier
       // decline: only the prompt a decline interrupts may settle because of it.
       closingRuns.delete(run.runID)
-      // A save-only retry re-finalizes the same execution. Every new execution gets fresh evidence.
-      if (run.retry?.action !== "save")
-        yield* promise(() => clearPushReceipt(ArenaContestant.tmpDirectory(run.sessionID)))
       yield* promptDeclines.take(run.runID)
       yield* openShellTurn(run.sessionID)
       const storedRun = yield* promise(() => store.run(run.runID))
@@ -7083,7 +7064,6 @@ export const layer: Layer.Layer<
             mirrorCanonicalRefs({
               canonical: chat.repository.root,
               host: info.host,
-              worktree: info.directory,
               ...(turn.baseSnapshot?.permanentRef ? { requiredRefs: [turn.baseSnapshot.permanentRef] } : {}),
               fetchChangedOnly: reused && warm?.refsMirrored === true,
             }),
@@ -10490,11 +10470,7 @@ export const layer: Layer.Layer<
           // should find nothing to do; it also copies `origin`. A failure here only costs the
           // send a full mirror.
           const mirrorWarmHost = (slot: WarmWorktreeRecord) =>
-            withGit(mirrorCanonicalRefs({
-              canonical: chat.repository.root,
-              host: hostRepoPath(slot.directory),
-              worktree: slot.directory,
-            })).pipe(
+            withGit(mirrorCanonicalRefs({ canonical: chat.repository.root, host: hostRepoPath(slot.directory) })).pipe(
               preparationPhase("mirror-refs", { chatID: chat._id, turnID, side: slot.side }),
               Effect.as({ ...slot, refsMirrored: true }),
               Effect.catchCause((cause) =>
@@ -12662,13 +12638,11 @@ export const layer: Layer.Layer<
       retry?: boolean,
       rawParticipantID?: string,
       castVote?: CastVote,
-      requestedPush?: PushProposal,
     ) {
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       if (!retry) {
         const revealed = yield* promise(() => resolvedPlacement(turn, assignmentDecision(resolution), castVote))
-        const requestedSide = side
         resolution = committedResolution(resolution, revealed.decision)
         if (!resolution.appliedSide) {
           yield* discardCommitted(store, turn._id, revealed)
@@ -12684,7 +12658,6 @@ export const layer: Layer.Layer<
             turnID: turn._id,
             resolution,
             vote,
-            ...(revealed.decision === `select:${requestedSide}` && requestedPush ? { requestedPush } : {}),
             ...(discardedReason ? { voteDiscardedReason: discardedReason } : {}),
             ...(acceptedFailed ? { acceptedFailedSide: acceptedFailed } : {}),
             participantID: participantID(rawParticipantID),
@@ -13101,22 +13074,6 @@ export const layer: Layer.Layer<
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
       const messages = yield* sessions.messages({ sessionID: canonicalID }).pipe(Effect.mapError(error))
-      let push = turn.gitApplication?.push
-      if (turn.requestedPush && !push) {
-        const proposal = turn.requestedPush
-        const failed = { branch: proposal.branch, state: "failed" as const }
-        const claimed = yield* promise(() => store.claimWinnerPush(turn._id))
-        push =
-          claimed && winner.pushProposal?.id === proposal.id
-            ? yield* withRepositoryMutation(
-                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-                withGit(publishWinner(chat.repository.root, proposal, applied.resultingHead)),
-              ).pipe(
-                Effect.timeout("60 seconds"),
-                Effect.catchCause(() => Effect.succeed(failed)),
-              )
-            : failed
-      }
       yield* promise(() =>
         store.updateTurn(turn._id, {
           resultingCanonicalSHA: applied.resultingHead,
@@ -13127,7 +13084,6 @@ export const layer: Layer.Layer<
           // winner carried and the discard's recovery ref are both repeated here -- otherwise
           // canonicalization silently drops the only pointer to the discarded work.
           gitApplication: {
-            ...(push ? { push } : {}),
             state: "applied",
             resultCommit,
             ...(refOutcomes.length > 0 ? { refs: refOutcomes } : {}),
@@ -13174,7 +13130,6 @@ export const layer: Layer.Layer<
       retry?: boolean,
       rawParticipantID?: string,
       castVote?: CastVote,
-      requestedPush?: PushProposal,
     ) => Effect.Effect<ReturnType<typeof project>, Error> = (
       store,
       turn,
@@ -13184,11 +13139,8 @@ export const layer: Layer.Layer<
       retry,
       rawParticipantID,
       castVote,
-      requestedPush,
     ) =>
-      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote, requestedPush).pipe(
-        Effect.mapError(error),
-      )
+      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote).pipe(Effect.mapError(error))
 
     const vote = Effect.fn("Arena.vote")(function* (
       id: string,
@@ -13196,7 +13148,6 @@ export const layer: Layer.Layer<
       rawParticipantID?: string,
       acceptFailed?: boolean,
       token?: string,
-      pushChoiceId?: string,
     ) {
       const store = yield* available()
       const castVote = submittedVote(token)
@@ -13207,9 +13158,6 @@ export const layer: Layer.Layer<
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
       if (turn.resolution) return yield* respond(store, turn.chatID)
-      if (pushChoiceId !== undefined && (selected === "tie" || acceptFailed || turn.state !== "awaiting_vote")) {
-        return yield* Effect.fail(new Error("Choose a finished contestant to publish its commit."))
-      }
       if (turn.state === "running") {
         // A Retry from another window can reopen the side between the press and this request.
         if (acceptFailed) return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
@@ -13280,21 +13228,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error("Arena can only choose a result that finished"))
       }
       const resolved = voteResolution(selected)
-      const proposal = runs.find((run) => run.side === selected)?.pushProposal
-      if (pushChoiceId !== undefined && (!proposal || proposal.id !== pushChoiceId)) {
-        return yield* Effect.fail(new Error("This push choice has changed. Refresh the battle before choosing."))
-      }
-      return yield* promote(
-        store,
-        turn,
-        resolved.appliedSide,
-        resolved,
-        selected,
-        false,
-        votingParticipantID,
-        castVote,
-        pushChoiceId ? (proposal ?? undefined) : undefined,
-      )
+      return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID, castVote)
     })
 
     const recordReview = Effect.fn("Arena.recordReview")(function* (
@@ -14391,8 +14325,8 @@ export const layer: Layer.Layer<
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
       retryBattle,
-      vote: (turnID, selected, participantID, acceptFailed, token, pushChoiceId) =>
-        vote(turnID, selected, participantID, acceptFailed, token, pushChoiceId).pipe(Effect.mapError(error)),
+      vote: (turnID, selected, participantID, acceptFailed, token) =>
+        vote(turnID, selected, participantID, acceptFailed, token).pipe(Effect.mapError(error)),
       recordReview,
       retryResolution,
       retryComparison,

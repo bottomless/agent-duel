@@ -1396,17 +1396,7 @@ export class Store {
     return this.turns.find({ chatID }).sort({ turnIndex: 1 }).toArray()
   }
 
-  async claimWinnerPush(turnID: string) {
-    const claimed = await this.turns.findOneAndUpdate(
-      { _id: turnID, state: "canonicalizing", requestedPush: { $exists: true }, pushClaimedAt: { $exists: false } },
-      { $set: { pushClaimedAt: new Date() } },
-      { returnDocument: "after" },
-    )
-    return !!claimed
-  }
-
   async recordResolution(input: {
-    readonly requestedPush?: TurnDocument["requestedPush"]
     readonly turnID: string
     readonly resolution: Resolution
     readonly vote?: Vote
@@ -1435,7 +1425,6 @@ export class Store {
       {
         $set: {
           resolution: input.resolution,
-          ...(input.requestedPush ? { requestedPush: input.requestedPush } : {}),
           ...(input.vote ? { vote: input.vote } : {}),
           ...(input.voteDiscardedReason ? { voteDiscardedReason: input.voteDiscardedReason } : {}),
           ...(input.acceptedFailedSide ? { acceptedFailedSide: input.acceptedFailedSide } : {}),

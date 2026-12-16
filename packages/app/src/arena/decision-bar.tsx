@@ -15,7 +15,7 @@ import {
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, ChevronDown } from "lucide-react-native";
+import { Check } from "lucide-react-native";
 import { useReducedMotion } from "react-native-reanimated";
 import { isWeb } from "@/constants/platform";
 import type {
@@ -23,13 +23,6 @@ import type {
   ArenaSide,
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import type { MenuTriggerState } from "@/components/ui/menu";
 import { Button } from "@/components/ui/button";
 import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -73,8 +66,6 @@ export function ArenaSideChoiceButton({
   side,
   kind,
   label,
-  accessibilityLabel,
-  split,
   loading,
   disabled,
   onPress,
@@ -83,8 +74,6 @@ export function ArenaSideChoiceButton({
   side: ArenaSide;
   kind: "early" | "vote" | "accept";
   label?: string;
-  accessibilityLabel?: string;
-  split?: boolean;
   loading?: boolean;
   disabled?: boolean;
   onPress: () => void;
@@ -110,12 +99,7 @@ export function ArenaSideChoiceButton({
     <Button
       variant="secondary"
       size="sm"
-      accessibilityLabel={accessibilityLabel}
-      style={[
-        styles.sideChoice,
-        side === "a" ? styles.sideA : styles.sideB,
-        split && styles.splitChoice,
-      ]}
+      style={[styles.sideChoice, side === "a" ? styles.sideA : styles.sideB]}
       textStyle={[styles.choiceText, styles.sideSolidText]}
       loading={loading}
       disabled={disabled}
@@ -133,114 +117,6 @@ const checkColorMapping = {
   b: (theme: Theme) => ({ color: onSideSolid(theme) }),
   middle: (theme: Theme) => ({ color: theme.colors.foreground }),
 };
-
-const VoteChevron = withUnistyles(ChevronDown);
-
-/** Selecting a destination configures this side's vote. The main button takes the actual vote,
- * including its hosted token, only after the voter presses it. */
-export function ArenaVoteWithPushOption({
-  side,
-  destination,
-  actions,
-  hostedUrl,
-  loading,
-}: {
-  side: ArenaSide;
-  destination: NonNullable<ArenaSnapshot["runs"][number]["pushChoice"]>;
-  actions: ArenaBattleActions;
-  hostedUrl: string | null;
-  loading: boolean;
-}) {
-  const { t } = useTranslation();
-  const [push, setPush] = useState(true);
-  const local = useCallback(() => setPush(false), []);
-  const publish = useCallback(() => setPush(true), []);
-  const vote = useCallback(
-    (token?: string) => {
-      if (push) void actions.choose(side, token, destination.id);
-      else void actions.choose(side, token);
-    },
-    [actions, destination.id, push, side],
-  );
-  const press = useCallback(() => vote(), [vote]);
-  const sideLabel = side.toUpperCase();
-  const choose = t("arena.choose", { side: sideLabel });
-  const chooseAndPush = t("arena.chooseAndPushShort", { side: sideLabel });
-  const fullLabel = t("arena.chooseAndPush", { side: sideLabel, branch: destination.branch });
-  const sideStyle = side === "a" ? styles.sideA : styles.sideB;
-  const triggerStyle = useCallback(
-    ({ hovered, pressed, open }: MenuTriggerState) => [
-      sideStyle,
-      styles.voteChevron,
-      (hovered || pressed || open) && styles.voteChevronActive,
-      actions.pending && styles.voteChevronDisabled,
-    ],
-    [actions.pending, sideStyle],
-  );
-  return (
-    <View style={styles.splitVote}>
-      <View style={styles.splitPrimary}>
-        <Tooltip delayDuration={250} enabledOnDesktop={push} enabledOnMobile={false}>
-          <TooltipTrigger asChild>
-            <HostedButton
-              url={hostedUrl}
-              choice={side}
-              label={push ? fullLabel : choose}
-              disabled={actions.pending}
-              onVote={vote}
-            >
-              <ArenaSideChoiceButton
-                side={side}
-                kind="vote"
-                split
-                label={push ? chooseAndPush : choose}
-                accessibilityLabel={push ? fullLabel : choose}
-                disabled={actions.pending}
-                loading={loading}
-                onPress={press}
-                testID={push ? `arena-choose-push-${side}` : `arena-choose-${side}`}
-              />
-            </HostedButton>
-          </TooltipTrigger>
-          <TooltipContent
-            side="top"
-            align="center"
-            offset={8}
-            testID={`arena-push-tooltip-${side}`}
-          >
-            <Text style={styles.tooltipText}>{fullLabel}</Text>
-          </TooltipContent>
-        </Tooltip>
-      </View>
-      <DropdownMenu>
-        <DropdownMenuTrigger
-          accessibilityRole="button"
-          accessibilityLabel={t("arena.voteOptions", { side: sideLabel })}
-          disabled={actions.pending}
-          style={triggerStyle}
-          testID={`arena-vote-options-${side}`}
-        >
-          <VoteChevron size={14} uniProps={checkColorMapping[side]} />
-        </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="end" width={240}>
-          <DropdownMenuItem
-            selected={push}
-            showSelectedCheck
-            onSelect={publish}
-            description={`origin/${destination.branch}`}
-            tooltip={fullLabel}
-            testID={`arena-vote-publish-option-${side}`}
-          >
-            {chooseAndPush}
-          </DropdownMenuItem>
-          <DropdownMenuItem selected={!push} showSelectedCheck onSelect={local}>
-            {choose}
-          </DropdownMenuItem>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </View>
-  );
-}
 
 const SELECTED = { selected: true };
 const UNSELECTED = { selected: false };
@@ -1209,20 +1085,6 @@ const styles = StyleSheet.create((theme) => ({
     minWidth: 112,
     borderRadius: theme.borderRadius.lg,
   },
-  splitVote: { flexDirection: "row", minWidth: 112 },
-  splitPrimary: { flexGrow: 1 },
-  splitChoice: { minWidth: 0, borderTopEndRadius: 0, borderBottomEndRadius: 0 },
-  voteChevron: {
-    width: 32,
-    justifyContent: "center",
-    alignItems: "center",
-    borderStartWidth: 1,
-    borderStartColor: tint(theme.colors.surface0, 35),
-    borderTopEndRadius: theme.borderRadius.lg,
-    borderBottomEndRadius: theme.borderRadius.lg,
-  },
-  voteChevronActive: { opacity: 0.85 },
-  voteChevronDisabled: { opacity: theme.opacity[50] },
   pillChoice: {
     minHeight: CHOICE_HEIGHT,
     minWidth: 72,

@@ -90,23 +90,3 @@ describe("a side chosen at a Stop before it did anything", () => {
     expect(view.queryByTestId("arena-battle-result-turn-1")).toBeNull();
   });
 });
-
-const publicationCases = (["published", "failed"] as const).map((state) => ({
-  state,
-  item: {
-    ...keptEmpty,
-    gitApplication: { state: "applied" as const, push: { state, branch: "topic" } },
-  },
-}));
-
-describe("winner publication", () => {
-  it.each(publicationCases)("shows the $state result in the collapsed chat", ({ item, state }) => {
-    const view = render(
-      <ArenaBattleSummary serverId="s" workspaceId="w" agentId="agent" item={item} />,
-      { wrapper: TestQueryProvider },
-    );
-    expect(view.getByTestId("arena-push-result-turn-1").textContent).toContain(
-      state === "published" ? "Pushed to origin/topic" : "Winner saved locally. Check origin/topic",
-    );
-  });
-});

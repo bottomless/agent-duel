@@ -2,7 +2,6 @@ import { $ } from "bun"
 import { describe, expect } from "bun:test"
 import fs from "fs/promises"
 import path from "path"
-import { pathToFileURL } from "node:url"
 import { Cause, Effect, Exit, Layer } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { FSUtil } from "@opencode/util/fs-util"
@@ -60,14 +59,6 @@ import {
   unrecoverablePublicEdits,
   unresolvedConflictPaths,
 } from "../../src/arena/git"
-import {
-  clearPushReceipt,
-  contestantGitEnvironment,
-  knownPushDestination,
-  originTarget,
-  publishWinner,
-  readPushProposal,
-} from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
 import { Git } from "../../src/git"
@@ -3042,7 +3033,8 @@ describe("ArenaGit", () => {
     }),
   )
 
-  it.live("keeps origin fetchable and refuses contestant pushes across repeated setup", () =>
+  // A copied host already holds the canonical's origin, so the mirror compares before it writes.
+  it.live("writes only the origin settings a host lacks, and leaves a matching host's config untouched", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
       const hostDir = yield* scopedTmpdir()
@@ -3052,9 +3044,7 @@ describe("ArenaGit", () => {
           Effect.map((text) => text.trim()),
         )
       yield* Effect.promise(() => $`git commit --allow-empty -m base`.cwd(canonical.path).quiet())
-      const remote = `${hostDir.path}/remote.git`
-      yield* Effect.promise(() => $`git clone --bare ${canonical.path} ${remote}`.quiet())
-      yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical.path).quiet())
+      yield* Effect.promise(() => $`git remote add origin https://example.invalid/new.git`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git config --add remote.origin.fetch ${"+refs/tags/*:refs/tags/*"}`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git config remote.origin.pushurl https://example.invalid/push.git`.cwd(canonical.path).quiet())
       yield* Effect.promise(() => $`git init --bare --quiet ${host}`.quiet())
@@ -3062,143 +3052,35 @@ describe("ArenaGit", () => {
       // A host whose origin is stale in every key.
       yield* Effect.promise(() => $`git config remote.origin.url https://example.invalid/old.git`.cwd(host).quiet())
       yield* Effect.promise(() => $`git config remote.origin.fetch +refs/heads/main:refs/remotes/origin/main`.cwd(host).quiet())
-      yield* Effect.promise(() => $`git config --add remote.origin.pushurl ${remote}`.cwd(host).quiet())
-      yield* Effect.promise(() => $`git config --add remote.origin.pushurl https://example.invalid/old-push.git`.cwd(host).quiet())
+      yield* Effect.promise(() => $`git config remote.origin.pushurl https://example.invalid/old-push.git`.cwd(host).quiet())
 
       expect((yield* mirrorCanonicalRefs({ canonical: canonical.path, host })).origin).toBe(true)
-      expect(yield* config(host, "--get-all remote.origin.url")).toBe(remote)
+      expect(yield* config(host, "--get-all remote.origin.url")).toBe("https://example.invalid/new.git")
       expect(yield* config(host, "--get-all remote.origin.fetch")).toBe(
         "+refs/heads/*:refs/remotes/origin/*\n+refs/tags/*:refs/tags/*",
       )
-      const disabled = pathToFileURL(path.join(host, "HEAD", "push-disabled-during-battle")).href
-      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe(disabled)
-      expect(yield* config(canonical.path, "--get-all remote.origin.pushurl")).toBe("https://example.invalid/push.git")
-      yield* Effect.promise(() => $`git fetch origin`.cwd(host).quiet())
-      const push = yield* Effect.promise(() => $`git push origin FETCH_HEAD:refs/heads/contestant`.cwd(host).quiet().nothrow())
-      expect(push.exitCode).not.toBe(0)
-      expect(push.stderr.toString()).toContain("push-disabled-during-battle")
-      const refs = yield* Effect.promise(() => $`git for-each-ref --format="%(refname)" refs/heads/contestant`.cwd(remote).quiet().text())
-      expect(refs).toBe("")
+      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe("https://example.invalid/push.git")
 
       // Nothing differs now, so nothing is written.
       const before = (yield* Effect.promise(() => fs.stat(`${host}/config`))).mtimeMs
       yield* mirrorCanonicalRefs({ canonical: canonical.path, host })
       expect((yield* Effect.promise(() => fs.stat(`${host}/config`))).mtimeMs).toBe(before)
 
-      // Git would fall back to the fetch URL without an explicit contestant push URL.
+      // A push url the canonical dropped goes from the host too.
       yield* Effect.promise(() => $`git config --unset remote.origin.pushurl`.cwd(canonical.path).quiet())
       yield* mirrorCanonicalRefs({ canonical: canonical.path, host })
-      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe(disabled)
-      expect(yield* config(host, "--get-all remote.origin.url")).toBe(remote)
+      expect(yield* config(host, "--get-all remote.origin.pushurl")).toBe("")
+      expect(yield* config(host, "--get-all remote.origin.url")).toBe("https://example.invalid/new.git")
 
-      // Preserve the existing refusal for ambiguous fetch URLs.
-      yield* Effect.promise(() => $`git config --add remote.origin.url ${remote}`.cwd(host).quiet())
+      // A host holding a second url is written, and git refuses that as it always did, rather
+      // than the mirror leaving the extra url for a contestant's push.
+      yield* Effect.promise(() => $`git config --add remote.origin.url https://example.invalid/new.git`.cwd(host).quiet())
       const refused = yield* Effect.exit(mirrorCanonicalRefs({ canonical: canonical.path, host }))
       expect(Exit.isFailure(refused)).toBe(true)
     }),
   )
 
-  const contestantShellTest = process.platform === "win32" ? it.live.skip : it.live
-  contestantShellTest("publishes only a verified contestant commit to its recorded origin branch", () =>
-    Effect.gen(function* () {
-      const canonical = (yield* scopedTmpdir({ git: true })).path
-      const tmp = (yield* scopedTmpdir()).path
-      const remote = path.join(tmp, "remote.git")
-      const worktree = path.join(tmp, "contestant")
-      yield* Effect.promise(() => $`git clone --bare ${canonical} ${remote}`.quiet())
-      yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical).quiet())
-      yield* Effect.promise(() => $`git commit --allow-empty -m winner`.cwd(canonical).quiet())
-      yield* Effect.promise(() => $`git clone ${canonical} ${worktree}`.quiet())
-      const target = yield* originTarget(canonical)
-      const tip = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(canonical).quiet().text())).trim()
-      const disabled = pathToFileURL(path.join(worktree, ".git", "HEAD", "push-disabled-during-battle")).href
-      yield* Effect.promise(() => $`git config remote.origin.pushurl ${disabled}`.cwd(worktree).quiet())
-      yield* Effect.promise(() =>
-        $`git config arena.originPushFingerprint ${target!.fingerprint}`.cwd(worktree).quiet(),
-      )
-      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, undefined))
-      expect(env.PATH?.split(path.delimiter).slice(1).join(path.delimiter)).toBe(process.env.PATH)
-      const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, env.PATH))
-      expect(nested.ARENA_REAL_GIT).toBe(env.ARENA_REAL_GIT)
-      expect(nested.PATH).toBe(env.PATH)
-      expect(yield* knownPushDestination(canonical, "Push to origin/new-work.", "new-work")).toBe(true)
-      expect(yield* knownPushDestination(canonical, "Fix the tests", "codex/new-work")).toBe(false)
-      const push = (args: string[]) =>
-        Effect.promise(() =>
-          $`sh -c ${'git push "$@"'} sh ${args}`
-            .env({ ...process.env, ...env })
-            .cwd(worktree)
-            .quiet()
-            .nothrow(),
-        )
-      for (const args of [
-        ["--force", "origin", "HEAD:fixture"],
-        ["--dry-run", "origin", "HEAD:fixture"],
-        ["origin", "HEAD:fixture", "HEAD:other"],
-        ["origin", ":fixture"],
-        ["origin", "HEAD:refs/tags/test"],
-      ]) {
-        expect((yield* push(args)).exitCode).not.toBe(0)
-      }
-      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
-      yield* Effect.promise(() =>
-        $`git config remote.origin.push refs/heads/main:refs/heads/different`.cwd(worktree).quiet(),
-      )
-      yield* push(["origin", "HEAD"])
-      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
-      yield* Effect.promise(() => $`git config --unset-all remote.origin.push`.cwd(worktree).quiet())
-      const branch = (yield* Effect.promise(() => $`git symbolic-ref HEAD`.cwd(worktree).quiet().text()))
-        .trim()
-        .slice("refs/heads/".length)
-      yield* Effect.promise(() => $`git tag ${branch}`.cwd(worktree).quiet())
-      yield* push(["origin", "HEAD"])
-      expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe(branch)
-      yield* Effect.promise(() => clearPushReceipt(tmp))
-      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
-      const blocked = yield* push(["origin", "HEAD:fixture"])
-      expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
-      expect(blocked.exitCode).not.toBe(0)
-      const proposal = yield* readPushProposal(tmp, worktree, tip)
-      expect(proposal).toMatchObject({ commit: tip, branch: "fixture" })
-      expect(yield* readPushProposal(tmp, worktree, "stale")).toBeNull()
-      expect((yield* publishWinner(canonical, proposal!, "stale")).state).toBe("failed")
-      expect((yield* publishWinner(canonical, { ...proposal!, origin: "changed" }, tip)).state).toBe("failed")
-      const fixtureTip = () =>
-        Effect.promise(() => $`git rev-parse --verify refs/heads/fixture`.cwd(remote).quiet().nothrow())
-      expect((yield* fixtureTip()).exitCode).not.toBe(0)
-      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("published")
-      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(tip)
-      expect((yield* Effect.promise(() => $`git rev-parse origin/fixture`.cwd(canonical).quiet().text())).trim()).toBe(
-        tip,
-      )
-      // Another developer advanced this branch. Publishing the older winner must preserve it.
-      const newer = (yield* Effect.promise(() =>
-        $`git commit-tree HEAD^{tree} -p HEAD -m newer`.cwd(canonical).quiet().text(),
-      )).trim()
-      yield* Effect.promise(() => $`git push origin ${newer + ":refs/heads/fixture"}`.cwd(canonical).quiet())
-      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("failed")
-      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(newer)
-      yield* push(["origin", "HEAD:another"])
-      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
-    }),
-  )
-
-  it.live("rejects an unrelated checkout before mirroring the contestant origin", () =>
-    Effect.gen(function* () {
-      const canonical = (yield* scopedTmpdir({ git: true })).path
-      const host = (yield* scopedTmpdir()).path
-      yield* Effect.promise(() => $`git init --bare -q ${host}`.quiet())
-      expect(Exit.isFailure(yield* Effect.exit(mirrorCanonicalRefs({ canonical, host, worktree: canonical })))).toBe(
-        true,
-      )
-      expect(
-        (yield* Effect.promise(() => $`git config --get remote.origin.pushurl`.cwd(canonical).quiet().nothrow()))
-          .exitCode,
-      ).toBe(1)
-    }),
-  )
-
-  it.live("preserves a stale host fetch URL and disables its push when the canonical has no origin", () =>
+  it.live("mirrors no origin from a canonical without one and leaves the host's alone", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })
       const hostDir = yield* scopedTmpdir()
@@ -3211,9 +3093,6 @@ describe("ArenaGit", () => {
       expect((yield* mirrorCanonicalRefs({ canonical: canonical.path, host })).origin).toBe(false)
       expect((yield* Effect.promise(() => $`git config --get remote.origin.url`.cwd(host).quiet().text())).trim()).toBe(
         "https://example.invalid/kept.git",
-      )
-      expect((yield* Effect.promise(() => $`git remote get-url --push --all origin`.cwd(host).quiet().text())).trim()).toBe(
-        pathToFileURL(path.join(host, "HEAD", "push-disabled-during-battle")).href,
       )
     }),
   )
