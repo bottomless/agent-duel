@@ -12,7 +12,8 @@ esac
 proposal() {
   shift
   case "$1" in -u|--set-upstream) shift ;; esac
-  branch=$("$git" symbolic-ref --quiet --short HEAD) || branch=
+  branch_ref=$("$git" symbolic-ref --quiet HEAD) || branch_ref=
+  branch=${branch_ref#refs/heads/}
   if [ "$#" -eq 0 ]; then
     remote=$("$git" config --get "branch.$branch.pushRemote" || "$git" config --get remote.pushDefault || "$git" config --get "branch.$branch.remote" || echo origin)
     [ "$remote" = origin ] || return 1
@@ -36,6 +37,8 @@ proposal() {
       esac
       src=HEAD ;;
     1)
+      # Without an explicit destination Git may apply a configured push refspec.
+      case "$1" in *:*) ;; *) "$git" config --get-all remote.origin.push >/dev/null && return 1 ;; esac
       case "$1" in
         *:*) src=${1%%:*}; dest=${1#*:} ;;
         HEAD) src=HEAD; dest=$branch ;;
@@ -57,7 +60,7 @@ proposal() {
 }
 
 if proposal "$@"; then
-  echo "Remote writes are disabled during a battle. You can publish this commit when choosing the winner." >&2
+  echo "Remote writes are disabled during a battle. Arena recorded this attempt for the winner vote." >&2
   exit 1
 fi
 exec "$git" "$@"

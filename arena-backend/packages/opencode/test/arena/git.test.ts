@@ -60,7 +60,14 @@ import {
   unrecoverablePublicEdits,
   unresolvedConflictPaths,
 } from "../../src/arena/git"
-import { contestantGitEnvironment, originTarget, publishWinner, readPushProposal } from "../../src/arena/winner-push"
+import {
+  clearPushReceipt,
+  contestantGitEnvironment,
+  knownPushDestination,
+  originTarget,
+  publishWinner,
+  readPushProposal,
+} from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
 import { Git } from "../../src/git"
@@ -3109,7 +3116,13 @@ describe("ArenaGit", () => {
       yield* Effect.promise(() =>
         $`git config arena.originPushFingerprint ${target!.fingerprint}`.cwd(worktree).quiet(),
       )
-      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, process.env.PATH))
+      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, undefined))
+      expect(env.PATH?.split(path.delimiter).slice(1).join(path.delimiter)).toBe(process.env.PATH)
+      const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, env.PATH))
+      expect(nested.ARENA_REAL_GIT).toBe(env.ARENA_REAL_GIT)
+      expect(nested.PATH).toBe(env.PATH)
+      expect(yield* knownPushDestination(canonical, "Push to origin/new-work.", "new-work")).toBe(true)
+      expect(yield* knownPushDestination(canonical, "Fix the tests", "codex/new-work")).toBe(false)
       const push = (args: string[]) =>
         Effect.promise(() =>
           $`sh -c ${'git push "$@"'} sh ${args}`
@@ -3127,6 +3140,20 @@ describe("ArenaGit", () => {
       ]) {
         expect((yield* push(args)).exitCode).not.toBe(0)
       }
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      yield* Effect.promise(() =>
+        $`git config remote.origin.push refs/heads/main:refs/heads/different`.cwd(worktree).quiet(),
+      )
+      yield* push(["origin", "HEAD"])
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      yield* Effect.promise(() => $`git config --unset-all remote.origin.push`.cwd(worktree).quiet())
+      const branch = (yield* Effect.promise(() => $`git symbolic-ref HEAD`.cwd(worktree).quiet().text()))
+        .trim()
+        .slice("refs/heads/".length)
+      yield* Effect.promise(() => $`git tag ${branch}`.cwd(worktree).quiet())
+      yield* push(["origin", "HEAD"])
+      expect((yield* readPushProposal(tmp, worktree, tip))?.branch).toBe(branch)
+      yield* Effect.promise(() => clearPushReceipt(tmp))
       expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
       const blocked = yield* push(["origin", "HEAD:fixture"])
       expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
@@ -3153,6 +3180,21 @@ describe("ArenaGit", () => {
       expect((yield* fixtureTip()).stdout.toString().trim()).toBe(newer)
       yield* push(["origin", "HEAD:another"])
       expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+    }),
+  )
+
+  it.live("rejects an unrelated checkout before mirroring the contestant origin", () =>
+    Effect.gen(function* () {
+      const canonical = (yield* scopedTmpdir({ git: true })).path
+      const host = (yield* scopedTmpdir()).path
+      yield* Effect.promise(() => $`git init --bare -q ${host}`.quiet())
+      expect(Exit.isFailure(yield* Effect.exit(mirrorCanonicalRefs({ canonical, host, worktree: canonical })))).toBe(
+        true,
+      )
+      expect(
+        (yield* Effect.promise(() => $`git config --get remote.origin.pushurl`.cwd(canonical).quiet().nothrow()))
+          .exitCode,
+      ).toBe(1)
     }),
   )
 

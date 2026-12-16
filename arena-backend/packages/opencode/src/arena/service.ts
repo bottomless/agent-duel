@@ -55,7 +55,13 @@ import {
 import { Config } from "@/config/config"
 import { InstanceStore } from "@/project/instance-store"
 import { Git } from "@/git"
-import { publishWinner, readPushProposal, type PushProposal } from "./winner-push"
+import {
+  clearPushReceipt,
+  knownPushDestination,
+  publishWinner,
+  readPushProposal,
+  type PushProposal,
+} from "./winner-push"
 import { Image } from "@/image/image"
 import { SessionRetry } from "@/session/retry"
 import { ArenaResponseRecovery } from "./response-recovery"
@@ -5385,9 +5391,13 @@ export const layer: Layer.Layer<
           { files: 0, additions: 0, deletions: 0 },
         )
         const branchChanged = result.branch !== stored?.branchAtRun
-        const pushProposal = yield* withGit(
+        const attempt = yield* withGit(
           readPushProposal(ArenaContestant.tmpDirectory(run.sessionID), run.worktree.directory, result.rawHead),
         )
+        const pushProposal =
+          attempt && (yield* withGit(knownPushDestination(chat.repository.root, turn.userPrompt, attempt.branch)))
+            ? attempt
+            : null
         yield* promise(() =>
           store.updateRun(run.runID, {
             rawHead: result.rawHead,
@@ -5680,6 +5690,9 @@ export const layer: Layer.Layer<
       // A new loop for this run opens its turn to steers again, and no longer carries an earlier
       // decline: only the prompt a decline interrupts may settle because of it.
       closingRuns.delete(run.runID)
+      // A save-only retry re-finalizes the same execution. Every new execution gets fresh evidence.
+      if (run.retry?.action !== "save")
+        yield* promise(() => clearPushReceipt(ArenaContestant.tmpDirectory(run.sessionID)))
       yield* promptDeclines.take(run.runID)
       yield* openShellTurn(run.sessionID)
       const storedRun = yield* promise(() => store.run(run.runID))

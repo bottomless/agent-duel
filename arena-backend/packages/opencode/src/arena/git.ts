@@ -1409,6 +1409,25 @@ const vanishedRef = (error: unknown) =>
 
 const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsInput) {
   const git = yield* Git.Service
+  if (input.worktree) {
+    const common = yield* read(git, input.worktree, "verify_contestant_host", [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ])
+    const [actual, expected] = yield* Effect.tryPromise(() =>
+      Promise.all([realpath(common), realpath(input.host)]),
+    ).pipe(
+      Effect.mapError(
+        () => new OperationError("verify_contestant_host", "Could not resolve the contestant's Git host."),
+      ),
+    )
+    if (FSUtil.normalizePath(actual) !== FSUtil.normalizePath(expected)) {
+      return yield* Effect.fail(
+        new OperationError("verify_contestant_host", "The checkout no longer belongs to its contestant host."),
+      )
+    }
+  }
   const listArgs = ["for-each-ref", REF_LIST_FORMAT, ...MIRRORED_NAMESPACES]
   // Every read goes out at once: each git process costs tens of milliseconds to start on Windows
   // whatever it does, and none of these depends on another.
@@ -1538,7 +1557,8 @@ const mirrorOrigin = Effect.fn("ArenaGit.mirrorOrigin")(function* (
   source: OriginConfig,
   existing: OriginConfig,
 ) {
-  const cwd = input.worktree ?? input.host
+  // Pin all writes to the host, even if the worktree link changes during setup.
+  const cwd = input.host
   const url = source.url.at(-1)
   if (url !== undefined) {
     if (!holdsOnly(existing.url, url)) {
@@ -1571,7 +1591,13 @@ const mirrorOrigin = Effect.fn("ArenaGit.mirrorOrigin")(function* (
       yield* run(git, cwd, "disable_origin_push", ["config", "--replace-all", "remote.origin.pushurl", disabled])
     }
     // Git pushes to every effective URL, including values inherited from other config files.
-    const effective = yield* read(git, cwd, "verify_origin_push", ["remote", "get-url", "--push", "--all", "origin"])
+    const effective = yield* read(git, input.worktree ?? cwd, "verify_origin_push", [
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "origin",
+    ])
     if (effective !== disabled) {
       return yield* Effect.fail(
         new OperationError("verify_origin_push", "Could not disable pushes to the contestant's origin."),

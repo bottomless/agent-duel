@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
-import { mkdtemp, open, writeFile, realpath } from "node:fs/promises"
+import { mkdtemp, open, writeFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { constants } from "node:fs"
 import { tmpdir } from "node:os"
@@ -20,14 +20,20 @@ async function installShim() {
 
 export async function contestantGitEnvironment(tmp: string, worktree: string, searchPath: string | undefined) {
   if (process.platform === "win32") return {}
-  const git = Bun.which("git", { PATH: searchPath })
+  // Nested engines can inherit another contestant's shim. Only delegate to a real Git.
+  const basePath = (searchPath ?? process.env.PATH ?? "")
+    .split(path.delimiter)
+    .filter((entry) => !/^arena-git-[A-Za-z0-9]{6}$/.test(path.basename(entry)))
+    .join(path.delimiter)
+  if (!basePath) return {}
+  const git = Bun.which("git", { PATH: basePath })
   if (!git) return {}
   const bin = await (shim ??= installShim().catch((error) => {
     shim = undefined
     throw error
   }))
   return {
-    PATH: [bin, searchPath].filter(Boolean).join(path.delimiter),
+    PATH: [bin, basePath].join(path.delimiter),
     ARENA_REAL_GIT: git,
     ARENA_PUSH_RECEIPT: path.join(tmp, "origin-pushes"),
     ARENA_PUSH_WORKTREE: await realpath(worktree).catch(() => worktree),
@@ -41,6 +47,10 @@ export const originTarget = Effect.fn("Arena.originTarget")(function* (cwd: stri
   if (result.exitCode !== 0 || !url || /[\r\n]/.test(url)) return
   return { fingerprint: createHash("sha256").update(url).digest("hex") }
 })
+
+export function clearPushReceipt(tmp: string) {
+  return rm(path.join(tmp, "origin-pushes"), { force: true })
+}
 
 export const readPushProposal = Effect.fn("Arena.readPushProposal")(function* (
   tmp: string,
@@ -62,15 +72,34 @@ export const readPushProposal = Effect.fn("Arena.readPushProposal")(function* (
       await file.close()
     }
   }).pipe(Effect.orElseSucceed(() => ""))
-  const attempts = new Set(contents.trimEnd().split("\n").filter(Boolean))
-  if (attempts.size !== 1) return null
-  const [commit, branch, extra] = [...attempts][0].split(" ")
-  if (extra !== undefined || !branch || commit !== head || !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(commit)) return null
+  const attempts = contents.trimEnd().split("\n")
+  const last = attempts.at(-1)?.match(/^([0-9a-f]{40}|[0-9a-f]{64}) ([^ ]+)$/)
+  if (!last || last[1] !== head) return null
+  const [, commit, branch] = last
+  // A later commit may supersede an earlier one on the same destination. Multiple
+  // destinations do not describe one publication the voter can authorize.
+  if (!attempts.every((line) => line.slice(line.indexOf(" ") + 1) === branch)) return null
   const git = yield* Git.Service
   if ((yield* git.run(["check-ref-format", `refs/heads/${branch}`], { cwd: worktree })).exitCode !== 0) return null
   const origin = yield* git.run(["config", "--get", "arena.originPushFingerprint"], { cwd: worktree })
   const fingerprint = origin.text().trim()
   return /^[0-9a-f]{64}$/.test(fingerprint) ? { id: randomUUID(), branch, commit, origin: fingerprint } : null
+})
+
+/** Only display destinations the voter already knows. A new, contestant-named branch can
+ * disclose the contestant's identity before the vote. */
+export const knownPushDestination = Effect.fn("Arena.knownPushDestination")(function* (
+  cwd: string,
+  prompt: string,
+  branch: string,
+) {
+  const names = new Set([branch, `origin/${branch}`, `refs/heads/${branch}`])
+  if (prompt.split(/[\s`'":,;()]+/).some((word) => names.has(word.replace(/[.!?]$/, "")))) return true
+  const git = yield* Git.Service
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    if ((yield* git.run(["show-ref", "--verify", "--quiet", ref], { cwd })).exitCode === 0) return true
+  }
+  return false
 })
 
 export const publishWinner = Effect.fn("Arena.publishWinner")(function* (
