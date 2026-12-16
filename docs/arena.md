@@ -1674,7 +1674,9 @@ Allow five hours before cancelling a hung child and failing the side. Store the 
 and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
 any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
 the user's machine or account, which a side's main agent waits out with no limit. Counting it failed
-a side after a child's four hours offline as "background work timed out".
+a side after a child's four hours offline as "background work timed out". A session shows that wait
+only between reconnect attempts, so treat the side as paused until a minute after the wait was last
+seen (`CHILD_WAIT_PAUSE_HOLD_MS`), or the attempts of one outage count.
 
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a

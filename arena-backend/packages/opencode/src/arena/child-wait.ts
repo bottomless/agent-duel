@@ -4,7 +4,14 @@ import { Clock, Duration, Effect, Exit } from "effect"
 export const CHILD_WAIT_TIMEOUT_MS = 5 * 60 * 60_000
 
 /** How often the limit asks whether the side is paused; an interval counts whole, or not at all. */
-export const CHILD_WAIT_CHECK_MS = 30_000
+export const CHILD_WAIT_CHECK_MS = 5_000
+
+/**
+ * How long a pause lasts after it was last seen. A session shows Waiting for network only between
+ * attempts: while a reconnect attempt runs it shows busy, so a check that lands on an attempt would
+ * otherwise count that interval although the outage goes on.
+ */
+export const CHILD_WAIT_PAUSE_HOLD_MS = 60_000
 
 /** The run's background agents and commands were cancelled; its Retry tells the model so. */
 export class ChildWaitLimitError extends Error {
@@ -20,7 +27,8 @@ export class ChildWaitLimitError extends Error {
  * not `paused`. A side waiting for the network, a sign-in or the terms waits for the user's machine
  * or account, not for a hung child: on 2026-12-15 a helper agent's four hours of Waiting for network
  * used up the limit and failed the side, while the other side's main agent waited the same hours
- * with no limit and went on.
+ * with no limit and went on. A pause holds for `CHILD_WAIT_PAUSE_HOLD_MS` after it was last seen, so
+ * the reconnect attempts of one outage do not split it into counted intervals.
  */
 export function withChildWaitLimit<A, E, R, E2, R2, R3>(
   wait: Effect.Effect<Exit.Exit<A, Error>, E, R>,
@@ -35,10 +43,12 @@ export function withChildWaitLimit<A, E, R, E2, R2, R3>(
   const expiry = Effect.gen(function* () {
     let counted = 0
     let last = yield* Clock.currentTimeMillis
+    let pausedAt: number | undefined
     while (counted < limitMs) {
       yield* Effect.sleep(Duration.millis(Math.min(CHILD_WAIT_CHECK_MS, limitMs - counted)))
       const now = yield* Clock.currentTimeMillis
-      if (!(options.paused ? yield* options.paused : false)) counted += now - last
+      if (options.paused && (yield* options.paused)) pausedAt = now
+      if (pausedAt === undefined || now - pausedAt > CHILD_WAIT_PAUSE_HOLD_MS) counted += now - last
       last = now
     }
   })
