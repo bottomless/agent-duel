@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { DaemonRpcError } from "@getpaseo/client/internal/daemon-client";
 import { AccountSessionRejectedError } from "@/accounts/session-rejected";
+import { i18n } from "@/i18n/i18next";
 import { neutralBattleActionError, neutralBattleStartError } from "./request-error";
 
 // The client's RPC error, whose message also names the request and its code.
@@ -93,6 +94,25 @@ describe("neutralBattleActionError", () => {
     expect((neutralBattleActionError(unreachable) as Error).message).toBe(
       "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
     );
+  });
+
+  it("says the battle is on another account in the window's language, without Try again", async () => {
+    const notFound = daemonError(
+      "This battle isn't on the account you're signed in with. If you started it from another account, sign in with that one to vote on it or discard it.",
+      "arena_assignment_not_found",
+      "arena.turn.vote.request",
+    );
+    await i18n.changeLanguage("fr");
+    try {
+      const shown = neutralBattleActionError(notFound) as Error & { code?: unknown };
+      expect({ message: shown.message, code: shown.code }).toEqual({
+        message:
+          "Cette bataille n’est pas sur le compte avec lequel vous êtes connecté. Si vous l’avez lancée depuis un autre compte, connectez-vous avec celui-ci pour voter ou l’abandonner.",
+        code: "arena_assignment_not_found",
+      });
+    } finally {
+      await i18n.changeLanguage("en");
+    }
   });
 
   it("keeps the words of every other refusal, without the request details", () => {

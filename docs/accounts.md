@@ -374,8 +374,11 @@ a mark. The request whose own error has that mark fails with `arena_control_plan
 failure elsewhere at the same time does not change it. An assignment request that got no answer at
 all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
 `control_plane_unreachable`, so a battle start or a follow-up says to check the connection or VPN.
-The comparison and metadata routes fail with their status only. Every other refusal reaches the app
-in its own words.
+The control plane keys a battle's assignments by the account that started it, so a vote or discard
+from another account gets a 404 `Arena assignment was not found`. That answer carries its own mark
+and fails with `arena_assignment_not_found`, which says to sign in with the account that started
+the battle, because a retry on this account fails the same way. The comparison and metadata routes
+fail with their status only. Every other refusal reaches the app in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the
 daemon answers a contestant's 401 as "Waiting for network" and checks again after a backoff

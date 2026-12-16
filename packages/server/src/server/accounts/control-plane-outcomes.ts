@@ -1,4 +1,6 @@
 import {
+  ARENA_ASSIGNMENT_NOT_FOUND_CODE,
+  ARENA_ASSIGNMENT_NOT_FOUND_MESSAGE,
   ARENA_CONTROL_PLANE_FAILED_CODE,
   ARENA_CONTROL_PLANE_FAILED_MESSAGE,
   CONTROL_PLANE_UNREACHABLE_CODE,
@@ -64,6 +66,18 @@ export const controlPlaneUnreachableBody = {
   code: CONTROL_PLANE_UNREACHABLE_CODE,
 } as const;
 
+const notFoundMark = `[${ARENA_ASSIGNMENT_NOT_FOUND_CODE}]`;
+
+/**
+ * The answer that replaces the control plane's 404 to a reveal: the signed-in account has no
+ * assignment for the battle, so it says to sign in with the account that started it instead of
+ * "Try again".
+ */
+export const assignmentNotFoundBody = {
+  error: `${ARENA_ASSIGNMENT_NOT_FOUND_MESSAGE} ${notFoundMark}`,
+  code: ARENA_ASSIGNMENT_NOT_FOUND_CODE,
+} as const;
+
 /**
  * The answer that replaces a single-agent allowance refusal. The daemon words it, so the user
  * learns what to do (vote in battles, or wait) and the control plane's own text stays out.
@@ -89,4 +103,9 @@ export function isControlPlaneFailure(error: unknown): boolean {
 /** Whether an error, or one of its causes, carries an assignment request that got no answer. */
 export function isControlPlaneUnreachable(error: unknown): boolean {
   return carriesMark(error, unreachableMark);
+}
+
+/** Whether an error, or one of its causes, carries a battle the account has no assignment for. */
+export function isAssignmentNotFound(error: unknown): boolean {
+  return carriesMark(error, notFoundMark);
 }

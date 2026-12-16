@@ -210,6 +210,15 @@ export const ARENA_CONTROL_PLANE_FAILED_MESSAGE =
   "Agent Duel could not complete this request. Try again.";
 
 /**
+ * RPC error code for a battle the control plane has no assignment for on the signed-in account. It
+ * keys assignments by the account that started the battle, so after an account switch the other
+ * account's battle can't be voted on or discarded from this one, and a retry fails the same way.
+ */
+export const ARENA_ASSIGNMENT_NOT_FOUND_CODE = "arena_assignment_not_found";
+export const ARENA_ASSIGNMENT_NOT_FOUND_MESSAGE =
+  "This battle isn't on the account you're signed in with. If you started it from another account, sign in with that one to vote on it or discard it.";
+
+/**
  * Code the control plane answers when an account has used its single-agent allowance, which
  * reviewed battle votes add to. The daemon passes the refusal with this fixed message; it starts
  * with "Arena " so the engine shows it as the turn's refusal instead of a generic one. Twin of

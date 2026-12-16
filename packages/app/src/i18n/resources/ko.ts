@@ -133,6 +133,8 @@ export const ko: TranslationResources = {
     requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
     serverUnreachable:
       "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
+    assignmentNotFound:
+      "이 배틀은 현재 로그인한 계정에 없습니다. 다른 계정에서 시작했다면 그 계정으로 로그인한 후 투표하거나 삭제하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",

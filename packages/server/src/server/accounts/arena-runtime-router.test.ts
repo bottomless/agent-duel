@@ -589,6 +589,49 @@ describe("Arena runtime proxy", () => {
     expect(await (await send()).json()).toEqual(controlPlaneFailedBody);
   });
 
+  it("marks a vote on a battle the signed-in account has no assignment for, instead of saying to try again", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    const send = () =>
+      fetch(`${baseUrl}/api/arena-runtime/api/arena/assignments`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${runtime.token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          action: "resolve",
+          kind: "battle",
+          scopeID: "turn-1",
+          decision: "select:a",
+          token: null,
+        }),
+      });
+
+    // A battle started from another account: the control plane keys assignments by account.
+    upstream.mockResolvedValueOnce(
+      Response.json({ error: "Arena assignment was not found" }, { status: 404 }),
+    );
+    const notFound = await send();
+    expect(notFound.status).toBe(404);
+    expect(await notFound.json()).toEqual({
+      error:
+        "This battle isn't on the account you're signed in with. If you started it from another account, sign in with that one to vote on it or discard it. [arena_assignment_not_found]",
+      code: "arena_assignment_not_found",
+    });
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 404, body: expect.stringContaining("not found") }),
+      "Arena control plane refused an assignment",
+    );
+
+    // Any other 404, such as a host that does not serve the route, blames no account.
+    upstream.mockResolvedValueOnce(new Response("Not Found", { status: 404 }));
+    expect(await (await send()).json()).toEqual(controlPlaneFailedBody);
+  });
+
   it("forwards commit message and pull request requests to the control plane's metadata route", async () => {
     installArenaCredentials({
       mode: "hosted",
