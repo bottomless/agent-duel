@@ -54,10 +54,10 @@ function ChangesPanel() {
       readOnly={pane.readOnly}
       state={changesState}
       onStateChange={setChangesState}
-      // A contestant commits as it works and its worktree is detached, so all changes and
-      // the committed view would diff against the repository base and bury the run.
-      // Uncommitted is where its changes are; the menu still offers the others.
-      defaultComparison={pane.readOnly ? "uncommitted" : undefined}
+      comparisonBase={pane.comparisonBase}
+      // A contestant commits as it works, so uncommitted alone can be empty. All changes
+      // since the turn started is what its diff stat counts.
+      defaultComparison={pane.comparisonBase ? "all" : undefined}
     />
   );
 }

@@ -69,10 +69,10 @@ function snapshot(input: {
 }
 
 describe("selectArenaExplorerTargets", () => {
-  it("offers both contestant worktrees while the turn holds them", () => {
+  it("offers both contestant worktrees, measured from the turn's start, while the turn holds them", () => {
     expect(selectArenaExplorerTargets(snapshot({ state: "running" }))).toEqual([
-      { side: "a", worktree: "/tmp/a" },
-      { side: "b", worktree: "/tmp/b" },
+      { side: "a", worktree: "/tmp/a", baseCommit: "abc" },
+      { side: "b", worktree: "/tmp/b", baseCommit: "abc" },
     ]);
   });
 
@@ -101,7 +101,7 @@ describe("selectArenaExplorerTargets", () => {
         ],
       }),
     );
-    expect(targets).toEqual([{ side: "b", worktree: "/tmp/b" }]);
+    expect(targets).toEqual([{ side: "b", worktree: "/tmp/b", baseCommit: "abc" }]);
   });
 });
 
@@ -124,12 +124,16 @@ describe("arena explorer option ids", () => {
 
 describe("resolveArenaExplorerTarget", () => {
   const targets = [
-    { side: "a" as const, worktree: "/tmp/a" },
-    { side: "b" as const, worktree: "/tmp/b" },
+    { side: "a" as const, worktree: "/tmp/a", baseCommit: "abc" },
+    { side: "b" as const, worktree: "/tmp/b", baseCommit: "abc" },
   ];
 
   it("resolves a selected side to its worktree", () => {
-    expect(resolveArenaExplorerTarget(targets, "b")).toEqual({ side: "b", worktree: "/tmp/b" });
+    expect(resolveArenaExplorerTarget(targets, "b")).toEqual({
+      side: "b",
+      worktree: "/tmp/b",
+      baseCommit: "abc",
+    });
   });
 
   it("resolves to nothing when the side is gone or unset", () => {

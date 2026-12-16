@@ -1662,6 +1662,7 @@ export const fr: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits de l’espace de travail",
           noneAhead: "Aucun commit en avance sur {{baseRef}} pour l’instant",
+          noneThisTurn: "Aucun commit pendant ce tour pour l’instant",
           fileDiffEmpty: "Aucune modification à afficher",
           fileDiffError: "Impossible de charger le diff du fichier",
           loading: "Chargement des commits…",

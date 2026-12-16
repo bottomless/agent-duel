@@ -1618,6 +1618,7 @@ export const en = {
           title: "Commits",
           countLabel: "{{count}} workspace commits",
           noneAhead: "No commits ahead of {{baseRef}} yet",
+          noneThisTurn: "No commits this turn yet",
           fileDiffEmpty: "No changes to display",
           fileDiffError: "Failed to load file diff",
           loading: "Loading commits…",

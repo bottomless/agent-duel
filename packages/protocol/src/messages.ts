@@ -2849,6 +2849,8 @@ const CheckoutCommitSchema = z.object({
 export const CheckoutCommitsListRequestSchema = z.object({
   type: z.literal("checkout.commits.list.request"),
   cwd: z.string(),
+  // Count commits from this ref rather than the checkout's base branch.
+  baseRef: z.string().optional(),
   requestId: z.string(),
 });
 
