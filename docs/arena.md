@@ -1951,7 +1951,13 @@ Keep complete small changes grouped by agent against the base. Do not collapse s
 or add a third A/B view when both base patches fit: extra directions can reverse attribution.
 For large changes, keep base-to-result changes alongside direct A/B differences. The base
 establishes who changed what and exposes shared mistakes; A/B differences keep a small divergence
-visible beside large generated files. A side's activity and answers never establish who changed what: from the
+visible beside large generated files. Over the budget, files share it by weight (tests half,
+lockfiles and snapshots a quarter), a file that needs less leaves the rest to the others, and a
+cut keeps changed lines over context and whole lines from both ends. An even split once cut both
+agents' implementations to their first and last lines while four test files took two thirds of
+the evidence; with only git activity left to compare, the report compared commits and pull
+request checks. A later turn also gets the request before it and the answer it accepted: a prompt
+such as "sounds good, do it" names nothing, and the plan it follows does. A side's activity and answers never establish who changed what: from the
 second turn on, each contestant's history holds the earlier winners' work as its own, so its text
 can recap code it never touched, and a judge that read the recap as an edit credited that side
 with the previous winner's work. A later turn's request therefore names the files the chat

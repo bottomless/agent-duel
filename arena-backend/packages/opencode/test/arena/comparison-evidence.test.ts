@@ -317,3 +317,38 @@ test("JSON summaries still disclose omitted value details", () => {
   expect(evidence.text).toContain("excerpt only")
   expect(evidence.text).not.toContain("record membership and values preserved")
 })
+
+test("keeps both agents' source changes whole and lets tests and docs give way", () => {
+  const lines = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, index) => `${prefix} line ${index} ${"x".repeat(60)}`).join("\n")
+  const added = (file: string, body: string) =>
+    `diff --git a/${file} b/${file}\n--- a/${file}\n+++ b/${file}\n@@ -1,1 +1,${body.split("\n").length + 1} @@\n keep\n${body
+      .split("\n")
+      .map((line) => `+${line}`)
+      .join("\n")}\n`
+  const sourceA = lines("a-source", 100) + "\nif (page < pages) readNextPage()\n" + lines("a-source-end", 20)
+  const sourceB = lines("b-source", 90) + "\nreturn firstPageOnly\n" + lines("b-source-end", 20)
+  const evidence = prepare(
+    added("docs/plan.md", lines("a-doc", 400)) +
+      added("src/search.js", sourceA) +
+      added("test/search.test.js", lines("a-test", 300)),
+    added("docs/plan.md", lines("b-doc", 400)) +
+      added("src/search.js", sourceB) +
+      added("test/search.test.js", lines("b-test", 300)),
+  )
+  expect(evidence.text.length).toBeLessThanOrEqual(64_000)
+  expect(evidence.partial).toBe(true)
+  const source = evidence.text.slice(
+    evidence.text.indexOf('File: "src/search.js"'),
+    evidence.text.indexOf('File: "test/'),
+  )
+  expect(source).toContain("+if (page < pages) readNextPage()")
+  expect(source).toContain("+return firstPageOnly")
+  expect(source).not.toContain("omitted")
+  // The test file gives way before the doc: it weighs half as much.
+  const test = evidence.text.slice(evidence.text.indexOf('File: "test/'))
+  const doc = evidence.text.slice(0, evidence.text.indexOf('File: "src/search.js"'))
+  expect(test.length).toBeLessThan(doc.length)
+  // A cut keeps whole lines.
+  expect(doc).toMatch(/\n\+a-doc line \d+ x+\n\[\.\.\. \d+ characters omitted; excerpt only \.\.\.\]\n/)
+})

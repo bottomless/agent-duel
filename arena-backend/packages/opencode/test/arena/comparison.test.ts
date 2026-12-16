@@ -553,6 +553,76 @@ describe("ArenaComparison", () => {
     expect(first).toContain("never credit an agent with a change its base patch does not show.")
     expect(first).not.toContain("earlier turns")
   })
+
+  test("gives a later turn the request and accepted answer its prompt follows", async () => {
+    setArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "test-key",
+      controlPlaneUrl: "https://control.test",
+      controlTokenHash: "0".repeat(64),
+    })
+    const side = (answer: string): ComparedSide => ({
+      messages: [
+        { info: { id: "msg_100", role: "user" }, parts: [{ type: "text", text: "How could we speed up the export?" }] },
+        {
+          info: { id: "msg_150", role: "assistant" },
+          parts: [{ type: "text", text: "Plan: stream rows in batches of 500 instead of one array. acme/model-x" }],
+        },
+        { info: { id: "msg_200", role: "user" }, parts: [{ type: "text", text: "Sounds good, do it" }] },
+        { info: { id: "msg_300", role: "assistant" }, parts: [{ type: "text", text: answer }] },
+      ],
+      promptMessageID: "msg_200",
+    })
+    const run = async (turnIndex: number) => {
+      let comparison: ComparisonDocument | undefined
+      let prompt = ""
+      await generate({
+        store: store({
+          saveComparison: async (input: ComparisonDocument) => (comparison = input),
+          updateComparison: async (_id: string, patch: Partial<ComparisonDocument>) =>
+            (comparison = { ...comparison!, ...patch }),
+          storeArtifact: async (input: { _id: string }) => input,
+        }),
+        turnID: `earlier-${turnIndex}`,
+        turnIndex,
+        userPrompt: "Sounds good, do it",
+        baseCommit: "base",
+        aCommit: "a",
+        bCommit: "b",
+        baseTree: "base-tree",
+        aTree: "a-tree",
+        bTree: "b-tree",
+        aToB: gitPatch("b"),
+        aToBTruncated: false,
+        baseToA: gitPatch("a"),
+        baseToATruncated: false,
+        baseToB: gitPatch("b"),
+        baseToBTruncated: false,
+        sideA: side("Implemented it."),
+        sideB: side("Implemented it on a branch."),
+        hidden: new Set(["acme/model-x"]),
+        files: [],
+        artifactIDs: [],
+        execute: async (_input, init) => {
+          prompt = JSON.parse(String(init?.body)).messages[0].content
+          return Response.json({
+            choices: [{ message: { content: "Both differ.\n\n| Aspect | Agent A | Agent B |" } }],
+          })
+        },
+      })
+      return prompt
+    }
+
+    const later = await run(1)
+    const earlier = later.slice(later.indexOf("## Earlier in this chat"), later.indexOf("## User prompt"))
+    expect(earlier).toContain("How could we speed up the export?")
+    expect(earlier).toContain("Plan: stream rows in batches of 500 instead of one array.")
+    expect(earlier).not.toContain("Sounds good, do it")
+    expect(later).not.toContain("acme/model-x")
+    expect(await run(0)).not.toContain("## Earlier in this chat")
+  })
 })
 
 test.each([503, 429, 402])(
@@ -827,8 +897,16 @@ test("large file evidence makes exactly one model call and records partial cover
   expect(result.utilityInputManifest).toContainEqual(
     expect.objectContaining({ kind: "file_evidence", strategy: "single_request", truncated: true }),
   )
-  expect(prompt.length).toBeLessThan(67_000)
-  for (const text of ["after-a-start", "after-a-end", "after-b-start", "after-b-end", "Before:", "After:"])
+  // The 64,000-character evidence budget, used whole, plus the rules and report instructions.
+  expect(prompt.length).toBeLessThan(72_000)
+  for (const text of [
+    "after-a-start",
+    "after-a-end",
+    "after-b-start",
+    "after-b-end",
+    "-old",
+    "[PARTIAL file evidence]",
+  ])
     expect(prompt).toContain(text)
   expect(result.state).toBe("complete")
   expect(result.omittedArtifacts).toEqual(["comparison_partial_files"])

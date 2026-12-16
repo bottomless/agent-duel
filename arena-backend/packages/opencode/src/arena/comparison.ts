@@ -2,9 +2,9 @@ import type { Store } from "./mongo"
 import type { ComparisonDocument, UsageTotals } from "./records"
 import { backend } from "./runtime"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
-import { prepareEvidence, type ComparisonFileFact } from "./comparison-evidence"
+import { prepareEvidence, TEST_FILE, type ComparisonFileFact } from "./comparison-evidence"
 import { linkReport } from "./comparison-links"
-import { activity, BROUGHT_IN, checkFacts, type Activity } from "./comparison-activity"
+import { activity, BROUGHT_IN, checkFacts, earlierExchange, type Activity } from "./comparison-activity"
 
 // The service falls back to the next utility model when the first fails, so the record names the
 // first choice here and the model that answered in `resolvedModel`.
@@ -15,8 +15,8 @@ export const promptVersion = "arena-comparison-v18"
 // The caps add up to one budget. Qwen on Cerebras lists a 65,536-token window; it accepted a
 // 51,909-token prompt, and OpenRouter refused one of about 62,000 for its length. Summaries run
 // 3.3 to 3.9 characters a token. The prompt, the file evidence (64,000, `comparison-evidence.ts`),
-// each side's computed facts, log and answers (about 33,000 each), the instructions and the file
-// lists come to about 155,000 characters at most, so under 50,000 tokens. The longest report with
+// each side's computed facts, log and answers (about 33,000 each), the earlier exchange (7,000), the
+// instructions and the file lists come to about 162,000 characters at most, so under 50,000 tokens. The longest report with
 // its reasoning has used under 3,000. A denser input that still overflows is refused and falls back
 // to DeepSeek on Baseten, whose window is 1,048,576 tokens.
 const MAX_PROMPT_CHARS = 12_000
@@ -38,9 +38,12 @@ const ANSWERS_HEAD_CHARS = 8_000
 const MAX_FINAL_CHARS = 8_000
 const FINAL_HEAD_CHARS = 2_000
 const MAX_FACT_COMMAND_CHARS = 120
-// A file the side changed under a tests folder or named as a test.
-const TEST_FILE =
-  /(^|\/)(tests?|__tests__)\/.*\.[a-z]+$|[._-](test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(go|py|rs)$/i
+// A later turn's request and the accepted answer before it. The answer is usually the plan the
+// request refers to, and a plan opens on what it proposes.
+const MAX_EARLIER_REQUEST_CHARS = 2_000
+const EARLIER_REQUEST_HEAD_CHARS = 1_500
+const MAX_EARLIER_ANSWER_CHARS = 5_000
+const EARLIER_ANSWER_HEAD_CHARS = 3_500
 const MANIFEST =
   /(^|\/)(package\.json|requirements[^/]*\.txt|pyproject\.toml|Pipfile|Cargo\.toml|go\.mod|Gemfile|composer\.json|pom\.xml|build\.gradle(\.kts)?|Package\.swift)$/
 // A server a side left running for the developer to open: its preview, not unfinished work.
@@ -310,6 +313,30 @@ function boundedPrompt(value: string) {
   return bounded(value, MAX_PROMPT_CHARS, PROMPT_HEAD_CHARS).value
 }
 
+/** For a later turn, what its prompt follows: the request before it and the answer it accepted. */
+function earlierExchangeSection(input: Pick<Input, "turnIndex" | "sideA" | "hidden">) {
+  if (input.turnIndex === 0) return []
+  const exchange = earlierExchange(input.sideA.messages, input.sideA.promptMessageID, input.hidden)
+  if (!exchange) return []
+  return [
+    "## Earlier in this chat",
+    "Context for the user prompt below, from the history both agents share. It is neither agent's work in this turn: never credit or fault an agent for it. Use its names for the features and cases the user prompt refers to.",
+    ...(exchange.request
+      ? [
+          "### The developer's previous request",
+          bounded(exchange.request, MAX_EARLIER_REQUEST_CHARS, EARLIER_REQUEST_HEAD_CHARS).value,
+        ]
+      : []),
+    ...(exchange.answer
+      ? [
+          "### The answer the developer accepted",
+          bounded(exchange.answer, MAX_EARLIER_ANSWER_CHARS, EARLIER_ANSWER_HEAD_CHARS).value,
+        ]
+      : []),
+    "",
+  ]
+}
+
 /**
  * The files the chat changed before this turn that neither side touched in it. A side's text often
  * recaps that work as its own; naming the files lets the report match the recap to a computed fact.
@@ -559,6 +586,7 @@ export async function generate(input: Input) {
         ]
       : []),
     "",
+    ...earlierExchangeSection(input),
     "## User prompt",
     boundedPrompt(input.userPrompt),
     "",
