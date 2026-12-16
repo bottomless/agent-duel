@@ -490,12 +490,6 @@ export const ko: TranslationResources = {
     discardBattle: "배틀 삭제",
     acceptSide: "{{side}} 수락",
     acceptedFailedNote: "(실패, 수락됨)",
-    voteOptions: "{{side}} 투표 옵션",
-    chooseAndPushShort: "{{side}} 선택 후 푸시",
-    chooseAndPush: "{{side}} 선택 후 origin/{{branch}}에 푸시",
-    winnerPublished: "origin/{{branch}}에 푸시했습니다",
-    winnerPushFailed:
-      "승자의 변경 사항을 로컬에 저장했습니다. 다시 푸시하기 전에 origin/{{branch}}를 확인하세요.",
     acceptFailedTitle: "에이전트 {{side}}의 실패한 작업을 수락할까요?",
     acceptFailedHelp:
       "에이전트 {{side}}가 완료 전에 실패하여 작업이 불완전할 수 있습니다. 해당 파일과 대화가 이 채팅의 기록이 되고 다른 에이전트의 작업은 버려집니다. 투표로 집계되지 않습니다.",

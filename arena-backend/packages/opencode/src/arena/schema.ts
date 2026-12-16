@@ -173,7 +173,6 @@ export const ReviewAnswer = Schema.Struct({
 })
 
 const GitApplication = Schema.Struct({
-  push: Schema.optional(Schema.Struct({ branch: Schema.String, state: Schema.Literals(["published", "failed"]) })),
   // `review` is the one state that reports work not yet done: the promotion stopped before
   // writing anything, and `review.items` are the questions it needs answered first.
   state: Schema.Literals(["pending", "applied", "blocked", "failed", "conflicted", "manual", "review", "discarded"]),
@@ -300,7 +299,6 @@ const PublicRun = Schema.Struct({
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),
-  pushChoice: Schema.optional(Schema.Struct({ branch: Schema.String, id: Schema.String })),
   finalTree: Schema.optional(Schema.String),
   permanentRef: Schema.optional(Schema.String),
   selectable: Schema.Boolean,

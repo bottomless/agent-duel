@@ -121,18 +121,9 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
   return within(view.getByTestId("arena-battle-choice-row")).queryByTestId("arena-stopped-discard");
 }
 
-function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
-  const frames = [...view.container.querySelectorAll("iframe")];
-  const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
-  if (!frame) throw new Error(`Side ${side} has no hosted button`);
-  const data = { channel: "agent-duel-hosted-button", type: "submit", token };
-  fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
-}
-
 describe("ArenaDecisionPill", () => {
   afterEach(() => {
     cleanup();
-    testMocks.hostedUrl = null;
     vi.clearAllMocks();
   });
 
@@ -341,62 +332,6 @@ describe("ArenaDecisionPill", () => {
     });
   });
 
-  it("defaults to the recorded push for that side and allows a local vote", async () => {
-    const pill = (id: string) => (
-      <ArenaDecisionPill
-        serverId="server"
-        agentId="agent"
-        snapshot={awaitingVote(
-          [run({ side: "a", pushChoice: { id, branch: "main" } }), run({ side: "b" })],
-          { canTie: true, canDiscardBattle: false },
-        )}
-        onHeightChange={noop}
-      />
-    );
-    const view = render(pill("original"));
-    expect(view.queryByTestId("arena-vote-options-b")).toBeNull();
-    fireEvent.click(view.getByTestId("arena-choose-b"));
-    expect(testMocks.actions.choose).toHaveBeenCalledWith("b", undefined);
-    fireEvent.click(view.getByTestId("arena-choose-push-a"));
-    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined, "original");
-    vi.clearAllMocks();
-
-    fireEvent.click(view.getByTestId("arena-vote-options-a"));
-    fireEvent.click(await view.findByRole("menuitem", { name: "Choose A" }));
-    expect(testMocks.actions.choose).not.toHaveBeenCalled();
-    view.rerender(pill("original"));
-    fireEvent.click(view.getByTestId("arena-choose-a"));
-    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
-
-    view.rerender(pill("replacement"));
-    fireEvent.click(view.getByTestId("arena-choose-push-a"));
-    expect(testMocks.actions.choose).toHaveBeenLastCalledWith("a", undefined, "replacement");
-  });
-
-  it("forwards the hosted vote token with the push ID only in push mode", async () => {
-    testMocks.hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
-    const view = render(
-      <ArenaDecisionPill
-        serverId="server"
-        agentId="agent"
-        snapshot={awaitingVote(
-          [run({ side: "a", pushChoice: { id: "push-id", branch: "topic" } }), run({ side: "b" })],
-          { canTie: true, canDiscardBattle: false },
-        )}
-        onHeightChange={noop}
-      />,
-    );
-    submit(view, "a", "push-token");
-    expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "push-token", "push-id");
-    testMocks.actions.choose.mockClear();
-
-    fireEvent.click(view.getByTestId("arena-vote-options-a"));
-    fireEvent.click(await view.findByRole("menuitem", { name: "Choose A" }));
-    expect(testMocks.actions.choose).not.toHaveBeenCalled();
-    submit(view, "a", "local-token");
-    expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "local-token");
-  });
-
   describe("after a stop", () => {
     const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
     const stopped = (a: ArenaRun) =>
@@ -414,10 +349,22 @@ describe("ArenaDecisionPill", () => {
       />
     );
 
+    afterEach(() => {
+      testMocks.hostedUrl = null;
+    });
+
     function framedChoices(view: ReturnType<typeof render>) {
       return [...view.container.querySelectorAll("iframe")].map((frame) =>
         new URL(frame.src).searchParams.get("choice"),
       );
+    }
+
+    function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
+      const frames = [...view.container.querySelectorAll("iframe")];
+      const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
+      if (!frame) throw new Error(`Side ${side} has no hosted button`);
+      const data = { channel: "agent-duel-hosted-button", type: "submit", token };
+      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
     }
 
     it("lays the hosted buttons over both sides' Choose, as at the vote, and none over Discard", () => {

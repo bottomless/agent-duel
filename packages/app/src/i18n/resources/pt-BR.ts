@@ -501,12 +501,6 @@ export const ptBR: TranslationResources = {
     discardBattle: "Descartar batalha",
     acceptSide: "Aceitar {{side}}",
     acceptedFailedNote: "(falhou, aceito)",
-    voteOptions: "Opções de voto para {{side}}",
-    chooseAndPushShort: "Escolher {{side}} e enviar",
-    chooseAndPush: "Escolher {{side}} e enviar para origin/{{branch}}",
-    winnerPublished: "Enviado para origin/{{branch}}",
-    winnerPushFailed:
-      "Resultado salvo localmente. Verifique origin/{{branch}} antes de tentar enviar novamente.",
     acceptFailedTitle: "Aceitar o trabalho com falha do agente {{side}}?",
     acceptFailedHelp:
       "O agente {{side}} falhou antes de terminar, então o trabalho pode estar incompleto. Os arquivos e a conversa dele passam para o histórico deste chat, e o trabalho do outro agente é descartado. Isso não conta como voto.",
