@@ -124,15 +124,19 @@ export function withOutputLimit(input: Record<string, unknown>, endpoint: Reques
   return request
 }
 
+export function requestedOutput(input: Record<string, unknown>, endpoint: RequestEndpoint, maximum: number) {
+  const keys = outputKeys(endpoint)
+  const requested = keys.map((key) => numeric(input[key])).filter((value): value is number => value !== undefined)
+  return requested.length > 0 ? Math.min(maximum, Math.max(...requested)) : maximum
+}
+
 /** Apply the private output cap and estimate the request from its outgoing body. */
 export function prepareRequest(
   input: Record<string, unknown>,
   endpoint: RequestEndpoint,
   limits: Pick<ModelLimits, "output">,
 ) {
-  const keys = outputKeys(endpoint)
-  const requested = keys.map((key) => numeric(input[key])).filter((value): value is number => value !== undefined)
-  const output = Math.min(limits.output, requested.length > 0 ? Math.max(...requested) : limits.output)
+  const output = requestedOutput(input, endpoint, limits.output)
   const request = withOutputLimit(input, endpoint, output)
   const body = JSON.stringify(request)
   const estimated = estimateRequest(request, body)

@@ -59,7 +59,11 @@ function upstreamBody(body: RequestInit["body"]) {
 }
 
 /** A service over a fresh SQLite local store, with every source of randomness fixed. */
-async function localService(input: { readonly ids: string[]; readonly random: number[] }) {
+async function localService(input: {
+  readonly ids: string[]
+  readonly random: number[]
+  readonly busyProvider?: string
+}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "arena-service-sqlite-"))
   const store = await connectLocalStore({ directory })
   const upstream: Upstream[] = []
@@ -92,6 +96,9 @@ async function localService(input: { readonly ids: string[]; readonly random: nu
     }
     const body = upstreamBody(init?.body)
     upstream.push({ url: String(url), authorization: new Headers(init?.headers).get("authorization"), body })
+    if (input.busyProvider && upstream.length === 1) {
+      return Response.json({ error: { code: 429, metadata: { provider_name: input.busyProvider } } }, { status: 429 })
+    }
     return Response.json({
       id: "provider-generation",
       model: body.model,
@@ -178,10 +185,7 @@ describe("Arena service on the desktop SQLite local store", () => {
     const redrawnOpen = await arena.assignments({ action: "create", kind: "battle", scopeID: "turn-reused" })
     expect(await redrawnOpen.json()).toEqual({ assignments: pair, decided: false })
     expect(arena.catalogRequests).toBe(1)
-    expect(arena.endpointRequests).toEqual([
-      `https://openrouter.ai/api/v1/models/${glm.slug}/endpoints`,
-      `https://openrouter.ai/api/v1/models/${grok.slug}/endpoints`,
-    ])
+    expect(arena.endpointRequests).toEqual([])
 
     const resolved = await arena.assignments({
       action: "resolve",
@@ -193,6 +197,17 @@ describe("Arena service on the desktop SQLite local store", () => {
     const redrawnDecided = await arena.assignments({ action: "create", kind: "battle", scopeID: "turn-reused" })
     expect(await redrawnDecided.json()).toEqual({ assignments: pair, decided: true })
   })
+  test("keeps the model ceiling across a retry and restores the shared limit on the next step", async () => {
+    await using arena = await localService({ ids: ["side"], random: [0], busyProvider: "Host 1" })
+    const created = await arena.assignments({ action: "create", kind: "single", scopeID: "turn" })
+    expect(await created.json()).toEqual({ assignments: [{ assignmentID: "side" }], decided: false })
+    expect((await arena.contestant("turn", "side", generationA)).status).toBe(200)
+    expect((await arena.contestant("turn", "side", generationB)).status).toBe(200)
+    expect(arena.upstream.map(({ body }) => body.max_tokens)).toEqual([131_072, 256_000, 131_072])
+    expect(arena.upstream[1]?.body.provider).toEqual({ ...glm.routing, ignore: ["host-1"] })
+    expect(arena.endpointRequests).toEqual([`https://openrouter.ai/api/v1/models/${glm.slug}/endpoints`])
+  })
+
   // Sets used to be looked up by the dotted path "assignments.assignmentID",
   // which matches 0 rows here because the query emulation cannot reach into an
   // array, so every contestant call answered 403.

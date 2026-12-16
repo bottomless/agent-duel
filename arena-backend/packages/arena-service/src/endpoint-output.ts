@@ -24,19 +24,14 @@ function exceedsPrice(price: string, ceiling: unknown) {
   return typeof ceiling === "number" && Number(price) * 1_000_000 > ceiling + 1e-9
 }
 
-function eligible(model: ModelProfile, candidate: Endpoint) {
-  const { routing } = model
+function eligible(routing: ModelProfile["routing"], candidate: Endpoint, required: readonly string[]) {
   if (!routable(routing, candidate)) return false
   const price = routing.max_price
   if (price && typeof price === "object") {
     if ("prompt" in price && exceedsPrice(candidate.pricing.prompt, price.prompt)) return false
     if ("completion" in price && exceedsPrice(candidate.pricing.completion, price.completion)) return false
   }
-  if (!routing.require_parameters) return true
-  const required = ["tools", "max_tokens", "reasoning"]
-  if (model.reasoningEffort !== null) required.push("reasoning_effort")
-  if (model.topLogprobs !== undefined) required.push("logprobs", "top_logprobs")
-  return required.every((key) => candidate.supported_parameters.includes(key))
+  return !routing.require_parameters || required.every((key) => candidate.supported_parameters.includes(key))
 }
 
 async function readEndpoints(slug: string, execute: Fetch) {
@@ -48,7 +43,7 @@ async function readEndpoints(slug: string, execute: Fetch) {
 }
 
 // A successful high-budget request can still have silently excluded a cheaper or faster route.
-// Share the lookup across concurrent draws, but apply each profile's own policy to the result.
+// Cache only the catalog. Signatures and retries change the allowed routes within one assignment.
 export function endpointOutputReader(execute: Fetch, now: () => Date) {
   const cache = new Map<string, { expiresAt: number; endpoints: Promise<Endpoint[]> }>()
   function lookup(slug: string) {
@@ -64,15 +59,21 @@ export function endpointOutputReader(execute: Fetch, now: () => Date) {
     return endpoints
   }
 
-  return async (model: ModelProfile, advertised: number | undefined) => {
-    if (advertised === undefined) return
-    const baseline = Math.min(DEFAULT_MODEL_OUTPUT_LIMIT, modelLimits(model).output)
-    const maximum = Math.min(advertised, model.limits?.output ?? advertised)
+  return async (model: ModelProfile, requested: number, attempt: Record<string, unknown>) => {
+    const previous = modelLimits({ contextWindow: model.contextWindow, limits: model.limits })
+    const baseline = Math.min(DEFAULT_MODEL_OUTPUT_LIMIT, previous.output)
+    const maximum = Math.min(requested, model.limits?.output ?? requested)
     if (maximum <= baseline) return maximum
     const candidates = await lookup(model.slug)
+    // Summaries can omit tools, and logprobs are only requested over chat.
+    const required = ["max_tokens", "reasoning"]
+    if (model.reasoningEffort !== null) required.push("reasoning_effort")
+    if (Array.isArray(attempt.tools) && attempt.tools.length) required.push("tools")
+    if (attempt.tool_choice !== undefined) required.push("tool_choice")
+    if (attempt.logprobs === true) required.push("logprobs", "top_logprobs")
     // A smaller endpoint was already excluded. An unreported limit may have worked at the old budget.
     const limits = candidates
-      .filter((item) => eligible(model, item))
+      .filter((item) => eligible(model.routing, item, required))
       .map((item) => item.max_completion_tokens ?? baseline)
       .filter((limit) => limit >= baseline)
     return limits.length ? Math.min(maximum, ...limits) : baseline

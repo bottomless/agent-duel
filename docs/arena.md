@@ -2271,16 +2271,19 @@ handler before it hands the refusal to the model call.
 
 The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
 filters endpoints by requested output length even when the call succeeds. Using the top provider's
-limit alone can silently drop a cheaper or faster provider. At the draw, the service checks the
-selected models' endpoint lists and saves the largest output shared by the routes that could
-serve the previous budget. Keep that limit private and respect smaller requests, model limits
-and remaining context. Missing catalog data and older draws keep the previous budget of 32,000
-or less on a small window. Title and other utility calls keep their smaller budget.
+limit alone can silently drop a cheaper or faster provider. Save the model ceiling privately at
+the draw. For each attempt, use the largest output shared by the endpoints that can serve the
+previous budget under that attempt's routing rules. A Gemini signature can narrow the choice to
+one provider. A retry can remove that pin or exclude a busy host, so start from the caller's
+budget each time and fit it to the remaining context. A previous answer from a provider alone
+does not pin the next request to it. Missing catalog data and older draws keep the previous
+budget of 32,000 or less on a small window. Title and other utility calls keep their smaller budget.
 
 Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
 parameters before generation starts, the service retries a larger request once at 32,000 with
-the same model and routing. Other 404s do not trigger this retry. Deploy the updated arena-service
-on the control plane before releasing the desktop. Both sides have to allow the larger request.
+the same model and routing. Keep this reduction on subsequent retries of that request. Other 404s
+do not trigger this retry. Deploy the updated arena-service on the control plane before releasing
+the desktop. Both sides have to allow the larger request.
 
 A reply at its output limit continues from saved output and tool results under the same assignment. Never
 replay completed tools. Leave unfinished calls unexecuted and request smaller writes or patches.

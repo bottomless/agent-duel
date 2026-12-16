@@ -102,11 +102,8 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
     kind === "battle"
       ? samplePair(context.pool, context.random)
       : [modelSize === "medium" ? mediumModel : sampleOne(context.pool, context.random)]
-  const limits = await Promise.all(
-    profiles.map((profile) => context.readEndpointOutput(profile, outputs?.get(profile.canonicalSlug))),
-  )
-  const privateAssignments: readonly PrivateAssignment[] = profiles.map((profile, index) => {
-    const maxCompletionTokens = limits[index]
+  const privateAssignments: readonly PrivateAssignment[] = profiles.map((profile) => {
+    const maxCompletionTokens = outputs?.get(profile.canonicalSlug)
     const model = maxCompletionTokens === undefined ? profile : { ...profile, maxCompletionTokens }
     const value = { assignmentID: context.uuid(), model }
     return kind === "single" ? { ...value, modelSize } : value

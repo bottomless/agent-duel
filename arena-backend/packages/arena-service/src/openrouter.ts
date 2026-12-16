@@ -26,6 +26,7 @@ import {
   COMPACTION_HEADER,
   COMPACTION_OFFER,
   prepareRequest,
+  requestedOutput,
   withOutputLimit,
   type RequestEndpoint,
 } from "./request-budget"
@@ -1055,8 +1056,18 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       )
     }
     const limits = modelLimits(routeAssignment.model)
-    const prepare = (input: Record<string, unknown>) =>
-      budgetRequest(request, input, endpoint, limits, () => readCalibration(db, calibrationKey))
+    const prepare = async (attempt: Record<string, unknown>) => {
+      const routing = record(attempt.provider) ? attempt.provider : routeAssignment.model.routing
+      const maximum = requestedOutput(attempt, endpoint, limits.output)
+      const output = await context.readEndpointOutput({ ...routeAssignment.model, routing }, maximum, attempt)
+      const prepared = await budgetRequest(request, attempt, endpoint, { ...limits, output }, () =>
+        readCalibration(db, calibrationKey),
+      )
+      if (prepared instanceof Response) return prepared
+      // Send and capture the fitted body. Rewrite retries from the original request so a provider's
+      // ceiling applies only to its attempt, while an explicit parameter fallback stays in effect.
+      return { request: attempt, body: prepared.body, input: prepared.input, output: prepared.output }
+    }
     const initial = await prepare(routed)
     if (initial instanceof Response) return initial
     let budget = initial

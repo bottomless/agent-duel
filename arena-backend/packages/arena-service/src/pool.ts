@@ -3,7 +3,7 @@ export type ModelProfile = {
   readonly slug: string
   readonly canonicalSlug: string
   readonly contextWindow: number
-  /** Output shared by the draw's eligible endpoints. Absent on older assignments. */
+  /** Model ceiling at the draw. The providers eligible for each attempt can narrow it further. */
   readonly maxCompletionTokens?: number
   /** Private endpoint limits. These are never part of a public assignment response. */
   readonly limits?: {

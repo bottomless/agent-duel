@@ -24,6 +24,7 @@ const endpoint = {
   max_completion_tokens: 262_144,
 }
 
+const chat = { tools: [{ type: "function" }] }
 const now = () => new Date(0)
 const response = (...endpoints: unknown[]) => Response.json({ data: { endpoints } })
 
@@ -46,9 +47,10 @@ describe("Arena endpoint output budget", () => {
         ),
       now,
     )
-    expect(await read(model, 256_000)).toBe(131_072)
-    expect(await read(model, 65_536)).toBe(65_536)
-    expect(await read({ ...model, limits: { output: 200_000 } }, 256_000)).toBe(131_072)
+    expect(await read(model, 256_000, chat)).toBe(131_072)
+    expect(await read(model, 256_000, {})).toBe(32_768)
+    expect(await read(model, 65_536, chat)).toBe(65_536)
+    expect(await read({ ...model, limits: { output: 200_000 } }, 256_000, chat)).toBe(131_072)
   })
 
   test("applies the profile's reasoning and logprob requirements to a shared list", async () => {
@@ -67,12 +69,14 @@ describe("Arena endpoint output budget", () => {
         ),
       now,
     )
-    expect(await read(model, 256_000)).toBe(131_072)
-    expect(await read({ ...model, topLogprobs: 5 }, 256_000)).toBe(256_000)
-    expect(await read({ ...model, reasoningEffort: null }, 256_000)).toBe(32_768)
+    expect(await read(model, 256_000, chat)).toBe(131_072)
+    const collecting = { ...model, topLogprobs: 5 }
+    expect(await read(collecting, 256_000, { ...chat, logprobs: true, top_logprobs: 5 })).toBe(256_000)
+    expect(await read(collecting, 256_000, chat)).toBe(131_072)
+    expect(await read({ ...model, reasoningEffort: null }, 256_000, chat)).toBe(32_768)
   })
 
-  test("shares concurrent lookups and refreshes the next draw after expiry", async () => {
+  test("shares concurrent lookups and refreshes the next request after expiry", async () => {
     let time = 0
     let requests = 0
     const read = endpointOutputReader(
@@ -82,23 +86,23 @@ describe("Arena endpoint output budget", () => {
       },
       () => new Date(time),
     )
-    expect(await read(model, undefined)).toBeUndefined()
-    expect(await read(model, 16_384)).toBe(16_384)
-    expect(await read({ ...model, limits: { output: 8_192 } }, 256_000)).toBe(8_192)
+    expect(await read(model, 32_000, chat)).toBe(32_000)
+    expect(await read(model, 16_384, chat)).toBe(16_384)
+    expect(await read({ ...model, limits: { output: 8_192 } }, 256_000, chat)).toBe(8_192)
     expect(requests).toBe(0)
-    expect(await Promise.all([read(model, 256_000), read(model, 256_000)])).toEqual([131_072, 131_072])
+    expect(await Promise.all([read(model, 256_000, chat), read(model, 256_000, chat)])).toEqual([131_072, 131_072])
     expect(requests).toBe(1)
     time += 16 * 60_000
-    expect(await read(model, 256_000)).toBe(32_768)
+    expect(await read(model, 256_000, chat)).toBe(32_768)
     expect(requests).toBe(2)
   })
 
-  test("a failed or malformed lookup keeps the old budget and can recover on the next draw", async () => {
+  test("a failed or malformed lookup keeps the old budget and can recover on the next request", async () => {
     const replies = [new Response(null, { status: 503 }), response({ bad: true }), response(endpoint)]
     const read = endpointOutputReader(async () => replies.shift()!, now)
-    expect(await read(model, 256_000)).toBe(32_000)
-    expect(await read({ ...model, contextWindow: 65_536 }, 256_000)).toBe(16_384)
-    expect(await read(model, 256_000)).toBe(256_000)
+    expect(await read(model, 256_000, chat)).toBe(32_000)
+    expect(await read({ ...model, contextWindow: 65_536 }, 256_000, chat)).toBe(16_384)
+    expect(await read(model, 256_000, chat)).toBe(256_000)
   })
 
   test("missing endpoint limits and empty matches cannot silently exclude a provider", async () => {
@@ -111,7 +115,7 @@ describe("Arena endpoint output budget", () => {
         }),
       now,
     )
-    expect(await unknown(model, 256_000)).toBe(32_000)
-    expect(await unknown({ ...model, routing: { only: ["unlisted"] } }, 256_000)).toBe(32_000)
+    expect(await unknown(model, 256_000, chat)).toBe(32_000)
+    expect(await unknown({ ...model, routing: { only: ["unlisted"] } }, 256_000, chat)).toBe(32_000)
   })
 })

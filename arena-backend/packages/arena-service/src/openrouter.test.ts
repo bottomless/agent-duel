@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import type { ArenaDb } from "./collection"
+import type { Fetch } from "./context"
 import { defaultPool, mediumModel } from "./default-pool"
 import { probeRouting } from "./openrouter"
 import type { ModelPool } from "./pool"
@@ -113,13 +114,32 @@ function fakeDb(input: {
 const pdfData = "data:application/pdf;base64,JVBERi0xLjQ="
 const fileRoutingRefusal = { code: 404, message: "No endpoints found that support file input." }
 
-function routingProxy(fetch: ArenaServiceOptions["fetch"], model = pool[0]!) {
+function endpointCatalog(limits: Record<string, number>) {
+  const endpoints = Object.entries(limits).map(([tag, max_completion_tokens]) => ({
+    tag,
+    quantization: "fp8",
+    pricing: { prompt: "0.000001", completion: "0.000002" },
+    supported_parameters: ["tools", "max_tokens", "reasoning", "reasoning_effort"],
+    max_completion_tokens,
+  }))
+  return Response.json({ data: { endpoints } })
+}
+
+function routingProxy(fetch: Fetch, model = pool[0]!, endpoints: Record<string, number> = { host: 256_000 }) {
   const db = fakeDb({
     assignmentSets: () => [
       { userId: "user-1", scopeID: "routing", assignments: [{ assignmentID: "opaque-id", model }] },
     ],
   })
-  const proxy = openrouter({ db: async () => db, fetch })
+  const proxy = openrouter({
+    db: async () => db,
+    fetch: (url, init) => {
+      if (String(url) === `https://openrouter.ai/api/v1/models/${model.slug}/endpoints`) {
+        return Promise.resolve(endpointCatalog(endpoints))
+      }
+      return fetch(url, init)
+    },
+  })
   return (route: string, body: Record<string, unknown>, headers: Record<string, string> = {}) =>
     proxy(
       new Request(`https://control.test/api/openrouter/api/v1/${route}`, {
@@ -1441,6 +1461,48 @@ describe("OpenRouter proxy", () => {
       { status },
     )
 
+  test.each([
+    { route: "chat/completions", key: "max_tokens", requested: 256_000 },
+    { route: "chat/completions", key: "max_completion_tokens", requested: 150_000 },
+    { route: "responses", key: "max_output_tokens", requested: 256_000 },
+  ])("recomputes $key from the original request after excluding a busy host", async ({ route, key, requested }) => {
+    const sent: Record<string, unknown>[] = []
+    const routing = { ...pool[0]!.routing, only: ["first", "second/fp8"] }
+    const send = routingProxy(
+      async (url, init) => {
+        sent.push(await new Request(url, init).json())
+        return sent.length === 1 ? busy(429, "First") : Response.json({ choices: [] })
+      },
+      { ...pool[0]!, routing, maxCompletionTokens: 450_000 },
+      { "first/fp8": 131_072, "second/fp8": 262_144 },
+    )
+    const body = { [route === "responses" ? "input" : "messages"]: [], [key]: requested }
+    expect((await send(route, body)).status).toBe(200)
+    expect(sent.map((request) => request[key])).toEqual([131_072, requested])
+    expect(sent[1]?.provider).toEqual({ ...routing, ignore: ["first"] })
+    expect((await send(route, body)).status).toBe(200)
+    expect(sent[2]?.[key]).toBe(131_072)
+  })
+
+  test("keeps an explicit parameter fallback when a later retry excludes a busy host", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        outputs.push((await new Request(url, init).json()).max_tokens)
+        if (outputs.length === 1) {
+          const message = "No endpoints found that can handle the requested parameters."
+          return Response.json({ error: { code: 404, message } }, { status: 404 })
+        }
+        if (outputs.length === 2) return busy(503, "First")
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, maxCompletionTokens: 256_000 },
+      { first: 131_072, second: 256_000 },
+    )
+    expect((await send("chat/completions", { messages: [], max_tokens: 256_000 })).status).toBe(200)
+    expect(outputs).toEqual([131_072, 32_000, 32_000])
+  })
+
   test("retries a call a busy provider refused once without that provider", async () => {
     const sol = {
       ...pool[0]!,
@@ -1533,8 +1595,9 @@ describe("OpenRouter proxy", () => {
   test("moves a Gemini side off its busy signer without the signatures, then pins it to the new signer", async () => {
     const gemini = {
       ...pool[0]!,
-      slug: "google/gemini-4-neon",
-      canonicalSlug: "google/gemini-4-neon",
+      slug: "google/gemini-4-carbon",
+      canonicalSlug: "google/gemini-4-carbon",
+      maxCompletionTokens: 450_000,
       routing: { sort: "throughput", require_parameters: true, only: ["google-vertex", "google-ai-studio"] },
     }
     const db = fakeDb({
@@ -1543,19 +1606,25 @@ describe("OpenRouter proxy", () => {
       ],
     })
     const sent: Record<string, unknown>[] = []
-    let refuse = false
+    let refuse: string | undefined
+    let catalogReads = 0
     const proxy = openrouter({
       db: async () => db,
-      fetch: async (_input, init) => {
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/endpoints")) {
+          catalogReads++
+          return endpointCatalog({ "google-ai-studio": 32_768, "google-vertex/global": 450_000 })
+        }
         const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
         sent.push(body)
         if (refuse) {
-          refuse = false
-          return busy(503, "Google AI Studio")
+          const response = busy(503, refuse)
+          refuse = undefined
+          return response
         }
-        // The provider OpenRouter would pick: the pinned one, or Vertex once AI Studio is left out.
+        // Start on AI Studio, respecting the signer's pin and any busy host on subsequent calls.
         const routing = body.provider as { only?: string[]; ignore?: string[] }
-        const studio = routing.only?.[0] === "google-ai-studio" || (sent.length === 1 && !routing.ignore)
+        const studio = routing.only?.includes("google-ai-studio") && !routing.ignore?.includes("google-ai-studio")
         const provider = studio ? "Google AI Studio" : "Google"
         return Response.json({
           provider,
@@ -1593,10 +1662,12 @@ describe("OpenRouter proxy", () => {
     }
 
     const studio = await answer([{ role: "user", content: "hi" }])
+    expect(sent[0]!.max_tokens).toBe(32_768)
     sent.length = 0
-    refuse = true
+    refuse = "Google AI Studio"
     const vertex = await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }])
     expect(sent).toHaveLength(2)
+    expect(sent.map((request) => request.max_tokens)).toEqual([32_768, 256_000])
     expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-ai-studio"] })
     expect(sent[1]!.provider).toEqual({ ...gemini.routing, ignore: ["google-ai-studio"] })
     expect(JSON.stringify(sent[1]!.messages)).not.toContain("sig-")
@@ -1605,8 +1676,16 @@ describe("OpenRouter proxy", () => {
     await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }, vertex])
     expect(sent).toHaveLength(1)
     expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-vertex"] })
+    expect(sent[0]!.max_tokens).toBe(256_000)
     expect(JSON.stringify(sent[0]!.messages)).toContain('sig-Google"')
     expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-Google AI Studio")
+
+    sent.length = 0
+    refuse = "Google"
+    await answer([{ role: "user", content: "hi" }, vertex, { role: "user", content: "continue" }])
+    expect(sent.map((request) => request.max_tokens)).toEqual([256_000, 32_768])
+    expect(sent[1]!.provider).toEqual({ ...gemini.routing, ignore: ["google-vertex"] })
+    expect(catalogReads).toBe(1)
   })
 
   test("sends a refused Claude file request to OCR with its reasoning, and starts there next time", async () => {
