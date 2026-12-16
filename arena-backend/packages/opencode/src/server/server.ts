@@ -265,6 +265,7 @@ type NativePromptAdmission = {
 type PreparedNativePrompt = {
   readonly request: Request
   readonly admission?: NativePromptAdmission
+  readonly revert?: () => Promise<void>
 }
 
 function arenaRefusalMessage(cause: unknown) {
@@ -304,7 +305,7 @@ async function prepareNativePrompt(
   const clientMessageID = details?.paseoClientMessageId
   const namesCommand = details?.[COMMAND_METADATA_KEY] === true && typeof body.text === "string"
   if (details) delete details[COMMAND_METADATA_KEY]
-  let persisted: { readonly model?: { readonly providerID: string; readonly id: string } } | undefined
+  let persisted: Pick<CoreSession.Info, "model" | "agent"> | undefined
   try {
     const sessions = Context.getUnsafe(context, CoreSession.Service)
     persisted = await Effect.runPromise(Effect.provideContext(sessions.get(sessionID), context))
@@ -349,6 +350,12 @@ async function prepareNativePrompt(
     )
     if (Result.isFailure(expanded)) return arenaRefusal(expanded.failure.message, 409)
     command = expanded.success
+    if (command && !command.message) {
+      // It changes the session's goal and sends the model nothing, which the daemon reads from the
+      // missing message.
+      const changed = await Effect.runPromise(Effect.provideContext(Effect.result(command.commit), context))
+      return Result.isFailure(changed) ? arenaRefusal(changed.failure.message, 409) : Response.json({ data: null })
+    }
     if (command?.message) {
       Object.assign(
         body,
@@ -361,6 +368,21 @@ async function prepareNativePrompt(
     } else body.metadata = details
   }
   let started: NormalTurnStart | undefined
+  // Puts the goal and the agent back for a prompt the session did not take.
+  const revert = async () => {
+    if (!command) return
+    const sessions = Context.getUnsafe(context, CoreSession.Service)
+    const agent = command.agent && persisted?.agent
+    await Effect.runPromise(
+      Effect.provideContext(
+        Effect.all([command.revert, agent ? sessions.switchAgent({ sessionID, agent }) : Effect.void], {
+          mode: "result",
+          discard: true,
+        }),
+        context,
+      ),
+    )
+  }
   try {
     const arena = Context.getUnsafe(context, ArenaService.Service)
     const sessions = Context.getUnsafe(context, CoreSession.Service)
@@ -402,6 +424,7 @@ async function prepareNativePrompt(
     }
   } catch (cause) {
     if (started) {
+      await revert().catch(() => undefined)
       try {
         const arena = Context.getUnsafe(context, ArenaService.Service)
         await Effect.runPromise(
@@ -418,7 +441,7 @@ async function prepareNativePrompt(
   }
   return {
     request: new Request(request, { body: JSON.stringify(body) }),
-    ...(started ? { admission: { sessionID: sessionID as SessionID, messageID: messageID as MessageID } } : {}),
+    ...(started ? { admission: { sessionID: sessionID as SessionID, messageID: messageID as MessageID }, revert } : {}),
   }
 }
 
@@ -497,6 +520,7 @@ async function boundary(
   const response = await handler(preparedRequest)
   await releaseStoppedWork(request, requestPath, response, context)
   if (!(prepared instanceof Request) && prepared.admission && !response.ok) {
+    await prepared.revert?.().catch(() => undefined)
     try {
       const arena = Context.getUnsafe(context, ArenaService.Service)
       await Effect.runPromise(Effect.provideContext(arena.recordNormalTurn(prepared.admission), context))

@@ -1537,9 +1537,15 @@ asks for a subagent becomes a prompt that tells the contestant to start it, on t
 Each side gets the command expanded in its own worktree, since a template can hold paths and shell
 output. A command marked `portable` (`/init`, `/review`, `/goal`, an MCP prompt) gives the same text
 everywhere, so it runs at the checkout when the message is sent, where a missing argument is still an
-error in the composer, and any checkout path in it is renamed for each side. A template's own shell
-command cannot run there, because it would act on the user's files, so its failure fails the side. A
-project plugin's command is refused: it calls the engine from outside the run that captures it.
+error in the composer, and any checkout path in it is renamed for each side. A skill does the same: it
+goes as text and not as Core's skill attachment, which would name the checkout's copy of its files. A
+template's own shell command cannot run there, because it would act on the user's files, so its failure
+fails the side. An installed plugin's command is refused, whichever API it uses: it can call the engine
+from outside the run that captures it.
+
+A template can run for minutes before its side has a prompt, and no cancel reaches it there. So Stop and
+an early vote end the wait themselves (`unlessHalted`), and the run keeps the unexpanded message
+(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID.
 
 The message is stored as the typed words plus a text item tagged `command`, beside the attachment
 items. The thread, the queue and the chat show the words, and the model reads both. The judge gets the
@@ -1554,7 +1560,8 @@ follow-up, so its transcript is archived again and no vote can land in between.
 battle waits for them, up to `BATTLE_GOAL_ROUNDS` per side. Arena owns a contestant's goal: while the
 side runs, an interrupt does not pause it (`core/src/plugin/goal-hold.ts`), because Send now interrupts
 and goes straight on. When the side settles for any reason, Arena pauses a goal that is still active,
-and a Retry arms it again. `/goal pause` and `/goal clear` act at once on each targeted side that has a
+and a Retry arms it again. A goal is set just before its message is sent, so a steer withdrawn from the
+queue, or a Battle off prompt the session refuses, puts back the goal it replaced. `/goal pause` and `/goal clear` act at once on each targeted side that has a
 goal, and are neither a message nor a steer. The winner's messages reach the chat and its goal does
 not. A battle that starts pauses the chat's own goal, and `/goal resume` then needs Battle off.
 
@@ -2307,7 +2314,8 @@ so analysis can separate votes on stopped turns from votes on finished ones.
 (`arenaCommand`, `v2/turns.ts`) and `prepareNativePrompt` adds the command's text, because the engine's
 own command route sends a prompt with no assignment. `/compact` has no prompt to bring one, so it gets
 an assignment that records no rating (`assignCompaction`). A goal keeps OpenCode's 50 rounds here.
-`/goal pause` and `/goal clear` start nothing, so the daemon ends their turn itself.
+`/goal pause` and `/goal clear` send no message: the engine answers the prompt with none (`data: null`),
+and the daemon ends the turn itself.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain

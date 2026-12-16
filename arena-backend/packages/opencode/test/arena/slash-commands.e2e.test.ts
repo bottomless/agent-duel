@@ -25,6 +25,7 @@ type Snapshot = {
     readonly side: "a" | "b"
     readonly sessionID: string
     readonly runState: string
+    readonly selectable: boolean
   }[]
 }
 
@@ -208,7 +209,13 @@ function goalOf(sessionID: string) {
       value: string
     } | null
     return row
-      ? (JSON.parse(row.value) as { status: string; reason?: string; maxRounds: number; rounds: number })
+      ? (JSON.parse(row.value) as {
+          objective: string
+          status: string
+          reason?: string
+          maxRounds: number
+          rounds: number
+        })
       : undefined
   } finally {
     database.close()
@@ -470,6 +477,7 @@ test("a skill goes to both sides with the message that names it", async () => {
     path.join(skill, "SKILL.md"),
     "---\nname: tidy\ndescription: Tidy code\n---\nAlways sort the imports.\n",
   )
+  await writeFile(path.join(skill, "order.md"), "a to z\n")
   await $`git add . && git -c user.email=test@example.com -c user.name=test commit -qm skill`
     .cwd(battle.directory)
     .quiet()
@@ -485,7 +493,13 @@ test("a skill goes to both sides with the message that names it", async () => {
   for (const step of steps) {
     expect(textOf(step)).toContain("Always sort the imports.")
     expect(textOf(step)).toContain("/tidy the parser")
+    const worktree = current.runs!.find((run) => run.side === step.side)!.worktree
+    expect(textOf(step)).toContain(`Base directory for this skill: ${worktree}/.opencode/skills/tidy`)
+    expect(textOf(step)).toContain(`<file>${worktree}/.opencode/skills/tidy/order.md</file>`)
+    expect(textOf(step)).not.toContain(`${battle.directory}/.opencode/skills`)
   }
+  await battle.until(() => judged.length > 0, "the judge is asked")
+  expect(judged.join()).toContain("Always sort the imports.")
   expect(current.turn?.prompt).toBe("/tidy the parser")
 }, 60_000)
 
@@ -502,4 +516,135 @@ test("resumes a paused goal on a finished side", async () => {
   await battle.voted()
   const asked = (await battle.history(run.sessionID)).findLast((message) => message.type === "user")!
   expect(splitMessage(asked.text!, asked.metadata).words).toBe("/goal resume")
+}, 60_000)
+
+/** A `/check` whose template runs this shell command. */
+const shellCommand = (command: string) => ({ commands: { check: { template: `Report: !\`${command}\`` } } })
+
+test("Retry sends the message of a command that failed before it was sent", async () => {
+  const fixed = path.join(home, `fixed-${crypto.randomUUID()}`)
+  const battle = await chat(shellCommand(`case "$PWD" in *-b) test -f ${fixed} || kill -9 $$;; esac; echo ready`))
+  expect((await battle.start("/check the parser")).status).toBe(200)
+  const failed = await battle.voted()
+  const run = failed.runs!.find((item) => item.side === "b")!
+  expect(run.runState).toBe("error")
+  expect(completions.filter((item) => item.side === "b")).toEqual([])
+
+  await writeFile(fixed, "")
+  expect((await battle.send(`/arena/turns/${failed.turn!.id}/retry`, undefined, "POST")).status).toBe(200)
+  const current = await battle.until(
+    (next) => next.turn?.state === "awaiting_vote" && next.runs!.every((item) => item.runState === "complete"),
+    "side B completes",
+  )
+  const users = (await battle.history(run.sessionID)).filter((message) => message.type === "user")
+  expect(users.map((message) => splitMessage(message.text!, message.metadata).words)).toEqual(["/check the parser"])
+  expect(users[0]!.metadata).not.toHaveProperty("arenaFollowUp")
+  expect(textOf(completions.find((item) => item.side === "b" && item.tools)!)).toContain("Report: ready")
+  expect(current.turn?.prompt).toBe("/check the parser")
+}, 60_000)
+
+test("an early vote and Stop do not wait for a side's command", async () => {
+  const config = shellCommand('case "$PWD" in *-b) sleep 45;; esac; echo ready')
+  const early = await chat(config)
+  await early.start("/check")
+  await early.until((current) => current.runs?.find((run) => run.side === "a")?.selectable === true, "side A finishes")
+  const voted = Date.now()
+  await early.vote()
+  expect(Date.now() - voted).toBeLessThan(15_000)
+  expect(completions.filter((item) => item.side === "b")).toEqual([])
+
+  const stopped = await chat(config)
+  await stopped.start("/check")
+  const current = await stopped.until(
+    (next) => next.runs?.find((run) => run.side === "a")?.runState === "complete",
+    "side A finishes",
+  )
+  expect((await stopped.send(`/arena/turns/${current.turn!.id}/stop`, undefined, "POST")).status).toBe(200)
+  await stopped.until((next) => next.runs!.every((run) => run.runState !== "pending"), "the battle stops")
+  expect(completions.filter((item) => item.side === "b")).toEqual([])
+}, 90_000)
+
+test("withdrawing a queued goal brings back the one it replaced", async () => {
+  const battle = await chat()
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  respond = async (completion) => {
+    if (completion.review) return '{"verdict":"done","reason":"Shipped"}'
+    if (completion.tools) await gate
+    return "Worked."
+  }
+  await battle.start("/goal Ship it")
+  const current = await battle.until(() => completions.filter((item) => item.tools).length === 2, "both sides work")
+  const run = current.runs!.find((item) => item.side === "a")!
+  const inbox = async () =>
+    ((await (await battle.send(`/api/session/${run.sessionID}/inbox`)).json()) as { data: { id: string }[] }).data
+  const discard = async (id: string) =>
+    expect((await battle.send(`/arena/runs/${run.id}/steer/discard`, { messageIDs: [id] })).status).toBe(200)
+
+  await battle.reply("/goal Write the docs", "a")
+  const [first] = await inbox()
+  await battle.reply("/goal Write the tests", "a")
+  const second = (await inbox()).find((item) => item.id !== first!.id)!
+  expect(goalOf(run.sessionID)).toMatchObject({ objective: "Write the tests" })
+  // The goal in the middle goes first: the last one must not bring it back.
+  await discard(first!.id)
+  expect(goalOf(run.sessionID)).toMatchObject({ objective: "Write the tests" })
+  await discard(second.id)
+  expect(goalOf(run.sessionID)).toMatchObject({ objective: "Ship it", status: "active" })
+  release()
+  await battle.voted()
+  expect(goalOf(run.sessionID)).toMatchObject({ objective: "Ship it", status: "complete" })
+}, 60_000)
+
+test("a Battle off goal command changes nothing the session did not take", async () => {
+  const single = await chat()
+  const prompt = (text: string, files?: unknown) =>
+    single.send(`/api/session/${single.sessionID}/prompt`, { text, files, metadata: { arenaCommand: true } })
+  const idle = () =>
+    single.until(async () => {
+      const active = (await (await single.send("/api/session/active")).json()) as { data: Record<string, unknown> }
+      return !active.data[single.sessionID]
+    }, "the turn ends")
+  const missing = [{ uri: `file://${single.directory}/missing.png` }]
+  expect((await prompt("/goal Ship it", missing)).ok).toBe(false)
+  expect(goalOf(single.sessionID)).toBeUndefined()
+
+  respond = (completion) => (completion.review ? '{"verdict":"blocked","reason":"Needs a key"}' : "Worked.")
+  expect((await prompt("/goal Ship it")).status).toBe(200)
+  await single.until(() => goalOf(single.sessionID)?.status === "paused", "the goal pauses")
+  await idle()
+  expect((await prompt("/goal Write the docs", missing)).ok).toBe(false)
+  expect(goalOf(single.sessionID)).toMatchObject({ objective: "Ship it", status: "paused", reason: "Needs a key" })
+
+  completions = []
+  const cleared = await prompt('/goal "clear"')
+  expect(await cleared.json()).toEqual({ data: null })
+  expect(goalOf(single.sessionID)).toBeUndefined()
+  expect(completions).toEqual([])
+}, 60_000)
+
+test("refuses the command of an Effect plugin, as of a Promise plugin", async () => {
+  const battle = await chat()
+  const plugins = path.join(battle.directory, ".opencode/plugins")
+  await mkdir(plugins, { recursive: true })
+  const add = (name: string) =>
+    `(ctx) => ctx.command.transform((editor) => editor.add({ name: "${name}", portable: true, execute: () => {} }))`
+  await writeFile(path.join(plugins, "one.ts"), `export default { id: "one", effect: ${add("one")} }\n`)
+  await writeFile(path.join(plugins, "two.ts"), `export default { id: "two", setup: ${add("two")} }\n`)
+  const listed = async () =>
+    ((await (await battle.send("/api/command")).json()) as { data: { name: string }[] }).data.map((item) => item.name)
+  await battle.until(async () => {
+    const names = await listed()
+    return names.includes("one") && names.includes("two")
+  }, "the engine loads the plugins")
+  for (const name of ["one", "two"]) {
+    const message = `/${name} comes from a project plugin, and Agent Duel cannot run its commands.`
+    expect((await failure(await battle.start(`/${name}`))).data.message).toBe(message)
+    const prompted = await battle.send(`/api/session/${battle.sessionID}/prompt`, {
+      text: `/${name}`,
+      metadata: { arenaCommand: true },
+    })
+    expect(await prompted.json()).toMatchObject({ message })
+  }
+  expect(draws).toEqual([])
 }, 60_000)

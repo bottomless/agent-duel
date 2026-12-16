@@ -46,10 +46,17 @@ export const rearm = Effect.fn("ArenaGoal.rearm")(function* (kv: KV.Interface, s
 /** The goal plugin's own reason for a goal that an earlier process left active. */
 const RESTARTED = "The server restarted while the goal was active"
 
-/** Drop a goal whose message was withdrawn before the contestant read it. */
-export const drop = Effect.fn("ArenaGoal.drop")(function* (kv: KV.Interface, sessionID: string, goalID: string) {
+/** Undo a goal whose message the model never read: `previous` is what the session had before it. */
+export const restore = Effect.fn("ArenaGoal.restore")(function* (
+  kv: KV.Interface,
+  sessionID: string,
+  goalID: string,
+  previous: Goal.State | undefined,
+) {
   const goal = yield* read(kv, sessionID)
-  if (goal?.id === goalID) yield* PluginHost.storage(kv, GoalPlugin.Plugin.id).remove(key(sessionID))
+  if (goal?.id !== goalID) return
+  if (previous) return yield* write(kv, sessionID, previous)
+  yield* PluginHost.storage(kv, GoalPlugin.Plugin.id).remove(key(sessionID))
 })
 
 export * as ArenaGoal from "./goal"

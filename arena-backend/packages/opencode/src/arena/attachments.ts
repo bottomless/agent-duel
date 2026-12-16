@@ -38,9 +38,8 @@ export type ContestantPrompt = {
   readonly command?: ArenaCommand
   /** Sides whose command already ran, before the message was accepted. */
   readonly expansions?: Partial<Record<Side, CommandExpansion>>
-  /** What a command or skill adds to the message it was expanded into (`command.ts`). */
+  /** What a command adds to the message it was expanded into (`command.ts`). */
   readonly files?: ArenaPromptInput["files"]
-  readonly skills?: ArenaPromptInput["skills"]
   readonly metadata?: Readonly<Record<string, unknown>>
   readonly agent?: string
 }

@@ -23,7 +23,12 @@ function start(arena: boolean) {
     ({ location, data: [{ id: "tidy" }] }) as Awaited<ReturnType<V2Api["skill"]["list"]>>;
   harness.api.session.prompt = async (input) => {
     calls.push(["prompt", input]);
+    // The engine admits no message for a command that only changes the goal.
+    if (input.metadata?.arenaCommand && /^\/goal "?(pause|clear)"?$/.test(input.text)) {
+      return null as unknown as Awaited<ReturnType<V2Api["session"]["prompt"]>>;
+    }
     harness.startExecution();
+    return {} as Awaited<ReturnType<V2Api["session"]["prompt"]>>;
   };
   harness.api.session.command = async (input) => {
     calls.push(["command", input]);
@@ -62,7 +67,7 @@ function start(arena: boolean) {
     return calls.splice(0);
   };
   const eventTypes = () => events.map((event) => event.type);
-  return { turns, calls, eventTypes, steer };
+  return { turns, calls, eventTypes, steer, harness };
 }
 
 describe("slash commands in a steer", () => {
@@ -80,6 +85,23 @@ describe("slash commands in a steer", () => {
     expect(await steer("/tidy the tests")).toMatchObject([
       ["prompt", { text: "the tests", skills: [{ id: "tidy" }], delivery: "steer" }],
     ]);
+  });
+
+  test("send nothing once the turn ended during the command's lookup", async () => {
+    const { turns, calls, harness } = start(true);
+    await turns.startTurn("Work");
+    await expect.poll(() => calls.length).toBe(1);
+    calls.length = 0;
+    const list = harness.api.command.list;
+    harness.api.command.list = async (input) => {
+      turns.close();
+      return list(input);
+    };
+    const options = { expectedTurnId: turns.id!, clientMessageId: "steer" };
+    expect(await turns.steerActiveTurn([{ type: "text", text: "/review" }], options)).toEqual({
+      status: "unavailable",
+    });
+    expect(calls).toEqual([]);
   });
 
   test("leave text that only starts with a slash alone", async () => {
@@ -113,15 +135,23 @@ describe("slash commands on the Arena engine", () => {
       ["prompt", { text: "/review", delivery: "steer", metadata: { arenaCommand: true } }],
     ]);
     expect(await steer("/goal pause")).toMatchObject([
-      ["command", { name: "goal", text: "pause", delivery: "steer" }],
+      ["prompt", { text: "/goal pause", delivery: "steer", metadata: { arenaCommand: true } }],
     ]);
   });
+});
 
-  test("end the turn of a goal change that started nothing", async () => {
-    const { turns, calls, eventTypes } = start(true);
-    await turns.startTurn("/goal clear");
-    await expect.poll(eventTypes).toEqual(["turn_started", "turn_completed"]);
-    expect(calls).toMatchObject([["command", { name: "goal", text: "clear" }]]);
-    expect(turns.id).toBeUndefined();
-  });
+describe("a goal change that starts nothing", () => {
+  for (const arena of [true, false]) {
+    test(`ends its turn ${arena ? "on the Arena engine" : "on OpenCode"}`, async () => {
+      for (const text of ["clear", '"clear"']) {
+        const { turns, calls, eventTypes } = start(arena);
+        await turns.startTurn(`/goal ${text}`);
+        await expect.poll(eventTypes).toEqual(["turn_started", "turn_completed"]);
+        expect(calls).toMatchObject([
+          arena ? ["prompt", { text: `/goal ${text}` }] : ["command", { name: "goal", text }],
+        ]);
+        expect(turns.id).toBeUndefined();
+      }
+    });
+  }
 });

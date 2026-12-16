@@ -1,3 +1,4 @@
+import type { ContestantPrompt } from "./attachments"
 import type { BattleLimit } from "./spending-limit"
 import type {
   BattleState,
@@ -556,6 +557,14 @@ export type LoadedSetup = {
   readonly skills: ReadonlyArray<{ readonly name: string; readonly scope: LoadedSetupScope }>
 }
 
+/** The prompt as it was before its command ran, under the ID the side's session was to store it by. */
+export type UnsentPrompt = {
+  readonly messageID: string
+  /** A reply, rather than the battle's own prompt. */
+  readonly followUp: boolean
+  readonly prompt: Omit<ContestantPrompt, "expansions">
+}
+
 export type RunDocument = {
   spendingEnded?: boolean
   readonly _id: Identifier
@@ -614,6 +623,11 @@ export type RunDocument = {
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
   /** The contestant was given a goal, which a Retry of this run continues. */
   goal?: boolean
+  /**
+   * A command's message from before its side runs the command until the side ends. A failure or a
+   * restart in between leaves it out of the session, and Retry then sends it from here.
+   */
+  unsentPrompt?: UnsentPrompt | null
   error?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save

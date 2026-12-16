@@ -165,13 +165,20 @@ interface Turn {
 
 interface DispatchOptions extends Pick<AgentRunOptions, "clientMessageId"> {
   output?: ReturnType<typeof structuredOutput>;
-  /** Set for a message that joins the running turn. */
-  delivery?: "steer";
+  /** The running turn this message joins. */
+  steers?: string;
 }
 
-/** `/goal pause` and `/goal clear` take effect at once and send the model nothing. */
+/**
+ * Whether `/goal` with this text takes effect at once and sends the model nothing. The goal plugin
+ * takes the quotes off an objective first. The Arena engine answers this for its own commands.
+ */
 function isGoalControl(text: string | undefined) {
-  const control = text?.trim().toLowerCase();
+  const control = text
+    ?.trim()
+    .replace(/^"([\s\S]*)"$|^'([\s\S]*)'$|^“([\s\S]*)”$|^‘([\s\S]*)’$/, "$1$2$3$4")
+    .trim()
+    .toLowerCase();
   return control === "pause" || control === "clear";
 }
 
@@ -486,13 +493,14 @@ export class SessionTurns {
   }
   /**
    * Sends a message, or runs the compaction, command or skill its first word names. A "control"
-   * command changes the session's goal and starts nothing.
+   * command changes the session's goal and starts nothing. "late" is a steer whose turn ended while
+   * its command was looked up; nothing was sent.
    */
   private async dispatch(
     input: PromptInput,
     options: DispatchOptions = {},
-  ): Promise<"message" | "control"> {
-    const delivery = options.delivery ? { delivery: options.delivery } : {};
+  ): Promise<"message" | "control" | "late"> {
+    const delivery = options.steers ? { delivery: "steer" as const } : {};
     const command = input.text.match(/^\/([^\s]+)(?:\s+([\s\S]*))?$/);
     if (command?.[1] === "compact" || command?.[1] === "summarize") {
       await this.options.client().session.compact({ sessionID: this.options.id, ...delivery });
@@ -503,22 +511,13 @@ export class SessionTurns {
           (item) => item.name === command[1],
         )
       : undefined;
+    if (options.steers && !this.canSteer(options.steers)) return "late";
     const text = command?.[2];
     if (selected?.kind === "skill") {
-      // A skill prompt drops the command from the front of the text.
-      const cut = text ? input.text.length - text.length : 0;
-      await this.sendPrompt(
-        {
-          ...input,
-          text: text ?? `Use the ${selected.name} skill.`,
-          attachments: withoutPrefix(input.attachments, cut),
-        },
-        { ...options, skill: selected.name },
-      );
+      await this.sendSkill(input, selected.name, text, options);
       return "message";
     }
-    const control = selected?.name === "goal" && isGoalControl(text);
-    if (selected && (control || !this.options.arena)) {
+    if (selected && !this.options.arena) {
       await this.options.client().session.command({
         sessionID: this.options.id,
         name: selected.name,
@@ -526,21 +525,40 @@ export class SessionTurns {
         files: input.files,
         ...delivery,
       });
-      return control ? "control" : "message";
+      return selected.name === "goal" && isGoalControl(text) ? "control" : "message";
     }
-    await this.sendPrompt(input, { ...options, command: selected !== undefined });
-    return "message";
+    const isCommand = selected !== undefined;
+    const admitted = await this.sendPrompt(input, { ...options, command: isCommand });
+    // The engine admits no message for a command that only changes the goal.
+    return isCommand && admitted === null ? "control" : "message";
+  }
+  private async sendSkill(
+    input: PromptInput,
+    skill: string,
+    text: string | undefined,
+    options: DispatchOptions,
+  ) {
+    // A skill prompt drops the command from the front of the text.
+    const cut = text ? input.text.length - text.length : 0;
+    await this.sendPrompt(
+      {
+        ...input,
+        text: text ?? `Use the ${skill} skill.`,
+        attachments: withoutPrefix(input.attachments, cut),
+      },
+      { ...options, skill },
+    );
   }
   private async sendPrompt(
     input: PromptInput,
     options: DispatchOptions & { skill?: string; command?: boolean },
   ) {
     const { attachments, ...content } = input;
-    await this.options.client().session.prompt({
+    return await this.options.client().session.prompt({
       sessionID: this.options.id,
       ...content,
       ...(options.skill ? { skills: [{ id: options.skill }] } : {}),
-      ...(options.delivery ? { delivery: options.delivery } : {}),
+      ...(options.steers ? { delivery: "steer" } : {}),
       metadata: {
         ...attachmentMetadata(attachments),
         ...(options.clientMessageId ? { paseoClientMessageId: options.clientMessageId } : {}),
@@ -550,15 +568,19 @@ export class SessionTurns {
       },
     });
   }
+  private canSteer(turnId: string) {
+    return this.turn?.id === turnId && !this.stopping;
+  }
   async steerActiveTurn(
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
-    if (this.turn?.id !== options.expectedTurnId || this.stopping) return { status: "unavailable" };
-    await this.dispatch(buildPromptInput(prompt), {
+    if (!this.canSteer(options.expectedTurnId)) return { status: "unavailable" };
+    const sent = await this.dispatch(buildPromptInput(prompt), {
       clientMessageId: options.clientMessageId,
-      delivery: "steer",
+      steers: options.expectedTurnId,
     });
+    if (sent === "late") return { status: "unavailable" };
     if (options.clearPendingPermissions) await this.options.clearPermissions();
     return { status: "accepted" };
   }

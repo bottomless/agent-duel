@@ -17,7 +17,7 @@ export interface CommandDefinition {
   readonly execute: (input: CommandInvocation) => Effect.Effect<void, unknown>
   /** Agent Duel vendor patch: the text is the same in every copy of the project, apart from the project's own path. */
   readonly portable?: boolean
-  /** Agent Duel vendor patch: a Promise plugin's command, whose calls the host cannot capture. */
+  /** Agent Duel vendor patch: the command of a plugin the user installed, whose calls the host may not capture. */
   readonly detached?: boolean
 }
 

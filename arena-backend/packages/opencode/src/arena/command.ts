@@ -1,6 +1,7 @@
 import { Command } from "@opencode/core/command"
 import { Plugin } from "@opencode/core/plugin"
 import { Skill } from "@opencode/core/skill"
+import { FSUtil } from "@opencode/util/fs-util"
 import { relocateHostPaths } from "@/session/tool-execution-gate"
 import type { Session } from "@opencode/schema/session"
 import { Effect } from "effect"
@@ -21,6 +22,13 @@ export type ArenaCommand =
       /** The text is the same in every copy of the project, so the checkout's expansion serves both sides. */
       readonly portable: boolean
     }
+
+/**
+ * Whether the checkout's expansion serves both sides. A skill's does: both sides load the checkout's
+ * skills, and its text names only the skill's own files.
+ */
+export const isPortable = (command: ArenaCommand) =>
+  command.kind === "skill" || (command.kind === "command" && command.portable)
 
 /** What a command sends to one session. */
 export type CommandExpansion = {
@@ -70,10 +78,11 @@ export const resolve = Effect.fn("ArenaCommand.resolve")(function* (text: string
 /** Run a command for a session without sending anything, in the location whose files it may read. */
 export const expand = Effect.fn("ArenaCommand.expand")(function* (input: {
   readonly sessionID: Session.ID
-  readonly command: Extract<ArenaCommand, { kind: "command" }>
+  readonly command: Exclude<ArenaCommand, { kind: "compact" }>
   readonly goalRounds?: number
 }) {
   yield* Plugin.awaitActivation
+  if (input.command.kind === "skill") return yield* expandSkill(input.command)
   const expanded = yield* (yield* Command.Service)
     .expand({
       name: input.command.name,
@@ -88,6 +97,26 @@ export const expand = Effect.fn("ArenaCommand.expand")(function* (input: {
     agent: expanded.agent,
     goalID,
     commit: expanded.commit.pipe(Effect.mapError(asError)),
+  } satisfies CommandExpansion
+})
+
+/**
+ * A skill as text, rather than as Core's skill attachment: that names the skill's files in the
+ * checkout, and a side must read its own copies.
+ */
+const expandSkill = Effect.fnUntraced(function* (command: Extract<ArenaCommand, { kind: "skill" }>) {
+  const skills = yield* Skill.Service
+  const skill = yield* skills.get(command.id)
+  if (!skill) return yield* Effect.fail(new Error(`The ${command.name} skill is no longer available.`))
+  const content = yield* skills.instructions(skill.id).pipe(Effect.mapError(asError))
+  const { output } = yield* Skill.prepare(
+    yield* FSUtil.Service,
+    { ...skill, content },
+    yield* skills.files(skill.id),
+  ).pipe(Effect.mapError(asError))
+  return {
+    message: { text: `Use the ${command.name} skill.\n\n${output}` },
+    commit: Effect.void,
   } satisfies CommandExpansion
 })
 
@@ -131,14 +160,7 @@ export function expandedPrompt(
   expansion: CommandExpansion | undefined,
   directory: { readonly host: string; readonly worktree: string },
 ): ContestantPrompt {
-  if (command.kind === "skill") {
-    return {
-      ...prompt,
-      parts: commandParts(prompt.parts, command.name, `Use the ${command.name} skill.`),
-      skills: [{ id: command.id }],
-    }
-  }
-  if (command.kind !== "command" || !expansion?.message) return prompt
+  if (command.kind === "compact" || !expansion?.message) return prompt
   return {
     ...prompt,
     parts: commandParts(prompt.parts, command.name, expansion.message.text, directory),

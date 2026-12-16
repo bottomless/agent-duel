@@ -19,6 +19,7 @@ import { SessionMessageTable, SessionPartTable } from "@opencode/core/session/sq
 import { StepFailedError } from "@opencode/core/session/error"
 import { SubagentHold } from "@opencode/core/session/subagent-hold"
 import { toSessionError } from "@opencode/core/session/to-session-error"
+import type { Goal } from "@opencode/schema/goal"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Session as SessionSchema } from "@opencode/schema/session"
 import { Model } from "@opencode/schema/model"
@@ -216,7 +217,7 @@ export interface PromptInterface {
   /** What a command would send to the session, run in the current directory. Sends and changes nothing. */
   readonly expandCommand: (input: {
     readonly sessionID: SessionSchema.ID
-    readonly command: Extract<ArenaCommand, { kind: "command" }>
+    readonly command: Exclude<ArenaCommand, { kind: "compact" }>
     readonly goalRounds?: number
   }) => Effect.Effect<CommandExpansion, Error>
   /** Compacts the session at its next step boundary. `wait` returns when it ended, and fails if it failed. */
@@ -230,8 +231,13 @@ export interface PromptInterface {
   readonly endGoal: (sessionID: SessionSchema.ID, reason: string) => Effect.Effect<void, Error>
   /** Continues a goal that `endGoal` or a restart cut off. */
   readonly rearmGoal: (sessionID: SessionSchema.ID) => Effect.Effect<void, Error>
-  /** Removes the goal if it is still this one. */
-  readonly dropGoal: (sessionID: SessionSchema.ID, goalID: string) => Effect.Effect<void, Error>
+  readonly goal: (sessionID: SessionSchema.ID) => Effect.Effect<Goal.State | undefined, Error>
+  /** Puts back the goal the session had before this one, if this one is still current. */
+  readonly restoreGoal: (
+    sessionID: SessionSchema.ID,
+    goalID: string,
+    previous: Goal.State | undefined,
+  ) => Effect.Effect<void, Error>
 }
 
 export class SessionPrompt extends Context.Service<SessionPrompt, PromptInterface>()(
@@ -1133,7 +1139,9 @@ const promptLayer: Layer.Layer<
       holdGoal: (sessionID) => GoalHold.hold(sessionID),
       endGoal: (sessionID, reason) => normalizeError(ArenaGoal.end(kv, sessionID, reason)),
       rearmGoal: (sessionID) => normalizeError(ArenaGoal.rearm(kv, sessionID)),
-      dropGoal: (sessionID, goalID) => normalizeError(ArenaGoal.drop(kv, sessionID, goalID)),
+      goal: (sessionID) => normalizeError(ArenaGoal.read(kv, sessionID)),
+      restoreGoal: (sessionID, goalID, previous) =>
+        normalizeError(ArenaGoal.restore(kv, sessionID, goalID, previous)),
     })
   }),
 )
