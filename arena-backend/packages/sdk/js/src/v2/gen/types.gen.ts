@@ -7836,6 +7836,8 @@ export type ArenaSessionResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -8199,6 +8201,8 @@ export type ArenaSingleAgentVoteResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -8558,6 +8562,8 @@ export type ArenaSessionArchiveResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -8917,6 +8923,8 @@ export type ArenaSnapshotResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -9276,6 +9284,8 @@ export type ArenaTurnResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -9745,6 +9755,8 @@ export type ArenaTurnInspectResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -10219,6 +10231,8 @@ export type ArenaRunPermissionReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -10578,6 +10592,8 @@ export type ArenaRunQuestionReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -10937,6 +10953,8 @@ export type ArenaRunQuestionRejectResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11298,6 +11316,8 @@ export type ArenaTurnStartResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11659,6 +11679,8 @@ export type ArenaTurnReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11853,9 +11875,14 @@ export type ArenaTurnReplyResponses = {
 export type ArenaTurnReplyResponse = ArenaTurnReplyResponses[keyof ArenaTurnReplyResponses]
 
 export type ArenaTurnVoteData = {
-  body?: {
+  body: {
     vote: "a" | "b" | "tie"
     participantID?: string
+    context?: {
+      revision: number
+      early: boolean
+    }
+    acceptFailed?: boolean
     token?: string
   }
   path: {
@@ -12021,6 +12048,8 @@ export type ArenaTurnVoteResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -12416,6 +12445,8 @@ export type ArenaTurnResolutionRetryResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -12775,6 +12806,8 @@ export type ArenaTurnComparisonRetryResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -13134,6 +13167,8 @@ export type ArenaTurnStopResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -13328,8 +13363,11 @@ export type ArenaTurnStopResponses = {
 export type ArenaTurnStopResponse = ArenaTurnStopResponses[keyof ArenaTurnStopResponses]
 
 export type ArenaTurnStopResolveData = {
-  body?: {
+  body: {
     resolution: "discard" | "apply_a" | "apply_b"
+    revision: number
+    discardReason?: "both_wrong" | "changed_mind" | "other"
+    token?: string
   }
   path: {
     turnID: string
@@ -13494,6 +13532,8 @@ export type ArenaTurnStopResolveResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { defaultPool } from "@agent-duel/arena-service/default-pool"
+import { defaultPool, mediumModel } from "@agent-duel/arena-service/default-pool"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
-import { createBattleAssignments, resolveAssignments } from "@/arena/assignment-client"
+import { createBattleAssignments, invalidateBattleDecision, resolveAssignments } from "@/arena/assignment-client"
 import { createArenaBackend } from "@/arena/backend"
 import { hashArenaControlToken, setArenaCredentials } from "@/arena/credentials"
 import { backend, closeStore, contestantFetch, registry, store } from "@/arena/runtime"
@@ -38,12 +38,12 @@ function fakeNetwork() {
     })
     if (request.url === "https://openrouter.ai/api/v1/models/user") {
       return Response.json({
-        data: defaultPool.map((profile) => ({
+        data: [...defaultPool, mediumModel].map((profile) => ({
           canonical_slug: profile.canonicalSlug,
           context_length: profile.contextWindow,
           architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
           supported_parameters: ["tools", "tool_choice", "reasoning", "reasoning_effort"],
-          reasoning: { supported_efforts: ["high"] },
+          reasoning: { supported_efforts: ["high", "xhigh"] },
         })),
       })
     }
@@ -63,6 +63,35 @@ function fakeNetwork() {
 }
 
 describe("Arena backend", () => {
+  test("BYOK invalidates a delayed decision exactly once per epoch in SQLite", async () => {
+    await using directory = await tmpdir()
+    process.env.PASEO_HOME = directory.path
+    fakeNetwork()
+    setArenaCredentials({
+      mode: "byok",
+      openRouterApiKey: "sk-or-v1-user-key",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    })
+    const id = "turn-invalidate"
+    const { a, b } = await createBattleAssignments(id)
+    const pair = [a.assignmentID, b.assignmentID] as const
+    expect(await invalidateBattleDecision(id, [a.assignmentID, "other"], 0).catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena assignment was not found"),
+    )
+    expect((await invalidateBattleDecision(id, pair, 0)).decisionEpoch).toBe(1)
+    expect((await invalidateBattleDecision(id, pair, 0)).decisionEpoch).toBe(1)
+    expect(await resolveAssignments("battle", id, "discard").catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena decision has expired"),
+    )
+    expect((await invalidateBattleDecision(id, pair, 1)).decisionEpoch).toBe(2)
+    expect(await resolveAssignments("battle", id, "select:a", undefined, 1).catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena decision has expired"),
+    )
+    expect((await resolveAssignments("battle", id, "select:b", undefined, 2)).decision).toBe("select:b")
+    expect((await invalidateBattleDecision(id, pair, 2)).decided).toBe(true)
+    expect((await resolveAssignments("battle", id, "discard")).decision).toBe("select:b")
+  })
+
   test("BYOK credentials answer assignments and contestant calls in process from the local SQLite store", async () => {
     await using directory = await tmpdir()
     process.env.PASEO_HOME = directory.path

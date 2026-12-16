@@ -122,8 +122,11 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
 }
 
 describe("ArenaDecisionPill", () => {
+  const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
+
   afterEach(() => {
     cleanup();
+    testMocks.hostedUrl = null;
     vi.clearAllMocks();
   });
 
@@ -332,8 +335,49 @@ describe("ArenaDecisionPill", () => {
     });
   });
 
+  function hostedSubmit(view: ReturnType<typeof render>, choice: "a" | "b" | "tie") {
+    const frames = [...view.container.querySelectorAll("iframe")];
+    const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === choice);
+    if (!frame?.contentWindow) throw new Error(`No hosted button for ${choice}`);
+    const source = frame.contentWindow;
+    return (token: string) => {
+      const data = { channel: "agent-duel-hosted-button", type: "submit", token };
+      fireEvent(window, new MessageEvent("message", { source, data }));
+    };
+  }
+
+  it.each(["a", "b", "tie"] as const)(
+    "ignores a delayed hosted %s vote after a follow-up",
+    (choice) => {
+      testMocks.hostedUrl = hostedUrl;
+      const results = (decisionRevision: number) => (
+        <ArenaDecisionPill
+          serverId="server"
+          agentId="agent"
+          snapshot={awaitingVote([run({}), run({ id: "run-b", side: "b" })], {
+            canTie: true,
+            canDiscardBattle: false,
+            decisionRevision,
+          })}
+          onHeightChange={noop}
+        />
+      );
+      const view = render(results(0));
+      const submit = hostedSubmit(view, choice);
+      // A window that missed the running state can go straight from one ballot to the next.
+      view.rerender(results(1));
+      submit("old");
+      expect(testMocks.actions.choose).not.toHaveBeenCalled();
+      expect(testMocks.actions.tie).not.toHaveBeenCalled();
+
+      hostedSubmit(view, choice)("current");
+      if (choice === "tie")
+        expect(testMocks.actions.tie).toHaveBeenCalledExactlyOnceWith("current");
+      else expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith(choice, "current");
+    },
+  );
+
   describe("after a stop", () => {
-    const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
     const stopped = (a: ArenaRun) =>
       awaitingVote([a, run({ id: "run-b", side: "b", runState: "stopped" })], {
         state: "awaiting_stop_resolution",
@@ -349,22 +393,10 @@ describe("ArenaDecisionPill", () => {
       />
     );
 
-    afterEach(() => {
-      testMocks.hostedUrl = null;
-    });
-
     function framedChoices(view: ReturnType<typeof render>) {
       return [...view.container.querySelectorAll("iframe")].map((frame) =>
         new URL(frame.src).searchParams.get("choice"),
       );
-    }
-
-    function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
-      const frames = [...view.container.querySelectorAll("iframe")];
-      const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
-      if (!frame) throw new Error(`Side ${side} has no hosted button`);
-      const data = { channel: "agent-duel-hosted-button", type: "submit", token };
-      fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
     }
 
     it("lays the hosted buttons over both sides' Choose, as at the vote, and none over Discard", () => {
@@ -382,14 +414,14 @@ describe("ArenaDecisionPill", () => {
     it("keeps a side with the hosted button's token, as at the vote", () => {
       testMocks.hostedUrl = hostedUrl;
       const view = render(pill(run({ runState: "stopped" })));
-      submit(view, "b", "token-b");
+      hostedSubmit(view, "b")("token-b");
       expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_b", "token-b");
     });
 
     it("accepts a failed side with the hosted button's token", () => {
       testMocks.hostedUrl = hostedUrl;
       const view = render(pill({ ...failed("a"), applicable: true }));
-      submit(view, "a", "token-a");
+      hostedSubmit(view, "a")("token-a");
       expect(testMocks.actions.acceptStoppedFailed).toHaveBeenCalledExactlyOnceWith("a", "token-a");
       expect(testMocks.actions.resolveStop).not.toHaveBeenCalled();
     });

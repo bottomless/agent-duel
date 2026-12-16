@@ -522,7 +522,13 @@ export function ArenaDecisionPill({
       ) : (
         <>
           <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
+          {/* A hosted button can finish a click after a reply or Retry replaced the results. */}
+          <DecisionRow
+            key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
+            phase={phase}
+            actions={actions}
+            hostedUrl={hostedUrl}
+          />
         </>
       )}
     </View>

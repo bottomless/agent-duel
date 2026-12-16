@@ -502,7 +502,10 @@ export const ptBR: TranslationResources = {
       "Isso descarta o trabalho do agente vencedor desta batalha. Seu espaço de trabalho fica como está.",
     discardBattleTitle: "Descartar esta batalha?",
     discardBattleHelp:
-      "O trabalho dos dois agentes neste turno será descartado. Seu histórico anterior e projeto ficam inalterados.",
+      "Descarte o trabalho dos dois agentes neste turno. Se uma escolha já foi aceita, o resultado será aplicado ao projeto.",
+    retryDiscard: "Batalha descartada. Tente novamente para concluir a limpeza.",
+    retryChoice: "Tente novamente para verificar se sua escolha foi salva.",
+    earlierChoice: "Uma escolha anterior já foi aceita. O resultado de {{side}} será mantido.",
     discardBattle: "Descartar batalha",
     acceptSide: "Aceitar {{side}}",
     acceptedFailedNote: "(falhou, aceito)",

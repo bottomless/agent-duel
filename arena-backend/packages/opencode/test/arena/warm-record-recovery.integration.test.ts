@@ -223,7 +223,7 @@ test("clears the discarded battle's warm record still pending, without waiting f
     const discarded = await arenaRequest(inProject(`/arena/turns/${turnID}/stop-resolution`, chat.root), {
       method: "POST",
       headers,
-      body: JSON.stringify({ resolution: "discard" }),
+      body: JSON.stringify({ resolution: "discard", revision: 0 }),
     })
     expect(discarded.status).toBe(200)
     expect((await chat.store.turn(turnID!))?.state).toBe("discarded")
