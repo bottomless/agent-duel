@@ -1,5 +1,5 @@
 import type { AgentProvider, AgentTimelineItem } from "../agent-sdk-types.js";
-import { limitAgentTimelineItemContent } from "../agent-timeline-content.js";
+import { limitInlineAgentTimelineItemContent } from "../agent-timeline-content.js";
 import { InMemoryAgentTimelineStore } from "../agent-timeline-store.js";
 import type {
   AgentTimelineFetchOptions,
@@ -95,7 +95,7 @@ export class ProviderSubagentStore {
       if (!this.timelines.has(key)) {
         this.timelines.initialize(key);
       }
-      const row = this.timelines.append(key, limitAgentTimelineItemContent(event.item), {
+      const row = this.timelines.append(key, limitInlineAgentTimelineItemContent(event.item), {
         timestamp: event.timestamp,
       });
       return {

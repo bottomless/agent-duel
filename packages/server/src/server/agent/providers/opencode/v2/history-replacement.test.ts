@@ -5,6 +5,7 @@ import type { SessionMessageInfo } from "@opencode/client";
 import { expect, onTestFinished, test } from "vitest";
 import { ArenaSnapshotSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import { createTestLogger } from "../../../../../test-utils/test-logger.js";
+import { findHistoryImage } from "../../../../arena/history-images.js";
 import { AgentManager } from "../../../agent-manager.js";
 import { wrapSessionProvider } from "../../../provider-registry.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
@@ -337,7 +338,12 @@ test.each(["rewind", "vote"] as const)(
     const first = turn("first", "RED", 1_000);
     const prompt = first[0];
     if (prompt.type !== "user") throw new Error("Expected a user fixture");
-    prompt.files = [{ data: png, mime: "image/png", source: { type: "inline" } }];
+    // A full-window screenshot is far over the 256 KiB row budget.
+    const screenshot = "A".repeat(1024 * 1024);
+    prompt.files = [
+      { data: png, mime: "image/png", source: { type: "inline" } },
+      { data: screenshot, mime: "image/png", source: { type: "inline" } },
+    ];
     const { harness, manager, agent } = await fixture(first);
     harness.history.push(...turn("second", "BLUE", 2_000));
     if (rebuild === "rewind") {
@@ -377,7 +383,15 @@ test.each(["rewind", "vote"] as const)(
       type: "user_message",
       messageId: "first-prompt",
       text: "Say RED",
-      images: [{ mimeType: "image/png", data: png }],
+      images: [
+        { mimeType: "image/png", data: png },
+        { mimeType: "image/png", data: screenshot },
+      ],
+    });
+    // What `agent.timeline.get_image` answers a window that shows the screenshot.
+    expect(findHistoryImage(manager.getTimeline(agent.id), "first-prompt", 1)).toEqual({
+      mimeType: "image/png",
+      data: screenshot,
     });
   },
 );

@@ -2,7 +2,10 @@ import { AgentTimelineItemPayloadSchema } from "@getpaseo/protocol/messages";
 import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
-import { limitAgentTimelineItemContent } from "./agent-timeline-content.js";
+import {
+  limitAgentTimelineItemContent,
+  limitInlineAgentTimelineItemContent,
+} from "./agent-timeline-content.js";
 
 function serializedBytes(item: AgentTimelineItem): number {
   return Buffer.byteLength(JSON.stringify(item), "utf8");
@@ -72,11 +75,18 @@ describe("agent timeline content", () => {
     });
   });
 
-  test("leaves a message's images that do not fit out whole, last first, instead of cutting them", () => {
+  test("leaves the inline images that do not fit out whole, last first, instead of cutting them", () => {
     const first = { mimeType: "image/png", data: "A".repeat(100 * 1024) };
     const second = { mimeType: "image/png", data: "B".repeat(200 * 1024) };
     expect(
       limitAgentTimelineItemContent({
+        type: "user_message",
+        text: "two screenshots",
+        images: [first, second],
+      }),
+    ).toEqual({ type: "user_message", text: "two screenshots", images: [first] });
+    expect(
+      limitInlineAgentTimelineItemContent({
         type: "user_message",
         text: "two screenshots",
         messageId: "message",
@@ -95,6 +105,50 @@ describe("agent timeline content", () => {
         images: [{ mimeType: "image/png", data: "C".repeat(400 * 1024) }],
       }),
     ).toEqual({ type: "user_message", text: "one screenshot" });
+  });
+
+  test("keeps the images of a message with an id whole, since windows fetch them by reference", () => {
+    const screenshot = { mimeType: "image/png", data: "A".repeat(1024 * 1024) };
+    const item: AgentTimelineItem = {
+      type: "user_message",
+      text: "one screenshot",
+      messageId: "message",
+      images: [screenshot],
+    };
+    expect(limitAgentTimelineItemContent(item)).toBe(item);
+
+    const long = limitAgentTimelineItemContent({ ...item, text: "t".repeat(300 * 1024) });
+    if (long.type !== "user_message") throw new Error("shape");
+    expect(long.images).toEqual([screenshot]);
+    expect(long.text).toMatch(/^t+…\[truncated /);
+  });
+
+  test("leaves out referenced images whole from the first one over 5 MiB or past 20 MiB", () => {
+    const small = { mimeType: "image/png", data: "A".repeat(1024) };
+    const huge = { mimeType: "image/png", data: "B".repeat(5 * 1024 * 1024 + 1) };
+    expect(
+      limitAgentTimelineItemContent({
+        type: "user_message",
+        text: "too big",
+        messageId: "message",
+        images: [huge, small],
+      }),
+    ).toEqual({ type: "user_message", text: "too big", messageId: "message" });
+
+    const big = { mimeType: "image/png", data: "C".repeat(4.5 * 1024 * 1024) };
+    const five = limitAgentTimelineItemContent({
+      type: "user_message",
+      text: "five",
+      messageId: "message",
+      images: [big, big, big, big, big],
+    });
+    expect(five).toEqual({
+      type: "user_message",
+      text: "five",
+      messageId: "message",
+      images: [big, big, big, big],
+    });
+    expect(limitAgentTimelineItemContent(five)).toBe(five);
   });
 
   test("keeps a message's small images whole when only its text is too long", () => {
