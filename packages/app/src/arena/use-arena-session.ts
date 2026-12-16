@@ -249,6 +249,7 @@ export type ArenaTurnAction =
       turnId: string;
       resolution: "discard" | "apply_a" | "apply_b";
       discardReason?: ArenaDiscardReason;
+      discardReasonText?: string;
       token?: string;
     }
   | { kind: "retry_comparison"; turnId: string }
@@ -363,6 +364,7 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.turnId,
         action.resolution,
         action.discardReason,
+        action.discardReasonText,
         action.token,
       );
     case "retry_comparison":

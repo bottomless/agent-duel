@@ -887,6 +887,7 @@ export interface AgentSession {
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
       discardReason?: ArenaDiscardReason,
+      discardReasonText?: string,
       token?: string,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;

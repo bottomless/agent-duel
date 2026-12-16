@@ -6152,6 +6152,7 @@ export class Session {
             msg.turnId,
             msg.resolution,
             msg.discardReason,
+            msg.discardReasonText,
             msg.token,
           );
           this.syncArenaPreviewRoutes(result);

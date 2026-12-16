@@ -4,6 +4,7 @@ import { ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { FormTextInput } from "@/components/ui/form-field";
 import { isWeb } from "@/constants/platform";
 import { useOverlayRegistration, type KeyboardInputEvent } from "@/keyboard";
 import { getOverlayRoot, useGlobalOverlayLayer } from "@/lib/overlay-root";
@@ -122,9 +123,18 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
     (next: string | undefined) => setPicked({ id, choice: next }),
     [id],
   );
+  const [typed, setTyped] = useState<{ id: number; text: string } | null>(null);
+  const freeText = typed?.id === id ? typed.text : "";
+  const handleFreeTextChange = useCallback((next: string) => setTyped({ id, text: next }), [id]);
+  const showFreeText = Boolean(
+    request.choices?.freeTextOptionId && choice === request.choices.freeTextOptionId,
+  );
 
   const cancel = useCallback(() => answerConfirmDialog(id, false), [id]);
-  const confirm = useCallback(() => answerConfirmDialog(id, true, choice), [choice, id]);
+  const confirm = useCallback(
+    () => answerConfirmDialog(id, true, choice, showFreeText ? freeText : undefined),
+    [choice, freeText, id, showFreeText],
+  );
   const handleKeyDown = useCallback(
     (event: KeyboardInputEvent) => {
       if (event.key !== "Escape") return false;
@@ -187,6 +197,18 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
                 choices={request.choices}
                 selected={choice}
                 onChange={handleChoiceChange}
+              />
+            ) : null}
+            {showFreeText ? (
+              <FormTextInput
+                resetKey={id}
+                initialValue={freeText}
+                placeholder={request.choices?.freeTextPlaceholder}
+                maxLength={request.choices?.freeTextMaxLength}
+                onChangeText={handleFreeTextChange}
+                size="sm"
+                style={styles.freeText}
+                testID="confirm-dialog-free-text"
               />
             ) : null}
           </View>
@@ -268,6 +290,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: "row",
     flexWrap: "wrap",
     gap: theme.spacing[1.5],
+  },
+  freeText: {
+    marginTop: theme.spacing[1.5],
   },
   message: {
     color: theme.colors.foregroundMuted,

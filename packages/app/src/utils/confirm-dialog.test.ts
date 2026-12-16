@@ -47,6 +47,35 @@ describe("confirmDialog", () => {
     await expect(cancelled).resolves.toEqual({ confirmed: false });
   });
 
+  it("carries free text along only when the user confirms with some", async () => {
+    mountHost();
+    const choices = {
+      label: "Why?",
+      options: [{ id: "other", label: "Other" }],
+      freeTextOptionId: "other",
+    };
+
+    const withText = confirmDialogWithChoice({ title: "Discard?", message: "Gone.", choices });
+    answerConfirmDialog(activeRequest()!.id, true, "other", "Realized the goal was wrong");
+    await expect(withText).resolves.toEqual({
+      confirmed: true,
+      choice: "other",
+      text: "Realized the goal was wrong",
+    });
+
+    const emptyText = confirmDialogWithChoice({ title: "Discard?", message: "Gone.", choices });
+    answerConfirmDialog(activeRequest()!.id, true, "other", "");
+    await expect(emptyText).resolves.toEqual({ confirmed: true, choice: "other" });
+
+    const cancelledWithText = confirmDialogWithChoice({
+      title: "Discard?",
+      message: "Gone.",
+      choices,
+    });
+    answerConfirmDialog(activeRequest()!.id, false, "other", "ignored on cancel");
+    await expect(cancelledWithText).resolves.toEqual({ confirmed: false });
+  });
+
   it("shows the request and resolves with the user's answer", async () => {
     mountHost();
     const answer = confirmDialog({

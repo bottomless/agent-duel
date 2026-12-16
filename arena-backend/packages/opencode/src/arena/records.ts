@@ -455,6 +455,8 @@ export type TurnDocument = {
   discardStage?: DiscardStage
   /** Set when the voter gave a reason for the discard, which is optional. */
   discardReason?: DiscardReason
+  /** Free text that only accompanies `discardReason: "other"`. */
+  discardReasonText?: string
   voteParticipantID?: string
   selectedEarly?: boolean
   unansweredReplies?: { text: string; replyID?: string }[]
@@ -1126,6 +1128,8 @@ export type BattleMetricsDocument = {
   /** A discarded battle's stage; `resolutionKind` reads `stopped` for all of them. */
   readonly discardStage?: DiscardStage
   readonly discardReason?: DiscardReason
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string
   readonly resolutionKind?: string
   readonly selectedEarly: boolean
   /** A steer reaches both contestants, so it belongs to the turn, not a side. */

@@ -3063,6 +3063,7 @@ export class DaemonClient {
     turnId: string,
     resolution: "discard" | "apply_a" | "apply_b",
     discardReason?: ArenaDiscardReason,
+    discardReasonText?: string,
     token?: string,
   ): Promise<ArenaSnapshot> {
     const payload =
@@ -3073,6 +3074,7 @@ export class DaemonClient {
           turnId,
           resolution,
           ...(discardReason ? { discardReason } : {}),
+          ...(discardReasonText ? { discardReasonText } : {}),
           ...(token ? { token } : {}),
         },
         timeout: 120_000,

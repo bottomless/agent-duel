@@ -950,6 +950,8 @@ export const ArenaTurnResolveStopRequestSchema = z.object({
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  /** Free text that only accompanies `discardReason: "other"`; the dialog hides it otherwise. */
+  discardReasonText: z.string().trim().min(1).max(500).optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({

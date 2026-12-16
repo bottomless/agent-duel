@@ -520,6 +520,7 @@ export const fr: TranslationResources = {
     discardReasonBothWrong: "Les deux sont faux",
     discardReasonChangedMind: "J'ai changé d'avis",
     discardReasonOther: "Autre",
+    discardReasonOtherPlaceholder: "Précisez (facultatif)",
     chatTooLarge:
       "Cette bataille est trop volumineuse pour être affichée. Démarrez un nouveau chat pour continuer. Vos modifications de code sont déjà dans votre projet.",
     comparisonTooLarge: "Cette comparaison est trop volumineuse pour être affichée.",

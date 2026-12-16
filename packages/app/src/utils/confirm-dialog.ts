@@ -3,6 +3,10 @@ import { create } from "zustand";
 export interface ConfirmDialogChoices {
   label: string;
   options: readonly { id: string; label: string }[];
+  /** Picking this option id reveals a free-text field; its value rides along as `answer.text`. */
+  freeTextOptionId?: string;
+  freeTextPlaceholder?: string;
+  freeTextMaxLength?: number;
 }
 
 export interface ConfirmDialogInput {
@@ -19,6 +23,8 @@ export interface ConfirmDialogInput {
 export interface ConfirmDialogAnswer {
   confirmed: boolean;
   choice?: string;
+  /** The free-text field's value, trimmed; present only when it held non-empty text. */
+  text?: string;
 }
 
 export interface ConfirmDialogRequest extends ConfirmDialogInput {
@@ -84,13 +90,26 @@ export function confirmDialogWithChoice(
   });
 }
 
-export function answerConfirmDialog(id: number, confirmed: boolean, choice?: string): void {
+export function answerConfirmDialog(
+  id: number,
+  confirmed: boolean,
+  choice?: string,
+  text?: string,
+): void {
   const entry = useConfirmDialogStore.getState().pending.find((item) => item.request.id === id);
   if (!entry) return;
   useConfirmDialogStore.setState((state) => ({
     pending: state.pending.filter((item) => item.request.id !== id),
   }));
-  entry.resolve(confirmed && choice !== undefined ? { confirmed, choice } : { confirmed });
+  if (!confirmed) {
+    entry.resolve({ confirmed });
+    return;
+  }
+  entry.resolve({
+    confirmed,
+    ...(choice !== undefined ? { choice } : {}),
+    ...(text ? { text } : {}),
+  });
 }
 
 /** Returns the unregister function. The last host to leave cancels whatever is still waiting. */

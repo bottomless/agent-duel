@@ -238,10 +238,15 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       ),
     stop: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop`, { method: "POST" }),
-    resolveStop: (turnId, resolution, discardReason, token) =>
+    resolveStop: (turnId, resolution, discardReason, discardReasonText, token) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
         method: "POST",
-        body: { resolution, ...(discardReason ? { discardReason } : {}), token },
+        body: {
+          resolution,
+          ...(discardReason ? { discardReason } : {}),
+          ...(discardReasonText ? { discardReasonText } : {}),
+          token,
+        },
       }),
     retryComparison: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, { method: "POST" }),

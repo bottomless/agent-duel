@@ -1401,6 +1401,8 @@ export class Store {
     readonly acceptedFailedSide?: Side
     readonly discardStage?: DiscardStage
     readonly discardReason?: DiscardReason
+    /** Free text that only accompanies `discardReason: "other"`. */
+    readonly discardReasonText?: string
     readonly participantID?: string
     readonly appliedSide?: Side
     /** Left out for a discard that names nobody (`identitiesRevealed`). */
@@ -1427,6 +1429,7 @@ export class Store {
           ...(input.acceptedFailedSide ? { acceptedFailedSide: input.acceptedFailedSide } : {}),
           ...(input.discardStage ? { discardStage: input.discardStage } : {}),
           ...(input.discardReason ? { discardReason: input.discardReason } : {}),
+          ...(input.discardReasonText ? { discardReasonText: input.discardReasonText } : {}),
           ...(input.participantID ? { voteParticipantID: input.participantID } : {}),
           ...(input.resolution.kind === "vote" ? { selectedEarly: false } : {}),
           ...(input.resolution.kind === "vote"

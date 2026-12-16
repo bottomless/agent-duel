@@ -477,6 +477,7 @@ export const zhCN: TranslationResources = {
     discardReasonBothWrong: "都不对",
     discardReasonChangedMind: "改变主意了",
     discardReasonOther: "其他",
+    discardReasonOtherPlaceholder: "补充说明（可选）",
     chatTooLarge: "此对战过大，无法显示。请开始新聊天以继续。代码更改已保存在项目中。",
     comparisonTooLarge: "此比较过大，无法显示。",
     itemTooLarge: "此项过大，无法显示。",

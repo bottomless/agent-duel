@@ -1552,6 +1552,8 @@ export interface Interface {
     turnID: string,
     resolution: StopResolution,
     discardReason?: DiscardReason,
+    /** Free text that only accompanies `discardReason: "other"`. */
+    discardReasonText?: string,
     token?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
 }
@@ -13527,13 +13529,16 @@ export const layer: Layer.Layer<
       id: string,
       selected: StopResolution,
       discardReason?: DiscardReason,
+      discardReasonText?: string,
       token?: string,
     ) {
       if (selected !== "discard") {
-        return yield* resolveStopNow(id, selected, undefined, undefined, submittedVote(token))
+        return yield* resolveStopNow(id, selected, undefined, undefined, undefined, submittedVote(token))
       }
       const request: DiscardRequest = { state: "open" }
-      const fiber = yield* resolveStopNow(id, selected, discardReason, request).pipe(Effect.forkIn(scope))
+      const fiber = yield* resolveStopNow(id, selected, discardReason, discardReasonText, request).pipe(
+        Effect.forkIn(scope),
+      )
       // One synchronous step with the check in `recordDiscard`, so the request cannot give up on a
       // discard whose write has gone out, and no write goes out once it has given up.
       const giveUp: Effect.Effect<boolean> = Effect.suspend(() => {
@@ -13567,6 +13572,7 @@ export const layer: Layer.Layer<
       id: string,
       selected: StopResolution,
       discardReason?: DiscardReason,
+      discardReasonText?: string,
       request?: DiscardRequest,
       castVote?: CastVote,
     ) {
@@ -13587,7 +13593,7 @@ export const layer: Layer.Layer<
         return yield* promote(store, turn, side, resolved, undefined, undefined, undefined, castVote)
       }
 
-      yield* discardCommitted(store, turn._id, undefined, discardReason, request)
+      yield* discardCommitted(store, turn._id, undefined, discardReason, discardReasonText, request)
       return yield* respond(store, turn.chatID)
     })
 
@@ -13604,6 +13610,7 @@ export const layer: Layer.Layer<
       reveal: boolean,
       discardStage: DiscardStage,
       discardReason?: DiscardReason,
+      discardReasonText?: string,
       request?: DiscardRequest,
     ) =>
       promise(() => {
@@ -13616,6 +13623,7 @@ export const layer: Layer.Layer<
           expectedState,
           discardStage,
           ...(discardReason ? { discardReason } : {}),
+          ...(discardReasonText ? { discardReasonText } : {}),
           at: new Date(),
         })
         if (request) {
@@ -13777,14 +13785,20 @@ export const layer: Layer.Layer<
       turnID: string,
       committed: Awaited<ReturnType<typeof resolvedPlacement>> | undefined,
       discardReason?: DiscardReason,
+      discardReasonText?: string,
       request?: DiscardRequest,
-    ) => holdingDiscard(turnID, discardCommittedLoop(store, turnID, committed, discardReason, request)).pipe(limitGit)
+    ) =>
+      holdingDiscard(
+        turnID,
+        discardCommittedLoop(store, turnID, committed, discardReason, discardReasonText, request),
+      ).pipe(limitGit)
 
     const discardCommittedLoop = Effect.fn("Arena.discardCommitted")(function* (
       store: Store,
       turnID: string,
       committed: Awaited<ReturnType<typeof resolvedPlacement>> | undefined,
       discardReason?: DiscardReason,
+      discardReasonText?: string,
       request?: DiscardRequest,
     ) {
       let revealed = committed
@@ -13825,6 +13839,7 @@ export const layer: Layer.Layer<
                   reveal,
                   "stop",
                   discardReason,
+                  discardReasonText,
                   request,
                 )
                 if (!recorded.recorded) return { kind: "retry" as const }
@@ -13866,6 +13881,7 @@ export const layer: Layer.Layer<
             reveal,
             stage,
             discardReason,
+            discardReasonText,
             request,
           )
           if (recorded.recorded) {
@@ -14292,8 +14308,8 @@ export const layer: Layer.Layer<
       retryResolution,
       retryComparison,
       stop: (turnID) => stop(turnID).pipe(Effect.mapError(error)),
-      resolveStop: (turnID, resolution, discardReason, token) =>
-        resolveStop(turnID, resolution, discardReason, token).pipe(Effect.mapError(error)),
+      resolveStop: (turnID, resolution, discardReason, discardReasonText, token) =>
+        resolveStop(turnID, resolution, discardReason, discardReasonText, token).pipe(Effect.mapError(error)),
     })
   }),
 )

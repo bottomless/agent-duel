@@ -504,6 +504,7 @@ export const ja: TranslationResources = {
     discardReasonBothWrong: "どちらも誤り",
     discardReasonChangedMind: "気が変わった",
     discardReasonOther: "その他",
+    discardReasonOtherPlaceholder: "詳しく（任意）",
     chatTooLarge:
       "バトルが大きすぎて表示できません。新しいチャットを開始してください。コードの変更は既にプロジェクトにあります。",
     comparisonTooLarge: "比較が大きすぎて表示できません。",

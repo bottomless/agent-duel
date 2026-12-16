@@ -510,6 +510,7 @@ export const ptBR: TranslationResources = {
     discardReasonBothWrong: "Ambos errados",
     discardReasonChangedMind: "Mudei de ideia",
     discardReasonOther: "Outro",
+    discardReasonOtherPlaceholder: "Conte mais (opcional)",
     chatTooLarge:
       "Esta batalha é grande demais para exibir. Inicie outro chat para continuar. Suas alterações de código já estão no projeto.",
     comparisonTooLarge: "Esta comparação é grande demais para exibir.",
