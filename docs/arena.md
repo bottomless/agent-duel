@@ -621,9 +621,15 @@ a group, drawn with the stack icon. Changing the view keeps both panes mounted, 
 the active battle open and its threads height-limited so the prompt and composer remain
 reachable. The card has no link back to the history: the conversation is right above it.
 
-Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
-battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
-finish or retry their opening answers even when follow-ups require a vote.
+Hosted pre-vote replies have two seven-day allowances across the account’s battles: one for replies
+to A or B alone, and a larger one for replies to both, which keep the battle a comparison. Each
+reply's model calls carry `x-arena-follow-up-target` (`one` or `both`) so the control plane charges
+the right one; older desktops send no target and count as `one`. Each allowance refuses only its own
+target: the turn keeps the refused target in `followUpTargetLimit`, its segments in the target control
+go disabled, and the notice names the target that still takes replies. Once both are refused the turn
+gets `spendingLimit` and every reply waits for the vote. Each battle also has its own limit on
+pre-vote follow-up spend. Both contestants can finish or retry their opening answers even when
+follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Checking the allowance when voting
 opens, or reopening a finished battle, shows only this notice. Show the dialog when the user tries
 to send a blocked reply, or once voting opens if the allowance cut off a reply they sent here. An immediate refusal keeps the reply in the composer. If the selected

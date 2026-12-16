@@ -577,7 +577,10 @@ async function treeBytes(root: string, limit: number) {
         if (total > limit) return
         const path = join(directory, entry.name)
         if (entry.isDirectory()) return walk(path)
-        if (entry.isFile()) total += Number((await lstat(path).catch(() => undefined))?.size ?? 0)
+        if (!entry.isFile()) return
+        // Read the shared total only after lstat resolves so concurrent files cannot overwrite each other's sizes.
+        const stats = await lstat(path).catch(() => undefined)
+        if (stats) total += stats.size
       }),
     )
   }

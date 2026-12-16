@@ -321,6 +321,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
 export function project(snapshot: BattleSnapshot) {
   const turn = snapshot.turn
   const spendingLimit = turn && confirmedBattleLimit(turn)
+  const followUpTargetLimit = !spendingLimit ? turn?.followUpTargetLimit : undefined
   const revealed = identitiesRevealed(turn?.resolution)
   const byok = arenaCredentials()?.mode === "byok"
   // Progress is stored on the turn, so it can hold a step name from an older or newer build. The
@@ -412,6 +413,7 @@ export function project(snapshot: BattleSnapshot) {
               ? { unansweredReplies: turn.unansweredReplies }
               : {}),
             ...(spendingLimit ? { spendingLimit } : {}),
+            ...(followUpTargetLimit ? { followUpTargetLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
               ? {
