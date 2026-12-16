@@ -509,12 +509,6 @@ export const fr: TranslationResources = {
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
-    voteOptions: "Options de vote pour {{side}}",
-    chooseAndPushShort: "Choisir {{side}} et pousser",
-    chooseAndPush: "Choisir {{side}} et pousser vers origin/{{branch}}",
-    winnerPublished: "Modifications poussées vers origin/{{branch}}",
-    winnerPushFailed:
-      "Résultat enregistré localement. Vérifiez origin/{{branch}} avant de réessayer.",
     acceptFailedTitle: "Accepter le travail échoué de l'agent {{side}} ?",
     acceptFailedHelp:
       "L'agent {{side}} a échoué avant de terminer, son travail peut donc être partiel. Ses fichiers et sa conversation rejoignent l'historique de ce chat, et le travail de l'autre agent est abandonné. Cela ne compte pas comme un vote.",

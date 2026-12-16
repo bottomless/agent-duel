@@ -269,7 +269,6 @@ export type ArenaReviewAnswer = z.infer<typeof ArenaReviewAnswerSchema>;
 
 const ArenaGitApplicationSchema = z
   .object({
-    push: z.object({ branch: z.string(), state: z.enum(["published", "failed"]) }).optional(),
     // `review` alone describes work not yet done: the promotion stopped before writing anything,
     // and `review.items` are the questions it needs answered first.
     state: z.enum([
@@ -403,7 +402,6 @@ export const ArenaRunSchema = z
       .passthrough()
       .optional(),
     finalCommit: z.string().optional(),
-    pushChoice: z.object({ branch: z.string(), id: z.string() }).optional(),
     finalTree: z.string().optional(),
     permanentRef: z.string().optional(),
     selectable: z.boolean(),
@@ -920,7 +918,6 @@ export const ArenaTurnVoteRequestSchema = z.object({
   turnId: z.string(),
   vote: ArenaVoteSchema,
   acceptFailed: z.boolean().optional(),
-  pushChoiceId: z.string().optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnVoteResponseSchema = z.object({

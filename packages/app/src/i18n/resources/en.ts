@@ -489,11 +489,6 @@ export const en = {
     discardBattle: "Discard battle",
     acceptSide: "Accept {{side}}",
     acceptedFailedNote: "(failed, accepted)",
-    voteOptions: "Vote options for {{side}}",
-    chooseAndPushShort: "Choose {{side}} & push",
-    chooseAndPush: "Choose {{side}} and push to origin/{{branch}}",
-    winnerPublished: "Pushed to origin/{{branch}}",
-    winnerPushFailed: "Winner saved locally. Check origin/{{branch}} before retrying the push.",
     acceptFailedTitle: "Accept Agent {{side}}'s failed work?",
     acceptFailedHelp:
       "Agent {{side}} failed before it finished, so its work can be partial. Its files and conversation become this chat's history, and the other agent's work is discarded. This does not count as a vote.",

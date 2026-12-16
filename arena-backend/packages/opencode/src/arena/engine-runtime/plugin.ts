@@ -21,7 +21,6 @@ import { reasoningContext } from "../reasoning"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
-import { contestantGitEnvironment } from "../winner-push"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
@@ -687,13 +686,7 @@ function install(context: Context, options: InstalledOptions) {
         // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
         // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
         Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
-        if (assignment?.telemetry) {
-          event.outputDirectory = tmpDirectory(owner)
-          const gitEnv = yield* Effect.tryPromise(() =>
-            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env.PATH),
-          ).pipe(Effect.orElseSucceed(() => ({})))
-          Object.assign(event.env, gitEnv)
-        }
+        if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()
         yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))

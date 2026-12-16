@@ -493,12 +493,6 @@ export const ja: TranslationResources = {
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
-    voteOptions: "{{side}} の投票オプション",
-    chooseAndPushShort: "{{side}} を選んでプッシュ",
-    chooseAndPush: "{{side}} を選んで origin/{{branch}} にプッシュ",
-    winnerPublished: "origin/{{branch}} にプッシュしました",
-    winnerPushFailed:
-      "勝者の変更をローカルに保存しました。再度プッシュする前に origin/{{branch}} を確認してください。",
     acceptFailedTitle: "エージェント {{side}} の失敗した作業を受け入れますか？",
     acceptFailedHelp:
       "エージェント {{side}} は完了前に失敗したため、作業が不完全な可能性があります。そのファイルと会話がこのチャットの履歴になり、もう一方のエージェントの作業は破棄されます。これは投票として数えられません。",

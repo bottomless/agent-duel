@@ -217,14 +217,13 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       }),
     retryBattle: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry`, { method: "POST" }),
-    vote: (turnId, vote: ArenaVote, participantID, acceptFailed, token, pushChoiceId) =>
+    vote: (turnId, vote: ArenaVote, participantID, acceptFailed, token) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
         method: "POST",
         body: {
           vote,
           participantID,
           ...(acceptFailed ? { acceptFailed } : {}),
-          ...(pushChoiceId ? { pushChoiceId } : {}),
           token,
         },
       }),

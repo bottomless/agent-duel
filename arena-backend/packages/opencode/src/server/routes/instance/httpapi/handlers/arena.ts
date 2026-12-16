@@ -148,7 +148,6 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
             ctx.payload.participantID,
             ctx.payload.acceptFailed,
             ctx.payload.token,
-            ctx.payload.pushChoiceId,
           ),
         ),
       )
