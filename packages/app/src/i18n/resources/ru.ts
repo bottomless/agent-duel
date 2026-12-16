@@ -1630,6 +1630,7 @@ export const ru: TranslationResources = {
           title: "Коммиты",
           countLabel: "Коммитов в рабочем пространстве: {{count}}",
           noneAhead: "Пока нет коммитов, отсутствующих в {{baseRef}}",
+          noneThisTurn: "В этом ходе пока нет коммитов",
           fileDiffEmpty: "Нет изменений для отображения",
           fileDiffError: "Не удалось загрузить дифф файла",
           loading: "Загрузка коммитов…",

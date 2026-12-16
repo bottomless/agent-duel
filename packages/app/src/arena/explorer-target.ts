@@ -5,6 +5,11 @@ import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-sche
 export interface ArenaExplorerTarget {
   side: ArenaSide;
   worktree: string;
+  /**
+   * The commit the turn started from. The worktree carries the developer's branch name and the
+   * contestant commits onto it, so its own base branch is its HEAD: diff against this instead.
+   */
+  baseCommit: string;
 }
 
 const OPTION_ID_PREFIX = "arena-agent:";
@@ -46,13 +51,13 @@ export function arenaExplorerOptionLabel(side: ArenaSide): string {
 export function selectArenaExplorerTargets(
   snapshot: ArenaSnapshot | undefined,
 ): ArenaExplorerTarget[] {
-  const state = snapshot?.turn?.state;
-  if (!snapshot || !state || !WORKTREES_ON_DISK_STATES.has(state)) {
+  const turn = snapshot?.turn;
+  if (!snapshot || !turn || !WORKTREES_ON_DISK_STATES.has(turn.state)) {
     return [];
   }
   return SIDES.flatMap((side) => {
     const worktree = snapshot.runs.find((run) => run.side === side)?.worktree.trim();
-    return worktree ? [{ side, worktree }] : [];
+    return worktree ? [{ side, worktree, baseCommit: turn.baseSHA }] : [];
   });
 }
 
