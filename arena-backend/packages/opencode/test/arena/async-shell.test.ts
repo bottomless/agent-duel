@@ -28,7 +28,9 @@ import {
   closeShellTurn,
   contestantShellInput,
   knownShells,
+  BACKGROUND_WAIT_LIMIT_MS,
   MAX_FOREGROUND_TIMEOUT_MS,
+  RESULT_DELIVERY_GRACE_MS,
   openShellTurn,
   pendingShellsOf,
   shellNotification,
@@ -373,7 +375,7 @@ test("open contestants receive completed output; ordinary sessions keep Core's d
   })
 }, 30_000)
 
-test("a side waits for its running commands and undelivered results, not for a server or a command past the limit", async () => {
+test("a side waits up to an hour for its running commands and briefly for undelivered results, not for a server", async () => {
   const now = 1_000_000_000
   const servers = new Set([3])
   const checked: number[] = []
@@ -391,12 +393,21 @@ test("a side waits for its running commands and undelivered results, not for a s
   expect(await awaited([{ shellID: "sh_done", running: false, started: now - 200_000, pid: 2 }])).toBe(1)
   // A server is kept for Preview, and a command still running after the limit would hold the side forever.
   expect(await awaited([{ shellID: "sh_server", running: true, started: now - 130_000, pid: 3 }])).toBe(0)
-  const hung = { shellID: "sh_hung", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
-  expect(await awaited([hung])).toBe(0)
-  // A result that never arrives stops holding the side at the same limit.
-  expect(await awaited([{ ...hung, shellID: "sh_lost", running: false }])).toBe(0)
+  // A test suite still running past the foreground limit holds the side, up to the background wait limit.
+  const slow = { shellID: "sh_slow", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
+  expect(await awaited([slow])).toBe(1)
+  expect(await awaited([{ ...slow, started: now - BACKGROUND_WAIT_LIMIT_MS + 1 }])).toBe(1)
+  expect(await awaited([{ ...slow, shellID: "sh_hung", started: now - BACKGROUND_WAIT_LIMIT_MS }])).toBe(0)
+  // A command that ran past the foreground limit and just exited holds the side while Core delivers its
+  // result, and a result that never arrives stops holding it a minute after the exit.
+  const exited = { shellID: "sh_exited", running: false, started: now - 30 * 60_000 }
+  expect(await awaited([{ ...exited, completed: now - 1 }])).toBe(1)
+  expect(await awaited([{ ...exited, completed: now - RESULT_DELIVERY_GRACE_MS + 1 }])).toBe(1)
+  expect(await awaited([{ ...exited, completed: now - RESULT_DELIVERY_GRACE_MS }])).toBe(0)
+  // A job stored without its exit time keeps the foreground limit from its start.
+  expect(await awaited([{ shellID: "sh_lost", running: false, started: now - MAX_FOREGROUND_TIMEOUT_MS }])).toBe(0)
   expect(await awaited([{ shellID: "sh_unknown", running: true, started: now - 1_000 }])).toBe(1)
-  expect(checked).toEqual([1, 3])
+  expect(checked).toEqual([1, 3, 4, 4])
 })
 
 test("a job whose shell this engine does not have ran under an engine that died, so no side waits for it", () => {
@@ -413,14 +424,14 @@ test("a job whose shell this engine does not have ran under an engine that died,
   const jobs = [
     job("sh_live", "running"),
     job("sh_dead", "running"),
-    job("sh_done", "completed"),
+    { ...job("sh_done", "completed"), time: { started: 1_000, completed: 2_000 } } as JobInfo.Info,
     // Finished before its engine died, with a result nothing will deliver now.
     job("sh_lost", "completed"),
   ]
   const pending = pendingShellsOf(jobs, [{ id: "sh_live", pid: 42 }], "ses_side", new Set(["sh_live", "sh_done"]))
   expect(pending).toEqual([
     { shellID: "sh_live", running: true, started: 1_000, pid: 42 },
-    { shellID: "sh_done", running: false, started: 1_000 },
+    { shellID: "sh_done", running: false, started: 1_000, completed: 2_000 },
   ])
   // A command that just exited has left the running list but is still known: its result is on its way.
   expect(pendingShellsOf([job("sh_exited", "running")], [], "ses_side", new Set(["sh_exited"]))).toEqual([

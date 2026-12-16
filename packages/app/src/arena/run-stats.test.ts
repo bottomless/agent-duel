@@ -188,6 +188,7 @@ describe("arenaRunStatusLabel", () => {
     const waiting = (message: string) =>
       run({ status: { type: "retry", message, next: NOW }, startedAt: STARTED_AT });
     expect(arenaRunAccountWait(waiting("Waiting for sign-in"))).toBe("sign-in");
+    expect(arenaRunAccountWait(waiting("Waiting for terms acceptance"))).toBe("terms");
     expect(arenaRunAccountWait(waiting("Waiting for network"))).toBe("network");
     expect(arenaRunAccountWait(waiting("Arena contestant is retrying"))).toBeNull();
     expect(

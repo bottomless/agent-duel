@@ -175,6 +175,13 @@ const GIT: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bgit (rebase|reset --hard|checkout -B|branch -D|stash drop)\b/, "rewrote history or branches"],
   [/\bgit (pull|merge)\b(?!-)/, "merged other commits"],
 ]
+/**
+ * Git run in another checkout than the side's own: a worktree or clone it made, often in its temp
+ * folder, to try a merge with open pull requests. Read as the side's own, such a trial merge told
+ * the judge the side's patch held commits it never wrote.
+ */
+const ELSEWHERE =
+  /\bgit (worktree add|clone)\b|(^|[;&|(\n]\s*)(cd|pushd)\s+["']?(\$\{?(TMPDIR|TMP|TEMP)\b|\/tmp\/|\/private\/|\/var\/folders\/)/
 /** A rebase, merge or pull brings commits the side did not write into its base patch. */
 export const BROUGHT_IN = /\bgit (rebase|pull|merge)\b(?!-)(?![^|;&\n]*--(abort|quit|skip)\b)/
 /** A check whose program was missing never checked anything: `python3 ~/lint.py` with no such file. */
@@ -436,6 +443,42 @@ function record(value: unknown): value is Record<string, unknown> {
 }
 
 /**
+ * The developer's last request before this turn and the answer it got, from history both sides
+ * share. A later turn's prompt often only says to go on ("sounds good, do it"), and without the
+ * plan it refers to the judge had no names for the work.
+ */
+export function earlierExchange(
+  messages: readonly unknown[],
+  promptMessageID: string | undefined,
+  hidden: ReadonlySet<string>,
+) {
+  if (!promptMessageID) return undefined
+  const read = blinder(hidden)
+  let request = ""
+  let answer = ""
+  for (const message of messages) {
+    if (!record(message) || !record(message.info) || !Array.isArray(message.parts)) continue
+    if (typeof message.info.id !== "string" || message.info.id >= promptMessageID) continue
+    const role = message.info.role
+    if ((role !== "user" && role !== "assistant") || message.info.system) continue
+    const said = message.parts
+      .flatMap((part) =>
+        record(part) && part.type === "text" && part.synthetic !== true && typeof part.text === "string"
+          ? [part.text]
+          : [],
+      )
+      .join("\n")
+      .trim()
+    if (!said) continue
+    if (role === "user") {
+      request = read(said)
+      answer = ""
+    } else answer = read(said)
+  }
+  return request || answer ? { request, answer } : undefined
+}
+
+/**
  * Text as the judge may read it. The archive is blinded already; a side can still quote what its
  * environment named it, so each contestant's assignment and model become "contestant" anywhere
  * inside a string, not only as a whole value.
@@ -647,7 +690,9 @@ export function activity(
           .map((file) => file.split(/[\\/]/).pop() ?? "")
           .filter((file) => file.length >= 6 && file !== "null")
         if (runs.length > 0) for (const file of files) outputFiles.set(file, runs)
-        const action = GIT.find(([pattern]) => pattern.test(command))?.[1]
+        // A git command that failed to run, or ran in another checkout, did nothing to the side's work.
+        const action =
+          failed || ELSEWHERE.test(command) ? undefined : GIT.find(([pattern]) => pattern.test(command))?.[1]
         if (action) git.push({ action, command: shown })
         if (backgroundID) {
           background.set(

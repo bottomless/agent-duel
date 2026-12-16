@@ -1703,7 +1703,12 @@ no child works, and every result has reached the parent. Join with `prompts.join
 on an idle session pays to answer the last message again.
 
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
-and the engine log, and let the battle reach a decision. Do not show a countdown.
+and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
+any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
+the user's machine or account, which a side's main agent waits out with no limit. Counting it failed
+a side after a child's four hours offline as "background work timed out". A session shows that wait
+only between reconnect attempts, so treat the side as paused until a minute after the wait was last
+seen (`CHILD_WAIT_PAUSE_HOLD_MS`), or the attempts of one outage count.
 
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a
@@ -1766,10 +1771,13 @@ background command its contestant started, as it waits for background child agen
 command's result reaches the contestant, so a build or test that outlives its call is part of the
 answer the user votes on. A command listening on a port is a server: it does not hold the side and
 stays available for Preview under the
-[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). Neither does a
-command started more than the ten-minute foreground limit ago, which a command that never ends, or a
-result that never arrives, would otherwise turn into a side that never ends. Nor does a command that
-died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
+[contestant environment lifetime](#the-canonical-spine-and-contestant-environments). The side stops
+waiting for a command still running an hour after it started, which may never end, and for a finished
+command whose result has not arrived a minute after it exited. That minute counts from the exit, so a
+command that ran past the foreground limit still holds the side while its result is delivered. The model is told it will be resumed
+with the result, and builds and test suites often run past ten minutes, so the running limit is longer
+than the foreground limit. The side does not wait at all for a command
+that died with an earlier engine: Core keeps its job list in the engine database, so after a crash or a
 forced stop (seen on a Windows dev-stack quit and a macOS kill), a resumed side still finds the job,
 running or finished with its result undelivered. Nothing will end it or deliver that result: Core does
 that only in its own restart recovery, which the Arena engine does not run. A job whose shell the
@@ -1853,7 +1861,8 @@ field. Each layer has its own file:
   other providers are idle. So a 429 or 503 from the provider a call went to gets one retry with
   that provider in `provider.ignore`, without Gemini signatures (`arena-service/src/provider-fallback.ts`).
   OpenRouter then holds the session on the provider that answered, so the side's later calls stay on it
-  and off the busy one. The engine's retry path takes any refusal after that.
+  and off the busy one. If OpenRouter reports that the account's data policy excludes every fallback,
+  the engine retries the original route with its usual backoff and retry limit.
   Encrypted reasoning payloads pin routing to the endpoint that produced them, and that endpoint
   may not accept file input. A request with `file` or `input_file` parts goes out with its pins,
   since most endpoints take files and the pins keep the reasoning. If OpenRouter answers
@@ -1982,7 +1991,13 @@ Keep complete small changes grouped by agent against the base. Do not collapse s
 or add a third A/B view when both base patches fit: extra directions can reverse attribution.
 For large changes, keep base-to-result changes alongside direct A/B differences. The base
 establishes who changed what and exposes shared mistakes; A/B differences keep a small divergence
-visible beside large generated files. A side's activity and answers never establish who changed what: from the
+visible beside large generated files. Over the budget, files share it by weight (tests half,
+lockfiles and snapshots a quarter), a file that needs less leaves the rest to the others, and a
+cut keeps changed lines over context and whole lines from both ends. An even split once cut both
+agents' implementations to their first and last lines while four test files took two thirds of
+the evidence; with only git activity left to compare, the report compared commits and pull
+request checks. A later turn also gets the request before it and the answer it accepted: a prompt
+such as "sounds good, do it" names nothing, and the plan it follows does. A side's activity and answers never establish who changed what: from the
 second turn on, each contestant's history holds the earlier winners' work as its own, so its text
 can recap code it never touched, and a judge that read the recap as an edit credited that side
 with the previous winner's work. A later turn's request therefore names the files the chat
@@ -2456,11 +2471,15 @@ An offline machine spends no retry. When a contestant request cannot reach the n
 fails or there is no route), the daemon's runtime proxy in a hosted build, or the in-process service
 in a BYOK build, answers 503 `arena_network_unavailable`. The hosted proxy answers the same in
 these connection failures: the control plane refused the connection (`ECONNREFUSED`), or the connect
-timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`). Then no request was written, so runs wait out a restart.
-Every failure after a connection exists is a 502 that spends the retry budget: a reset, a closed
-socket, or a TLS handshake drop. The control plane can have started the model call, and every wait
-would start another. Node reports a reset immediately after connect the same way as one after the request
-(`read ECONNRESET`). An HTTP error from the control plane passes through. On a 503 the contestant
+timed out (`UND_ERR_CONNECT_TIMEOUT` or `ETIMEDOUT`), so runs wait out a restart. It also answers 503
+when the connection broke before any answer: a reset, a closed socket, or a TLS handshake drop
+(`contestantWaitsForNetwork`). The control plane can have started the model call by then, and each
+attempt can start another, as Retry did before. As 502s they spent the two-minute window instead: on
+a network that reset a quarter of the connections, a side failed whenever enough resets lined up. A
+headers or body timeout is the control plane taking the request and answering slowly, so it stays a
+502 that spends the retry budget. So does any other failure, a certificate that fails validation
+included: a wrong clock or a proxy that intercepts HTTPS fails every attempt the same way, and as a
+wait it would show **Waiting for network** forever instead of an error. An HTTP error from the control plane passes through. On a 503 the contestant
 waits with backoff capped at 10 seconds for as long as the network is gone, shows **Waiting for
 network**. These persistent waits have no wall-clock limit. A closed lid is the common
 case: macOS wakes briefly for Power Nap before Wi-Fi reconnects, and the window's monotonic clock
@@ -2517,7 +2536,11 @@ Each side gets two retries of failures the model caused (`MAX_MANUAL_RUN_RETRIES
 `modelRetries`): every retry is paid for, and a failure that keeps repeating is answered by the other
 side or a new prompt. A failure from outside the model spends none, because Retry succeeds once its
 cause clears: payment, a rate limit, an outage, the network, an exhausted model timeout, or an
-engine error. `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
+engine error. A provider holding back OpenRouter's own account is an outage: it hits every user of
+that model, so the hosted proxy answers it as a 503 (`providerTemporarilyUnavailable`). That covers
+a suspended model (OpenRouter's 403 with `provider_error_code: model_access_suspended`) and a
+provider refusing the account (OpenRouter's 502 with `provider_error_code` 401 or 403, as Google
+answered Gemini calls for ten minutes on 2026-12-15). `settledFailure` in `arena/service.ts` sorts each failure as the run settles and stores
 it in the run's `failure`, which a later save failure does not overwrite. Runs from before that
 field are sorted from their error (`runFailure`).
 

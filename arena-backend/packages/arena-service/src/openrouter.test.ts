@@ -516,52 +516,49 @@ describe("OpenRouter proxy", () => {
     ],
     [{ code: 400, message: "Invalid tool argument: conversation_blocked" }, false],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
-  ] as const)(
-    "returns a blinded terminal error only for a structured policy refusal: %j",
-    async (error, blocked) => {
-      const db = fakeDb({
-        assignmentSets: () => [
-          {
-            userId: "user-1",
-            scopeID: "turn",
-            assignments: [{ assignmentID: "opaque-id", model: { ...pool[0], slug: "google/gemini-4-carbon" } }],
-          },
-        ],
-      })
-      let calls = 0
-      const proxy = openrouter({
-        db: async () => db,
-        fetch: async () => {
-          calls++
-          return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
+  ] as const)("returns a blinded terminal error only for a structured policy refusal: %j", async (error, blocked) => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        {
+          userId: "user-1",
+          scopeID: "turn",
+          assignments: [{ assignmentID: "opaque-id", model: { ...pool[0], slug: "google/gemini-4-carbon" } }],
         },
-      })
-      const response = await proxy(
-        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
-          method: "POST",
-          headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "turn" },
-          body: JSON.stringify({
-            model: "contestant",
-            messages: [{ role: "tool", tool_call_id: "call-1", content: "Plain text" }],
-          }),
+      ],
+    })
+    let calls = 0
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async () => {
+        calls++
+        return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
+      },
+    })
+    const response = await proxy(
+      new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "turn" },
+        body: JSON.stringify({
+          model: "contestant",
+          messages: [{ role: "tool", tool_call_id: "call-1", content: "Plain text" }],
         }),
-      )
-      expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
-      if (blocked === "conversation_blocked") {
-        expect(await response.json()).toEqual({
-          error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
-        })
-        expect(calls).toBe(1)
-        return
-      }
+      }),
+    )
+    expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
+    if (blocked === "conversation_blocked") {
       expect(await response.json()).toEqual({
-        error: blocked
-          ? { type: "content_filter", message: "A content filter blocked this response." }
-          : { type: "arena_upstream_error", message: "Arena contestant request failed" },
+        error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
       })
       expect(calls).toBe(1)
-    },
-  )
+      return
+    }
+    expect(await response.json()).toEqual({
+      error: blocked
+        ? { type: "content_filter", message: "A content filter blocked this response." }
+        : { type: "arena_upstream_error", message: "Arena contestant request failed" },
+    })
+    expect(calls).toBe(1)
+  })
 
   test.each([
     [
@@ -572,10 +569,7 @@ describe("OpenRouter proxy", () => {
       },
       true,
     ],
-    [
-      { code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } },
-      false,
-    ],
+    [{ code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } }, false],
     [
       {
         code: 400,
@@ -978,6 +972,103 @@ describe("OpenRouter proxy", () => {
     expect(await response.json()).toEqual({
       error: { message: "Arena request needs compaction", type: "arena_compaction_required", overflow: true },
     })
+  })
+
+  test("answers a provider's temporary model suspension as a busy provider, with none of its text", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "suspended", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    // OpenRouter's answer while Anthropic suspended claude-opus-5-5 for its account on 2026-12-15.
+    const raw = {
+      type: "error",
+      error: {
+        type: "permission_error",
+        message: 'model: "claude-opus-5-5" is suspended for this account until 2026-12-15T07:17:34Z.',
+        details: { error_code: "model_access_suspended" },
+      },
+    }
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              message: "Provider returned error",
+              code: 403,
+              metadata: {
+                raw: JSON.stringify(raw),
+                provider_name: "Anthropic",
+                is_byok: false,
+                provider_error_code: "model_access_suspended",
+              },
+            },
+          },
+          { status: 403 },
+        ),
+    })
+    const response = await proxy(
+      new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "suspended" },
+        body: JSON.stringify({ model: "contestant", messages: [] }),
+      }),
+    )
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+  })
+
+  test("answers a provider refusing OpenRouter's account as a busy provider, and passes other provider errors", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "refused", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    // OpenRouter's answer while Google refused its Gemini calls on 2026-12-15.
+    const providerError = (code: string) =>
+      Response.json(
+        {
+          error: {
+            message: "Provider returned error",
+            code: 502,
+            metadata: {
+              raw: JSON.stringify({
+                error: {
+                  code: Number(code),
+                  message:
+                    "Access requires an eligible paid billing account in a supported region, subject to our terms and policies.",
+                  status: "PERMISSION_DENIED",
+                },
+              }),
+              provider_name: "Google",
+              is_byok: false,
+              provider_error_code: code,
+            },
+          },
+        },
+        { status: 502 },
+      )
+    const send = async (code: string) => {
+      const proxy = openrouter({ db: async () => db, fetch: async () => providerError(code) })
+      return proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "refused" },
+          body: JSON.stringify({ model: "contestant", messages: [] }),
+        }),
+      )
+    }
+    const refused = await send("403")
+    expect(refused.status).toBe(503)
+    expect(await refused.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+    expect((await send("401")).status).toBe(503)
+    // Any other provider failure keeps its status.
+    expect((await send("500")).status).toBe(502)
   })
 
   test.each(["done", "eof", "unterminated-eof"])(
@@ -1388,6 +1479,38 @@ describe("OpenRouter proxy", () => {
     answers = [busy(429, "Amazon Bedrock"), busy(429, "Azure")]
     expect((await invoke()).status).toBe(429)
     expect(sent).toHaveLength(2)
+
+    // A fallback excluded by the account's data policy leaves the original route busy.
+    const noEligibleFallback = () =>
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message:
+              "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+          },
+        },
+        { status: 404 },
+      )
+    const limited = busy(429, "Amazon Bedrock")
+    limited.headers.set("retry-after", "3")
+    sent.length = 0
+    answers = [limited, noEligibleFallback()]
+    const transient = await invoke()
+    expect(transient.status).toBe(429)
+    expect(transient.headers.get("retry-after")).toBe("3")
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.provider).toEqual({ ...sol.routing, ignore: ["amazon-bedrock"] })
+    // The engine's next attempt starts with the original approved routing.
+    expect((await invoke()).status).toBe(200)
+    expect(sent[2]!.provider).toEqual(sol.routing)
+    answers = [noEligibleFallback()]
+    expect((await invoke()).status).toBe(404)
+    answers = [
+      busy(429, "Amazon Bedrock"),
+      Response.json({ error: { code: 404, message: "Model not found" } }, { status: 404 }),
+    ]
+    expect((await invoke()).status).toBe(404)
 
     // Other refusals are about the request, not the provider.
     sent.length = 0

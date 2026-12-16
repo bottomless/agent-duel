@@ -2810,32 +2810,53 @@ async function tryResolveCheckoutCommitsBaseRef(
   }
 }
 
-export async function listCheckoutCommits({
-  cwd,
-  context,
-}: {
-  cwd: string;
-  context?: CheckoutContext;
-}): Promise<CheckoutCommitsResult> {
+/**
+ * The branch the checkout's commits are counted from, or `undefined` when the checkout has no
+ * branch to count from at all.
+ */
+async function resolveDefaultCommitsBaseRef(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<string | null | undefined> {
   const currentBranch = await getCurrentBranch(cwd);
   if (!currentBranch) {
-    return { baseRef: null, commits: [] };
+    return undefined;
   }
 
   const { resolvedBaseRef } = await resolveBaseRefForCwd(cwd, context);
   const normalizedBaseRef = resolvedBaseRef ? branchNameFromRef(resolvedBaseRef) : null;
-  let comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
+  const comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
     cwd,
     resolvedBaseRef,
     currentBranch,
   );
   if (!comparisonBaseRef && normalizedBaseRef && normalizedBaseRef !== currentBranch) {
     // Saved worktree metadata can outlive a renamed or deleted base branch.
-    comparisonBaseRef = await tryResolveCheckoutCommitsBaseRef(
-      cwd,
-      await resolveBaseRef(cwd),
-      currentBranch,
-    );
+    return tryResolveCheckoutCommitsBaseRef(cwd, await resolveBaseRef(cwd), currentBranch);
+  }
+  return comparisonBaseRef;
+}
+
+export async function listCheckoutCommits({
+  cwd,
+  baseRef,
+  context,
+}: {
+  cwd: string;
+  /**
+   * Count commits from this ref instead of the checkout's base branch. A battle contestant's
+   * worktree carries the developer's branch name, so its base branch is its own HEAD; the client
+   * passes the commit the turn started from instead.
+   */
+  baseRef?: string;
+  context?: CheckoutContext;
+}): Promise<CheckoutCommitsResult> {
+  const comparisonBaseRef =
+    baseRef === undefined
+      ? await resolveDefaultCommitsBaseRef(cwd, context)
+      : await resolveCommitComparisonRef(cwd, baseRef, context);
+  if (comparisonBaseRef === undefined) {
+    return { baseRef: null, commits: [] };
   }
 
   let workspaceRecords: ParsedCheckoutCommit[] = [];

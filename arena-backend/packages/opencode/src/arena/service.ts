@@ -10,7 +10,11 @@ import {
   messagesToGraft,
   type CancelOptions,
 } from "./session-runtime"
-import { contentFilterMessage } from "@agent-duel/arena-service/request-error"
+import {
+  contentFilterMessage,
+  SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
+} from "@agent-duel/arena-service/request-error"
 import { ARENA_SENT_AT, unansweredLimitedReply } from "./session-runtime/projection"
 import { copyKeepingReferences } from "./compaction-reference"
 import { messagePieces } from "./session-runtime/message-attachments"
@@ -57,7 +61,7 @@ import { Config } from "@/config/config"
 import { InstanceStore } from "@/project/instance-store"
 import { Git } from "@/git"
 import { Image } from "@/image/image"
-import { SessionRetry } from "@/session/retry"
+import { ARENA_OFFLINE_MESSAGE, SessionRetry } from "@/session/retry"
 import { ArenaResponseRecovery } from "./response-recovery"
 import { withIdleCleanup } from "./engine-runtime/idle"
 import { clearArenaAutoAccept } from "./engine-runtime/auto-accept"
@@ -882,6 +886,8 @@ const SLOT_PROCESS_RELIST_MS = 500
 const SLOT_POOL_TARGET = 3
 /** How often a contestant that waits for its child agents checks on them. */
 const CHILD_POLL_INTERVAL = Duration.millis(100)
+// The retry messages of a session waiting for the user's machine or account, not for a model.
+const outsideModelWaits = new Set([ARENA_OFFLINE_MESSAGE, SESSION_REJECTED_RETRY_MESSAGE, TERMS_WAIT_MESSAGE])
 /** How often a contestant that waits only for its background commands checks on them. */
 const SHELL_POLL_INTERVAL = Duration.millis(500)
 /** How long a side that ended waits for its cancelled child agents before it finalizes anyway. */
@@ -5606,6 +5612,20 @@ export const layer: Layer.Layer<
      * wakes the session the same way. A run fails alone, so follow each one: a parent that fails stops
      * the wait.
      */
+    /**
+     * Whether any session of the side waits for the user's machine or account (the network, a
+     * sign-in, the terms) rather than for a model or a command: the background wait limit leaves that
+     * time out (`withChildWaitLimit`).
+     */
+    const waitsOutsideModel = (run: SideRuntime) =>
+      Effect.gen(function* () {
+        for (const id of [run.sessionID, ...(yield* descendants(run.sessionID))]) {
+          const status = yield* inDirectory(run.worktree.directory, statuses.get(id))
+          if (status.type === "retry" && outsideModelWaits.has(status.message)) return true
+        }
+        return false
+      }).pipe(Effect.catch(() => Effect.succeed(false)))
+
     const awaitChildren = Effect.fn("Arena.awaitChildren")(function* (
       store: Store,
       run: SideRuntime,
@@ -5892,6 +5912,7 @@ export const layer: Layer.Layer<
           result = yield* withChildWaitLimit(awaitChildren(store, run, answered), {
             runID: run.runID,
             cancel: cancelRun(run.worktree.directory, run.sessionID),
+            paused: waitsOutsideModel(run),
           }).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Arena could not check a contestant's child agents", { runID: run.runID, cause }).pipe(

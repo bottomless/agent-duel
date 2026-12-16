@@ -711,6 +711,7 @@ export type GenerationFailureKind =
   | "http_status"
   | "network_wait"
   | "sign_in_wait"
+  | "terms_wait"
   | "stream_stalled"
   | "stream_cut_off"
   | "stream_read"
@@ -755,7 +756,7 @@ export type GenerationDocument = {
    * The attempt failed on the user's side, and the engine waited instead of retrying: no network, or
    * a session the control plane rejected. Not a provider error, and its resend is not a retry.
    */
-  wait?: "network" | "sign-in"
+  wait?: "network" | "sign-in" | "terms"
   requestArtifactID?: Identifier
   responseArtifactID?: Identifier
   readonly payloadHashes?: {

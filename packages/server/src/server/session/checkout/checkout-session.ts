@@ -289,8 +289,12 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
+      if (msg.baseRef !== undefined) {
+        assertSafeGitRef(msg.baseRef, "base ref");
+      }
       const { baseRef, commits } = await listCheckoutCommits({
         cwd: expandTilde(cwd),
+        baseRef: msg.baseRef,
         context: { paseoHome: this.paseoHome, worktreesRoot: this.worktreesRoot },
       });
       this.host.emit({

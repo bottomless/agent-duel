@@ -45,6 +45,8 @@ import {
   readNetworkUnavailable,
   readSessionRejected,
   SESSION_REJECTED_RETRY_MESSAGE,
+  TERMS_WAIT_MESSAGE,
+  readTermsRequired,
 } from "@agent-duel/arena-service/request-error"
 import { replayToolCalls } from "./replay-tool-calls"
 import { withHeldToolCalls } from "./tool-stream"
@@ -549,12 +551,13 @@ function install(context: Context, options: InstalledOptions) {
           if (!arenaSession(options, String(event.sessionID))) return
           const offline = arenaNetworkUnavailable(event.error)
           const signedOut = !offline && arenaSessionRejected(event.error)
-          if (offline || signedOut) {
+          const terms = event.error.status === 403 && readTermsRequired(event.error.response?.body)
+          if (offline || signedOut || terms) {
             event.decision = {
               retry: true,
               delay: Math.min(Math.max(event.decision.retry ? event.decision.delay : 2_000, 2_000), 10_000),
               persistent: true,
-              message: offline ? ARENA_OFFLINE_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
+              message: offline ? ARENA_OFFLINE_MESSAGE : terms ? TERMS_WAIT_MESSAGE : SESSION_REJECTED_RETRY_MESSAGE,
             }
             return
           }
