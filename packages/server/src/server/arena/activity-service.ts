@@ -64,10 +64,15 @@ function inProgress(activity: ArenaActivity): boolean {
     return false;
   // The engine applies a vote's choice on its own, so its end or failure is read every second.
   if (activity.resolved) return !activity.state.endsWith("_failed");
-  // A battle that only waits for the choice changes through a vote, follow-up, stop or retry
-  // request, and each of those refreshes.
+  // A battle that only waits for the choice, after the vote or after a stop once no side is still
+  // working, changes through a vote, keep or discard, follow-up, stop or retry request, and each of
+  // those refreshes.
+  const waiting =
+    activity.requiresDecision ||
+    (activity.state === "awaiting_stop_resolution" &&
+      activity.runs.every((run) => run.runState !== "pending"));
   return !(
-    activity.requiresDecision &&
+    waiting &&
     activity.comparisonState !== "pending" &&
     activity.comparisonState !== "running"
   );

@@ -664,6 +664,50 @@ describe("polls between full reads", () => {
     expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
   });
 
+  it("polls a stopped battle as an idle one once both sides have settled", async () => {
+    const h = pollHarness();
+    // Stop skips the summary. Side A had finished, side B is still being cut off.
+    const stopped = (state: ArenaActivity["state"], b: "pending" | "stopped") => ({
+      ...activity(),
+      state,
+      comparisonState: "skipped" as const,
+      runs: finish(activity(), "a").runs.map((run) =>
+        run.side === "b" ? Object.assign(run, { runState: b }) : run,
+      ),
+    });
+    h.setRows([stopped("stopping", "pending"), quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    // The stop can wait for a side that has not settled yet.
+    h.setRows([stopped("awaiting_stop_resolution", "pending"), quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.setRows([stopped("awaiting_stop_resolution", "stopped"), quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(5);
+    // The full read is due here (5 s since the first), then nothing until the next one.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(6);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(7);
+    // Keeping a side reads every chat at once, then the apply every second.
+    h.setRows([{ ...stopped("applying", "stopped"), resolved: true }, quiet("other", "native-2")]);
+    h.service.beginMutation("agent")();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.read).toHaveBeenCalledTimes(8);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(9);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+  });
+
   it("reads a chat applying the chosen side every second until the apply ends", async () => {
     const h = pollHarness();
     const applying = { ...ready(activity()), resolved: true, requiresDecision: false };
