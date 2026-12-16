@@ -652,6 +652,7 @@ export const ar: TranslationResources = {
       close: "يغلق",
       copy: "ينسخ",
       copyLine: "نسخ السطر",
+      reviewTerms: "مراجعة الشروط",
       dismiss: "رفض",
       openExternalBrowser: "فتح في المتصفح الخارجي",
       reload: "إعادة التحميل",
@@ -677,6 +678,9 @@ export const ar: TranslationResources = {
     },
     errors: {
       error: "خطأ",
+      termsUnavailable: "تعذر تحميل الشروط المحدّثة",
+      termsAcceptanceFailed: "تعذر حفظ موافقتك. تحقق من اتصالك وحاول مرة أخرى.",
+      firstSendTerms: "تم حفظ مسودتك. وافق على الشروط لإرسالها.",
       firstSendDiskFull: "تم حفظ رسالتك. وفّر مساحة على القرص، ثم أرسلها مرة أخرى.",
       firstSendRetry: "تم حفظ رسالتك. عالج الخطأ أعلاه، ثم أرسلها مرة أخرى.",
       unableToSave: "غير قادر على الحفظ",

@@ -51,10 +51,16 @@ returns the updated account. Pending saves disable duplicate actions; failures s
 retry. Account JSON includes `legalAcceptance: {termsVersion, privacyPolicyVersion, acceptedAt}`;
 missing records are never treated as acceptance. Both free and paid hosted accounts use this flow.
 
-When the terms refuse a first send from New chat, the new chat is archived with no turn and the
-message goes back to New chat. Once the user accepts on the terms screen, New chat sends it again,
-from the same project and in the same session, so the battle they sent starts. Signing out instead
-leaves it as a saved draft.
+When the terms block a first send, New chat restores the draft after the host confirms the empty
+workspace was archived. The terms screen can close before the archive finishes. Only the New chat
+opened for that draft can retry it, once, in the original session and with the same project and
+checkout. The terms screen replaces New chat, so keep the latest branch selection with the
+draft. Changing the branch or mode, editing the draft, dismissing the notice or signing out
+leaves sending to the user.
+
+If the account refresh succeeds but the document request fails, the cached versions may still
+match the account. **Review terms** requests both again. Only accepting on the terms screen
+resumes a pending send.
 
 `GET /api/auth/session` refreshes account metadata from the control plane because acceptance may
 change while the same 30-day signed token remains valid. WebSocket signature checks remain local.

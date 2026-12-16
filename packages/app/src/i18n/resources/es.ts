@@ -675,6 +675,7 @@ export const es: TranslationResources = {
       close: "Cerrar",
       copy: "Copiar",
       copyLine: "Copiar línea",
+      reviewTerms: "Revisar términos",
       dismiss: "Despedir",
       openExternalBrowser: "Abrir en el navegador externo",
       reload: "Volver a cargar",
@@ -700,6 +701,10 @@ export const es: TranslationResources = {
     },
     errors: {
       error: "Error",
+      termsUnavailable: "No se han podido cargar los términos actualizados",
+      termsAcceptanceFailed:
+        "No se ha podido guardar tu aceptación. Comprueba tu conexión e inténtalo de nuevo.",
+      firstSendTerms: "Tu borrador está guardado. Acepta los términos para enviarlo.",
       firstSendDiskFull: "Tu mensaje está guardado. Libera espacio en disco y vuelve a enviarlo.",
       firstSendRetry: "Tu mensaje está guardado. Resuelve el error anterior y vuelve a enviarlo.",
       unableToSave: "No se puede guardar",

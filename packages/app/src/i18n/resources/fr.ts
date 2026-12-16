@@ -685,6 +685,7 @@ export const fr: TranslationResources = {
       close: "Fermer",
       copy: "Copier",
       copyLine: "Copier la ligne",
+      reviewTerms: "Consulter les conditions",
       dismiss: "Ignorer",
       openExternalBrowser: "Ouvrir dans le navigateur externe",
       reload: "Recharger",
@@ -710,6 +711,10 @@ export const fr: TranslationResources = {
     },
     errors: {
       error: "Erreur",
+      termsUnavailable: "Impossible de charger les conditions mises à jour",
+      termsAcceptanceFailed:
+        "Impossible d’enregistrer votre acceptation. Vérifiez votre connexion et réessayez.",
+      firstSendTerms: "Votre brouillon est enregistré. Acceptez les conditions pour l’envoyer.",
       firstSendDiskFull:
         "Votre message est enregistré. Libérez de l’espace disque, puis renvoyez-le.",
       firstSendRetry:

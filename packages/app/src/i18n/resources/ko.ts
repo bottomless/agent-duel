@@ -660,6 +660,7 @@ export const ko: TranslationResources = {
       close: "닫기",
       copy: "복사",
       copyLine: "줄 복사",
+      reviewTerms: "약관 검토",
       dismiss: "닫기",
       openExternalBrowser: "외부 브라우저에서 열기",
       reload: "다시 로드",
@@ -685,6 +686,9 @@ export const ko: TranslationResources = {
     },
     errors: {
       error: "오류",
+      termsUnavailable: "업데이트된 약관을 불러올 수 없습니다",
+      termsAcceptanceFailed: "동의 내용을 저장하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.",
+      firstSendTerms: "초안이 저장되었습니다. 약관에 동의하면 전송됩니다.",
       firstSendDiskFull: "메시지가 저장되었습니다. 디스크 공간을 확보한 후 다시 보내세요.",
       firstSendRetry: "메시지가 저장되었습니다. 위 오류를 해결한 후 다시 보내세요.",
       unableToSave: "저장할 수 없습니다",

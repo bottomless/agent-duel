@@ -1,13 +1,5 @@
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useIsFocused } from "expo-router/react-navigation";
 import { useTranslation } from "react-i18next";
@@ -22,10 +14,11 @@ import { ComposerDock } from "@/composer/dock";
 import { FailedFirstSendNotice } from "@/composer/draft/failed-first-send-notice";
 import {
   shouldSendAgainAfterTerms,
+  type SendAgainAfterTerms,
   useFailedFirstSendNotice,
 } from "@/composer/draft/failed-first-send";
 import { useAcceptedTermsSince } from "@/accounts/session-rejected";
-import type { ComposerTextSource } from "@/composer/text-source";
+import { useDraftStore } from "@/stores/draft-store";
 import { useComposerEditingSession, useComposerFullscreen } from "@/composer/editing-session";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
@@ -65,6 +58,7 @@ import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { isActiveCreateFlowForDraft, useCreateFlowStore } from "@/stores/create-flow-store";
 import {
   useWorkspaceDraftSubmissionStore,
+  type FirstSendSetup,
   type PendingWorkspaceDraftSetup,
 } from "@/stores/workspace-draft-submission-store";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
@@ -502,7 +496,12 @@ function normalizeBranchDetails(
   return names.map((name) => ({ name, committerDate: 0 }));
 }
 
+type CreatedWorkspace = ReturnType<typeof normalizeWorkspaceDescriptor> & {
+  setup: Omit<FirstSendSetup, "battleMode">;
+};
+
 interface SubmitDraftInput {
+  firstSend: FirstSendSetup;
   serverId: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftId?: string;
@@ -604,7 +603,7 @@ interface CreateChatAgentInput {
     prompt: string;
     attachments: AgentAttachment[];
     withInitialAgent: boolean;
-  }) => Promise<ReturnType<typeof normalizeWorkspaceDescriptor>>;
+  }) => Promise<CreatedWorkspace>;
   serverId: string;
   client: BattleRepositoryClient | null;
   draftKey: string;
@@ -708,6 +707,7 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<vo
     providerOptions: composerState.providerOptions,
   });
   submitWorkspaceDraft({
+    firstSend: { ...ensuredWorkspace.setup, battleMode: arenaPreferences.battleMode },
     serverId,
     clearDraft: input.clearDraft,
     draftId: input.draftId,
@@ -819,6 +819,7 @@ function submitWorkspaceDraft(input: SubmitDraftInput): void {
   });
   if (!started) return;
   useWorkspaceDraftSubmissionStore.getState().setPending({
+    firstSend: input.firstSend,
     serverId,
     workspaceId,
     draftId,
@@ -1030,9 +1031,7 @@ export function NewWorkspaceScreen({
     worktreeSlug: createNameId(),
   }));
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [createdWorkspace, setCreatedWorkspace] = useState<ReturnType<
-    typeof normalizeWorkspaceDescriptor
-  > | null>(null);
+  const [createdWorkspace, setCreatedWorkspace] = useState<CreatedWorkspace | null>(null);
   const [pendingAction, setPendingAction] = useState<"chat" | "empty" | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [isRefreshingPicker, setIsRefreshingPicker] = useState(false);
@@ -1103,11 +1102,14 @@ export function NewWorkspaceScreen({
   const { updatePreferences: updateFormPreferences } = useFormPreferences();
   const {
     setup,
+    restoredSend,
     pluginProject,
     canCreateWorktree,
     isPending: isCreationPending,
   } = usePluginSetup({
     serverId: selectedServerId,
+    routeDirectory: sourceDirectoryProp,
+    draftId,
     project: selectedProject,
     supportsMultiplicity: supportsWorkspaceMultiplicity,
     pendingAction,
@@ -1116,7 +1118,8 @@ export function NewWorkspaceScreen({
     setAttachments: chatDraft.setAttachments,
   });
   const dispatchPickerSelection = setup.dispatchPicker;
-  const selectedItem = useNewWorkspaceSetupState(setup).pickerSelection.selectedItem;
+  const choices = useNewWorkspaceSetupState(setup);
+  const selectedItem = choices.pickerSelection.selectedItem;
 
   const handleForgeChangeRequestDetected = useCallback(() => {
     dispatchPickerSelection({ type: "pr-detected" });
@@ -1433,6 +1436,7 @@ export function NewWorkspaceScreen({
       prompt: string;
       attachments: AgentAttachment[];
       withInitialAgent: boolean;
+      retry?: FirstSendSetup;
     }) => {
       if (createdWorkspace) {
         return createdWorkspace;
@@ -1445,7 +1449,7 @@ export function NewWorkspaceScreen({
       }
       const connectedClient = withConnectedClient();
       const createsWorktree = !supportsWorkspaceMultiplicity || effectiveIsolation === "worktree";
-      let checkoutRequest: PickerCheckoutRequest | undefined;
+      let base = selectedItem;
       let expectedBranch: string | null = null;
       if (createsWorktree) {
         const checkoutStatusForCreate = await ensureCheckoutStatus({
@@ -1460,9 +1464,7 @@ export function NewWorkspaceScreen({
           item: selectedItem,
           missingBranchMessage: t("newWorkspace.errors.branchMissing"),
         });
-        checkoutRequest = pickerItemToCheckoutRequest(
-          selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate),
-        );
+        base = selectedItem ?? defaultBasePickerItem(checkoutStatusForCreate);
       } else {
         // Unselected Local forms follow the checkout; explicit picks are reapplied.
         // Refresh the shared label before either path, and fail without creating a
@@ -1474,6 +1476,9 @@ export function NewWorkspaceScreen({
           cwd: selectedSourceDirectory,
         });
         if (localCheckoutStatus.error) throw new Error(localCheckoutStatus.error.message);
+        if (input.retry && input.retry.expectedBranch !== localCheckoutStatus.currentBranch) {
+          throw new Error(t("newWorkspace.errors.switchBranchFailed"));
+        }
         expectedBranch = await prepareLocalCheckout({
           client: connectedClient,
           cwd: selectedSourceDirectory,
@@ -1484,17 +1489,19 @@ export function NewWorkspaceScreen({
           missingBranchMessage: t("newWorkspace.errors.branchMissing"),
         });
       }
+      const isolation = createsWorktree ? "worktree" : "local";
+      const snapshot = setup.getSnapshot();
       const normalizedWorkspace = await createMultiplicityWorkspace({
         idempotencyKey: creationIdentity.draftId,
         worktreeSlug: creationIdentity.worktreeSlug,
         client: connectedClient,
-        isolation: createsWorktree ? "worktree" : "local",
+        isolation,
         project: selectedProject,
         sourceDirectory: selectedSourceDirectory,
-        checkoutRequest,
+        checkoutRequest: createsWorktree ? pickerItemToCheckoutRequest(base) : undefined,
         expectedBranch,
-        branchName: setup.getSnapshot().branch,
-        metadata: setup.getSnapshot().metadata,
+        branchName: snapshot.branch,
+        metadata: snapshot.metadata,
         withInitialAgent: input.withInitialAgent,
         prompt: input.prompt,
         attachments: input.attachments,
@@ -1502,8 +1509,20 @@ export function NewWorkspaceScreen({
         serverId: selectedServerId,
         createFailedMessage: t("newWorkspace.errors.createWorktreeFailed"),
       });
-      setCreatedWorkspace(normalizedWorkspace);
-      return normalizedWorkspace;
+      // Freeze the resolved base too. A default branch can move while the terms are open.
+      const created: CreatedWorkspace = {
+        ...normalizedWorkspace,
+        setup: {
+          expectedBranch,
+          choices: {
+            ...snapshot,
+            manualIsolation: isolation,
+            pickerSelection: { selectedItem: base, allowAutoPrSelection: false },
+          },
+        },
+      };
+      setCreatedWorkspace(created);
+      return created;
     },
     [
       createdWorkspace,
@@ -1523,9 +1542,10 @@ export function NewWorkspaceScreen({
   );
 
   const handleSubmitNewWorkspace = useCallback(
-    async (payload: MessagePayload) => {
+    async (payload: MessagePayload, retry?: FirstSendSetup) => {
       // This send is the user's own, so a refused one waiting for the terms must not follow it.
-      useFailedFirstSendNotice.getState().claimSendAgain();
+      const notice = useFailedFirstSendNotice.getState();
+      if (notice.sendAgain) notice.claimSendAgain(notice.sendAgain);
       try {
         setErrorMessage(null);
         await composerState?.persistFormPreferences();
@@ -1558,7 +1578,7 @@ export function NewWorkspaceScreen({
           payload,
           composerState,
           forkDraftSetup,
-          ensureWorkspace,
+          ensureWorkspace: (request) => ensureWorkspace({ ...request, retry }),
           serverId: selectedServerId,
           client,
           draftKey,
@@ -1604,6 +1624,7 @@ export function NewWorkspaceScreen({
   );
 
   useSendAgainAfterTerms({
+    retry: restoredSend,
     serverId: selectedServerId,
     sourceDirectory: selectedSourceDirectory,
     readiness: {
@@ -1614,8 +1635,10 @@ export function NewWorkspaceScreen({
       isConnected,
       isPending,
     },
-    textSource: chatDraft.textSource,
-    attachments: chatDraft.attachments,
+    draftKey,
+    choices,
+    isolation: supportsWorkspaceMultiplicity ? effectiveIsolation : "worktree",
+    battleMode: arenaPreferences.battleMode,
     send: handleSubmitNewWorkspace,
   });
 
@@ -1781,6 +1804,8 @@ export function NewWorkspaceScreen({
  */
 function usePluginSetup(input: {
   serverId: string;
+  routeDirectory: string | undefined;
+  draftId: string | undefined;
   project: Parameters<typeof getHostProjectId>[0] | null;
   supportsMultiplicity: boolean;
   pendingAction: Parameters<typeof isNewWorkspacePending>[0]["pendingAction"];
@@ -1812,15 +1837,28 @@ function usePluginSetup(input: {
   const inputs = { serverId, locked, project: pluginProject, canCreateWorktree, supportsMetadata };
   // Both are stable for the life of the screen: preferences write through the query client, and
   // the draft is keyed per mount. A command and a pick run the same effects.
-  const [setup] = useState(() =>
-    createNewWorkspaceSetup(inputs, {
-      persistIsolation: (isolation) => void updatePreferences({ isolation }),
-      syncBaseAttachment: (item) =>
-        setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
-    }),
-  );
+  // A slow archive can finish after the terms dialog closes. Only the screen opened by the
+  // archive owns the retry, never a previous New chat that happens to be mounted.
+  const [{ setup, restoredSend }] = useState(() => {
+    const retry = useFailedFirstSendNotice.getState().sendAgain;
+    const restore =
+      retry &&
+      !input.draftId &&
+      retry.serverId === serverId &&
+      retry.sourceDirectory === input.routeDirectory;
+    const model = createNewWorkspaceSetup(
+      inputs,
+      {
+        persistIsolation: (isolation) => void updatePreferences({ isolation }),
+        syncBaseAttachment: (item) =>
+          setAttachments((attachments) => syncPickerPrAttachment({ attachments, item })),
+      },
+      restore ? (retry.draftOnlyChoices ?? retry.firstSend.choices) : undefined,
+    );
+    return { setup: model, restoredSend: restore ? retry : null };
+  });
   useLayoutEffect(() => setup.syncInputs(inputs));
-  return { setup, pluginProject, canCreateWorktree, isPending: locked };
+  return { setup, restoredSend, pluginProject, canCreateWorktree, isPending: locked };
 }
 
 function useNewWorkspaceComposerEditing() {
@@ -1834,14 +1872,9 @@ function useNewWorkspaceComposerEditing() {
   return { chat, leaveFullscreen, isFullscreen };
 }
 
-const hasNoText = (text: string) => text.trim() === "";
-
-/**
- * Sends the message a terms refusal put back here once the user accepts the terms, so accepting
- * starts the battle they sent. The refused send was archived with no turn, so this is its only
- * send. It goes once, as the composer shows it, to the project and host it came from.
- */
+/** Consume the acceptance once, even if the user emptied the draft while the check was pending. */
 function useSendAgainAfterTerms(input: {
+  retry: SendAgainAfterTerms | null;
   serverId: string;
   sourceDirectory: string | null;
   readiness: {
@@ -1852,11 +1885,14 @@ function useSendAgainAfterTerms(input: {
     isConnected: boolean;
     isPending: boolean;
   };
-  textSource: ComposerTextSource;
-  attachments: MessagePayload["attachments"];
-  send: (payload: MessagePayload) => Promise<void>;
+  draftKey: string;
+  choices: FirstSendSetup["choices"];
+  isolation: "local" | "worktree";
+  battleMode: boolean;
+  send: (payload: MessagePayload, retry: FirstSendSetup) => Promise<void>;
 }) {
-  const { serverId, sourceDirectory, readiness, textSource, attachments, send } = input;
+  const { serverId, sourceDirectory, readiness, draftKey, choices, isolation, battleMode, send } =
+    input;
   const canSend =
     readiness.isScreenFocused &&
     readiness.isDraftHydrated &&
@@ -1864,42 +1900,53 @@ function useSendAgainAfterTerms(input: {
     readiness.hasClient &&
     readiness.isConnected &&
     !readiness.isPending;
-  const sendAgain = useFailedFirstSendNotice((state) => state.sendAgain);
-  const termsAccepted = useAcceptedTermsSince(sendAgain?.refusal ?? null);
-  const isTextEmpty = useSyncExternalStore(
-    textSource.subscribe,
-    () => hasNoText(textSource.getSnapshot()),
-    () => hasNoText(textSource.getSnapshot()),
-  );
-  const hasContent = !isTextEmpty || attachments.length > 0;
+  const retry = input.retry;
+  const termsAccepted = useAcceptedTermsSince(retry?.refusal ?? null);
+  const focused = readiness.isScreenFocused;
   useEffect(() => {
-    if (
-      !sourceDirectory ||
-      !shouldSendAgainAfterTerms({
-        sendAgain,
-        termsAccepted,
-        serverId,
-        sourceDirectory,
-        canSend: canSend && hasContent,
-      })
-    ) {
+    if (!retry || !focused || !sourceDirectory) return;
+    const notice = useFailedFirstSendNotice.getState();
+    const held = notice.sendAgain;
+    if (!held || held.refusal !== retry.refusal) return;
+    const sameTarget = serverId === held.serverId && sourceDirectory === held.sourceDirectory;
+    if (!sameTarget) {
+      notice.claimSendAgain(held);
       return;
     }
-    const notice = useFailedFirstSendNotice.getState();
-    if (!notice.claimSendAgain()) return;
-    // The refusal is resolved; the send that follows shows its own outcome.
+    if (!termsAccepted) {
+      notice.rememberSetup(held, { choices, battleMode });
+      return;
+    }
+    if (!canSend || !notice.claimSendAgain(held)) return;
+    const draft = useDraftStore.getState().drafts[draftKey];
     notice.dismiss();
-    void send({ text: textSource.getSnapshot().trim(), attachments, cwd: sourceDirectory });
+    if (!draft || draft.lifecycle !== "active") return;
+    const valid = shouldSendAgainAfterTerms({
+      sendAgain: held,
+      termsAccepted,
+      canSend,
+      serverId,
+      sourceDirectory,
+      draftVersion: draft.version,
+      choices,
+      isolation,
+      battleMode,
+    });
+    if (!valid) return;
+    const payload = { ...draft.input, cwd: sourceDirectory };
+    if (!isEmptyWorkspaceSubmission(payload)) void send(payload, held.firstSend);
   }, [
-    attachments,
+    retry,
+    focused,
+    termsAccepted,
     canSend,
-    hasContent,
-    send,
-    sendAgain,
     serverId,
     sourceDirectory,
-    termsAccepted,
-    textSource,
+    draftKey,
+    choices,
+    isolation,
+    battleMode,
+    send,
   ]);
 }
 

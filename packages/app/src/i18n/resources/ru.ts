@@ -666,6 +666,7 @@ export const ru: TranslationResources = {
       close: "Закрыть",
       copy: "Копировать",
       copyLine: "Копировать строку",
+      reviewTerms: "Ознакомиться с условиями",
       dismiss: "Отклонить",
       openExternalBrowser: "Открыть во внешнем браузере",
       reload: "Перезагрузить",
@@ -691,6 +692,10 @@ export const ru: TranslationResources = {
     },
     errors: {
       error: "Ошибка",
+      termsUnavailable: "Не удалось загрузить обновлённые условия",
+      termsAcceptanceFailed:
+        "Не удалось сохранить ваше согласие. Проверьте подключение и повторите попытку.",
+      firstSendTerms: "Черновик сохранён. Примите условия, чтобы отправить его.",
       firstSendDiskFull:
         "Ваше сообщение сохранено. Освободите место на диске и отправьте его снова.",
       firstSendRetry: "Ваше сообщение сохранено. Устраните ошибку выше и отправьте его снова.",

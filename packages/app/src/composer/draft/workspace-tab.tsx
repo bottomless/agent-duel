@@ -294,8 +294,11 @@ function failedFirstSendDeps(input: {
         archivedWorkspaceId: workspaceId,
         workspaces: useSessionStore.getState().sessions[serverId]?.workspaces.values() ?? [],
       }),
-    saveNewChatDraft: (draft) =>
-      useDraftStore.getState().saveDraftInput({ draftKey: buildNewWorkspaceDraftKey(), draft }),
+    saveNewChatDraft: (draft) => {
+      const draftKey = buildNewWorkspaceDraftKey();
+      useDraftStore.getState().saveDraftInput({ draftKey, draft });
+      return useDraftStore.getState().drafts[draftKey].version;
+    },
     forgetWorkspace: (serverId, workspaceId) =>
       forgetLastWorkspaceSelection({ serverId, workspaceId }),
     navigate: (route) => router.replace(route),
@@ -636,6 +639,7 @@ export function WorkspaceDraftComposer({
           error,
           draft,
           termsRefusal: termsRefusalOf(error),
+          firstSend: pendingAutoSubmit.firstSend,
         },
         failedFirstSendDeps({
           client,

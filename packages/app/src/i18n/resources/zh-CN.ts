@@ -632,6 +632,7 @@ export const zhCN: TranslationResources = {
       close: "关闭",
       copy: "复制",
       copyLine: "复制行",
+      reviewTerms: "查看条款",
       dismiss: "关闭",
       openExternalBrowser: "在外部浏览器中打开",
       reload: "重新加载",
@@ -657,6 +658,9 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       error: "错误",
+      termsUnavailable: "无法加载更新后的条款",
+      termsAcceptanceFailed: "无法保存你的同意记录。请检查网络连接后重试。",
+      firstSendTerms: "草稿已保存。接受条款后将发送消息。",
       firstSendDiskFull: "消息已保存。请释放磁盘空间，然后重新发送。",
       firstSendRetry: "消息已保存。请解决上述错误，然后重新发送。",
       unableToSave: "无法保存",

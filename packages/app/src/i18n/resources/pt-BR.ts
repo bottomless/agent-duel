@@ -676,6 +676,7 @@ export const ptBR: TranslationResources = {
       close: "Fechar",
       copy: "Copiar",
       copyLine: "Copiar linha",
+      reviewTerms: "Revisar termos",
       dismiss: "Dispensar",
       openExternalBrowser: "Abrir no navegador externo",
       reload: "Recarregar",
@@ -701,6 +702,10 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       error: "Erro",
+      termsUnavailable: "Não foi possível carregar os termos atualizados",
+      termsAcceptanceFailed:
+        "Não foi possível salvar seu aceite. Verifique sua conexão e tente novamente.",
+      firstSendTerms: "Seu rascunho está salvo. Aceite os termos para enviá-lo.",
       firstSendDiskFull: "Sua mensagem está salva. Libere espaço em disco e envie-a novamente.",
       firstSendRetry: "Sua mensagem está salva. Resolva o erro acima e envie-a novamente.",
       unableToSave: "Não foi possível salvar",

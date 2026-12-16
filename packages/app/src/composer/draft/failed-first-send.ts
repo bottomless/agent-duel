@@ -1,4 +1,5 @@
 import type { Href } from "expo-router";
+import type { FirstSendSetup } from "@/stores/workspace-draft-submission-store";
 import type { DraftInput } from "@/stores/draft-store";
 import {
   AgentCreationRefusedError,
@@ -16,6 +17,8 @@ export interface FailedFirstSendNoticeContent {
   error: string;
   /** That the message is saved, and what to do before sending it again. */
   nextStep: string;
+  /** Reviewing terms remains available even after an edit cancels automatic sending. */
+  terms?: TermsRefusalMark;
 }
 
 /**
@@ -28,6 +31,11 @@ export interface SendAgainAfterTerms {
   sourceDirectory: string;
   /** Where the account stood at the refusal, to tell a later acceptance from the terms screen. */
   refusal: TermsRefusalMark;
+  route: Href;
+  draftVersion: number;
+  firstSend: FirstSendSetup;
+  /** The terms screen unmounts New chat. Restore edited choices without authorizing a send. */
+  draftOnlyChoices: FirstSendSetup["choices"] | null;
 }
 
 interface FailedFirstSendNoticeState {
@@ -35,8 +43,13 @@ interface FailedFirstSendNoticeState {
   sendAgain: SendAgainAfterTerms | null;
   show: (notice: FailedFirstSendNoticeContent, sendAgain?: SendAgainAfterTerms | null) => void;
   dismiss: () => void;
+  keepDraftOnly: () => void;
+  rememberSetup: (
+    expected: SendAgainAfterTerms,
+    setup: Pick<FirstSendSetup, "choices" | "battleMode">,
+  ) => void;
   /** Takes the pending send, so it goes out once: true when there was one. */
-  claimSendAgain: () => boolean;
+  claimSendAgain: (expected: SendAgainAfterTerms) => boolean;
 }
 
 // Survives the redirect back to New chat, without persisting an old error across launches.
@@ -45,8 +58,29 @@ export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set,
   sendAgain: null,
   show: (notice, sendAgain = null) => set({ notice, sendAgain }),
   dismiss: () => set({ notice: null, sendAgain: null }),
-  claimSendAgain: () => {
-    if (get().sendAgain === null) return false;
+  keepDraftOnly: () =>
+    set(({ sendAgain }) => ({
+      notice: null,
+      sendAgain: sendAgain && {
+        ...sendAgain,
+        draftOnlyChoices: sendAgain.draftOnlyChoices ?? sendAgain.firstSend.choices,
+      },
+    })),
+  rememberSetup: (expected, { choices, battleMode }) => {
+    const { sendAgain } = get();
+    if (!sendAgain || sendAgain.refusal !== expected.refusal) return;
+    if (sendAgain.draftOnlyChoices === choices) return;
+    const original = sendAgain.firstSend;
+    if (
+      !sendAgain.draftOnlyChoices &&
+      original.choices === choices &&
+      original.battleMode === battleMode
+    )
+      return;
+    set({ sendAgain: { ...sendAgain, draftOnlyChoices: choices } });
+  },
+  claimSendAgain: (expected) => {
+    if (get().sendAgain !== expected) return false;
     set({ sendAgain: null });
     return true;
   },
@@ -63,11 +97,22 @@ export function shouldSendAgainAfterTerms(input: {
   serverId: string;
   sourceDirectory: string | null;
   canSend: boolean;
+  draftVersion: number | undefined;
+  choices: FirstSendSetup["choices"];
+  isolation: "local" | "worktree";
+  battleMode: boolean;
 }): boolean {
   const { sendAgain } = input;
-  if (!sendAgain || !input.canSend || !input.termsAccepted) return false;
+  if (!sendAgain || sendAgain.draftOnlyChoices !== null || !input.canSend || !input.termsAccepted)
+    return false;
   return (
-    sendAgain.serverId === input.serverId && sendAgain.sourceDirectory === input.sourceDirectory
+    sendAgain.serverId === input.serverId &&
+    sendAgain.sourceDirectory === input.sourceDirectory &&
+    sendAgain.draftVersion === input.draftVersion &&
+    sendAgain.firstSend.battleMode === input.battleMode &&
+    // Setup is immutable. A pick replaces the snapshot, even if the user then picks the old base.
+    sendAgain.firstSend.choices === input.choices &&
+    input.choices.manualIsolation === input.isolation
   );
 }
 
@@ -174,6 +219,7 @@ export interface FailedFirstSend {
   workspaceId: string;
   error: unknown;
   draft: DraftInput;
+  firstSend?: FirstSendSetup;
   /** Where the account stood when the terms refused this send; null for any other failure. */
   termsRefusal?: TermsRefusalMark | null;
 }
@@ -185,7 +231,7 @@ export interface FailedFirstSendDeps {
   resolveNewChatRoute: (serverId: string, workspaceId: string) => Href;
   /** The project that New chat route opens, or null when it opens none; read before archiving. */
   resolveNewChatSourceDirectory: (serverId: string, workspaceId: string) => string | null;
-  saveNewChatDraft: (draft: DraftInput) => void;
+  saveNewChatDraft: (draft: DraftInput) => number;
   /**
    * Stop remembering the workspace as the last one open. Startup restores it before the workspace
    * list proves it gone, and so does leaving Settings, which opened an archived empty chat as
@@ -219,19 +265,28 @@ export async function returnFailedFirstSendToNewChat(
     .archiveWorkspace(input.serverId, input.workspaceId, createdAgentId)
     .catch(() => false);
   if (!archived) return false;
-  deps.saveNewChatDraft(input.draft);
+  const draftVersion = deps.saveNewChatDraft(input.draft);
   // Before navigating: the route can be the host root, which restores the remembered workspace.
   deps.forgetWorkspace(input.serverId, input.workspaceId);
-  deps.navigate(route);
   const message = input.error instanceof Error ? input.error.message : String(input.error);
   const nextStep = /ENOSPC|no space left on device/i.test(message)
     ? deps.diskFullMessage
     : deps.retryMessage;
   const refusal = input.termsRefusal ?? null;
   const sendAgain =
-    refusal !== null && sourceDirectory !== null
-      ? { serverId: input.serverId, sourceDirectory, refusal }
+    refusal && sourceDirectory && input.firstSend
+      ? {
+          serverId: input.serverId,
+          sourceDirectory,
+          refusal,
+          draftVersion,
+          route,
+          firstSend: input.firstSend,
+          draftOnlyChoices: null,
+        }
       : null;
-  deps.showError({ error: message, nextStep }, sendAgain);
+  // The destination takes its initial branch and isolation from the refused send on mount.
+  deps.showError({ error: message, nextStep, terms: refusal ?? undefined }, sendAgain);
+  deps.navigate(route);
   return true;
 }

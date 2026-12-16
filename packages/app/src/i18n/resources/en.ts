@@ -660,6 +660,7 @@ export const en = {
       close: "Close",
       copy: "Copy",
       copyLine: "Copy line",
+      reviewTerms: "Review terms",
       dismiss: "Dismiss",
       openExternalBrowser: "Open in external browser",
       reload: "Reload",
@@ -685,6 +686,9 @@ export const en = {
     },
     errors: {
       error: "Error",
+      termsUnavailable: "Couldn't load the updated terms",
+      termsAcceptanceFailed: "Couldn't save your acceptance. Check your connection and try again.",
+      firstSendTerms: "Your draft is saved. Accept the terms to send it.",
       firstSendDiskFull: "Your message is saved. Free disk space, then send it again.",
       firstSendRetry: "Your message is saved. Resolve the error above, then send it again.",
       unableToSave: "Unable to save",
