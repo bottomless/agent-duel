@@ -483,6 +483,8 @@ export const ar: TranslationResources = {
     discardBattle: "تجاهل المعركة",
     acceptSide: "قبول {{side}}",
     acceptedFailedNote: "(فشل، مقبول)",
+    voteOptions: "خيارات التصويت لـ {{side}}",
+    chooseAndPushShort: "اختيار {{side}} والدفع",
     chooseAndPush: "اختيار {{side}} والدفع إلى origin/{{branch}}",
     winnerPublished: "تم الدفع إلى origin/{{branch}}",
     winnerPushFailed:

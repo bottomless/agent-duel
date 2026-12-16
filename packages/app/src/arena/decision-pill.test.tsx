@@ -332,6 +332,38 @@ describe("ArenaDecisionPill", () => {
     });
   });
 
+  it("defaults to the recorded push for that side and allows a local vote", async () => {
+    const pill = (id: string) => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [run({ side: "a", pushChoice: { id, branch: "main" } }), run({ side: "b" })],
+          { canTie: true, canDiscardBattle: false },
+        )}
+        onHeightChange={noop}
+      />
+    );
+    const view = render(pill("original"));
+    expect(view.queryByTestId("arena-vote-options-b")).toBeNull();
+    fireEvent.click(view.getByTestId("arena-choose-b"));
+    expect(testMocks.actions.choose).toHaveBeenCalledWith("b", undefined);
+    fireEvent.click(view.getByTestId("arena-choose-push-a"));
+    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined, "original");
+    vi.clearAllMocks();
+
+    fireEvent.click(view.getByTestId("arena-vote-options-a"));
+    fireEvent.click(await view.findByRole("menuitem", { name: "Choose A" }));
+    expect(testMocks.actions.choose).not.toHaveBeenCalled();
+    view.rerender(pill("original"));
+    fireEvent.click(view.getByTestId("arena-choose-a"));
+    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
+
+    view.rerender(pill("replacement"));
+    fireEvent.click(view.getByTestId("arena-choose-push-a"));
+    expect(testMocks.actions.choose).toHaveBeenLastCalledWith("a", undefined, "replacement");
+  });
+
   describe("after a stop", () => {
     const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
     const stopped = (a: ArenaRun) =>

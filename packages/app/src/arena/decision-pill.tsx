@@ -6,6 +6,7 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   ArenaRunningPillButton,
+  ArenaVoteWithPushOption,
   ArenaSideChoiceButton,
   ArenaBalancedChoiceGroup,
   ArenaChoiceGroup,
@@ -47,13 +48,6 @@ function BattlePaneDecision({
     },
     [actions, side],
   );
-  const publish = useCallback(
-    (token?: string) => {
-      if (pushChoice) void actions.choose(side, token, pushChoice.id);
-    },
-    [actions, pushChoice, side],
-  );
-  const handlePublish = useCallback(() => publish(), [publish]);
   const pickEarly = useCallback(
     (token?: string) => {
       void actions.pickEarly(side, token);
@@ -130,7 +124,19 @@ function BattlePaneDecision({
       </HostedButton>
     );
   }
-  const localChoice = (
+  if (pushChoice) {
+    return (
+      <ArenaVoteWithPushOption
+        key={pushChoice.id}
+        side={side}
+        destination={pushChoice}
+        actions={actions}
+        hostedUrl={hostedUrl}
+        loading={pendingVote}
+      />
+    );
+  }
+  return (
     <HostedButton
       url={hostedUrl}
       choice={side}
@@ -147,23 +153,6 @@ function BattlePaneDecision({
         testID={`arena-choose-${side}`}
       />
     </HostedButton>
-  );
-  if (!pushChoice) return localChoice;
-  const label = t("arena.chooseAndPush", { side: sideLabel, branch: pushChoice.branch });
-  return (
-    <View style={styles.pushChoices}>
-      {localChoice}
-      <HostedButton url={hostedUrl} choice={side} label={label} disabled={pending} onVote={publish}>
-        <ArenaSideChoiceButton
-          side={side}
-          kind="vote"
-          label={label}
-          disabled={pending}
-          onPress={handlePublish}
-          testID={`arena-choose-push-${side}`}
-        />
-      </HostedButton>
-    </View>
   );
 }
 
@@ -574,7 +563,6 @@ export function ArenaDecisionPill({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  pushChoices: { gap: 4 },
   // Above the composer, over the end of the transcript, which scrolls behind it.
   container: {
     position: "absolute",

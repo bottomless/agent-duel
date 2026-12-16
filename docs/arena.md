@@ -976,14 +976,14 @@ or a detached `HEAD` when the developer is detached. The fresh host is what keep
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
 contestant host. Fetch still works. On macOS and Linux, a contestant that tries to push its
-committed tip to a single branch gets a **Choose and push** option when voting opens. It names the
-destination. To keep the vote blind, it offers branches already in your checkout or named in your
-prompt. A contestant-created name can identify the model. Repeated pushes to the same branch use
-the last attempted commit. With a custom push refspec, use an explicit destination such as
+committed tip to a single branch defaults to **Choose & push** when voting opens. The button menu
+shows the destination and lets you choose that contestant locally instead. To keep the vote blind,
+Arena offers only branches already in your checkout or named in your prompt. A contestant-created
+name can identify the model. Repeated pushes to the same branch use the last attempted commit. With a custom push refspec, use an explicit destination such as
 `git push origin HEAD:topic` to offer it at the vote. Choosing it applies the winner locally,
 then pushes that exact commit from the developer checkout. A changed tip or origin, or a remote
-rejection, leaves the winner available locally. An ordinary vote, tie or early pick keeps the winner local. The guard covers the
-configured `origin` only.
+rejection, leaves the winner available locally. A vote without a push request, a tie, or an early
+pick keeps changes local. The guard covers the configured `origin` only.
 
 Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing

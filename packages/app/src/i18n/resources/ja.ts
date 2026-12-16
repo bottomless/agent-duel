@@ -492,6 +492,8 @@ export const ja: TranslationResources = {
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
+    voteOptions: "{{side}} の投票オプション",
+    chooseAndPushShort: "{{side}} を選んでプッシュ",
     chooseAndPush: "{{side}} を選んで origin/{{branch}} にプッシュ",
     winnerPublished: "origin/{{branch}} にプッシュしました",
     winnerPushFailed:

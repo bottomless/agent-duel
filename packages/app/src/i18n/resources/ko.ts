@@ -489,6 +489,8 @@ export const ko: TranslationResources = {
     discardBattle: "배틀 삭제",
     acceptSide: "{{side}} 수락",
     acceptedFailedNote: "(실패, 수락됨)",
+    voteOptions: "{{side}} 투표 옵션",
+    chooseAndPushShort: "{{side}} 선택 후 푸시",
     chooseAndPush: "{{side}} 선택 후 origin/{{branch}}에 푸시",
     winnerPublished: "origin/{{branch}}에 푸시했습니다",
     winnerPushFailed:

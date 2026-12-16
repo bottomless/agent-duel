@@ -500,6 +500,8 @@ export const ptBR: TranslationResources = {
     discardBattle: "Descartar batalha",
     acceptSide: "Aceitar {{side}}",
     acceptedFailedNote: "(falhou, aceito)",
+    voteOptions: "Opções de voto para {{side}}",
+    chooseAndPushShort: "Escolher {{side}} e enviar",
     chooseAndPush: "Escolher {{side}} e enviar para origin/{{branch}}",
     winnerPublished: "Enviado para origin/{{branch}}",
     winnerPushFailed:

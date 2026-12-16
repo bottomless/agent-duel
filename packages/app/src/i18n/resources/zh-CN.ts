@@ -467,6 +467,8 @@ export const zhCN: TranslationResources = {
     discardBattle: "放弃对战",
     acceptSide: "接受 {{side}}",
     acceptedFailedNote: "（失败，已接受）",
+    voteOptions: "{{side}} 的投票选项",
+    chooseAndPushShort: "选择 {{side}} 并推送",
     chooseAndPush: "选择 {{side}} 并推送到 origin/{{branch}}",
     winnerPublished: "已推送到 origin/{{branch}}",
     winnerPushFailed: "获胜结果已保存在本地。再次推送前请检查 origin/{{branch}}。",

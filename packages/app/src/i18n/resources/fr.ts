@@ -508,6 +508,8 @@ export const fr: TranslationResources = {
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
+    voteOptions: "Options de vote pour {{side}}",
+    chooseAndPushShort: "Choisir {{side}} et pousser",
     chooseAndPush: "Choisir {{side}} et pousser vers origin/{{branch}}",
     winnerPublished: "Modifications poussées vers origin/{{branch}}",
     winnerPushFailed:

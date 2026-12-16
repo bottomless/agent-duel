@@ -492,6 +492,8 @@ export const ru: TranslationResources = {
     discardBattle: "Отменить битву",
     acceptSide: "Принять {{side}}",
     acceptedFailedNote: "(ошибка, принято)",
+    voteOptions: "Параметры голосования за {{side}}",
+    chooseAndPushShort: "Выбрать {{side}} и отправить",
     chooseAndPush: "Выбрать {{side}} и отправить в origin/{{branch}}",
     winnerPublished: "Отправлено в origin/{{branch}}",
     winnerPushFailed:
