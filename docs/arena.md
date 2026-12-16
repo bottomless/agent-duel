@@ -1532,6 +1532,46 @@ reply takes the same attachments as a chat message, and both contestants get ide
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.
 
+**Slash commands** (`arena/command.ts`). A message whose first word is the exact name of a command or
+skill runs it, for a first prompt, a follow-up and a steer. Any other text that starts with a slash is
+a sentence and goes out as one. Core's commands send their own prompt, under an ID and a model of
+their own, and a battle can use neither: the vote, steers and Retry are keyed on the prompt's ID, and
+the draw chose the model. So Arena runs the command with a capture (`core/src/command-capture.ts`, a
+vendor patch) and sends the captured text itself. The model a command names is dropped. A command that
+asks for a subagent becomes a prompt that tells the contestant to start it, on the contestant's model.
+
+Each side gets the command expanded in its own worktree, since a template can hold paths and shell
+output. A command marked `portable` (`/init`, `/review`, `/goal`, an MCP prompt) gives the same text
+everywhere, so it runs at the checkout when the message is sent, where a missing argument is still an
+error in the composer, and any checkout path in it is renamed for each side. A skill does the same: it
+goes as text and not as Core's skill attachment, which would name the checkout's copy of its files. A
+template's own shell command cannot run there, because it would act on the user's files, so its failure
+fails the side. An installed plugin's command is refused, whichever API it uses: it can call the engine
+from outside the run that captures it.
+
+A template can run for minutes before its side has a prompt, and no cancel reaches it there. So Stop and
+an early vote end the wait themselves (`unlessHalted`), and the run keeps the unexpanded message
+(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID. Until that message is in the side's
+session, the side takes no steer, which the model would otherwise read first.
+
+The message is stored as the typed words plus a text item tagged `command`, beside the attachment
+items. The thread, the queue and the chat show the words, and the model reads both. The judge gets the
+instructions too (`commandInstructions` on the turn). Rewriting a path moves what follows it, so the
+graft and the fork rewrite such a message piece by piece and move its ranges (`messagePieces`).
+
+`/compact` sends no prompt. Between battles it compacts the chat, draws no pair, and waits for the
+result. During a battle a working side compacts at its next step. A finished side is reopened like a
+follow-up, so its transcript is archived again and no vote can land in between.
+
+`/goal <objective>` gives each side its own goal. The goal's rounds run inside the side's run, so the
+battle waits for them, up to `BATTLE_GOAL_ROUNDS` per side. Arena owns a contestant's goal: while the
+side runs, an interrupt does not pause it (`core/src/plugin/goal-hold.ts`), because Send now interrupts
+and goes straight on. When the side settles for any reason, Arena pauses a goal that is still active,
+and a Retry arms it again. A goal is set just before its message is sent, so a steer withdrawn from the
+queue, or a Battle off prompt the session refuses, puts back the goal it replaced. `/goal pause` and `/goal clear` act at once on each targeted side that has a
+goal, and are neither a message nor a steer. The winner's messages reach the chat and its goal does
+not. A battle that starts pauses the chat's own goal, and `/goal resume` then needs Battle off.
+
 **Setup** (`arena/service.ts`, `executeBattle`). Per side: a slot from the pool (see above) at the
 chat/generation path, on the exact developer branch name (or detached `HEAD`), synced to the frozen
 state. Nothing else prepares it — `paseo.json` lifecycle hooks and project start commands do not
@@ -2276,6 +2316,13 @@ wait for the user's next prompt, command or compaction (`stopNormalTurn` in `are
 went idle. A battle's Stop ends a side's commands too. The daemon sends every Stop press and ends
 the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record
 so analysis can separate votes on stopped turns from votes on finished ones.
+
+[Slash commands](#a-turn) reach the engine as prompts too. The daemon marks the prompt
+(`arenaCommand`, `v2/turns.ts`) and `prepareNativePrompt` adds the command's text, because the engine's
+own command route sends a prompt with no assignment. `/compact` has no prompt to bring one, so it gets
+an assignment that records no rating (`assignCompaction`). A goal keeps OpenCode's 50 rounds here.
+`/goal pause` and `/goal clear` send no message: the engine answers the prompt with none (`data: null`),
+and the daemon ends the turn itself.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain

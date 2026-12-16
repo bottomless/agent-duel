@@ -1,9 +1,10 @@
 import { timingSafeEqual } from "node:crypto"
-import { Context, Effect, Exit, Layer, Scope } from "effect"
+import { Context, Effect, Exit, Layer, Result, Scope } from "effect"
 import { HttpEffect, HttpRouter, HttpServer } from "effect/http"
 import { OpenApi } from "effect/http-api"
 import { Session as CoreSession } from "@opencode/core/session"
 import { WellKnown } from "@opencode/core/wellknown"
+import { Agent } from "@opencode/schema/agent"
 import { Model as CoreModel } from "@opencode/schema/model"
 import { ConfigFlag } from "@opencode/schema/config/flag"
 import { Provider } from "@opencode/schema/provider"
@@ -17,6 +18,7 @@ import { engineDatabaseFilename, fenceLegacyEnginesLayer } from "@/arena/databas
 import { routeLayer as arenaRouteLayer } from "@/arena/http-runtime"
 import { ArenaRuntime } from "@/arena/runtime"
 import { ArenaService, type NormalTurnStart } from "@/arena/service"
+import { appendCommand, splitMessage } from "@/arena/session-runtime/message-attachments"
 import { SLOT_PATH_PATTERN } from "@/arena/domain"
 import { LOCAL_STATE_DIRNAME } from "@/worktree/layout"
 import { MessageID, SessionID } from "@/session/schema"
@@ -263,6 +265,7 @@ type NativePromptAdmission = {
 type PreparedNativePrompt = {
   readonly request: Request
   readonly admission?: NativePromptAdmission
+  readonly revert?: () => Promise<void>
 }
 
 function arenaRefusalMessage(cause: unknown) {
@@ -272,6 +275,9 @@ function arenaRefusalMessage(cause: unknown) {
   if (message.startsWith("Arena ")) return message
   return "Arena refused this turn"
 }
+
+/** The daemon sets this on a prompt whose text starts with a command (`opencode/v2/turns.ts`). */
+const COMMAND_METADATA_KEY = "arenaCommand"
 
 async function prepareNativePrompt(
   request: Request,
@@ -292,11 +298,14 @@ async function prepareNativePrompt(
   const messageID = typeof body.id === "string" ? body.id : MessageID.ascending()
   body.id = messageID
   const metadata = body.metadata
-  const clientMessageID =
+  const details =
     metadata && typeof metadata === "object" && !Array.isArray(metadata)
-      ? (metadata as Record<string, unknown>).paseoClientMessageId
+      ? { ...(metadata as Record<string, unknown>) }
       : undefined
-  let persisted: { readonly model?: { readonly providerID: string; readonly id: string } } | undefined
+  const clientMessageID = details?.paseoClientMessageId
+  const namesCommand = details?.[COMMAND_METADATA_KEY] === true && typeof body.text === "string"
+  if (details) delete details[COMMAND_METADATA_KEY]
+  let persisted: Pick<CoreSession.Info, "model" | "agent"> | undefined
   try {
     const sessions = Context.getUnsafe(context, CoreSession.Service)
     persisted = await Effect.runPromise(Effect.provideContext(sessions.get(sessionID), context))
@@ -330,7 +339,50 @@ async function prepareNativePrompt(
   // The native v2 prompt schema selects the session model, so this private
   // request hint must not be forwarded as an unknown payload field.
   delete body.model
+  // Before the turn is reserved, so a command that cannot run leaves nothing behind. Its own message
+  // says why: a missing argument, or no goal to resume.
+  let command: Effect.Success<ReturnType<ArenaService.Interface["expandPrompt"]>>
+  if (namesCommand) {
+    const arena = Context.getUnsafe(context, ArenaService.Service)
+    const words = splitMessage(body.text as string, details).words.trim()
+    const expanded = await Effect.runPromise(
+      Effect.provideContext(Effect.result(arena.expandPrompt(sessionID as SessionID, words)), context),
+    )
+    if (Result.isFailure(expanded)) return arenaRefusal(expanded.failure.message, 409)
+    command = expanded.success
+    if (command && !command.message) {
+      // It changes the session's goal and sends the model nothing, which the daemon reads from the
+      // missing message.
+      const changed = await Effect.runPromise(Effect.provideContext(Effect.result(command.commit), context))
+      return Result.isFailure(changed) ? arenaRefusal(changed.failure.message, 409) : Response.json({ data: null })
+    }
+    if (command?.message) {
+      Object.assign(
+        body,
+        appendCommand(body.text as string, details, { name: command.name, text: command.message.text }),
+      )
+      body.metadata = { ...(body.metadata as Record<string, unknown>), ...command.message.metadata }
+      if (command.message.files?.length) {
+        body.files = [...(Array.isArray(body.files) ? body.files : []), ...command.message.files]
+      }
+    } else body.metadata = details
+  }
   let started: NormalTurnStart | undefined
+  // Puts the goal and the agent back for a prompt the session did not take.
+  const revert = async () => {
+    if (!command) return
+    const sessions = Context.getUnsafe(context, CoreSession.Service)
+    const agent = command.agent && persisted?.agent
+    await Effect.runPromise(
+      Effect.provideContext(
+        Effect.all([command.revert, agent ? sessions.switchAgent({ sessionID, agent }) : Effect.void], {
+          mode: "result",
+          discard: true,
+        }),
+        context,
+      ),
+    )
+  }
   try {
     const arena = Context.getUnsafe(context, ArenaService.Service)
     const sessions = Context.getUnsafe(context, CoreSession.Service)
@@ -363,6 +415,8 @@ async function prepareNativePrompt(
             // Keep the workspace warning beside the user's prompt for the model, while the
             // native user row and its public timeline retain the exact submitted text.
             if (turn.note) yield* sessions.synthetic({ sessionID, text: turn.note, resume: false })
+            if (command?.agent) yield* sessions.switchAgent({ sessionID, agent: Agent.ID.make(command.agent) })
+            if (command) yield* command.commit
           }),
           context,
         ),
@@ -370,6 +424,7 @@ async function prepareNativePrompt(
     }
   } catch (cause) {
     if (started) {
+      await revert().catch(() => undefined)
       try {
         const arena = Context.getUnsafe(context, ArenaService.Service)
         await Effect.runPromise(
@@ -386,7 +441,7 @@ async function prepareNativePrompt(
   }
   return {
     request: new Request(request, { body: JSON.stringify(body) }),
-    ...(started ? { admission: { sessionID: sessionID as SessionID, messageID: messageID as MessageID } } : {}),
+    ...(started ? { admission: { sessionID: sessionID as SessionID, messageID: messageID as MessageID }, revert } : {}),
   }
 }
 
@@ -404,6 +459,18 @@ async function stopNormalTurnWork(request: Request, requestPath: string, context
   await Effect.runPromise(
     Effect.provideContext(arena.stopNormalTurn(decodeURIComponent(match[1]) as SessionID), context),
   )
+}
+
+/** The proxy answers a session only with an assignment, which no prompt has brought this compaction. */
+async function prepareCompaction(request: Request, requestPath: string, context: Context.Context<never>) {
+  if (request.method !== "POST" || !ArenaRuntime.enabled()) return undefined
+  const match = /^\/api\/session\/([^/]+)\/compact$/.exec(requestPath)
+  if (!match) return undefined
+  const arena = Context.getUnsafe(context, ArenaService.Service)
+  const ready = await Effect.runPromise(
+    Effect.provideContext(Effect.result(arena.beginCompaction(decodeURIComponent(match[1]) as SessionID)), context),
+  )
+  return Result.isFailure(ready) ? arenaRefusal(arenaRefusalMessage(ready.failure), 409) : undefined
 }
 
 /** A command or a compaction the user starts after Stop ends its hold, as a prompt does (`beginNormalTurn`). */
@@ -445,12 +512,15 @@ async function boundary(
     )
   }
   await stopNormalTurnWork(request, requestPath, context)
+  const refused = await prepareCompaction(request, requestPath, context)
+  if (refused) return refused
   const prepared = await prepareNativePrompt(request, context)
   if (prepared instanceof Response) return prepared
   const preparedRequest = prepared instanceof Request ? prepared : prepared.request
   const response = await handler(preparedRequest)
   await releaseStoppedWork(request, requestPath, response, context)
   if (!(prepared instanceof Request) && prepared.admission && !response.ok) {
+    await prepared.revert?.().catch(() => undefined)
     try {
       const arena = Context.getUnsafe(context, ArenaService.Service)
       await Effect.runPromise(Effect.provideContext(arena.recordNormalTurn(prepared.admission), context))
