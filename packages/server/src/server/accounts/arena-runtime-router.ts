@@ -13,8 +13,8 @@ import {
   resolveArenaRuntimeCredentials,
 } from "./credentials.js";
 import {
+  contestantWaitsForNetwork,
   controlPlaneGaveNoAnswer,
-  requestNeverReachedControlPlane,
   networkUnavailableBody,
 } from "./network-unavailable.js";
 import {
@@ -127,11 +127,11 @@ function readCode(body: string): unknown {
   }
 }
 
-// A contestant waits out an offline machine, or a control plane its request never reached; every
-// other failure answers 502 and spends the contestant's retry budget. An assignment that got no
-// answer fails the user's battle start, which then says to check the network.
+// A contestant waits out a network that gave its request no answer; every other failure answers
+// 502 and spends the contestant's retry budget. An assignment that got no answer fails the user's
+// battle start, which then says to check the network.
 function sendFailure(res: express.Response, path: string, error: unknown): void {
-  if (path.startsWith("/api/openrouter/") && requestNeverReachedControlPlane(error)) {
+  if (path.startsWith("/api/openrouter/") && contestantWaitsForNetwork(error)) {
     res.status(503).json(networkUnavailableBody);
     return;
   }

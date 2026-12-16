@@ -175,15 +175,21 @@ function line(read: () => string | null): string[] {
   }
 }
 
-/** Free space on the disks the app depends on, one entry per disk. */
-function describeDisks(home: string, platform: NodeJS.Platform): string | null {
+interface Disk {
+  free: number;
+  total: number;
+  roles: string[];
+}
+
+/** The disks the app depends on, one entry per disk; a disk that cannot be read is left out. */
+function readDisks(home: string, platform: NodeJS.Platform): Disk[] {
   const roles: [string, string][] = [
     ["app data", home],
     ["temp", os.tmpdir()],
     ["system", platform === "win32" ? `${process.env.SystemDrive ?? "C:"}\\` : "/"],
   ];
   // Keyed by device, since free space moves between reads and two disks can be the same size.
-  const disks = new Map<number, { free: number; total: number; roles: string[] }>();
+  const disks = new Map<number, Disk>();
   for (const [role, location] of roles) {
     try {
       const device = statSync(location).dev;
@@ -202,11 +208,33 @@ function describeDisks(home: string, platform: NodeJS.Platform): string | null {
       // A disk that cannot be read is left out.
     }
   }
-  if (disks.size === 0) return null;
-  const entries = [...disks.values()].map(
+  return [...disks.values()];
+}
+
+/** Free space on the disks the app depends on, one entry per disk. */
+function describeDisks(home: string, platform: NodeJS.Platform): string | null {
+  const disks = readDisks(home, platform);
+  if (disks.length === 0) return null;
+  const entries = disks.map(
     (disk) => `${formatBytes(disk.free)} of ${formatBytes(disk.total)} (${disk.roles.join(", ")})`,
   );
   return `disk free: ${entries.join("; ")}`;
+}
+
+/**
+ * Below this much free space on a disk the app depends on, the machine is failing, not the app:
+ * Windows cannot grow its page file, so the engine, the daemon and git die wherever they ask for
+ * memory, and the app restarts them once the user frees space. The engine refuses new battles
+ * below the same figure (`ArenaDiskSpace.criticalFreeMiB`).
+ */
+export const NEARLY_FULL_DISK_BYTES = 512 * 1024 ** 2;
+
+/** Whether a disk the app depends on is nearly full. A disk that cannot be read does not count. */
+export function isDiskNearlyFull(
+  home: string,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  return readDisks(home, platform).some((disk) => disk.free < NEARLY_FULL_DISK_BYTES);
 }
 
 /**

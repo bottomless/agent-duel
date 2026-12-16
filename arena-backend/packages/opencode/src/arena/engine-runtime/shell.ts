@@ -7,6 +7,17 @@ import type { Job as JobInfo } from "@opencode/schema/job"
 import { Shell as ShellSchema } from "@opencode/schema/shell"
 
 export const MAX_FOREGROUND_TIMEOUT_MS = 10 * 60 * 1_000
+/**
+ * How long after its start a side waits for a background command that still runs. Builds and test suites
+ * that outlive their call often run past ten minutes, and the model is told it will be resumed with the
+ * result, so a shorter limit dropped results the model said it would report.
+ */
+export const BACKGROUND_WAIT_LIMIT_MS = 60 * 60 * 1_000
+/**
+ * How long after a background command exits a side waits for its result. Core delivers it as the command
+ * exits, so it normally arrives within milliseconds; one that never arrives must not hold the side.
+ */
+export const RESULT_DELIVERY_GRACE_MS = 60 * 1_000
 
 const gates = KeyedMutex.makeUnsafe<string>()
 const turns = new Map<string, object>()
@@ -53,6 +64,8 @@ export interface PendingShell {
   readonly running: boolean
   /** When the command started, in epoch milliseconds. */
   readonly started: number
+  /** When the command exited, in epoch milliseconds, once it has. */
+  readonly completed?: number
   /** The shell's process, which leads the process group a server listens from. */
   readonly pid?: number
 }
@@ -84,6 +97,7 @@ export function pendingShellsOf(
         shellID: item.shellID,
         running: item.status === "running",
         started: item.time.started,
+        ...(item.time.completed === undefined ? {} : { completed: item.time.completed }),
         ...(pid === undefined ? {} : { pid }),
       },
     ]
@@ -116,9 +130,11 @@ export const SERVER_CHECK_INTERVAL_MS = 1_000
  * The background commands a side still waits for, as it waits for background child agents, so a build or
  * test that outlives its call reaches the contestant before the vote. A side ends when its contestant stops,
  * and a result that arrives after that is dropped (`shellNotification`). A command listening on a port is
- * a server kept for Preview, so it does not hold the side. Neither does a command started more than the
- * foreground limit ago: one that never ends, or whose result never arrives, would otherwise hold the side
- * until the child wait limit.
+ * a server kept for Preview, so it does not hold the side. Neither does a command still running an hour
+ * after it started (`BACKGROUND_WAIT_LIMIT_MS`), which may never end, nor a finished command whose result has
+ * not arrived a minute after it exited (`RESULT_DELIVERY_GRACE_MS`), which would otherwise hold the side until
+ * the child wait limit. The grace counts from the exit, so a command that ran past the foreground limit
+ * still holds the side while Core delivers its result.
  */
 export function awaitedShells(
   shells: readonly PendingShell[],
@@ -128,12 +144,15 @@ export function awaitedShells(
   return Effect.gen(function* () {
     let count = 0
     for (const shell of shells) {
-      if (now - shell.started >= MAX_FOREGROUND_TIMEOUT_MS) continue
       // Core keeps a finished command listed until its result is delivered, so that result is on its way.
       if (!shell.running) {
-        count++
+        // A job stored without its exit time (none is expected) falls back to the foreground limit.
+        const waited = shell.completed === undefined ? now - shell.started : now - shell.completed
+        const grace = shell.completed === undefined ? MAX_FOREGROUND_TIMEOUT_MS : RESULT_DELIVERY_GRACE_MS
+        if (waited < grace) count++
         continue
       }
+      if (now - shell.started >= BACKGROUND_WAIT_LIMIT_MS) continue
       if (shell.pid !== undefined && (yield* isServer(shell.pid))) continue
       count++
     }
