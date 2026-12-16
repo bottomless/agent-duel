@@ -1671,7 +1671,10 @@ no child works, and every result has reached the parent. Join with `prompts.join
 on an idle session pays to answer the last message again.
 
 Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
-and the engine log, and let the battle reach a decision. Do not show a countdown.
+and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
+any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
+the user's machine or account, which a side's main agent waits out with no limit. Counting it failed
+a side after a child's four hours offline as "background work timed out".
 
 Stop, early selection, terminal parent failures, and Send now cancel outstanding children. Core
 has no combined cancellation call, so `cancelRun` interrupts each child and cancels its job. Keep a
