@@ -2433,7 +2433,9 @@ when the connection broke before any answer: a reset, a closed socket, or a TLS 
 attempt can start another, as Retry did before. As 502s they spent the two-minute window instead: on
 a network that reset a quarter of the connections, a side failed whenever enough resets lined up. A
 headers or body timeout is the control plane taking the request and answering slowly, so it stays a
-502 that spends the retry budget. An HTTP error from the control plane passes through. On a 503 the contestant
+502 that spends the retry budget. So does any other failure, a certificate that fails validation
+included: a wrong clock or a proxy that intercepts HTTPS fails every attempt the same way, and as a
+wait it would show **Waiting for network** forever instead of an error. An HTTP error from the control plane passes through. On a 503 the contestant
 waits with backoff capped at 10 seconds for as long as the network is gone, shows **Waiting for
 network**. These persistent waits have no wall-clock limit. A closed lid is the common
 case: macOS wakes briefly for Power Nap before Wi-Fi reconnects, and the window's monotonic clock

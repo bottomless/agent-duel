@@ -24,9 +24,17 @@ const offlineCodes = new Set([
 // connect was refused, or it timed out.
 const notConnectedCodes = new Set(["ECONNREFUSED", "UND_ERR_CONNECT_TIMEOUT"]);
 
-// The control plane took the request and is slow to answer it. That is the request's own trouble,
-// not the network's.
-const slowAnswerCodes = new Set(["UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
+// The connection broke before any answer: a reset (a TLS handshake the network cut short included),
+// an abort, a write to a closed socket, or a socket the other side closed. Only these wait: a
+// certificate that fails validation (a wrong clock, a proxy that intercepts HTTPS) fails every
+// attempt the same way, so it keeps the retry window and reaches the user as an error.
+const brokenConnectionCodes = new Set([
+  "ECONNRESET",
+  "ECONNABORTED",
+  "EPIPE",
+  "UND_ERR_SOCKET",
+  "UND_ERR_CLOSED",
+]);
 
 function codeOf(value: unknown): string | undefined {
   if (typeof value !== "object" || value === null || !("code" in value)) return undefined;
@@ -55,15 +63,15 @@ function requestNeverReachedControlPlane(error: unknown): boolean {
 /**
  * Whether a contestant waits for the network after this failure instead of spending its two-minute
  * retry window: the request never reached the control plane, or the connection broke before any
- * answer (a reset, a closed socket, a TLS drop). A broken connection can come after the request was
+ * answer (a reset, a closed socket, a TLS drop: `brokenConnectionCodes`). A broken connection can come after the request was
  * written, so a wait can send a model call the control plane already started again; Retry already
  * did. Dec 15: on a network that reset about a quarter of the connections, sides failed every few
  * hours while most attempts went through.
  */
 export function contestantWaitsForNetwork(error: unknown): boolean {
   if (requestNeverReachedControlPlane(error)) return true;
-  if (!(error instanceof TypeError) || !(error.cause instanceof Error)) return false;
-  return !codesOf(error).some((code) => slowAnswerCodes.has(code));
+  if (!(error instanceof Error)) return false;
+  return codesOf(error).some((code) => brokenConnectionCodes.has(code));
 }
 
 /**

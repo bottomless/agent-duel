@@ -405,9 +405,13 @@ describe("Arena runtime proxy", () => {
     }
 
     // The control plane took the request and is slow to answer: the retry budget, as for an answer.
+    // So does a certificate that fails validation, which fails every attempt the same way.
     for (const error of [
       failure("Headers Timeout Error", "UND_ERR_HEADERS_TIMEOUT"),
       failure("Body Timeout Error", "UND_ERR_BODY_TIMEOUT"),
+      failure("certificate has expired", "CERT_HAS_EXPIRED"),
+      failure("unable to verify the first certificate", "UNABLE_TO_VERIFY_LEAF_SIGNATURE"),
+      failure("self-signed certificate in certificate chain", "SELF_SIGNED_CERT_IN_CHAIN"),
       new Error("not a network failure"),
     ]) {
       upstream.mockRejectedValueOnce(error);
