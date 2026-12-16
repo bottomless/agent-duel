@@ -1,5 +1,6 @@
 import { Command } from "@opencode/core/command"
 import { Plugin } from "@opencode/core/plugin"
+import { GoalPlugin } from "@opencode/core/plugin/goal"
 import { Skill } from "@opencode/core/skill"
 import { FSUtil } from "@opencode/util/fs-util"
 import { relocateHostPaths } from "@/session/tool-execution-gate"
@@ -124,10 +125,7 @@ const expandSkill = Effect.fnUntraced(function* (command: Extract<ArenaCommand, 
 export function goalControl(command: ArenaCommand | undefined) {
   // A project can define its own `/goal`, whose text is an ordinary command's.
   if (command?.kind !== "command" || command.name !== "goal" || !command.portable) return undefined
-  const control = command.arguments
-    .trim()
-    .replace(/^(["'])(.*)\1$/u, "$2")
-    .toLowerCase()
+  const control = GoalPlugin.unquote(command.arguments.trim()).toLowerCase()
   return control === "pause" || control === "clear" || control === "resume" ? control : undefined
 }
 

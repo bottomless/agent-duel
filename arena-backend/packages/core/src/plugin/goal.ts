@@ -493,7 +493,8 @@ function parseVerdict(text: string): Verdict | undefined {
 }
 
 // `/goal "Ship the release"` and `/goal Ship the release` set the same objective.
-function unquote(text: string) {
+// Agent Duel vendor patch: exported, for Arena to tell `/goal "clear"` from an objective.
+export function unquote(text: string) {
   const quoted = /^(["'“‘])([\s\S]*)(["'”’])$/.exec(text)
   if (!quoted) return text
   const pairs: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’" }

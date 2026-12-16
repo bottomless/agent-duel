@@ -4,7 +4,11 @@
  * shows neither for it. The engine decides what each command does.
  */
 export function isArenaSessionCommand(text: string): boolean {
-  return /^\/(?:(?:compact|summarize)(?:\s|$)|goal\s+(?:[Pp][Aa][Uu][Ss][Ee]|[Cc][Ll][Ee][Aa][Rr])$)/.test(
-    text.trim(),
-  );
+  const words = text.trim();
+  if (/^\/(?:compact|summarize)(?:\s|$)/.test(words)) return true;
+  const goal = /^\/goal\s+([\s\S]+)$/.exec(words)?.[1];
+  // The goal plugin takes a pair of quotes off first (`unquote` in its goal.ts).
+  const quoted = goal && /^(?:"([\s\S]*)"|'([\s\S]*)'|“([\s\S]*)”|‘([\s\S]*)’)$/.exec(goal);
+  const control = quoted ? quoted.slice(1).find((part) => part !== undefined) : goal;
+  return /^(?:pause|clear)$/i.test(control?.trim() ?? "");
 }

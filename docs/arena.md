@@ -1545,7 +1545,8 @@ from outside the run that captures it.
 
 A template can run for minutes before its side has a prompt, and no cancel reaches it there. So Stop and
 an early vote end the wait themselves (`unlessHalted`), and the run keeps the unexpanded message
-(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID.
+(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID. Until that message is in the side's
+session, the side takes no steer, which the model would otherwise read first.
 
 The message is stored as the typed words plus a text item tagged `command`, beside the attachment
 items. The thread, the queue and the chat show the words, and the model reads both. The judge gets the

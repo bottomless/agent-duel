@@ -648,3 +648,52 @@ test("refuses the command of an Effect plugin, as of a Promise plugin", async ()
   }
   expect(draws).toEqual([])
 }, 60_000)
+
+test("a steer waits for the battle's own command, and one whose command outlasts the battle wakes nobody", async () => {
+  const waiting = await chat(shellCommand('case "$PWD" in *-b) sleep 4;; esac; echo ready'))
+  await waiting.start("/check the parser")
+  await waiting.until((current) => current.runs?.find((run) => run.side === "a")?.selectable === true, "side A finishes")
+  expect((await failure(await waiting.reply("Also the lexer", "b"))).data.message).toBe(
+    "Agent B is still running the command you sent. Send your message once it has started.",
+  )
+  await waiting.voted()
+  const [first] = completions.filter((item) => item.side === "b" && item.tools)
+  expect(textOf(first!)).toContain("/check the parser")
+
+  const battle = await chat(shellCommand("sleep 4; echo ready"))
+  respond = async (completion) => {
+    if (completion.tools) await new Promise(() => {})
+    return "Done."
+  }
+  await battle.start("Explain the project")
+  const current = await battle.until(() => completions.filter((item) => item.tools).length === 2, "both sides work")
+  const late = battle.reply("/check the parser")
+  await Bun.sleep(500)
+  expect((await battle.send(`/arena/turns/${current.turn!.id}/stop`, undefined, "POST")).status).toBe(200)
+  await battle.until((next) => next.runs!.every((run) => run.runState !== "pending"), "the battle stops")
+  completions = []
+  expect((await failure(await late)).data.message).toBe(
+    "The battle changed before your reply was delivered. Send it again.",
+  )
+  await Bun.sleep(500)
+  expect(completions).toEqual([])
+}, 60_000)
+
+test("a goal cleared in any quotes sends no side a message", async () => {
+  const battle = await chat()
+  let release = () => {}
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  respond = async (completion) => {
+    if (completion.tools) await gate
+    return "Worked."
+  }
+  await battle.start("/goal Ship it")
+  const current = await battle.until(() => completions.filter((item) => item.tools).length === 2, "both sides work")
+  expect((await battle.reply("/goal “ clear ”")).status).toBe(200)
+  release()
+  await battle.voted()
+  for (const run of current.runs!) {
+    expect(goalOf(run.sessionID)).toBeUndefined()
+    expect((await battle.history(run.sessionID)).filter((message) => message.type === "user")).toHaveLength(1)
+  }
+}, 60_000)

@@ -446,6 +446,8 @@ export class ArenaSideClosingError extends Error {
   }
 }
 
+const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
+
 const LOW_DISK_CODE = "arena_low_disk_space"
 
 class ArenaLowDiskSpaceError extends Error {
@@ -5862,16 +5864,14 @@ export const layer: Layer.Layer<
 
     const withoutExpansions = ({ expansions: _, ...prompt }: ArenaAttachments.ContestantPrompt) => prompt
 
-    /** A command's message that a failure or a restart kept out of the side's session, which Retry sends. */
-    const unsentPrompt = Effect.fnUntraced(function* (run: SideRuntime, stored: RunDocument | null) {
-      const unsent = stored?.unsentPrompt
-      if (!unsent || run.retry?.action === "save") return undefined
+    /** A command's message that is not in the side's session: the command still runs, or it was cut off. */
+    const unsentPrompt = Effect.fnUntraced(function* (run: RunDocument) {
+      const unsent = run.unsentPrompt
+      if (!unsent) return undefined
+      const sessionID = SessionID.make(run.rootSessionID)
       const [messages, pending] = yield* inDirectory(
-        run.worktree.directory,
-        Effect.all([
-          sessions.canonicalMessages(run.sessionID),
-          sessions.pending({ sessionID: run.sessionID }),
-        ]),
+        run.worktree,
+        Effect.all([sessions.canonicalMessages(sessionID), sessions.pending({ sessionID })]),
       )
       const sent =
         messages.some((message) => message.id === unsent.messageID) ||
@@ -5901,7 +5901,7 @@ export const layer: Layer.Layer<
         (enabled) => inDirectory(run.worktree.directory, permissions.setAutoAccept(run.sessionID, enabled)),
       )
       const startedAt = new Date()
-      const unsent = given ? undefined : yield* unsentPrompt(run, storedRun)
+      const unsent = given || !storedRun || run.retry?.action === "save" ? undefined : yield* unsentPrompt(storedRun)
       const prompt = given ?? unsent?.prompt
       const followUp = unsent?.followUp ?? preservePromptBoundary
       const promptMessageID = unsent ? MessageID.make(unsent.messageID) : MessageID.ascending()
@@ -8759,6 +8759,15 @@ export const layer: Layer.Layer<
       if (working.some((run) => interruptingSteers.has(run._id) || discardingSteers.has(run._id))) {
         return yield* Effect.fail(new Error("Arena steer mutation is already in progress"))
       }
+      // A steer would reach the model before the message it follows.
+      for (const run of working) {
+        if (yield* unsentPrompt(run)) {
+          const side = run.side.toUpperCase()
+          return yield* Effect.fail(
+            new Error(`Agent ${side} is still running the command you sent. Send your message once it has started.`),
+          )
+        }
+      }
       // Every side's command runs before any side is claimed or sent to, so one that fails is an error
       // in the composer and reaches nobody. A released side has no files yet: its command runs once
       // they are back (`promptForSide`).
@@ -8794,6 +8803,15 @@ export const layer: Layer.Layer<
           if (closing) {
             return yield* Effect.fail(new ArenaSideClosingError(closing.side))
           }
+          // The command above can outlast the battle, and a steer would wake a side that has settled.
+          if (working.length > 0) {
+            const now = yield* promise(() => store.turn(turn._id))
+            const latest = yield* promise(() => store.runsForTurn(turn._id))
+            const open = latest.filter((run) => run.runState === "pending").map((run) => run._id)
+            if (now?.state !== "running" || working.some((run) => !open.includes(run._id))) {
+              return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+            }
+          }
           const finishedSides = finished.map((run) => run.side)
           const claimed =
             finished.length === 0
@@ -8806,7 +8824,7 @@ export const layer: Layer.Layer<
           // Nothing goes to either side when the resume cannot be claimed, so both always get the
           // same message, and the reply fails so the app keeps it rather than clearing it as sent.
           if (claimed && !claimed.claimed) {
-            return yield* Effect.fail(new Error("The battle changed before your reply was delivered. Send it again."))
+            return yield* Effect.fail(new Error(REPLY_TOO_LATE))
           }
           if (claimed) {
             yield* resumeSettledRuns(
