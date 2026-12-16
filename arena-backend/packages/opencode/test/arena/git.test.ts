@@ -60,6 +60,7 @@ import {
   unrecoverablePublicEdits,
   unresolvedConflictPaths,
 } from "../../src/arena/git"
+import { contestantGitEnvironment, originTarget, publishWinner, readPushProposal } from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
 import { Git } from "../../src/git"
@@ -3087,6 +3088,71 @@ describe("ArenaGit", () => {
       yield* Effect.promise(() => $`git config --add remote.origin.url ${remote}`.cwd(host).quiet())
       const refused = yield* Effect.exit(mirrorCanonicalRefs({ canonical: canonical.path, host }))
       expect(Exit.isFailure(refused)).toBe(true)
+    }),
+  )
+
+  const contestantShellTest = process.platform === "win32" ? it.live.skip : it.live
+  contestantShellTest("publishes only a verified contestant commit to its recorded origin branch", () =>
+    Effect.gen(function* () {
+      const canonical = (yield* scopedTmpdir({ git: true })).path
+      const tmp = (yield* scopedTmpdir()).path
+      const remote = path.join(tmp, "remote.git")
+      const worktree = path.join(tmp, "contestant")
+      yield* Effect.promise(() => $`git clone --bare ${canonical} ${remote}`.quiet())
+      yield* Effect.promise(() => $`git remote add origin ${remote}`.cwd(canonical).quiet())
+      yield* Effect.promise(() => $`git commit --allow-empty -m winner`.cwd(canonical).quiet())
+      yield* Effect.promise(() => $`git clone ${canonical} ${worktree}`.quiet())
+      const target = yield* originTarget(canonical)
+      const tip = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(canonical).quiet().text())).trim()
+      const disabled = pathToFileURL(path.join(worktree, ".git", "HEAD", "push-disabled-during-battle")).href
+      yield* Effect.promise(() => $`git config remote.origin.pushurl ${disabled}`.cwd(worktree).quiet())
+      yield* Effect.promise(() =>
+        $`git config arena.originPushFingerprint ${target!.fingerprint}`.cwd(worktree).quiet(),
+      )
+      const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, process.env.PATH))
+      const push = (args: string[]) =>
+        Effect.promise(() =>
+          $`sh -c ${'git push "$@"'} sh ${args}`
+            .env({ ...process.env, ...env })
+            .cwd(worktree)
+            .quiet()
+            .nothrow(),
+        )
+      for (const args of [
+        ["--force", "origin", "HEAD:fixture"],
+        ["--dry-run", "origin", "HEAD:fixture"],
+        ["origin", "HEAD:fixture", "HEAD:other"],
+        ["origin", ":fixture"],
+        ["origin", "HEAD:refs/tags/test"],
+      ]) {
+        expect((yield* push(args)).exitCode).not.toBe(0)
+      }
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      const blocked = yield* push(["origin", "HEAD:fixture"])
+      expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
+      expect(blocked.exitCode).not.toBe(0)
+      const proposal = yield* readPushProposal(tmp, worktree, tip)
+      expect(proposal).toMatchObject({ commit: tip, branch: "fixture" })
+      expect(yield* readPushProposal(tmp, worktree, "stale")).toBeNull()
+      expect((yield* publishWinner(canonical, proposal!, "stale")).state).toBe("failed")
+      expect((yield* publishWinner(canonical, { ...proposal!, origin: "changed" }, tip)).state).toBe("failed")
+      const fixtureTip = () =>
+        Effect.promise(() => $`git rev-parse --verify refs/heads/fixture`.cwd(remote).quiet().nothrow())
+      expect((yield* fixtureTip()).exitCode).not.toBe(0)
+      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("published")
+      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(tip)
+      expect((yield* Effect.promise(() => $`git rev-parse origin/fixture`.cwd(canonical).quiet().text())).trim()).toBe(
+        tip,
+      )
+      // Another developer advanced this branch. Publishing the older winner must preserve it.
+      const newer = (yield* Effect.promise(() =>
+        $`git commit-tree HEAD^{tree} -p HEAD -m newer`.cwd(canonical).quiet().text(),
+      )).trim()
+      yield* Effect.promise(() => $`git push origin ${newer + ":refs/heads/fixture"}`.cwd(canonical).quiet())
+      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("failed")
+      expect((yield* fixtureTip()).stdout.toString().trim()).toBe(newer)
+      yield* push(["origin", "HEAD:another"])
+      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
     }),
   )
 

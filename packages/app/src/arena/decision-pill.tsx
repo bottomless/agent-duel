@@ -24,12 +24,16 @@ import { isArenaBattleOnScreen } from "./summary-anchor";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
 import { useHostedButtonUrl, HostedButton } from "./hosted-button";
 
+type PushChoice = NonNullable<ArenaSnapshot["runs"][number]["pushChoice"]>;
+
 function BattlePaneDecision({
   side,
   phase,
   actions,
   hostedUrl,
+  pushChoice,
 }: {
+  pushChoice?: PushChoice;
   side: ArenaSide;
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
@@ -43,6 +47,13 @@ function BattlePaneDecision({
     },
     [actions, side],
   );
+  const publish = useCallback(
+    (token?: string) => {
+      if (pushChoice) void actions.choose(side, token, pushChoice.id);
+    },
+    [actions, pushChoice, side],
+  );
+  const handlePublish = useCallback(() => publish(), [publish]);
   const pickEarly = useCallback(
     (token?: string) => {
       void actions.pickEarly(side, token);
@@ -119,7 +130,7 @@ function BattlePaneDecision({
       </HostedButton>
     );
   }
-  return (
+  const localChoice = (
     <HostedButton
       url={hostedUrl}
       choice={side}
@@ -136,6 +147,23 @@ function BattlePaneDecision({
         testID={`arena-choose-${side}`}
       />
     </HostedButton>
+  );
+  if (!pushChoice) return localChoice;
+  const label = t("arena.chooseAndPush", { side: sideLabel, branch: pushChoice.branch });
+  return (
+    <View style={styles.pushChoices}>
+      {localChoice}
+      <HostedButton url={hostedUrl} choice={side} label={label} disabled={pending} onVote={publish}>
+        <ArenaSideChoiceButton
+          side={side}
+          kind="vote"
+          label={label}
+          disabled={pending}
+          onPress={handlePublish}
+          testID={`arena-choose-push-${side}`}
+        />
+      </HostedButton>
+    </View>
   );
 }
 
@@ -355,7 +383,9 @@ function DecisionChoices({
   phase,
   actions,
   hostedUrl,
+  runs,
 }: {
+  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -381,10 +411,22 @@ function DecisionChoices({
   // A failed side shows Accept in its Choose's place, or nothing if its result was not saved. Its
   // Retry is the battle's, on the failure line above.
   const sideA = (
-    <BattlePaneDecision side="a" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+    <BattlePaneDecision
+      side="a"
+      pushChoice={runs.find((run) => run.side === "a")?.pushChoice}
+      phase={phase}
+      actions={actions}
+      hostedUrl={hostedUrl}
+    />
   );
   const sideB = (
-    <BattlePaneDecision side="b" phase={phase} actions={actions} hostedUrl={hostedUrl} />
+    <BattlePaneDecision
+      side="b"
+      pushChoice={runs.find((run) => run.side === "b")?.pushChoice}
+      phase={phase}
+      actions={actions}
+      hostedUrl={hostedUrl}
+    />
   );
   let middle: ReactNode = null;
   if (phase.kind === "awaiting_vote" && phase.canTie) {
@@ -464,7 +506,9 @@ function DecisionRow({
   phase,
   actions,
   hostedUrl,
+  runs,
 }: {
+  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -473,7 +517,7 @@ function DecisionRow({
     return <RunningSides phase={phase} actions={actions} hostedUrl={hostedUrl} />;
   }
   if (!pillHasChoice(phase)) return null;
-  return <DecisionChoices phase={phase} actions={actions} hostedUrl={hostedUrl} />;
+  return <DecisionChoices runs={runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />;
 }
 
 /**
@@ -522,7 +566,7 @@ export function ArenaDecisionPill({
       ) : (
         <>
           <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
+          <DecisionRow runs={snapshot.runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />
         </>
       )}
     </View>
@@ -530,6 +574,7 @@ export function ArenaDecisionPill({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  pushChoices: { gap: 4 },
   // Above the composer, over the end of the transcript, which scrolls behind it.
   container: {
     position: "absolute",

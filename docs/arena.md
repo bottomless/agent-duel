@@ -975,9 +975,14 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
-contestant host. An ordinary push to `origin` fails before it reaches the remote. Voting applies the
-winner locally. Publish from the developer checkout afterward. This guard covers the configured
-`origin` only. Adopt never follows the slot's `.git` link to find the old host, since a contestant can
+contestant host. Fetch still works. On macOS and Linux, a contestant that tries to push its
+committed tip to a single branch gets a **Choose and push** option when voting opens. It names the
+destination. Choosing it applies the winner locally, then pushes that exact commit from the
+developer checkout. A changed tip or origin, or a remote rejection, leaves the winner available
+locally. An ordinary vote, tie or early pick keeps the winner local. The guard covers the
+configured `origin` only.
+
+Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing
 results and other chats' results: dropping the refs hides them from `git log --all`, not from `git
 cat-file --batch-all-objects`. None of them is the other side of the battle the host serves, which

@@ -260,6 +260,16 @@ function BattleOutcome({ item }: { item: ArenaHistoryItem }) {
       {gitNotice && gitNotice.tone !== "info" ? (
         <Text style={styles.conflictBadge}>{gitNotice.title}</Text>
       ) : null}
+      {item.gitApplication?.push ? (
+        <Text style={styles.mutedBadge}>
+          {t(
+            item.gitApplication.push.state === "published"
+              ? "arena.winnerPublished"
+              : "arena.winnerPushFailed",
+            { branch: item.gitApplication.push.branch },
+          )}
+        </Text>
+      ) : null}
       {item.selectedEarly ? (
         <Text style={styles.mutedBadge}>{t("arena.earlyDecision")}</Text>
       ) : null}

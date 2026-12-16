@@ -1,3 +1,4 @@
+import { originTarget } from "./winner-push"
 import type { ComparisonFileFact } from "./comparison-evidence"
 import { Effect, Exit, Semaphore, Stream } from "effect"
 import { randomUUID } from "crypto"
@@ -1553,6 +1554,17 @@ const mirrorOrigin = Effect.fn("ArenaGit.mirrorOrigin")(function* (
     }
   }
   if (url !== undefined || existing.url.length > 0 || existing.pushurl.length > 0) {
+    const target = yield* originTarget(input.canonical)
+    const fingerprint = target?.fingerprint ?? ""
+    const previous = yield* git.run(["config", "--get", "arena.originPushFingerprint"], { cwd })
+    if (previous.text().trim() !== fingerprint) {
+      yield* run(git, cwd, "remember_origin_push_target", [
+        "config",
+        "--replace-all",
+        "arena.originPushFingerprint",
+        fingerprint,
+      ])
+    }
     // HEAD is a file in this bare repository. No repository can exist below it.
     const disabled = pathToFileURL(join(input.host, "HEAD", "push-disabled-during-battle")).href
     if (!holdsOnly(existing.pushurl, disabled)) {

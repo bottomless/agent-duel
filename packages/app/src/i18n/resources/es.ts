@@ -500,6 +500,10 @@ export const es: TranslationResources = {
     discardBattle: "Descartar batalla",
     acceptSide: "Aceptar {{side}}",
     acceptedFailedNote: "(falló, aceptado)",
+    chooseAndPush: "Elegir {{side}} y enviar a origin/{{branch}}",
+    winnerPublished: "Enviado a origin/{{branch}}",
+    winnerPushFailed:
+      "Resultado guardado localmente. Comprueba origin/{{branch}} antes de reintentar el envío.",
     acceptFailedTitle: "¿Aceptar el trabajo fallido del agente {{side}}?",
     acceptFailedHelp:
       "El agente {{side}} falló antes de terminar, por lo que su trabajo puede estar incompleto. Sus archivos y su conversación pasan al historial de este chat, y el trabajo del otro agente se descarta. Esto no cuenta como voto.",

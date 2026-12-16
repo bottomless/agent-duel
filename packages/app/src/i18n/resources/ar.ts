@@ -483,6 +483,10 @@ export const ar: TranslationResources = {
     discardBattle: "تجاهل المعركة",
     acceptSide: "قبول {{side}}",
     acceptedFailedNote: "(فشل، مقبول)",
+    chooseAndPush: "اختيار {{side}} والدفع إلى origin/{{branch}}",
+    winnerPublished: "تم الدفع إلى origin/{{branch}}",
+    winnerPushFailed:
+      "تم حفظ نتيجة الفائز محليًا. تحقّق من origin/{{branch}} قبل إعادة محاولة الدفع.",
     acceptFailedTitle: "هل تقبل عمل الوكيل {{side}} الفاشل؟",
     acceptFailedHelp:
       "فشل الوكيل {{side}} قبل أن ينتهي، لذا قد يكون عمله جزئيًا. تصبح ملفاته ومحادثته سجل هذه الدردشة، ويُهمل عمل الوكيل الآخر. لا يُحتسب هذا تصويتًا.",
