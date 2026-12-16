@@ -818,6 +818,7 @@ export const ja: TranslationResources = {
       attachImageFailed: "画像を添付できませんでした",
       imageLimitReached:
         "バトルのメッセージに添付できる画像は最大 {{max}} 枚です。残りの画像は添付されませんでした。",
+      commandUnavailable: "/{{name}} は Agent Duel ではまだ使えません。",
       tooManyImages:
         "バトルのメッセージに添付できる画像は最大 {{max}} 枚です。送信するには {{count}} 枚削除してください。",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
@@ -2744,7 +2745,7 @@ export const ja: TranslationResources = {
   },
   agentPlugins: {
     description:
-      "Claude Code、Codex、OpenCode にインストールしたプラグインのスキル、コマンド、MCP サーバー。",
+      "Claude Code、Codex、OpenCode にインストールしたプラグインのスキルと MCP サーバー。",
     callout: {
       title: "Claude Code、Codex、OpenCode のプラグインを使う",
       description_one: "Agent Duel がチャットで読み込めるプラグインを {{count}} 件見つけました。",
@@ -2790,8 +2791,6 @@ export const ja: TranslationResources = {
       openCodeSetup: "あなたの OpenCode の設定",
       skills_one: "スキル {{count}} 件",
       skills_other: "スキル {{count}} 件",
-      commands_one: "コマンド {{count}} 件",
-      commands_other: "コマンド {{count}} 件",
       agents_one: "エージェント {{count}} 件",
       agents_other: "エージェント {{count}} 件",
       mcp: "MCP: {{servers}}",

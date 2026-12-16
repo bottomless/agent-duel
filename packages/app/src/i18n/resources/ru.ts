@@ -816,6 +816,7 @@ export const ru: TranslationResources = {
       attachImageFailed: "Не удалось прикрепить изображение",
       imageLimitReached:
         "Сообщение битвы может содержать не более {{max}} изображений. Остальные не прикреплены.",
+      commandUnavailable: "Команда /{{name}} пока недоступна в Agent Duel.",
       tooManyImages:
         "Сообщение битвы может содержать не более {{max}} изображений. Удалите лишние ({{count}}), чтобы отправить.",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
@@ -2750,8 +2751,7 @@ export const ru: TranslationResources = {
     },
   },
   agentPlugins: {
-    description:
-      "Навыки, команды и MCP-серверы из плагинов, установленных в Claude Code, Codex и OpenCode.",
+    description: "Навыки и MCP-серверы из плагинов, установленных в Claude Code, Codex и OpenCode.",
     callout: {
       title: "Используйте плагины из Claude Code, Codex и OpenCode",
       description_one: "Agent Duel нашёл {{count}} плагин, который можно загрузить в ваши чаты.",
@@ -2799,8 +2799,6 @@ export const ru: TranslationResources = {
       openCodeSetup: "Ваша настройка OpenCode",
       skills_one: "{{count}} навык",
       skills_other: "Навыков: {{count}}",
-      commands_one: "{{count}} команда",
-      commands_other: "Команд: {{count}}",
       agents_one: "{{count}} агент",
       agents_other: "Агентов: {{count}}",
       mcp: "MCP: {{servers}}",

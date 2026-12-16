@@ -29,66 +29,85 @@ const TEST_COMMANDS = [
     name: "tdd",
     description: "Write a red test, verify it fails for the right reason, implement to green",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "help",
     description: "Show help for the current agent session and available slash commands",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "hello",
     description: "Insert a friendly greeting prompt into the current composer",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "heapdump",
     description: "Dump the JavaScript heap for local desktop debugging",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "health",
     description: "Show runtime health checks and connection diagnostics",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "history",
     description: "Summarize recent session history",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "handoff",
     description: "Prepare a complete handoff note for another agent",
     argumentHint: "[agent]",
+    kind: "skill",
   },
   {
     name: "hover",
     description: "Audit hover behavior in desktop web surfaces",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "harness",
     description: "Inspect the local test harness configuration",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "hydrate",
     description: "Refresh persisted state used by the current workspace",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "highlight",
     description: "Highlight important changes in the active diff",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "home",
     description: "Navigate back to the workspace home surface",
     argumentHint: "",
+    kind: "skill",
   },
   {
     name: "host",
     description: "Inspect host connection metadata",
     argumentHint: "",
+    kind: "skill",
+  },
+  {
+    name: "goal",
+    description: "Work until the goal is done",
+    argumentHint: "",
+    kind: "command",
   },
 ] as const;
 
@@ -109,7 +128,7 @@ interface PopoverFrameRecorderWindow extends Window {
 }
 
 interface ListCommandsReply {
-  commands: readonly { name: string; description: string; argumentHint: string }[];
+  commands: readonly { name: string; description: string; argumentHint: string; kind: string }[];
   error: string | null;
 }
 
@@ -797,6 +816,70 @@ test.describe("Composer autocomplete", () => {
 
       await expect(input).toHaveValue("/tdd ");
       await expectWorkspaceTabVisible(page, session.agentId);
+    } finally {
+      await session.cleanup();
+    }
+  });
+
+  test("hides a blocked command, refuses a typed one and keeps the draft", async ({ page }) => {
+    await installListCommandsStub(page);
+    const session = await seedMockAgentWorkspace({
+      repoPrefix: "blocked-command-",
+      title: "Blocked command",
+      model: "one-minute-stream",
+    });
+
+    try {
+      await openAgentRoute(page, session);
+      const input = composerLocator(page);
+      await expect(input).toBeEditable({ timeout: 30_000 });
+      await input.fill("/");
+      const popover = page.getByTestId("composer-autocomplete-popover").filter({ visible: true });
+      await expect(popover).toContainText("/tdd", { timeout: 30_000 });
+      await expect(popover).not.toContainText("/goal");
+
+      await attachFileFromMenu(page, {
+        name: "note.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("attachment"),
+      });
+      const refusal = page.getByText("/goal isn't available in Agent Duel yet.");
+      const expectRefused = async (key: string) => {
+        await input.fill("");
+        await expect(refusal).toHaveCount(0);
+        await input.fill("/goal ship it");
+        await input.press(key);
+        await expect(refusal).toBeVisible();
+        await expect(input).toHaveValue("/goal ship it");
+        await expect(page.getByTestId("composer-file-attachment-pill")).toContainText("note.txt");
+        await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(0);
+      };
+      await expectRefused("Enter");
+
+      const battle = page.getByTestId("arena-battle-toggle");
+      await battle.click();
+      await expect(battle).toHaveAttribute("aria-checked", "false");
+      await expectRefused("Enter");
+
+      await input.fill("/usr/bin/python fails");
+      await input.press("Enter");
+      await expect(page.getByTestId("user-message")).toContainText("/usr/bin/python fails");
+      await expect(input).toHaveValue("");
+
+      // The mock turn keeps running, so Enter steers and Mod+Enter queues.
+      await attachFileFromMenu(page, {
+        name: "note.txt",
+        mimeType: "text/plain",
+        buffer: Buffer.from("attachment"),
+      });
+      await expectRefused("Enter");
+      await expectRefused("ControlOrMeta+Enter");
+      await expect(page.getByTestId("user-message")).toHaveCount(1);
+
+      await input.fill("/tdd ship it later");
+      await input.press("ControlOrMeta+Enter");
+      await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(1);
+      await expect(input).toHaveValue("");
     } finally {
       await session.cleanup();
     }

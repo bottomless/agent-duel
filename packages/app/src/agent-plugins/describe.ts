@@ -39,13 +39,12 @@ export function pluginLabel(plugin: AgentPlugin, t: TFunction): string {
     : t("agentPlugins.plugin.repositoryCodex");
 }
 
-/** "9 skills · 5 commands · MCP: slack" */
+/** "9 skills · 2 agents · MCP: slack". Commands are left out, since the app blocks them. */
 export function contentsSummary(plugin: AgentPlugin, t: TFunction): string {
-  const { skills, commands, agents, mcpServers } = plugin.contents;
+  const { skills, agents, mcpServers } = plugin.contents;
   const servers = mcpServers.map((server) => server.name).join(", ");
   const parts = [
     skills > 0 ? t("agentPlugins.plugin.skills", { count: skills }) : null,
-    commands > 0 ? t("agentPlugins.plugin.commands", { count: commands }) : null,
     agents > 0 ? t("agentPlugins.plugin.agents", { count: agents }) : null,
     servers ? t("agentPlugins.plugin.mcp", { servers }) : null,
   ];
@@ -84,7 +83,7 @@ function sourceLabel(plugin: AgentPlugin, t: TFunction): string {
   }
 }
 
-/** "Claude Code · 9 skills · 5 commands · MCP: slack", or "User · 1 skill" for the user's own. */
+/** "Claude Code · 9 skills · 2 agents · MCP: slack", or "User · 1 skill" for the user's own. */
 export function pluginSummary(plugin: AgentPlugin, t: TFunction): string {
   if (plugin.kind === "instructions") return instructionsSummary(plugin, t);
   const source = sourceLabel(plugin, t);

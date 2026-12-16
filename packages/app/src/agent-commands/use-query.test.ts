@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { type AgentCommandsClient, type DraftCommandConfig, fetchAgentCommands } from "./use-query";
+import {
+  type AgentCommandsClient,
+  type DraftCommandConfig,
+  fetchAgentCommands,
+  findBlockedCommand,
+} from "./use-query";
 
 type ListCommands = AgentCommandsClient["listCommands"];
 type ListCommandsResult = Awaited<ReturnType<ListCommands>>;
@@ -65,5 +70,31 @@ describe("fetchAgentCommands", () => {
     await fetchAgentCommands({ client, agentId: "agent-1" });
 
     expect(client.calls).toEqual([{ agentId: "agent-1", draftConfig: undefined }]);
+  });
+});
+
+describe("findBlockedCommand", () => {
+  const commands = [
+    { name: "goal", description: "", argumentHint: "", kind: "command" },
+    { name: "tdd", description: "", argumentHint: "", kind: "skill" },
+  ];
+  const find = (text: string) => findBlockedCommand(text, async () => commands);
+
+  it("names the command a message starts with", async () => {
+    expect(await find("/goal")).toBe("goal");
+    expect(await find("/goal\nship it")).toBe("goal");
+  });
+
+  it("lets skills, paths, unknown words and later mentions send", async () => {
+    expect(await find("/tdd fix it")).toBeNull();
+    expect(await find("/usr/bin/python fails")).toBeNull();
+    expect(await find("/goals are unclear")).toBeNull();
+    expect(await find("Explain /goal")).toBeNull();
+  });
+
+  it("lets a message send when the command list cannot load", async () => {
+    expect(
+      await findBlockedCommand("/goal", () => Promise.reject(new Error("offline"))),
+    ).toBeNull();
   });
 });

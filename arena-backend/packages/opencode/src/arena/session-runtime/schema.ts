@@ -73,7 +73,6 @@ export type ArenaPromptInput = {
   readonly parts?: readonly ArenaPromptPart[]
   readonly files?: readonly (Prompt.FileAttachment | PromptInput.FileAttachment)[]
   readonly agents?: PromptInput.Prompt["agents"]
-  readonly skills?: PromptInput.Prompt["skills"]
   readonly metadata?: Record<string, unknown>
   readonly delivery?: "steer" | "queue"
   readonly messageID?: SessionV1.MessageID

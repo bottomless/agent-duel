@@ -36,6 +36,7 @@ import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
 import { joinPrompt, replaceWords } from "./message-attachments"
+import { selectTypedSkill, storedWords } from "./message-skill"
 import { CurrentDirectory } from "@/project/instance-context"
 import { getArenaAutoAccept, idleRecovery, setArenaAutoAccept } from "@/arena/engine-runtime"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
@@ -693,7 +694,7 @@ const layer: Layer.Layer<Session, never, SessionDeps> =
           for (const part of parts) {
             const index = position(part)
             if (part.type === "text" && index === 0) {
-              next = { ...next, ...replaceWords(next.text, next.metadata, part.text) }
+              next = { ...next, ...replaceWords(next.text, next.metadata, storedWords(part.text, next.skills)) }
             } else if (part.type === "file" && index > 0) {
               const files = [...(next.files ?? [])]
               const comma = part.url.indexOf(",")
@@ -984,13 +985,13 @@ const promptLayer: Layer.Layer<
     // Admission is durable once it returns. `wake` starts the runner, or rings the doorbell of the
     // one already running so it drains again before it goes idle.
     const admit = Effect.fn("ArenaSessionPrompt.admit")(function* (input: ArenaPromptInput, wake: boolean) {
-      const prompt = joinPrompt(input.text, input.parts)
+      const location = yield* directory.ref()
+      const prompt = yield* directory.provide(location, selectTypedSkill(joinPrompt(input.text, input.parts)))
       const metadata = {
         ...(input.metadata ?? {}),
         ...prompt.metadata,
         ...(input.system !== undefined ? { arenaSystem: input.system } : {}),
       }
-      const location = yield* directory.ref()
       yield* directory.provide(
         location,
         Effect.gen(function* () {
@@ -1023,7 +1024,7 @@ const promptLayer: Layer.Layer<
         text: prompt.text,
         files: [...(promptFiles(input.files) ?? []), ...(partFiles(input.parts) ?? [])],
         agents: input.agents,
-        skills: input.skills,
+        skills: prompt.skills,
         metadata,
         delivery: input.delivery,
         resume: wake,

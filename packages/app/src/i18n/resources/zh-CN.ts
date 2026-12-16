@@ -778,6 +778,7 @@ export const zhCN: TranslationResources = {
       unreadableImage: "无法读取 {{fileName}}。请附加 PNG、JPEG、GIF、WebP 或 BMP 图片。",
       attachImageFailed: "无法附加图片",
       imageLimitReached: "对战消息最多可包含 {{max}} 张图片。其余图片未附加。",
+      commandUnavailable: "Agent Duel 暂不支持 /{{name}}。",
       tooManyImages: "对战消息最多可包含 {{max}} 张图片。请移除 {{count}} 张后再发送。",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
@@ -2659,8 +2660,7 @@ export const zhCN: TranslationResources = {
     },
   },
   agentPlugins: {
-    description:
-      "你在 Claude Code、Codex 和 OpenCode 中安装的插件提供的 skill、命令和 MCP 服务器。",
+    description: "你在 Claude Code、Codex 和 OpenCode 中安装的插件提供的 skill 和 MCP 服务器。",
     callout: {
       title: "使用你的 Claude Code、Codex 和 OpenCode 插件",
       description_one: "Agent Duel 找到了 {{count}} 个可在聊天中加载的插件。",
@@ -2703,8 +2703,6 @@ export const zhCN: TranslationResources = {
       openCodeSetup: "你的 OpenCode 配置",
       skills_one: "{{count}} 个 skill",
       skills_other: "{{count}} 个 skill",
-      commands_one: "{{count}} 个命令",
-      commands_other: "{{count}} 个命令",
       agents_one: "{{count}} 个智能体",
       agents_other: "{{count}} 个智能体",
       mcp: "MCP：{{servers}}",

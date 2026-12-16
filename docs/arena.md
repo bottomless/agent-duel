@@ -1424,6 +1424,22 @@ receives model slugs or stable aliases before reveal. A BYOK build always draws 
 and keeps `arenaAssignmentSets` in its own SQLite store, so the mapping is on the user's machine
 from the first draw.
 
+**Slash commands and skills.** The engine's commands (`/goal`, `/compact`, `/init`, `/review`), a
+repository's or a plugin's own commands and MCP prompts are blocked, with Battle on or off. They drive
+one session, and a battle used to send them to both contestants as plain text. The rule is
+`isBlockedCommand` (`packages/protocol/src/blocked-commands.ts`): every provider command that is not
+a skill. The daemon still lists them, because the composer needs their names to refuse a typed one and
+keep the draft; the app hides them everywhere else. The daemon refuses one that reaches a single agent
+another way, such as the CLI. Only an exact name at the start of a message counts, so a prompt that
+begins with a path sends as text. `/clear`, `/exit` and plugins' client commands run in the app and are
+not affected.
+
+`/name` at the start of a first prompt, a reply or a steer loads that skill, for a single agent too. Each
+side loads it from its own worktree (`session-runtime/message-skill.ts`); a side whose worktree has no
+such skill gets the message as text. Core stores the skill and the words after its name, so threads,
+the judge and restored replies put `/name` back. A skill with a command's name takes its place in the
+list, or blocking the command would hide the skill.
+
 **Attachments** (`arena/attachments.ts`, daemon `server/arena/prompt-attachments.ts`). A prompt or
 reply takes the same attachments as a chat message, and both contestants get identical parts:
 

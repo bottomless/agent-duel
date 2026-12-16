@@ -87,7 +87,7 @@ import type {
   TextReplacement,
 } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
-import type { DraftCommandTarget } from "@/agent-commands";
+import { useBlockedCommandCheck, type DraftCommandTarget } from "@/agent-commands";
 import { encodeImages } from "@/utils/encode-images";
 import { focusWithRetries } from "@/utils/web-focus";
 import {
@@ -113,7 +113,7 @@ import { Shortcut } from "@/components/ui/shortcut";
 import { useShortcutKeys } from "@/hooks/use-shortcut-keys";
 import { AutocompletePopover } from "@/components/ui/autocomplete-popover";
 import type { AutocompleteOption } from "@/components/ui/autocomplete";
-import { useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
+import { resolveDraftCommandContext, useAgentAutocomplete } from "@/hooks/use-agent-autocomplete";
 import { usePluginClientSlashCommands } from "@/plugins/client-slash-commands";
 import {
   executePluginClientSlashCommand,
@@ -1728,6 +1728,35 @@ function ComposerContentImpl({
     ],
   );
 
+  const { queryDraftConfig, canListCommands } = useMemo(
+    () => resolveDraftCommandContext(commandDraft),
+    [commandDraft],
+  );
+  const checkBlockedCommand = useBlockedCommandCheck({
+    serverId,
+    agentId,
+    draftConfig: queryDraftConfig,
+    enabled: canListCommands,
+  });
+  // Every message that leaves the composer passes here first, and a refused one stays in the draft
+  // with its attachments. Null means the text starts with no `/name`, so it goes on at once.
+  const refuseBlockedCommand = useCallback(
+    (text: string): Promise<boolean> | null => {
+      const check = checkBlockedCommand(text);
+      if (!check) return null;
+      setIsProcessing(true);
+      return check.then((name) => {
+        setIsProcessing(false);
+        if (!name) return false;
+        // The input already shrank as if the text were sent; setting the text again grows it back.
+        replaceUserInput(textSource.getSnapshot());
+        setSendError(t("composer.errors.commandUnavailable", { name }));
+        return true;
+      });
+    },
+    [checkBlockedCommand, replaceUserInput, setSendError, t, textSource],
+  );
+
   const sendMessageWithContent = useCallback(
     async (
       outgoingMessage: string,
@@ -1735,6 +1764,8 @@ function ComposerContentImpl({
       forceSend?: boolean,
       actionId?: string,
     ) => {
+      const refusal = refuseBlockedCommand(outgoingMessage);
+      if (refusal && (await refusal)) return;
       const finish = useDraftStore
         .getState()
         .beginDraftSubmit(buildDraftStoreKey({ serverId, agentId }));
@@ -1796,6 +1827,7 @@ function ComposerContentImpl({
       hasExternalContent,
       isAgentRunning,
       queueMessage,
+      refuseBlockedCommand,
       setSendError,
       setSelectedAttachments,
       replaceUserInput,
@@ -2090,6 +2122,9 @@ function ComposerContentImpl({
   const handleSendQueuedNow = useCallback(
     async (id: string) => {
       if (!sendAgentMessageRef.current && !onSubmitMessageRef.current) return;
+      const queued = queueWriter.read(agentId).find((item) => item.id === id);
+      const refusal = queued ? refuseBlockedCommand(queued.text) : null;
+      if (refusal && (await refusal)) return;
       // Reuse the regular send path; server-side send atomically interrupts any active run.
       const result = await sendQueuedComposerMessageNow({
         agentId,
@@ -2103,11 +2138,11 @@ function ComposerContentImpl({
         setSendError(result.errorMessage);
       }
     },
-    [agentId, queueWriter, setSendError, submitMessage, t],
+    [agentId, queueWriter, refuseBlockedCommand, setSendError, submitMessage, t],
   );
 
   const handleQueue = useCallback(
-    (payload: MessagePayload) => {
+    async (payload: MessagePayload) => {
       const outgoingAttachments = buildOutgoingAttachments(attachments);
       const clientSlashCommand = resolveClientSlashCommand({
         text: payload.text,
@@ -2122,6 +2157,8 @@ function ComposerContentImpl({
         commands: pluginClientSlashCommands,
       });
       if (pluginSlashCommand && runPluginClientSlashCommand(pluginSlashCommand)) return;
+      const refusal = refuseBlockedCommand(payload.text);
+      if (refusal && (await refusal)) return;
       queueMessage(payload.text, outgoingAttachments);
     },
     [
@@ -2129,6 +2166,7 @@ function ComposerContentImpl({
       buildOutgoingAttachments,
       pluginClientSlashCommands,
       queueMessage,
+      refuseBlockedCommand,
       runClientSlashCommand,
       runPluginClientSlashCommand,
     ],

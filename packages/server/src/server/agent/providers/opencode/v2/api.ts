@@ -16,8 +16,6 @@ export interface V2Api {
     | "environment"
     | "instructions"
     | "prompt"
-    | "command"
-    | "compact"
     | "interrupt"
     | "revert"
   > & {

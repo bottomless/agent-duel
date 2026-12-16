@@ -235,8 +235,6 @@ export class V2Harness {
           this.finishExecution();
       },
       interrupt: (input, options) => this.interrupt(input, options),
-      command: unexpected,
-      compact: unexpected,
       revert: { stage: unexpected, clear: unexpected, commit: unexpected },
     },
     event: { subscribe: (options) => this.events(options) },

@@ -597,8 +597,8 @@ export interface AgentRuntimeInfo {
 export type AgentSlashCommandKind = "command" | "skill";
 
 /**
- * Represents a slash command available in an agent session.
- * Commands are executed by sending them as prompts with / prefix.
+ * Represents a slash command or skill of an agent session, used by sending it as a prompt with a
+ * / prefix. Agent Duel blocks all but skills (`isBlockedCommand` in the protocol package).
  */
 export interface AgentSlashCommand {
   name: string;
