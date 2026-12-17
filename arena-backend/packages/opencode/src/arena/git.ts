@@ -5797,6 +5797,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   const source = input.expectedBranch ? `refs/heads/${input.expectedBranch}` : undefined
   const undo: string[][] = []
   const moved: string[] = []
+  let checkedOutElsewhere = false
   if (input.targetBranch) {
     const target = `refs/heads/${input.targetBranch}`
     if (branch === input.targetBranch) {
@@ -5812,6 +5813,9 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     const now = yield* tip(target)
     if (now === resultingHead) {
       undo.push(before ? ["update-ref", target, before, resultingHead] : ["update-ref", "-d", target, resultingHead])
+      checkedOutElsewhere =
+        branch !== input.targetBranch &&
+        (yield* inspectWorktrees(git, root)).some((item) => item.branch === input.targetBranch)
     } else if (now !== before) moved.push(input.targetBranch)
   } else if (resultingHead !== originalHead) {
     // The branch the apply started on, or its detached HEAD, moved to the winner's commits.
@@ -5838,6 +5842,45 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   if (unmerged.length > 0) {
     return yield* refuse(unmerged, `a merge left conflicts in ${listed(unmerged)}`, "finish or abort that merge")
   }
+  // Recovery writes only to a checkout that is where the apply left it. Under another Git operation,
+  // with the index locked, on another branch or a detached HEAD, or with a branch it would move checked
+  // out in another worktree, it cannot be sure what it would undo, so it writes nothing.
+  const operation = yield* repositoryOperation(root).pipe(Effect.provideService(Git.Service, git))
+  if (operation) return yield* refuse([], `a ${operation} was started`, `finish or abort that ${operation}`)
+  const lock = yield* read(git, root, "find_index_lock", [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-path",
+    "index.lock",
+  ])
+  const locked = yield* Effect.promise(() =>
+    lstat(lock).then(
+      () => true,
+      () => false,
+    ),
+  )
+  if (locked) {
+    return yield* refuse(
+      [],
+      "another Git process locked the index (index.lock)",
+      "let it finish, or delete index.lock if no Git command is running",
+    )
+  }
+  const home = input.expectedBranch || (input.expectedDetached ? undefined : branch)
+  if (branch !== home && (!input.targetBranch || branch !== input.targetBranch)) {
+    return yield* refuse(
+      [],
+      `the checkout was switched to ${branch ?? "a detached HEAD"}`,
+      `switch back to ${home ?? "the detached HEAD"}`,
+    )
+  }
+  if (checkedOutElsewhere) {
+    return yield* refuse(
+      [],
+      `the branch ${input.targetBranch} is checked out in another worktree`,
+      `switch that worktree away from ${input.targetBranch}`,
+    )
+  }
 
   // The paths the apply wrote, read as the apply verifies its own write: a path the winner's
   // half-written rules ignore is still read, and so is a snapshot file they now ignore.
@@ -5862,6 +5905,10 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   const sinceSnapshot = yield* differing(current, snapshotTree)
   const sinceAppliedIndex = yield* differing(currentIndex, appliedIndexTree)
   const sinceSnapshotIndex = yield* differing(currentIndex, snapshotIndexTree)
+  // Where the restore leaves HEAD where it is, a commit since that took in a path it writes would be
+  // left with that path's change staged in reverse, so the path counts as changed.
+  const headStays = input.targetBranch ? branch !== input.targetBranch : resultingHead === originalHead
+  const committed = headStays ? yield* differing(originalHead, "HEAD") : new Map<string, string | undefined>()
   // Git writes a file over what stands in its way: a directory where the file goes, or a file where
   // one of its directories goes. A removal follows a link where one of its directories was. So a path
   // there counts as one the restore writes.
@@ -5877,7 +5924,8 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     .filter(
       (path) =>
         (sinceApplied.has(path) && sinceSnapshot.has(path)) ||
-        (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)),
+        (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)) ||
+        committed.has(path),
     )
     .sort()
   if (kept.length > 0 || moved.length > 0) {
@@ -5885,7 +5933,8 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     return yield* refuse(kept, `${changed} changed`, "put those back as they were before the apply")
   }
 
-  // Files first: their write refuses before it changes anything. Every step can run again.
+  // Files first: their write refuses before it changes anything. Every step can run again, so an index
+  // lock taken after the check above stops a restore the next run finishes.
   yield* writeTreeToWorktree(git, root, appliedTree, snapshotTree)
   const removed = [...wroteIndex].filter(([, entry]) => !entry).map(([path]) => `${path}\0`)
   const replaced = [...wroteIndex].flatMap(([path, entry]) => (entry ? [`${entry} 0\t${path}\0`] : []))
