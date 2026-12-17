@@ -1295,6 +1295,17 @@ contestant wrote, such as installed packages or a build, and its running servers
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
 record its whole result keeps its files.
 
+Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
+has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
+sides' servers in a battle waiting for its vote, or the retained winner's after one
+(`stopUnwatchedServers`). A battle still running keeps them, and the hour starts when it finishes if
+that is later than the chat was closed. A server something else is connected to keeps running, such as
+a preview open in a browser, whose hot-reload socket stays open (`servicesInUse` in
+`arena/services.ts`); Windows reports no connections, so there it stops. So does everything in a chat
+with a terminal open in one of its worktrees. Worktrees, files and the vote are untouched; the side's
+Preview goes away, and a reply can ask the agent to start the server again. A single-agent chat's
+servers run in the user's own checkout and are never stopped this way.
+
 The limit counts only the chats a store knows, and only the store whose chat owns a pool releases or
 archives it, at the path the chat recorded when it was made. Nothing updates that path. So a pool is
 left for good when its store is gone (its home was deleted or reset), when its checkout was moved or
@@ -1802,6 +1813,14 @@ history on a later turn. A contestant's foreground shell defaults to two minutes
 omitted or zero, and an explicit positive timeout is honored up to the ten-minute limit. Core moves a
 foreground command that outlives its timeout to the background, where the side waits for it like any
 other.
+
+Once a side's result is saved, the engine closes its folder (`releaseFinishedSide`), which ends the
+MCP and language servers the contestant started instead of leaving them until the vote. Its dev server
+runs in the process daemon and stays for Preview. A reply opens the folder again, so an MCP server
+starts afresh for it and keeps nothing from before. This happens before the side is marked finalized,
+which a reply waits for. Where there is no daemon (Windows), or it could not be started or reached, the
+folder starts its commands itself (`Shell.hostsRunning`), so one still running keeps the folder open
+until the vote. Unloading an idle chat skips such a folder too.
 
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
@@ -2391,6 +2410,14 @@ worktrees on it, skipping a chat whose start lock is busy so two short sends can
 other. If it is still short, the battle starts anyway with `lowDiskSpace` on the turn, and the app
 warns how much it needs. The headroom covers what contestants write, a build or an install, which
 nothing can estimate.
+
+A send is also refused when another chat's battle is still running and the computer has no memory left
+for a second one (`arena/memory-space.ts`): macOS reports critical memory pressure, or Linux and
+Windows have less than 1 GiB available. The engine first closes idle chats' folders, without waiting
+for their usual five minutes, and checks again. A battle on its own always starts, since there would
+be nothing to wait for. A send counts as running from that check until its turn is saved, so of two
+sends in different chats at the same moment the later one sees the earlier. The refusal carries
+`arena_low_memory`, and the app shows it as a dialog and keeps the draft.
 
 A battle already awaiting its vote keeps its prompt, both results and vote controls after an engine
 restart. Reopen the workspace after signing back in; no daemon restart is required. Sign-out and

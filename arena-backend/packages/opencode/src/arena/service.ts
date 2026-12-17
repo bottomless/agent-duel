@@ -92,6 +92,7 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
+import { ArenaMemorySpace } from "./memory-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
@@ -271,6 +272,7 @@ import {
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
+import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
 import { workedMs } from "./user-wait"
@@ -319,6 +321,7 @@ import {
   sameServices,
   sharedProcessTable,
   stopOwnedServices,
+  servicesInUse,
   terminalOpenUnder,
   type ServiceAdapter,
 } from "./services"
@@ -454,7 +457,9 @@ class ArenaLowDiskSpaceError extends Error {
   readonly code = LOW_DISK_CODE
 
   constructor(volume: string) {
-    super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
+    super(
+      `The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`,
+    )
   }
 }
 
@@ -980,6 +985,13 @@ const initialWarmEnabled = () => process.env.OPENCODE_ARENA_INITIAL_WARM === "1"
  * loaded OpenCode instance until that chat's next send. Tests shorten it.
  */
 const idleUnloadMs = () => Number(process.env.OPENCODE_ARENA_IDLE_UNLOAD_MS) || 5 * 60_000
+
+/**
+ * How long the servers agents left running in a chat's contestant worktrees outlive the chat going
+ * unwatched. Each can hold hundreds of megabytes, and an unvoted battle keeps two sides'. Tests
+ * shorten it.
+ */
+const unwatchedServersMs = () => Number(process.env.OPENCODE_ARENA_UNWATCHED_SERVERS_MS) || 60 * 60_000
 
 /**
  * How long a battle may remain in `stopping` before the watchdog interrupts its stuck fibers and
@@ -1944,6 +1956,8 @@ export const layer: Layer.Layer<
     // restarted engine has loaded nothing.
     const watchedChats = new Map<string, number>()
     const unwatchedSince = new Map<string, number>()
+    /** The unwatched spell in which a chat's left-over servers were stopped, so each is looked for once. */
+    const serversStopped = new Map<string, number>()
     // Sends waiting for a chat's start lock, so an environment release holding it can stand down.
     const waitingStarts = new Map<string, number>()
     let idleUnloadStarted = false
@@ -6205,6 +6219,42 @@ export const layer: Layer.Layer<
       return yield* settlePromptExit(store, turn, run, promptExit, environmentSettled, stoppedBySibling)
     })
 
+    /**
+     * Whether a folder runs a command of its own, which closing the folder would end. Commands live in
+     * the process daemon, which outlives the folder, except where there is none or it could not be
+     * started or reached: the folder starts them itself then, on any platform.
+     */
+    const hostsRunningCommands = (directory: string) =>
+      inDirectory(
+        directory,
+        Effect.gen(function* () {
+          return yield* (yield* Shell.Service).hostsRunning()
+        }),
+      )
+
+    /**
+     * Close a finished side's folder, which ends the MCP and language servers it started: they would
+     * otherwise run until the vote. A reply opens the folder again. This runs before the side is marked
+     * finalized, which a reply waits for, so the two never meet. The side's own commands, such as its
+     * dev server, live in the process daemon and run on; one the folder had to start itself keeps it open.
+     */
+    const releaseFinishedSide = Effect.fn("Arena.releaseFinishedSide")(
+      function* (run: SideRuntime) {
+        const directory = run.worktree.directory
+        if (!(yield* instances.loaded(directory))) return
+        if (yield* hostsRunningCommands(directory)) return
+        // The folder stops taking work at once; a server slow to exit must not hold up the vote.
+        const closing = yield* instances.disposeDirectory(directory, { keepShells: true }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not release a finished side's folder", { runID: run.runID, cause }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+        yield* Fiber.join(closing).pipe(Effect.timeoutOption(Duration.millis(500)))
+      },
+      Effect.catchCause((cause) => Effect.logWarning("Arena could not release a finished side", { cause })),
+    )
+
     const settleExit = Effect.fn("Arena.settlePromptExit")(function* (
       store: Store,
       turn: TurnDocument,
@@ -6275,6 +6325,7 @@ export const layer: Layer.Layer<
       })
       // The run's state now routes a reply, so the closing mark has done its job.
       closingRuns.delete(run.runID)
+      yield* releaseFinishedSide(run)
       if (Exit.isSuccess(outcome)) {
         const settled = yield* promise(() => store.run(run.runID))
         const selectable =
@@ -7871,6 +7922,10 @@ export const layer: Layer.Layer<
 
     const criticalVolume = (root: string) => Effect.promise(() => ArenaDiskSpace.criticalVolume(root, arenaDirectory()))
 
+    /** Each chat's battle between its memory check and its saved turn, with the order it was checked in. */
+    const admittingBattles = new Map<string, number>()
+    let lastAdmissionTicket = 0
+
     /**
      * The proxy answers a session only with an assignment of its model's size. A prompt brings its
      * own (`ensureSingleAgentRating`); a compaction between turns has no answer to rate, so it
@@ -7958,6 +8013,42 @@ export const layer: Layer.Layer<
       return yield* respond(store, chat._id)
     })
 
+    /**
+     * Whether a battle in this chat would join another one still running on a computer with no memory
+     * left. Idle chats' folders are closed first, without waiting for their usual idle time. A battle
+     * on its own always starts: refusing it would leave nothing to wait for. A battle admitted in
+     * another chat counts from its check until its turn is saved, which can take seconds.
+     */
+    const lacksMemoryForAnotherBattle = Effect.fn("Arena.lacksMemoryForAnotherBattle")(function* (
+      store: Store,
+      chatID: string,
+    ) {
+      // Taken before anything is awaited, so of two sends in different chats the later one sees the earlier.
+      const ticket = ++lastAdmissionTicket
+      admittingBattles.set(chatID, ticket)
+      const earlier = [...admittingBattles].some(([other, taken]) => other !== chatID && taken < ticket)
+      const running =
+        earlier ||
+        (yield* promise(() =>
+          store.turns.findOne({ chatID: { $ne: chatID }, state: { $in: ["creating", "running", "finalizing"] } }),
+        ))
+      if (!running || !(yield* Effect.promise(() => ArenaMemorySpace.low()))) return false
+      const chats = yield* promise(() => store.chats.find({ status: "ready", _id: { $ne: chatID } }).toArray())
+      for (const chat of chats) {
+        // Not waited for: a send holding that chat's lock is about to use its folders.
+        yield* turnStartLock(chat._id)
+          .withPermitsIfAvailable(1)(unloadChat(store, chat._id))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not unload an idle chat for its memory", { chatID: chat._id, cause }),
+            ),
+          )
+      }
+      const low = yield* Effect.promise(() => ArenaMemorySpace.low())
+      yield* Effect.logWarning("Arena is low on memory while another battle runs", { chatID, refused: low })
+      return low
+    })
+
     const startTurnUnlocked = Effect.fn("Arena.startTurnUnlocked")(function* (
       store: Store,
       id: string,
@@ -7980,6 +8071,8 @@ export const layer: Layer.Layer<
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
       const lowVolume = yield* criticalVolume(storedChat.repository.root)
       if (lowVolume) return yield* Effect.fail(new ArenaLowDiskSpaceError(lowVolume))
+      if (yield* lacksMemoryForAnotherBattle(store, id))
+        return yield* Effect.fail(new ArenaMemorySpace.ArenaLowMemoryError())
       const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))
@@ -8416,7 +8509,11 @@ export const layer: Layer.Layer<
         receivedAt,
         autoAccept,
         attachments,
-      ).pipe(Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }))
+      ).pipe(
+        Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }),
+        // The chat's lock is held, so no other admission in this chat has taken a ticket.
+        Effect.ensuring(Effect.sync(() => admittingBattles.delete(id))),
+      )
       return yield* Effect.gen(function* () {
         const immediate = yield* lock.withPermitsIfAvailable(1)(admission)
         if (Option.isSome(immediate)) return immediate.value
@@ -9212,8 +9309,10 @@ export const layer: Layer.Layer<
       const worktrees = yield* loadedWorktrees(chat)
       if (worktrees.length === 0 || worktrees.some((directory) => preparations.has(directory))) return
       for (const directory of worktrees) {
+        // The retained winner's commands (its dev server) run on until the next send releases it, unless
+        // the folder had to start them itself.
+        if (yield* hostsRunningCommands(directory)) continue
         yield* stopPreparation(directory)
-        // The retained winner's commands (its dev server) run on until the next send releases it.
         yield* instances.disposeDirectory(directory, { keepShells: true })
       }
       yield* Effect.logInfo("Arena unloaded an idle chat", { chatID, worktrees: worktrees.length })
@@ -9232,6 +9331,69 @@ export const layer: Layer.Layer<
         }
         if (now - since < idleUnloadMs() || (yield* loadedWorktrees(chat)).length === 0) continue
         yield* turnStartLock(chat._id).withPermits(1)(unloadChat(store, chat._id))
+      }
+    })
+
+    /**
+     * Stop the servers agents left running in a chat nobody has watched for `unwatchedServersMs`:
+     * both sides' of a battle waiting for its vote, or the retained winner's after one. A server
+     * something is still connected to, such as a preview open in a browser, keeps running, and so does
+     * everything in a chat with a terminal open in one of its worktrees. Nothing else changes: the
+     * vote and a reply work as before, and the side's Preview goes away with its server.
+     */
+    const stopUnwatchedServers = Effect.fn("Arena.stopUnwatchedServers")(function* (store: Store, chatID: string) {
+      const wanted = () => watchedChats.has(chatID) || waitingStarts.has(chatID)
+      // A battle no client has opened since the engine started has waited since it finished.
+      const since = unwatchedSince.get(chatID) ?? 0
+      const chat = yield* promise(() => store.chat(chatID))
+      if (!chat || chat.status === "archived" || chat.checkoutEvicted || wanted()) return
+      if (activeNormalTurns.active(chat.canonicalSessionID)) return
+      const turn = chat.activeTurnID ? yield* promise(() => store.turn(chat.activeTurnID!)) : undefined
+      if (chat.activeTurnID) {
+        const waiting = turn ? ArenaUnvotedRelease.waitingSince(turn, since) : undefined
+        if (waiting === undefined || Date.now() - waiting < unwatchedServersMs()) return
+      }
+      const retained = chat.retainedWinner ? yield* promise(() => store.run(chat.retainedWinner!.runID)) : undefined
+      const runs = turn ? yield* promise(() => store.runsForTurn(turn._id)) : retained ? [retained] : []
+      const pool = slotPool(chat)
+      const real = yield* Effect.promise(() => realpath(pool).catch(() => resolvePath(pool)))
+      if (yield* Effect.promise(() => terminalOpenUnder([resolvePath(pool), real]))) return
+      let settled = true
+      for (const run of runs) {
+        if (run.worktreeRemovedAt || run.filesReleasedAt) continue
+        const services = yield* captureRunServices(store, run)
+        if (!services.some((service) => service.kind === "owned_process")) continue
+        if (yield* Effect.promise(() => servicesInUse(services))) {
+          settled = false
+          continue
+        }
+        if (wanted()) return
+        const stopped = yield* stopRunServices(store, run)
+        if (stopped.some((record) => record.status === "failed" || !record.verified)) settled = false
+        yield* captureRunServices(store, run)
+        yield* Effect.logInfo("Arena stopped an unwatched chat's servers", { chatID, runID: run._id })
+      }
+      if (settled) serversStopped.set(chatID, since)
+    })
+
+    const stopAllUnwatchedServers = Effect.fnUntraced(function* () {
+      const store = yield* getStore
+      const chats = yield* promise(() =>
+        store.chats
+          .find({ $or: [{ activeTurnID: { $exists: true } }, { retainedWinner: { $exists: true } }] })
+          .toArray(),
+      )
+      for (const { _id: chatID, status } of chats) {
+        const since = unwatchedSince.get(chatID) ?? (status === "ready" ? undefined : 0)
+        if (since === undefined || watchedChats.has(chatID) || serversStopped.get(chatID) === since) continue
+        if (Date.now() - since < unwatchedServersMs()) continue
+        yield* turnStartLock(chatID)
+          .withPermits(1)(stopUnwatchedServers(store, chatID))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not stop an unwatched chat's servers", { chatID, cause }),
+            ),
+          )
       }
     })
 
@@ -12547,6 +12709,8 @@ export const layer: Layer.Layer<
         lastPass = Date.now()
         return unloadIdleChats().pipe(
           Effect.catchCause((cause) => Effect.logWarning("Arena could not unload idle chats", { cause })),
+          Effect.andThen(stopAllUnwatchedServers()),
+          Effect.catchCause((cause) => Effect.logWarning("Arena could not stop unwatched servers", { cause })),
         )
       }).pipe(Effect.andThen(Effect.sleep("1 second")), Effect.forever, unlimitGit, Effect.forkIn(scope))
     })
