@@ -195,6 +195,48 @@ describe("following the checkout on the New chat screen", () => {
     await expect(freshRead).resolves.toMatchObject({ currentBranch: "feature" });
   });
 
+  it("reads once more when focus comes back while a poll that started before a switch runs", async () => {
+    // Like DaemonClient, a request for a checkout joins the one already in flight. The daemon
+    // answers with the checkout as it was when that request started.
+    const answers: Array<() => void> = [];
+    let inFlight: Promise<CheckoutStatusPayload> | null = null;
+    runtime.client = {
+      getCheckoutStatus: () => {
+        if (inFlight) return inFlight;
+        const status = answer();
+        const request = new Promise<CheckoutStatusPayload>((resolve) => {
+          answers.push(() => {
+            inFlight = null;
+            resolve(status);
+          });
+        });
+        inFlight = request;
+        return request;
+      },
+    };
+    const { result } = followCheckout();
+    await act(async () => {
+      answers.shift()?.();
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(answers).toHaveLength(1);
+
+    // The branch moves while the poll is running, then the window gets focus. Nothing else reads.
+    runtime.branch = "feature";
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        answers.shift()?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+
+    expect(result.current.status?.currentBranch).toBe("feature");
+  });
+
   it("does not poll when it is not following the checkout", async () => {
     renderHook(() => useCheckoutStatusQuery({ serverId: "server", cwd }), { wrapper });
 

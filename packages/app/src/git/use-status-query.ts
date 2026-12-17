@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import equal from "fast-deep-equal/es6";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
@@ -36,6 +36,7 @@ export function useCheckoutStatusQuery({
   followCheckout = false,
 }: UseCheckoutStatusQueryOptions) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const followIntervalMsRef = useRef(CHECKOUT_FOLLOW_INTERVAL_MS);
@@ -78,13 +79,20 @@ export function useCheckoutStatusQuery({
       followIntervalMsRef.current = CHECKOUT_FOLLOW_INTERVAL_MS;
       // Join a read already running. Cancelling it would not stop its daemon request, so a fresh
       // read waiting on it (refreshCheckoutStatus) would join that older request instead.
-      void refetch({ cancelRefetch: false });
+      return refetch({ cancelRefetch: false });
     };
-    readNow();
+    void readNow();
     if (!isWeb || typeof window === "undefined") return;
-    window.addEventListener("focus", readNow);
-    return () => window.removeEventListener("focus", readNow);
-  }, [followCheckout, client, isConnected, serverId, cwd, refetch]);
+    const readOnFocus = () => {
+      // A read still running when focus comes back may have started before what changed.
+      const running =
+        queryClient.getQueryState(checkoutStatusQueryKey(serverId, cwd))?.fetchStatus ===
+        "fetching";
+      void readNow().then(() => (running ? readNow() : undefined));
+    };
+    window.addEventListener("focus", readOnFocus);
+    return () => window.removeEventListener("focus", readOnFocus);
+  }, [followCheckout, client, isConnected, serverId, cwd, refetch, queryClient]);
 
   return {
     status: query.data ?? null,
