@@ -105,6 +105,24 @@ describe("rewindKeepingMessage", () => {
     warning.mockRestore();
   });
 
+  test("does not hold the message back for a refresh that hangs", async () => {
+    const read = readMessage();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(
+      rewindKeepingMessage(
+        {
+          composer: { hasDraft: () => false, read: async () => read },
+          draftError: "Clear the composer first",
+          rewind: async () => undefined,
+          refresh: () => new Promise(() => undefined),
+        },
+        10,
+      ),
+    ).resolves.toBe(read);
+    expect(read.release).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
+
   test("releases the message when the rewind itself fails", async () => {
     const read = readMessage();
     const refresh = vi.fn(async () => undefined);

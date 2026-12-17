@@ -66,11 +66,13 @@ export function rewoundComposerAttachments(input: {
 // A shown image reads at once from the history cache; one that does not can sit through the
 // cache's retries, and the rewind waits on this read.
 const IMAGE_READ_LIMIT_MS = 10_000;
+// A refresh can hang until its request times out (60 s); the composer takes the message after this.
+const REFRESH_WAIT_MS = 5_000;
 
 function within<T>(read: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Image not read within ${ms} ms`)), ms);
+    timer = setTimeout(() => reject(new Error(`Not done within ${ms} ms`)), ms);
   });
   return Promise.race([read, limit]).finally(() => clearTimeout(timer));
 }
@@ -131,17 +133,20 @@ export function restoreRewoundMessageIfEmpty(input: {
  * Rewinds without losing the message. A composer holding a draft stops it before anything is read
  * or rewound, since the rewind cannot be undone and the draft would keep the message out. Only a
  * failed rewind releases the message. Once the rewind is done the message is gone from the chat,
- * so a failed refresh after it still leaves the message for the composer.
+ * so a refresh that fails or hangs after it still leaves the message for the composer.
  */
-export async function rewindKeepingMessage<Rewound extends { release: () => void }>(steps: {
-  /** Null when this rewind leaves the composer alone. */
-  composer: { hasDraft: () => boolean; read: () => Promise<Rewound> } | null;
-  /** Thrown instead of rewinding while the composer holds a draft. */
-  draftError: string;
-  rewind: () => Promise<unknown>;
-  /** Null when this rewind leaves the conversation alone. */
-  refresh: (() => Promise<unknown>) | null;
-}): Promise<Rewound | null> {
+export async function rewindKeepingMessage<Rewound extends { release: () => void }>(
+  steps: {
+    /** Null when this rewind leaves the composer alone. */
+    composer: { hasDraft: () => boolean; read: () => Promise<Rewound> } | null;
+    /** Thrown instead of rewinding while the composer holds a draft. */
+    draftError: string;
+    rewind: () => Promise<unknown>;
+    /** Null when this rewind leaves the conversation alone. */
+    refresh: (() => Promise<unknown>) | null;
+  },
+  refreshWaitMs = REFRESH_WAIT_MS,
+): Promise<Rewound | null> {
   const { composer } = steps;
   if (composer?.hasDraft()) throw new Error(steps.draftError);
   // Read before the rewind, which removes the message and the history its images are read from.
@@ -153,10 +158,10 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
     throw error;
   }
   try {
-    await steps.refresh?.();
+    if (steps.refresh) await within(steps.refresh(), refreshWaitMs);
   } catch (error) {
     // The daemon's replacement event refetches the timeline too.
-    console.warn("[rewind] Timeline refresh after the rewind failed", { error });
+    console.warn("[rewind] Timeline refresh after the rewind failed or took too long", { error });
   }
   return rewound;
 }
