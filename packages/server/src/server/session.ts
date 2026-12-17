@@ -6148,13 +6148,11 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(
-            msg.turnId,
-            msg.resolution,
-            msg.discardReason,
-            msg.discardReasonText,
-            msg.token,
-          );
+          const result = await arena.resolveStop(msg.turnId, msg.resolution, {
+            discardReason: msg.discardReason,
+            discardReasonText: msg.discardReasonText,
+            token: msg.token,
+          });
           this.syncArenaPreviewRoutes(result);
           await this.agentManager.hydrateArenaWinner(msg.agentId, result);
           this.emit({

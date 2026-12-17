@@ -361,14 +361,11 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
     case "stop":
       return client.arenaStop(agentId, action.turnId);
     case "resolve_stop":
-      return client.arenaResolveStop(
-        agentId,
-        action.turnId,
-        action.resolution,
-        action.discardReason,
-        action.discardReasonText,
-        action.token,
-      );
+      return client.arenaResolveStop(agentId, action.turnId, action.resolution, {
+        discardReason: action.discardReason,
+        discardReasonText: action.discardReasonText,
+        token: action.token,
+      });
     case "retry_comparison":
       return client.arenaRetryComparison(agentId, action.turnId);
     case "retry_resolution":

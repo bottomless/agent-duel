@@ -96,6 +96,15 @@ it("omits text when the field is left empty", async () => {
   await expect(answer).resolves.toEqual({ confirmed: true, choice: "other" });
 });
 
+it("closes on Escape even while the free-text field has focus", async () => {
+  const answer = askWithChoice("Discard this battle?", discardChoices);
+  click("confirm-dialog-choice-other");
+  await userEvent.click(freeTextInput()!);
+  await userEvent.keyboard("some text");
+  await userEvent.keyboard("{Escape}");
+  await expect(answer).resolves.toEqual({ confirmed: false });
+});
+
 it("clears the field's value for the next question", async () => {
   const first = askWithChoice("Discard this battle?", discardChoices);
   click("confirm-dialog-choice-other");

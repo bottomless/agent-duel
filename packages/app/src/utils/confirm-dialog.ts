@@ -105,10 +105,11 @@ export function answerConfirmDialog(
     entry.resolve({ confirmed });
     return;
   }
+  const trimmed = text?.trim();
   entry.resolve({
     confirmed,
     ...(choice !== undefined ? { choice } : {}),
-    ...(text ? { text } : {}),
+    ...(trimmed ? { text: trimmed } : {}),
   });
 }
 

@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
-import { ScrollView, Text, View } from "react-native";
+import {
+  ScrollView,
+  Text,
+  View,
+  type NativeSyntheticEvent,
+  type TextInputKeyPressEventData,
+} from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
@@ -144,6 +150,16 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
     },
     [cancel],
   );
+  // Belt and suspenders: the overlay's own Escape handling above should already catch this from
+  // anywhere in the dialog, but a focused text field is where a key can end up consumed by the
+  // field itself first, so handle it here too.
+  const handleFreeTextKeyPress = useCallback(
+    (event: NativeSyntheticEvent<TextInputKeyPressEventData>) => {
+      if (event.nativeEvent.key !== "Escape") return;
+      cancel();
+    },
+    [cancel],
+  );
   const setScope = useOverlayRegistration({
     keys: ["Escape"],
     active: open,
@@ -206,6 +222,7 @@ function ConfirmDialog({ request, open }: { request: ConfirmDialogRequest; open:
                 placeholder={request.choices?.freeTextPlaceholder}
                 maxLength={request.choices?.freeTextMaxLength}
                 onChangeText={handleFreeTextChange}
+                onKeyPress={handleFreeTextKeyPress}
                 size="sm"
                 style={styles.freeText}
                 testID="confirm-dialog-free-text"

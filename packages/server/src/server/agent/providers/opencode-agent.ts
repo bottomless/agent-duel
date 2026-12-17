@@ -4491,14 +4491,14 @@ class OpenCodeAgentSession implements AgentSession {
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop`, {
           method: "POST",
         }),
-      resolveStop: (turnId, resolution, discardReason, discardReasonText, token) =>
+      resolveStop: (turnId, resolution, options) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
           method: "POST",
           body: {
             resolution,
-            ...(discardReason ? { discardReason } : {}),
-            ...(discardReasonText ? { discardReasonText } : {}),
-            token,
+            ...(options?.discardReason ? { discardReason: options.discardReason } : {}),
+            ...(options?.discardReasonText ? { discardReasonText: options.discardReasonText } : {}),
+            token: options?.token,
           },
         }),
       retryComparison: (turnId) =>

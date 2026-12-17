@@ -947,6 +947,12 @@ export const ArenaTurnRetryResponseSchema = z.object({
 });
 export const ArenaDiscardReasonSchema = z.enum(["both_wrong", "changed_mind", "other"]);
 export type ArenaDiscardReason = z.infer<typeof ArenaDiscardReasonSchema>;
+export interface ArenaResolveStopOptions {
+  readonly discardReason?: ArenaDiscardReason;
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string;
+  readonly token?: string;
+}
 export const ArenaTurnResolveStopRequestSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.request"),
   ...ArenaAgentRequestFields,

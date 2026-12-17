@@ -295,8 +295,7 @@ export class OpenCodeV2Session implements AgentSession {
       recordReview: (turnId, events, participantId, ipAddress) =>
         api().recordReview(turnId, events, participantId, ipAddress),
       stop: (turnId) => api().stop(turnId),
-      resolveStop: (turnId, resolution, discardReason, discardReasonText, token) =>
-        api().resolveStop(turnId, resolution, discardReason, discardReasonText, token),
+      resolveStop: (turnId, resolution, options) => api().resolveStop(turnId, resolution, options),
       retryComparison: (turnId) => api().retryComparison(turnId),
       retryResolution: (turnId, mode, answers) => api().retryResolution(turnId, mode, answers),
       diff: (turnId) => api().diff(turnId),

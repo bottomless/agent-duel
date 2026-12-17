@@ -56,7 +56,7 @@ describe("confirmDialog", () => {
     };
 
     const withText = confirmDialogWithChoice({ title: "Discard?", message: "Gone.", choices });
-    answerConfirmDialog(activeRequest()!.id, true, "other", "Realized the goal was wrong");
+    answerConfirmDialog(activeRequest()!.id, true, "other", "  Realized the goal was wrong  ");
     await expect(withText).resolves.toEqual({
       confirmed: true,
       choice: "other",
@@ -66,6 +66,10 @@ describe("confirmDialog", () => {
     const emptyText = confirmDialogWithChoice({ title: "Discard?", message: "Gone.", choices });
     answerConfirmDialog(activeRequest()!.id, true, "other", "");
     await expect(emptyText).resolves.toEqual({ confirmed: true, choice: "other" });
+
+    const spacesOnly = confirmDialogWithChoice({ title: "Discard?", message: "Gone.", choices });
+    answerConfirmDialog(activeRequest()!.id, true, "other", "   ");
+    await expect(spacesOnly).resolves.toEqual({ confirmed: true, choice: "other" });
 
     const cancelledWithText = confirmDialogWithChoice({
       title: "Discard?",
