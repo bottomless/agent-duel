@@ -97,7 +97,7 @@ battle; the retained tree IDs verify what can be restored. Build each binary pat
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
-Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+Five more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
 
 - **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
@@ -110,13 +110,27 @@ for the base and is skipped with it, and a control plane that does not name its 
   markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
   candidates when detection fails.
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
-  and language; the names (never values) of staged dotenv variables and of the variables
-  contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
+  and language; the names of staged dotenv variables and of the variables contestants' shells
+  inherit, with the scheme, locality and port of URL-valued ones; the whole value of a dotenv
+  variable that points at this machine (`localValue`: a URL with a local host, or a bare
+  `localhost:6379`), credentials included, so a restore reaches the services `services` brings
+  back, and no other value; Git settings
   from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
   containers and service programs already running (`services.ts`), asking only a Docker that is
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
+- **`services`**, one per battle whose project runs Docker services: the data of each container
+  the project's compose file started, or a contestant's worktree started in an earlier turn
+  (`service-data.ts`). It is taken in the same gated step, so no contestant writes to a database
+  before its starting state is copied. The containers are paused only while each writable volume
+  and each Git-ignored writable bind mount inside the project is copied into a fresh Docker volume,
+  then resume; the copies leave Docker in the background. The copy runs in a container of the
+  service's own image with no network, so nothing is pulled. Dependency mounts such as
+  `node_modules`, tracked folders and anything outside the project are named and left out. A
+  service's unsaved memory, such as Redis writes since its last save, is not captured. A desktop
+  pauses nothing unless the cached policy names the `services` format: the copy holds whatever the
+  person's local databases hold, and the control plane turns it on.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
@@ -2182,6 +2196,14 @@ report; ordinary background preparation stays silent while failures remain visib
 
 Apply the Git state captured at [Finalize](#a-turn). Include every branch, tag, and remote-tracking
 ref the winner moved, its own branch included; the run's permanent ref holds its real `HEAD`.
+
+Git leaves ignored files behind, so after the promotion the vote copies the winner's ignored `.env`
+and `.env.*` files into the checkout (`arena/dotenv-carry.ts`). A contestant that wires up a service
+writes its address there, and without the copy the next pair started without it ("MONGODB_URI is
+not set"). A file the checkout lacks is written; one it has is replaced only while it matches the
+turn's copy record, so an edit the developer made during the turn stays. `.envrc` never moves:
+direnv runs it as a shell script nobody reviewed. Other ignored files stay in the winner's
+worktree.
 
 ### The review
 

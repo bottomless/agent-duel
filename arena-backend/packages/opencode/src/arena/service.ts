@@ -312,6 +312,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "./copy-snapshot"
+import { carryWinnerDotenvFiles } from "./dotenv-carry"
 import {
   assignProxyRoutes,
   captureOwnedServices,
@@ -13748,6 +13749,24 @@ export const layer: Layer.Layer<
           promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
         ),
       )
+      // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
+      // next turn reaches the services it wired up. Best effort: the vote has already landed.
+      if (winner.worktree) {
+        const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
+        const carried = yield* Effect.tryPromise(() =>
+          carryWinnerDotenvFiles({
+            worktree: winner.worktree!,
+            checkout: chat.repository.root,
+            ...(Option.isSome(manifest) ? { manifest: manifest.value } : {}),
+          }),
+        ).pipe(Effect.option)
+        if (Option.isSome(carried) && (carried.value.written.length || carried.value.kept.length))
+          yield* Effect.logInfo("Arena carried the winner's ignored .env files into the checkout", {
+            turnID: turn._id,
+            written: carried.value.written,
+            kept: carried.value.kept,
+          })
+      }
       const rootID = SessionID.make(winner.rootSessionID)
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)

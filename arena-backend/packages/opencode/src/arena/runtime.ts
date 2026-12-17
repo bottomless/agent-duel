@@ -173,6 +173,7 @@ async function openLocalStore() {
       jobs: local.snapshotJobs,
       wake,
       inputRoots: inputRootsFor,
+      servicesAccepted: () => collector?.acceptsServices() ?? false,
     })
   } else inputs = undefined
   // Research is the hosted product's data; a BYOK build keeps everything local.

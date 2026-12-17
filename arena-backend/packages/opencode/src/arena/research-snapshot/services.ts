@@ -78,7 +78,7 @@ const SERVICE_PROGRAMS = new Set([
   "keydb-server",
 ])
 const MAX_CONTAINERS = 100
-const OID = /^sha256:[0-9a-f]{64}$/
+export const OID = /^sha256:[0-9a-f]{64}$/
 
 function bind(address: string): "local" | "all" {
   const host = address.replace(/^\[|\]$/g, "")
@@ -103,12 +103,12 @@ export function checkoutOf(root: string) {
   return index >= 0 ? root.slice(0, index) : root
 }
 
-async function within(directory: string, parent: string) {
+export async function within(directory: string, parent: string) {
   const resolved = await realpath(directory).catch(() => path.resolve(directory))
   return resolved === parent || resolved.startsWith(parent + path.sep)
 }
 
-function dockerEnvironment(search: string) {
+export function dockerEnvironment(search: string) {
   const env: Record<string, string> = { PATH: search, HOME: os.homedir(), LC_ALL: "C" }
   for (const key of ["DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG"]) {
     const value = process.env[key]
@@ -117,7 +117,7 @@ function dockerEnvironment(search: string) {
   return env
 }
 
-async function docker(search: string, args: string[], timeout = 3000) {
+export async function docker(search: string, args: string[], timeout = 3000) {
   const { stdout } = await exec("docker", args, {
     cwd: os.tmpdir(),
     env: dockerEnvironment(search),

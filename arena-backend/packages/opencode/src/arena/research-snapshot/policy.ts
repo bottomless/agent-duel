@@ -22,6 +22,8 @@ export const collectionPolicySchema = z.object({
       repo: z.number().int().positive().optional(),
       /** Absent on a control plane from before the separate machine record; none is sent to it. */
       environment: z.number().int().positive().optional(),
+      /** Absent on a control plane that does not take service data; services are then never paused or copied. */
+      services: z.number().int().positive().optional(),
     })
     .optional(),
   limits: z

@@ -20,7 +20,7 @@ const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
 // Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
 function readAssignments(text: string) {
   const names = new Set<string>()
-  // Values never leave this process: only what `connection` derives from a URL does.
+  // Values stay in this process, except a value that points at this machine (`localValue`).
   const values = new Map<string, string>()
   let quote = ""
   let variable = ""
@@ -85,6 +85,32 @@ export function connection(variable: string, value: string): Connection | undefi
     local: LOCAL_HOSTS.test(host),
     ...(Number.isInteger(port) && port > 0 && port < 65536 ? { port } : {}),
   }
+}
+
+/** A bare address of this machine, such as `localhost` or `127.0.0.1:5432`. */
+const LOCAL_ADDRESS = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal)(?::\d{1,5})?$/i
+const MAX_LOCAL_VALUE = 2048
+
+/**
+ * A dotenv value kept whole because it points at this machine: a URL whose host is local, or a bare
+ * local address. It names a service the capture restores, such as a database in Docker, and the
+ * restored project needs it to reach that service. Credentials inside such a URL are kept: they open
+ * only a local development service whose data the capture holds anyway. Every other value stays here.
+ */
+export function localValue(variable: string, value: string) {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_LOCAL_VALUE || /[\r\n]/.test(trimmed)) return undefined
+  if (LOCAL_ADDRESS.test(trimmed)) return trimmed
+  return connection(variable, trimmed)?.local ? trimmed : undefined
+}
+
+function localValues(values: ReadonlyMap<string, string>) {
+  const kept: Record<string, string> = {}
+  for (const [variable, value] of [...values].sort(([left], [right]) => left.localeCompare(right))) {
+    const local = localValue(variable, value)
+    if (local !== undefined) kept[variable] = local
+  }
+  return Object.keys(kept).length ? kept : undefined
 }
 
 function connections(values: ReadonlyMap<string, string> | Iterable<[string, string | undefined]>) {
@@ -260,7 +286,14 @@ export async function captureEnvironment(root: string, copied: readonly string[]
     "--work-tree=" + root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
     ":(icase,glob)**/.env", ":(icase,glob)**/.env.*", ":(icase,glob)**/.envrc",
   ]).catch(() => Buffer.alloc(0))
-  const envFiles: { path: string; variables: string[]; connections?: Connection[]; partial?: true }[] = []
+  const envFiles: {
+    path: string
+    variables: string[]
+    connections?: Connection[]
+    /** The values that point at this machine (`localValue`), by variable. */
+    local?: Record<string, string>
+    partial?: true
+  }[] = []
   const canonical = await realpath(root)
   for (const file of [...new Set([...copied, ...paths.toString("utf8").split("\0")])].sort()) {
     if (!safeRelativePath(file) || file.split("/").includes(".agent-duel") || !isEnvironmentFile(file) || denied(path.posix.join(path.posix.dirname(file), "placeholder"))) continue
@@ -278,7 +311,8 @@ export async function captureEnvironment(root: string, copied: readonly string[]
       if (bytesRead < stat.size) value = value.slice(0, Math.max(0, value.lastIndexOf("\n")))
       const { variables, values, complete } = readAssignments(value)
       const linked = connections(values)
-      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
+      const local = localValues(values)
+      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(local ? { local } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
     } catch { /* An unreadable file contributes no keys. */ }
     finally { await handle.close() }
   }
