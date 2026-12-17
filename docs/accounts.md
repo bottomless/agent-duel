@@ -179,7 +179,9 @@ The daemon password and account session are separate credentials; a remote clien
   nothing. Bun's crash handler never runs, and JavaScriptCore's own assertions end the same way.
   Bun also starts with an error mode that keeps Windows Error Reporting from recording the crash,
   so the engine turns reporting back on and prints its memory to stdout every 30 seconds
-  (`arena-backend/packages/opencode/src/arena/crash-diagnostics.ts`). For an engine exit with a
+  (`arena-backend/packages/opencode/src/arena/crash-diagnostics.ts`). Windows holds a crashed
+  process while it writes the record, about 3 seconds by default, so the engine asks for a queued
+  report without a window: 1-2 seconds, and no "stopped working" dialog on any machine. For an engine exit with a
   Windows crash status, the daemon waits up to 15 seconds for Windows to file its record and adds
   the faulting module, offset and fast-fail code from the Application log
   (`windows-error-report.ts`) beside the engine's newest memory sample. Together they tell a machine

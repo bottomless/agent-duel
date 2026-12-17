@@ -69,4 +69,18 @@ describe("startCrashDiagnostics", () => {
 
     expect(kernel32.GetErrorMode() & 0x0002).toBe(0)
   })
+
+  // Without them Windows holds a crashed engine about 3 seconds instead of 1-2, and may show a dialog.
+  test.skipIf(!windows)("asks Windows to queue the report without a window", async () => {
+    const kernel32 = dlopen("kernel32.dll", {
+      GetCurrentProcess: { args: [], returns: FFIType.ptr },
+      WerGetFlags: { args: [FFIType.ptr, FFIType.ptr], returns: FFIType.i32 },
+    }).symbols
+    const flags = new Uint32Array(1)
+
+    await printedLines()
+
+    expect(kernel32.WerGetFlags(kernel32.GetCurrentProcess(), flags)).toBe(0)
+    expect(flags[0]).toBe(0x0020 | 0x0002)
+  })
 })

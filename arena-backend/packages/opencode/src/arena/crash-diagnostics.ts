@@ -5,7 +5,9 @@
  * handler never runs. JavaScriptCore's own assertions and failed allocations end that way there
  * too. Bun starts with libuv's error mode, whose SEM_NOGPFAULTERRORBOX keeps Windows Error
  * Reporting from recording the crash at all. With that bit cleared, Windows logs the faulting
- * module, offset and fast-fail code, and the daemon reads them into its crash report.
+ * module, offset and fast-fail code, and the daemon reads them into its crash report. The report
+ * is queued without a window: Windows then holds the crashed engine 1-2 seconds instead of about 3
+ * before the daemon sees it exit, and no machine shows a "stopped working" dialog.
  *
  * The engine also prints its memory to stdout every 30 seconds, and the daemon adds the newest
  * sample to a crash report: whether the engine or the machine ran out of commit is the other half
@@ -17,11 +19,14 @@ import { memoryUsage as jscMemoryUsage } from "bun:jsc"
 export const MEMORY_LINE_PREFIX = "[arena-memory] "
 const MEMORY_SAMPLE_INTERVAL_MS = 30_000
 const SEM_NOGPFAULTERRORBOX = 0x0002
+const WER_FAULT_REPORTING_FLAG_QUEUE = 0x0002
+const WER_FAULT_REPORTING_NO_UI = 0x0020
 const MEMORYSTATUSEX_SIZE = 64
 
 type Kernel32 = {
   GetErrorMode(): number
   SetErrorMode(mode: number): number
+  WerSetFlags(flags: number): number
   GlobalMemoryStatusEx(status: Uint8Array): number
 }
 
@@ -34,6 +39,7 @@ async function loadKernel32(): Promise<Kernel32 | null> {
         dlopen("kernel32.dll", {
           GetErrorMode: { args: [], returns: FFIType.u32 },
           SetErrorMode: { args: [FFIType.u32], returns: FFIType.u32 },
+          WerSetFlags: { args: [FFIType.u32], returns: FFIType.i32 },
           GlobalMemoryStatusEx: { args: [FFIType.ptr], returns: FFIType.i32 },
         }).symbols as unknown as Kernel32,
     )
@@ -72,6 +78,7 @@ function memorySample(kernel32: Kernel32 | null) {
 /** Turns Windows error reporting back on and starts the memory samples. Returns a stop for tests. */
 export async function startCrashDiagnostics(write: (line: string) => void = (line) => process.stdout.write(line)) {
   const kernel32 = await loadKernel32()
+  kernel32?.WerSetFlags(WER_FAULT_REPORTING_FLAG_QUEUE | WER_FAULT_REPORTING_NO_UI)
   kernel32?.SetErrorMode(kernel32.GetErrorMode() & ~SEM_NOGPFAULTERRORBOX)
   const sample = () => write(`${MEMORY_LINE_PREFIX}${JSON.stringify(memorySample(kernel32))}\n`)
   sample()
