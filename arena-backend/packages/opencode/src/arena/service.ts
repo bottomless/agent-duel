@@ -12546,6 +12546,43 @@ export const layer: Layer.Layer<
       return chats
     })
 
+    // On older turns the pending branch is the destination. For an apply without a switch
+    // that is also the source. Never take the source from the checkout at Retry time.
+    const restoreInterruptedApply = Effect.fn("Arena.restoreInterruptedApply")(function* (
+      store: Store,
+      chat: ChatDocument,
+      turn: TurnDocument,
+      winner: RunDocument | undefined,
+    ) {
+      const branch = winner?.branchChanged ? chat.arenaBranch : turn.gitApplication?.branch
+      const partial: PartialApply = turn.applyCheckout ?? {
+        ...(branch ? { expectedBranch: branch } : { expectedDetached: true }),
+        ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+      }
+      const refused = yield* withRepositoryMutation(
+        chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+        withGit(
+          recoverFailedPromotion({
+            canonical: chat.repository.root,
+            safetyRef: `${refRoot(turn)}/public-safety`,
+            ...partial,
+          }),
+        ),
+      ).pipe(
+        Effect.asVoid,
+        Effect.catch((cause) => (cause instanceof PublicEditsAtRiskError ? Effect.succeed(cause) : Effect.fail(cause))),
+        Effect.mapError(error),
+      )
+      if (!refused) return true
+      yield* promise(() =>
+        store.updateTurn(turn._id, {
+          gitApplication: { ...turn.gitApplication, state: "manual", reason: refused.message, partial },
+        }),
+      )
+      yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
+      return false
+    })
+
     // With `only`, that chat's part alone, so nothing else of the pass reruns while the app is in use.
     recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store, only?: ChatDocument) {
       const chats = only ? [only] : yield* beginRecovery(store)
@@ -12724,45 +12761,7 @@ export const layer: Layer.Layer<
                 yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
                 return
               }
-              const safetyRef = `${refRoot(turn)}/public-safety`
-              const changedSince = yield* withRepositoryMutation(
-                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-                withGit(
-                  recoverFailedPromotion({
-                    canonical: chat.repository.root,
-                    safetyRef,
-                    expectedBranch: chat.arenaBranch,
-                    expectedDetached: chat.canonicalCheckout?.detached,
-                    ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
-                  }),
-                ),
-              ).pipe(
-                Effect.as(undefined),
-                Effect.catch((cause) =>
-                  cause instanceof PublicEditsAtRiskError ? Effect.succeed(cause) : Effect.fail(cause),
-                ),
-                Effect.mapError(error),
-              )
-              if (changedSince) {
-                // Something the apply wrote changed after the quit, so nothing was put back. The turn waits
-                // as an apply that could not be undone, with what changed named, for the developer.
-                yield* promise(() =>
-                  store.updateTurn(turn._id, {
-                    gitApplication: {
-                      ...turn.gitApplication,
-                      state: "manual",
-                      reason: changedSince.message,
-                      partial: {
-                        ...(chat.arenaBranch ? { expectedBranch: chat.arenaBranch } : {}),
-                        ...(chat.canonicalCheckout?.detached ? { expectedDetached: true } : {}),
-                        ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
-                      },
-                    },
-                  }),
-                )
-                yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
-                return
-              }
+              if (!(yield* restoreInterruptedApply(store, chat, turn, winner))) return
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left
@@ -13857,13 +13856,6 @@ export const layer: Layer.Layer<
         turn.gitApplication?.state === "applied" || turn.gitApplication?.state === "conflicted"
           ? turn.gitApplication.branch
           : undefined
-      // The branch an interrupted attempt was switching to, for its recovery to put back.
-      const interruptedTarget =
-        (turn.gitApplication?.state === "pending" || turn.gitApplication?.state === "failed") &&
-        turn.gitApplication.branch !== undefined &&
-        turn.gitApplication.branch !== promotionSourceBranch
-          ? turn.gitApplication.branch
-          : undefined
       let canonicalBranchAfterPromotion = recordedPromotionBranch ?? promotionSourceBranch
       let refOutcomes: readonly RefOutcome[] = turn.gitApplication?.refs ?? []
       let switchedTo = turn.gitApplication?.switchedTo
@@ -13993,18 +13985,10 @@ export const layer: Layer.Layer<
       } else {
         yield* promise(() => store.transitionTurn(turn._id, "applying"))
         if (turn.gitApplication?.state === "pending" || turn.gitApplication?.state === "failed") {
-          yield* withRepositoryMutation(
-            chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-            withGit(
-              recoverFailedPromotion({
-                canonical: chat.repository.root,
-                safetyRef,
-                expectedBranch: promotionSourceBranch,
-                expectedDetached: promotionSourceDetached,
-                ...(interruptedTarget ? { targetBranch: interruptedTarget } : {}),
-              }),
-            ),
-          ).pipe(Effect.mapError(error), Effect.tapError(recordApplicationFailure))
+          const restored = yield* restoreInterruptedApply(store, chat, turn, winner).pipe(
+            Effect.tapError(recordApplicationFailure),
+          )
+          if (!restored) return yield* respond(store, turn.chatID)
         }
         // Decide everything before writing anything. A plan with open items parks on them; the
         // developer's answers come back through `retryResolution` and the next plan uses them.
@@ -14041,8 +14025,14 @@ export const layer: Layer.Layer<
         const targetBranch = plan.targetBranch
         canonicalBranchAfterPromotion = targetBranch ?? promotionSourceBranch
         setAside = plan.publicChoice?.action === "agent"
+        const partial: PartialApply = {
+          ...(promotionSourceBranch ? { expectedBranch: promotionSourceBranch } : {}),
+          ...(promotionSourceDetached ? { expectedDetached: true } : {}),
+          ...(targetBranch ? { targetBranch } : {}),
+        }
         yield* promise(() =>
           store.updateTurn(turn._id, {
+            applyCheckout: partial,
             gitApplication: {
               state: "pending",
               resultCommit,
@@ -14055,11 +14045,6 @@ export const layer: Layer.Layer<
         // under those locks and the refs after it. A refusal that late puts the checkout back; if
         // even that fails, the turn records the checkout as partial so the developer restores it
         // instead of building on it.
-        const partial: PartialApply = {
-          ...(promotionSourceBranch ? { expectedBranch: promotionSourceBranch } : {}),
-          ...(promotionSourceDetached ? { expectedDetached: true } : {}),
-          ...(targetBranch ? { targetBranch } : {}),
-        }
         const written = yield* trackOperation(
           store,
           turn._id,
@@ -14434,17 +14419,24 @@ export const layer: Layer.Layer<
       // A checkout an apply left half written is put back before anything else runs on it: a retry
       // would plan against it, and a discard would leave it as it is.
       const partial = turn.gitApplication?.partial
-      if (partial && retryChat) {
-        yield* withRepositoryMutation(
+      if (partial) {
+        if (!retryChat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+        const safetyRef = `${refRoot(turn)}/public-safety`
+        const restored = yield* withRepositoryMutation(
           retryChat.canonicalCheckout?.commonGitDir ?? retryChat.repository.root,
           withGit(
             recoverFailedPromotion({
               canonical: retryChat.repository.root,
-              safetyRef: `${refRoot(turn)}/public-safety`,
+              safetyRef,
               ...partial,
             }),
           ),
         ).pipe(Effect.mapError((cause) => new Error(`Arena could not restore your workspace: ${error(cause).message}`)))
+        if (!restored) {
+          return yield* Effect.fail(
+            new Error(`Arena could not restore your workspace because ${safetyRef} is missing.`),
+          )
+        }
         const { partial: _restored, ...application } = turn.gitApplication!
         yield* promise(() =>
           store.updateTurn(turn._id, {

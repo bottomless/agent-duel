@@ -4602,15 +4602,35 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   yield* run(git, root, "validate_winner_safety_ref", ["check-ref-format", input.safetyRef])
   const indexSafetyRef = safetyIndexRef(input.safetyRef)
   if (!input.dryRun) {
-    const safetyCommit = yield* snapshotCommit(git, root, publicWorkingTree, currentHead, "Agent Duel public safety snapshot")
-    const safetyIndexCommit = yield* snapshotCommit(git, root, publicIndexTree, currentHead, "Agent Duel public index snapshot")
-    yield* preserveRef(git, root, input.safetyRef, safetyCommit)
-    yield* preserveRef(git, root, indexSafetyRef, safetyIndexCommit)
-    yield* recordApplied(git, root, input.safetyRef, safetyCommit, safetyIndexCommit)
+    const safetyCommit = yield* snapshotCommit(
+      git,
+      root,
+      publicWorkingTree,
+      currentHead,
+      "Agent Duel public safety snapshot",
+    )
+    const safetyIndexCommit = yield* snapshotCommit(
+      git,
+      root,
+      publicIndexTree,
+      currentHead,
+      "Agent Duel public index snapshot",
+    )
+    // Until the planned trees are known, the record describes a checkout with nothing to undo.
+    // Publish it with the snapshots so a refused write cannot leave a snapshot without its record.
+    const refs = [
+      `create ${input.safetyRef} ${safetyCommit}`,
+      `create ${indexSafetyRef} ${safetyIndexCommit}`,
+      `create ${appliedRef(input.safetyRef)} ${safetyCommit}`,
+      `create ${appliedIndexRef(input.safetyRef)} ${safetyIndexCommit}`,
+    ]
     if (existingTargetTip) {
-      yield* preserveRef(git, root, targetTipRef(input.safetyRef), existingTargetTip)
-      yield* preserveRef(git, root, targetExistingRef(input.safetyRef), existingTargetTip)
+      refs.push(
+        `create ${targetTipRef(input.safetyRef)} ${existingTargetTip}`,
+        `create ${targetExistingRef(input.safetyRef)} ${existingTargetTip}`,
+      )
     }
+    yield* updateRefs(git, root, "create_apply_snapshots", refs)
   }
 
   // ---------------------------------------------------------------------------------------
@@ -5643,111 +5663,92 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
 }) {
   const git = yield* Git.Service
   const root = yield* readRoot(git, input.canonical, "find_failed_promotion_root")
-  const safety = yield* git.run(["show-ref", "--verify", "--quiet", input.safetyRef], { cwd: root })
-  if (safety.exitCode === 1) return false
-  if (safety.exitCode !== 0) return yield* Effect.fail(new OperationError("inspect_public_safety_ref", "Failed to inspect public safety ref"))
-  const indexRef = input.safetyIndexRef ?? safetyIndexRef(input.safetyRef)
-  const originalHead = yield* read(git, root, "read_failed_promotion_parent", ["rev-parse", `${input.safetyRef}^`])
-  const branchMarkerRef = promotionBranchMarkerRef(input.safetyRef)
-  const branchMarker = yield* git.run(["show-ref", "--verify", "--quiet", branchMarkerRef], { cwd: root })
-  if (branchMarker.exitCode !== 0 && branchMarker.exitCode !== 1) {
-    return yield* Effect.fail(new OperationError("inspect_winner_branch_marker", "Failed to inspect winner branch recovery state"))
-  }
-  const createdTargetBranch = branchMarker.exitCode === 0
-  if (createdTargetBranch && !input.targetBranch) {
-    return yield* Effect.fail(new OperationError("restore_winner_branch", "Winning branch recovery is missing its target branch"))
-  }
-  const existingMarker = yield* git.run(["show-ref", "--verify", "--quiet", targetExistingRef(input.safetyRef)], { cwd: root })
-  if (existingMarker.exitCode !== 0 && existingMarker.exitCode !== 1) {
-    return yield* Effect.fail(new OperationError("inspect_target_branch_marker", "Failed to inspect existing-branch recovery state"))
-  }
-  const movedExistingBranch = existingMarker.exitCode === 0
-  if (movedExistingBranch && !input.targetBranch) {
-    return yield* Effect.fail(new OperationError("restore_target_branch", "Existing-branch recovery is missing its target branch"))
-  }
-  // An apply by a build that records what it writes; one cut off by an earlier build is put back below.
-  // The record's index half marks it: both halves are written at once, and builds from #430's review
-  // wrote an `-applied` ref alone.
-  const recorded = yield* git.run(["show-ref", "--verify", "--quiet", appliedIndexRef(input.safetyRef)], {
-    cwd: root,
-  })
-  if (recorded.exitCode !== 0 && recorded.exitCode !== 1) {
-    return yield* Effect.fail(new OperationError("inspect_applied_state", "Failed to inspect what the apply wrote"))
-  }
-  if (recorded.exitCode === 0) {
-    return yield* undoApply(git, root, {
-      ...input,
-      indexRef,
-      originalHead,
-      targetBranch: createdTargetBranch || movedExistingBranch ? input.targetBranch : undefined,
-      movedExistingBranch,
-    })
-  }
-  if (movedExistingBranch) {
-    // HEAD is still on the target branch. A `reset --hard` now would drag that branch along,
-    // so detach first, then put the branch back where it was.
-    const targetRef = `refs/heads/${input.targetBranch!}`
-    const savedTip = yield* read(git, root, "read_saved_target_tip", ["rev-parse", "--verify", targetTipRef(input.safetyRef)])
-    const currentTip = yield* read(git, root, "read_current_target_tip", ["rev-parse", "--verify", targetRef])
-    const written = yield* git.run(["rev-parse", "--verify", "--quiet", targetWrittenRef(input.safetyRef)], { cwd: root })
-    const writtenTip = written.exitCode === 0 ? output(written) : undefined
-    // The branch may sit at the saved tip, at the commit the promotion wrote (a rewrite is not
-    // above the saved tip), or at a replayed commit above the saved tip. Anything else means
-    // someone moved it, and Arena must not move it back.
-    if (currentTip !== savedTip && currentTip !== writtenTip && !(yield* isAncestor(git, root, savedTip, currentTip))) {
-      return yield* Effect.fail(
-        new OperationError("restore_target_branch", `The target branch ${input.targetBranch} moved during recovery`),
-      )
-    }
-    yield* run(git, root, "detach_from_target_branch", ["checkout", "--detach", "--force", currentTip])
-    if (currentTip !== savedTip) {
-      yield* run(git, root, "restore_target_branch_tip", ["update-ref", targetRef, savedTip, currentTip])
-    }
-  }
-  yield* run(git, root, "reset_failed_promotion", ["reset", "--hard", originalHead])
-  yield* run(git, root, "clean_failed_promotion", ["clean", "-fd", "--", "."])
-  if (createdTargetBranch || movedExistingBranch) {
-    if (input.expectedBranch) {
-      const originalBranchRef = `refs/heads/${input.expectedBranch}`
-      const originalBranchHead = yield* read(git, root, "verify_original_promotion_branch", [
-        "rev-parse",
-        "--verify",
-        originalBranchRef,
-      ])
-      if (originalBranchHead !== originalHead) {
-        return yield* Effect.fail(
-          new OperationError("restore_winner_branch", `The original branch ${input.expectedBranch} changed during recovery`),
-        )
-      }
-      yield* run(git, root, "restore_original_promotion_branch", ["symbolic-ref", "HEAD", originalBranchRef])
-      yield* run(git, root, "checkout_original_promotion_branch", ["reset", "--hard", originalHead])
-    } else if (input.expectedDetached) {
-      yield* run(git, root, "restore_original_detached_head", ["checkout", "--detach", "--force", originalHead])
-    } else {
-      return yield* Effect.fail(new OperationError("restore_winner_branch", "Original checkout identity is missing"))
-    }
-    if (createdTargetBranch) {
-      yield* run(git, root, "delete_failed_winner_branch", [
-        "update-ref",
-        "-d",
-        `refs/heads/${input.targetBranch!}`,
-      ])
-    }
-  }
-  const restored = yield* restorePublicChanges({ canonical: root, safetyRef: input.safetyRef, safetyIndexRef: indexRef }).pipe(
-    Effect.provideService(Git.Service, git),
+  const { safetyRef } = input
+  const indexRef = input.safetyIndexRef ?? safetyIndexRef(safetyRef)
+  const required = [safetyRef, indexRef, appliedRef(safetyRef), appliedIndexRef(safetyRef)]
+  const created = promotionBranchMarkerRef(safetyRef)
+  const existing = targetExistingRef(safetyRef)
+  const tip = targetTipRef(safetyRef)
+  const written = targetWrittenRef(safetyRef)
+  const refs = new Set(
+    (yield* read(git, root, "inspect_failed_promotion", [
+      "for-each-ref",
+      "--format=%(refname)",
+      ...required,
+      created,
+      existing,
+      tip,
+      written,
+    ]))
+      .split(/\r?\n/)
+      .filter(Boolean),
   )
-  if (restored.length > 0) return yield* Effect.fail(new OperationError("restore_failed_promotion", restored.join(", ")))
-  yield* deleteRefs(git, root, "delete_failed_promotion_refs", [
-    input.safetyRef,
+  if (refs.size === 0) return false
+
+  // Older applies only saved the original checkout. A snapshot alone cannot distinguish the
+  // winner's writes from later edits, even when HEAD has not moved.
+  if (refs.has(existing) || refs.has(tip) || refs.has(written)) required.push(existing, tip)
+  const missing = required.filter((ref) => !refs.has(ref))
+  if (missing.length > 0) {
+    return yield* Effect.fail(
+      new PublicEditsAtRiskError(
+        [],
+        `The apply record is incomplete. Arena left your workspace and remaining refs untouched. Review ${safetyRef} and recover your changes manually. The missing refs are ${missing.join(", ")}.`,
+      ),
+    )
+  }
+  const switched = refs.has(created) || refs.has(existing)
+  if (switched && !input.targetBranch) {
+    return yield* Effect.fail(
+      new PublicEditsAtRiskError(
+        [],
+        `Arena could not identify the winning branch. Your workspace and ${safetyRef} were left untouched.`,
+      ),
+    )
+  }
+  const originalHead = yield* read(git, root, "read_failed_promotion_parent", ["rev-parse", `${safetyRef}^`])
+  return yield* undoApply(git, root, {
+    ...input,
     indexRef,
-    branchMarkerRef,
-    targetTipRef(input.safetyRef),
-    targetExistingRef(input.safetyRef),
-    targetWrittenRef(input.safetyRef),
-  ])
-  return true
+    originalHead,
+    targetBranch: switched ? input.targetBranch : undefined,
+    movedExistingBranch: refs.has(existing),
+  })
 })
+
+// A Git tree omits ignored children, and on a case-insensitive disk a different spelling can
+// resolve to the very file checkout-index will replace. Inspect only directories on the undo paths.
+async function restoreObstructions(root: string, changes: ReadonlyMap<string, string | undefined>) {
+  const { names } = trackedLayout(changes.keys(), [])
+  const blocked: string[] = []
+  async function visit(directory: string, replacing: boolean) {
+    const absolute = join(root, directory)
+    const entries = await readdir(absolute, { withFileTypes: true })
+    const expected = names.get(directory) ?? new Set<string>()
+    const present = new Set(entries.map((entry) => entry.name))
+    const absent = new Map<string, string>()
+    for (const name of expected) if (!present.has(name)) absent.set(foldName(name), name)
+    for (const entry of entries) {
+      const name = entry.name
+      const path = directory ? `${directory}/${name}` : name
+      if (!expected.has(name)) {
+        const alias = absent.get(foldName(name))
+        if (replacing || (alias && (await sameEntry(join(absolute, name), join(absolute, alias))))) blocked.push(path)
+        continue
+      }
+      const target = changes.get(path)
+      const replace = replacing || (!!target && !target.startsWith("160000"))
+      if (entry.isDirectory()) {
+        if (replace || names.has(path)) await visit(path, replace)
+      } else if (names.has(path) && (!changes.has(path) || entry.isSymbolicLink())) {
+        // A removal through a symlink would reach outside the checkout.
+        blocked.push(path)
+      }
+    }
+  }
+  if (changes.size > 0) await visit("", false)
+  return blocked
+}
 
 /**
  * Put back what a cut-off apply wrote, by its record, and nothing else: no reset and no clean. Each
@@ -5914,25 +5915,38 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   // left with that path's change staged in reverse, so the path counts as changed.
   const headStays = input.targetBranch ? branch !== input.targetBranch : resultingHead === originalHead
   const committed = headStays ? yield* differing(originalHead, "HEAD") : new Map<string, string | undefined>()
-  // Git writes a file over what stands in its way: a directory where the file goes, or a file where
-  // one of its directories goes. A removal follows a link where one of its directories was. So a path
-  // there counts as one the restore writes.
-  const dirsOf = (path: string) =>
-    path
-      .split("/")
-      .slice(0, -1)
-      .map((_, i, parts) => parts.slice(0, i + 1).join("/"))
-  const written = new Set([...wrote].flatMap(([path, entry]) => (entry && !entry.startsWith("160000") ? [path] : [])))
-  const dirs = new Set([...wrote.keys()].flatMap(dirsOf))
-  const inTheWay = (path: string) => dirs.has(path) || dirsOf(path).some((dir) => written.has(dir))
-  const kept = [...new Set([...wrote.keys(), ...wroteIndex.keys(), ...[...sinceApplied.keys()].filter(inTheWay)])]
-    .filter(
-      (path) =>
-        (sinceApplied.has(path) && sinceSnapshot.has(path)) ||
-        (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)) ||
-        committed.has(path),
-    )
-    .sort()
+  // Restoring an index entry evicts its descendants, even if their only copy is staged.
+  const paths = new Set([...wrote.keys(), ...wroteIndex.keys()])
+  const { names: parents } = trackedLayout(paths, [])
+  const inTheWay = (path: string) => {
+    if (parents.has(path)) return true
+    for (let end = path.indexOf("/"); end !== -1; end = path.indexOf("/", end + 1)) {
+      const parent = path.slice(0, end)
+      if (wrote.get(parent) || wroteIndex.get(parent)) return true
+    }
+    return false
+  }
+  for (const delta of [sinceApplied, sinceAppliedIndex, committed]) {
+    for (const path of delta.keys()) if (inTheWay(path)) paths.add(path)
+  }
+  const blocked = yield* Effect.tryPromise({
+    try: () => restoreObstructions(root, wrote),
+    catch: (cause) =>
+      new PublicEditsAtRiskError(
+        [],
+        `Arena could not check the workspace before restoring ${safetyRef}. ${String(cause)}`,
+      ),
+  })
+  for (const path of paths) {
+    if (
+      (sinceApplied.has(path) && sinceSnapshot.has(path)) ||
+      (sinceAppliedIndex.has(path) && sinceSnapshotIndex.has(path)) ||
+      committed.has(path)
+    ) {
+      blocked.push(path)
+    }
+  }
+  const kept = [...new Set(blocked)].sort()
   if (kept.length > 0 || moved.length > 0) {
     const changed = listed(kept, ...moved.map((name) => (name === "HEAD" ? name : `the branch ${name}`)))
     return yield* refuse(kept, `${changed} changed`, "put those back as they were before the apply")

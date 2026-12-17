@@ -1391,60 +1391,41 @@ test.each([
   60_000,
 )
 
-// The developer's edit from before the vote and the winner's, merged in one file: the file is the
-// apply's own, so it goes back to the developer's copy and the winner is applied again (an earlier
-// try at this restore took the merge for a later edit and never recovered). An apply a build before
-// this one cut off recorded nothing of what it wrote; recovery takes it as before, reset and clean.
-test.each([
-  { name: "a file the apply merged with the developer's earlier edit", recorded: true },
-  { name: "an apply cut off by an earlier build", recorded: false },
-])(
-  "recovery of a cut-off apply still recovers $name",
-  async ({ recorded }) => {
-    const root = await repository()
-    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
-    let store = await connectLocalStore({ directory: dataDir })
-    const router = installOpenRouterStub()
-    process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(store)
-    let release = () => {}
-    try {
-      const { chatID, turnID, safetyRef } = await cutOffApply(store, root, (root) =>
-        writeFile(path.join(root, "shared.txt"), tenLines("1", "10 developer")),
-      )
-      expect((await checkout(root)).files["shared.txt"]).toBe(`644 ${tenLines("1 winner", "10 developer")}`)
-      if (!recorded) {
-        for (const ref of [`${safetyRef}-applied`, `${safetyRef}-applied-index`]) {
-          await $`git update-ref -d ${ref}`.cwd(root).quiet().nothrow()
-        }
-        await writeFile(path.join(root, "later.txt"), "new after\n")
-      }
-      await store.close()
+test("recovery reapplies a winner merged with the developer's earlier edit", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    const { chatID, turnID } = await cutOffApply(store, root, (root) =>
+      writeFile(path.join(root, "shared.txt"), tenLines("1", "10 developer")),
+    )
+    expect((await checkout(root)).files["shared.txt"]).toBe(`644 ${tenLines("1 winner", "10 developer")}`)
+    await store.close()
 
-      const reopened = await reopenAfterRestore(dataDir, root, chatID)
-      store = reopened.store
-      release = reopened.resumed.release
-      expect(reopened.opened.ok).toBe(true)
-      await reopened.resumed.reached
-      const restored = await checkout(root)
-      putBack(restored, tenLines("1", "10 developer"))
-      // As before: what the developer did since goes with the reset and clean.
-      if (!recorded) expect(restored.files["later.txt"]).toBeUndefined()
-      expect(await safetyRefs(root)).toBe("")
+    const reopened = await reopenAfterRestore(dataDir, root, chatID)
+    store = reopened.store
+    release = reopened.resumed.release
+    expect(reopened.opened.ok).toBe(true)
+    await reopened.resumed.reached
+    const restored = await checkout(root)
+    putBack(restored, tenLines("1", "10 developer"))
+    expect(await safetyRefs(root)).toBe("")
 
-      reopened.resumed.release()
-      await waitForTurn(store, turnID, "complete")
-      applied(await checkout(root), tenLines("1 winner", "10 developer"))
-    } finally {
-      release()
-      router.restore()
-      await store.close()
-      await rm(root, { recursive: true, force: true })
-      await rm(dataDir, { recursive: true, force: true })
-    }
-  },
-  60_000,
-)
+    reopened.resumed.release()
+    await waitForTurn(store, turnID, "complete")
+    applied(await checkout(root), tenLines("1 winner", "10 developer"))
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
 
 // A file the developer changed before the vote, that the apply merged, and that they changed again
 // after the quit: either copy put back loses the other. A commit that took the apply's half-written
@@ -1454,6 +1435,17 @@ test.each([
 // put the checkout back first, so both are refused the same way, and go through once the file is back
 // as it was before the apply. A Retry then applies the winner over what was done since.
 test.each([
+  {
+    name: "an older apply without a record",
+    since: async (root: string, safetyRef: string) => {
+      await $`git update-ref -d ${safetyRef}-applied`.cwd(root).quiet()
+      await $`git update-ref -d ${safetyRef}-applied-index`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "staged after")
+      await $`git add app.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "unstaged after")
+    },
+    named: ["apply record is incomplete"],
+  },
   {
     name: "a file changed before, by and after it",
     before: (root: string) => writeFile(path.join(root, "shared.txt"), tenLines("1", "10 developer")),
@@ -1478,7 +1470,7 @@ test.each([
     try {
       const { chatID, turnID, safetyRef } = await cutOffApply(store, root, before)
       await store.close()
-      await since(root)
+      await since(root, safetyRef)
       await writeFile(path.join(root, "later.txt"), "new after\n")
       const left = await checkout(root)
       const refs = await safetyRefs(root)
@@ -1535,6 +1527,53 @@ test.each([
   },
   60_000,
 )
+
+test("Retry after a failed apply never rewinds a branch created since the failure", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-retry-data-"))
+  const store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  try {
+    const { turnID, branch, head } = await cutOffApply(store, root, undefined, { commits: true })
+    const turn = await store.turn(turnID)
+    await store.updateTurn(turnID, { gitApplication: { ...turn?.gitApplication, state: "failed" } })
+    await store.transitionTurn(turnID, "application_failed")
+    await $`git switch -q -c later`.cwd(root).quiet()
+    const left = await checkout(root)
+    const refs = await safetyRefs(root)
+    const retry = (mode?: string) =>
+      arenaRequest(inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(mode ? { mode } : {}),
+      })
+
+    expect((await retry()).ok).toBe(true)
+    const failed = await waitForTurn(store, turnID, "application_failed")
+    expect(await checkout(root)).toEqual(left)
+    expect(await safetyRefs(root)).toBe(refs)
+    expect(failed.gitApplication?.partial).toEqual({ expectedBranch: branch })
+    expect(failed.gitApplication?.reason).toContain("switched to later")
+    expect((await retry("restore_workspace")).ok).toBe(false)
+    expect((await retry("discard_winner")).ok).toBe(false)
+    expect(await checkout(root)).toEqual(left)
+    expect(await safetyRefs(root)).toBe(refs)
+
+    await $`git switch -q ${branch}`.cwd(root).quiet()
+    expect((await retry("restore_workspace")).ok).toBe(true)
+    expect(await git(root, ["rev-parse", "later"])).toBe(left.head)
+    expect(await git(root, ["rev-parse", "HEAD"])).toBe(head)
+    putBack(await checkout(root))
+    expect(await safetyRefs(root)).toBe("")
+  } finally {
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
 
 // Recovery writes only to a checkout that is where the apply left it: on the branch it started on or
 // switched to, with no merge, rebase, cherry-pick or revert part way through, the index unlocked, and
