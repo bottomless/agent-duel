@@ -7534,14 +7534,13 @@ describe("Arena service vertical slice", () => {
       chat.activeTurnID = turnID
       const loadTurn = memory.store.turn.bind(memory.store)
       let failRecovery = true
-      memory.store.turn = (id) => {
-        if (!failRecovery) return loadTurn(id)
-        failRecovery = false
-        return Promise.reject(new Error("injected startup recovery failure"))
-      }
+      memory.store.turn = (id) =>
+        failRecovery ? Promise.reject(new Error("injected startup recovery failure")) : loadTurn(id)
       setStoreForTest(memory.store)
       expect((await request(`/arena/chats/${chat._id}`, { headers })).status).toBe(400)
       expect(chat.status).toBe("battle_active")
+      // A chat that failed recovery is tried again when it is next read.
+      failRecovery = false
       const recovered = await json<PublicSnapshot>(await request(`/arena/chats/${chat._id}`, { headers }))
       expect(recovered.chat.status).toBe("ready")
       expect(recovered.turn?.state).toBe("complete")
