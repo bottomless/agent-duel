@@ -707,6 +707,20 @@ test("no recovery try starts in a chat while it is archived", async () => {
     }
     expect((await open()).ok).toBe(false)
     expect(tries).toBe(1)
+    // Reconnect while archive is still reading the active turn. Waiting until it starts
+    // removing runs misses a retry that can restore the checkout underneath the archive.
+    const { canonicalSessionID } = (await store.chat(chatID))!
+    const turn = store.turn.bind(store)
+    let streamStatus: number | undefined
+    store.turn = async (id) => {
+      if (id === turnID) {
+        store.turn = turn
+        const stream = await arenaRequest(inProject(`/arena/sessions/${canonicalSessionID}/stream`, root), { headers })
+        streamStatus = stream.status
+        await stream.body?.cancel()
+      }
+      return turn(id)
+    }
     // The archive holds once it has taken the turn, before it removes anything.
     const held = new Promise<void>((resolve) => (release = resolve))
     let reach = () => {}
@@ -719,13 +733,14 @@ test("no recovery try starts in a chat while it is archived", async () => {
       }
       return turnsForChat(id)
     }
-    const { canonicalSessionID } = (await store.chat(chatID))!
     const archived = arenaRequest(inProject(`/arena/sessions/${canonicalSessionID}/archive`, root), {
       method: "POST",
       headers,
       body: "{}",
     })
     await Promise.race([reached, Bun.sleep(5_000).then(() => Promise.reject(new Error("archive never held")))])
+    expect(streamStatus).toBe(400)
+    expect(tries).toBe(1)
     const during = await Promise.all([open(), open()])
     expect(during.map((response) => response.ok)).toEqual([false, false])
     expect(await during[0].text()).toContain(`Arena startup recovery failed for chat ${chatID}`)

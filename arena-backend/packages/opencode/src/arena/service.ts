@@ -2027,8 +2027,8 @@ export const layer: Layer.Layer<
     // Each chat is tried on its own: one whose Git hangs keeps no other chat waiting.
     const recoveryTries = new Map<string, Promise<void>>()
     const recoveryTriedAt = new Map<string, number>()
-    // Chats an archive takes as they are (`archiveChat`). A try would apply or discard under it.
-    const archivingUnrecovered = new Set<string>()
+    // Block retries from the start of archiveSession. A reconnect can arrive before archiveChat reads the active turn.
+    const archiving = new Set<string>()
     const recovered = Effect.fn("Arena.recovered")(function* (store: Store, target: ChatTarget) {
       if (unrecovered.size === 0) return
       const chatID =
@@ -2039,11 +2039,7 @@ export const layer: Layer.Layer<
             : (yield* promise(() => store.chatForSession(target.sessionID)))?._id
       if (chatID === undefined || !unrecovered.has(chatID)) return
       let attempt = recoveryTries.get(chatID)
-      if (
-        !attempt &&
-        !archivingUnrecovered.has(chatID) &&
-        Date.now() - (recoveryTriedAt.get(chatID) ?? 0) >= recoveryRetryMs()
-      ) {
+      if (!attempt && !archiving.has(chatID) && Date.now() - (recoveryTriedAt.get(chatID) ?? 0) >= recoveryRetryMs()) {
         recoveryTriedAt.set(chatID, Date.now())
         const tried = Effect.gen(function* () {
           const chat = yield* promise(() => store.chat(chatID))
@@ -13259,8 +13255,6 @@ export const layer: Layer.Layer<
     const backgroundApplies = new Set<string>()
     /** Chats whose cleanup after a restart failed and waits to try again. */
     const failedCleanups = new Set<string>()
-    /** Chats an archive is running in (`archiveSession`). */
-    const archiving = new Set<string>()
     /**
      * Runs a resolution's apply after the request has been answered. On a large checkout the plan
      * and the write take minutes, longer than a client waits for an answer, so the caller answers
@@ -14640,7 +14634,6 @@ export const layer: Layer.Layer<
             Effect.ensuring(
               Effect.sync(() => {
                 archiving.delete(found._id)
-                archivingUnrecovered.delete(found._id)
               }),
             ),
           )
@@ -14726,7 +14719,6 @@ export const layer: Layer.Layer<
           // settles either. The archive takes it as it is, and no try starts under it.
           // The checkout and the snapshot refs of an apply a quit cut off stay as they are: putting the
           // snapshot back resets and cleans the whole checkout, which loses what the developer did since.
-          archivingUnrecovered.add(chat._id)
           break
         }
 
