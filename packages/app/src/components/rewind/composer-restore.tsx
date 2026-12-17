@@ -8,7 +8,7 @@ import type {
 import type { ComposerTextSource } from "@/composer/text-source";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
-import { createContext, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 
 export interface RewoundMessage {
   text: string;
@@ -25,6 +25,11 @@ interface ComposerDraft {
 interface RewindComposerRestoreContextValue {
   /** Whether the composer holds a draft, which would keep the rewound message out. */
   hasDraft: () => boolean;
+  /**
+   * The composer reports the workspace attachments it shows, since it can hide one (a dismissed
+   * review) that stays in the store; null once it is gone, and the store counts again.
+   */
+  showWorkspaceAttachments: (shown: readonly WorkspaceComposerAttachment[] | null) => void;
   /** Puts the message back in the composer unless it holds a draft; says whether it did. */
   completeRewind: (message: RewoundMessage) => boolean;
 }
@@ -118,7 +123,7 @@ export async function readRewoundMessage(
 }
 
 function holdsDraft({ text, attachments, workspaceAttachments }: ComposerDraft): boolean {
-  return text.length > 0 || attachments.length > 0 || workspaceAttachments.length > 0;
+  return text.trim().length > 0 || attachments.length > 0 || workspaceAttachments.length > 0;
 }
 
 /** Only an empty composer takes the message back, so a draft is never mixed with it. */
@@ -176,9 +181,20 @@ export function RewindComposerRestoreProvider({
   onRewindComplete,
   children,
 }: RewindComposerRestoreProviderProps) {
+  const shownWorkspaceAttachments = useRef<readonly WorkspaceComposerAttachment[] | null>(null);
+  const showWorkspaceAttachments = useCallback(
+    (shown: readonly WorkspaceComposerAttachment[] | null) => {
+      shownWorkspaceAttachments.current = shown;
+    },
+    [],
+  );
   const readDraft = (): ComposerDraft => {
     flushText();
-    return { text: textSource.getSnapshot(), attachments, workspaceAttachments };
+    return {
+      text: textSource.getSnapshot(),
+      attachments,
+      workspaceAttachments: shownWorkspaceAttachments.current ?? workspaceAttachments,
+    };
   };
   // Stable, so a change to the draft's attachments does not render every message again.
   const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
@@ -192,7 +208,10 @@ export function RewindComposerRestoreProvider({
     return restored !== null;
   });
 
-  const value = useMemo(() => ({ hasDraft, completeRewind }), [hasDraft, completeRewind]);
+  const value = useMemo(
+    () => ({ hasDraft, completeRewind, showWorkspaceAttachments }),
+    [hasDraft, completeRewind, showWorkspaceAttachments],
+  );
 
   return (
     <RewindComposerRestoreContext.Provider value={value}>

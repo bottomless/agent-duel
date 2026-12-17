@@ -81,6 +81,15 @@ describe("restoreRewoundMessageIfEmpty", () => {
       }),
     ).toBeNull();
   });
+
+  test("treats a composer holding only spaces as empty", () => {
+    expect(
+      restoreRewoundMessageIfEmpty({
+        current: { text: " \n", attachments: [], workspaceAttachments: [] },
+        rewound,
+      }),
+    ).toBe(rewound);
+  });
 });
 
 describe("rewindKeepingMessage", () => {
