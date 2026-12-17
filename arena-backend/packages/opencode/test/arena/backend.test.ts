@@ -26,7 +26,7 @@ afterEach(async () => {
 })
 
 /** Stands in for the whole network. Only OpenRouter answers; a control-plane call fails the test. */
-function fakeNetwork() {
+function fakeNetwork(catalogAvailable = true) {
   const requests: NetworkRequest[] = []
   const execute = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const request = new Request(input, init)
@@ -37,6 +37,7 @@ function fakeNetwork() {
       body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined,
     })
     if (request.url === "https://openrouter.ai/api/v1/models/user") {
+      if (!catalogAvailable) return new Response(null, { status: 503 })
       return Response.json({
         data: [...defaultPool, mediumModel].map((profile) => ({
           canonical_slug: profile.canonicalSlug,
@@ -63,6 +64,32 @@ function fakeNetwork() {
 }
 
 describe("Arena backend", () => {
+  test("BYOK reopens a saved battle without the catalog but still validates a new draw", async () => {
+    await using directory = await tmpdir()
+    process.env.PASEO_HOME = directory.path
+    const credentials = {
+      mode: "byok" as const,
+      openRouterApiKey: "sk-or-v1-user-key",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    }
+    fakeNetwork()
+    setArenaCredentials(credentials)
+    const saved = await createBattleAssignments("saved")
+    await closeStore()
+
+    // A fresh backend has no cached catalog validation.
+    const requests = fakeNetwork(false)
+    setArenaCredentials({ ...credentials })
+    expect(await createBattleAssignments("saved")).toEqual(saved)
+    expect((await resolveAssignments("battle", "saved", "select:b")).decision).toBe("select:b")
+    expect(await createBattleAssignments("saved")).toEqual({ ...saved, decided: true })
+    expect(requests).toHaveLength(0)
+    expect(await createBattleAssignments("new").catch((cause: unknown) => cause)).toEqual(
+      new Error("OpenRouter model catalog request failed with status 503"),
+    )
+    expect(requests).toHaveLength(1)
+  })
+
   test("BYOK invalidates a delayed decision exactly once per epoch in SQLite", async () => {
     await using directory = await tmpdir()
     process.env.PASEO_HOME = directory.path

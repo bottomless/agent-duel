@@ -5,6 +5,7 @@ import React from "react";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ArenaTurnAction } from "./use-arena-session";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
 vi.stubGlobal("React", React);
@@ -13,7 +14,7 @@ const testMocks = vi.hoisted(() => ({
   hostedUrl: null as string | null,
   actions: {
     pending: false,
-    pendingAction: undefined,
+    pendingAction: undefined as ArenaTurnAction | undefined,
     choose: vi.fn(),
     pickEarly: vi.fn(),
     tie: vi.fn(),
@@ -127,6 +128,8 @@ describe("ArenaDecisionPill", () => {
   afterEach(() => {
     cleanup();
     testMocks.hostedUrl = null;
+    testMocks.actions.pending = false;
+    testMocks.actions.pendingAction = undefined;
     vi.clearAllMocks();
   });
 
@@ -215,6 +218,35 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
     expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
+  });
+
+  it("allows Stop during a pending reply but prevents a second Stop", () => {
+    testMocks.actions.pending = true;
+    testMocks.actions.pendingAction = {
+      kind: "reply",
+      turnId: "turn-1",
+      prompt: "/check",
+      target: "a",
+    };
+    const pill = () => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [run({}), run({ id: "run-b", side: "b", runState: "pending", selectable: false })],
+          { canTie: false, canDiscardBattle: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />
+    );
+    const view = render(pill());
+    fireEvent.click(view.getByTestId("arena-stop-battle"));
+    expect(testMocks.actions.stop).toHaveBeenCalledTimes(1);
+
+    testMocks.actions.pendingAction = { kind: "stop", turnId: "turn-1" };
+    view.rerender(pill());
+    fireEvent.click(view.getByTestId("arena-stop-battle"));
+    expect(testMocks.actions.stop).toHaveBeenCalledTimes(1);
   });
 
   it("offers Retry on the failure line while the other side still works", () => {

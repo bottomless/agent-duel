@@ -82,9 +82,6 @@ function createAnswer(document: AssignmentSetDocument) {
 }
 
 async function createSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
-  const apiKey = context.openRouterApiKey
-  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
-  const outputs = await context.validateModels(apiKey)
   requireOnly(input, ["action", "kind", "scopeID", "modelSize"])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
@@ -103,6 +100,10 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
   const existing = await assignments.findOne({ _id: id, userId, kind, scopeID })
   if (existing) return createAnswer(existing)
 
+  // Recovery reads a saved pair through create. Only a new draw needs the model catalog.
+  const apiKey = context.openRouterApiKey
+  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
+  const outputs = await context.validateModels(apiKey)
   const profiles =
     kind === "battle"
       ? samplePair(context.pool, context.random)

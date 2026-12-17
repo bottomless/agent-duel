@@ -8932,6 +8932,8 @@ export const layer: Layer.Layer<
       yield* forkTurnWork(turn._id, continuation)
     })
 
+    // Keep messages in order while a template runs, without blocking Stop or a vote.
+    const replyLocks = KeyedMutex.makeUnsafe<string>()
     const reply = Effect.fn("Arena.reply")(function* (
       id: string,
       userPrompt: string,
@@ -8943,7 +8945,7 @@ export const layer: Layer.Layer<
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
-      const chatID = yield* decisionLocks.withLock(id)(
+      const chatID = yield* replyLocks.withLock(id)(
         admitReply(store, id, target, { ...prompt, replyID, followUpTarget: followUpTarget(target) }, text),
       )
       return yield* respond(store, chatID, true)
@@ -8980,11 +8982,29 @@ export const layer: Layer.Layer<
       text: string,
     ) {
       const requestedSides: readonly Side[] = target === "both" ? ["a", "b"] : [target]
-      const turn = yield* settledDecisionTurn(store, id, requestedSides)
+      const turn = yield* decisionLocks.withLock(id)(settledDecisionTurn(store, id, requestedSides))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
       if (turn.state !== "running" && turn.state !== "awaiting_vote") {
         return yield* Effect.fail(new Error("Arena replies can only be sent before the battle is resolved"))
       }
+      // A concurrent Retry can reopen the same turn while its state still reads running.
+      // Check again under the decision lock before committing any part of this reply.
+      const superseded = promise(() => store.turn(id)).pipe(
+        Effect.map(
+          (now) =>
+            !now ||
+            (now.state !== "running" && now.state !== "awaiting_vote") ||
+            !!now.pendingChoice ||
+            !!now.resolution ||
+            (now.decisionRevision ?? 0) !== (turn.decisionRevision ?? 0),
+        ),
+      )
+      const commitReply = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (yield* superseded) return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+          return yield* effect
+        }).pipe(decisionLocks.withLock(id))
+
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
@@ -9000,7 +9020,7 @@ export const layer: Layer.Layer<
         : undefined
       const control = goalControl(command)
       if (command && (control === "pause" || control === "clear")) {
-        yield* controlGoals(selected as RunDocument[], command, canonical)
+        yield* commitReply(controlGoals(selected as RunDocument[], command, canonical))
         return turn.chatID
       }
       // One allowance for replies to one contestant and one for replies to both; each refuses only its own.
@@ -9008,7 +9028,7 @@ export const layer: Layer.Layer<
       const confirmed = confirmedLimitFor(turn, replyTarget)
       const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id, replyTarget)))
       if (limit) {
-        if (!confirmed) yield* promise(() => store.recordBattleLimit(turn._id, limit, replyTarget))
+        if (!confirmed) yield* commitReply(promise(() => store.recordBattleLimit(turn._id, limit, replyTarget)))
         return yield* Effect.fail(new BattleLimitError(limit))
       }
       const selectedRuns = selected as RunDocument[]
@@ -9042,16 +9062,12 @@ export const layer: Layer.Layer<
       const expansions: Partial<Record<Side, CommandExpansion>> = {}
       if (command && command.kind !== "compact") {
         let shared: CommandExpansion | undefined
-        // The battle's end also ends the command, which would go on working in a side's files.
-        const battleClosed = promise(() => store.turn(turn._id)).pipe(
-          Effect.map((now) => now?.state !== "running" && now?.state !== "awaiting_vote"),
-        )
         for (const run of selectedRuns) {
           if (run.filesReleasedAt && !isPortable(command)) continue
           const prepared = shared
             ? { value: shared }
             : yield* unlessHalted(
-                battleClosed,
+                superseded,
                 expandForSide(
                   { sessionID: SessionID.make(run.rootSessionID), worktree: run.worktree },
                   command,
@@ -9197,7 +9213,7 @@ export const layer: Layer.Layer<
             Effect.catchCause((cause) => Effect.logError("Arena reply failed", { turnID: turn._id, target, cause })),
           )
         }),
-      )
+      ).pipe(commitReply)
       return turn.chatID
     })
 
