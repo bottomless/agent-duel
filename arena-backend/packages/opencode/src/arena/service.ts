@@ -1105,25 +1105,42 @@ async function hostMetadataFingerprint(commonGitDir: string) {
     hash.update(data ?? "\u0001missing")
     hash.update("\0")
   }
-  for (const name of HOST_METADATA_FILES) {
-    const data = await readFile(join(commonGitDir, name)).catch(() => undefined)
+  // Every read is independent and the list is short, so they run together instead of one file
+  // at a time: a warm host claim touched each in turn on the startup path. packed-refs is the
+  // exception: it is read after the loose refs below, because git packs loose refs between the
+  // two reads — a packed-refs snapshot from before the pack would name refs the loose scan no
+  // longer sees, and the fingerprint would miss the change.
+  const read = (path: string) => readFile(path).catch(() => undefined)
+  const [metadata, hooks, stash] = await Promise.all([
+    Promise.all(HOST_METADATA_FILES.map((name) => read(join(commonGitDir, name)))),
+    readdir(join(commonGitDir, "hooks")).catch(() => [] as string[]),
+    Promise.all([read(join(commonGitDir, "refs/stash")), read(join(commonGitDir, "logs/refs/stash"))]),
+  ] as const)
+  HOST_METADATA_FILES.forEach((name, index) => {
+    const data = metadata[index]
     add(name, name === "info/exclude" && data ? withoutLocalStateExclude(data) : data)
-  }
-  const hooks = await readdir(join(commonGitDir, "hooks")).catch(() => [] as string[])
-  for (const name of hooks.toSorted()) {
-    const file = join(commonGitDir, "hooks", name)
-    const stats = await lstat(file).catch(() => undefined)
-    add(`hooks/${name}:${stats?.mode ?? 0}`, stats?.isFile() ? await readFile(file).catch(() => undefined) : undefined)
-  }
+  })
+  const hookFiles = await Promise.all(
+    hooks.toSorted().map(async (name) => {
+      const file = join(commonGitDir, "hooks", name)
+      const stats = await lstat(file).catch(() => undefined)
+      return {
+        name: `hooks/${name}:${stats?.mode ?? 0}`,
+        data: stats?.isFile() ? await read(file).catch(() => undefined) : undefined,
+      }
+    }),
+  )
+  for (const hook of hookFiles) add(hook.name, hook.data)
   // Refs the mirror leaves alone: the stash, whose older entries live only in its reflog, notes
   // and replacements. A reftable checkout keeps them in its tables, which this does not read.
-  for (const name of ["refs/stash", "logs/refs/stash"])
-    add(name, await readFile(join(commonGitDir, name)).catch(() => undefined))
+  add("refs/stash", stash[0])
+  add("logs/refs/stash", stash[1])
   for (const namespace of ["refs/notes", "refs/replace"]) {
     const names = await readdir(join(commonGitDir, namespace), { recursive: true }).catch(() => [] as string[])
-    for (const name of names.toSorted()) {
-      add(`${namespace}/${name}`, await readFile(join(commonGitDir, namespace, name)).catch(() => undefined))
-    }
+    const files = await Promise.all(
+      names.toSorted().map(async (name) => ({ name, data: await read(join(commonGitDir, namespace, name)) })),
+    )
+    for (const file of files) add(`${namespace}/${file.name}`, file.data)
   }
   const packed = await readFile(join(commonGitDir, "packed-refs"), "utf8").catch(() => "")
   add(

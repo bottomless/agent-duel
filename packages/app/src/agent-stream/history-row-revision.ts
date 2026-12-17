@@ -32,16 +32,22 @@ export function useRevisedHistoryRows(
   const globalDisplayState = revision?.globalDisplayState ?? false;
   const displayStateById = revision?.displayStateById;
   const contentById = revision?.contentById;
+  // The global-display pass stays its own memo: it rebuilds the variant array only when the
+  // items or the breakpoint change. The display-state and content passes combine into one, so
+  // an unchanged history does no second map at all, and a changed one maps once, not twice.
   const globallyRevisedRows = useMemo(
     () => items.map((item) => getHistoryRowDisplayVariant(item, globalDisplayState)),
     [items, globalDisplayState],
   );
-  const displayStateRevisedRows = useMemo(
-    () => globallyRevisedRows.map((item) => (displayStateById?.has(item.id) ? { ...item } : item)),
-    [globallyRevisedRows, displayStateById],
-  );
-  return useMemo(
-    () => displayStateRevisedRows.map((item) => (contentById?.has(item.id) ? { ...item } : item)),
-    [displayStateRevisedRows, contentById],
-  );
+  return useMemo(() => {
+    if (!displayStateById && !contentById) return globallyRevisedRows;
+    return globallyRevisedRows.map((item) => {
+      const needsDisplayRevision = displayStateById?.has(item.id) === true;
+      const needsContentRevision = contentById?.has(item.id) === true;
+      if (!needsDisplayRevision && !needsContentRevision) return item;
+      // One fresh clone signals a revision; the two passes each cloned once before, so a row
+      // in both maps was cloned twice. The row identity signal is the same either way.
+      return { ...item };
+    });
+  }, [globallyRevisedRows, displayStateById, contentById]);
 }
