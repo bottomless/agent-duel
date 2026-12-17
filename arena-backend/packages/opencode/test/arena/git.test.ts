@@ -6005,6 +6005,38 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
     }),
   )
 
+  // A quit can cut off the restore too. Here it stops once the files and the index are back, where it
+  // moves the branch back, and the next start runs it again from the top.
+  it.live("a restore stopped between its steps finishes when it runs again", () =>
+    Effect.gen(function* () {
+      const { root, branch, frozenHead, promote, restore } = yield* apply(true)
+      yield* promote
+      yield* write(`${root}/notes.txt`, "notes, more since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      // Refuses the restore's move of the branch, the step after the files and the index.
+      const hook = `${root}/.git/hooks/reference-transaction`
+      yield* write(hook, `#!/bin/sh\n[ "$1" = prepared ] || exit 0\n! grep -q ' refs/heads/'\n`)
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      const stopped = yield* restore.pipe(Effect.flip)
+      expect((stopped as OperationError).operation).toBe("restore_applied_ref")
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(frozenHead)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+
+      expect(yield* restore).toBe(true)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(frozenHead)
+      expect(yield* sh(root, "git branch --show-current")).toBe(branch)
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* sh(root, "git status --short")).toBe("?? later.txt\n?? notes.txt")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
   // The apply created the winner's branch, switched to it, and deleted a file there. The restore
   // switches back, deletes the branch, brings the file back in both layers, and keeps the rest.
   it.live("switches back from a branch the apply created and keeps what was done since", () =>
