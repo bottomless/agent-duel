@@ -2603,6 +2603,8 @@ export const es: TranslationResources = {
     errors: {
       failed: "No se pudo rebobinar el agente",
       composerHasDraft: "Envía o borra primero el mensaje del compositor y luego rebobina.",
+      composerTookDraft:
+        "Se rebobinó, pero el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
     },
   },
   diffViewer: {

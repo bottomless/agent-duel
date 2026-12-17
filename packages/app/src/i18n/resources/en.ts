@@ -2567,6 +2567,8 @@ export const en = {
     errors: {
       failed: "Failed to rewind agent",
       composerHasDraft: "Send or clear the message in the composer first, then rewind.",
+      composerTookDraft:
+        "Rewound, but the composer has a draft now, so the message was not put back.",
     },
   },
   diffViewer: {

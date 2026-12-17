@@ -135,10 +135,11 @@ export function restoreRewoundMessageIfEmpty(input: {
 }
 
 /**
- * Rewinds without losing the message. A composer holding a draft stops it before anything is read
- * or rewound, since the rewind cannot be undone and the draft would keep the message out. Only a
- * failed rewind releases the message. Once the rewind is done the message is gone from the chat,
- * so a refresh that fails or hangs after it still leaves the message for the composer.
+ * Rewinds without losing the message. A composer holding a draft stops it, before the message is
+ * read and again before the rewind, since the rewind cannot be undone and the draft would keep the
+ * message out. Only a failed rewind releases the message. Once the rewind is done the message is
+ * gone from the chat, so a refresh that fails or hangs after it still leaves the message for the
+ * composer.
  */
 export async function rewindKeepingMessage<Rewound extends { release: () => void }>(
   steps: {
@@ -156,6 +157,11 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
   if (composer?.hasDraft()) throw new Error(steps.draftError);
   // Read before the rewind, which removes the message and the history its images are read from.
   const rewound = composer ? await composer.read() : null;
+  // Reading the images can take a while, and the composer can take a draft meanwhile.
+  if (composer?.hasDraft()) {
+    rewound?.release();
+    throw new Error(steps.draftError);
+  }
   try {
     await steps.rewind();
   } catch (error) {

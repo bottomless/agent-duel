@@ -78,7 +78,8 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       if (!rewound) return;
       try {
         const restored = composerRestore?.completeRewind(rewound.message) ?? false;
-        if (restored && rewound.unreadImages > 0) toast.error(t("arena.imageReadFailed"));
+        if (!restored) toast.error(t("rewind.errors.composerTookDraft"));
+        else if (rewound.unreadImages > 0) toast.error(t("arena.imageReadFailed"));
       } finally {
         rewound.release();
       }

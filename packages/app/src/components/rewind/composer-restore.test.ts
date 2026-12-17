@@ -163,6 +163,28 @@ describe("rewindKeepingMessage", () => {
     expect(read).not.toHaveBeenCalled();
     expect(rewind).not.toHaveBeenCalled();
   });
+
+  test("does not rewind when a draft is typed while the message is read", async () => {
+    const read = readMessage();
+    let typed = false;
+    const rewind = vi.fn(async () => undefined);
+    await expect(
+      rewindKeepingMessage({
+        composer: {
+          hasDraft: () => typed,
+          read: async () => {
+            typed = true;
+            return read;
+          },
+        },
+        draftError: "Clear the composer first",
+        rewind,
+        refresh: null,
+      }),
+    ).rejects.toThrow("Clear the composer first");
+    expect(rewind).not.toHaveBeenCalled();
+    expect(read.release).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("rewoundComposerAttachments", () => {

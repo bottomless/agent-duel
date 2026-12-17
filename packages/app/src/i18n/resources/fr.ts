@@ -2617,6 +2617,8 @@ export const fr: TranslationResources = {
       failed: "Impossible de faire revenir l’agent en arrière",
       composerHasDraft:
         "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
+      composerTookDraft:
+        "Retour en arrière effectué, mais la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
     },
   },
   diffViewer: {
