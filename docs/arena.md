@@ -110,8 +110,11 @@ for the base and is skipped with it, and a control plane that does not name its 
   markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
   candidates when detection fails.
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
-  and language; the names (never values) of staged dotenv variables and of the variables
-  contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
+  and language; the names of staged dotenv variables and of the variables contestants' shells
+  inherit, with the scheme, locality and port of URL-valued ones; the whole value of a dotenv
+  variable that points at this machine (`localValue`: a URL with a local host, or a bare
+  `localhost:6379`), credentials included, so a restore reaches the services `services` brings
+  back, and no other value; Git settings
   from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
   containers and service programs already running (`services.ts`), asking only a Docker that is
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
@@ -2174,6 +2177,14 @@ report; ordinary background preparation stays silent while failures remain visib
 
 Apply the Git state captured at [Finalize](#a-turn). Include every branch, tag, and remote-tracking
 ref the winner moved, its own branch included; the run's permanent ref holds its real `HEAD`.
+
+Git leaves ignored files behind, so after the promotion the vote copies the winner's ignored `.env`
+and `.env.*` files into the checkout (`arena/dotenv-carry.ts`). A contestant that wires up a service
+writes its address there, and without the copy the next pair started without it ("MONGODB_URI is
+not set"). A file the checkout lacks is written; one it has is replaced only while it matches the
+turn's copy record, so an edit the developer made during the turn stays. `.envrc` never moves:
+direnv runs it as a shell script nobody reviewed. Other ignored files stay in the winner's
+worktree.
 
 ### The review
 

@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
-import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, redactGitText } from "../../src/arena/research-snapshot/environment"
+import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, localValue, redactGitText } from "../../src/arena/research-snapshot/environment"
 import { checkoutOf } from "../../src/arena/research-snapshot/services"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
@@ -335,6 +335,8 @@ describe("staged inputs", () => {
         { variable: "DATABASE_URL", scheme: "postgres", local: true, port: 5433 },
         { variable: "REMOTE", scheme: "https", local: false },
       ],
+      // A value that points at this machine is kept whole, so a restore reaches the same service.
+      local: { DATABASE_URL: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable" },
     }
     expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"] }])
     expect(environment.locale.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
@@ -343,7 +345,9 @@ describe("staged inputs", () => {
     expect(environment.os.platform).toBe(process.platform)
     expect(environment.processor.logicalCores).toBeGreaterThan(0)
     expect(environment.tools.git).toMatch(/^\d+\.\d+/)
-    expect(JSON.stringify(environment)).not.toContain("secret-")
+    // Nothing else leaves: not the token, the remote URL, or a value in another file.
+    const withoutLocal = JSON.stringify({ ...environment, envFiles: environment.envFiles.map(({ local: _local, ...file }: { local?: unknown }) => file) })
+    expect(withoutLocal).not.toContain("secret-")
     // A path the control plane denies loses even its dotenv names.
     const denied = await exportEnvironment({
       source: environmentSource(directory, "turn-1"),
@@ -783,6 +787,21 @@ describe("machine record", () => {
       if (before.url === undefined) delete process.env.AGENT_DUEL_TEST_DATABASE_URL
       else process.env.AGENT_DUEL_TEST_DATABASE_URL = before.url
     }
+  })
+
+  test("keeps a dotenv value only when it points at this machine", () => {
+    // Any service, not one kind: a database, a cache, an HTTP API, a bare host and port.
+    expect(localValue("MONGODB_URI", "mongodb://127.0.0.1:27117/grocerify")).toBe("mongodb://127.0.0.1:27117/grocerify")
+    expect(localValue("REDIS_URL", " redis://localhost:6379 ")).toBe("redis://localhost:6379")
+    expect(localValue("API_URL", "http://host.docker.internal:4000/v1")).toBe("http://host.docker.internal:4000/v1")
+    expect(localValue("DB_HOST", "localhost")).toBe("localhost")
+    expect(localValue("DB_ADDR", "127.0.0.1:5432")).toBe("127.0.0.1:5432")
+    // Anything else stays on the machine.
+    expect(localValue("OPENROUTER_API_KEY", "sk-or-v1-secret")).toBeUndefined()
+    expect(localValue("DATABASE_URL", "postgres://user:pass@db.example.com:5432/app")).toBeUndefined()
+    expect(localValue("CALLBACK", "https://localhost.evil.example.com/")).toBeUndefined()
+    expect(localValue("PORT", "3000")).toBeUndefined()
+    expect(localValue("EMPTY", "")).toBeUndefined()
   })
 
   test("keeps Git setting values without the passwords, tokens and home folder in them", () => {
