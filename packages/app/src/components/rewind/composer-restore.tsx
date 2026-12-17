@@ -10,7 +10,7 @@ import { useStableEvent } from "@/hooks/use-stable-event";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 
-export interface RewoundMessage {
+interface RewoundMessage {
   text: string;
   attachments: UserComposerAttachment[];
 }
