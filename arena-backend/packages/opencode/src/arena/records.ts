@@ -520,6 +520,8 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
+  /** Saved with the pending apply. The chat and the checkout can both change before recovery. */
+  applyCheckout?: PartialApply
   gitApplication?: {
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string

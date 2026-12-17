@@ -2253,7 +2253,12 @@ the checkout under those locks, and `commit` writes the refs. A refusal after th
 puts it back from the safety refs. If that undo fails too, the turn parks as `manual` with
 `partial` set: the callout says the workspace is partly changed and offers only **Restore my
 workspace** and Discard, and any retry or discard runs the undo again first (`restore_workspace`
-mode of `retry_resolution`). The checkout branch and the switch target are never in the locked set,
+mode of `retry_resolution`). Startup and Retry use the checkout recorded when the apply began.
+A safety snapshot alone cannot tell which changes happened later. If the apply record is incomplete
+or restoring a path could overwrite later work, leave the checkout and remaining refs untouched.
+This includes ignored files on disk and files whose only copy is staged.
+
+The checkout branch and the switch target are never in the locked set,
 which is what lets the checkout be written while the locks are held. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
 

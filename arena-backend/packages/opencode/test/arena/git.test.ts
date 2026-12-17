@@ -6135,20 +6135,71 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
     }),
   )
 
-  // Builds from #430's review wrote an `-applied` ref alone, with another meaning. A cut-off one left is
-  // put back as any by a build without the record is, not read as half of one.
-  it.live("puts back a cut-off with a lone applied ref as an earlier build's", () =>
+  for (const scenario of ["index only", "ignored", "different case"]) {
+    it.live(`leaves a path in the way of a restored file alone (${scenario})`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* apply(true, "arena-feature")
+        yield* promote
+        if (scenario === "different case") {
+          if ((yield* sh(root, "git config --bool core.ignoreCase")) !== "true") return
+          yield* write(`${root}/Gone.txt`, "later\n")
+        } else {
+          yield* Effect.promise(() => fs.mkdir(`${root}/gone.txt`))
+          yield* write(`${root}/gone.txt/local.txt`, "later\n")
+          if (scenario === "index only") {
+            yield* sh(root, "git add gone.txt/local.txt")
+            yield* Effect.promise(() => fs.unlink(`${root}/gone.txt/local.txt`))
+            expect(yield* sh(root, "git show :gone.txt/local.txt")).toBe("later")
+          } else {
+            yield* Effect.promise(() => fs.appendFile(`${root}/.git/info/exclude`, "\nlocal.txt\n"))
+            expect(yield* sh(root, "git check-ignore gone.txt/local.txt")).toBe("gone.txt/local.txt")
+          }
+        }
+        const before = yield* sh(root, "git symbolic-ref HEAD && git show-ref && git ls-files --stage")
+        const refused = yield* restore.pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+        expect(refused.message.toLowerCase()).toContain("gone.txt")
+        expect(yield* sh(root, "git symbolic-ref HEAD && git show-ref && git ls-files --stage")).toBe(before)
+        expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+        if (scenario === "different case") expect(yield* read(`${root}/Gone.txt`)).toBe("later\n")
+        if (scenario === "ignored") expect(yield* read(`${root}/gone.txt/local.txt`)).toBe("later\n")
+      }),
+    )
+  }
+
+  it.live("a refused initial record leaves no half-written safety snapshot", () =>
     Effect.gen(function* () {
-      const { root, frozenHead, promote, restore } = yield* apply()
-      yield* promote
-      yield* sh(root, `git update-ref -d ${safetyRef}-applied-index`)
-      expect(yield* restore).toBe(true)
-      expect(yield* sh(root, "git rev-parse HEAD")).toBe(frozenHead)
-      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
-      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      const { root, promote, restore } = yield* apply()
+      const hook = `${root}/.git/hooks/reference-transaction`
+      yield* write(hook, "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n! grep -q -- '-applied-index$'\n")
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      expect(Exit.isFailure(yield* promote.pipe(Effect.exit))).toBe(true)
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* refs(root)).toBe("")
+      expect(yield* restore).toBe(false)
       expect(yield* read(`${root}/notes.txt`)).toBe("notes\n")
     }),
   )
+
+  for (const suffix of ["-applied-index", "-applied", "-index", ""]) {
+    it.live(`refuses an incomplete apply record without ${safetyRef}${suffix}`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* apply(true)
+        yield* promote
+        yield* sh(root, `git update-ref -d ${safetyRef}${suffix}`)
+        yield* sh(
+          root,
+          "echo staged > notes.txt && git add notes.txt && echo later > notes.txt && echo new > later.txt",
+        )
+        const before = yield* sh(root, "git show-ref && git ls-files --stage")
+        const refused = yield* restore.pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+        expect(refused.message).toContain(`${safetyRef}${suffix}`)
+        expect(yield* sh(root, "git show-ref && git ls-files --stage")).toBe(before)
+        expect(yield* sh(root, "cat notes.txt later.txt winner.txt")).toBe("later\nnew\nwinner")
+      }),
+    )
+  }
 
   // A merge since the quit stopped on a conflict. Its index cannot be read as a tree, and the merge is
   // the developer's, so nothing is written and the restore names the file instead of failing.
