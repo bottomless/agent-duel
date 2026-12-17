@@ -10,7 +10,9 @@ import { tmpDirectory } from "../contestant"
 import type { CopyManifestEntry } from "../copy-snapshot"
 import { SnapshotSkip } from "./archive"
 import { gitBytes, GitCommandError, type SnapshotRepository } from "./git-objects"
-import { captureEnvironment, ENVIRONMENT_RECORD_NAME, environmentSource, isEnvironmentFile, writeEnvironmentSource } from "./environment"
+import { captureEnvironment, ENVIRONMENT_RECORD_NAME, environmentSearch, environmentSource, isEnvironmentFile, writeEnvironmentSource } from "./environment"
+import type { FrozenKind } from "./jobs"
+import { freezeServiceData, SERVICES_RECORD_NAME, servicesSource, type ServiceDataBudget } from "./service-data"
 import { freezeRepository, readFrozenRefs, REPO_RECORD_NAME, type FrozenRefs } from "./repo-bundle"
 import {
   FROZEN_RECORD_NAME,
@@ -66,7 +68,7 @@ export type FreezeClone = (source: string, target: string, type: "file" | "direc
 export interface InputsJobs {
   /** Undefined for a turn nothing is collected for; nothing is frozen for it. */
   repositoryOf(turnID: string): SnapshotRepository | undefined
-  admitFrozen(kind: "inputs" | "repo" | "environment", turnID: string, skip?: { readonly reason: string; readonly detail: string }): boolean
+  admitFrozen(kind: FrozenKind, turnID: string, skip?: { readonly reason: string; readonly detail: string }): boolean
 }
 
 export interface InputsOptions {
@@ -83,6 +85,13 @@ export interface InputsOptions {
   readonly tmpOf?: (rootSessionID: string) => string
   /** The external input roots the user authorized for the project at `checkout`, as absolute paths. */
   readonly inputRoots?: (checkout: string) => readonly string[]
+  /**
+   * Whether the control plane takes the data of the project's Docker services. Pausing a person's
+   * services for a copy nobody will receive is never worth it, so absent means no.
+   */
+  readonly servicesAccepted?: () => boolean
+  /** What one turn may copy out of its Docker services, and how long they may stay paused. */
+  readonly servicesBudget?: ServiceDataBudget
 }
 
 export interface BindInput {
@@ -320,8 +329,47 @@ export class SnapshotInputs {
   private async freezeRoots(input: FreezeInput): Promise<FreezeOutcome> {
     const envPaths = new Set<string>()
     const outcome = await this.copyRoots(input, envPaths)
-    if (outcome !== "exists") await this.freezeEnvironment(input, envPaths)
+    if (outcome !== "exists") {
+      await this.freezeEnvironment(input, envPaths)
+      await this.freezeServices(input)
+    }
     return outcome
+  }
+
+  /**
+   * Copies the data of the project's Docker services once per turn, while the side's tools are
+   * gated: a contestant must not write to a database before its starting state is taken. The
+   * services are paused only for the copy inside Docker; writing the copies to this machine runs in
+   * the background. A project without such services admits no job. A failure is the `services` job's skip.
+   */
+  private async freezeServices(input: FreezeInput) {
+    if (!this.options.servicesAccepted?.()) return
+    const target = servicesSource(this.options.directory, input.turnID)
+    if (await stat(path.join(target, SERVICES_RECORD_NAME)).then(() => true, () => false)) return
+    const admit = (skip?: { readonly reason: string; readonly detail: string }) => {
+      try {
+        if (this.options.jobs.admitFrozen("services", input.turnID, skip)) this.options.wake?.()
+      } catch {}
+    }
+    const failed = (error: unknown) => {
+      const code = (error as NodeJS.ErrnoException | null)?.code
+      const skip = { reason: "services_not_captured", detail: `capture_failed:${typeof code === "string" ? code : "error"}` }
+      console.warn("[arena-research-snapshot] Service data was not captured", skip.detail)
+      return skip
+    }
+    try {
+      const freeze = await freezeServiceData({
+        root: input.stagedRoot,
+        search: environmentSearch(input.stagedRoot),
+        target,
+        ...(this.options.servicesBudget ? { budget: this.options.servicesBudget } : {}),
+        capturedAt: () => this.now(),
+      })
+      if (!freeze.found) return
+      this.background = this.background.then(() => freeze.finish().then(() => admit(), (error: unknown) => admit(failed(error))))
+    } catch (error) {
+      admit(failed(error))
+    }
   }
 
   /**

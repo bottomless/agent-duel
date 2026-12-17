@@ -97,7 +97,7 @@ battle; the retained tree IDs verify what can be restored. Build each binary pat
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
-Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+Five more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
 
 - **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
@@ -117,6 +117,17 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
+- **`services`**, one per battle whose project runs Docker services: the data of each container
+  the project's compose file started, or a contestant's worktree started in an earlier turn
+  (`service-data.ts`). It is taken in the same gated step, so no contestant writes to a database
+  before its starting state is copied. The containers are paused only while each writable volume
+  and each Git-ignored writable bind mount inside the project is copied into a fresh Docker volume,
+  then resume; the copies leave Docker in the background. The copy runs in a container of the
+  service's own image with no network, so nothing is pulled. Dependency mounts such as
+  `node_modules`, tracked folders and anything outside the project are named and left out. A
+  service's unsaved memory, such as Redis writes since its last save, is not captured. A desktop
+  pauses nothing unless the cached policy names the `services` format: the copy holds whatever the
+  person's local databases hold, and the control plane turns it on.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
