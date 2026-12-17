@@ -103,7 +103,11 @@ async function settleErrorAnswer(
   if (path !== assignmentsRoute) {
     return new Response(body, { status: answered.status, headers: answered.headers });
   }
-  if (code === "battle_spend_limit" || code === "battle_follow_up_limit") {
+  if (
+    code === "battle_spend_limit" ||
+    code === "battle_follow_up_limit" ||
+    code === "battle_follow_up_both_limit"
+  ) {
     return Response.json({ code }, { status: answered.status });
   }
   if (code === SINGLE_AGENT_ALLOWANCE_CODE) {
@@ -150,6 +154,7 @@ const forwardedRequestHeaders = [
   "x-arena-generation-id",
   "x-arena-keep-alive",
   "x-arena-follow-up",
+  "x-arena-follow-up-target",
   "x-arena-compaction",
   "x-arena-media-type",
 ];

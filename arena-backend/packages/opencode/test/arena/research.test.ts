@@ -623,3 +623,17 @@ describe("durable research uploads", () => {
     ).toEqual({ kind: "transcript", data: "aGVsbG8=", dataEncoding: "base64" })
   })
 })
+
+test("a run's saved message for Retry is not uploaded", () => {
+  const image = { type: "file", mime: "image/png", url: "data:image/png;base64,c2VjcmV0" }
+  const unsentPrompt = { messageID: "msg_1", followUp: false, prompt: { parts: [image], readable: ["/Users/me/up"] } }
+  const records = projectResearchRecords({
+    collection: "runs",
+    id: "run-a",
+    revision: 1,
+    document: { _id: "run-a", toolCount: 1, unsentPrompt },
+  })
+  expect(records.map((record) => [record.collection, record.document])).toEqual([
+    ["runs", { _id: "run-a", toolCount: 1 }],
+  ])
+})

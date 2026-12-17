@@ -167,6 +167,7 @@ export const Plugin = {
       editor.add({
         name: "automation",
         description: "create an automation, or list, pause, resume and delete this project's automations",
+        portable: true,
         execute: (input) =>
           ctx.session
             .prompt({

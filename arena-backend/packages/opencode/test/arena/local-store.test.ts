@@ -8,7 +8,7 @@ import { connectLocalStore } from "@/arena/local-store"
 import { MAX_ARTIFACT_BYTES, MAX_RUN_ARTIFACT_BYTES } from "@/arena/artifact"
 import { ArenaTranscriptArtifact } from "@/arena/transcript-artifact"
 import type { ArenaRecord } from "@agent-duel/arena-service/collection"
-import type { ChatDocument, ComparisonDocument, GenerationDocument, RunDocument } from "@/arena/records"
+import type { ChatDocument, ComparisonDocument, GenerationDocument, RunDocument, TurnDocument } from "@/arena/records"
 
 const now = new Date("2026-01-01T00:00:00.000Z")
 
@@ -304,6 +304,43 @@ describe("local Arena store", () => {
       await runs.updateOne({ _id: "run" }, { $set: { runState: "error", completedAt: at(62_000) } })
       const retry = await store.resetRunForReply("run", at(70_000))
       expect(retry.priorDurationMs).toBe(5_000)
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("a reply clears the run a follow-up allowance cut off", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      const runs = store.db.collection<Pick<RunDocument, "_id" | "turnID" | "runState" | "spendingEnded">>("runs")
+      await runs.insertOne({ _id: "run", turnID: "turn", runState: "complete", spendingEnded: true })
+      const reset = await store.resetRunForReply("run", now)
+      expect(reset.spendingEnded).toBeUndefined()
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
+  test("keeps both follow-up refusals when they are recorded at once", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      type LimitedTurn = Pick<TurnDocument, "_id" | "chatID" | "spendingLimit" | "followUpTargetLimit">
+      const turns = store.db.collection<LimitedTurn>("turns")
+      await turns.insertOne({ _id: "turn", chatID: "chat" })
+      await Promise.all([
+        store.recordBattleLimit("turn", "battle_follow_up_limit", "one"),
+        store.recordBattleLimit("turn", "battle_follow_up_both_limit", "both"),
+      ])
+      expect((await turns.findOne({ _id: "turn" }))?.spendingLimit).toBe("battle_follow_up_limit")
+      await turns.insertOne({ _id: "partial", chatID: "chat" })
+      await store.recordBattleLimit("partial", "battle_follow_up_both_limit", "both")
+      const partial = await turns.findOne({ _id: "partial" })
+      expect(partial?.spendingLimit).toBeUndefined()
+      expect(partial?.followUpTargetLimit).toBe("both")
       await store.close()
     } finally {
       await rm(directory, { recursive: true, force: true })

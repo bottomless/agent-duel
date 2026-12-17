@@ -13,7 +13,7 @@ import {
   TerminalCleanupNotConfirmedError,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
-import { releaseStoppedMarker } from "@getpaseo/server";
+import { releaseStoppedMarker } from "@getpaseo/server/crash-reports";
 import {
   copyAttachmentFileToManagedStorage,
   deleteManagedAttachmentFile,

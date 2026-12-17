@@ -123,6 +123,9 @@ export const zhCN: TranslationResources = {
     reviewAnswers: "查看回答",
     battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
     battleFollowUpLimit: "你的对战追问额度已用完。你仍可以投票并继续此对话。",
+    followUpOneLimit: "你对单个智能体的追问额度已用完。你仍可以发送给双方，或投票并继续此对话。",
+    followUpBothLimit:
+      "你对双方的追问额度已用完。你仍可以发送给智能体 A 或智能体 B，或投票并继续此对话。",
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
@@ -200,6 +203,7 @@ export const zhCN: TranslationResources = {
     diskFullDetail:
       "磁盘有空间之前，Agent Duel 无法保存这场对战。腾出一些空间（例如使用设置中的“释放”），它会自动完成。",
     lowDisk: "磁盘空间不足",
+    lowMemory: "内存不足",
     lowDiskDetail:
       "这场对战需要约 {{needed}} 的可用空间，磁盘目前有 {{free}}。如果磁盘写满，对战会等待空间，而不会失败。",
     mergeConflicts: "部分文件存在合并冲突",
@@ -464,7 +468,10 @@ export const zhCN: TranslationResources = {
     discardWinningTitle: "放弃获胜更改？",
     discardWinningHelp: "这将放弃本场对战获胜智能体的工作。你的工作区保持不变。",
     discardBattleTitle: "放弃本场对战？",
-    discardBattleHelp: "本轮两个智能体的工作将被放弃。之前的聊天历史和项目保持不变。",
+    discardBattleHelp: "放弃本轮两个智能体的工作。如果之前的选择已被接受，该结果将应用到项目中。",
+    retryDiscard: "对战已放弃。请重试以完成清理。",
+    retryChoice: "请重试以确认你的选择是否已保存。",
+    earlierChoice: "之前的选择已被接受。将保留 {{side}} 的结果。",
     discardBattle: "放弃对战",
     acceptSide: "接受 {{side}}",
     acceptedFailedNote: "（失败，已接受）",
@@ -478,6 +485,7 @@ export const zhCN: TranslationResources = {
     discardReasonBothWrong: "都不对",
     discardReasonChangedMind: "改变主意了",
     discardReasonOther: "其他",
+    discardReasonOtherPlaceholder: "补充说明（可选）",
     chatTooLarge: "此对战过大，无法显示。请开始新聊天以继续。代码更改已保存在项目中。",
     comparisonTooLarge: "此比较过大，无法显示。",
     itemTooLarge: "此项过大，无法显示。",

@@ -17,11 +17,20 @@ import {
   providerContentError,
   isContextOverflow,
   networkUnavailableError,
+  normalizeToolCutoff,
   refusalUsage,
   retryableStreamError,
+  routingRefusal,
 } from "./request-error"
-import { modelLimits, type ModelLimits, type ModelPool, type ModelProfile } from "./pool"
-import { COMPACTION_HEADER, COMPACTION_OFFER, prepareRequest } from "./request-budget"
+import { DEFAULT_MODEL_OUTPUT_LIMIT, modelLimits, type ModelLimits, type ModelPool, type ModelProfile } from "./pool"
+import {
+  COMPACTION_HEADER,
+  COMPACTION_OFFER,
+  prepareRequest,
+  requestedOutput,
+  withOutputLimit,
+  type RequestEndpoint,
+} from "./request-budget"
 import {
   calibrate,
   MAX_CALIBRATION_RATIO,
@@ -269,6 +278,7 @@ function sanitizeLine(
   line: string,
   generationID: string,
   reasoning: ReasoningRedactor,
+  normalize: (value: unknown) => unknown,
   observe: (value: unknown) => string | undefined,
   filtered?: (value: unknown) => void,
 ) {
@@ -281,7 +291,7 @@ function sanitizeLine(
       reasoning.clear()
       return tail ? `data: ${JSON.stringify({ id: generationID, ...tail })}\n\n${line}` : line
     }
-    const value = JSON.parse(raw) as unknown
+    const value = normalize(JSON.parse(raw))
     const provider = observe(value)
     const blocked = record(value) && filteredStreamChunk(value, generationID)
     if (blocked) {
@@ -307,6 +317,7 @@ function sanitizeStream(
   stream: ReadableStream<Uint8Array>,
   refusal: RefusalContext,
   reasoning: ReasoningRedactor,
+  output: number,
   startedAt: number,
   recordCall: RecordCall,
   recovery?: ReplayRecorder,
@@ -314,6 +325,8 @@ function sanitizeStream(
   signal?: AbortSignal,
 ) {
   const { generationID } = refusal
+  // The engine can only check the neutral ceiling. Apply the actual limit before replay and redaction.
+  const normalize = normalizeToolCutoff(output)
   const reader = stream.getReader()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -374,7 +387,7 @@ function sanitizeStream(
   }
   const writeSanitized = (controller: ReadableStreamDefaultController<Uint8Array>, line: string) => {
     let fresh = false
-    const sanitized = sanitizeLine(line, generationID, reasoning, observeData, (value) => {
+    const sanitized = sanitizeLine(line, generationID, reasoning, normalize, observeData, (value) => {
       fresh = true
       blocked = true
       // The client only gets a neutral finish, so the reason the provider gave is logged here.
@@ -678,34 +691,40 @@ async function logKeepAlive(response: Response | undefined, startedAt: number) {
   return true
 }
 
-/**
- * The engine sends `auto` for a step it could summarize first, and nothing for a request it cannot
- * shrink: a chat's first message, the step right after a summary, or the summary request itself,
- * which the engine splits into smaller batches when it does not fit. Only `auto` compacts at the
- * model's level; every request still compacts when it cannot fit the endpoint at all. An engine that sends no header
- * therefore keeps its own threshold. The answer names no limit: the levels identify the model. It
- * only says whether the request also misses the endpoint (`overflow`), which the engine then
- * summarizes as shortened text instead of resending unchanged.
- */
-async function compactionRequired(
+// Match Core's headroom and minimum reply on the private window. Core has already fitted the
+// request to the public window, but only the service knows the endpoint and its calibrated input.
+const WINDOW_HEADROOM = 0.01
+const ESTIMATE_ERROR = 0.15
+const OUTPUT_TOKEN_MIN = 1_024
+
+async function budgetRequest(
   request: Request,
-  budget: { readonly input: number; readonly output: number },
+  input: Record<string, unknown>,
+  endpoint: RequestEndpoint,
   limits: ModelLimits,
   sample: () => Promise<CalibrationSample | undefined>,
 ) {
-  const fits = limits.context - budget.output
-  // modelLimits keeps compactAt within context − output, so it always fits.
-  const level = request.headers.get(COMPACTION_HEADER) === COMPACTION_OFFER ? limits.compactAt : fits
+  const budget = prepareRequest(input, endpoint, limits)
+  const window = Math.floor(limits.context * (1 - WINDOW_HEADROOM))
+  const fits = limits.context - Math.min(budget.output, OUTPUT_TOKEN_MIN)
+  const auto = request.headers.get(COMPACTION_HEADER) === COMPACTION_OFFER
+  const level = auto ? Math.min(limits.compactAt, fits) : fits
   // Most requests are far below their level whatever the tokenizer; skip the read for those.
-  if (budget.input * MAX_CALIBRATION_RATIO < level) return undefined
-  const measured = calibrate(budget.input, await sample().catch(() => undefined))
-  return measured >= level ? { overflow: measured >= fits } : undefined
+  if (budget.input * MAX_CALIBRATION_RATIO < Math.min(level, window - budget.output)) return budget
+  const previous = await sample().catch(() => undefined)
+  const measured = calibrate(budget.input, previous)
+  // Only a hard overflow needs a shortened summary. A savings refusal can reuse the cached prompt.
+  if (measured >= level) return Response.json(compactionRequiredError(measured >= fits), { status: 413 })
+  const prompt = previous ? measured : Math.ceil(budget.input * (1 + ESTIMATE_ERROR))
+  const room = Math.max(OUTPUT_TOKEN_MIN, window - prompt)
+  return room < budget.output ? prepareRequest(input, endpoint, { output: room }) : budget
 }
 
 async function sanitizeAssignedResponse(
   response: Response,
   refusal: RefusalContext,
   reasoning: ReasoningRedactor,
+  output: number,
   startedAt: number,
   recordCall: RecordCall,
   recovery?: () => ReplayRecorder | undefined,
@@ -777,7 +796,7 @@ async function sanitizeAssignedResponse(
     const recorder = recovery?.()
     if (recorder) headers.set(HEARTBEAT_HEADER, String(HEARTBEAT_MS))
     return new Response(
-      sanitizeStream(response.body, refusal, reasoning, startedAt, recordCall, recorder, capture, signal),
+      sanitizeStream(response.body, refusal, reasoning, output, startedAt, recordCall, recorder, capture, signal),
       { status: response.status, headers },
     )
   }
@@ -1059,9 +1078,21 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       )
     }
     const limits = modelLimits(routeAssignment.model)
-    let budget = prepareRequest(routed, endpoint, limits)
-    const compaction = await compactionRequired(request, budget, limits, () => readCalibration(db, calibrationKey))
-    if (compaction) return Response.json(compactionRequiredError(compaction.overflow), { status: 413 })
+    const prepare = async (attempt: Record<string, unknown>) => {
+      const routing = record(attempt.provider) ? attempt.provider : routeAssignment.model.routing
+      const maximum = requestedOutput(attempt, endpoint, limits.output)
+      const output = await context.readEndpointOutput({ ...routeAssignment.model, routing }, maximum, attempt)
+      const prepared = await budgetRequest(request, attempt, endpoint, { ...limits, output }, () =>
+        readCalibration(db, calibrationKey),
+      )
+      if (prepared instanceof Response) return prepared
+      // Send and capture the fitted body. Rewrite retries from the original request so a provider's
+      // ceiling applies only to its attempt, while an explicit parameter fallback stays in effect.
+      return { request: attempt, body: prepared.body, input: prepared.input, output: prepared.output }
+    }
+    const initial = await prepare(routed)
+    if (initial instanceof Response) return initial
+    let budget = initial
     body = new TextEncoder().encode(budget.body).buffer
     // One row per call: the first outcome recorded is this call's, and a second write is ignored.
     let recorded = false
@@ -1113,9 +1144,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     }
     const unpinned = (body: Record<string, unknown>) => ({ ...body, provider: routeAssignment.model.routing })
     // After each refusal, try every fix that has not run yet: a file-input refusal can take two
-    // (without encrypted reasoning, then OCR), the request they produce can still need Gemini's
-    // Gemini request rewrite, and a busy provider gets one retry without it (`provider-fallback.ts`).
-    // Each fix runs at most once, so this ends after four retries.
+    // (without encrypted reasoning, then OCR), plus one each for output, Gemini and a busy provider.
     let geminiRequestRewritten = false
     type BusyRoute = { status: number; retryAfter: string | null }
     let providerLeftOut = false
@@ -1126,6 +1155,12 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       if (request.signal.aborted) return undefined
       const file = await fileInputRetry(budget.request, endpoint, response, unpinned, keepReasoning)
       if (file) return file
+      // A model's largest output can exclude the only available host. Keep every routing constraint
+      // and retry once at the fallback. Subsequent rewrites inherit the smaller request.
+      if (budget.output > DEFAULT_MODEL_OUTPUT_LIMIT) {
+        const refusal = await routingRefusal(response, "parameters")
+        if (refusal) return { request: withOutputLimit(budget.request, endpoint, DEFAULT_MODEL_OUTPUT_LIMIT), refusal }
+      }
       if (endpoint === "chat" && !geminiRequestRewritten) {
         const rewritten = await geminiRequestRetry(budget.request, response)
         if (rewritten) {
@@ -1141,7 +1176,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
     }
     let fileStep: FileInputStep | undefined
     let retry = await nextRetry()
-    for (let retries = 0; retries < 4 && retry; retries++) {
+    for (let retries = 0; retries < 5 && retry; retries++) {
       if (
         providerContentRefusal(response.status, retry.refusal) ||
         providerConversationBlocked(response.status, retry.refusal) ||
@@ -1152,11 +1187,8 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       logRefusal(refusal, response.status, retry.refusal)
       capture?.record(retry.refusal)
       await capture?.finish("failed", response.status)
-      const retryBudget = prepareRequest(retry.request, endpoint, limits)
-      const retryCompaction = await compactionRequired(request, retryBudget, limits, () =>
-        readCalibration(db, calibrationKey),
-      )
-      if (retryCompaction) return Response.json(compactionRequiredError(retryCompaction.overflow), { status: 413 })
+      const retryBudget = await prepare(retry.request)
+      if (retryBudget instanceof Response) return retryBudget
       if (capture) {
         // Keep the first attempt under its own ID. The client's generation ID must still load the
         // actual final request, so captures, usage metrics and replay recovery describe the same call.
@@ -1222,6 +1254,7 @@ export async function handleOpenRouterRequest(request: Request, context: ArenaCo
       response,
       refusal,
       reasoning,
+      budget.output,
       startedAt,
       recordMetrics,
       recovery,

@@ -67,6 +67,33 @@ vi.mock("@/components/ui/button", async () => {
   };
 });
 
+// The real FormTextInput needs a fuller theme (control geometry, border widths) than this
+// file's minimal unistyles mock provides; its real rendering is covered by the browser-mode
+// test instead, so here it is just a plain controlled input.
+vi.mock("@/components/ui/form-field", async () => {
+  const ReactModule = await import("react");
+  return {
+    FormTextInput: ({
+      initialValue,
+      placeholder,
+      onChangeText,
+      testID,
+    }: {
+      initialValue?: string;
+      placeholder?: string;
+      onChangeText?: (text: string) => void;
+      testID?: string;
+    }) =>
+      ReactModule.createElement("input", {
+        "data-testid": testID,
+        defaultValue: initialValue,
+        placeholder,
+        onChange: (event: React.ChangeEvent<HTMLInputElement>) =>
+          onChangeText?.(event.target.value),
+      }),
+  };
+});
+
 let root: Root | null = null;
 
 beforeEach(() => {
@@ -187,6 +214,34 @@ describe("ConfirmDialogHost", () => {
     click("confirm-dialog-confirm");
     await expect(fresh).resolves.toEqual({ confirmed: true });
     await waitForExit();
+  });
+
+  // Typing into the field and having that text ride along with confirm is exercised end to end
+  // in confirm-dialog-host.browser.test.tsx, in a real browser: this jsdom harness cannot
+  // simulate React's input value tracking reliably across its two separate DOM realms.
+  it("shows the free-text field only once its matching choice is picked", async () => {
+    const choices = {
+      label: "Why?",
+      options: [
+        { id: "both_wrong", label: "Both wrong" },
+        { id: "other", label: "Other" },
+      ],
+      freeTextOptionId: "other",
+      freeTextPlaceholder: "Say more",
+    };
+
+    askWithChoice({ title: "Discard?", message: "Gone.", choices });
+    expect(byTestId("confirm-dialog-free-text")).toBeNull();
+
+    click("confirm-dialog-choice-both_wrong");
+    expect(byTestId("confirm-dialog-free-text")).toBeNull();
+
+    click("confirm-dialog-choice-other");
+    const field = byTestId("confirm-dialog-free-text") as HTMLInputElement;
+    expect(field.placeholder).toBe("Say more");
+
+    click("confirm-dialog-choice-other");
+    expect(byTestId("confirm-dialog-free-text")).toBeNull();
   });
 
   it("resolves false on Cancel", async () => {

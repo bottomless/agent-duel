@@ -69,6 +69,9 @@ export type ManagedTerminalSnapshot = {
 
 export type ServiceProxyRoute = CapturedService["proxyRoutes"][number]
 
+/** One end of an open TCP connection: the process group that holds it, its own address and its peer's. */
+export type PortConnection = { readonly processGroupID: number; readonly local: string; readonly remote: string }
+
 export type ServiceAdapter = {
   /** Return all candidates. The implementation must not filter by port. */
   readonly listProcesses?: () => Promise<readonly ProcessSnapshot[]> | readonly ProcessSnapshot[]
@@ -85,6 +88,8 @@ export type ServiceAdapter = {
   readonly listenersForProcessGroup?: (processGroupID: number) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
   /** The ports a contestant command listens on, given the pid of the shell it runs in. */
   readonly listenersForCommand?: (pid: number) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
+  /** Open connections to a port, both ends of one inside the machine. A missing method means none are known. */
+  readonly connectionsToPort?: (port: number) => Promise<readonly PortConnection[]> | readonly PortConnection[]
   readonly listenersForTerminal?: (terminalID: string) => Promise<readonly ServiceListener[]> | readonly ServiceListener[]
   readonly wait?: (milliseconds: number) => Promise<void> | void
   /** Refuse to signal groups shared with the daemon/test runner. */
@@ -532,6 +537,26 @@ export async function stopOwnedServices(
   return results
 }
 
+/**
+ * Whether something besides the services themselves is connected to one of their ports, such as a
+ * browser showing a preview: a dev server's page keeps a socket open for hot reload. A connection
+ * between two of the services, such as a frontend and its API, does not count. Windows reports no
+ * connections, so there nothing reads as in use.
+ */
+export async function servicesInUse(
+  services: readonly CapturedService[],
+  adapter: ServiceAdapter = defaultServiceAdapter,
+) {
+  const groups = new Set(services.flatMap((service) => service.processGroupID ?? []))
+  const ports = new Set(services.flatMap((service) => service.listeners.map((listener) => listener.port)))
+  for (const port of ports) {
+    const connections = (await resolved(adapter.connectionsToPort?.(port))) ?? []
+    const own = new Set(connections.filter((item) => groups.has(item.processGroupID)).map((item) => item.local))
+    if (connections.some((item) => item.local.endsWith(`:${port}`) && !own.has(item.remote))) return true
+  }
+  return false
+}
+
 function stopRecord(record: CapturedService, status: ServiceStopRecord["status"], verified: boolean, _stoppedAt: Date) {
   return {
     command: record.command,
@@ -773,6 +798,22 @@ async function realListeners(processGroupID: number) {
   })
 }
 
+export function parseConnections(output: string): readonly PortConnection[] {
+  const rows: PortConnection[] = []
+  let processGroupID: number | undefined
+  for (const line of output.split("\n")) {
+    if (line.startsWith("g")) processGroupID = Number(line.slice(1))
+    const ends = line.match(/^n(\S+)->(\S+)/)
+    if (ends && processGroupID !== undefined) rows.push({ processGroupID, local: ends[1]!, remote: ends[2]! })
+  }
+  return rows
+}
+
+async function realConnections(port: number) {
+  if (process.platform === "win32") return []
+  return parseConnections(await commandOutput("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:ESTABLISHED", "-Fgn"]))
+}
+
 /**
  * Whether a terminal session's shell works under any of `roots`: someone has a terminal open
  * there, the user's own or a contestant seat's. Its shell is never a service, and what runs in it
@@ -814,6 +855,7 @@ export const defaultServiceAdapter: ServiceAdapter = {
   listenersForProcessGroup: realListeners,
   // Core starts each command's shell as a process group of its own, except on Windows.
   listenersForCommand: (pid) => (process.platform === "win32" ? windowsCommandListeners(pid) : realListeners(pid)),
+  connectionsToPort: realConnections,
   wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
   isProtectedProcessGroup: async (processGroupID) => {
     if (process.platform === "win32") return await windowsGroupProtected(processGroupID)

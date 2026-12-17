@@ -8,6 +8,7 @@ import { InstanceStore } from "@/project/instance-store"
 import { MessageID, MoveSessionService, Session, SessionID } from "./session-runtime"
 import { expireCopiedReasoning } from "./reasoning"
 import { notedUpload } from "./attachments"
+import { messagePieces } from "./session-runtime/message-attachments"
 import { localizeEmbeddedPaths, localizeTranscriptPaths } from "./canonical-path"
 
 export interface Roots {
@@ -143,8 +144,17 @@ export const forkSessionInto = Effect.fn("ArenaFork.forkSessionInto")(function* 
     if (namesWorktree(message, roots.worktree)) return message
     const localized = localizeEmbeddedPaths(input.expireReasoning ? expireCopiedReasoning(message) : message, roots)
     // A user's prompt is input, not generated transcript text.  Keep its exact bytes while
-    // still localizing file attachments and any other embedded paths.
-    return message.type === "user" ? { ...localized, text: message.text } : localized
+    // still localizing file attachments and any other embedded paths. Text a command sent is not
+    // theirs: it names the checkout, which this copy must read as its own worktree.
+    if (message.type !== "user") return localized
+    const split = messagePieces(message.text, message.metadata)
+    if (!split?.pieces.some((piece) => piece.command)) return { ...localized, text: message.text }
+    return {
+      ...localized,
+      ...split.join(
+        split.pieces.map((piece) => (piece.command ? localizeEmbeddedPaths(piece.text, roots) : piece.text)),
+      ),
+    }
   })
   // The parts below work on the transcript these rows give, before any of them is written.
   const transcript = yield* sessions.projectMessages({ sessionID: forked.id, messages: transformed })

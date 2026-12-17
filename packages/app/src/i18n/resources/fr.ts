@@ -134,6 +134,10 @@ export const fr: TranslationResources = {
       "Cette bataille a atteint sa limite de dépenses. Votez pour continuer la discussion.",
     battleFollowUpLimit:
       "Votre budget de relance des batailles est épuisé. Vous pouvez toujours voter et poursuivre cette discussion.",
+    followUpOneLimit:
+      "Votre budget de relance pour un seul agent est épuisé. Vous pouvez toujours envoyer aux deux, ou voter et poursuivre cette discussion.",
+    followUpBothLimit:
+      "Votre budget de relance pour les deux agents est épuisé. Vous pouvez toujours envoyer à l’agent A ou à l’agent B, ou voter et poursuivre cette discussion.",
     actionFailed: "Échec de l’action de bataille",
     requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
     serverUnreachable:
@@ -215,6 +219,7 @@ export const fr: TranslationResources = {
     diskFullDetail:
       "Agent Duel ne peut pas enregistrer cette bataille tant que le disque n'a pas de place. Libérez de l'espace, par exemple avec Libérer dans Paramètres, et elle se termine d'elle-même.",
     lowDisk: "Espace disque faible",
+    lowMemory: "Mémoire faible",
     lowDiskDetail:
       "Cette bataille a besoin d'environ {{needed}} libres et le disque en a {{free}}. Si le disque se remplit, la bataille attend de l'espace au lieu d'échouer.",
     mergeConflicts: "Certains fichiers ont des conflits de fusion",
@@ -505,7 +510,10 @@ export const fr: TranslationResources = {
       "Le travail de l’agent gagnant de cette bataille sera abandonné. Votre espace de travail reste inchangé.",
     discardBattleTitle: "Abandonner cette bataille ?",
     discardBattleHelp:
-      "Le travail des deux agents de ce tour sera abandonné. L’historique précédent et le projet restent inchangés.",
+      "Abandonner le travail des deux agents pour ce tour. Si un choix a déjà été accepté, son résultat sera appliqué au projet.",
+    retryDiscard: "Duel abandonné. Réessayez pour terminer le nettoyage.",
+    retryChoice: "Réessayez pour vérifier si votre choix a été enregistré.",
+    earlierChoice: "Un choix a déjà été accepté. Le résultat de {{side}} est conservé.",
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
@@ -521,6 +529,7 @@ export const fr: TranslationResources = {
     discardReasonBothWrong: "Les deux sont faux",
     discardReasonChangedMind: "J'ai changé d'avis",
     discardReasonOther: "Autre",
+    discardReasonOtherPlaceholder: "Précisez (facultatif)",
     chatTooLarge:
       "Cette bataille est trop volumineuse pour être affichée. Démarrez un nouveau chat pour continuer. Vos modifications de code sont déjà dans votre projet.",
     comparisonTooLarge: "Cette comparaison est trop volumineuse pour être affichée.",
