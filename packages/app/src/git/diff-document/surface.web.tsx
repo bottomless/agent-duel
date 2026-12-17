@@ -13,6 +13,7 @@ import { useToast } from "@/contexts/toast-context";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { InlineReviewAddButton, InlineReviewThread } from "@/review";
 import { copyToClipboard } from "@/utils/copy-to-clipboard";
+import { createHiddenRelease } from "@/utils/release-while-hidden";
 import type { ReviewableDiffTarget } from "@/utils/diff-layout";
 import { DocumentFileHeader } from "./document-file-header";
 import {
@@ -113,6 +114,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const pendingViewportRef = useRef({ width: 0, height: 0 });
   const forcePaintRef = useRef(true);
   const canvasWindowRef = useRef({ top: 0, height: 0 });
+  const canvasesReleasedRef = useRef(false);
   const [viewport, setViewport] = useState({ width: 0, height: 0 });
   const [fileWindowTop, setFileWindowTop] = useState(0);
   const [interactionFiles, setInteractionFiles] = useState<
@@ -218,6 +220,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
 
   const paintStickyHeaderPool = useCallback(
     (currentModel: ReturnType<typeof buildDiffDocumentModel>, scrollTop: number) => {
+      if (canvasesReleasedRef.current) return;
       const stickyFile = resolveVisibleFileSections({
         files: currentModel.files,
         scrollTop,
@@ -360,13 +363,40 @@ export function DiffSurface(props: DiffSurfaceProps) {
   const schedulePaint = useCallback(
     (force = true) => {
       if (force) forcePaintRef.current = true;
+      if (canvasesReleasedRef.current) return;
       if (frameRef.current === null) frameRef.current = requestAnimationFrame(paint);
     },
     [paint],
   );
+  // The canvas is three screens tall, so on a 2x display one diff holds tens of megabytes.
+  const releaseCanvases = useStableEvent(() => {
+    canvasesReleasedRef.current = true;
+    if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+    frameRef.current = null;
+    const slots = stickyHeaderSlotsRef.current;
+    for (const slot of slots) slot.file = null;
+    for (const canvas of [
+      canvasRef.current,
+      canvasScratchRef.current,
+      ...slots.map((slot) => slot.canvas),
+    ]) {
+      if (canvas) canvas.width = canvas.height = 0;
+    }
+  });
+  const restoreCanvases = useStableEvent(() => {
+    canvasesReleasedRef.current = false;
+    forcePaintRef.current = true;
+    // At once, so the pane never shows an empty frame.
+    paint();
+    if (modelRef.current) paintStickyHeaderPool(modelRef.current, scrollTopRef.current);
+  });
   useLayoutEffect(() => {
     const root = rootRef.current;
     if (!root) return;
+    const hiddenRelease = createHiddenRelease({
+      release: releaseCanvases,
+      restore: restoreCanvases,
+    });
     const commitPendingViewport = () =>
       setViewport((current) => retainDiffViewport(current, pendingViewportRef.current));
     const clearResizeSettleTimer = () => {
@@ -392,6 +422,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     const observer = new ResizeObserver(([entry]) => {
       if (!entry) return;
       const nextViewport = { width: entry.contentRect.width, height: entry.contentRect.height };
+      hiddenRelease.update(nextViewport);
       pendingViewportRef.current = nextViewport;
       if (resizePointerActiveRef.current) return;
       setViewport((currentViewport) =>
@@ -411,6 +442,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
     window.addEventListener("pointercancel", handlePointerEnd, { capture: true });
     return () => {
       observer.disconnect();
+      hiddenRelease.dispose();
       clearResizeSettleTimer();
       if (resizeReleaseFrameRef.current !== null)
         cancelAnimationFrame(resizeReleaseFrameRef.current);
@@ -418,7 +450,7 @@ export function DiffSurface(props: DiffSurfaceProps) {
       window.removeEventListener("pointerup", handlePointerEnd, { capture: true });
       window.removeEventListener("pointercancel", handlePointerEnd, { capture: true });
     };
-  }, []);
+  }, [releaseCanvases, restoreCanvases]);
   useEffect(() => {
     let cancelled = false;
     if (typographyResource.isReady()) {

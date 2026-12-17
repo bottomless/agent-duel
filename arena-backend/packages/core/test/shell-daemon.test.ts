@@ -93,6 +93,8 @@ describe("Shell on the process daemon", () => {
             truncated: false,
           })
           expect((yield* shell.list()).map((item) => item.id)).toEqual([info.id])
+          // It lives in the daemon, so closing the Location leaves it running.
+          expect(yield* shell.hostsRunning()).toBe(false)
 
           env.daemon.exit(1, 0)
           expect(yield* shell.result(info)).toMatchObject({
@@ -374,6 +376,26 @@ describe("Shell on the process daemon", () => {
     }),
   )
 
+  it.live("forgets finished commands at once when asked, keeping their files and the running ones", () =>
+    Effect.gen(function* () {
+      const env = yield* daemonShells()
+      yield* env.withShell(env.directory, (shell) =>
+        Effect.gen(function* () {
+          const running = yield* shell.create({ shell: "/bin/sh", command: "sleep 60" })
+          const finished = yield* shell.create({ shell: "/bin/sh", command: "echo done" })
+          env.daemon.output(2, "done\n")
+          env.daemon.exit(2, 0)
+          yield* shell.wait(finished.id)
+          yield* shell.forgetFinished()
+          expect(env.daemon.processes.map((process) => process.id)).toEqual([1])
+          expect(yield* shell.get(finished.id).pipe(Effect.flip)).toBeInstanceOf(Shell.NotFoundError)
+          expect(existsSync(finished.file)).toBe(true)
+          expect((yield* shell.get(running.id)).status).toBe("running")
+        }),
+      )
+    }),
+  )
+
   it.live("takes its commands back after a restart and leaves other Locations' alone", () =>
     Effect.gen(function* () {
       const env = yield* daemonShells()
@@ -591,6 +613,31 @@ it.live("the spawner recreates the output directory removed while the Location i
     yield* run("first")
     yield* Effect.promise(() => rm(path.join(global.data, Shell.DIRECTORY), { recursive: true }))
     expect(yield* run("second")).toMatchObject({ info: { status: "exited", exit: 0 }, capture: { output: "second" } })
+  }).pipe(
+    Effect.provide(
+      AppNodeBuilder.build(LayerNode.group([Shell.node, Global.node]), [
+        Location.node.replace(tempLocationLayer),
+        Global.node.replace(tempGlobalLayer),
+        Config.node.replace(Config.testLayer()),
+        Environment.node.replace(hostEnvironmentLayer),
+        PersistentPty.node.replace(disabledPersistentPtyLayer),
+      ]),
+    ),
+  ),
+)
+
+it.live("a command spawned without the daemon counts as hosted by its Location until it ends", () =>
+  Effect.gen(function* () {
+    const shell = yield* Shell.Service
+    expect(yield* shell.hostsRunning()).toBe(false)
+    const info = yield* shell.create({
+      shell: windows ? (Bun.which("pwsh") ?? "powershell.exe") : "/bin/sh",
+      command: windows ? "Start-Sleep -Seconds 30" : "sleep 30",
+    })
+    expect(yield* shell.hostsRunning()).toBe(true)
+    yield* shell.stop(info.id, "killed")
+    yield* shell.wait(info.id)
+    expect(yield* shell.hostsRunning()).toBe(false)
   }).pipe(
     Effect.provide(
       AppNodeBuilder.build(LayerNode.group([Shell.node, Global.node]), [

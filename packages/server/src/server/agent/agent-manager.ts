@@ -6718,6 +6718,14 @@ export class AgentManager {
     }
   }
 
+  /** Archive the battle chat of an agent the daemon has not loaded, by its stored record. */
+  async archiveStoredArenaChat(record: StoredAgentRecord): Promise<void> {
+    if (!record.persistence) return;
+    const client = this.clients.get(record.provider);
+    if (!client?.archiveArenaChat) return;
+    await client.archiveArenaChat(record.persistence);
+  }
+
   private async unarchiveArenaChat(
     provider: AgentProvider,
     persistence: AgentPersistenceHandle | null | undefined,

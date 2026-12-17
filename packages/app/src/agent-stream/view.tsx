@@ -398,27 +398,29 @@ function afterItemsByRow(
 ): ReadonlyMap<string, ReactNode> | undefined {
   if (!afterItems?.size || groupsByHostId.size === 0) return afterItems;
   let byRow: Map<string, ReactNode> | null = null;
-  for (const row of lanes.flat()) {
-    const hostId = row.id;
-    const group = groupsByHostId.get(hostId);
-    if (!group) continue;
-    for (const item of group.run.calls) {
-      const after = item.id === hostId ? undefined : afterItems.get(item.id);
-      if (after === undefined) continue;
-      byRow ??= new Map(afterItems);
-      byRow.delete(item.id);
-      const existing = byRow.get(hostId);
-      byRow.set(
-        hostId,
-        existing === undefined ? (
-          after
-        ) : (
-          <>
-            {existing}
-            {after}
-          </>
-        ),
-      );
+  for (const lane of lanes) {
+    for (const row of lane) {
+      const hostId = row.id;
+      const group = groupsByHostId.get(hostId);
+      if (!group) continue;
+      for (const item of group.run.calls) {
+        const after = item.id === hostId ? undefined : afterItems.get(item.id);
+        if (after === undefined) continue;
+        byRow ??= new Map(afterItems);
+        byRow.delete(item.id);
+        const existing = byRow.get(hostId);
+        byRow.set(
+          hostId,
+          existing === undefined ? (
+            after
+          ) : (
+            <>
+              {existing}
+              {after}
+            </>
+          ),
+        );
+      }
     }
   }
   return byRow ?? afterItems;
@@ -429,7 +431,7 @@ function afterItemsByRow(
  * The turn's leading work can sit in the tail while the text it belongs beneath is still in the
  * head; splitting once per tail keeps the history's memoized work off the live-head flush path.
  */
-function useArenaChatOrder(
+export function useArenaChatOrder(
   arenaChat: boolean,
   tail: StreamItem[],
   head: StreamItem[] | undefined,
@@ -443,14 +445,19 @@ function useArenaChatOrder(
     () => (arenaChat ? arenaChatPendingWorkStart(ordered) : ordered.length),
     [arenaChat, ordered],
   );
+  // Kept apart from the head memo: `head` changes on every streamed tick, and folding `settled`
+  // into that memo rebuilt the settled tail array on each tick.
   const settled = useMemo(() => ordered.slice(0, pendingWorkStart), [ordered, pendingWorkStart]);
   const orderedHead = useMemo(
     () =>
-      orderArenaChatHead(ordered.slice(pendingWorkStart), head ?? EMPTY_STREAM_HEAD, {
-        lastTurnOpen,
-      }),
-    [head, lastTurnOpen, ordered, pendingWorkStart],
+      arenaChat
+        ? orderArenaChatHead(ordered.slice(pendingWorkStart), head ?? EMPTY_STREAM_HEAD, {
+            lastTurnOpen,
+          })
+        : null,
+    [arenaChat, head, lastTurnOpen, ordered, pendingWorkStart],
   );
+  if (!arenaChat) return { tail: ordered, head };
   return orderedHead ? { tail: settled, head: orderedHead } : { tail: ordered, head };
 }
 
@@ -1238,19 +1245,43 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // A battle chat's fork boundary is the rule of the turn after it (`ForkedChatBoundary`).
     const arenaRuledIds = useMemo(() => {
       if (!forkBoundaryAfterItemId || !ruledItemIds) return ruledItemIds;
-      const rows = [...presentation.tail, ...presentation.head];
-      const index = rows.findIndex((row) => row.id === forkBoundaryAfterItemId);
-      const next = rows.slice(index + 1).find((row) => row.kind === "user_message");
-      if (index < 0 || !next || !ruledItemIds.has(next.id)) return ruledItemIds;
+      const lanes = [presentation.tail, presentation.head];
+      let seenBoundary = false;
+      let next: StreamItem | undefined;
+      for (const lane of lanes) {
+        if (next) break;
+        for (const row of lane) {
+          if (!seenBoundary) {
+            if (row.id === forkBoundaryAfterItemId) seenBoundary = true;
+            continue;
+          }
+          if (row.kind === "user_message") {
+            next = row;
+            break;
+          }
+        }
+      }
+      if (!seenBoundary || !next || !ruledItemIds.has(next.id)) return ruledItemIds;
       const ruled = new Set(ruledItemIds);
       ruled.delete(next.id);
       return ruled;
     }, [forkBoundaryAfterItemId, presentation.head, presentation.tail, ruledItemIds]);
     const forkBoundaryAfterFooter = useMemo(() => {
       if (!forkBoundaryAfterItemId || !bottomTurnFooterHost) return false;
-      const rows = [...presentation.tail, ...presentation.head];
-      const index = rows.findIndex((row) => row.id === forkBoundaryAfterItemId);
-      return index >= 0 && !rows.slice(index + 1).some((row) => row.kind === "user_message");
+      const lanes = [presentation.tail, presentation.head];
+      let seenBoundary = false;
+      for (const lane of lanes) {
+        for (const row of lane) {
+          if (!seenBoundary) {
+            if (row.id === forkBoundaryAfterItemId) seenBoundary = true;
+            continue;
+          }
+          if (row.kind === "user_message") {
+            return false;
+          }
+        }
+      }
+      return seenBoundary;
     }, [bottomTurnFooterHost, forkBoundaryAfterItemId, presentation.head, presentation.tail]);
 
     // A summary anchored to an item that a work row holds draws after that row.

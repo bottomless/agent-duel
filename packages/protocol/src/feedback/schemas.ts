@@ -1,5 +1,11 @@
 import { z } from "zod";
 import { AgentTimelineItemPayloadSchema } from "../messages.js";
+import {
+  crashReportSchema,
+  crashReportUserMessageSchema,
+  feedbackLogLineMaximumLength,
+  feedbackLogTailMaximumLines,
+} from "./crash-report.js";
 
 const boundedIdentifier = z.string().trim().min(1).max(256);
 
@@ -36,9 +42,6 @@ export const feedbackTimelineRowSchema = z
   })
   .strict();
 export type FeedbackTimelineRow = z.infer<typeof feedbackTimelineRowSchema>;
-
-export const feedbackLogTailMaximumLines = 200;
-export const feedbackLogLineMaximumLength = 4_000;
 
 export const feedbackContextMetadataSchema = z
   .object({
@@ -158,21 +161,6 @@ const chatFeedbackSchema = feedbackBaseSchema
     workspaceId: boundedIdentifier,
   })
   .strict();
-
-export const crashReportSchema = z
-  .object({
-    process: z.enum(["daemon", "engine", "app", "window"]),
-    // `unclean_shutdown`: the process was found gone at the next start, with no exit of its own.
-    kind: z.enum(["exception", "exit", "unclean_shutdown"]),
-    occurredAt: z.iso.datetime(),
-    message: z.string().trim().min(1).max(5_000),
-    exitCode: z.number().int().nullable(),
-    signal: z.string().trim().min(1).max(64).nullable(),
-  })
-  .strict();
-export type CrashReport = z.infer<typeof crashReportSchema>;
-
-export const crashReportUserMessageSchema = z.string().trim().min(1).max(5_000);
 
 const crashFeedbackSchema = feedbackBaseSchema
   .extend({

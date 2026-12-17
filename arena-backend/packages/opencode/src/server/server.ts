@@ -76,11 +76,13 @@ function databaseOptions(options: ServerOptions): ServerOptions {
   return { ...options, database: { path: engineDatabaseFilename() } }
 }
 
+const AGENT_STARTS = new Set(["/command", "/shell", "/compact", "/synthetic"])
+
 async function protectedSessionMutation(
   request: Request,
   pathname: string,
   context: Context.Context<never>,
-): Promise<"refuse" | "unchanged" | undefined> {
+): Promise<"refuse" | "unchanged" | Response | undefined> {
   if (!ArenaRuntime.enabled() || request.method === "GET" || request.method === "HEAD") return undefined
   const match = /^\/api\/session\/([^/]+)/.exec(pathname)
   if (!match) return undefined
@@ -93,6 +95,16 @@ async function protectedSessionMutation(
   // The daemon reapplies canonical launch variables after an SSE reconnect.
   // Keep this process-local sync available while Arena owns the conversation.
   if (request.method === "PUT" && suffix === "/environment") return undefined
+  // These start the agent as a prompt does, so they wait for the chat's recovery as a prompt does
+  // (`beginNormalTurn`). 400 is the refusal status every one of them declares.
+  if (request.method === "POST" && AGENT_STARTS.has(suffix)) {
+    try {
+      const arena = Context.getUnsafe(context, ArenaService.Service)
+      await Effect.runPromise(Effect.provideContext(arena.requireRecovered(sessionID as SessionID), context))
+    } catch (cause) {
+      return arenaRefusal(arenaRefusalMessage(cause), 400)
+    }
+  }
   if (!(await ArenaRuntime.isBattleActiveCanonicalSession(sessionID))) return undefined
   return (await unchangedSelection(request, sessionID, suffix, context)) ? "unchanged" : "refuse"
 }
@@ -504,6 +516,7 @@ async function boundary(
     return unauthorized()
   }
   const guard = await protectedSessionMutation(request, requestPath, context)
+  if (guard instanceof Response) return guard
   if (guard === "unchanged") return new Response(null, { status: 204 })
   if (guard === "refuse") {
     return arenaRefusal(
@@ -556,7 +569,9 @@ export function routeOptions(options: ServerOptions): ServerOptions {
     // Arena supplies its two opaque models through the Arena provider. Avoid the
     // upstream models.dev fetch, which adds latency and can fail before the daemon
     // reaches its authenticated native boundary. Explicit test/CLI options may opt in.
-    models: { fetch: false, ...options.models },
+    // Skip the bundled copy too: Arena removes every provider it lists, and the parsed
+    // list stays in memory for the engine's life.
+    models: { fetch: false, snapshot: false, ...options.models },
     // OpenCode 2.3 falls back to CLAUDE.md in a directory without an AGENTS.md and to
     // ~/.claude/CLAUDE.md without a global AGENTS.md. With imports, the user's switches decide
     // whether a project's or their own files load (`config/imported-setup.ts` in core); without

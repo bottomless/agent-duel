@@ -297,3 +297,55 @@ describe("Frontier rating outcomes", () => {
     }
   }
 })
+
+// A chat that cannot recover takes no prompt until it does. Parked on a conflict it would take one, to
+// get help with the conflict, and the next try of its recovery would apply the winner under that agent.
+test("a chat that cannot recover takes no prompt", async () => {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "arena-rating-outcome-")))
+  const store = await connectLocalStore({ directory: join(directory, "arena") })
+  const assignment = spyOn(AssignmentClient, "createSingleAssignment").mockResolvedValue({
+    assignmentID: "fixture-assignment",
+  })
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  try {
+    await $`git init -q ${directory}`.quiet()
+    await $`git -c user.name=Fixture -c user.email=fixture@localhost -c commit.gpgsign=false commit --allow-empty -qm fixture`
+      .cwd(directory)
+      .quiet()
+    const head = (await $`git rev-parse HEAD`.cwd(directory).quiet().text()).trim()
+    const turnID = "rating-chat|turn-0"
+    await store.chats.insertOne({
+      ...chat(directory, head),
+      status: "battle_active",
+      activeTurnID: turnID,
+      turnCount: 1,
+    })
+    await store.turns.insertOne({
+      _id: turnID,
+      chatID: "rating-chat",
+      turnIndex: 0,
+      state: "application_failed",
+      gitApplication: { state: "conflicted" },
+      createdAt: at,
+      updatedAt: at,
+    } as never)
+    // Its recovery cannot read the battle's runs.
+    const runsForTurn = store.runsForTurn.bind(store)
+    store.runsForTurn = (id) =>
+      id === turnID ? Promise.reject(new Error("injected recovery failure")) : runsForTurn(id)
+    const refused = await Effect.runPromise(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const arena = yield* ArenaService.Service
+          return yield* Effect.flip(arena.beginNormalTurn({ sessionID, messageID, model }))
+        }),
+      ).pipe(Effect.provide(serviceLayer([]))),
+    )
+    expect(refused.message).toContain("Arena startup recovery failed for chat rating-chat")
+  } finally {
+    assignment.mockRestore()
+    await store.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})

@@ -2534,6 +2534,40 @@ export class OpenCodeAgentClient implements AgentClient {
     }
   }
 
+  async archiveArenaChat(handle: AgentPersistenceHandle): Promise<void> {
+    if (!this.arenaMode) return;
+    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    if (!metadata.cwd) {
+      throw new Error("Arena chat archive requires the original working directory");
+    }
+    const acquisition = await this.serverManager.acquireCurrent();
+    try {
+      const response = await fetch(
+        new URL(
+          `/arena/sessions/${encodeURIComponent(handle.sessionId)}/archive`,
+          acquisition.server.url,
+        ),
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "x-opencode-directory": openCodeDirectoryHeader(metadata.cwd),
+            "x-paseo-control-token": acquisition.server.controlToken,
+          },
+        },
+      );
+      // 404 is a session the engine has no chat for, as for a live session (`arenaOptionalRequest`).
+      if (!response.ok && response.status !== 404) {
+        const body = await response.text().catch(() => "");
+        throw new Error(
+          `Failed to archive Arena chat (${response.status})${body ? `: ${body}` : ""}`,
+        );
+      }
+    } finally {
+      await acquisition.release();
+    }
+  }
+
   async unarchiveArenaChat(handle: AgentPersistenceHandle): Promise<void> {
     if (!this.arenaMode) return;
     const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;

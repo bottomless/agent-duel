@@ -1111,6 +1111,11 @@ export interface AgentClient {
    */
   unarchiveArenaChat?(handle: AgentPersistenceHandle): Promise<void>;
   /**
+   * Archive the session's battle chat in the engine without a live session: one the daemon never
+   * loaded, because its folder is gone, say. Archiving a workspace archives its battle chats first.
+   */
+  archiveArenaChat?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon
    * shuts down. Must be idempotent.

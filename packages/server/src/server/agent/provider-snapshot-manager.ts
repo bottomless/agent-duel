@@ -79,6 +79,16 @@ function resolveDiagnosticTimeoutMs(option: number | undefined, refreshTimeoutMs
   return Math.max(refreshTimeoutMs, DEFAULT_DIAGNOSTIC_TIMEOUT_MS);
 }
 
+async function loadEnabledClients(
+  definitions: Record<AgentProvider, ProviderDefinition>,
+): Promise<void> {
+  await Promise.all(
+    Object.values(definitions).map(async (definition) => {
+      if (definition.enabled) await definition.loadClient();
+    }),
+  );
+}
+
 function omitProviderOverrides(
   overrides: Record<string, ProviderOverride> | undefined,
   providers: readonly string[],
@@ -397,6 +407,18 @@ export class ProviderSnapshotManager {
     return this.createAgentManagerState(this.generation.definitions, this.providerClients);
   }
 
+  /** Loads the enabled providers' code. Clients are built synchronously, so this comes first. */
+  async loadEnabledProviders(): Promise<void> {
+    await loadEnabledClients(this.generation.definitions);
+  }
+
+  /** The same for a config about to be applied, before anything about it is committed. */
+  async loadConfiguredProviders(providers: MutableDaemonConfig["providers"]): Promise<void> {
+    await loadEnabledClients(
+      this.buildRegistry(undefined, applyMutableProviderConfigToOverrides(undefined, providers)),
+    );
+  }
+
   private createAgentManagerState(
     definitions: Record<AgentProvider, ProviderDefinition>,
     providerClients: Record<AgentProvider, AgentClient>,
@@ -559,7 +581,7 @@ export class ProviderSnapshotManager {
       wait: true,
     });
     const definition = this.requireProvider(input.provider);
-    const parent = input.parent ? this.resolveParent(input.parent) : null;
+    const parent = input.parent ? await this.resolveParent(input.parent) : null;
     return definition.resolveCreateConfig({
       provider: input.provider,
       requestedMode: input.requestedMode,
@@ -739,8 +761,10 @@ export class ProviderSnapshotManager {
     return registry;
   }
 
-  private resolveParent(parent: ManagedAgent): AgentCreateConfigParent {
+  private async resolveParent(parent: ManagedAgent): Promise<AgentCreateConfigParent> {
     const definition = this.requireProvider(parent.provider);
+    // The parent's provider may have been disabled since.
+    await definition.loadClient();
     return {
       provider: parent.provider,
       modeId: parent.currentModeId,
@@ -820,6 +844,7 @@ export class ProviderSnapshotManager {
     definition: ProviderDefinition,
   ): Promise<string> {
     try {
+      await definition.loadClient();
       const client = this.ensureClient(provider, definition);
       if (client.getDiagnostic) {
         return (

@@ -311,6 +311,20 @@ export class OpenCodeV2AgentClient implements AgentClient {
     const response = await this.arenaRequest("/api/location/reload", cwd, { method: "POST" });
     if (!response.ok) throw new Error(`OpenCode location reload failed: ${response.status}`);
   }
+  async archiveArenaChat(handle: AgentPersistenceHandle): Promise<void> {
+    if (!this.arenaMode) return;
+    const cwd = handle.metadata?.cwd;
+    if (typeof cwd !== "string" || !cwd)
+      throw new Error("Arena chat archive requires the original working directory");
+    const response = await this.arenaRequest(
+      `/arena/sessions/${encodeURIComponent(handle.sessionId)}/archive`,
+      cwd,
+      { method: "POST" },
+    );
+    // 404 is a session the engine has no chat for, as for a live session.
+    if (!response.ok && response.status !== 404)
+      throw new Error(`Failed to archive Arena chat (${response.status})`);
+  }
   async unarchiveArenaChat(handle: AgentPersistenceHandle): Promise<void> {
     if (!this.arenaMode) return;
     const cwd = handle.metadata?.cwd;

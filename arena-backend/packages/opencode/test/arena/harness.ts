@@ -291,12 +291,15 @@ export function chunks(lines: ReadonlyArray<unknown>) {
   )
 }
 
+/** A shell call the stub makes: a command, or one the shell tool runs in the background. */
+export type StubCommand = string | { readonly command: string; readonly background: true }
+
 export function contestantResponse(
   model: string,
   ordinal: number,
   tool?: "bash" | "question",
   normalFixture: false | "file" | "transcript" = false,
-  commandOverride?: string,
+  commandOverride?: StubCommand,
   generationKey: string = String(ordinal),
 ) {
   const base = { id: `chatcmpl-${generationKey}`, object: "chat.completion.chunk", model }
@@ -337,7 +340,9 @@ export function contestantResponse(
             },
           ],
         }
-      : { command }
+      : typeof command === "string"
+        ? { command }
+        : command
   return chunks([
     { ...base, choices: [{ index: 0, delta: { role: "assistant" } }] },
     {
@@ -392,7 +397,7 @@ export function installOpenRouterStub(options?: {
    * runs it once per distinct prompt, so a multi-turn test can script every turn; a prompt the
    * function returns nothing for falls back to the per-model rules above.
    */
-  readonly promptCommands?: (requestText: string) => string | undefined
+  readonly promptCommands?: (requestText: string) => StubCommand | undefined
 }) {
   const original = globalThis.fetch
   const completedPromptCommands = new Set<string>()
