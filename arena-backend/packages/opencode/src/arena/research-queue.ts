@@ -34,11 +34,17 @@ interface PendingMutation {
   json: string
 }
 
+export class WaitForSnapshot {
+  constructor(readonly turnID: string) {}
+}
+
+type Projection = ResearchMutation | WaitForSnapshot | undefined
+
 export class ResearchQueue {
   constructor(
     private readonly database: Database,
     private readonly partition: string,
-    private readonly projectMutation: (mutation: ResearchMutation) => ResearchMutation | undefined = mutation => mutation,
+    private readonly projectMutation: (mutation: ResearchMutation) => Projection | Promise<Projection> = mutation => mutation,
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_queue (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
@@ -60,6 +66,8 @@ export class ResearchQueue {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_mutations (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
       json TEXT NOT NULL)`)
+    if (!database.query<{ name: string }, []>("PRAGMA table_info(arena_research_mutations)").all().some(column => column.name === "waiting_turn"))
+      database.run("ALTER TABLE arena_research_mutations ADD COLUMN waiting_turn TEXT")
     database.run(
       "CREATE INDEX IF NOT EXISTS arena_research_mutations_pending ON arena_research_mutations(partition, sequence)",
     )
@@ -73,20 +81,30 @@ export class ResearchQueue {
       .run(this.partition, JSON.stringify(encode(mutation)))
   }
 
-  private prepare(limit: number) {
+  private async prepare(limit: number) {
+    const hasJobs = this.database.query("SELECT 1 FROM sqlite_master WHERE name = 'arena_snapshot_jobs'").get()
+    const ready = hasJobs ? `AND (waiting_turn IS NULL OR NOT EXISTS (SELECT 1 FROM arena_snapshot_jobs j
+      WHERE j.partition = arena_research_mutations.partition AND j.job_id = 'base:' || waiting_turn
+      AND j.linked_round = 1 AND j.state NOT IN ('done','skipped','expired','failed','cancelled')))` : ""
     const pending = this.database
       .query<PendingMutation, [string, number]>(
-        "SELECT sequence, json FROM arena_research_mutations WHERE partition = ? ORDER BY sequence LIMIT ?",
+        `SELECT sequence, json FROM arena_research_mutations WHERE partition = ? ${ready} ORDER BY sequence LIMIT ?`,
       )
       .all(this.partition, limit)
     for (const item of pending) {
       const mutation = mutationSchema.parse(decode(JSON.parse(item.json)))
       let records
       try {
-        const projected = this.projectMutation(mutation)
+        const projected = await this.projectMutation(mutation)
+        if (projected instanceof WaitForSnapshot) {
+          this.database.query("UPDATE arena_research_mutations SET waiting_turn = ? WHERE partition = ? AND sequence = ?")
+            .run(projected.turnID, this.partition, item.sequence)
+          continue
+        }
         records = projected ? projectResearchRecords(projected).flatMap(researchWireRecords) : []
       } catch {
         this.database.transaction(() => {
+          if (!this.claim(item)) return
           this.database
             .query(`INSERT INTO arena_research_rejected
             (partition, collection, record_id, revision, json, bytes, reason) VALUES (?, ?, ?, ?, ?, ?, 'projection_failed')`)
@@ -98,13 +116,11 @@ export class ResearchQueue {
               item.json,
               Buffer.byteLength(item.json),
             )
-          this.database
-            .query("DELETE FROM arena_research_mutations WHERE partition = ? AND sequence = ?")
-            .run(this.partition, item.sequence)
         })()
         continue
       }
       this.database.transaction(() => {
+        if (!this.claim(item)) return
         for (const record of records) {
           const json = JSON.stringify(record)
           this.database
@@ -117,15 +133,17 @@ export class ResearchQueue {
         }
         if (records.some((record) => record.document && "$researchChunks" in record.document))
           this.quarantineDependentManifests()
-        this.database
-          .query("DELETE FROM arena_research_mutations WHERE partition = ? AND sequence = ?")
-          .run(this.partition, item.sequence)
       })()
     }
   }
 
-  peek(limit: number, maxBytes = Number.MAX_SAFE_INTEGER): QueuedResearchRecord[] {
-    this.prepare(limit)
+  private claim(item: PendingMutation) {
+    return this.database.query("DELETE FROM arena_research_mutations WHERE partition = ? AND sequence = ?")
+      .run(this.partition, item.sequence).changes > 0
+  }
+
+  async peek(limit: number, maxBytes = Number.MAX_SAFE_INTEGER): Promise<QueuedResearchRecord[]> {
+    await this.prepare(limit)
     const records: QueuedResearchRecord[] = []
     let sequence = 0
     let bytes = 0

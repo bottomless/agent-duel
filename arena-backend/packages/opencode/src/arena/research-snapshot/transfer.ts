@@ -306,6 +306,8 @@ export class SnapshotTransfer {
     readonly previousBattle?: { accountID: string; turnID: string; receipt: string }
     readonly roundParentID?: string
     readonly inventoryVersion?: 1
+    readonly lookupGitUnit?: true
+    readonly gitFrame?: string
     readonly projectUnit?: string
     readonly inventoryGeneration?: number
     readonly inventorySha256?: string
@@ -400,7 +402,9 @@ export class SnapshotTransfer {
           body: JSON.stringify({ captureID: input.captureID, file: input.file, verification: input.verification, rate }),
         })
         if (!response.ok) {
-          throw new SnapshotTransferError(response.status, "storage_transfer_failed", "Daemon storage transfer did not finish")
+          const payload = await response.json().catch(() => null)
+          const code = z.object({ code: z.string().regex(/^[a-z][a-z_]{0,47}$/) }).safeParse(payload)
+          throw new SnapshotTransferError(response.status, code.success ? code.data.code : "storage_transfer_failed", "Daemon storage transfer did not finish")
         }
         const parts = z.array(partSchema).parse(await response.json())
         let added = 0

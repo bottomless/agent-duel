@@ -232,7 +232,7 @@ describe("durable research uploads", () => {
     f.queue.enqueue(mutation(1))
     f.queue.enqueue(mutation(2))
     await f.uploader.flush()
-    expect(f.queue.peek(10).map((x) => JSON.parse(x.json).revision)).toEqual([1, 2])
+    expect((await f.queue.peek(10)).map((x) => JSON.parse(x.json).revision)).toEqual([1, 2])
     expect(f.queue.retry().failures).toBe(1)
   })
 
@@ -319,7 +319,7 @@ describe("durable research uploads", () => {
     const first = new Database(file)
     const queue = new ResearchQueue(first, "account-a")
     queue.enqueue(mutation(1))
-    queue.reject(queue.peek(10), "http_400")
+    queue.reject((await queue.peek(10)), "http_400")
     first.close()
     const second = new Database(file)
     try {
@@ -330,7 +330,7 @@ describe("durable research uploads", () => {
       expect(other.rejected()).toEqual([])
       other.retryRejected()
       reopened.retryRejected()
-      expect(reopened.peek(10).map((row) => JSON.parse(row.json))).toEqual([mutation(1)])
+      expect((await reopened.peek(10)).map((row) => JSON.parse(row.json))).toEqual([mutation(1)])
       expect(reopened.rejected()).toEqual([])
     } finally {
       second.close()
@@ -377,7 +377,7 @@ describe("durable research uploads", () => {
     expect(f.uploader.flush()).toBe(inFlight)
     release.resolve(Response.json({ received: 1, stored: 1 }))
     await inFlight
-    expect(f.queue.peek(10).map((x) => JSON.parse(x.json).revision)).toEqual([2, 3])
+    expect((await f.queue.peek(10)).map((x) => JSON.parse(x.json).revision)).toEqual([2, 3])
   })
 
   test("closing during upload aborts transport and retains the records", async () => {
@@ -423,12 +423,12 @@ describe("durable research uploads", () => {
       const same = new ResearchQueue(second, "cloud-one/account-a")
       const other = new ResearchQueue(second, "cloud-one/account-b")
       const otherCloud = new ResearchQueue(second, "cloud-two/account-a")
-      expect(same.peek(10).map((x) => JSON.parse(x.json))).toEqual([mutation(1)])
+      expect((await same.peek(10)).map((x) => JSON.parse(x.json))).toEqual([mutation(1)])
       expect(same.retry()).toEqual({ failures: 3, nextAttempt: 9000 })
       expect(other.count).toBe(0)
       expect(otherCloud.count).toBe(0)
       other.enqueue(mutation(2))
-      other.acknowledge(other.peek(10))
+      other.acknowledge((await other.peek(10)))
       expect(same.count).toBe(1)
     } finally {
       second.close()
@@ -440,7 +440,7 @@ describe("durable research uploads", () => {
     const local = await connectLocalStore({ directory: dir.path, researchPartition: "account-a" })
     try {
       await local.db.collection("runs").insertOne({ _id: "run", value: "durable" })
-      expect(local.researchQueue!.peek(10).map((x) => JSON.parse(x.json).document)).toEqual([
+      expect((await local.researchQueue!.peek(10)).map((x) => JSON.parse(x.json).document)).toEqual([
         { _id: "run", value: "durable" },
       ])
       await local.db.collection("artifacts").insertOne({ _id: "bad", kind: "transcript", data: "invalid" })
@@ -450,7 +450,7 @@ describe("durable research uploads", () => {
         data: Buffer.from("invalid"),
       })
       await local.db.collection("runs").insertOne({ _id: "later", value: "also durable" })
-      expect(local.researchQueue!.peek(10).map((row) => JSON.parse(row.json).id)).toEqual(["run", "later"])
+      expect((await local.researchQueue!.peek(10)).map((row) => JSON.parse(row.json).id)).toEqual(["run", "later"])
       expect(local.researchQueue!.rejected().map((row) => ({ id: row.id, reason: row.reason }))).toEqual([
         { id: "bad", reason: "projection_failed" },
       ])
@@ -504,7 +504,7 @@ describe("durable research uploads", () => {
     const document = { _id: "large", text: "你好🌏".repeat(1_200_000) }
     f.queue.enqueue({ collection: "events", id: "large", revision: 1, document })
     expect(f.queue.bytes).toBeGreaterThan(8 * 1024 * 1024)
-    const pending = f.queue.peek(100)
+    const pending = (await f.queue.peek(100))
     expect(pending.every((x) => x.bytes <= MAX_RESEARCH_RECORD_BYTES)).toBe(true)
     while (f.queue.count) await f.uploader.flush()
     const uploaded = f.batches.flat()

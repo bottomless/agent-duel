@@ -24,6 +24,7 @@ const dispatch = z.object({
   verification: z.object({ applied: z.boolean(), resultTree: z.string() }).optional(),
 });
 const signed = z.object({
+  expiresAt: z.string().datetime().optional(),
   urls: z.array(
     z.object({
       partNumber: z.number().int().positive(),
@@ -86,6 +87,25 @@ async function* paced(data: Buffer, rate: number, signal: AbortSignal) {
 }
 
 class RetryWithNewUrl extends Error {}
+class TemporaryStorageError extends Error {}
+
+function temporaryStatus(status: number) {
+  return status === 408 || status === 429 || status >= 500;
+}
+
+async function storageFetch(execute: typeof fetch, url: string, init: RequestInit) {
+  let response: Response;
+  try {
+    response = await execute(url, init);
+  } catch {
+    throw new TemporaryStorageError("Storage connection interrupted");
+  }
+  if (temporaryStatus(response.status)) {
+    await response.body?.cancel().catch(() => {});
+    throw new TemporaryStorageError("Storage temporarily unavailable");
+  }
+  return response;
+}
 
 async function putPart(
   execute: typeof fetch,
@@ -103,7 +123,7 @@ async function putPart(
   if (createHash("sha256").update(data).digest("base64") !== request.checksumSHA256)
     throw new Error("Staged file changed");
   const signal = AbortSignal.timeout(120_000 + (rate ? Math.ceil(data.length / rate) : 0));
-  const response = await execute(request.url, {
+  const response = await storageFetch(execute, request.url, {
     redirect: "error",
     method: "PUT",
     signal,
@@ -121,6 +141,33 @@ async function putPart(
   if (!response.ok || !etag || (echo !== null && echo !== request.checksumSHA256))
     throw new Error("Storage rejected part");
   return { partNumber: request.partNumber, checksumSHA256: request.checksumSHA256, etag };
+}
+
+interface StorageUrl {
+  url: string;
+  expires: number;
+}
+
+async function uploadWithRetries(
+  initial: StorageUrl,
+  upload: (url: string) => Promise<Part>,
+  renew: () => Promise<StorageUrl>,
+) {
+  let target = initial;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      if (target.expires <= Date.now()) target = await renew();
+      return await upload(target.url);
+    } catch (error) {
+      if (
+        attempt >= 6 ||
+        !(error instanceof RetryWithNewUrl || error instanceof TemporaryStorageError)
+      )
+        throw error;
+      if (error instanceof RetryWithNewUrl) target = { ...target, expires: 0 };
+      await delay(Math.min(5000, 100 * 2 ** attempt));
+    }
+  }
 }
 
 /** A verified begin authorizes this engine generation to hand one immutable staged file to the daemon. */
@@ -225,7 +272,7 @@ export class SnapshotStorageTransfers {
       request.partNumber,
       time,
     ]);
-    const answer = await this.execute(origin + "/api/research/snapshots", {
+    const answer = await storageFetch(this.execute, origin + "/api/research/snapshots", {
       method: "POST",
       redirect: "error",
       signal: AbortSignal.timeout(30_000),
@@ -240,7 +287,7 @@ export class SnapshotStorageTransfers {
       }),
     });
     if (!answer.ok) throw new Error("Cloud refused upload URL renewal");
-    const { urls } = signed.parse(await answer.json());
+    const { urls, expiresAt } = signed.parse(await answer.json());
     const target = urls[0];
     if (
       urls.length !== 1 ||
@@ -249,7 +296,7 @@ export class SnapshotStorageTransfers {
       !allowedDestination(new URL(target.url), origin, this.endpoint)
     )
       throw new Error("Invalid renewed storage request");
-    return target.url;
+    return { url: target.url, expires: expiresAt ? Date.parse(expiresAt) : Infinity };
   }
 
   private async *upload(
@@ -294,7 +341,7 @@ export class SnapshotStorageTransfers {
       const requests = [];
       for (let i = 0; i < remaining.length; i += 16) {
         const batch = remaining.slice(i, i + 16);
-        const { urls } = signed.parse(
+        const { urls, expiresAt } = signed.parse(
           await callOwner({
             action: "sign",
             captureID: grant.captureID,
@@ -309,7 +356,11 @@ export class SnapshotStorageTransfers {
             !allowedDestination(new URL(target.url), origin, this.endpoint)
           )
             throw new Error("Invalid signed storage request");
-          requests.push({ ...entry, url: target.url });
+          requests.push({
+            ...entry,
+            url: target.url,
+            expires: expiresAt ? Date.parse(expiresAt) : Infinity,
+          });
         }
       }
       // Only this in-memory worker holds the signing key for this attempt.
@@ -327,21 +378,12 @@ export class SnapshotStorageTransfers {
       z.object({ accepted: z.literal(true) }).parse(receipt);
       // The original account has committed every checksum before the first PUT.
       for (const request of requests) {
-        const upload = (url: string) =>
-          putPart(this.execute, handle, { ...request, url }, grant.rate ?? plan.rate);
-        try {
-          done.push(await upload(request.url));
-        } catch (error) {
-          if (!(error instanceof RetryWithNewUrl)) throw error;
-          const fresh = await this.renewPartUrl(
-            origin,
-            grant.captureID,
-            request,
-            publicKey,
-            renewal.privateKey,
-          );
-          done.push(await upload(fresh));
-        }
+        const uploaded = await uploadWithRetries(
+          request,
+          (url) => putPart(this.execute, handle, { ...request, url }, grant.rate ?? plan.rate),
+          () => this.renewPartUrl(origin, grant.captureID, request, publicKey, renewal.privateKey),
+        );
+        done.push(uploaded);
         if (done.length < count) yield [...done].sort((a, b) => a.partNumber - b.partNumber);
       }
       return done.sort((a, b) => a.partNumber - b.partNumber);

@@ -373,14 +373,25 @@ export class SnapshotJobs {
     ).get(randomBytes(32).toString("hex"), ...key)?.receipt
   }
 
-  donor(job: SnapshotJob) {
+  previousJob(job: SnapshotJob) {
     const previous = this.previousRound(job)
     if (!previous) return
     const winner = job.kind === "base" && previous.side && previous.tree !== previous.baseTree
-    return this.database.query<SnapshotJob, [string, string, string, string, string, string | null]>(
+    const query = this.database.query<SnapshotJob, [string, string, string, string, string, string | null]>(
       `SELECT ${columns} FROM arena_snapshot_jobs WHERE turn_id = ? AND chat_id = ? AND project_id = ? AND destination = ?
-      AND kind = ? AND side IS ? AND ((state = 'done' AND round_receipt IS NOT NULL) OR (state = 'uploading' AND capture_id IS NOT NULL))`
-    ).get(previous.turnID, job.chatID, job.projectID, job.destination, winner ? "side" : job.kind, winner ? previous.side : job.side)
+      AND kind = ? AND side IS ?`
+    )
+    const key = [previous.turnID, job.chatID, job.projectID, job.destination] as const
+    const selected = query.get(...key, winner ? "side" : job.kind, winner ? previous.side : job.side)
+    // A verified empty patch has no storage object. Its retained tree is the previous base.
+    if (winner && selected?.state === "done" && selected.stagedBytes === 0)
+      return query.get(...key, "base", null)
+    return selected
+  }
+
+  donor(job: SnapshotJob) {
+    const parent = this.previousJob(job)
+    if (parent && ((parent.state === "done" && parent.roundReceipt) || (parent.state === "uploading" && parent.captureID))) return parent
   }
 
   reactivateLinkedBases(now: number) {
@@ -729,12 +740,23 @@ export class SnapshotJobs {
     const entries = Object.entries(patch).filter(([key]) => key in fieldColumns)
     const assignments = entries.map(([key]) => `${fieldColumns[key as keyof typeof fieldColumns]} = ?`)
     const values = entries.map(([, value]) => value ?? null)
-    const result = this.database
-      .query(
-        `UPDATE arena_snapshot_jobs SET ${[...assignments, "updated_at = ?"].join(", ")} WHERE job_id = ? AND epoch = ? AND partition = ?${expectedState ? " AND state = ?" : ""}`,
-      )
-      .run(...values, this.now(), jobID, epoch, this.scope.partition, ...(expectedState ? [expectedState] : []))
-    return result.changes > 0
+    return this.database.transaction(() => {
+      const result = this.database
+        .query(
+          `UPDATE arena_snapshot_jobs SET ${[...assignments, "updated_at = ?"].join(", ")} WHERE job_id = ? AND epoch = ? AND partition = ?${expectedState ? " AND state = ?" : ""}`,
+        )
+        .run(...values, this.now(), jobID, epoch, this.scope.partition, ...(expectedState ? [expectedState] : []))
+      if (result.changes && jobID.startsWith("base:") && patch.state) {
+        const turnID = jobID.slice(5)
+        if (patch.state === "done") this.releaseLinkedJobs(turnID)
+        if (["skipped", "failed", "cancelled", "expired"].includes(String(patch.state))) {
+          this.database.query(`UPDATE arena_snapshot_jobs SET state = 'skipped', reason = 'base_skipped', updated_at = ?
+            WHERE partition = ? AND turn_id = ? AND state = 'waiting_for_round_link' AND kind <> 'base'`)
+            .run(this.now(), this.partition, turnID)
+        }
+      }
+      return result.changes > 0
+    })()
   }
 
   /** Releases every unfinished local job in this partition older than `maxAgeMs`. */
@@ -742,7 +764,10 @@ export class SnapshotJobs {
     return this.database
       .query<{ jobID: string; stagedPath: string | null }, [number, number, string]>(
         `UPDATE arena_snapshot_jobs SET state = 'expired', reason = 'local_expiry', updated_at = ?1
-        WHERE state IN ('waiting_for_round_link', 'preparing_round_diff', 'pending', 'staged', 'uploading', 'skipping') AND admitted_at < ?2 AND partition = ?3
+        WHERE state IN ('waiting_for_round_link', 'preparing_round_diff', 'pending', 'staged', 'uploading', 'skipping') AND partition = ?3 AND (admitted_at < ?2 OR
+          (state = 'waiting_for_round_link' AND EXISTS (SELECT 1 FROM arena_snapshot_jobs base
+            WHERE base.job_id = 'base:' || arena_snapshot_jobs.turn_id AND base.partition = ?3 AND base.admitted_at < ?2
+            AND base.state NOT IN ('done', 'skipped', 'failed', 'cancelled'))))
         RETURNING job_id AS jobID, staged_path AS stagedPath`,
       )
       .all(now, now - maxAgeMs, this.scope.partition)
@@ -763,6 +788,7 @@ export class SnapshotJobs {
 }
 
 const fieldColumns = {
+  linkedRound: "linked_round",
   roundReceipt: "round_receipt",
   state: "state",
   reason: "reason",

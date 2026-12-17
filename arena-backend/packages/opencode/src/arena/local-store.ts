@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
-import { readFileSync } from "node:fs"
 import path from "node:path"
 import { transcriptDelta } from "./research-snapshot/transcript-delta"
 import { Database, type SQLQueryBindings } from "bun:sqlite"
@@ -20,7 +19,7 @@ import type {
   ArenaWriteResult,
 } from "@agent-duel/arena-service/collection"
 import { Store } from "./mongo"
-import { ResearchQueue } from "./research-queue"
+import { ResearchQueue, WaitForSnapshot } from "./research-queue"
 import { HistoricalWorklist } from "./research-snapshot/historical-backfill"
 import { baseJobID, SnapshotJobs, type AdmissionScope } from "./research-snapshot/jobs"
 import { encode, decode } from "./local-value"
@@ -507,24 +506,37 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       })
     }
   }
-  private researchMutation(mutation: ArenaMutation): ArenaMutation | undefined {
+  private async researchMutation(mutation: ArenaMutation) {
     const artifact = mutation.document
     if (mutation.collection !== "artifacts" || !artifact || (artifact.kind !== "transcript" && artifact.kind !== "image") ||
         !(artifact.data instanceof Uint8Array) || typeof artifact.turnID !== "string") return mutation
     const base = this.snapshotJobs?.get(baseJobID(artifact.turnID))
-    if (!base?.linkedRound) return mutation
+    if (!base?.linkedRound || ["skipped", "failed", "cancelled", "expired"].includes(base.state)) return mutation
+    if (base.state !== "done") return new WaitForSnapshot(artifact.turnID)
     const previous = this.snapshotJobs!.previousRound(base)
-    if (!previous?.side) throw new Error("Previous winning transcript unavailable")
+    if (!previous?.side) return mutation
     const priorTurn: unknown = this.row("turns", previous.turnID)
     const runIDs = record(priorTurn) && priorTurn.runIDs
     const runID = record(runIDs) && runIDs[previous.side]
     const parent: unknown = typeof runID === "string" ? this.row("artifacts", runID + "|transcript") : undefined
     if (!record(parent) || parent.turnID !== previous.turnID || parent.runID !== runID || parent.compression !== "gzip" ||
         typeof parent.artifactPath !== "string" || path.dirname(parent.artifactPath) !== this.artifactsRoot)
-      throw new Error("Previous winning transcript unavailable")
-    if (artifact.kind === "image") return Array.isArray(parent.imageIDs) && parent.imageIDs.includes(artifact.contentHash) ? undefined : mutation
-    if (artifact.compression !== "gzip") throw new Error("Unexpected transcript encoding")
-    const delta = transcriptDelta(readFileSync(parent.artifactPath), artifact.data)
+      return mutation
+    if (artifact.kind === "image") {
+      if (!Array.isArray(parent.imageIDs) || !parent.imageIDs.includes(artifact.contentHash)) return mutation
+      const present = await stat(parent.artifactPath).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "ENOENT") return undefined
+        throw error
+      })
+      return present?.isFile() ? undefined : mutation
+    }
+    if (artifact.compression !== "gzip") return mutation
+    const priorData = await readFile(parent.artifactPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return undefined
+      throw error
+    })
+    if (!priorData) return mutation
+    const delta = await transcriptDelta(priorData, artifact.data)
     return { ...mutation, document: { ...artifact, ...delta } }
   }
 

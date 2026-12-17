@@ -271,7 +271,46 @@ async function forward(
   return null;
 }
 
+const preparationCodes = new Set([
+  "base_not_ready",
+  "base_skipped",
+  "battle_budget_exceeded",
+  "battle_not_ready",
+  "capture_busy",
+  "capture_conflict",
+  "capture_deleted",
+  "capture_skipped",
+  "collection_disabled",
+  "completing",
+  "dependency_unavailable",
+  "invalid",
+  "invalid_checksum",
+  "inventory_not_ready",
+  "not_found",
+  "not_uploading",
+  "parts_mismatch",
+  "stale_epoch",
+  "stored_bytes_mismatch",
+  "superseded",
+  "too_large",
+  "unauthorized",
+  "unavailable",
+  "unverifiable_object",
+  "upload_expired",
+  "verification_failed",
+]);
+
+class StoragePreparationError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super("Cloud refused transfer preparation");
+  }
+}
+
 async function dispatchStorage(
+  logger: Pick<Logger, "warn">,
   transfers: SnapshotStorageTransfers,
   execute: Fetch,
   appVersion: string,
@@ -298,14 +337,29 @@ async function dispatchStorage(
           },
           signal: AbortSignal.timeout(120_000),
         });
-        if (!response.ok) throw new Error("Cloud refused transfer preparation");
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null);
+          const code =
+            typeof payload?.code === "string" && preparationCodes.has(payload.code)
+              ? payload.code
+              : "storage_transfer_failed";
+          logger.warn(
+            { status: response.status, code },
+            "Cloud refused snapshot transfer preparation",
+          );
+          throw new StoragePreparationError(response.status, code);
+        }
         return response.json();
       },
       () => Boolean(resolveArenaRuntimeCredentials(token)),
     );
     if (!res.destroyed) res.json(parts);
-  } catch {
-    if (!res.destroyed) res.status(502).json({ error: "Storage transfer did not finish" });
+  } catch (error) {
+    if (!res.destroyed)
+      res.status(error instanceof StoragePreparationError ? error.status : 502).json({
+        error: "Storage transfer did not finish",
+        code: error instanceof StoragePreparationError ? error.code : "storage_transfer_failed",
+      });
   }
 }
 
@@ -407,6 +461,7 @@ export function createArenaRuntimeRouter(options: {
     const { token, credentials, storageDispatch } = session;
     if (storageDispatch)
       return dispatchStorage(
+        options.logger,
         storageDispatch,
         execute,
         options.appVersion,

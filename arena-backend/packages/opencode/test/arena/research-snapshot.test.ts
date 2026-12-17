@@ -1,3 +1,4 @@
+import { transcriptDelta } from "../../src/arena/research-snapshot/transcript-delta"
 import { describe, expect, test } from "bun:test"
 import { createHash, randomBytes } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
@@ -171,6 +172,23 @@ async function fixtureRepository() {
   ])
   return { dir, root, tree, files, binary, nested, submodule }
 }
+
+test("large transcript edits yield to the event loop and preserve bytes across literal chunk boundaries", async () => {
+  const parent = randomBytes(512 * 1024), insert = randomBytes(256 * 1024)
+  const current = Buffer.concat([insert, parent.subarray(1000), insert])
+  const previous = gzipSync(parent), changed = gzipSync(current)
+  let ticks = 0
+  const timer = setInterval(() => ticks++, 0)
+  try {
+    const delta = await transcriptDelta(previous, changed)
+    const operations = JSON.parse(gunzipSync(delta.data).toString()) as (string | [number, number])[]
+    const restored = Buffer.concat(operations.map(op =>
+      typeof op === "string" ? Buffer.from(op, "base64") : parent.subarray(op[0], op[0] + op[1])))
+    expect(restored).toEqual(current)
+    expect(delta.data.length).toBeLessThan(changed.length)
+    expect(ticks).toBeGreaterThan(0)
+  } finally { clearInterval(timer) }
+})
 
 describe("research snapshot archive", () => {
   test("stores the frozen tree verbatim and rebuilds its ID from the archive alone", async () => {
@@ -550,12 +568,17 @@ describe("research snapshot jobs", () => {
       expect(held.state).toBe("waiting_for_round_link")
       expect(resumed.snapshotJobs!.referencedStagingFiles().has(held.stagedPath!)).toBe(true)
       expect(resumed.snapshotJobs!.next(Date.now() + 1000)).toBeUndefined()
+      resumed.snapshotJobs!.update(held.jobID, held.epoch, { state: "skipped" })
+      expect(resumed.snapshotJobs!.forTurn(held.turnID).filter(job => job.kind !== "base").map(job => [job.state, job.reason]))
+        .toEqual(Array(5).fill(["skipped", "base_skipped"]))
+
     } finally {
       await resumed.close()
     }
   })
 
-  test("continues from the previous upload attempt without a completion receipt and journals a transcript diff", async () => {
+  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner"])(
+    "collects a switched battle and journals its transcript (%s)", async scenario => {
     const first = await store({ hosted: true })
     await using home = first.home
     const project = await fixtureRepository()
@@ -577,6 +600,7 @@ describe("research snapshot jobs", () => {
         const body = JSON.parse(String(init.body))
         if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [], incrementalVersion: 1, battleLinkVersion: 1 })
         if (body.action === "incrementalCandidates") return Response.json({ candidates: [] })
+        if (scenario === "checkpoint" && body.roundParentID) return Response.json({ code: "round_checkpoint_required", error: "Checkpoint required" }, { status: 409 })
         declarations.push(body)
         return Response.json({ status: "ready", captureID: attempt, partBytes: 1_000_000, parts: [], objectID: "2".repeat(64) })
       } })
@@ -596,29 +620,58 @@ describe("research snapshot jobs", () => {
       try { await collector.flush() } finally { await collector.close() }
     }
     try {
-      await first.local.chats.insertOne({ _id: "chat", userId: "account-a", repository: { projectID: "p", root: project.root } } as never)
+      await first.local.chats.insertOne({ _id: "chat", userId: scenario === "return-to-owner" ? "account-b" : "account-a", repository: { projectID: "p", root: project.root } } as never)
+      if (scenario === "return-to-owner") await first.local.turns.insertOne({ _id: "pre-switch", chatID: "chat", turnIndex: -1, accountId: "account-b", state: "done" } as never)
       await putTurn(first.local, previous)
       await run(first.local)
-      first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: "uploading", captureID: attempt, roundReceipt: null })
+      if (scenario === "no-winner") await first.local.turns.updateOne({ _id: "round-0" }, { $unset: { appliedSide: "" } } as never)
+      if (scenario === "missing-transcript") await first.local.artifacts.deleteOne({ _id: "winner-0|transcript" })
+      first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: (scenario === "skipped-parent" || scenario === "return-to-owner") ? "skipped" : "uploading", captureID: attempt, roundReceipt: null })
     } finally { await first.local.close() }
     round++
     const second = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "b",
       researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0 } })
     try {
       await putTurn(second, current)
-      await run(second)
+      const pending = await second.researchQueue!.peek(100)
+      expect(pending.map(row => JSON.parse(row.json).id)).not.toContain("winner-1|transcript")
+      second.researchQueue!.acknowledge(pending)
+      if (scenario === "replaced-attempt") {
+        const jobs = second.snapshotJobs!
+        const donor = jobs.donor.bind(jobs)
+        const owner = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "partition-a",
+          researchSnapshots: { accountID: "account-a", partition: "partition-a", destination: url, exportDelayMs: 0 } })
+        const update = jobs.update.bind(jobs)
+        jobs.update = (...args) => {
+          const applied = update(...args)
+          if (applied && args[2].state === "staged" && args[2].stagedMeta && JSON.parse(String(args[2].stagedMeta)).roundParentID === attempt) {
+            const prior = donor(jobs.get(args[0])!)!
+            owner.snapshotJobs!.update(prior.jobID, prior.epoch, { captureID: "3".repeat(64) })
+          }
+          return applied
+        }
+        try { await run(second) } finally { jobs.update = update; await owner.close() }
+      } else await run(second)
       expect(second.snapshotJobs!.get(baseJobID("round-1"))?.state).toBe("done")
       expect(declarations).toHaveLength(2)
-      const parent = declarations[1]!.previousBattle as { accountID: string; turnID: string; receipt: string }
-      expect(parent.accountID).toBe("account-a")
-      expect(parent.turnID).toBe("round-0")
-      expect(createHash("sha256").update(parent.receipt).digest("hex") === declarations[0]!.battleReceiptHash).toBe(true)
-      expect(declarations[1]!.battleReceiptHash !== declarations[0]!.battleReceiptHash).toBe(true)
-      expect(declarations[1]).toMatchObject({ roundParentID: attempt, kind: "base", turnID: "round-1" })
-      expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
-      const wire = second.researchQueue!.peek(100).map(row => JSON.parse(row.json)).find(row => row.id === "winner-1|transcript")
-      expect(wire.document.compression).toBe("round-delta-v1")
-      expect(wire.document.storedSize).toBeLessThan(512)
+      const checkpoint = scenario === "checkpoint" || scenario === "skipped-parent" || scenario === "return-to-owner"
+      if (checkpoint) expect(declarations[1]!.roundParentID).toBeUndefined()
+      else {
+        const parent = declarations[1]!.previousBattle as { accountID: string; turnID: string; receipt: string }
+        expect(parent.accountID).toBe("account-a")
+        expect(parent.turnID).toBe("round-0")
+        expect(createHash("sha256").update(parent.receipt).digest("hex") === declarations[0]!.battleReceiptHash).toBe(true)
+        expect(declarations[1]!.battleReceiptHash !== declarations[0]!.battleReceiptHash).toBe(true)
+        expect(declarations[1]).toMatchObject({ roundParentID: scenario === "replaced-attempt" ? "3".repeat(64) : attempt, kind: "base", turnID: "round-1" })
+        expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
+      }
+      const wire = (await second.researchQueue!.peek(100)).map(row => JSON.parse(row.json)).find(row => row.id === "winner-1|transcript")
+      if (checkpoint || scenario === "no-winner" || scenario === "missing-transcript") {
+        expect(wire.document.compression).toBe("gzip")
+      } else {
+        expect(wire.document.compression).toBe("round-delta-v1")
+        expect(wire.document.storedSize).toBeLessThan(512)
+      }
       const original = await second.artifacts.findOne({ _id: "winner-1|transcript" })
       expect(gunzipSync(original!.data!)).toEqual(messages(1))
     } finally { await second.close() }
@@ -1399,6 +1452,7 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
   const policy = {
     enabled: true,
     projectUnitsVersion: 1 as const,
+    battleLinkVersion: 1 as const,
     inventoryVersion: 1 as const,
     incrementalVersion: 1 as const,
     limits,
