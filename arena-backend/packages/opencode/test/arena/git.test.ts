@@ -6085,6 +6085,28 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
     }),
   )
 
+  // The apply switched to the winner's branch, and since then the branch it started on was checked out
+  // in another worktree. Switching back would put two worktrees on one branch, so nothing is written.
+  it.live("stays on the winner's branch while another worktree has the original one checked out", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply(true, "arena-feature")
+      const elsewhere = yield* scopedTmpdir()
+      yield* promote
+      yield* sh(root, `git worktree add -q '${elsewhere.path}/look' ${branch}`)
+      yield* Effect.addFinalizer(() =>
+        sh(root, `git worktree remove --force '${elsewhere.path}/look'`).pipe(Effect.ignore),
+      )
+      const head = yield* sh(root, `git symbolic-ref HEAD && git rev-parse HEAD ${branch} arena-feature`)
+      const status = yield* sh(root, "git status --short --untracked-files=all")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain(`${branch} is checked out in another worktree`)
+      expect(yield* sh(root, `git symbolic-ref HEAD && git rev-parse HEAD ${branch} arena-feature`)).toBe(head)
+      expect(yield* sh(root, "git status --short --untracked-files=all")).toBe(status)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+    }),
+  )
+
   // The winner deleted `gone.txt` and `sub/gone.txt` and added `new/winner.txt`. Since then a directory
   // was made where the first was, a file where the second's directory was, and a link to a folder
   // elsewhere where the third's directory was. Putting the three back would write over the first two

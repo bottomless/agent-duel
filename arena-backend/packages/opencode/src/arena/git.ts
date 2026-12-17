@@ -5797,12 +5797,15 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   const source = input.expectedBranch ? `refs/heads/${input.expectedBranch}` : undefined
   const undo: string[][] = []
   const moved: string[] = []
-  let checkedOutElsewhere = false
+  // Branches the restore switches this checkout back to or moves while it is not on them.
+  const others: string[] = []
   if (input.targetBranch) {
     const target = `refs/heads/${input.targetBranch}`
     if (branch === input.targetBranch) {
-      if (source && (yield* tip(source)) === originalHead) undo.push(["symbolic-ref", "HEAD", source])
-      else if (source) moved.push(input.expectedBranch!)
+      if (source && (yield* tip(source)) === originalHead) {
+        undo.push(["symbolic-ref", "HEAD", source])
+        others.push(input.expectedBranch!)
+      } else if (source) moved.push(input.expectedBranch!)
       else if (input.expectedDetached) undo.push(["update-ref", "--no-deref", "HEAD", originalHead])
       else
         return yield* Effect.fail(new OperationError("restore_winner_branch", "Original checkout identity is missing"))
@@ -5813,9 +5816,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     const now = yield* tip(target)
     if (now === resultingHead) {
       undo.push(before ? ["update-ref", target, before, resultingHead] : ["update-ref", "-d", target, resultingHead])
-      checkedOutElsewhere =
-        branch !== input.targetBranch &&
-        (yield* inspectWorktrees(git, root)).some((item) => item.branch === input.targetBranch)
+      if (branch !== input.targetBranch) others.push(input.targetBranch)
     } else if (now !== before) moved.push(input.targetBranch)
   } else if (resultingHead !== originalHead) {
     // The branch the apply started on, or its detached HEAD, moved to the winner's commits.
@@ -5874,11 +5875,15 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
       `switch back to ${home ?? "the detached HEAD"}`,
     )
   }
-  if (checkedOutElsewhere) {
+  const elsewhere =
+    others.length > 0
+      ? (yield* inspectWorktrees(git, root)).find((item) => item.branch && others.includes(item.branch))?.branch
+      : undefined
+  if (elsewhere) {
     return yield* refuse(
       [],
-      `the branch ${input.targetBranch} is checked out in another worktree`,
-      `switch that worktree away from ${input.targetBranch}`,
+      `the branch ${elsewhere} is checked out in another worktree`,
+      `switch that worktree away from ${elsewhere}`,
     )
   }
 
