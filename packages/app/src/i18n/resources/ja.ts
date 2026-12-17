@@ -109,6 +109,11 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    checkingTerms: "更新された規約を確認しています...",
+    termsAutoSend:
+      "更新された規約を読み込めませんでした。規約に同意すると、メッセージが自動的に送信されます。",
+    termsManualSend:
+      "更新された規約を読み込めませんでした。規約に同意してから、メッセージを再送信してください。",
     diskFullDuringSetup:
       "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
@@ -667,7 +672,6 @@ export const ja: TranslationResources = {
       close: "閉じる",
       copy: "コピー",
       copyLine: "行をコピー",
-      reviewTerms: "規約を確認",
       dismiss: "閉じる",
       openExternalBrowser: "外部ブラウザで開く",
       reload: "再読み込み",
@@ -693,9 +697,7 @@ export const ja: TranslationResources = {
     },
     errors: {
       error: "エラー",
-      termsUnavailable: "更新された規約を読み込めませんでした",
       termsAcceptanceFailed: "同意を保存できませんでした。接続を確認して、もう一度お試しください。",
-      firstSendTerms: "下書きは保存されています。規約に同意すると送信されます。",
       firstSendDiskFull:
         "メッセージは保存されています。ディスクの空き容量を増やしてから、もう一度送信してください。",
       firstSendRetry:

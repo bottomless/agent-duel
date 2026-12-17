@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useAccountSessionStore } from "@/accounts/session-store";
 import { ComposerDock } from "@/composer/dock";
 import { i18n } from "@/i18n/i18next";
+import { initialPickerSelectionState } from "@/screens/new-workspace-picker-state";
+import { NEW_WORKSPACE_DRAFT_KEY } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import { FailedFirstSendNotice } from "./failed-first-send-notice";
 import { useFailedFirstSendNotice } from "./failed-first-send";
 
@@ -16,6 +19,7 @@ let root: Root;
 let container: HTMLDivElement;
 beforeEach(() => {
   vi.stubGlobal("React", React);
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
@@ -24,6 +28,7 @@ afterEach(() => {
   act(() => root.unmount());
   useFailedFirstSendNotice.getState().dismiss();
   useAccountSessionStore.setState(useAccountSessionStore.getInitialState());
+  useDraftStore.setState(useDraftStore.getInitialState());
   container.remove();
   vi.unstubAllGlobals();
 });
@@ -76,28 +81,75 @@ it.each([true, false])(
 );
 
 function renderTermsFailure() {
+  const draftKey = NEW_WORKSPACE_DRAFT_KEY;
   useAccountSessionStore.setState({ checkStatus: "failed" });
   const session = useAccountSessionStore.getState();
   const refusal = { sessionChanges: session.sessionChanges, acceptances: session.termsAcceptances };
   act(() => {
-    useFailedFirstSendNotice
+    useDraftStore
       .getState()
-      .show({ error: "Terms required", nextStep: "Send again", terms: refusal });
+      .saveDraftInput({ draftKey, draft: { text: "Run tests", attachments: [] } });
+    useFailedFirstSendNotice.getState().show(
+      { error: "Terms required", nextStep: "Send again", terms: refusal },
+      {
+        serverId: "srv",
+        sourceDirectory: "/repo",
+        refusal,
+        route: "/new",
+        draftVersion: useDraftStore.getState().drafts[draftKey].version,
+        firstSend: {
+          choices: {
+            pickerSelection: initialPickerSelectionState,
+            manualIsolation: "local",
+            branch: null,
+            metadata: {},
+          },
+          expectedBranch: "main",
+          battleMode: true,
+        },
+        draftOnlyChoices: null,
+      },
+    );
     root.render(<FailedFirstSendNotice />);
   });
-  return { session, refusal };
+  return { draftKey, session, refusal };
 }
 
-it("rechecks the terms on request without sending or dismissing the draft", () => {
+it("explains automatic sending only until the user edits the message", () => {
+  const { draftKey } = renderTermsFailure();
+  expect(container.textContent).toContain("We'll send your message once you accept them.");
+  expect(container.textContent).not.toContain("Your draft is saved");
+  act(() => useDraftStore.getState().editDraftText({ draftKey, text: "Run lint" }));
+  expect(container.textContent).toContain("Accept them, then send your message again.");
+  expect(container.textContent).not.toContain("We'll send your message");
+  expect(container.textContent).toContain("Try again");
+});
+
+it("keeps the terms error visible and retries the check once without sending", () => {
   const { session, refusal } = renderTermsFailure();
-  const review = container.querySelector<HTMLElement>('[data-testid="first-send-review-terms"]');
-  if (!review) throw new Error("Missing Review terms");
-  expect(container.textContent).not.toContain("Send again");
-  expect(container.textContent).toContain("Couldn't load the updated terms");
-  act(() => review.click());
+  const alert = container.querySelector('[role="alert"]');
+  if (!alert) throw new Error("Missing terms error");
+  expect(alert.textContent).toContain("Battle couldn't start");
+  expect(alert.textContent).toContain(
+    "The updated terms didn't load. We'll send your message once you accept them.",
+  );
+  expect(alert.querySelector('[aria-label="Dismiss"]')).toBeNull();
+  const retry = alert.querySelector<HTMLElement>('[role="button"]');
+  if (!retry) throw new Error("Missing retry action");
+  expect(retry.textContent).toBe("Try again");
+  act(() => retry.click());
+  expect(alert.textContent).toContain("Checking for updated terms...");
+  expect(retry.getAttribute("aria-disabled")).toBe("true");
+  act(() => retry.click());
   expect(useAccountSessionStore.getState().checkRequest).toBe(session.checkRequest + 1);
   expect(useFailedFirstSendNotice.getState().notice?.terms).toEqual(refusal);
   expect(useAccountSessionStore.getState().termsAcceptances).toBe(refusal.acceptances);
+  act(() => {
+    useAccountSessionStore.setState({ checkStatus: "failed" });
+  });
+  expect(alert.textContent).toContain("The updated terms didn't load.");
+  act(() => retry.click());
+  expect(useAccountSessionStore.getState().checkRequest).toBe(session.checkRequest + 2);
 });
 
 it.each(["acceptance", "sign-out", "accepted on another device"])(

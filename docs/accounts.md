@@ -55,12 +55,12 @@ When the terms block a first send, New chat restores the draft after the host co
 workspace was archived. The terms screen can close before the archive finishes. Only the New chat
 opened for that draft can retry it, once, in the original session and with the same project and
 checkout. The terms screen replaces New chat, so keep the latest branch selection with the
-draft. Changing the branch or mode, editing the draft, dismissing the notice or signing out
-leaves sending to the user.
+draft. Changing the branch or mode, editing the draft or signing out leaves sending to the user.
 
 If the account refresh succeeds but the document request fails, the cached versions may still
-match the account. **Review terms** requests both again. Only accepting on the terms screen
-resumes a pending send.
+match the account. The error stays visible because the battle cannot start until the user
+accepts the terms. **Try again** reloads the account and documents. Only accepting on the
+terms screen resumes a pending send.
 
 `GET /api/auth/session` refreshes account metadata from the control plane because acceptance may
 change while the same 30-day signed token remains valid. WebSocket signature checks remain local.

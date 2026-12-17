@@ -43,7 +43,6 @@ interface FailedFirstSendNoticeState {
   sendAgain: SendAgainAfterTerms | null;
   show: (notice: FailedFirstSendNoticeContent, sendAgain?: SendAgainAfterTerms | null) => void;
   dismiss: () => void;
-  keepDraftOnly: () => void;
   rememberSetup: (
     expected: SendAgainAfterTerms,
     setup: Pick<FirstSendSetup, "choices" | "battleMode">,
@@ -58,14 +57,6 @@ export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set,
   sendAgain: null,
   show: (notice, sendAgain = null) => set({ notice, sendAgain }),
   dismiss: () => set({ notice: null, sendAgain: null }),
-  keepDraftOnly: () =>
-    set(({ sendAgain }) => ({
-      notice: null,
-      sendAgain: sendAgain && {
-        ...sendAgain,
-        draftOnlyChoices: sendAgain.draftOnlyChoices ?? sendAgain.firstSend.choices,
-      },
-    })),
   rememberSetup: (expected, { choices, battleMode }) => {
     const { sendAgain } = get();
     if (!sendAgain || sendAgain.refusal !== expected.refusal) return;

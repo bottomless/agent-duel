@@ -470,17 +470,6 @@ describe("sending a first message again after the terms", () => {
     expect(useFailedFirstSendNotice.getState().notice?.error).toBe("Accept the current terms");
   });
 
-  it("returns to the draft after dismissing a terms notice without sending it", () => {
-    const store = useFailedFirstSendNotice.getState();
-    store.show({ error: "Terms", nextStep: "Saved", terms: sendAgain.refusal }, sendAgain);
-    store.keepDraftOnly();
-    const held = useFailedFirstSendNotice.getState();
-    expect(held.notice).toBeNull();
-    expect(held.sendAgain?.route).toBe("/new");
-    expect(shouldSendAgainAfterTerms({ ...ready, sendAgain: held.sendAgain })).toBe(false);
-    expect(store.claimSendAgain(sendAgain)).toBe(false);
-  });
-
   it("restores the last branch after reviewing terms without sending the draft", () => {
     const store = useFailedFirstSendNotice.getState();
     store.show({ error: "Terms", nextStep: "Saved", terms: sendAgain.refusal }, sendAgain);
@@ -499,8 +488,6 @@ describe("sending a first message again after the terms", () => {
     expect(held.sendAgain?.route).toBe("/new");
     expect(held.sendAgain?.draftOnlyChoices).toBe(choices);
     expect(shouldSendAgainAfterTerms({ ...ready, sendAgain: held.sendAgain, choices })).toBe(false);
-    store.keepDraftOnly();
-    expect(useFailedFirstSendNotice.getState().sendAgain?.draftOnlyChoices).toBe(choices);
   });
 
   it("does not rearm a cancelled send or change a later refusal", () => {

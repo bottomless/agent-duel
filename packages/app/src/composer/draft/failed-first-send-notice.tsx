@@ -13,7 +13,6 @@ import { useFailedFirstSendNotice } from "./failed-first-send";
 export function FailedFirstSendNotice() {
   const notice = useFailedFirstSendNotice((state) => state.notice);
   const dismiss = useFailedFirstSendNotice((state) => state.dismiss);
-  const keepDraftOnly = useFailedFirstSendNotice((state) => state.keepDraftOnly);
   const version = useFailedFirstSendNotice(({ sendAgain }) =>
     sendAgain?.draftOnlyChoices ? null : sendAgain?.draftVersion,
   );
@@ -26,20 +25,23 @@ export function FailedFirstSendNotice() {
   const accepted = useAcceptedTermsSince(notice?.terms ?? null);
   if (notice === null) return null;
   const terms = notice.terms;
-  if (terms && (terms.sessionChanges !== sessionChanges || accepted || status === "current"))
-    return null;
   const checking = status === "checking";
-  const title = terms && status === "failed" ? t("common.errors.termsUnavailable") : notice.error;
-  const afterReview = willSend ? t("common.errors.firstSendTerms") : undefined;
-  const description = terms ? afterReview : notice.nextStep;
+  const title = terms ? t("arena.couldntStart") : notice.error;
+  let description = notice.nextStep;
+  if (terms) {
+    if (terms.sessionChanges !== sessionChanges || accepted) return null;
+    if (status === "current" || status === "idle") return null;
+    description = willSend ? t("arena.termsAutoSend") : t("arena.termsManualSend");
+    if (checking) description = t("arena.checkingTerms");
+  }
   return (
     <View style={styles.notice}>
       <Alert
-        variant={terms ? "default" : "error"}
+        variant="error"
         size="sm"
         title={title}
         description={description}
-        onDismiss={terms ? keepDraftOnly : dismiss}
+        onDismiss={terms ? undefined : dismiss}
         testID="failed-first-send-notice"
       >
         {terms ? (
@@ -47,11 +49,10 @@ export function FailedFirstSendNotice() {
             variant="outline"
             size="sm"
             onPress={requestAccountSessionCheck}
-            testID="first-send-review-terms"
+            testID="first-send-retry-terms"
             loading={checking}
-            disabled={checking}
           >
-            {t("common.actions.reviewTerms")}
+            {t("arena.tryAgain")}
           </Button>
         ) : null}
       </Alert>

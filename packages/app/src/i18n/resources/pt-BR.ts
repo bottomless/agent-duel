@@ -113,6 +113,11 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    checkingTerms: "Verificando os termos atualizados...",
+    termsAutoSend:
+      "Não foi possível carregar os termos atualizados. Enviaremos sua mensagem assim que você os aceitar.",
+    termsManualSend:
+      "Não foi possível carregar os termos atualizados. Aceite os termos e envie sua mensagem novamente.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
@@ -676,7 +681,6 @@ export const ptBR: TranslationResources = {
       close: "Fechar",
       copy: "Copiar",
       copyLine: "Copiar linha",
-      reviewTerms: "Revisar termos",
       dismiss: "Dispensar",
       openExternalBrowser: "Abrir no navegador externo",
       reload: "Recarregar",
@@ -702,10 +706,8 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       error: "Erro",
-      termsUnavailable: "Não foi possível carregar os termos atualizados",
       termsAcceptanceFailed:
         "Não foi possível salvar seu aceite. Verifique sua conexão e tente novamente.",
-      firstSendTerms: "Seu rascunho está salvo. Aceite os termos para enviá-lo.",
       firstSendDiskFull: "Sua mensagem está salva. Libere espaço em disco e envie-a novamente.",
       firstSendRetry: "Sua mensagem está salva. Resolva o erro acima e envie-a novamente.",
       unableToSave: "Não foi possível salvar",
