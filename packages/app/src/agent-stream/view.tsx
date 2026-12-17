@@ -431,16 +431,7 @@ function afterItemsByRow(
  * The turn's leading work can sit in the tail while the text it belongs beneath is still in the
  * head; splitting once per tail keeps the history's memoized work off the live-head flush path.
  */
-export function useArenaChatOrderForTest(
-  arenaChat: boolean,
-  tail: StreamItem[],
-  head: StreamItem[] | undefined,
-  lastTurnOpen: boolean,
-): { tail: StreamItem[]; head: StreamItem[] | undefined } {
-  return useArenaChatOrder(arenaChat, tail, head, lastTurnOpen);
-}
-
-function useArenaChatOrder(
+export function useArenaChatOrder(
   arenaChat: boolean,
   tail: StreamItem[],
   head: StreamItem[] | undefined,

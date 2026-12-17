@@ -4,7 +4,7 @@ import { renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import type { ToolCallDetail } from "@getpaseo/protocol/agent-types";
 import type { StreamItem, ToolCallItem } from "@/types/stream";
-import { useArenaChatOrderForTest } from "./view";
+import { useArenaChatOrder } from "./view";
 
 function user(id: string): StreamItem {
   return { id, kind: "user_message", text: id, timestamp: new Date(0) };
@@ -42,7 +42,7 @@ describe("useArenaChatOrder settled tail", () => {
     // before the pending work (chat-order.test.ts "orderArenaChatHead").
     const tail = [user("u1"), call("read"), thought("r1"), call("ls")];
     const { result, rerender } = renderHook(
-      ({ head }: { head: StreamItem[] }) => useArenaChatOrderForTest(true, tail, head, true),
+      ({ head }: { head: StreamItem[] }) => useArenaChatOrder(true, tail, head, true),
       { initialProps: { head: [text("t1"), call("edit")] } },
     );
     const firstTail = result.current.tail;

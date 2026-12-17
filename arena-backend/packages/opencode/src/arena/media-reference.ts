@@ -26,9 +26,6 @@ const DATA_URL = /^data:([\w.+-]+\/[\w.+-]+);base64,/
 // 3 to 4 days after its upload; a control plane that no longer has one answers `arena_media_missing`,
 // and the request uploads it again.
 const uploaded = new Set<string>()
-// The digests a long-lived process has uploaded. Bounded like `looked`: a digest that falls
-// out is simply uploaded again, so the bound costs one re-upload, never a wrong answer.
-const UPLOADED_LIMIT = 4_096
 // Upstreams that answered the upload route with 404, with when to ask again: a control plane older
 // than the route, or one with no store. Until then their requests carry their media inline, as
 // before, and are sized for that (`request-size.ts`), which is the one case that leaves images out
@@ -326,7 +323,6 @@ async function sendFiles(input: UploadInput, pending: Media[]): Promise<UploadRe
       if (url !== undefined) relayed.set(input.upstream, Date.now() + RELAY_MS)
     }
     uploaded.add(key(input.upstream, item.digest))
-    if (uploaded.size > UPLOADED_LIMIT) uploaded.delete(uploaded.values().next().value!)
     return next()
   }
   await Promise.all(Array.from({ length: Math.min(PARALLEL_UPLOADS, queue.length) }, next))

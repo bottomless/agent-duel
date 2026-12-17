@@ -11,8 +11,6 @@ interface Source {
   cancellation: AbortController;
   subscriptions: Map<string, SubscriptionOwner>;
   operations: Set<RetainedOwner>;
-  /** Whether this source is still counted in `legacySourceCount`; cleared once, at detach start. */
-  legacyCounted: boolean;
 }
 interface DeliveryOwner {
   source: Source;
@@ -70,8 +68,6 @@ const projectionSource = new AsyncLocalStorage<ProjectionOwner>();
 /** Source provenance and lifetimes. Domain producers own snapshots, filters and buffering. */
 export class SessionDelivery {
   private readonly sources = new Map<object, Source>();
-  private legacySourceCount = 0;
-  private readonly demandByFamily = new Map<string, number>();
   private readonly proofs = new WeakMap<object, DeliveryOwner>();
   private readonly defaultSource = {};
   private readonly scope = {};
@@ -112,9 +108,7 @@ export class SessionDelivery {
       cancellation: new AbortController(),
       subscriptions: new Map(),
       operations: new Set(),
-      legacyCounted: !modern,
     });
-    if (!modern) this.legacySourceCount += 1;
   }
 
   get currentSource(): object | undefined {
@@ -140,11 +134,15 @@ export class SessionDelivery {
   }
 
   hasLegacySources(): boolean {
-    return this.legacySourceCount > 0;
+    return [...this.sources.values()].some((source) => source.active && !source.modern);
   }
 
   hasDemand(family: string): boolean {
-    return (this.demandByFamily.get(family) ?? 0) > 0;
+    return [...this.sources.values()].some(
+      (source) =>
+        source.active &&
+        [...source.subscriptions.values()].some((owner) => owner.active && owner.family === family),
+    );
   }
 
   subscriptionIds(source: object, family: string): string[] {
@@ -183,12 +181,6 @@ export class SessionDelivery {
     const source = this.sources.get(socket);
     if (!source) return;
     source.active = false;
-    // Drop the legacy count now, once: callers read it right after starting a detach, and two
-    // concurrent detaches must not drop it twice.
-    if (source.legacyCounted) {
-      source.legacyCounted = false;
-      this.legacySourceCount -= 1;
-    }
     source.cancellation.abort();
     await Promise.all(
       [...source.subscriptions.values(), ...source.operations].map((owner) =>
@@ -322,7 +314,6 @@ export class SessionDelivery {
       },
     };
     source.subscriptions.set(id, owner);
-    this.demandByFamily.set(family, (this.demandByFamily.get(family) ?? 0) + 1);
     return {
       id,
       responseId,
@@ -454,12 +445,6 @@ export class SessionDelivery {
   private releaseOwner(owner: RetainedOwner): Promise<void> {
     if (owner.release) return owner.release;
     owner.active = false;
-    const family = "family" in owner && typeof owner.family === "string" ? owner.family : undefined;
-    if (family !== undefined) {
-      const remaining = (this.demandByFamily.get(family) ?? 0) - 1;
-      if (remaining > 0) this.demandByFamily.set(family, remaining);
-      else this.demandByFamily.delete(family);
-    }
     let resolve!: () => void;
     let reject!: (error: unknown) => void;
     owner.release = new Promise<void>((accept, fail) => {

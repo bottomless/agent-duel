@@ -91,42 +91,8 @@ type LivePartOverlay = {
 }
 
 const liveParts = new Map<string, LivePartOverlay>()
-// The same overlays indexed by owning message and session, so forgetting one message or one
-// session reads its own parts instead of scanning every live part in the process. A message's
-// parts are few; the process's are every part a long battle ever streamed.
-const livePartsByMessage = new Map<string, Set<string>>()
-const livePartsBySession = new Map<string, Set<string>>()
 const discardedMessages = new Map<string, Set<string>>()
 const claimedMessages = new Map<string, Set<string>>()
-
-function indexPart(id: string, overlay: LivePartOverlay) {
-  for (const [index, owner] of [
-    [livePartsByMessage, overlay.messageID],
-    [livePartsBySession, overlay.sessionID],
-  ] as const) {
-    const owned = index.get(owner) ?? new Set<string>()
-    owned.add(id)
-    index.set(owner, owned)
-  }
-}
-
-function unindexPart(id: string, overlay: LivePartOverlay) {
-  for (const [index, owner] of [
-    [livePartsByMessage, overlay.messageID],
-    [livePartsBySession, overlay.sessionID],
-  ] as const) {
-    const owned = index.get(owner)
-    if (!owned) continue
-    owned.delete(id)
-    if (owned.size === 0) index.delete(owner)
-  }
-}
-
-function dropPart(id: string) {
-  const current = liveParts.get(id)
-  if (current) unindexPart(id, current)
-  liveParts.delete(id)
-}
 
 export function rememberPart(input: MessagePart) {
   if (!ArenaRuntime.enabled()) return
@@ -135,11 +101,10 @@ export function rememberPart(input: MessagePart) {
   const state = input.type === "tool" ? (input.state as unknown as Record<string, unknown>) : undefined
   const hasStateMetadata = state ? "metadata" in state : false
   if (!hasMetadata && input.type !== "tool" && !hasStateMetadata) {
-    dropPart(input.id)
+    liveParts.delete(input.id)
     return
   }
-  dropPart(input.id)
-  const overlay: LivePartOverlay = {
+  liveParts.set(input.id, {
     sessionID: input.sessionID,
     messageID: input.messageID,
     type: input.type,
@@ -147,9 +112,7 @@ export function rememberPart(input: MessagePart) {
     ...(hasMetadata ? { metadata: structuredClone(value.metadata) } : {}),
     ...(input.type === "tool" ? { callID: input.callID } : {}),
     ...(hasStateMetadata ? { hasStateMetadata: true, stateMetadata: structuredClone(state?.metadata) } : {}),
-  }
-  liveParts.set(input.id, overlay)
-  indexPart(input.id, overlay)
+  })
 }
 
 export function restorePart<T extends PartIdentity>(input: T): T {
@@ -174,11 +137,11 @@ export function restorePart<T extends PartIdentity>(input: T): T {
 }
 
 export function forgetPart(partID: string) {
-  dropPart(partID)
+  liveParts.delete(partID)
 }
 
 export function forgetMessage(messageID: string) {
-  for (const id of [...(livePartsByMessage.get(messageID) ?? [])]) dropPart(id)
+  for (const [id, item] of liveParts) if (item.messageID === messageID) liveParts.delete(id)
 }
 
 /**
@@ -229,7 +192,7 @@ export function clearDiscardedMessages(sessionID: string) {
 }
 
 export function forgetSession(sessionID: string) {
-  for (const id of [...(livePartsBySession.get(sessionID) ?? [])]) dropPart(id)
+  for (const [id, item] of liveParts) if (item.sessionID === sessionID) liveParts.delete(id)
   discardedMessages.delete(sessionID)
   claimedMessages.delete(sessionID)
 }

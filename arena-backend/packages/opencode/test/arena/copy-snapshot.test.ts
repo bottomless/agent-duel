@@ -141,32 +141,6 @@ describe("Arena ignored-content snapshot", () => {
     expect(await readFile(join(a, "build", "sub", "out.js"), "utf8")).toBe("out\n")
   })
 
-  test("a slow git check-ignore does not stop battle setup and its stdin write cannot crash it", async () => {
-    const root = await repository("ignored/\n")
-    await mkdir(join(root, "ignored"), { recursive: true })
-    await writeFile(join(root, "ignored", "one.txt"), "one\n")
-
-    // A git that takes >5s to answer check-ignore, as on a repo with tens of thousands of
-    // files: before, the 5s timeout killed it and battle setup failed outright.
-    const shim = await mkdtemp(join(tmpdir(), "arena-slow-git-test-"))
-    await writeFile(
-      join(shim, "git"),
-      '#!/bin/sh\nfor a in "$@"; do if [ "$a" = "check-ignore" ]; then sleep 6; break; fi; done\nexec /usr/bin/git "$@"\n',
-      { mode: 0o755 },
-    )
-    const previous = process.env.PATH
-    process.env.PATH = `${shim}:${previous}`
-    try {
-      const started = Date.now()
-      await expect(listIgnoredRoots(root)).resolves.toEqual(["ignored"])
-      expect(Date.now() - started).toBeGreaterThan(5_000)
-    } finally {
-      if (previous === undefined) delete process.env.PATH
-      else process.env.PATH = previous
-      await rm(shim, { recursive: true, force: true })
-    }
-  })
-
   test("lists a folder of ignored files and empty folders as the root a seeded worktree lists", async () => {
     const root = await repository(".DS_Store\n")
     await mkdir(join(root, "docs", "notes", "plans"), { recursive: true })

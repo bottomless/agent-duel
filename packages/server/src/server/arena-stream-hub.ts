@@ -217,9 +217,6 @@ export class ArenaStreamHub {
       this.send(key, entry, subscriber, packet);
       return;
     }
-    // Measured only here: a packet that goes out in flight never waits, so measuring it (as
-    // stringifying every packet upfront did) costs the hot path for nothing. Main measured at
-    // this same point, per queued delivery.
     const bytes = Buffer.byteLength(JSON.stringify(packet));
     if (subscriber.pending.length >= 256 || subscriber.bytes + bytes > 4 * 1024 * 1024) {
       this.reset(key, entry, subscriber, "Arena updates exceeded the receiver buffer");

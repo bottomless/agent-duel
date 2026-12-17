@@ -516,10 +516,6 @@ test("many small token deltas merged into one section drain without overflow, an
   const live = new ArenaLive()
   start(live)
   const frames: Frame[] = []
-  let settled!: (frames: Frame[]) => void
-  const done = new Promise<Frame[]>((resolve) => {
-    settled = resolve
-  })
   const stream = createArenaStream({
     live,
     read: () => Effect.succeed(fixture()),
@@ -586,11 +582,9 @@ test("many small token deltas merged into one section drain without overflow, an
     expect(merged.map((change) => change.text).join("")).toBe(
       "x".repeat(28_500) + "y".repeat(28_500) + "z".repeat(28_500),
     )
-    settled(frames)
   } finally {
     await Effect.runPromise(Fiber.interrupt(running))
   }
-  await done
 })
 
 test("multi-byte text approaching the stream buffer limit fails at the exact 4 MiB wire size", async () => {

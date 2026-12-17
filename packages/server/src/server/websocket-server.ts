@@ -1466,8 +1466,6 @@ export class VoiceAssistantWebSocketServer {
       return null;
     }
 
-    // Serialized once here and shared by every socket in this one fan-out. Not cached across
-    // calls: nothing stops a caller mutating a message object after sending it.
     let payload: string;
     try {
       payload = JSON.stringify(message);
@@ -1476,8 +1474,7 @@ export class VoiceAssistantWebSocketServer {
       return null;
     }
 
-    const bytes = outboundFrameByteLength(payload);
-    return { sockets: writableSockets, payload, bytes };
+    return { sockets: writableSockets, payload, bytes: outboundFrameByteLength(payload) };
   }
 
   private sendHelloResponse(ws: WebSocketLike, session: Session, hello: WSHelloMessage): void {
