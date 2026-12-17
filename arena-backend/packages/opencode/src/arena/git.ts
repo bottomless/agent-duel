@@ -5827,10 +5827,16 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
         `Arena stopped while applying the winning changes, and ${changed} after that. Your workspace was left as it is so nothing is lost, and your work from before the apply is saved in ${safetyRef}. To restore the workspace, or to discard the winning changes, first ${first}.`,
       ),
     )
+  // The message reaches the developer as a toast and on the battle card, so it names the first five
+  // files and counts the rest, as the service's conflict list does. The error's paths stay complete.
+  const listed = (files: readonly string[], ...also: string[]) => {
+    const names = [...files.slice(0, 5), ...also].join(", ")
+    return files.length > 5 ? `${names}, and ${files.length - 5} more` : names
+  }
   // A merge stopped on a conflict cannot be read as a tree, and it is the developer's to finish.
   const unmerged = yield* conflictPaths(git, root)
   if (unmerged.length > 0) {
-    return yield* refuse(unmerged, `a merge left conflicts in ${unmerged.join(", ")}`, "finish or abort that merge")
+    return yield* refuse(unmerged, `a merge left conflicts in ${listed(unmerged)}`, "finish or abort that merge")
   }
 
   // The paths the apply wrote, read as the apply verifies its own write: a path the winner's
@@ -5875,7 +5881,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     )
     .sort()
   if (kept.length > 0 || moved.length > 0) {
-    const changed = [...kept, ...moved.map((name) => (name === "HEAD" ? name : `the branch ${name}`))].join(", ")
+    const changed = listed(kept, ...moved.map((name) => (name === "HEAD" ? name : `the branch ${name}`)))
     return yield* refuse(kept, `${changed} changed`, "put those back as they were before the apply")
   }
 

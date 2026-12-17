@@ -6094,4 +6094,21 @@ describe("ArenaGit restore of a cut-off apply by its record", () => {
       expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
     }),
   )
+
+  // The refusal reaches the developer as a toast and on the battle card, so a long list is cut short.
+  it.live("names the first five files and counts the rest", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply()
+      yield* promote
+      const files = ["c1", "c2", "c3", "c4", "c5", "c6"]
+      yield* sh(
+        root,
+        `git switch -q -c side && for f in ${files.join(" ")}; do echo side > $f; done && git add ${files.join(" ")} && git commit -q -m side && git switch -q ${branch} && for f in ${files.join(" ")}; do echo mine > $f; done && git add ${files.join(" ")} && git commit -q -m mine && git merge -q side`,
+      )
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain("a merge left conflicts in c1, c2, c3, c4, c5, and 1 more after that")
+      expect((refused as PublicEditsAtRiskError).paths).toEqual(files)
+    }),
+  )
 })
