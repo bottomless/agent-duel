@@ -1,10 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
-import type { AttachmentMetadata } from "@/attachments/types";
+import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
 import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import {
   readRewoundMessage,
   restoreRewoundMessageIfEmpty,
+  rewindKeepingMessage,
   rewoundComposerAttachments,
 } from "./composer-restore";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
@@ -37,14 +38,17 @@ describe("restoreRewoundMessageIfEmpty", () => {
 
   test("restores the rewound message with its attachments when the composer is empty", () => {
     expect(
-      restoreRewoundMessageIfEmpty({ current: { text: "", attachments: [] }, rewound }),
+      restoreRewoundMessageIfEmpty({
+        current: { text: "", attachments: [], workspaceAttachments: [] },
+        rewound,
+      }),
     ).toEqual(rewound);
   });
 
   test("leaves a typed draft alone", () => {
     expect(
       restoreRewoundMessageIfEmpty({
-        current: { text: "keep this draft", attachments: [] },
+        current: { text: "keep this draft", attachments: [], workspaceAttachments: [] },
         rewound,
       }),
     ).toBeNull();
@@ -53,10 +57,67 @@ describe("restoreRewoundMessageIfEmpty", () => {
   test("leaves a draft that holds only attachments alone", () => {
     expect(
       restoreRewoundMessageIfEmpty({
-        current: { text: "", attachments: [{ kind: "image", metadata: image({ id: "other" }) }] },
+        current: {
+          text: "",
+          attachments: [{ kind: "image", metadata: image({ id: "other" }) }],
+          workspaceAttachments: [],
+        },
         rewound,
       }),
     ).toBeNull();
+  });
+
+  test("leaves a draft that holds only a PR comment alone", () => {
+    const pullRequestComment: WorkspaceComposerAttachment = {
+      kind: "github.pull_request_comment",
+      id: "comment-1",
+      title: "Comment",
+      text: "Please check this.",
+    };
+    expect(
+      restoreRewoundMessageIfEmpty({
+        current: { text: "", attachments: [], workspaceAttachments: [pullRequestComment] },
+        rewound,
+      }),
+    ).toBeNull();
+  });
+});
+
+describe("rewindKeepingMessage", () => {
+  function readMessage() {
+    return { message: { text: "resend me", attachments: [] }, release: vi.fn() };
+  }
+
+  test("keeps the message for the composer when the refresh fails after the rewind", async () => {
+    const read = readMessage();
+    const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    await expect(
+      rewindKeepingMessage({
+        composer: { read: async () => read },
+        rewind: async () => undefined,
+        refresh: async () => {
+          throw new Error("Timeline fetch failed");
+        },
+      }),
+    ).resolves.toBe(read);
+    expect(read.release).not.toHaveBeenCalled();
+    warning.mockRestore();
+  });
+
+  test("releases the message when the rewind itself fails", async () => {
+    const read = readMessage();
+    const refresh = vi.fn(async () => undefined);
+    await expect(
+      rewindKeepingMessage({
+        composer: { read: async () => read },
+        rewind: async () => {
+          throw new Error("Agent rewind failed");
+        },
+        refresh,
+      }),
+    ).rejects.toThrow("Agent rewind failed");
+    expect(read.release).toHaveBeenCalledTimes(1);
+    expect(refresh).not.toHaveBeenCalled();
   });
 });
 

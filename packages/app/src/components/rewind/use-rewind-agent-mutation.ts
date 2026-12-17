@@ -5,7 +5,11 @@ import { useMutation } from "@tanstack/react-query";
 import { useToast } from "@/contexts/toast-context";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { RewindMode } from "./use-rewind-capabilities";
-import { readRewoundMessage, useRewindComposerRestore } from "./composer-restore";
+import {
+  readRewoundMessage,
+  rewindKeepingMessage,
+  useRewindComposerRestore,
+} from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
@@ -35,37 +39,38 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
   const composerRestore = useRewindComposerRestore();
   const { isPending, mutateAsync } = useMutation({
     mutationFn: async ({ mode, rewoundText }: RewindAgentInput) => {
-      if (!input.client || !input.agentId || !input.messageId) {
+      const { client, agentId, messageId, serverId } = input;
+      if (!client || !agentId || !messageId) {
         throw new Error(t("common.errors.daemonClientUnavailable"));
       }
-      // Read before the rewind, which removes the message and the history its images are read from.
-      const rewound =
-        composerRestore && shouldRestoreComposerForRewindMode(mode)
-          ? await readRewoundMessage({
-              text: rewoundText,
-              images: input.images ?? [],
-              attachments: input.attachments ?? [],
-            })
-          : null;
-      try {
-        await input.client.rewindAgent(input.agentId, input.messageId, mode);
-        if (mode !== "files") {
-          const cursor = input.serverId
-            ? useSessionStore
-                .getState()
-                .sessions[input.serverId]?.agentTimelineCursor.get(input.agentId)
-            : undefined;
-          if (!input.serverId) throw new Error(t("common.errors.daemonClientUnavailable"));
-          await getHostRuntimeStore().fetchAgentTimeline(input.serverId, input.agentId, {
-            ...planTimelineTailFetch(),
-            ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
-          });
-        }
-      } catch (error) {
-        rewound?.release();
-        throw error;
-      }
-      return rewound;
+      const refreshes = mode !== "files";
+      if (refreshes && !serverId) throw new Error(t("common.errors.daemonClientUnavailable"));
+      return rewindKeepingMessage({
+        composer:
+          composerRestore && shouldRestoreComposerForRewindMode(mode)
+            ? {
+                read: () =>
+                  readRewoundMessage({
+                    text: rewoundText,
+                    images: input.images ?? [],
+                    attachments: input.attachments ?? [],
+                  }),
+              }
+            : null,
+        rewind: () => client.rewindAgent(agentId, messageId, mode),
+        refresh:
+          refreshes && serverId
+            ? async () => {
+                const cursor = useSessionStore
+                  .getState()
+                  .sessions[serverId]?.agentTimelineCursor.get(agentId);
+                await getHostRuntimeStore().fetchAgentTimeline(serverId, agentId, {
+                  ...planTimelineTailFetch(),
+                  ...(cursor ? { cursor: { epoch: cursor.epoch, seq: cursor.endSeq } } : {}),
+                });
+              }
+            : null,
+      });
     },
     onSuccess: (rewound) => {
       if (!rewound) return;

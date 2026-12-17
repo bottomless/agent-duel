@@ -1,6 +1,10 @@
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { storeAttachmentLocally } from "@/attachments/service";
-import type { AttachmentMetadata, UserComposerAttachment } from "@/attachments/types";
+import type {
+  AttachmentMetadata,
+  UserComposerAttachment,
+  WorkspaceComposerAttachment,
+} from "@/attachments/types";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
@@ -9,6 +13,13 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 export interface RewoundMessage {
   text: string;
   attachments: UserComposerAttachment[];
+}
+
+/** The composer's typed text, its own attachments, and the workspace's (PR context, review). */
+interface ComposerDraft {
+  text: string;
+  attachments: readonly UserComposerAttachment[];
+  workspaceAttachments: readonly WorkspaceComposerAttachment[];
 }
 
 interface RewindComposerRestoreContextValue {
@@ -21,6 +32,7 @@ interface RewindComposerRestoreProviderProps {
   setText: (text: string) => void;
   flushText: () => void;
   attachments: readonly UserComposerAttachment[];
+  workspaceAttachments: readonly WorkspaceComposerAttachment[];
   setAttachments: (attachments: UserComposerAttachment[]) => void;
   onRewindComplete: () => void;
   children: ReactNode;
@@ -101,13 +113,46 @@ export async function readRewoundMessage(
   };
 }
 
+function holdsDraft({ text, attachments, workspaceAttachments }: ComposerDraft): boolean {
+  return text.length > 0 || attachments.length > 0 || workspaceAttachments.length > 0;
+}
+
 /** Only an empty composer takes the message back, so a draft is never mixed with it. */
 export function restoreRewoundMessageIfEmpty(input: {
-  current: { text: string; attachments: readonly UserComposerAttachment[] };
+  current: ComposerDraft;
   rewound: RewoundMessage;
 }): RewoundMessage | null {
-  const { text, attachments } = input.current;
-  return text.length > 0 || attachments.length > 0 ? null : input.rewound;
+  return holdsDraft(input.current) ? null : input.rewound;
+}
+
+/**
+ * Rewinds without losing the message. Only a failed rewind releases it. Once the rewind is done the
+ * message is gone from the chat, so a failed refresh after it still leaves the message for the
+ * composer.
+ */
+export async function rewindKeepingMessage<Rewound extends { release: () => void }>(steps: {
+  /** Null when this rewind leaves the composer alone. */
+  composer: { read: () => Promise<Rewound> } | null;
+  rewind: () => Promise<unknown>;
+  /** Null when this rewind leaves the conversation alone. */
+  refresh: (() => Promise<unknown>) | null;
+}): Promise<Rewound | null> {
+  const { composer } = steps;
+  // Read before the rewind, which removes the message and the history its images are read from.
+  const rewound = composer ? await composer.read() : null;
+  try {
+    await steps.rewind();
+  } catch (error) {
+    rewound?.release();
+    throw error;
+  }
+  try {
+    await steps.refresh?.();
+  } catch (error) {
+    // The daemon's replacement event refetches the timeline too.
+    console.warn("[rewind] Timeline refresh after the rewind failed", { error });
+  }
+  return rewound;
 }
 
 export function RewindComposerRestoreProvider({
@@ -115,6 +160,7 @@ export function RewindComposerRestoreProvider({
   setText,
   flushText,
   attachments,
+  workspaceAttachments,
   setAttachments,
   onRewindComplete,
   children,
@@ -123,7 +169,7 @@ export function RewindComposerRestoreProvider({
   const completeRewind = useStableEvent((rewound: RewoundMessage) => {
     flushText();
     const restored = restoreRewoundMessageIfEmpty({
-      current: { text: textSource.getSnapshot(), attachments },
+      current: { text: textSource.getSnapshot(), attachments, workspaceAttachments },
       rewound,
     });
     if (restored) {
