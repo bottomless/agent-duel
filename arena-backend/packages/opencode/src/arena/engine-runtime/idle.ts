@@ -1,4 +1,5 @@
 import { Effect } from "effect"
+import { makeParser } from "effect/encoding/Sse"
 import type { SessionMessage } from "@opencode/core/session/message"
 import { ArenaResponseRecovery } from "../response-recovery"
 
@@ -7,8 +8,8 @@ type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Resp
 /** A main model request's session and the root session of its run. */
 export type MainSession = { readonly sessionID: string; readonly rootSessionID: string }
 
-// Core's provider fetch (`AISDK.providerFetch`) fails a request with these messages when its
-// header or SSE chunk deadline passes. Heartbeat comments do not move either deadline.
+// `streamDeadline` and `idleBudgetFetch` fail a request with these messages when the SSE chunk or
+// header deadline passes. Heartbeat comments do not move either deadline.
 const STREAM_TIMEOUT_MESSAGE = "SSE read timed out"
 const HEADER_TIMEOUT_MESSAGE = "Response headers timed out"
 
@@ -175,19 +176,100 @@ function finishReader() {
 }
 
 /**
- * Bounds the wait for response headers and counts the timeouts of main model requests (the ones
- * `mainSession` returns a session for) against separate pre-header and mid-stream recovery
- * budgets. Title and compaction requests get the deadline but neither count nor end a recovery.
- * Exhausting either budget fails with `HEADER_TIMEOUT_EXHAUSTED` or `IDLE_EXHAUSTED`, which the
- * retry hook does not retry.
+ * Fails a streamed SSE response with `SSE read timed out`, and aborts its request, once no event has
+ * arrived for `ms`. Only parsed events move the deadline: chunks that carry only OpenRouter
+ * `reasoning_details` keep a long thought alive, and keep-alive comments do not, so a stalled model
+ * still times out. OpenCode 2.6 moved request deadlines into the AI package's executor, whose chunk
+ * deadline moves on any bytes, comments included, so Arena's requests turn it off and keep this one.
+ */
+export function streamDeadline(send: Fetch, ms: number): Fetch {
+  return async (input, init) => {
+    const chunks = new AbortController()
+    const signal = init?.signal ? AbortSignal.any([init.signal, chunks.signal]) : chunks.signal
+    const res = await send(input, { ...init, signal })
+    if (ms <= 0 || !res.body || !res.headers.get("content-type")?.includes("text/event-stream")) return res
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let deadline: number | undefined
+    const parser = makeParser((event) => {
+      if (event._tag === "Event") deadline = Date.now() + ms
+    })
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const expires = deadline ?? Date.now() + ms
+        deadline = expires
+        const part = await new Promise<Awaited<ReturnType<typeof reader.read>>>((resolve, reject) => {
+          const id = setTimeout(
+            () => {
+              const error = new Error(STREAM_TIMEOUT_MESSAGE)
+              chunks.abort(error)
+              void reader.cancel(error)
+              reject(error)
+            },
+            Math.max(0, expires - Date.now()),
+          )
+          reader.read().then(
+            (part) => {
+              clearTimeout(id)
+              resolve(part)
+            },
+            (error: unknown) => {
+              clearTimeout(id)
+              reject(error)
+            },
+          )
+        })
+        if (part.done) {
+          controller.close()
+          return
+        }
+        parser.feed(decoder.decode(part.value, { stream: true }))
+        controller.enqueue(part.value)
+      },
+      async cancel(reason) {
+        chunks.abort(reason)
+        await reader.cancel(reason)
+      },
+    })
+    return new Response(body, { headers: new Headers(res.headers), status: res.status, statusText: res.statusText })
+  }
+}
+
+/**
+ * Fails a request with `Response headers timed out`, and aborts it, when no response headers arrive within `ms`.
+ */
+export function headerDeadline(send: Fetch, ms: number): Fetch {
+  if (ms <= 0) return send
+  return async (input, init) => {
+    const headers = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const deadline = new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        // Rejected before the abort, which can make `send` reject first with an interruption of its own.
+        const error = new Error(HEADER_TIMEOUT_MESSAGE)
+        reject(error)
+        headers.abort(error)
+      }, ms)
+    })
+    const signal = init?.signal ? AbortSignal.any([init.signal, headers.signal]) : headers.signal
+    return Promise.race([send(input, { ...init, signal }), deadline]).finally(() => clearTimeout(timer))
+  }
+}
+
+/**
+ * Counts the timeouts of main model requests (the ones `mainSession` returns a session for) against separate
+ * pre-header and mid-stream recovery budgets. Title and compaction requests neither count nor end a recovery.
+ * Exhausting either budget fails with `HEADER_TIMEOUT_EXHAUSTED` or `IDLE_EXHAUSTED`, which the retry hook does not
+ * retry.
  *
- * The header deadline lives here, not in Core's provider fetch: Core aborts with "Response headers
- * timed out", but its HTTP hook middleware turns that abort into an interruption ("All fibers
- * interrupted without error"), which hides the timeout.
+ * The deadlines themselves (`headerDeadline`, `streamDeadline`) sit in Arena's transport, under the HTTP hooks, so the
+ * proxy sees which one aborted a request. This count wraps the SDK's fetch instead: a timeout reaches it as the
+ * executor's transport failure, and an exhausted budget fails the request with its own message, not one the executor
+ * reports as a lost connection.
  */
 export function idleBudgetFetch(
   send: Fetch,
-  options: { readonly mainSession: (headers: Headers) => MainSession | undefined; readonly headerTimeoutMs: number },
+  options: { readonly mainSession: (headers: Headers) => MainSession | undefined },
 ): Fetch {
   return async (input, init) => {
     const main = options.mainSession(
@@ -195,22 +277,9 @@ export function idleBudgetFetch(
     )
     if (main) roots.set(main.sessionID, main.rootSessionID)
     const sessionID = main?.sessionID
-    const failBeforeHeaders = (error: unknown) => (sessionID ? headerTimedOut(sessionID, error) : error)
-    const headers = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const deadline = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        const error = new Error(HEADER_TIMEOUT_MESSAGE)
-        headers.abort(error)
-        reject(error)
-      }, options.headerTimeoutMs)
+    const response = await send(input, init).catch((error: unknown) => {
+      throw sessionID ? headerTimedOut(sessionID, error) : error
     })
-    const signal = init?.signal ? AbortSignal.any([init.signal, headers.signal]) : headers.signal
-    const response = await Promise.race([send(input, { ...init, signal }), deadline])
-      .catch((error: unknown) => {
-        throw failBeforeHeaders(error)
-      })
-      .finally(() => clearTimeout(timer))
     // An error answer (offline, 5xx) neither counts nor ends either sequence.
     if (!sessionID || !response.ok) return response
     headerTimeouts.delete(sessionID)

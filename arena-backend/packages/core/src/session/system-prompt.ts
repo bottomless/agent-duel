@@ -2,6 +2,16 @@ export * as SessionSystemPrompt from "./system-prompt.js"
 
 import PROMPT from "./runner/prompt/system.txt"
 
+export const PARALLEL_TOOLS_LINE =
+  "- Run independent tool calls in parallel. They run at the same time, so they can't depend on each other."
+
+export const CODEMODE_PARALLEL_LINE = [
+  "- In Code Mode, every call is a full model turn, so don't spend one on a single read, search, or shell command. Batch everything a decision needs into one script: run independent calls concurrently with `Promise.allSettled` (one failure won't cancel the rest), and run dependent steps sequentially in the same script. Start a new call only when the next step depends on inspecting the result first:",
+  "  ```js",
+  "  const [first, second] = await Promise.allSettled([readOneThing(), searchAnother()])",
+  "  ```",
+].join("\n")
+
 export function make(tools: string[]) {
   return render(PROMPT, tools)
 }
@@ -24,5 +34,8 @@ export function render(prompt: string, tools: string[]) {
       "- Use the edit tool for targeted changes to existing text files. It replaces the exact text in `oldString` with `newString`, and the values must differ. By default, `oldString` must occur exactly once. If it occurs multiple times, include more surrounding context to make it unique or set `replaceAll` to true to replace every occurrence.",
     )
   }
+  // Agent Duel vendor patch: no question-tool line. It has the model ask through `question` even at the end of a turn,
+  // so one side of a battle could end on an open question while the other answers in text. The tool's own description
+  // still says when to use it.
   return prompt.replace("${OPENCODE_TOOL_GUIDANCE}", instructions.join("\n"))
 }

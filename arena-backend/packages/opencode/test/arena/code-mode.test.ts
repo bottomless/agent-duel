@@ -59,10 +59,14 @@ const removed = [
   { name: "pause", namespace: "automation", path: "tools.automation.pause" },
   { name: "resume", namespace: "automation", path: "tools.automation.resume" },
   { name: "delete", namespace: "automation", path: "tools.automation.delete" },
+  { name: "update", namespace: "automation", path: "tools.automation.update" },
   { name: "list_mcp_events", namespace: "opencode", path: "tools.opencode.list_mcp_events" },
   { name: "search", namespace: "opencode.session", path: "tools.opencode.session.search" },
   { name: "read", namespace: "opencode.session", path: "tools.opencode.session.read" },
   { name: "interrupt", namespace: "opencode.session", path: "tools.opencode.session.interrupt" },
+  // OpenCode 2.6 offers these for every session on the machine, and `prompt` can steer any session ID.
+  { name: "create", namespace: "opencode.session", path: "tools.opencode.session.create" },
+  { name: "prompt", namespace: "opencode.session", path: "tools.opencode.session.prompt" },
 ]
 const opencodeRetained = ["list_mcp_resources", "read_mcp_resource", "resource"]
 const roots = ["a", "b", "off"]
@@ -190,7 +194,7 @@ describe("Arena Code Mode policy", () => {
           expect(ids).not.toContain(tool.namespace ? `${tool.namespace.replaceAll(".", "_")}_${tool.name}` : tool.name)
         const catalog = (yield* h.registry.snapshot()).codeModeCatalog!
         const paths = codeModeListings(catalog).map((item) => item.path)
-        const prompt = CodeModeInstructions.render(CodeModeCatalog.summarize(catalog))
+        const prompt = CodeModeInstructions.render(CodeModeCatalog.build(catalog))
         for (const tool of removed) {
           expect(paths).not.toContain(tool.path)
           expect(prompt).not.toContain(tool.path)
@@ -214,7 +218,7 @@ describe("Arena Code Mode policy", () => {
         expect((yield* h.registry.list()).map((item) => item.id)).not.toContain(`opencode_${tool}`)
         const snapshot = yield* h.registry.snapshot()
         const catalog = snapshot.codeModeCatalog!
-        const prompt = CodeModeInstructions.render(CodeModeCatalog.summarize(catalog))
+        const prompt = CodeModeInstructions.render(CodeModeCatalog.build(catalog))
         expect(codeModeListings(catalog).map((item) => item.path)).not.toContain(codeModePath(tool))
         expect(prompt).not.toContain(codeModePath(tool))
         expect(prompt).not.toContain("working with sessions and worktrees")

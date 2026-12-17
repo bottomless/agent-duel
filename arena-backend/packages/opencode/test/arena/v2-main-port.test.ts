@@ -1,12 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
 import { Context, Effect, Exit, Layer, Scope, Stream } from "effect"
 import { FetchHttpClient, HttpClient, HttpServer } from "effect/http"
-import { LanguageModel, Message } from "@opencode/ai"
+import { Message } from "@opencode/ai"
+import { languageModel } from "../../../ai/test/lib/model"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { AIHttpClient, aiHttpClient } from "@opencode/core/effect/app-node-platform"
 import { createRoutes } from "@opencode/server/routes"
 import { SessionRunnerModel } from "@opencode/core/session/runner/model"
-import { MAX_STEPS_PROMPT } from "@opencode/core/session/runner/max-steps"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { contestantModel } from "@/arena/engine-runtime/models"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
@@ -82,7 +82,7 @@ async function runner(
     // In-process Core and SQLite: no HTTP listener, daemon, or model service.
     // Native in-memory transport fixture: installation of a provider package is outside this
     // runner test. The request hooks, overflow classifier, checkpoint and retry are Core's.
-    const model = LanguageModel.make({
+    const model = languageModel({
       id: "contestant",
       provider: "arena",
       api: ChatCompletions.with({ baseURL: "http://test.invalid/v1" }),
@@ -458,8 +458,8 @@ test("only the exact neutral 413 is converted and history eligibility stops at a
       next,
     ]),
   ).toBe(true)
-  // Core adds its step-limit instruction as an assistant message without an ID.
-  expect(canCompactHistory([next, Message.assistant(MAX_STEPS_PROMPT)])).toBe(false)
+  // Core adds its step-limit instruction as an assistant message without an ID (`MAX_STEPS_PROMPT` in its runner).
+  expect(canCompactHistory([next, Message.assistant("This is your last step: tools won't run.")])).toBe(false)
   // The stored history counts a settled reply the request left out, but not one older than the checkpoint.
   expect(repliedSinceCheckpoint([{ type: "user" }, { type: "assistant", finish: "error" }, { type: "user" }])).toBe(
     true,

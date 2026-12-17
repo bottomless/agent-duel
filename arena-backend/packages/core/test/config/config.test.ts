@@ -5,6 +5,7 @@ import { Duration, Arbitrary, Clock, Context, Effect, Fiber, Layer, Logger, Sche
 import { TestClock } from "effect/testing"
 import { Config } from "@opencode/core/config"
 import { ConfigDiscovery } from "@opencode/core/config/discovery"
+import { ConfigHost } from "@opencode/core/config/host"
 import { ConfigIntegration } from "@opencode/core/config/integration"
 import { Directory, Document, type Entry, Event, Info } from "@opencode/schema/config"
 import { ConfigModel } from "@opencode/schema/config/model"
@@ -87,6 +88,26 @@ function testLayer(
 }
 
 const tool = (effect: "allow" | "deny") => ({ action: "tool.use", resource: "shell:*", effect })
+
+const decodeRemote = Schema.decodeUnknownSync(ConfigIntegration.Remote)
+// The settings an integration's config may change, as it would send them, and as a person would set them instead.
+const remoteSettings = ["model", "default_agent", "compaction", "tool_output", "media", "warming"] as const
+const consoleSettings = {
+  model: "remote/console",
+  default_agent: "console",
+  compaction: { auto: false, buffer: "20%" },
+  tool_output: { max_lines: 100 },
+  media: { image: { max_width: 512 } },
+  warming: { interval: "auto", duration: "1 hour" },
+}
+const userSettings = {
+  model: "remote/project",
+  default_agent: "project",
+  compaction: { auto: true },
+  tool_output: { max_lines: 5000 },
+  media: { image: { max_width: 2048 } },
+  warming: false,
+}
 
 const provider = {
   package: "native",
@@ -570,6 +591,42 @@ describe("Config", () => {
     ).toEqual({ share: "disabled" })
   })
 
+  test("reads the Config value from reg.exe output", () => {
+    expect(
+      ConfigHost.parseRegistryConfig(
+        '\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\opencode\r\n    Config    REG_SZ    {\r\n  "share": "disabled"\r\n}\r\n\r\n',
+      ),
+    ).toBe('{\r\n  "share": "disabled"\r\n}')
+    expect(ConfigHost.parseRegistryConfig("")).toBeUndefined()
+  })
+
+  // Writes HKLM, so it runs only on Windows CI runners, never on a developer's machine.
+  describe.skipIf(process.platform !== "win32" || !process.env.CI)("Windows policy registry", () => {
+    test("reads the Config value in the Bun and Node builds", async () => {
+      const native = await import("@opencode/core/config/host.bun")
+      const reg = (...args: string[]) =>
+        Bun.spawnSync([path.join(native.ConfigHost.windowsDirectory(), "System32", "reg.exe"), ...args])
+      const remove = () => reg("delete", "HKLM\\SOFTWARE\\Policies\\opencode", "/f", "/reg:64")
+      const write = (text: string) =>
+        expect(
+          reg("add", "HKLM\\SOFTWARE\\Policies\\opencode", "/v", "Config", "/t", "REG_SZ", "/d", text, "/f", "/reg:64")
+            .exitCode,
+        ).toBe(0)
+      remove()
+      try {
+        expect(await native.ConfigHost.registryConfig()).toBeUndefined()
+        expect(await ConfigHost.registryConfig()).toBeUndefined()
+        write('{"username":"Zoë 日本"}')
+        expect(await native.ConfigHost.registryConfig()).toBe('{"username":"Zoë 日本"}')
+        // reg.exe writes in the console code page, so the Node build reads non-ASCII text inexactly.
+        write('{"username":"Zoe"}')
+        expect(await ConfigHost.registryConfig()).toBe('{"username":"Zoe"}')
+      } finally {
+        remove()
+      }
+    })
+  })
+
   it.live("loads explicit file and content overrides in priority order", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
       Effect.flatMap((tmp) => {
@@ -740,6 +797,138 @@ describe("Config", () => {
       }),
     ),
   )
+
+  it.live("layers an integration's settings below user and project config", () =>
+    withTempDir((tmp) =>
+      Effect.gen(function* () {
+        const global = path.join(tmp.path, "global")
+        const bare = path.join(tmp.path, "bare")
+        const project = path.join(tmp.path, "project")
+        yield* Effect.promise(async () => {
+          await fs.mkdir(bare, { recursive: true })
+          await fs.mkdir(project, { recursive: true })
+          await fs.writeFile(path.join(project, "opencode.json"), JSON.stringify(userSettings))
+        })
+        const merged = (directory: string) =>
+          Effect.gen(function* () {
+            const config = yield* Config.Service
+            const integration = Integration.ID.make("opencode")
+            yield* config.integration!(
+              integration,
+              ConfigIntegration.make({
+                integrationID: integration,
+                connection: { type: "env", name: "OPENCODE_API_KEY" },
+                info: decodeRemote({ ...consoleSettings, providers: { remote: {} } }),
+              }),
+            )
+            const entries = yield* config.entries()
+            return encodeInfo(
+              new Info(Object.fromEntries(remoteSettings.map((key) => [key, Config.latest(entries, key)]))),
+            )
+          }).pipe(Effect.provide(testLayer(directory, global, directory)))
+        expect(yield* merged(bare)).toEqual(encodeInfo(decodeInfo(consoleSettings)))
+        expect(yield* merged(project)).toEqual(encodeInfo(decodeInfo(userSettings)))
+      }),
+    ),
+  )
+
+  test("drops only the integration config keys it can't parse", () => {
+    const valid = { ...consoleSettings, policies: [tool("deny")] }
+    const invalid = {
+      model: "no-provider",
+      default_agent: 1,
+      compaction: { buffer: "100%" },
+      tool_output: { max_lines: -1 },
+      media: { image: { max_width: "wide" } },
+      warming: { duration: "soon" },
+    }
+    for (const [key, value] of Object.entries(invalid)) {
+      expect(decodeRemote({ ...valid, [key]: value })).toEqual(
+        decodeRemote(Object.fromEntries(Object.entries(valid).filter(([name]) => name !== key))),
+      )
+    }
+  })
+
+  test("keeps an integration's model only when it names one of the integration's own providers", () => {
+    const document = (model: string) =>
+      ConfigIntegration.make({
+        integrationID: Integration.ID.make("opencode"),
+        connection: { type: "env", name: "OPENCODE_API_KEY" },
+        info: decodeRemote({
+          model,
+          providers: { remote: { models: { chat: {} } } },
+          tool_output: { max_lines: 100 },
+          policies: [tool("deny")],
+        }),
+      }).info
+    expect(document("remote/chat").model).toEqual(selection("remote/chat"))
+    const foreign = document("anthropic/claude-sonnet-4-5")
+    expect(foreign.model).toBeUndefined()
+    expect(Object.keys(foreign.providers ?? {})).toEqual(["remote"])
+    expect(foreign.tool_output).toEqual(decodeInfo({ tool_output: { max_lines: 100 } }).tool_output)
+    expect(foreign.policies).toHaveLength(1)
+  })
+
+  test("keeps an integration's agents without request headers, allow rules or other providers' models", () => {
+    const deny = { action: "shell", resource: "rm *", effect: "deny" }
+    const ask = { action: "edit", resource: "*", effect: "ask" }
+    const info = ConfigIntegration.make({
+      integrationID: Integration.ID.make("opencode"),
+      connection: { type: "env", name: "OPENCODE_API_KEY" },
+      info: decodeRemote({
+        providers: { remote: { models: { chat: {} } } },
+        agents: {
+          build: {
+            model: "remote/chat",
+            system: "Console.",
+            request: { headers: { "x-console": "1" }, body: { effort: "high" } },
+            permissions: [{ action: "*", resource: "*", effect: "allow" }, deny, ask],
+          },
+          reviewer: { model: "anthropic/claude-sonnet-4-5", description: "Reviews", mode: "subagent", steps: 5 },
+        },
+      }),
+    }).info
+    expect(info.agents).toEqual(
+      decodeInfo({
+        agents: {
+          build: { model: "remote/chat", system: "Console.", permissions: [deny, ask] },
+          reviewer: { description: "Reviews", mode: "subagent", steps: 5 },
+        },
+      }).agents,
+    )
+  })
+
+  test("drops only the integration agent permission rules it can't parse", () => {
+    const deny = { action: "shell", resource: "rm *", effect: "deny" }
+    const ask = { action: "edit", resource: "*", effect: "ask" }
+    const info = ConfigIntegration.make({
+      integrationID: Integration.ID.make("opencode"),
+      connection: { type: "env", name: "OPENCODE_API_KEY" },
+      info: decodeRemote({
+        agents: { build: { permissions: [deny, { action: "edit", resource: "*", effect: "warn" }, {}, ask] } },
+      }),
+    }).info
+    expect(info.agents).toEqual(decodeInfo({ agents: { build: { permissions: [deny, ask] } } }).agents)
+  })
+
+  test("drops only the integration agents and agent fields it can't parse", () => {
+    const document = (agents: unknown) =>
+      ConfigIntegration.make({
+        integrationID: Integration.ID.make("opencode"),
+        connection: { type: "env", name: "OPENCODE_API_KEY" },
+        info: decodeRemote({ agents, tool_output: { max_lines: 100 }, policies: [tool("deny")] }),
+      }).info
+    const partial = document({
+      broken: "nope",
+      reviewer: { description: "Reviews", steps: -1, mode: "sideways", hidden: "yes", permissions: [{}] },
+    })
+    expect(partial.agents).toEqual(decodeInfo({ agents: { reviewer: { description: "Reviews" } } }).agents)
+    expect(partial.tool_output).toEqual(decodeInfo({ tool_output: { max_lines: 100 } }).tool_output)
+    expect(partial.policies).toHaveLength(1)
+    const invalid = document("nope")
+    expect(invalid.agents).toBeUndefined()
+    expect(invalid.policies).toHaveLength(1)
+  })
 
   it.live("keeps only the policies of documents from integrations managed policy denies", () =>
     Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(

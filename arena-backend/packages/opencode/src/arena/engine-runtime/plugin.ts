@@ -62,6 +62,8 @@ import {
   idleRecoveryNote,
   idleTimeout,
   resetIdleBudget,
+  streamDeadline,
+  headerDeadline,
 } from "./idle"
 import { ARENA_OFFLINE_MESSAGE } from "../../session/retry"
 import { ArenaShellLedger } from "./shell-ledger"
@@ -236,12 +238,28 @@ const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUp
 const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
 
 function install(context: Context, options: InstalledOptions) {
+  // Arena's transport: the credential-bearing proxy under Arena's own deadlines. The SSE chunk deadline moves only on
+  // parsed events, so heartbeat comments cannot hide a stalled model. Both sit right above the proxy, so its telemetry
+  // sees which deadline ended a request; `idleBudgetFetch` counts them against the recovery budgets.
+  const transport = headerDeadline(
+    streamDeadline(options.contestantFetch, options.modelIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS),
+    options.modelIdleTimeoutMs ?? MODEL_HEADER_TIMEOUT_MS,
+  )
   return Effect.gen(function* () {
+    // Since OpenCode 2.6 an SDK request goes out through its call's executor: the HTTP hooks, then the provider's
+    // transport. Registering Arena's here makes every Arena request reach the network through the proxy.
+    yield* Effect.acquireRelease(
+      Effect.sync(() =>
+        AISDK.registerTransport(String(PROVIDER_ID), Object.assign(transport, { preconnect: fetch.preconnect })),
+      ),
+      (release) => Effect.sync(release),
+    )
     // Arena owns session locations and worktree lifecycle, including with Battle off.
     yield* context.tool.transform((editor) => {
       editor.namespace({ name: "opencode", description: "Tools for reading MCP resources." })
       // Keyed by namespace and name. Every `opencode.session` tool goes: since OpenCode 2.4 it holds rename and move,
-      // and behind flags search, read and interrupt, which could reach the other side's session. MCP events only
+      // and behind flags search, read and interrupt, which could reach the other side's session; since 2.6 also
+      // `create` and `prompt`, which reach any session on the machine. MCP events only
       // feed automations, which Agent Duel leaves off. Image and video generation, and `classify` (OpenCode 2.5),
       // run on whatever image, video or decision model the user's own OpenCode sign-ins or API keys offer, billed to
       // them and outside the Arena proxy, so none is a contestant tool. `cd` and the
@@ -287,8 +305,12 @@ function install(context: Context, options: InstalledOptions) {
     // tool blocks above stay.
     yield* context.provider.transform((editor) => {
       for (const record of editor.list()) if (record.provider.id !== PROVIDER_ID) editor.remove(record.provider.id)
-      if (editor.get(String(PROVIDER_ID))) return
-      editor.add({ info: ArenaEngineModels.provider, models: ArenaEngineModels.models })
+      if (!editor.get(String(PROVIDER_ID)))
+        editor.add({ info: ArenaEngineModels.provider, models: ArenaEngineModels.models })
+      // The executor's deadlines are off: Arena's transport keeps its own (see `install`).
+      editor.update(String(PROVIDER_ID), (provider) => {
+        provider.settings = { ...provider.settings, headerTimeout: false, chunkTimeout: false }
+      })
     })
 
     yield* context.aisdk.hook(
@@ -297,27 +319,16 @@ function install(context: Context, options: InstalledOptions) {
         Effect.sync(() => {
           if (!arenaModel(event.model)) return
           // DynamicProviderPlugin may already have created a provider before this built-in plugin
-          // runs. Recreate it here so the credential-bearing fetch is captured by the provider
-          // closure; mutating options alone would leave the native network fetch active.
-          // Wrap it in Core's provider fetch: it owns the header timeout and the SSE chunk deadline,
-          // which moves only on parsed events, so heartbeat comments cannot hide a stalled model.
-          // The header deadline is ours (see `idleBudgetFetch`), so Core's is turned off.
-          const idle = options.modelIdleTimeoutMs ?? MODEL_IDLE_TIMEOUT_MS
-          event.options.fetch = idleBudgetFetch(
-            AISDK.providerFetch(
-              { ...event.model, settings: { ...event.model.settings, headerTimeout: false, chunkTimeout: idle } },
-              options.contestantFetch,
-            ),
-            {
-              headerTimeoutMs: options.modelIdleTimeoutMs ?? MODEL_HEADER_TIMEOUT_MS,
-              // Only the contestant's own model requests count, as in 1.x; not titles or compaction.
-              mainSession: (headers) => {
-                const sessionID = headers.get("x-arena-session-id")
-                if (!sessionID || headers.get("x-arena-generation-classification") !== classification("primary")) return
-                return { sessionID, rootSessionID: headers.get("x-arena-root-session-id") ?? sessionID }
-              },
+          // runs. Recreate it here so the SDK sends through Core's fetch (the call's executor, which
+          // ends in Arena's transport), wrapped in the count of Arena's timeouts.
+          event.options.fetch = idleBudgetFetch(event.options.fetch as Parameters<typeof idleBudgetFetch>[0], {
+            // Only the contestant's own model requests count, as in 1.x; not titles or compaction.
+            mainSession: (headers) => {
+              const sessionID = headers.get("x-arena-session-id")
+              if (!sessionID || headers.get("x-arena-generation-classification") !== classification("primary")) return
+              return { sessionID, rootSessionID: headers.get("x-arena-root-session-id") ?? sessionID }
             },
-          )
+          })
           event.sdk = createOpenRouter({ ...event.options, apiKey: PROXY_KEY })
         }),
       { providerID: String(PROVIDER_ID) },
