@@ -3160,7 +3160,8 @@ interface SnapshotIndexInput extends WorkingTreeSnapshotOptions {
  *
  * Reading the gitlinks back out of the seeded index doubles as the check that git can load
  * it, so the copy costs no more subprocesses than the `read-tree` it replaces. Verification
- * overlays its planned tree with `read-tree -m`, preserving stat data for unchanged entries.
+ * overlays its planned tree with `read-tree -i -m`. Checking the working tree here would reject
+ * expected unstaged edits and drop the copied index's flags on fallback.
  */
 const seedSnapshotIndex = Effect.fnUntraced(function* (input: SnapshotIndexInput) {
   const { git, root, index, trackedTree } = input
@@ -3181,7 +3182,9 @@ const seedSnapshotIndex = Effect.fnUntraced(function* (input: SnapshotIndexInput
     catch: (cause) => new OperationError("copy_canonical_index", String(cause)),
   }).pipe(
     Effect.andThen(
-      trackedTree ? run(git, root, "seed_verification_tree", ["read-tree", "-m", trackedTree], { env }) : Effect.void,
+      trackedTree
+        ? run(git, root, "seed_verification_tree", ["read-tree", "-i", "-m", trackedTree], { env })
+        : Effect.void,
     ),
     Effect.andThen(run(git, root, "read_canonical_gitlinks", ["ls-files", "--stage", "-z"], { env })),
     Effect.map((listed) => indexListing(listed.text())),
@@ -4917,7 +4920,9 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
     const headRef = branch ? `refs/heads/${branch}` : "HEAD"
     yield* run(git, root, "advance_public_head", ["update-ref", headRef, resultingHead, currentHead])
   }
-  yield* run(git, root, "write_promoted_index", ["read-tree", indexTree])
+  // A one-tree merge keeps the flags of unchanged entries. Replacing the whole index would
+  // expose unrelated local edits on Retry and make verification fail after the writes.
+  yield* run(git, root, "write_promoted_index", ["read-tree", "-i", "-m", indexTree])
   yield* writeTreeToWorktree(git, root, publicWorkingTree, worktreeTree)
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
 
@@ -5670,16 +5675,9 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
   const existing = targetExistingRef(safetyRef)
   const tip = targetTipRef(safetyRef)
   const written = targetWrittenRef(safetyRef)
+  const recordRefs = [...required, created, existing, tip, written]
   const refs = new Set(
-    (yield* read(git, root, "inspect_failed_promotion", [
-      "for-each-ref",
-      "--format=%(refname)",
-      ...required,
-      created,
-      existing,
-      tip,
-      written,
-    ]))
+    (yield* read(git, root, "inspect_failed_promotion", ["for-each-ref", "--format=%(refname)", ...recordRefs]))
       .split(/\r?\n/)
       .filter(Boolean),
   )
@@ -5710,6 +5708,7 @@ export const recoverFailedPromotion = Effect.fn("ArenaGit.recoverFailedPromotion
   return yield* undoApply(git, root, {
     ...input,
     indexRef,
+    recordRefs,
     originalHead,
     targetBranch: switched ? input.targetBranch : undefined,
     movedExistingBranch: refs.has(existing),
@@ -5763,6 +5762,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   input: {
     readonly safetyRef: string
     readonly indexRef: string
+    readonly recordRefs: readonly string[]
     readonly originalHead: string
     readonly expectedBranch?: string
     readonly expectedDetached?: boolean
@@ -5849,24 +5849,34 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   // out in another worktree, it cannot be sure what it would undo, so it writes nothing.
   const operation = yield* repositoryOperation(root).pipe(Effect.provideService(Git.Service, git))
   if (operation) return yield* refuse([], `a ${operation} was started`, `finish or abort that ${operation}`)
-  const lock = yield* read(git, root, "find_index_lock", [
+  // Git can update the files and index before finding a locked ref. Ask Git where each
+  // lock lives because a linked worktree shares branches but has its own HEAD and index.
+  const locks = ["index.lock", "HEAD.lock", "packed-refs.lock", ...input.recordRefs.map((ref) => `${ref}.lock`)]
+  if (source) locks.push(`${source}.lock`)
+  if (input.targetBranch) locks.push(`refs/heads/${input.targetBranch}.lock`)
+  const locations = (yield* read(git, root, "find_restore_locks", [
     "rev-parse",
     "--path-format=absolute",
-    "--git-path",
-    "index.lock",
-  ])
+    ...locks.flatMap((path) => ["--git-path", path]),
+  ])).split(/\r?\n/)
+  if (locations.length !== locks.length) {
+    return yield* Effect.fail(
+      new OperationError("find_restore_locks", "git rev-parse returned the wrong number of paths"),
+    )
+  }
   const locked = yield* Effect.promise(() =>
-    lstat(lock).then(
-      () => true,
-      () => false,
+    Promise.all(
+      locations.map((path) =>
+        lstat(path).then(
+          () => true,
+          (cause) => !isMissingPath(cause),
+        ),
+      ),
     ),
   )
-  if (locked) {
-    return yield* refuse(
-      [],
-      "another Git process locked the index (index.lock)",
-      "let it finish, or delete index.lock if no Git command is running",
-    )
+  const lock = locks.find((_, i) => locked[i])
+  if (lock) {
+    return yield* refuse([], `Git may still be using ${lock}`, "wait for Git to finish and check the lock")
   }
   const home = input.expectedBranch || (input.expectedDetached ? undefined : branch)
   if (branch !== home && (!input.targetBranch || branch !== input.targetBranch)) {
@@ -5926,6 +5936,17 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     }
     return false
   }
+  // The snapshot copies the index. Skip-worktree and assume-unchanged entries can therefore
+  // match the applied tree even when the file on disk contains a later edit.
+  const flags = yield* run(git, root, "read_restore_flags", ["ls-files", "-v", "-z"])
+  const hidden = flaggedPaths(flags.text()).filter((path) => paths.has(path) || inTheWay(path))
+  if (hidden.length > 0) {
+    return yield* refuse(
+      hidden,
+      `Git index flags may have hidden edits to ${listed(hidden)}`,
+      "save any local edits elsewhere and clear the skip-worktree or assume-unchanged flags on those files",
+    )
+  }
   for (const delta of [sinceApplied, sinceAppliedIndex, committed]) {
     for (const path of delta.keys()) if (inTheWay(path)) paths.add(path)
   }
@@ -5969,16 +5990,7 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
   }
   for (const args of undo) yield* run(git, root, "restore_applied_ref", args)
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
-  yield* deleteRefs(git, root, "delete_failed_promotion_refs", [
-    safetyRef,
-    input.indexRef,
-    promotionBranchMarkerRef(safetyRef),
-    targetTipRef(safetyRef),
-    targetExistingRef(safetyRef),
-    targetWrittenRef(safetyRef),
-    appliedRef(safetyRef),
-    appliedIndexRef(safetyRef),
-  ])
+  yield* deleteRefs(git, root, "delete_failed_promotion_refs", input.recordRefs)
   return true
 })
 

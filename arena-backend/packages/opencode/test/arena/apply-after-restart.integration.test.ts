@@ -1245,7 +1245,7 @@ async function checkout(root: string) {
     head: await git(root, ["rev-parse", "HEAD"]),
     branches: await git(root, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]),
     subject: await git(root, ["log", "-1", "--format=%s"]),
-    index: await git(root, ["ls-files", "-s"]),
+    index: await git(root, ["ls-files", "-v", "-s"]),
     status: (await git(root, ["status", "--porcelain", "--untracked-files=all"]))
       .split("\n")
       .filter((line) => !line.includes(".agent-duel"))
@@ -1298,6 +1298,17 @@ test.each([
     kept: (state: Checkout) => {
       onBranch(state)
       expect(state.files["app.txt"]).toBe("644 app, edited after\n")
+    },
+  },
+  {
+    name: "a local edit hidden by skip-worktree on an unrelated file",
+    since: async (root: string) => {
+      await $`git update-index --skip-worktree -- app.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "local settings\n")
+    },
+    kept: (state: Checkout) => {
+      expect(state.files["app.txt"]).toBe("644 local settings\n")
+      expect(state.index).toMatch(/^S .*\tapp\.txt$/m)
     },
   },
   {
@@ -1614,12 +1625,22 @@ test.each([
     since: (root: string) => $`git rebase --exec false HEAD~1`.cwd(root).quiet().nothrow(),
     reason: "a rebase was started",
   },
-  {
-    name: "the index is locked",
-    since: (root: string) => writeFile(path.join(root, ".git", "index.lock"), ""),
-    reason: "index.lock",
-    back: (root: string) => rm(path.join(root, ".git", "index.lock")),
-  },
+  ...["index.lock", "HEAD.lock", "refs/heads/main.lock", "packed-refs.lock"].map((lock) => ({
+    name: `Git holds ${lock}`,
+    commits: lock !== "index.lock",
+    since: (root: string) => writeFile(path.join(root, ".git", lock), ""),
+    reason: lock,
+    back: (root: string) => rm(path.join(root, ".git", lock)),
+  })),
+  ...["skip-worktree", "assume-unchanged"].map((flag) => ({
+    name: `${flag} hides a local edit`,
+    commits: true,
+    since: async (root: string) => {
+      await $`git update-index ${"--" + flag} -- shared.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "shared.txt"), "private local edits\n")
+    },
+    reason: "shared.txt",
+  })),
   {
     name: "a cherry-pick was started",
     since: (root: string) =>
