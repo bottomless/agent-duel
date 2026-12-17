@@ -27,7 +27,7 @@ interface RewindComposerRestoreContextValue {
   hasDraft: () => boolean;
   /**
    * The composer reports the workspace attachments it shows, since it can hide one (a dismissed
-   * review) that stays in the store; null once it is gone, and the store counts again.
+   * review) that stays in the store; null once it is gone, and then none count.
    */
   showWorkspaceAttachments: (shown: readonly WorkspaceComposerAttachment[] | null) => void;
   /** Puts the message back in the composer unless it holds a draft; says whether it did. */
@@ -39,7 +39,6 @@ interface RewindComposerRestoreProviderProps {
   setText: (text: string) => void;
   flushText: () => void;
   attachments: readonly UserComposerAttachment[];
-  workspaceAttachments: readonly WorkspaceComposerAttachment[];
   setAttachments: (attachments: UserComposerAttachment[]) => void;
   onRewindComplete: () => void;
   children: ReactNode;
@@ -182,7 +181,6 @@ export function RewindComposerRestoreProvider({
   setText,
   flushText,
   attachments,
-  workspaceAttachments,
   setAttachments,
   onRewindComplete,
   children,
@@ -199,7 +197,7 @@ export function RewindComposerRestoreProvider({
     return {
       text: textSource.getSnapshot(),
       attachments,
-      workspaceAttachments: shownWorkspaceAttachments.current ?? workspaceAttachments,
+      workspaceAttachments: shownWorkspaceAttachments.current ?? [],
     };
   };
   // Stable, so a change to the draft's attachments does not render every message again.

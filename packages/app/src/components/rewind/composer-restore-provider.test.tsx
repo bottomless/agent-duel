@@ -16,7 +16,6 @@ const pullRequestComment: WorkspaceComposerAttachment = {
 
 const textSource = { getSnapshot: () => "", subscribe: () => () => undefined };
 const noop = () => undefined;
-const workspaceAttachments = [pullRequestComment];
 const attachments: never[] = [];
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -26,7 +25,6 @@ function wrapper({ children }: { children: ReactNode }) {
       setText={noop}
       flushText={noop}
       attachments={attachments}
-      workspaceAttachments={workspaceAttachments}
       setAttachments={noop}
       onRewindComplete={noop}
     >
@@ -38,10 +36,17 @@ function wrapper({ children }: { children: ReactNode }) {
 describe("RewindComposerRestoreProvider", () => {
   test("counts the workspace attachments the composer shows, not one it has hidden", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper });
+    act(() => result.current?.showWorkspaceAttachments([pullRequestComment]));
     expect(result.current?.hasDraft()).toBe(true);
     act(() => result.current?.showWorkspaceAttachments([]));
     expect(result.current?.hasDraft()).toBe(false);
+  });
+
+  test("counts no workspace attachment while no composer is on screen", () => {
+    const { result } = renderHook(() => useRewindComposerRestore(), { wrapper });
+    expect(result.current?.hasDraft()).toBe(false);
+    act(() => result.current?.showWorkspaceAttachments([pullRequestComment]));
     act(() => result.current?.showWorkspaceAttachments(null));
-    expect(result.current?.hasDraft()).toBe(true);
+    expect(result.current?.hasDraft()).toBe(false);
   });
 });

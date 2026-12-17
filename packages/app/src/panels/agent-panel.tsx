@@ -67,10 +67,7 @@ import { RewindComposerRestoreProvider } from "@/components/rewind/composer-rest
 import { useAgentDescriptor } from "@/agent-presentation";
 import { useToastHost, type ToastApi, type ToastState } from "@/components/toast-host";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
-import {
-  useWorkspaceAttachmentScopeKey,
-  useWorkspaceAttachments,
-} from "@/attachments/workspace-attachments-store";
+import { useWorkspaceAttachmentScopeKey } from "@/attachments/workspace-attachments-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { WorkspaceFilesRecoveryBanner } from "@/screens/workspace/workspace-route-state-views";
 import { useWorkspaceRecovery } from "@/workspace-recovery/use-workspace-recovery";
@@ -1380,13 +1377,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       composerState,
     ],
   );
-  // The composer shows these beside the draft's own attachments, so a rewind counts them as a draft.
-  const workspaceAttachmentScopeKey = useWorkspaceAttachmentScopeKey({
-    serverId,
-    cwd,
-    workspaceId,
-  });
-  const workspaceAttachments = useWorkspaceAttachments(workspaceAttachmentScopeKey);
   const parentCallout = parentAgentId ? (
     <ParentAgentCallout serverId={serverId} parentAgentId={parentAgentId} />
   ) : null;
@@ -1510,7 +1500,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       setText={agentInputDraft.replaceText}
       flushText={agentInputDraft.flushText}
       attachments={agentInputDraft.attachments}
-      workspaceAttachments={workspaceAttachments}
       setAttachments={agentInputDraft.setAttachments}
       onRewindComplete={handleRewindComplete}
     >
