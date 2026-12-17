@@ -3,7 +3,11 @@ import React, { type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CheckoutStatusPayload } from "./checkout-status-cache";
+import {
+  type CheckoutStatusClient,
+  type CheckoutStatusPayload,
+  refreshCheckoutStatus,
+} from "./checkout-status-cache";
 import { checkoutStatusQueryKey } from "./query-keys";
 import { useCheckoutStatusQuery } from "./use-status-query";
 
@@ -44,7 +48,9 @@ function checkoutStatus(requestId: string): CheckoutStatusPayload {
     behindOfOrigin: 0,
     hasRemote: true,
     remoteUrl: "git@github.com:example/repo.git",
-  } as CheckoutStatusPayload;
+    mainRepoRoot: null,
+    remoteSignInRequired: false,
+  };
 }
 
 // Like the daemon, every answer has a new requestId, even when the checkout did not move.
@@ -140,7 +146,53 @@ describe("following the checkout on the New chat screen", () => {
       await wait(100);
     }
 
+    expect(runtime.reads).toBeGreaterThanOrEqual(3);
     expect(runtime.reads).toBeLessThanOrEqual(6);
+  });
+
+  it("lets a fresh read before acting see a branch switch when focus comes back during a poll", async () => {
+    // Like DaemonClient, a request for a checkout joins the one already in flight. The daemon
+    // answers with the checkout as it was when that request started.
+    const answers: Array<() => void> = [];
+    let inFlight: Promise<CheckoutStatusPayload> | null = null;
+    const client: CheckoutStatusClient = {
+      getCheckoutStatus: () => {
+        if (inFlight) return inFlight;
+        const status = answer();
+        const request = new Promise<CheckoutStatusPayload>((resolve) => {
+          answers.push(() => {
+            inFlight = null;
+            resolve(status);
+          });
+        });
+        inFlight = request;
+        return request;
+      },
+    };
+    runtime.client = client;
+    followCheckout();
+    await act(async () => {
+      answers.shift()?.();
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(answers).toHaveLength(1);
+
+    // The branch moves while the poll is running. Opening the branch picker or sending reads
+    // fresh, then the window gets focus.
+    runtime.branch = "feature";
+    const freshRead = refreshCheckoutStatus({ queryClient, client, serverId: "server", cwd });
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    for (let i = 0; i < 3; i += 1) {
+      await act(async () => {
+        answers.shift()?.();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+
+    await expect(freshRead).resolves.toMatchObject({ currentBranch: "feature" });
   });
 
   it("does not poll when it is not following the checkout", async () => {

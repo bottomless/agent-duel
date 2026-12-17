@@ -76,7 +76,9 @@ export function useCheckoutStatusQuery({
     if (!followCheckout || !client || !isConnected || !cwd) return;
     const readNow = () => {
       followIntervalMsRef.current = CHECKOUT_FOLLOW_INTERVAL_MS;
-      void refetch();
+      // Join a read already running. Cancelling it would not stop its daemon request, so a fresh
+      // read waiting on it (refreshCheckoutStatus) would join that older request instead.
+      void refetch({ cancelRefetch: false });
     };
     readNow();
     if (!isWeb || typeof window === "undefined") return;
