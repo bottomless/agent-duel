@@ -2540,6 +2540,7 @@ export const ko: TranslationResources = {
     },
     errors: {
       failed: "에이전트를 되감지 못했습니다",
+      composerHasDraft: "먼저 작성창의 메시지를 보내거나 지운 다음 되감으세요.",
     },
   },
   diffViewer: {

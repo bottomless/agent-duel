@@ -2578,6 +2578,7 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       failed: "Falha ao reverter agente",
+      composerHasDraft: "Envie ou apague primeiro a mensagem no compositor e depois reverta.",
     },
   },
   diffViewer: {

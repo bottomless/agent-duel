@@ -2566,6 +2566,8 @@ export const ru: TranslationResources = {
     },
     errors: {
       failed: "Не удалось откатить состояние агента",
+      composerHasDraft:
+        "Сначала отправьте или очистите сообщение в поле ввода, затем выполните откат.",
     },
   },
   diffViewer: {

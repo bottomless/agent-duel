@@ -23,6 +23,8 @@ interface ComposerDraft {
 }
 
 interface RewindComposerRestoreContextValue {
+  /** Whether the composer holds a draft, which would keep the rewound message out. */
+  hasDraft: () => boolean;
   /** Puts the message back in the composer unless it holds a draft; says whether it did. */
   completeRewind: (message: RewoundMessage) => boolean;
 }
@@ -126,18 +128,22 @@ export function restoreRewoundMessageIfEmpty(input: {
 }
 
 /**
- * Rewinds without losing the message. Only a failed rewind releases it. Once the rewind is done the
- * message is gone from the chat, so a failed refresh after it still leaves the message for the
- * composer.
+ * Rewinds without losing the message. A composer holding a draft stops it before anything is read
+ * or rewound, since the rewind cannot be undone and the draft would keep the message out. Only a
+ * failed rewind releases the message. Once the rewind is done the message is gone from the chat,
+ * so a failed refresh after it still leaves the message for the composer.
  */
 export async function rewindKeepingMessage<Rewound extends { release: () => void }>(steps: {
   /** Null when this rewind leaves the composer alone. */
-  composer: { read: () => Promise<Rewound> } | null;
+  composer: { hasDraft: () => boolean; read: () => Promise<Rewound> } | null;
+  /** Thrown instead of rewinding while the composer holds a draft. */
+  draftError: string;
   rewind: () => Promise<unknown>;
   /** Null when this rewind leaves the conversation alone. */
   refresh: (() => Promise<unknown>) | null;
 }): Promise<Rewound | null> {
   const { composer } = steps;
+  if (composer?.hasDraft()) throw new Error(steps.draftError);
   // Read before the rewind, which removes the message and the history its images are read from.
   const rewound = composer ? await composer.read() : null;
   try {
@@ -165,13 +171,14 @@ export function RewindComposerRestoreProvider({
   onRewindComplete,
   children,
 }: RewindComposerRestoreProviderProps) {
-  // Stable, so a change to the draft's attachments does not render every message again.
-  const completeRewind = useStableEvent((rewound: RewoundMessage) => {
+  const readDraft = (): ComposerDraft => {
     flushText();
-    const restored = restoreRewoundMessageIfEmpty({
-      current: { text: textSource.getSnapshot(), attachments, workspaceAttachments },
-      rewound,
-    });
+    return { text: textSource.getSnapshot(), attachments, workspaceAttachments };
+  };
+  // Stable, so a change to the draft's attachments does not render every message again.
+  const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
+  const completeRewind = useStableEvent((rewound: RewoundMessage) => {
+    const restored = restoreRewoundMessageIfEmpty({ current: readDraft(), rewound });
     if (restored) {
       if (restored.attachments.length > 0) setAttachments(restored.attachments);
       if (restored.text.length > 0) setText(restored.text);
@@ -180,7 +187,7 @@ export function RewindComposerRestoreProvider({
     return restored !== null;
   });
 
-  const value = useMemo(() => ({ completeRewind }), [completeRewind]);
+  const value = useMemo(() => ({ hasDraft, completeRewind }), [hasDraft, completeRewind]);
 
   return (
     <RewindComposerRestoreContext.Provider value={value}>

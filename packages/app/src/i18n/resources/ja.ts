@@ -2559,6 +2559,7 @@ export const ja: TranslationResources = {
     },
     errors: {
       failed: "エージェントの巻き戻しに失敗しました",
+      composerHasDraft: "先に入力欄のメッセージを送信するか消去してから、巻き戻してください。",
     },
   },
   diffViewer: {

@@ -2517,6 +2517,7 @@ export const ar: TranslationResources = {
     },
     errors: {
       failed: "فشل في إرجاع الوكيل",
+      composerHasDraft: "أرسل الرسالة الموجودة في محرر الرسالة أو امسحها أولاً، ثم أعد الترجيع.",
     },
   },
   diffViewer: {

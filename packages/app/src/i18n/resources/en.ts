@@ -2557,6 +2557,7 @@ export const en = {
     },
     errors: {
       failed: "Failed to rewind agent",
+      composerHasDraft: "Send or clear the message in the composer first, then rewind.",
     },
   },
   diffViewer: {

@@ -49,6 +49,7 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
         composer:
           composerRestore && shouldRestoreComposerForRewindMode(mode)
             ? {
+                hasDraft: composerRestore.hasDraft,
                 read: () =>
                   readRewoundMessage({
                     text: rewoundText,
@@ -57,6 +58,7 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
                   }),
               }
             : null,
+        draftError: t("rewind.errors.composerHasDraft"),
         rewind: () => client.rewindAgent(agentId, messageId, mode),
         refresh:
           refreshes && serverId

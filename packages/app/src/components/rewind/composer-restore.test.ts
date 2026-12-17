@@ -93,7 +93,8 @@ describe("rewindKeepingMessage", () => {
     const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read },
+        draftError: "Clear the composer first",
         rewind: async () => undefined,
         refresh: async () => {
           throw new Error("Timeline fetch failed");
@@ -109,7 +110,8 @@ describe("rewindKeepingMessage", () => {
     const refresh = vi.fn(async () => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read },
+        draftError: "Clear the composer first",
         rewind: async () => {
           throw new Error("Agent rewind failed");
         },
@@ -118,6 +120,21 @@ describe("rewindKeepingMessage", () => {
     ).rejects.toThrow("Agent rewind failed");
     expect(read.release).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  test("does not rewind when the composer holds a draft", async () => {
+    const read = vi.fn(async () => readMessage());
+    const rewind = vi.fn(async () => undefined);
+    await expect(
+      rewindKeepingMessage({
+        composer: { hasDraft: () => true, read },
+        draftError: "Clear the composer first",
+        rewind,
+        refresh: null,
+      }),
+    ).rejects.toThrow("Clear the composer first");
+    expect(read).not.toHaveBeenCalled();
+    expect(rewind).not.toHaveBeenCalled();
   });
 });
 

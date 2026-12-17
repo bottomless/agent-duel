@@ -2606,6 +2606,8 @@ export const fr: TranslationResources = {
     },
     errors: {
       failed: "Impossible de faire revenir l’agent en arrière",
+      composerHasDraft:
+        "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
     },
   },
   diffViewer: {
