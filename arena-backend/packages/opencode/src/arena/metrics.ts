@@ -465,6 +465,7 @@ export function computeBattleMetrics(input: BattleMetricsInput): BattleMetricsDo
     ...(acceptedFailed ? { acceptedFailedSide: acceptedFailed } : {}),
     ...(turn.discardStage ? { discardStage: turn.discardStage } : {}),
     ...(turn.discardReason ? { discardReason: turn.discardReason } : {}),
+    ...(turn.discardReasonText ? { discardReasonText: turn.discardReasonText } : {}),
     ...(turn.resolution?.kind ? { resolutionKind: turn.resolution.kind } : {}),
     selectedEarly: turn.selectedEarly === true,
     steerCount: turn.steerCount ?? 0,

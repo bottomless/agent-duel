@@ -947,12 +947,20 @@ export const ArenaTurnRetryResponseSchema = z.object({
 });
 export const ArenaDiscardReasonSchema = z.enum(["both_wrong", "changed_mind", "other"]);
 export type ArenaDiscardReason = z.infer<typeof ArenaDiscardReasonSchema>;
+export interface ArenaResolveStopOptions {
+  readonly discardReason?: ArenaDiscardReason;
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string;
+  readonly token?: string;
+}
 export const ArenaTurnResolveStopRequestSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.request"),
   ...ArenaAgentRequestFields,
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  /** Free text that only accompanies `discardReason: "other"`; the dialog hides it otherwise. */
+  discardReasonText: z.string().trim().min(1).max(500).optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({

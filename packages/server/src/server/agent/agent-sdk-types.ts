@@ -14,7 +14,7 @@ import type {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type {
-  ArenaDiscardReason,
+  ArenaResolveStopOptions,
   ArenaRetryMode,
   ArenaReviewAnswer,
   ArenaComparisonDiff,
@@ -886,8 +886,7 @@ export interface AgentSession {
     resolveStop(
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
-      discardReason?: ArenaDiscardReason,
-      token?: string,
+      options?: ArenaResolveStopOptions,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;
     retryResolution(

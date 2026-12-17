@@ -505,6 +505,7 @@ export const ko: TranslationResources = {
     discardReasonBothWrong: "둘 다 틀림",
     discardReasonChangedMind: "마음이 바뀜",
     discardReasonOther: "기타",
+    discardReasonOtherPlaceholder: "자세히 (선택 사항)",
     chatTooLarge:
       "이 배틀이 너무 커서 표시할 수 없습니다. 새 채팅에서 계속하세요. 코드 변경 사항은 이미 프로젝트에 있습니다.",
     comparisonTooLarge: "비교가 너무 커서 표시할 수 없습니다.",

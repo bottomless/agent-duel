@@ -25,6 +25,8 @@ import {
 
 export type ArenaStopResolution = "discard" | "apply_a" | "apply_b";
 
+const DISCARD_REASON_TEXT_MAX_LENGTH = 500;
+
 function isDiscardReason(choice: string | undefined): choice is ArenaDiscardReason {
   return ArenaDiscardReasonSchema.safeParse(choice).success;
 }
@@ -201,6 +203,7 @@ export function useArenaBattleActions(
     async (resolution: ArenaStopResolution, token?: string) => {
       if (!turnId) return;
       let discardReason: ArenaDiscardReason | undefined;
+      let discardReasonText: string | undefined;
       if (resolution === "discard") {
         const answer = await confirmDialogWithChoice({
           title: t("arena.discardBattleTitle"),
@@ -215,10 +218,14 @@ export function useArenaBattleActions(
               { id: "changed_mind", label: t("arena.discardReasonChangedMind") },
               { id: "other", label: t("arena.discardReasonOther") },
             ],
+            freeTextOptionId: "other",
+            freeTextPlaceholder: t("arena.discardReasonOtherPlaceholder"),
+            freeTextMaxLength: DISCARD_REASON_TEXT_MAX_LENGTH,
           },
         });
         if (!answer.confirmed) return;
         if (isDiscardReason(answer.choice)) discardReason = answer.choice;
+        if (discardReason === "other") discardReasonText = answer.text;
       }
       try {
         await mutateTurn({
@@ -226,6 +233,7 @@ export function useArenaBattleActions(
           turnId,
           resolution,
           ...(discardReason ? { discardReason } : {}),
+          ...(discardReasonText ? { discardReasonText } : {}),
           token,
         });
       } catch (error) {

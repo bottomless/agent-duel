@@ -499,6 +499,7 @@ export const ar: TranslationResources = {
     discardReasonBothWrong: "كلاهما خطأ",
     discardReasonChangedMind: "غيّرت رأيي",
     discardReasonOther: "أخرى",
+    discardReasonOtherPlaceholder: "أخبرنا بالمزيد (اختياري)",
     chatTooLarge:
       "هذه المعركة أكبر من أن تُعرض. ابدأ محادثة جديدة للمتابعة. تغييراتك البرمجية موجودة بالفعل في مشروعك.",
     comparisonTooLarge: "هذه المقارنة أكبر من أن تُعرض.",

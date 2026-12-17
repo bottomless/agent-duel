@@ -4605,9 +4605,94 @@ describe("Arena service vertical slice", () => {
       expect(await $`git rev-parse HEAD`.cwd(directory.path).text()).toBe(head)
       const stored = await memory.store.turn(turnID)
       expect(stored).toMatchObject({ discardStage: "vote", discardReason: "both_wrong" })
+      expect(stored).not.toHaveProperty("discardReasonText")
       const row = await metricsRow(memory, turnID)
       expect(row).toMatchObject({ resolutionKind: "stopped", discardStage: "vote", discardReason: "both_wrong" })
+      expect(row).not.toHaveProperty("discardReasonText")
       expect([row.sides.a?.won, row.sides.b?.won]).toEqual([false, false])
+    } finally {
+      router.restore()
+    }
+  }, 40_000)
+
+  test("discards a battle with 'other' as the reason, and keeps the text that explains it", async () => {
+    await using directory = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
+    })
+    await $`git add opencode.json`.cwd(directory.path).quiet()
+    await $`git commit -m "test: configure discard with other reason fixture"`.cwd(directory.path).quiet()
+    const memory = memoryStore()
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(memory.store)
+
+    try {
+      const { headers, turnID, settled } = await battleAtVote(directory, memory, "Answer on both sides.")
+      expect(settled.turn?.canDiscardBattle).toBe(true)
+      const discarded = await json<PublicSnapshot>(
+        await request(`/arena/turns/${turnID}/stop-resolution`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            resolution: "discard",
+            discardReason: "other",
+            discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
+          }),
+        }),
+      )
+      expect(discarded.turn?.state).toBe("discarded")
+      const stored = await memory.store.turn(turnID)
+      expect(stored).toMatchObject({
+        discardStage: "vote",
+        discardReason: "other",
+        discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
+      })
+      const row = await metricsRow(memory, turnID)
+      expect(row).toMatchObject({
+        resolutionKind: "stopped",
+        discardStage: "vote",
+        discardReason: "other",
+        discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
+      })
+    } finally {
+      router.restore()
+    }
+  }, 40_000)
+
+  test("drops discard reason text sent alongside a reason other than 'other'", async () => {
+    await using directory = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
+    })
+    await $`git add opencode.json`.cwd(directory.path).quiet()
+    await $`git commit -m "test: configure discard text ignored fixture"`.cwd(directory.path).quiet()
+    const memory = memoryStore()
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(memory.store)
+
+    try {
+      const { headers, turnID, settled } = await battleAtVote(directory, memory, "Answer on both sides.")
+      expect(settled.turn?.canDiscardBattle).toBe(true)
+      // A client that skips the app's own gate should not be able to attach text to another reason.
+      await json<PublicSnapshot>(
+        await request(`/arena/turns/${turnID}/stop-resolution`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            resolution: "discard",
+            discardReason: "changed_mind",
+            discardReasonText: "This should never be stored.",
+          }),
+        }),
+      )
+      const stored = await memory.store.turn(turnID)
+      expect(stored).toMatchObject({ discardReason: "changed_mind" })
+      expect(stored).not.toHaveProperty("discardReasonText")
+      const row = await metricsRow(memory, turnID)
+      expect(row).toMatchObject({ discardReason: "changed_mind" })
+      expect(row).not.toHaveProperty("discardReasonText")
     } finally {
       router.restore()
     }

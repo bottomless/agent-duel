@@ -136,6 +136,8 @@ export const RetryResolutionPayload = Schema.Struct({
 export const StopResolutionPayload = Schema.Struct({
   resolution: Schema.Literals(["discard", "apply_a", "apply_b"]),
   discardReason: Schema.optional(Schema.Literals(DiscardReason)),
+  /** Free text that only accompanies `discardReason: "other"`. */
+  discardReasonText: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
   /** Opaque to the engine; passed to the reveal when a side is kept. */
   token: Schema.optional(Schema.String),
 })

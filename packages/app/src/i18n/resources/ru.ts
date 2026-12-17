@@ -510,6 +510,7 @@ export const ru: TranslationResources = {
     discardReasonBothWrong: "Оба неверны",
     discardReasonChangedMind: "Передумал(а)",
     discardReasonOther: "Другое",
+    discardReasonOtherPlaceholder: "Расскажите подробнее (необязательно)",
     chatTooLarge:
       "Битва слишком велика для отображения. Создайте новый чат. Изменения кода уже в проекте.",
     comparisonTooLarge: "Сравнение слишком велико для отображения.",

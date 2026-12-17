@@ -516,6 +516,7 @@ export const es: TranslationResources = {
     discardReasonBothWrong: "Ambos mal",
     discardReasonChangedMind: "Cambié de idea",
     discardReasonOther: "Otro",
+    discardReasonOtherPlaceholder: "Cuéntanos más (opcional)",
     chatTooLarge:
       "Esta batalla es demasiado grande para mostrarse. Inicia otro chat para continuar. Los cambios de código ya están en tu proyecto.",
     comparisonTooLarge: "Esta comparación es demasiado grande para mostrarse.",

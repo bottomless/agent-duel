@@ -504,6 +504,7 @@ export const en = {
     discardReasonBothWrong: "Both wrong",
     discardReasonChangedMind: "Changed my mind",
     discardReasonOther: "Other",
+    discardReasonOtherPlaceholder: "Say more (optional)",
     chatTooLarge:
       "This battle is too large to show. Start a new chat to keep going. Your code changes are already in your project.",
     comparisonTooLarge: "This comparison is too large to show.",

@@ -760,7 +760,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(router.resolvedTokens).toEqual([])
 
             const resolution = finished.side === "a" ? "apply_a" : "apply_b"
-            yield* arena.resolveStop(turnID, resolution, undefined, token)
+            yield* arena.resolveStop(turnID, resolution, { token })
             expect(router.resolvedTokens).toEqual([expected])
             const turn = yield* Effect.promise(() => store.turn(turnID))
             expect(turn?.resolution).toMatchObject({ kind: "stopped", resolution })

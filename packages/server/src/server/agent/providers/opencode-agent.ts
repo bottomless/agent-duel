@@ -4525,10 +4525,15 @@ class OpenCodeAgentSession implements AgentSession {
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop`, {
           method: "POST",
         }),
-      resolveStop: (turnId, resolution, discardReason, token) =>
+      resolveStop: (turnId, resolution, options) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
           method: "POST",
-          body: { resolution, ...(discardReason ? { discardReason } : {}), token },
+          body: {
+            resolution,
+            ...(options?.discardReason ? { discardReason: options.discardReason } : {}),
+            ...(options?.discardReasonText ? { discardReasonText: options.discardReasonText } : {}),
+            token: options?.token,
+          },
         }),
       retryComparison: (turnId) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, {
