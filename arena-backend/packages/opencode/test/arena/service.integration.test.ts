@@ -849,11 +849,43 @@ async function observeArenaStream(response: Response) {
   }
 }
 
+// The V2 server uses a separate SQLite store per fixture. The legacy instance and
+// database cleanup below belongs to the tests using the 1.x runtime.
+let localFixture: { close: () => Promise<void> } | undefined
+
+async function openLocalFixture() {
+  const database = await tmpdir()
+  const store = await connectLocalStore({ directory: database.path })
+  localFixture = {
+    async close() {
+      await store.close()
+      await database[Symbol.asyncDispose]()
+    },
+  }
+  return store
+}
+
+async function startLocalSession(directory: string, headers: HeadersInit) {
+  const { data } = await json<{ data: { id: string } }>(
+    await request("/api/session", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ location: { directory }, model: { providerID: "arena", id: "medium" } }),
+    }),
+  )
+  return data
+}
+
 afterEach(async () => {
   delete process.env.OPENCODE_ARENA
   setArenaCredentials(undefined)
   setStoreForTest(undefined)
   registry.assignments.clear()
+  if (localFixture) {
+    const fixture = localFixture
+    localFixture = undefined
+    return fixture.close()
+  }
   await disposeAllInstances()
   await resetDatabase()
 })
@@ -3229,26 +3261,17 @@ describe("Arena service vertical slice", () => {
     })
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure arena question early pick fixture"`.cwd(directory.path).quiet()
-    const memory = memoryStore()
+    const store = await openLocalFixture()
     const router = installOpenRouterStub({ respond: askAfterShell([1]) })
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
 
     try {
       const headers = {
         "content-type": "application/json",
         "x-opencode-directory": directory.path,
       }
-      const source = await json<{ id: string }>(
-        await request("/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            title: "Arena question early pick",
-            permission: [{ permission: "*", pattern: "*", action: "allow" }],
-          }),
-        }),
-      )
+      const source = await startLocalSession(directory.path, headers)
       const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       const admitted = await json<PublicSnapshot>(
         await request(`/arena/chats/${attached.chat.id}/turns`, {
@@ -3263,19 +3286,19 @@ describe("Arena service vertical slice", () => {
       const asking = pending.runs.find((run) => run.questions?.length)
       if (!asking) throw new Error("Arena did not expose the pending question")
       const winner = asking.side === "a" ? "b" : "a"
-      await waitForSelectableRun(memory.store, turnID, winner)
+      await waitForSelectableRun(store, turnID, winner)
 
       const picked = await json<PublicSnapshot>(
         await request(`/arena/turns/${turnID}/vote`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ vote: winner }),
+          body: JSON.stringify({ vote: winner, context: { revision: 0, early: true } }),
         }),
       )
       expect(picked.turn?.selectedEarly).toBe(true)
-      const completed = await waitForTurn(memory.store, turnID, "complete", 10_000)
+      const completed = await waitForTurn(store, turnID, "complete", 10_000)
       expect(completed.appliedSide).toBe(winner)
-      const loser = (await memory.store.runsForTurn(turnID)).find((run) => run.side === asking.side)
+      const loser = (await store.runsForTurn(turnID)).find((run) => run.side === asking.side)
       expect(loser?.runState).toBe("stopped")
       expect(router.calls.size).toBe(2)
     } finally {
@@ -3898,7 +3921,10 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${turnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: keep }),
+          body: JSON.stringify({
+            revision: (await memory.store.turn(turnID))?.decisionRevision ?? 0,
+            resolution: keep,
+          }),
         }),
       )
       await waitForTurn(memory.store, turnID, "complete")
@@ -3975,7 +4001,7 @@ describe("Arena service vertical slice", () => {
       const kept = await request(`/arena/turns/${turnID}/stop-resolution`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ resolution: "apply_a" }),
+        body: JSON.stringify({ revision: 0, resolution: "apply_a" }),
       })
       expect(kept.ok).toBe(false)
       expect((await memory.store.turn(turnID))?.resolution).toBeUndefined()
@@ -3985,7 +4011,7 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${turnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: "discard" }),
+          body: JSON.stringify({ revision: 0, resolution: "discard" }),
         }),
       )
       expect(discarded.turn?.state).toBe("discarded")
@@ -4006,19 +4032,17 @@ describe("Arena service vertical slice", () => {
     }
   }, 40_000)
 
-  test("discards a both-failed battle that another window retried during the discard", async () => {
+  test("discards a both-failed battle before a concurrent Retry can restart it", async () => {
     await using directory = await tmpdir({
       git: true,
       config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
     })
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure discard and retry race fixture"`.cwd(directory.path).quiet()
-    const memory = memoryStore()
-    // Another window's Retry, claimed after the control plane holds the discard and before the
-    // engine records it.
+    const store = await openLocalFixture()
     let retryDuringDiscard: (() => Promise<void>) | undefined
     const router = installOpenRouterStub({
-      failFirstOrdinals: [1, 2],
+      respond: () => Response.json({ error: { message: "Provider rejected the request", code: 400 } }, { status: 400 }),
       afterResolve: async ({ decision }) => {
         const retry = retryDuringDiscard
         retryDuringDiscard = undefined
@@ -4026,23 +4050,14 @@ describe("Arena service vertical slice", () => {
       },
     })
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
 
     try {
       const headers = {
         "content-type": "application/json",
         "x-opencode-directory": directory.path,
       }
-      const source = await json<{ id: string }>(
-        await request("/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            title: "Discard and retry race",
-            permission: [{ permission: "*", pattern: "*", action: "allow" }],
-          }),
-        }),
-      )
+      const source = await startLocalSession(directory.path, headers)
       const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       const admitted = await json<PublicSnapshot>(
         await request(`/arena/chats/${attached.chat.id}/turns`, {
@@ -4055,42 +4070,36 @@ describe("Arena service vertical slice", () => {
       if (!turnID) throw new Error("Arena did not return an admitted turn")
       const head = await $`git rev-parse HEAD`.cwd(directory.path).text()
 
-      await waitForTurn(memory.store, turnID, "awaiting_vote")
-      const failed = (await memory.store.runsForTurn(turnID)).find((run) => run.side === "a")
-      if (!failed) throw new Error("Arena did not create contestant A")
-      let claimed: TurnDocument["state"] | undefined
+      await waitForTurn(store, turnID, "awaiting_vote")
+      expect((await store.runsForTurn(turnID)).map((run) => run.runState)).toEqual(["error", "error"])
       let retried: Promise<Response> | undefined
       retryDuringDiscard = async () => {
-        // The other window's request carries on resetting and restarting the run while the discard
-        // continues, so the discard's stop can land before the retried prompt starts.
+        // The reveal holds the lock. Waiting for the entire retry here would deadlock the test.
         retried = Promise.resolve(request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
-        claimed = (await waitForTurn(memory.store, turnID, "running", 10_000)).state
+        await Promise.race([retried, Bun.sleep(500)])
       }
 
       const discarded = await json<PublicSnapshot>(
         await request(`/arena/turns/${turnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: "discard" }),
+          body: JSON.stringify({ revision: 0, resolution: "discard" }),
         }),
       )
-      await retried
-      expect(claimed).toBe("running")
+      expect((await retried)?.status).toBe(400)
+      expect((await store.turn(turnID))?.decisionRevision ?? 0).toBe(0)
       expect(router.battleDecision(turnID)).toBe("discard")
-      // The control plane's discard is final, so the retried run is stopped and the battle ends
-      // discarded instead of finishing into a vote nothing can record.
       expect(discarded.turn?.state).toBe("discarded")
       expect(discarded.turn?.resolution).toEqual({ kind: "stopped", resolution: "discard" })
       expect(discarded.turn?.vote).toBeUndefined()
-      // The retried side was stopped before it answered, so the discard still names nobody.
       expect(discarded.turn?.revealed).toBe(false)
       expect(discarded.turn?.identities).toBeUndefined()
-      const stored = await memory.store.turn(turnID)
+      const stored = await store.turn(turnID)
       expect(stored?.resolution).toEqual({ kind: "stopped", resolution: "discard", revealed: false })
       expect(stored?.placement.a.model).toBeUndefined()
       expect(stored?.placement.b.model).toBeUndefined()
-      expect((await memory.store.runsForTurn(turnID)).some((run) => run.runState === "pending")).toBe(false)
-      await waitForReadyChat(memory.store, attached.chat.id)
+      expect((await store.runsForTurn(turnID)).some((run) => run.runState === "pending")).toBe(false)
+      await waitForReadyChat(store, attached.chat.id)
       expect(await $`git rev-parse HEAD`.cwd(directory.path).text()).toBe(head)
     } finally {
       router.restore()
@@ -4169,27 +4178,18 @@ describe("Arena service vertical slice", () => {
     })
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure committed discard early pick fixture"`.cwd(directory.path).quiet()
-    const memory = memoryStore()
+    const store = await openLocalFixture()
     // The second contestant is held long enough for the first one's result to be finalized.
     const router = installOpenRouterStub({ delayedOrdinal: 2, delayMs: 8_000 })
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
 
     try {
       const headers = {
         "content-type": "application/json",
         "x-opencode-directory": directory.path,
       }
-      const source = await json<{ id: string }>(
-        await request("/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            title: "Committed discard early pick",
-            permission: [{ permission: "*", pattern: "*", action: "allow" }],
-          }),
-        }),
-      )
+      const source = await startLocalSession(directory.path, headers)
       const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       const admitted = await json<PublicSnapshot>(
         await request(`/arena/chats/${attached.chat.id}/turns`, {
@@ -4205,8 +4205,8 @@ describe("Arena service vertical slice", () => {
       const deadline = Date.now() + 30_000
       let finished: RunDocument | undefined
       while (!finished && Date.now() < deadline) {
-        const turn = await memory.store.turn(turnID)
-        const runs = await memory.store.runsForTurn(turnID)
+        const turn = await store.turn(turnID)
+        const runs = await store.runsForTurn(turnID)
         finished = runs.find((run) => turn?.selectableSides?.includes(run.side))
         if (!finished || !runs.some((run) => run.runState === "pending")) finished = undefined
         if (!finished) await Bun.sleep(10)
@@ -4218,31 +4218,31 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${turnID}/vote`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ vote: finished.side }),
+          body: JSON.stringify({ vote: finished.side, context: { revision: 0, early: true } }),
         }),
       )
       expect(picked.turn?.state).toBe("discarded")
       expect(picked.turn?.resolution).toEqual({ kind: "stopped", resolution: "discard" })
       expect(picked.turn?.selectedEarly).toBeFalsy()
-      expect((await memory.store.runsForTurn(turnID)).some((run) => run.runState === "pending")).toBe(false)
-      await waitForReadyChat(memory.store, attached.chat.id)
+      expect((await store.runsForTurn(turnID)).some((run) => run.runState === "pending")).toBe(false)
+      await waitForReadyChat(store, attached.chat.id)
       expect(await $`git rev-parse HEAD`.cwd(directory.path).text()).toBe(head)
     } finally {
       router.restore()
     }
   }, 60_000)
 
-  test("archives a both-failed battle that another window retried during the archive's discard", async () => {
+  test("archives a both-failed battle before a concurrent Retry can restart it", async () => {
     await using directory = await tmpdir({
       git: true,
       config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
     })
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure archive and retry race fixture"`.cwd(directory.path).quiet()
-    const memory = memoryStore()
+    const store = await openLocalFixture()
     let retryDuringDiscard: (() => Promise<void>) | undefined
     const router = installOpenRouterStub({
-      failFirstOrdinals: [1, 2],
+      respond: () => Response.json({ error: { message: "Provider rejected the request", code: 400 } }, { status: 400 }),
       afterResolve: async ({ decision }) => {
         const retry = retryDuringDiscard
         retryDuringDiscard = undefined
@@ -4250,23 +4250,14 @@ describe("Arena service vertical slice", () => {
       },
     })
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
 
     try {
       const headers = {
         "content-type": "application/json",
         "x-opencode-directory": directory.path,
       }
-      const source = await json<{ id: string }>(
-        await request("/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            title: "Archive and retry race",
-            permission: [{ permission: "*", pattern: "*", action: "allow" }],
-          }),
-        }),
-      )
+      const source = await startLocalSession(directory.path, headers)
       const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       const admitted = await json<PublicSnapshot>(
         await request(`/arena/chats/${attached.chat.id}/turns`, {
@@ -4278,28 +4269,29 @@ describe("Arena service vertical slice", () => {
       const turnID = admitted.turn?.id
       if (!turnID) throw new Error("Arena did not return an admitted turn")
 
-      await waitForTurn(memory.store, turnID, "awaiting_vote")
-      const failed = (await memory.store.runsForTurn(turnID)).find((run) => run.side === "a")
-      if (!failed) throw new Error("Arena did not create contestant A")
-      let claimed: TurnDocument["state"] | undefined
+      await waitForTurn(store, turnID, "awaiting_vote")
+      expect((await store.runsForTurn(turnID)).map((run) => run.runState)).toEqual(["error", "error"])
+      let retried: Promise<Response> | undefined
       retryDuringDiscard = async () => {
-        await json<PublicSnapshot>(await request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
-        claimed = (await memory.store.turn(turnID))?.state
+        // The reveal holds the lock. Waiting for the entire retry here would deadlock the test.
+        retried = Promise.resolve(request(`/arena/turns/${turnID}/retry`, { method: "POST", headers }))
+        await Promise.race([retried, Bun.sleep(500)])
       }
 
       const archived = await json<PublicSnapshot | null>(
         await request(`/arena/sessions/${source.id}/archive`, { method: "POST", headers }),
       )
-      expect(claimed).toBe("running")
+      expect((await retried)?.status).toBe(400)
+      expect((await store.turn(turnID))?.decisionRevision ?? 0).toBe(0)
       expect(router.battleDecision(turnID)).toBe("discard")
       expect(archived?.chat.status).toBe("archived")
       expect(archived?.turn?.state).toBe("discarded")
       expect(archived?.turn?.resolution).toEqual({ kind: "stopped", resolution: "discard" })
       expect(archived?.turn?.revealed).toBe(false)
-      const stored = await memory.store.turn(turnID)
+      const stored = await store.turn(turnID)
       expect(stored?.resolution).toEqual({ kind: "stopped", resolution: "discard", revealed: false })
       expect(stored?.placement.a.model).toBeUndefined()
-      const after = await memory.store.runsForTurn(turnID)
+      const after = await store.runsForTurn(turnID)
       expect(after.some((run) => run.runState === "pending")).toBe(false)
       expect(after.every((run) => !!run.worktreeRemovedAt)).toBe(true)
     } finally {
@@ -4595,7 +4587,7 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${turnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: "discard", discardReason: "both_wrong" }),
+          body: JSON.stringify({ revision: 0, resolution: "discard", discardReason: "both_wrong" }),
         }),
       )
       expect(discarded.turn?.state).toBe("discarded")
@@ -4635,6 +4627,7 @@ describe("Arena service vertical slice", () => {
           method: "POST",
           headers,
           body: JSON.stringify({
+            revision: 0,
             resolution: "discard",
             discardReason: "other",
             discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
@@ -4681,6 +4674,7 @@ describe("Arena service vertical slice", () => {
           method: "POST",
           headers,
           body: JSON.stringify({
+            revision: 0,
             resolution: "discard",
             discardReason: "changed_mind",
             discardReasonText: "This should never be stored.",
@@ -5992,7 +5986,7 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${nextTurnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: "discard" }),
+          body: JSON.stringify({ revision: 0, resolution: "discard" }),
         }),
       )
       await waitForTurn(memory.store, nextTurnID, "discarded")
@@ -6768,15 +6762,15 @@ describe("Arena service vertical slice", () => {
       })
       await $`git add opencode.json`.cwd(directory.path).quiet()
       await $`git commit -m "test: configure early selection fixture"`.cwd(directory.path).quiet()
-      const memory = memoryStore()
+      const store = await openLocalFixture()
       const router = installOpenRouterStub()
       const loserSide = selectedSide === "a" ? "b" : "a"
       const enteredLoser = Promise.withResolvers<void>()
       const releaseLoser = Promise.withResolvers<void>()
-      const updateRun = memory.store.updateRun.bind(memory.store)
+      const updateRun = store.updateRun.bind(store)
       let blocked = false
-      memory.store.updateRun = async (runID, patch) => {
-        const run = await memory.store.run(runID)
+      store.updateRun = async (runID, patch) => {
+        const run = await store.run(runID)
         if (!blocked && run?.side === loserSide && patch.startedAt) {
           blocked = true
           enteredLoser.resolve()
@@ -6785,23 +6779,14 @@ describe("Arena service vertical slice", () => {
         return updateRun(runID, patch)
       }
       process.env.OPENCODE_ARENA = "1"
-      setStoreForTest(memory.store)
+      setStoreForTest(store)
 
       try {
         const headers = {
           "content-type": "application/json",
           "x-opencode-directory": directory.path,
         }
-        const source = await json<{ id: string }>(
-          await request("/session", {
-            method: "POST",
-            headers,
-            body: JSON.stringify({
-              title: "Early selection canonical session",
-              permission: [{ permission: "*", pattern: "*", action: "allow" }],
-            }),
-          }),
-        )
+        const source = await startLocalSession(directory.path, headers)
         const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
         const admitted = await json<PublicSnapshot>(
           await request(`/arena/chats/${attached.chat.id}/turns`, {
@@ -6813,20 +6798,20 @@ describe("Arena service vertical slice", () => {
         const turnID = admitted.turn?.id
         if (!turnID) throw new Error("Arena did not return an admitted early-selection turn")
         await enteredLoser.promise
-        const winner = await waitForSelectableRun(memory.store, turnID, selectedSide)
+        const winner = await waitForSelectableRun(store, turnID, selectedSide)
 
         const early = await json<PublicSnapshot>(
           await request(`/arena/turns/${turnID}/vote`, {
             method: "POST",
             headers,
-            body: JSON.stringify({ vote: selectedSide }),
+            body: JSON.stringify({ vote: selectedSide, context: { revision: 0, early: true } }),
           }),
         )
         expect(early.turn?.state).toBe("early_selected")
         releaseLoser.resolve()
 
-        const complete = await waitForTurn(memory.store, turnID, "complete")
-        const runs = await memory.store.runsForTurn(turnID)
+        const complete = await waitForTurn(store, turnID, "complete")
+        const runs = await store.runsForTurn(turnID)
         const loser = runs.find((run) => run.side === loserSide)
         expect(complete.selectedEarly).toBe(true)
         expect(winner.durationMs).toBeTypeOf("number")
@@ -6943,7 +6928,7 @@ describe("Arena service vertical slice", () => {
         await request(`/arena/turns/${turnID}/stop-resolution`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ resolution: "discard" }),
+          body: JSON.stringify({ revision: 0, resolution: "discard" }),
         }),
       )
       expect(discarded.turn?.state).toBe("discarded")
@@ -7015,7 +7000,7 @@ describe("Arena service vertical slice", () => {
       const refused = await request(`/arena/turns/${turnID}/stop-resolution`, {
         method: "POST",
         headers,
-        body: JSON.stringify({ resolution: "apply_a" }),
+        body: JSON.stringify({ revision: 0, resolution: "apply_a" }),
       })
       expect((await json<PublicSnapshot>(refused)).turn?.state).toBe("awaiting_stop_resolution")
 

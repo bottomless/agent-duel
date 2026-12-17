@@ -494,7 +494,10 @@ export const ja: TranslationResources = {
     discardWinningHelp: "このバトルの勝者の作業を破棄します。ワークスペースはそのままです。",
     discardBattleTitle: "このバトルを破棄しますか？",
     discardBattleHelp:
-      "このターンの両エージェントの作業を破棄します。以前のチャット履歴とプロジェクトは変わりません。",
+      "このターンの両エージェントの作業を破棄します。すでに選択が確定している場合は、その結果をプロジェクトに適用します。",
+    retryDiscard: "バトルは破棄されました。再試行してクリーンアップを完了してください。",
+    retryChoice: "もう一度試して、選択が保存されたか確認してください。",
+    earlierChoice: "選択はすでに確定しています。{{side}} の結果を保持します。",
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",

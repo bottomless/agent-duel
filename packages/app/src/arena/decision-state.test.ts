@@ -416,6 +416,27 @@ describe("arenaDecisionPhase", () => {
     });
   });
 
+  it("offers to finish a saved discard without suggesting there is a winner", () => {
+    const pending = snapshot({
+      state: "awaiting_vote",
+      turn: { resolution: { kind: "stopped", resolution: "discard" }, canRetryResolution: true },
+    });
+    expect(showsArenaDecisionBar(pending)).toBe(true);
+    expect(arenaDecisionPhase(pending)).toEqual({
+      kind: "retry_resolution",
+      detail: "Battle discarded. Retry to finish cleanup.",
+    });
+  });
+
+  it("offers to check the decision before promising a winner", () => {
+    const pending = snapshot({ state: "running", turn: { canRetryResolution: true } });
+    expect(showsArenaDecisionBar(pending)).toBe(true);
+    expect(arenaDecisionPhase(pending)).toEqual({
+      kind: "retry_resolution",
+      detail: "Retry to check whether your choice was saved.",
+    });
+  });
+
   it("surfaces a retryable resolution even though the turn is resolved", () => {
     const phase = arenaDecisionPhase(
       snapshot({

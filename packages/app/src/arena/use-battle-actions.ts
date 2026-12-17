@@ -26,6 +26,7 @@ import {
 export type ArenaStopResolution = "discard" | "apply_a" | "apply_b";
 
 const DISCARD_REASON_TEXT_MAX_LENGTH = 500;
+const stopChoice = { discard: "discard", apply_a: "a", apply_b: "b" } as const;
 
 function isDiscardReason(choice: string | undefined): choice is ArenaDiscardReason {
   return ArenaDiscardReasonSchema.safeParse(choice).success;
@@ -75,10 +76,17 @@ export function useArenaBattleActions(
   const actionError = battleActionError(feedback, turn?.createdAt);
   const turnId = turn?.id;
   const turnState = turn?.state;
-  const earlyConfirmation = useRef<AbortController | null>(null);
+  const revision = turn?.decisionRevision ?? 0;
+  const confirmation = useRef<AbortController | null>(null);
+  const beginConfirmation = useCallback(() => {
+    confirmation.current?.abort();
+    const controller = new AbortController();
+    confirmation.current = controller;
+    return controller;
+  }, []);
   useEffect(() => {
-    return () => earlyConfirmation.current?.abort();
-  }, [turnId, turnState]);
+    return () => confirmation.current?.abort();
+  }, [turnId, turnState, revision, turn?.canRetryResolution]);
 
   const showError = useCallback(
     (error: unknown) => {
@@ -87,29 +95,43 @@ export function useArenaBattleActions(
     [toast],
   );
 
+  const notifyEarlierChoice = useCallback(
+    (result: ArenaSnapshot, requested: ArenaSide | "discard" | "tie") => {
+      const chosen = result.turn?.appliedSide;
+      if (!chosen || !result.turn || result.turn.id !== turnId) return;
+      if ((result.turn.vote ?? chosen) === requested) return;
+      toast.show(t("arena.earlierChoice", { side: sideLabel(chosen) }), { variant: "info" });
+    },
+    [t, toast, turnId],
+  );
+
   const choose = useCallback(
-    async (side: ArenaSide, token?: string) => {
+    async (side: ArenaSide, token?: string, early = false) => {
       if (!turnId) return;
-      const early = turnState === "running";
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side, token });
-        if (early) {
+        const result = await mutateTurn({
+          kind: "vote",
+          turnId,
+          vote: side,
+          token,
+          context: { revision, early },
+        });
+        notifyEarlierChoice(result, side);
+        if (early && result.turn?.selectedEarly && result.turn.appliedSide === side) {
           toast.show(earlyBattleToast(), { variant: "info", durationMs: 4_000 });
         }
       } catch (error) {
         showError(error);
       }
     },
-    [mutateTurn, showError, toast, turnId, turnState],
+    [mutateTurn, notifyEarlierChoice, showError, toast, turnId, revision],
   );
 
   // An early pick cancels the other side, so it asks first; the losing work
   // is gone the moment the vote lands.
   const pickEarly = useCallback(
     async (side: ArenaSide, token?: string) => {
-      earlyConfirmation.current?.abort();
-      const controller = new AbortController();
-      earlyConfirmation.current = controller;
+      const controller = beginConfirmation();
       const label = sideLabel(side);
       const other = sideLabel(side === "a" ? "b" : "a");
       const confirmed = await confirmDialog(
@@ -123,9 +145,9 @@ export function useArenaBattleActions(
         controller.signal,
       );
       if (!confirmed || controller.signal.aborted) return;
-      await choose(side, token);
+      await choose(side, token, true);
     },
-    [choose, t],
+    [beginConfirmation, choose, t],
   );
 
   // The work can be partial and the other side's result goes, so it asks first. The vote says it is
@@ -134,21 +156,33 @@ export function useArenaBattleActions(
     async (side: ArenaSide, token?: string) => {
       if (!turnId) return;
       const label = sideLabel(side);
-      const confirmed = await confirmDialog({
-        title: t("arena.acceptFailedTitle", { side: label }),
-        message: t("arena.acceptFailedHelp", { side: label }),
-        confirmLabel: t("arena.acceptSide", { side: label }),
-        cancelLabel: t("arena.cancel"),
-        destructive: true,
-      });
-      if (!confirmed) return;
+      const controller = beginConfirmation();
+      const confirmed = await confirmDialog(
+        {
+          title: t("arena.acceptFailedTitle", { side: label }),
+          message: t("arena.acceptFailedHelp", { side: label }),
+          confirmLabel: t("arena.acceptSide", { side: label }),
+          cancelLabel: t("arena.cancel"),
+          destructive: true,
+        },
+        controller.signal,
+      );
+      if (!confirmed || controller.signal.aborted) return;
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side, acceptFailed: true, token });
+        const result = await mutateTurn({
+          kind: "vote",
+          turnId,
+          vote: side,
+          acceptFailed: true,
+          token,
+          context: { revision, early: false },
+        });
+        notifyEarlierChoice(result, side);
       } catch (error) {
         showError(error);
       }
     },
-    [mutateTurn, showError, t, turnId],
+    [beginConfirmation, mutateTurn, notifyEarlierChoice, showError, t, turnId, revision],
   );
 
   // Accepting a failed side after a stop applies it the same way, so it asks the same question.
@@ -156,38 +190,51 @@ export function useArenaBattleActions(
     async (side: ArenaSide, token?: string) => {
       if (!turnId) return;
       const label = sideLabel(side);
-      const confirmed = await confirmDialog({
-        title: t("arena.acceptFailedTitle", { side: label }),
-        message: t("arena.acceptFailedHelp", { side: label }),
-        confirmLabel: t("arena.acceptSide", { side: label }),
-        cancelLabel: t("arena.cancel"),
-        destructive: true,
-      });
-      if (!confirmed) return;
+      const controller = beginConfirmation();
+      const confirmed = await confirmDialog(
+        {
+          title: t("arena.acceptFailedTitle", { side: label }),
+          message: t("arena.acceptFailedHelp", { side: label }),
+          confirmLabel: t("arena.acceptSide", { side: label }),
+          cancelLabel: t("arena.cancel"),
+          destructive: true,
+        },
+        controller.signal,
+      );
+      if (!confirmed || controller.signal.aborted) return;
       try {
-        await mutateTurn({
+        const result = await mutateTurn({
           kind: "resolve_stop",
           turnId,
+          revision,
           resolution: side === "a" ? "apply_a" : "apply_b",
           token,
         });
+        notifyEarlierChoice(result, side);
       } catch (error) {
         showError(error);
       }
     },
-    [mutateTurn, showError, t, turnId],
+    [beginConfirmation, mutateTurn, notifyEarlierChoice, showError, t, turnId, revision],
   );
 
   const tie = useCallback(
     async (token?: string) => {
       if (!turnId) return;
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: "tie", token });
+        const result = await mutateTurn({
+          kind: "vote",
+          turnId,
+          vote: "tie",
+          token,
+          context: { revision, early: false },
+        });
+        notifyEarlierChoice(result, "tie");
       } catch (error) {
         showError(error);
       }
     },
-    [mutateTurn, showError, turnId],
+    [mutateTurn, notifyEarlierChoice, showError, turnId, revision],
   );
 
   const stop = useCallback(async () => {
@@ -205,42 +252,48 @@ export function useArenaBattleActions(
       let discardReason: ArenaDiscardReason | undefined;
       let discardReasonText: string | undefined;
       if (resolution === "discard") {
-        const answer = await confirmDialogWithChoice({
-          title: t("arena.discardBattleTitle"),
-          message: t("arena.discardBattleHelp"),
-          confirmLabel: t("arena.discardBattle"),
-          cancelLabel: t("arena.cancel"),
-          destructive: true,
-          choices: {
-            label: t("arena.discardReasonLabel"),
-            options: [
-              { id: "both_wrong", label: t("arena.discardReasonBothWrong") },
-              { id: "changed_mind", label: t("arena.discardReasonChangedMind") },
-              { id: "other", label: t("arena.discardReasonOther") },
-            ],
-            freeTextOptionId: "other",
-            freeTextPlaceholder: t("arena.discardReasonOtherPlaceholder"),
-            freeTextMaxLength: DISCARD_REASON_TEXT_MAX_LENGTH,
+        const controller = beginConfirmation();
+        const answer = await confirmDialogWithChoice(
+          {
+            title: t("arena.discardBattleTitle"),
+            message: t("arena.discardBattleHelp"),
+            confirmLabel: t("arena.discardBattle"),
+            cancelLabel: t("arena.cancel"),
+            destructive: true,
+            choices: {
+              label: t("arena.discardReasonLabel"),
+              options: [
+                { id: "both_wrong", label: t("arena.discardReasonBothWrong") },
+                { id: "changed_mind", label: t("arena.discardReasonChangedMind") },
+                { id: "other", label: t("arena.discardReasonOther") },
+              ],
+              freeTextOptionId: "other",
+              freeTextPlaceholder: t("arena.discardReasonOtherPlaceholder"),
+              freeTextMaxLength: DISCARD_REASON_TEXT_MAX_LENGTH,
+            },
           },
-        });
-        if (!answer.confirmed) return;
+          controller.signal,
+        );
+        if (!answer.confirmed || controller.signal.aborted) return;
         if (isDiscardReason(answer.choice)) discardReason = answer.choice;
         if (discardReason === "other") discardReasonText = answer.text;
       }
       try {
-        await mutateTurn({
+        const result = await mutateTurn({
           kind: "resolve_stop",
           turnId,
+          revision,
           resolution,
           ...(discardReason ? { discardReason } : {}),
           ...(discardReasonText ? { discardReasonText } : {}),
           token,
         });
+        notifyEarlierChoice(result, stopChoice[resolution]);
       } catch (error) {
         showError(error);
       }
     },
-    [mutateTurn, showError, turnId, t],
+    [beginConfirmation, mutateTurn, notifyEarlierChoice, showError, t, turnId, revision],
   );
 
   const retry = useCallback(async () => {

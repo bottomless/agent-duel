@@ -37,6 +37,7 @@ async function request(input: Readonly<Record<string, unknown>>) {
     readonly assignments?: readonly unknown[]
     readonly decision?: unknown
     readonly decided?: unknown
+    readonly decisionEpoch?: unknown
     readonly code?: unknown
     readonly error?: string
   }
@@ -44,7 +45,12 @@ async function request(input: Readonly<Record<string, unknown>>) {
   if (limit && input.action === "check_follow_up") return { assignments: [], limit }
   if (!response.ok) throw new Error(payload.error ?? `Arena assignment request failed with status ${response.status}`)
   if (!Array.isArray(payload.assignments)) throw new Error("Arena assignment response is invalid")
-  return { assignments: payload.assignments, decision: payload.decision, decided: payload.decided }
+  return {
+    assignments: payload.assignments,
+    decision: payload.decision,
+    decided: payload.decided,
+    decisionEpoch: payload.decisionEpoch,
+  }
 }
 
 function opaque(value: unknown): OpaqueAssignment {
@@ -129,12 +135,32 @@ function generationMetrics(value: unknown): GenerationMetrics {
  * battle already decided this scope; it is absent from a control plane that predates it.
  */
 export async function createBattleAssignments(scopeID: string) {
-  const { assignments: values, decided } = await request({ action: "create", kind: "battle", scopeID })
+  return battlePair(await request({ action: "create", kind: "battle", scopeID }))
+}
+
+export async function invalidateBattleDecision(
+  scopeID: string,
+  pair: readonly [string, string],
+  decisionEpoch: number,
+) {
+  const result = battlePair(await request({ action: "invalidate", kind: "battle", scopeID, pair, decisionEpoch }))
+  if (result.decided !== true && (result.decided !== false || (result.decisionEpoch ?? 0) <= decisionEpoch))
+    throw new Error("Arena could not invalidate the pending decision")
+  return result
+}
+
+function battlePair({ assignments: values, decided, decisionEpoch }: Awaited<ReturnType<typeof request>>) {
+  if (
+    decisionEpoch !== undefined &&
+    (typeof decisionEpoch !== "number" || !Number.isSafeInteger(decisionEpoch) || decisionEpoch < 0)
+  )
+    throw new Error("Arena decision epoch is invalid")
   if (values.length !== 2) throw new Error("Arena battle assignment response must contain two contestants")
   return {
     a: opaque(values[0]),
     b: opaque(values[1]),
     ...(typeof decided === "boolean" ? { decided } : {}),
+    ...(decisionEpoch === undefined ? {} : { decisionEpoch }),
   } as const
 }
 
@@ -202,6 +228,7 @@ export function resolveAssignments(
   scopeID: string,
   decision: BattleAssignmentDecision,
   vote?: CastVote,
+  decisionEpoch?: number,
 ): Promise<ResolvedAssignments<BattleAssignmentDecision>>
 export function resolveAssignments(
   kind: "single",
@@ -214,6 +241,7 @@ export async function resolveAssignments(
   scopeID: string,
   decision: AssignmentDecision,
   vote?: CastVote,
+  decisionEpoch?: number,
 ): Promise<ResolvedAssignments<AssignmentDecision>> {
   const payload = await request({
     action: "resolve",
@@ -221,6 +249,7 @@ export async function resolveAssignments(
     scopeID,
     decision,
     ...(vote ? { token: vote.token } : {}),
+    ...(decisionEpoch ? { decisionEpoch } : {}),
   })
   if (!isAssignmentDecision(kind, payload.decision)) {
     throw new Error("Arena resolved assignment decision is invalid")

@@ -21,6 +21,7 @@ type AssignmentSetDocument = {
   readonly kind: "battle" | "single"
   readonly assignments: readonly PrivateAssignment[]
   readonly createdAt: Date
+  decisionEpoch?: number
   decision?: AssignmentDecision
   revealedAt?: Date
 }
@@ -73,13 +74,14 @@ function requireOnly(input: Record<string, unknown>, allowed: readonly string[])
 // restored behind the control plane reuses turn IDs. It rides on the draw the engine already waits
 // for, so the check costs no round trip of its own.
 function createAnswer(document: AssignmentSetDocument) {
-  return Response.json({ assignments: publicAssignments(document), decided: document.decision !== undefined })
+  return Response.json({
+    assignments: publicAssignments(document),
+    decided: document.decision !== undefined,
+    ...(document.decisionEpoch !== undefined ? { decisionEpoch: document.decisionEpoch } : {}),
+  })
 }
 
 async function createSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
-  const apiKey = context.openRouterApiKey
-  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
-  const outputs = await context.validateModels(apiKey)
   requireOnly(input, ["action", "kind", "scopeID", "modelSize"])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
@@ -98,6 +100,10 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
   const existing = await assignments.findOne({ _id: id, userId, kind, scopeID })
   if (existing) return createAnswer(existing)
 
+  // Recovery reads a saved pair through create. Only a new draw needs the model catalog.
+  const apiKey = context.openRouterApiKey
+  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
+  const outputs = await context.validateModels(apiKey)
   const profiles =
     kind === "battle"
       ? samplePair(context.pool, context.random)
@@ -159,8 +165,53 @@ async function resolveExtension(
   return context.extendResolve({ ...details, token })
 }
 
+function epochFilter(value: unknown) {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value >= Number.MAX_SAFE_INTEGER)
+    throw new Error("Arena decision epoch is invalid")
+  return value === 0 ? { $exists: false } : value
+}
+
+// The old HTTP request may still be executing. Race its conditional write on the same document.
+// Repeating an invalidation after losing the response must never cancel the next submission.
+async function invalidateDecision(db: ArenaDb, userId: string, input: Record<string, unknown>) {
+  requireOnly(input, ["action", "kind", "scopeID", "decisionEpoch", "pair"])
+  if (input.kind !== "battle" || !Array.isArray(input.pair) || input.pair.length !== 2)
+    throw new Error("Arena battle pair is invalid")
+  const scopeID = requiredString(input.scopeID, "scopeID")
+  const key = {
+    _id: setID(userId, "battle", scopeID),
+    userId,
+    kind: "battle" as const,
+    scopeID,
+  }
+  const assignments = collection(db)
+  // Assignment IDs never change. The SQLite store does not support matching array indices.
+  const saved = await assignments.findOne(key)
+  if (
+    !saved ||
+    saved.assignments[0]?.assignmentID !== input.pair[0] ||
+    saved.assignments[1]?.assignmentID !== input.pair[1]
+  )
+    return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+  const advanced = await assignments.findOneAndUpdate(
+    { ...key, decision: { $exists: false }, decisionEpoch: epochFilter(input.decisionEpoch) },
+    { $inc: { decisionEpoch: 1 } },
+    { returnDocument: "after" },
+  )
+  const current = advanced ?? (await assignments.findOne(key))
+  if (!current) return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+  return createAnswer(current)
+}
+
 async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
-  requireOnly(input, ["action", "kind", "scopeID", "decision", "token"])
+  requireOnly(input, [
+    "action",
+    "kind",
+    "scopeID",
+    "decision",
+    "token",
+    ...(input.kind === "battle" ? ["decisionEpoch"] : []),
+  ])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
   const scopeID = requiredString(input.scopeID, "scopeID")
@@ -168,17 +219,19 @@ async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, in
     throw new Error("Arena assignment decision is invalid")
   }
   const decision = input.decision
+  const epoch = epochFilter(input.decisionEpoch === undefined ? 0 : input.decisionEpoch)
   const assignments = collection(db)
   const id = setID(userId, kind, scopeID)
   const at = context.now()
   const extension = await resolveExtension(context, input, { callerID: userId, kind, scopeID, decision })
   const revealed = await assignments.findOneAndUpdate(
-    { _id: id, userId, kind, scopeID, decision: { $exists: false } },
+    { _id: id, userId, kind, scopeID, decision: { $exists: false }, decisionEpoch: epoch },
     { $set: { ...extension, decision, revealedAt: at } },
     { returnDocument: "after" },
   )
   const document = revealed ?? (await assignments.findOne({ _id: id, userId, kind, scopeID }))
   if (!document) return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+  if (document.decision === undefined) return Response.json({ error: "Arena decision has expired" }, { status: 409 })
   return Response.json({
     decision: document.decision,
     assignments: await revealedAssignments(db, document),
@@ -251,6 +304,7 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
     const db = await context.db()
     const input = record(await request.json())
     if (input.action === "create") return await createSet(db, context, caller.id, input)
+    if (input.action === "invalidate") return await invalidateDecision(db, caller.id, input)
     if (input.action === "resolve") return await resolveSet(db, context, caller.id, input)
     return Response.json({ error: "Arena assignment action is invalid" }, { status: 400 })
   } catch (error) {

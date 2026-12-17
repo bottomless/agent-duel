@@ -446,7 +446,7 @@ describe("Arena background child agents", () => {
     while (voted.status !== 200 && Date.now() < voteDeadline) {
       voted = await call(`/arena/turns/${finished.turn?.id}/vote`, {
         method: "POST",
-        body: JSON.stringify({ vote: "a" }),
+        body: JSON.stringify({ vote: "a", context: { revision: 0, early: true } }),
       })
       await voted.text()
       if (voted.status !== 200) await Bun.sleep(100)

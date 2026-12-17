@@ -35,7 +35,6 @@ import { InstanceStore } from "@/project/instance-store"
 import { MessageID, SessionID } from "@/session/schema"
 import { Worktree } from "@/worktree"
 import { installOpenRouterStub, waitForTurn } from "./harness"
-import { LocationServiceMap } from "@opencode/core/location-service-map"
 
 afterEach(() => {
   delete process.env.OPENCODE_ARENA
@@ -469,7 +468,6 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               if (rec) rec.info = { ...rec.info, directory }
             }),
         }),
-        Layer.mock(LocationServiceMap.Service, {}),
       ),
     ),
   )
@@ -760,7 +758,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(router.resolvedTokens).toEqual([])
 
             const resolution = finished.side === "a" ? "apply_a" : "apply_b"
-            yield* arena.resolveStop(turnID, resolution, { token })
+            yield* arena.resolveStop(turnID, resolution, 0, { token })
             expect(router.resolvedTokens).toEqual([expected])
             const turn = yield* Effect.promise(() => store.turn(turnID))
             expect(turn?.resolution).toMatchObject({ kind: "stopped", resolution })
@@ -927,7 +925,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
                 })
                 if (scenario === "discard") {
                   // The Git test double never returns. Discard must interrupt it, not await its deadline.
-                  const discarded = yield* arena.resolveStop(turnID, "discard").pipe(Effect.timeout("5 seconds"))
+                  const discarded = yield* arena.resolveStop(turnID, "discard", 0).pipe(Effect.timeout("5 seconds"))
                   expect(discarded.chat.status).toBe("ready")
                   expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
                   return
@@ -950,7 +948,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               if (scenario === "timeout") {
                 expect(recoveredSide?.applicability).toBe("blocked")
                 expect(recoveredSide?.error).toBe(
-                  "Arena result finalization failed\nGit timed out while reading result refs",
+                  "Arena result finalization failed\nGit timed out while saving worktree changes",
                 )
                 const decision = yield* arena.session(canonicalID)
                 expect(decision.runs.find((run) => run.id === recoveredSide?._id)?.error).toBe(
@@ -1099,6 +1097,103 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
+  test.each(["rejected", "unconfirmed", "lost acknowledgment", "failed write", "accepted"] as const)(
+    "recovers a stuck Stop after a failed Discard request (%s)",
+    async (outcome) => {
+      const { repo, dataDir, cleanup } = await createRepo()
+      const store = await connectLocalStore({ directory: dataDir })
+      let offline = false
+      const router = installOpenRouterStub({
+        beforeAssignment(action) {
+          if (!offline) return
+          if (action === "resolve" && outcome !== "accepted") throw new Error("Discard never reached the server")
+          if (action === "invalidate" && outcome !== "rejected") throw new Error("Verification unavailable")
+        },
+        async afterResolve() {
+          if (offline) throw new Error("Lost the Discard response")
+        },
+      })
+      process.env.OPENCODE_ARENA = "1"
+      process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
+      setStoreForTest(store)
+      const canonicalID = nextSessionID()
+      const fixture = createFixtureLayer(repo, canonicalID, "slow-settlement")
+
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              const resolved = yield* arena.session(canonicalID)
+              const started = yield* arena.startTurn(resolved.chat.id, "Stop with one finished side.")
+              const turnID = started.turn!.id
+              const finished = yield* Effect.promise(() =>
+                waitForRun(
+                  store,
+                  turnID,
+                  (run) => run.runState === "complete" && run.finalizedAt !== undefined,
+                  "finished side",
+                ),
+              )
+              yield* arena.stop(turnID)
+              yield* fixture.cancelEntered.pipe(Effect.timeout("5 seconds"))
+              offline = true
+              const discard = arena.resolveStop(turnID, "discard", 0)
+              if (outcome === "rejected") {
+                // The server ruled out Discard on the first check. There is no Retry button.
+                yield* Effect.flip(discard)
+              } else {
+                const pending = yield* discard
+                expect(pending.turn?.state).toBe("stopping")
+                expect(pending.turn?.canRetryResolution).toBe(true)
+              }
+              yield* fixture.acknowledgeCancel
+              yield* fixture.settlePrompt
+              offline = false
+              if (outcome !== "rejected") {
+                if (outcome === "lost acknowledgment" || outcome === "failed write") {
+                  const clear = store.clearUnconfirmedChoice.bind(store)
+                  store.clearUnconfirmedChoice = async (id, epoch) => {
+                    store.clearUnconfirmedChoice = clear
+                    if (outcome === "lost acknowledgment") await clear(id, epoch)
+                    throw new Error("Local write interrupted")
+                  }
+                }
+                if (outcome === "failed write") {
+                  yield* Effect.flip(arena.retryResolution(turnID))
+                  const pending = yield* arena.session(canonicalID)
+                  expect(pending.turn?.canRetryResolution).toBe(true)
+                  expect(pending.turn?.canDiscardBattle).toBe(false)
+                }
+                const retried = yield* arena.retryResolution(turnID)
+                if (outcome === "accepted") {
+                  expect(retried.chat.status).toBe("ready")
+                  const discarded = yield* Effect.promise(() => store.turn(turnID))
+                  expect(discarded?.state).toBe("discarded")
+                  return
+                }
+              }
+
+              const stopped = yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution")).pipe(
+                Effect.timeout("10 seconds"),
+              )
+              expect(stopped.pendingChoice).toBeUndefined()
+              expect(stopped.decisionEpoch).toBe(1)
+              const choice = finished.side === "a" ? "apply_a" : "apply_b"
+              yield* arena.resolveStop(turnID, choice, 0)
+              const saved = yield* Effect.promise(() => store.turn(turnID))
+              expect(saved?.appliedSide).toBe(finished.side)
+            }),
+          ).pipe(Effect.provide(fixture.layer)),
+        )
+      } finally {
+        router.restore()
+        await store.close()
+        await cleanup()
+      }
+    },
+    30_000,
+  )
 
   test("allows discarding a battle directly from a stuck stopping state", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
@@ -1134,7 +1229,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(stopping.turn?.canDiscardBattle).toBe(true)
             expect(stopping.turn?.stoppingAt).toBeDefined()
 
-            const discarded = yield* arena.resolveStop(turnID, "discard")
+            const discarded = yield* arena.resolveStop(turnID, "discard", 0)
             expect(discarded.chat.status).toBe("ready")
 
             const storedTurn = yield* Effect.promise(() => store.turn(turnID))
@@ -1290,8 +1385,9 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               waitForRun(store, turnID, (run) => run._id !== finished._id, "second side"),
             )
 
-            // The stopped side's save reaches a Git step that ignores the watchdog's interrupt.
-            fixture.wedgeNextGitIn(stuck.worktree)
+            // The save reads result refs in the canonical repo first. Waiting for worktree Git
+            // can wedge recovery itself if the watchdog interrupts the original save sooner.
+            fixture.wedgeNextGitIn(repo)
             yield* arena.stop(turnID)
 
             // Recovery goes ahead without that fiber and settles the side itself.
@@ -1365,7 +1461,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const arena = yield* ArenaService.Service
-            const refused = yield* Effect.flip(arena.resolveStop(turnID, "discard"))
+            const refused = yield* Effect.flip(arena.resolveStop(turnID, "discard", 0))
             expect(refused.message).toBe("Discard did not start in time, so the battle was not discarded. Try again.")
 
             // Recovery finishes. The Discard the engine refused does not run behind it.
@@ -1379,7 +1475,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             // Pressed again, it discards. Its cleanup outlasts the wait this time: the discard is
             // recorded, so the request answers with it rather than reporting a failure.
             fixture2.holdWorktreeRemovals()
-            const answered = yield* arena.resolveStop(turnID, "discard")
+            const answered = yield* arena.resolveStop(turnID, "discard", 0)
             expect(answered.turn?.id ?? turnID).toBe(turnID)
             const recorded = yield* Effect.promise(() => store.turn(turnID))
             expect(recorded?.resolution).toEqual({ kind: "stopped", resolution: "discard" })
@@ -1494,7 +1590,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             // One worktree removal fails (as a Git timeout would). Discard still completes, but the
             // run is marked so a later pass removes the worktree it left on disk.
             fixture1.failNextWorktreeRemove()
-            const discarded = yield* arena.resolveStop(turnID, "discard")
+            const discarded = yield* arena.resolveStop(turnID, "discard", 0)
             expect(discarded.chat.status).toBe("ready")
 
             const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
@@ -1603,7 +1699,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
 
               if (ending === "discard") {
                 // A save that never ends still leaves the battle to Discard, which interrupts it.
-                const discarded = yield* arena.resolveStop(turnID, "discard").pipe(Effect.timeout("5 seconds"))
+                const discarded = yield* arena.resolveStop(turnID, "discard", 0).pipe(Effect.timeout("5 seconds"))
                 expect(discarded.chat.status).toBe("ready")
                 expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
                 return
@@ -1718,7 +1814,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               expect(saving?.error).toBeUndefined()
 
               if (ending === "discard") {
-                const discarded = yield* arena.resolveStop(turnID, "discard").pipe(Effect.timeout("5 seconds"))
+                const discarded = yield* arena.resolveStop(turnID, "discard", 0).pipe(Effect.timeout("5 seconds"))
                 expect(discarded.chat.status).toBe("ready")
                 expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
                 return
@@ -1887,7 +1983,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             // Worktree removal hangs as if Git wedged, so Discard hits its Git limit and leaves
             // the folders on disk marked `cleanup_failed`.
             fixture.holdWorktreeRemovals()
-            const discarded = yield* arena.resolveStop(turnID, "discard")
+            const discarded = yield* arena.resolveStop(turnID, "discard", 0)
             expect(discarded.chat.status).toBe("ready")
 
             const strandedRuns = (yield* Effect.promise(() => store.runsForTurn(turnID))).filter(
@@ -1955,7 +2051,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             const strandedTarget = firstRuns[0]!
             fixture.failWorktreeRemovesFor(strandedTarget.worktree)
 
-            const discarded = yield* arena.resolveStop(firstTurnID, "discard")
+            const discarded = yield* arena.resolveStop(firstTurnID, "discard", 0)
             expect(discarded.chat.status).toBe("ready")
             const stranded = yield* Effect.promise(() => store.run(strandedTarget._id))
             expect(stranded?.retention).toBe("cleanup_failed")
@@ -1991,7 +2087,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
 
             yield* arena.stop(retryTurnID)
             yield* Effect.promise(() => waitForTurn(store, retryTurnID, "awaiting_stop_resolution"))
-            const resolvedRetry = yield* arena.resolveStop(retryTurnID, "discard")
+            const resolvedRetry = yield* arena.resolveStop(retryTurnID, "discard", 0)
             expect(resolvedRetry.chat.status).toBe("ready")
           }),
         ).pipe(Effect.provide(fixture.layer)),
@@ -2055,7 +2151,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             yield* Effect.promise(() => waitForTurn(store, firstTurnID, "awaiting_stop_resolution"))
             const strandedTarget = (yield* Effect.promise(() => store.runsForTurn(firstTurnID)))[0]!
             fixture.failWorktreeRemovesFor(strandedTarget.worktree)
-            yield* arena.resolveStop(firstTurnID, "discard")
+            yield* arena.resolveStop(firstTurnID, "discard", 0)
             expect((yield* Effect.promise(() => store.run(strandedTarget._id)))?.retention).toBe("cleanup_failed")
 
             stubborn = strandedTarget.worktree
@@ -2077,7 +2173,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             )
             yield* arena.stop(retry.turn!.id)
             yield* Effect.promise(() => waitForTurn(store, retry.turn!.id, "awaiting_stop_resolution"))
-            yield* arena.resolveStop(retry.turn!.id, "discard")
+            yield* arena.resolveStop(retry.turn!.id, "discard", 0)
           }),
         ).pipe(Effect.provide(fixture.layer)),
       )

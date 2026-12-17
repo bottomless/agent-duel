@@ -943,6 +943,7 @@ export class Store {
           "transitionTimestamps.running": at,
         },
         $unset: { comparisonID: "" },
+        $inc: { decisionRevision: 1 },
         $pullAll: {
           finalizedSides: [...sides],
           selectableSides: [...sides],
@@ -967,6 +968,7 @@ export class Store {
       },
       {
         $set: { updatedAt: at },
+        $inc: { decisionRevision: 1 },
         $pullAll: {
           finalizedSides: [...sides],
           selectableSides: [...sides],
@@ -1425,6 +1427,7 @@ export class Store {
     const updated = await this.turns.findOneAndUpdate(
       { _id: input.turnID, state: input.expectedState, resolution: { $exists: false } },
       {
+        $unset: { pendingChoice: "" },
         $set: {
           resolution: input.resolution,
           ...(input.vote ? { vote: input.vote } : {}),
@@ -1491,6 +1494,16 @@ export class Store {
     return updated
   }
 
+  async clearUnconfirmedChoice(turnID: string, decisionEpoch: number) {
+    const updated = await this.turns.findOneAndUpdate(
+      { _id: turnID, "pendingChoice.verify": true, resolution: { $exists: false } },
+      { $unset: { pendingChoice: "" }, $set: { decisionEpoch, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    )
+    if (updated) this.changed({ chatID: updated.chatID })
+    return updated
+  }
+
   async claimEarlyResolution(input: {
     readonly turnID: string
     readonly side: Side
@@ -1524,6 +1537,7 @@ export class Store {
           updatedAt: input.at,
           "transitionTimestamps.early_selected": input.at,
         },
+        $unset: { pendingChoice: "" },
       },
       { returnDocument: "after" },
     )

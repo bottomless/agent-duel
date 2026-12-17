@@ -217,12 +217,13 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       }),
     retryBattle: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/retry`, { method: "POST" }),
-    vote: (turnId, vote: ArenaVote, participantID, acceptFailed, token) =>
+    vote: (turnId, vote: ArenaVote, participantID, acceptFailed, token, context) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
         method: "POST",
         body: {
           vote,
           participantID,
+          context,
           ...(acceptFailed ? { acceptFailed } : {}),
           token,
         },
@@ -238,11 +239,12 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       ),
     stop: (turnId) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop`, { method: "POST" }),
-    resolveStop: (turnId, resolution, resolveOptions) =>
+    resolveStop: (turnId, resolution, revision, resolveOptions) =>
       snapshot(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
         method: "POST",
         body: {
           resolution,
+          revision,
           ...(resolveOptions?.discardReason ? { discardReason: resolveOptions.discardReason } : {}),
           ...(resolveOptions?.discardReasonText
             ? { discardReasonText: resolveOptions.discardReasonText }

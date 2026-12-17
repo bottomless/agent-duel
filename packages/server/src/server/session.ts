@@ -6115,6 +6115,7 @@ export class Session {
             this.clientId,
             msg.acceptFailed,
             msg.token,
+            msg.context,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({
@@ -6148,7 +6149,7 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(msg.turnId, msg.resolution, {
+          const result = await arena.resolveStop(msg.turnId, msg.resolution, msg.revision, {
             discardReason: msg.discardReason,
             discardReasonText: msg.discardReasonText,
             token: msg.token,

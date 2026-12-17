@@ -490,7 +490,10 @@ export const en = {
       "This will discard the winning agent’s work from this battle. Your workspace stays as it is.",
     discardBattleTitle: "Discard this battle?",
     discardBattleHelp:
-      "Both agents' work from this turn will be discarded. Your previous chat history and project stay unchanged.",
+      "Discard both agents’ work for this turn. If a choice was already accepted, that result will be applied to your project.",
+    retryDiscard: "Battle discarded. Retry to finish cleanup.",
+    retryChoice: "Retry to check whether your choice was saved.",
+    earlierChoice: "An earlier choice was already accepted. Keeping {{side}}.",
     discardBattle: "Discard battle",
     acceptSide: "Accept {{side}}",
     acceptedFailedNote: "(failed, accepted)",

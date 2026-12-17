@@ -148,6 +148,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
             ctx.payload.participantID,
             ctx.payload.acceptFailed,
             ctx.payload.token,
+            ctx.payload.context,
           ),
         ),
       )
@@ -163,7 +164,7 @@ export const arenaHandlers = HttpApiBuilder.group(ArenaApi, "arena", (handlers) 
       .handle("stop", (ctx) => map(arena.stop(ctx.params.turnID)))
       .handle("resolveStop", (ctx) =>
         map(
-          arena.resolveStop(ctx.params.turnID, ctx.payload.resolution, {
+          arena.resolveStop(ctx.params.turnID, ctx.payload.resolution, ctx.payload.revision, {
             discardReason: ctx.payload.discardReason,
             discardReasonText: ctx.payload.discardReasonText,
             token: ctx.payload.token,
