@@ -158,6 +158,9 @@ export interface Interface {
   ) => Effect.Effect<Shell.Info, E | AppProcess.AppProcessError, R>
   // Currently running commands only; exited shells are retained for get/output but excluded here.
   readonly list: () => Effect.Effect<Shell.Info[]>
+  // Agent Duel vendor patch: whether a running command was spawned by this Location itself, because there
+  // is no process daemon or it could not be reached. Closing the Location ends such a command.
+  readonly hostsRunning: () => Effect.Effect<boolean>
   readonly get: (id: Shell.ID) => Effect.Effect<Shell.Info, NotFoundError>
   // Resolves once the command reaches a terminal status, returning its final Info. Fails with
   // NotFoundError if the command is unknown or is removed before it terminates.
@@ -181,6 +184,9 @@ export interface Interface {
   readonly remove: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
   // Clears a retained shell, so the exited cap may evict it now that its call has read the result.
   readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  // Agent Duel vendor patch: forgets every finished command but keeps its output file, for a Location
+  // whose work is over. The process daemon holds a thread for each one until it is forgotten.
+  readonly forgetFinished: () => Effect.Effect<void>
   /** Runs `effect` until it ends or the server stops, outliving this Location (e.g. a job's completion notice). */
   readonly watch: DaemonInterface["watch"]
   /** Whether the server is handing this daemon-run command over to the next one, which takes it over. */
@@ -258,6 +264,7 @@ interface Runs<E, Extra = {}> {
   readonly stop: (run: Run, reason: StopReason) => Effect.Effect<void>
   readonly remove: (id: Shell.ID) => Effect.Effect<void>
   readonly release: (id: Shell.ID) => Effect.Effect<void, NotFoundError>
+  readonly forgetFinished: () => Effect.Effect<void>
 }
 
 export interface DaemonInterface {
@@ -344,6 +351,13 @@ const makeRunPool = <E, Extra = {}>(options: {
   })
 
   const remove = (id: Shell.ID) => forget(id, true)
+
+  const forgetFinished = () =>
+    Effect.forEach(
+      Array.from(runs.values()).filter((run) => run.info.status !== "running"),
+      (run) => forget(run.info.id),
+      { discard: true },
+    )
 
   const evict = Effect.fnUntraced(function* () {
     const evictable = exitOrder.filter((id) => runs.get(id)?.retain !== true)
@@ -573,6 +587,7 @@ const makeRunPool = <E, Extra = {}>(options: {
       stop,
       remove,
       release,
+      forgetFinished,
     } satisfies Runs<E, Extra>,
     adopt,
     teardown,
@@ -1053,6 +1068,9 @@ const layer = () =>
               .map((run) => run.info),
           ),
         ),
+        hostsRunning: Effect.fn("Shell.hostsRunning")(() =>
+          Effect.sync(() => spawned.runs.list().some((run) => run.info.status === "running")),
+        ),
         get,
         wait,
         result,
@@ -1078,6 +1096,9 @@ const layer = () =>
         output,
         remove: Effect.fn("Shell.remove")((id: Shell.ID) => withRun(id, (_run, pool) => pool.remove(id))),
         release: Effect.fn("Shell.release")((id: Shell.ID) => withRun(id, (_run, pool) => pool.release(id))),
+        forgetFinished: Effect.fn("Shell.forgetFinished")(() =>
+          Effect.andThen(spawned.runs.forgetFinished(), daemonRuns?.forgetFinished() ?? Effect.void),
+        ),
         watch: daemon.watch,
         handoffPrepared: (id) => daemonRuns?.get(id) !== undefined && daemon.handoffPrepared(),
       })

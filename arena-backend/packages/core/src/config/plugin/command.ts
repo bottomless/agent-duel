@@ -9,6 +9,7 @@ import { Effect, Result, SchemaIssue, SchemaParser } from "effect"
 import { ChildProcess } from "effect/process"
 import { Agent } from "../../agent.js"
 import { Command } from "../../command.js"
+import { CommandCapture } from "../../command-capture.js"
 import { Config } from "../../config.js"
 import { Location } from "../../location.js"
 import { Session } from "../../session.js"
@@ -72,7 +73,16 @@ export const Plugin = define({
                   processes,
                   shell,
                 })
-                if (subagent ?? commandAgent?.mode === "subagent") {
+                const delegated = subagent ?? commandAgent?.mode === "subagent"
+                // Agent Duel vendor patch: a captured command keeps its answer in the session that took it, so the
+                // model there starts the subagent, which then runs on that session's model.
+                if (delegated && (yield* CommandCapture.forSession(input.sessionID)))
+                  return yield* ctx.session.prompt({
+                    ...input.prompt,
+                    sessionID: input.sessionID,
+                    text: delegate(text, agent),
+                  })
+                if (delegated) {
                   const parent = yield* sessions.get(input.sessionID)
                   const selected = yield* agents.select(agent ?? parent.agent)
                   const child = yield* sessions.create({
@@ -217,6 +227,13 @@ function evaluateTemplate(
     const iterator = outputs[Symbol.iterator]()
     return text.replace(shellRegex, () => iterator.next().value ?? "")
   })
+}
+
+function delegate(task: string, agent: string | undefined) {
+  return [
+    `Run the task below with the subagent tool${agent === undefined ? "" : `, with the "${agent}" agent`}. Pass the whole task on unchanged. When the subagent finishes, report its result.`,
+    `<task>\n${task}\n</task>`,
+  ].join("\n\n")
 }
 
 const placeholderRegex = /\$([1-9]\d*)/g

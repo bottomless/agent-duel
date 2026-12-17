@@ -113,6 +113,7 @@ export const ReviewEventsResult = Schema.Struct({
 export const VotePayload = Schema.Struct({
   vote: Schema.Literals(["a", "b", "tie"]),
   participantID: Schema.optional(Schema.String),
+  context: Schema.optional(Schema.Struct({ revision: Schema.Int, early: Schema.Boolean })),
   acceptFailed: Schema.optional(Schema.Boolean),
   /** Opaque to the engine; passed to the reveal. */
   token: Schema.optional(Schema.String),
@@ -135,7 +136,10 @@ export const RetryResolutionPayload = Schema.Struct({
 })
 export const StopResolutionPayload = Schema.Struct({
   resolution: Schema.Literals(["discard", "apply_a", "apply_b"]),
+  revision: Schema.Int,
   discardReason: Schema.optional(Schema.Literals(DiscardReason)),
+  /** Free text that only accompanies `discardReason: "other"`. */
+  discardReasonText: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
   /** Opaque to the engine; passed to the reveal when a side is kept. */
   token: Schema.optional(Schema.String),
 })

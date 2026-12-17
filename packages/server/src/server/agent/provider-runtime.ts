@@ -35,6 +35,7 @@ export async function createAgentProviderRuntime(
       logger: options.logger.child({ module: "provider-snapshot-manager" }),
       openCodeBridge: bridge,
     });
+    await snapshotManager.loadEnabledProviders();
     let shutdownPromise: Promise<void> | null = null;
     return {
       snapshotManager,

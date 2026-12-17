@@ -216,6 +216,7 @@ export const es: TranslationResources = {
     diskFullDetail:
       "Agent Duel no puede guardar esta batalla hasta que el disco tenga espacio. Libera algo de espacio, por ejemplo con Liberar en Ajustes, y terminará por sí sola.",
     lowDisk: "Poco espacio en disco",
+    lowMemory: "Poca memoria",
     lowDiskDetail:
       "Esta batalla necesita unos {{needed}} libres y el disco tiene {{free}}. Si el disco se llena, la batalla espera a que haya espacio en lugar de fallar.",
     mergeConflicts: "Algunos archivos tienen conflictos de fusión",
@@ -501,7 +502,10 @@ export const es: TranslationResources = {
       "Se descartará el trabajo del agente ganador de esta batalla. Tu espacio de trabajo queda como está.",
     discardBattleTitle: "¿Descartar esta batalla?",
     discardBattleHelp:
-      "Se descartará el trabajo de ambos agentes de este turno. Tu historial anterior y proyecto quedan sin cambios.",
+      "Descarta el trabajo de ambos agentes en este turno. Si ya se aceptó una elección, su resultado se aplicará al proyecto.",
+    retryDiscard: "Batalla descartada. Vuelve a intentarlo para finalizar la limpieza.",
+    retryChoice: "Vuelve a intentarlo para comprobar si se guardó tu elección.",
+    earlierChoice: "Ya se aceptó una elección. Se conserva el resultado de {{side}}.",
     discardBattle: "Descartar batalla",
     acceptSide: "Aceptar {{side}}",
     acceptedFailedNote: "(falló, aceptado)",
@@ -515,6 +519,7 @@ export const es: TranslationResources = {
     discardReasonBothWrong: "Ambos mal",
     discardReasonChangedMind: "Cambié de idea",
     discardReasonOther: "Otro",
+    discardReasonOtherPlaceholder: "Cuéntanos más (opcional)",
     chatTooLarge:
       "Esta batalla es demasiado grande para mostrarse. Inicia otro chat para continuar. Los cambios de código ya están en tu proyecto.",
     comparisonTooLarge: "Esta comparación es demasiado grande para mostrarse.",

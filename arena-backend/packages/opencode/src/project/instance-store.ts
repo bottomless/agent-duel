@@ -22,8 +22,8 @@ export interface Interface {
   readonly reload: (input: LoadInput) => Effect.Effect<InstanceContext, Error>
   readonly dispose: (ctx: InstanceContext) => Effect.Effect<void, Error>
   /**
-   * Close a directory's Location and end its shell commands. `keepShells` leaves the commands
-   * running in the process daemon, for an idle chat whose retained winner keeps its services.
+   * Close a directory's Location and end its shell commands. `keepShells` leaves running
+   * commands in the process daemon, for an idle chat whose retained winner keeps its services.
    */
   readonly disposeDirectory: (
     directory: string,
@@ -85,13 +85,16 @@ export const layer: Layer.Layer<Service, never, LocationServiceMap.Service> = La
 
     // Core runs local shell commands in the process daemon, where they outlive the Location that started them.
     // A disposed directory's work is over (a contestant's dev server, a stopped chat's command), so end them first.
-    const endShells = Effect.fnUntraced(function* (key: Location.Ref) {
+    // Finished ones are forgotten either way: the process daemon holds a thread for each until then.
+    const endShells = Effect.fnUntraced(function* (key: Location.Ref, options?: { readonly keepRunning?: boolean }) {
       // An inactive Location has no commands of this server to end; building one here would only be thrown away.
       if (!(yield* isActive(key))) return
       yield* Effect.gen(function* () {
         const shell = yield* Shell.Service
         // Removing a running command ends it as killed, which also settles the job waiting on it.
-        for (const info of yield* shell.list()) yield* shell.remove(info.id).pipe(Effect.ignore)
+        if (!options?.keepRunning)
+          for (const info of yield* shell.list()) yield* shell.remove(info.id).pipe(Effect.ignore)
+        yield* shell.forgetFinished()
       }).pipe(
         Effect.scoped,
         Effect.provide(locations.get(key)),
@@ -99,7 +102,8 @@ export const layer: Layer.Layer<Service, never, LocationServiceMap.Service> = La
       )
     })
 
-    const invalidate = (key: Location.Ref) => endShells(key).pipe(Effect.andThen(locations.invalidate(key)))
+    const invalidate = (key: Location.Ref, options?: { readonly keepRunning?: boolean }) =>
+      endShells(key, options).pipe(Effect.andThen(locations.invalidate(key)))
 
     const disposeDirectory = Effect.fn("InstanceStore.disposeDirectory")(function* (
       directory: string,
@@ -110,7 +114,7 @@ export const layer: Layer.Layer<Service, never, LocationServiceMap.Service> = La
       const active = yield* isActive(key)
       if (!active) return
       const ctx = fromLocation(yield* contextFor(locations, resolved))
-      yield* options?.keepShells ? locations.invalidate(key) : invalidate(key)
+      yield* invalidate(key, { keepRunning: options?.keepShells })
       yield* emitDisposed(resolved, ctx.project.id)
     })
 

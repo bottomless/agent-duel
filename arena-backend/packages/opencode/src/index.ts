@@ -39,6 +39,9 @@ function port() {
 process.env.OPENCODE_ARENA ??= "1"
 
 if (args[0] !== "generate") {
+  // First, so Windows also records a crash during startup. `generate` prints only its JSON.
+  const { startCrashDiagnostics } = await import("./arena/crash-diagnostics")
+  await startCrashDiagnostics()
   const { prepareEngineDatabases } = await import("./arena/database-upgrade")
   try {
     await prepareEngineDatabases()

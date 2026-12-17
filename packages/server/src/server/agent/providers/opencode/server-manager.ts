@@ -16,13 +16,18 @@ import { spawnProcess, type SpawnProcessOptions } from "../../../../utils/spawn.
 import { terminateWithTreeKill, type ProcessTerminator } from "../../../../utils/tree-kill.js";
 import type { ManagedProcessRegistry } from "../../../managed-processes/managed-processes.js";
 import { reportCrash } from "../../../crash-reports/reporter.js";
-import type { CrashInput } from "../../../crash-reports/store.js";
+import type { CrashInput, CrashReportSection } from "../../../crash-reports/store.js";
+import {
+  isWindowsCrashExit,
+  readWindowsErrorReport,
+} from "../../../crash-reports/windows-error-report.js";
 import {
   createProviderEnv,
   resolveProviderLaunch,
   type ProviderLaunchSource,
   type ProviderRuntimeSettings,
 } from "../../provider-launch-config.js";
+import { describeEngineMemory, latestEngineMemoryLine } from "./engine-memory.js";
 import { resolveEngineLogPath, resolveOpenCodeHomeDir } from "./paths.js";
 import { resolveAgentPluginsLayout } from "../../../agent-plugins/layout.js";
 import { resolvePaseoHome } from "../../../paseo-home.js";
@@ -760,6 +765,8 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
     // start for startup errors.
     let stderrTail: StderrTail = { text: "", startsMidLine: false };
     let stdoutBuffer = "";
+    // The newest memory sample the engine printed, which a crash report carries.
+    let engineMemory: { readonly line: string; readonly sampledAt: number } | null = null;
     let upgradeDetected = false;
     let backgroundImport = false;
     let upgradeLineBuffer = "";
@@ -858,6 +865,10 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
           setArenaDatabaseUpgrade(server, { startedAt, deadline });
         }
         if (isArenaLaunch && !server.stopping && !processEnded) observeBackgroundImport(output);
+        if (isArenaLaunch) {
+          const line = latestEngineMemoryLine(stdoutBuffer);
+          if (line && line !== engineMemory?.line) engineMemory = { line, sampledAt: Date.now() };
+        }
         if ((isArenaLaunch ? stdoutBuffer : output).includes("listening on") && !settled) {
           started = true;
           settled = true;
@@ -901,6 +912,7 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
         );
         resolveProcessExit(new Error(`OpenCode server exited with code ${code}`));
         if (!server.stopping) {
+          const exitedAt = Date.now();
           const crash: CrashInput = {
             process: "engine",
             kind: "exit",
@@ -910,20 +922,31 @@ export class OpenCodeServerManager implements OpenCodeServerManagerLike {
             exitCode: code,
             signal,
             // The report carries the time of the exit, so it lines up with the logs.
-            occurredAt: Date.now(),
+            occurredAt: exitedAt,
           };
+          const pid = serverProcess.pid;
           // Unref'd: a daemon on its way out reports nothing for an engine that went first.
           setTimeout(() => {
+            const memory = engineMemory && describeEngineMemory({ ...engineMemory, exitedAt });
             // Its last stderr leads, since the daemon log's tail may have moved past it; what it
             // was doing is in its own log.
-            reportCrash(crash, {
-              sections: [
-                {
-                  title: "engine stderr",
-                  lines: stderrTailLines(stderrTail.text, stderrTail.startsMidLine),
-                },
-              ],
-              logPaths: [resolveEngineLogPath()],
+            const sections: CrashReportSection[] = [
+              {
+                title: "engine stderr",
+                lines: stderrTailLines(stderrTail.text, stderrTail.startsMidLine),
+              },
+              ...(memory ? [memory] : []),
+            ];
+            const logPaths = [resolveEngineLogPath()];
+            // A Windows crash status with an empty stderr is a fast fail, which only Windows' own
+            // record explains.
+            if (pid === undefined || !isWindowsCrashExit(code)) {
+              reportCrash(crash, { sections, logPaths });
+              return;
+            }
+            void readWindowsErrorReport({ pid, exitedAt }).then((windows) => {
+              reportCrash(crash, { sections: [...sections, windows], logPaths });
+              return undefined;
             });
           }, ENGINE_EXIT_REPORT_DELAY_MS).unref();
         }

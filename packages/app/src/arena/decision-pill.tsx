@@ -200,12 +200,14 @@ function BattleStopDecision({
   const handleStop = useCallback(() => {
     void actions.stop();
   }, [actions]);
+  // A follow-up can be waiting on a shell command. Stop can interrupt it before delivery.
+  const blocked = actions.pending && actions.pendingAction?.kind !== "reply";
   return (
     <ArenaRunningPillButton
       hoverSide={null}
       label={t("arena.stop")}
       loading={actions.pendingAction?.kind === "stop"}
-      disabled={actions.pending || !phase.canStop}
+      disabled={blocked || !phase.canStop}
       onPress={handleStop}
       accessibilityLabel={t("arena.stopBattle")}
       testID="arena-stop-battle"
@@ -522,7 +524,13 @@ export function ArenaDecisionPill({
       ) : (
         <>
           <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
+          {/* A hosted button can finish a click after a reply or Retry replaced the results. */}
+          <DecisionRow
+            key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
+            phase={phase}
+            actions={actions}
+            hostedUrl={hostedUrl}
+          />
         </>
       )}
     </View>

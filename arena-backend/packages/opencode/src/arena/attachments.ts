@@ -1,8 +1,10 @@
 import path from "node:path"
 import { Effect, Schema } from "effect"
 import type { Image } from "@/image/image"
-import type { ArenaPromptPart } from "./session-runtime/schema"
+import type { ArenaPromptInput, ArenaPromptPart } from "./session-runtime/schema"
+import type { Side } from "./domain"
 import type { AttachmentSummary } from "./records"
+import type { ArenaCommand, CommandExpansion } from "./command"
 
 /**
  * What arrives with a battle prompt: pasted images as bytes, context the daemon rendered to text,
@@ -34,11 +36,20 @@ export type ContestantPrompt = {
   readonly followUpTarget?: "one" | "both"
   readonly parts: readonly ArenaPromptPart[]
   readonly readable: readonly string[]
+  /** The command the message names. Each side is sent it expanded for its own worktree. */
+  readonly command?: ArenaCommand
+  /** Sides whose command already ran, before the message was accepted. */
+  readonly expansions?: Partial<Record<Side, CommandExpansion>>
+  /** What a command adds to the message it was expanded into (`command.ts`). */
+  readonly files?: ArenaPromptInput["files"]
+  readonly metadata?: Readonly<Record<string, unknown>>
+  readonly agent?: string
 }
 
 /**
  * Marks a text part as an attachment rather than the user's words, with the label the app shows for
- * it and whether it is an uploaded file or text, which the label alone cannot say. The one text
+ * it and whether it is an uploaded file, text or a command's instructions, which the label alone
+ * cannot say and the app does not show for a command. The one text
  * metadata key `ArenaPrivacy` keeps, so the chat's history can tell them apart.
  */
 export const METADATA_KEY = "arenaAttachment"

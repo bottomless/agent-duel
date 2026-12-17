@@ -62,6 +62,17 @@ function snapshot(
 }
 
 describe("deriveArenaReplyState", () => {
+  it("leaves the decision bar available to retry a committed choice", () => {
+    const current = snapshot("awaiting_vote", { a: "complete", b: "complete" });
+    const result = deriveArenaReplyState({
+      ...current,
+      turn: { ...current.turn!, canRetryResolution: true },
+    });
+    expect(result.replyableBattleTurn).toBeNull();
+    expect(result.replyActions).toEqual([]);
+    expect(result.canQueueNextTurn).toBe(false);
+  });
+
   it("keeps the follow-up composer available to explain a refused send", () => {
     const battle = snapshot("awaiting_vote", { a: "complete", b: "complete" });
     for (const spendingLimit of ["battle_spend_limit", "battle_follow_up_limit"] as const) {

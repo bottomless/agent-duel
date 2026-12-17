@@ -943,6 +943,7 @@ export class Store {
           "transitionTimestamps.running": at,
         },
         $unset: { comparisonID: "" },
+        $inc: { decisionRevision: 1 },
         $pullAll: {
           finalizedSides: [...sides],
           selectableSides: [...sides],
@@ -967,6 +968,7 @@ export class Store {
       },
       {
         $set: { updatedAt: at },
+        $inc: { decisionRevision: 1 },
         $pullAll: {
           finalizedSides: [...sides],
           selectableSides: [...sides],
@@ -1404,6 +1406,8 @@ export class Store {
     readonly acceptedFailedSide?: Side
     readonly discardStage?: DiscardStage
     readonly discardReason?: DiscardReason
+    /** Free text that only accompanies `discardReason: "other"`. */
+    readonly discardReasonText?: string
     readonly participantID?: string
     readonly appliedSide?: Side
     /** Left out for a discard that names nobody (`identitiesRevealed`). */
@@ -1423,6 +1427,7 @@ export class Store {
     const updated = await this.turns.findOneAndUpdate(
       { _id: input.turnID, state: input.expectedState, resolution: { $exists: false } },
       {
+        $unset: { pendingChoice: "" },
         $set: {
           resolution: input.resolution,
           ...(input.vote ? { vote: input.vote } : {}),
@@ -1430,6 +1435,7 @@ export class Store {
           ...(input.acceptedFailedSide ? { acceptedFailedSide: input.acceptedFailedSide } : {}),
           ...(input.discardStage ? { discardStage: input.discardStage } : {}),
           ...(input.discardReason ? { discardReason: input.discardReason } : {}),
+          ...(input.discardReasonText ? { discardReasonText: input.discardReasonText } : {}),
           ...(input.participantID ? { voteParticipantID: input.participantID } : {}),
           ...(input.resolution.kind === "vote" ? { selectedEarly: false } : {}),
           ...(input.resolution.kind === "vote"
@@ -1488,6 +1494,16 @@ export class Store {
     return updated
   }
 
+  async clearUnconfirmedChoice(turnID: string, decisionEpoch: number) {
+    const updated = await this.turns.findOneAndUpdate(
+      { _id: turnID, "pendingChoice.verify": true, resolution: { $exists: false } },
+      { $unset: { pendingChoice: "" }, $set: { decisionEpoch, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    )
+    if (updated) this.changed({ chatID: updated.chatID })
+    return updated
+  }
+
   async claimEarlyResolution(input: {
     readonly turnID: string
     readonly side: Side
@@ -1521,6 +1537,7 @@ export class Store {
           updatedAt: input.at,
           "transitionTimestamps.early_selected": input.at,
         },
+        $unset: { pendingChoice: "" },
       },
       { returnDocument: "after" },
     )

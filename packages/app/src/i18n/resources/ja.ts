@@ -212,6 +212,7 @@ export const ja: TranslationResources = {
     diskFullDetail:
       "ディスクに空きができるまで、Agent Duel はこのバトルを保存できません。設定の「解放」などで空き容量を作ると、自動的に完了します。",
     lowDisk: "ディスクの空き容量が少なくなっています",
+    lowMemory: "メモリが不足しています",
     lowDiskDetail:
       "このバトルには約 {{needed}} の空き容量が必要ですが、ディスクの空きは {{free}} です。ディスクがいっぱいになっても、バトルは失敗せずに空きができるまで待ちます。",
     mergeConflicts: "一部のファイルにマージ競合があります",
@@ -493,7 +494,10 @@ export const ja: TranslationResources = {
     discardWinningHelp: "このバトルの勝者の作業を破棄します。ワークスペースはそのままです。",
     discardBattleTitle: "このバトルを破棄しますか？",
     discardBattleHelp:
-      "このターンの両エージェントの作業を破棄します。以前のチャット履歴とプロジェクトは変わりません。",
+      "このターンの両エージェントの作業を破棄します。すでに選択が確定している場合は、その結果をプロジェクトに適用します。",
+    retryDiscard: "バトルは破棄されました。再試行してクリーンアップを完了してください。",
+    retryChoice: "もう一度試して、選択が保存されたか確認してください。",
+    earlierChoice: "選択はすでに確定しています。{{side}} の結果を保持します。",
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
@@ -509,6 +513,7 @@ export const ja: TranslationResources = {
     discardReasonBothWrong: "どちらも誤り",
     discardReasonChangedMind: "気が変わった",
     discardReasonOther: "その他",
+    discardReasonOtherPlaceholder: "詳しく（任意）",
     chatTooLarge:
       "バトルが大きすぎて表示できません。新しいチャットを開始してください。コードの変更は既にプロジェクトにあります。",
     comparisonTooLarge: "比較が大きすぎて表示できません。",

@@ -1,5 +1,5 @@
 import { type ArenaCollection, type ArenaDb, isDuplicateKeyError } from "./collection"
-import { providerContentError } from "./request-error"
+import { routingRefusal } from "./request-error"
 import type { RequestEndpoint } from "./request-budget"
 import { CALIBRATION_TTL_MS, documentID, type CalibrationKey } from "./request-calibration"
 
@@ -99,7 +99,6 @@ function isPdf(file: unknown) {
 }
 
 const OCR_ENGINE = "mistral-ocr"
-const CONTENT_REFUSALS = new Set<unknown>(["content_filter", "content_policy_violation", "refusal"])
 
 /** The request with OpenRouter's file parser set to OCR, or undefined when that cannot apply. */
 export function withPdfOcr(request: Record<string, unknown>, endpoint: RequestEndpoint) {
@@ -122,34 +121,6 @@ export function withPdfOcr(request: Record<string, unknown>, endpoint: RequestEn
     ...request,
     plugins: parser ? plugins.map((plugin) => (plugin === parser ? ocr : plugin)) : [...plugins, ocr],
   }
-}
-
-/** The body of OpenRouter's pre-generation file-input 404, or undefined for any other response. */
-async function fileInputRefusal(response: Response) {
-  if (response.status !== 404 || response.headers.get("content-type")?.includes("text/event-stream")) return undefined
-  const refusal = await response
-    .clone()
-    .text()
-    .catch(() => undefined)
-  if (refusal === undefined) return undefined
-  let payload: unknown
-  try {
-    payload = JSON.parse(refusal)
-  } catch {
-    return undefined
-  }
-  if (!record(payload) || !record(payload.error) || payload.error.code !== 404) return undefined
-  const { message } = payload.error
-  if (
-    message !== "No endpoints found that support file input" &&
-    message !== "No endpoints found that support file input."
-  ) {
-    return undefined
-  }
-  const errorTypes = [payload.error.type, payload.error.error_type, payload.error_type]
-  if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || providerContentError(payload)) return undefined
-  if ("choices" in payload || "output" in payload || "response" in payload) return undefined
-  return refusal
 }
 
 /**
@@ -182,7 +153,7 @@ export async function fileInputRetry(
   keepReasoning = false,
 ): Promise<{ request: Record<string, unknown>; refusal: string; step: FileInputStep } | undefined> {
   if (!hasFileInput(request)) return undefined
-  const refusal = await fileInputRefusal(response)
+  const refusal = await routingRefusal(response, "file")
   if (refusal === undefined) return undefined
   const stripped = keepReasoning ? undefined : withoutEncryptedReasoning(request)
   if (stripped) return { request: unpinned(stripped), refusal, step: "without-reasoning" }

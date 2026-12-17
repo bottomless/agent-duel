@@ -189,6 +189,7 @@ import {
   canDrainArenaFollowUp,
   deriveArenaReplyState,
 } from "@/arena/reply-state";
+import { isArenaSessionCommand } from "@/arena/session-command";
 import { useArenaReplyComposerControls } from "@/arena/reply-target-control";
 import {
   arenaTurnStartRowIds,
@@ -3039,7 +3040,9 @@ function ActiveAgentComposer({
       }
       onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
-      const queuedMessage = arenaSteeringQueuedMessage(action);
+      const queuedMessage = isArenaSessionCommand(prompt)
+        ? null
+        : arenaSteeringQueuedMessage(action);
       if (queuedMessage) {
         toast.show(queuedMessage, {
           variant: "success",
