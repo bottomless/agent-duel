@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from "node:crypto"
 import { mkdir, open, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises"
+import { readFileSync } from "node:fs"
 import path from "node:path"
+import { transcriptDelta } from "./research-snapshot/transcript-delta"
 import { Database, type SQLQueryBindings } from "bun:sqlite"
 import { z } from "zod"
 import { compileFilter, fieldExpression } from "./sqlite-query"
@@ -20,7 +22,7 @@ import type {
 import { Store } from "./mongo"
 import { ResearchQueue } from "./research-queue"
 import { HistoricalWorklist } from "./research-snapshot/historical-backfill"
-import { SnapshotJobs, type AdmissionScope } from "./research-snapshot/jobs"
+import { baseJobID, SnapshotJobs, type AdmissionScope } from "./research-snapshot/jobs"
 import { encode, decode } from "./local-value"
 
 const documentRecordSchema = z.object({ _id: z.string() }).passthrough()
@@ -472,7 +474,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     private readonly researchPartition?: string,
     researchSnapshots?: AdmissionScope,
   ) {
-    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition) : undefined
+    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition, mutation => this.researchMutation(mutation)) : undefined
     this.snapshotJobs =
       researchPartition && researchSnapshots?.partition === researchPartition
         ? new SnapshotJobs(database, researchSnapshots)
@@ -505,6 +507,27 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       })
     }
   }
+  private researchMutation(mutation: ArenaMutation): ArenaMutation | undefined {
+    const artifact = mutation.document
+    if (mutation.collection !== "artifacts" || !artifact || (artifact.kind !== "transcript" && artifact.kind !== "image") ||
+        !(artifact.data instanceof Uint8Array) || typeof artifact.turnID !== "string") return mutation
+    const base = this.snapshotJobs?.get(baseJobID(artifact.turnID))
+    if (!base?.linkedRound) return mutation
+    const previous = this.snapshotJobs!.previousRound(base)
+    if (!previous?.side) throw new Error("Previous winning transcript unavailable")
+    const priorTurn: unknown = this.row("turns", previous.turnID)
+    const runIDs = record(priorTurn) && priorTurn.runIDs
+    const runID = record(runIDs) && runIDs[previous.side]
+    const parent: unknown = typeof runID === "string" ? this.row("artifacts", runID + "|transcript") : undefined
+    if (!record(parent) || parent.turnID !== previous.turnID || parent.runID !== runID || parent.compression !== "gzip" ||
+        typeof parent.artifactPath !== "string" || path.dirname(parent.artifactPath) !== this.artifactsRoot)
+      throw new Error("Previous winning transcript unavailable")
+    if (artifact.kind === "image") return Array.isArray(parent.imageIDs) && parent.imageIDs.includes(artifact.contentHash) ? undefined : mutation
+    if (artifact.compression !== "gzip") throw new Error("Unexpected transcript encoding")
+    const delta = transcriptDelta(readFileSync(parent.artifactPath), artifact.data)
+    return { ...mutation, document: { ...artifact, ...delta } }
+  }
+
   cacheVersion(collection: string) {
     // data_version changes for commits from other SQLite connections, including recovery tools.
     const external = this.database.query<{ data_version: number }, []>("PRAGMA data_version").get()
@@ -685,12 +708,14 @@ class LocalDatabase implements ArenaDb, ArenaClient {
         this.database.query("DELETE FROM arena_research_backfill_unavailable WHERE partition = ?").run(partition)
       })()
     const marker = `research.backfill.v1.${partition}`
-    const chats = "SELECT id FROM arena_documents WHERE collection = 'chats' AND json_extract(document, '$.userId') = ?"
-    const turns = `SELECT id FROM arena_documents WHERE collection = 'turns' AND json_extract(document, '$.chatID') IN (${chats})`
+    const turns = `SELECT t.id FROM arena_documents t JOIN arena_documents c
+      ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+      WHERE t.collection = 'turns' AND json_extract(c.document, '$.userId') = ?
+      AND (json_extract(t.document, '$.accountId') IS NULL OR json_extract(t.document, '$.accountId') = json_extract(c.document, '$.userId'))`
     const runs = `SELECT id FROM arena_documents WHERE collection = 'runs' AND json_extract(document, '$.turnID') IN (${turns})`
     const scopes = new Map([
       ["chats", "json_extract(document, '$.userId') = ?"],
-      ["turns", `json_extract(document, '$.chatID') IN (${chats})`],
+      ["turns", `id IN (${turns})`],
       ["runs", `json_extract(document, '$.turnID') IN (${turns})`],
       [
         "artifacts",

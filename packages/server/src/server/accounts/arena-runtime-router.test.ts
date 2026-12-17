@@ -1,3 +1,7 @@
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import express from "express";
@@ -71,6 +75,111 @@ function issueRuntimeCapability(): HostedArenaCredentials {
 }
 
 describe("Arena runtime proxy", () => {
+  it("renews an expired URL after account B replaces account A and finishes the original upload", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "arena-transfer-"));
+    const staging = join(dir, "staging");
+    await mkdir(staging);
+    const file = join(staging, "fixture");
+    const data = Buffer.from("firstlast");
+    await writeFile(file, data);
+    const captureID = "d".repeat(64);
+    const endpoint = "http://127.0.0.1:4566";
+    const origin = "http://127.0.0.1:8790";
+    const login = (account: string) =>
+      installArenaCredentials({
+        mode: "hosted",
+        token: "fixture-" + account,
+        controlPlaneUrl: origin,
+        researchAccountID: account,
+        researchPartition: account,
+      });
+    login("a");
+    const storage: Buffer[] = [];
+    const calls: string[] = [];
+    let next!: HostedArenaCredentials;
+    const execute = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).startsWith(endpoint)) {
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        const part = Buffer.from(init?.body as Uint8Array);
+        expect(new Headers(init?.headers).get("x-amz-checksum-sha256")).toBe(
+          createHash("sha256").update(part).digest("base64"),
+        );
+        if (String(url).endsWith("/part/2")) return new Response(null, { status: 403 });
+        storage.push(part);
+        if (storage.length === 1) {
+          clearArenaCredentials();
+          login("b");
+          next = issueRuntimeCapability();
+        }
+        return new Response(null, { headers: { etag: "stored-" + storage.length } });
+      }
+      if (new Headers(init?.headers).has("x-research-renewal")) {
+        calls.push("renewPart");
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        return Response.json({ urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }] });
+      }
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-a");
+      const body = JSON.parse(
+        init?.body instanceof ArrayBuffer ? Buffer.from(init.body).toString() : String(init?.body),
+      );
+      calls.push(body.action);
+      if (body.action === "begin")
+        return Response.json({ status: "uploading", captureID, partBytes: 5, parts: [] });
+      if (body.action === "sign")
+        return Response.json({
+          urls: [
+            { partNumber: 1, bytes: 5, url: endpoint + "/part/1" },
+            { partNumber: 2, bytes: 4, url: endpoint + "/part/2" },
+          ],
+        });
+      if (body.action === "finishWhenStored") return Response.json({ accepted: true });
+      throw new Error("Unexpected cloud request");
+    });
+    const app = express();
+    app.use(
+      "/api/arena-runtime",
+      createArenaRuntimeRouter({
+        logger: { warn },
+        appVersion: "test",
+        snapshotDirectory: dir,
+        snapshotStorageEndpoint: endpoint,
+        fetchImpl: execute,
+      }),
+    );
+    const daemon = createServer(app);
+    await new Promise<void>((resolve) => daemon.listen(0, "127.0.0.1", resolve));
+    const address =
+      "http://127.0.0.1:" + (daemon.address() as AddressInfo).port + "/api/arena-runtime";
+    const send = (runtime: HostedArenaCredentials, route: string, body: object) =>
+      fetch(address + route, {
+        method: "POST",
+        headers: { Authorization: "Bearer " + runtime.token, "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+    try {
+      const owner = issueRuntimeCapability();
+      expect(
+        (
+          await send(owner, "/api/research/snapshots", {
+            action: "begin",
+            bytes: data.length,
+            sha256: createHash("sha256").update(data).digest("hex"),
+          })
+        ).ok,
+      ).toBe(true);
+      const plan = { captureID, file, rate: 0 };
+      expect(await (await send(owner, "/snapshot-storage-transfer", plan)).json()).toHaveLength(1);
+      await vi.waitFor(() => expect(storage).toHaveLength(2), { timeout: 3000 });
+      expect(Buffer.concat(storage)).toEqual(data);
+      expect(calls).toEqual(["begin", "sign", "finishWhenStored", "renewPart"]);
+      expect((await send(owner, "/snapshot-storage-transfer", plan)).status).toBe(401);
+      expect((await send(next, "/snapshot-storage-transfer", plan)).ok).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => daemon.close(() => resolve()));
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it("rejects the session only when the control plane's session route refuses it too", async () => {
     installArenaCredentials({
       mode: "hosted",

@@ -91,6 +91,17 @@ verified patch to each contestant’s ending tree. This includes stopped runs th
 files. Every hosted project is eligible under the configured storage policy. BYOK creates no
 snapshot jobs or uploads.
 
+When you continue a local chat under another account, the desktop records the account that started
+each new battle. For research uploads, the desktop keeps a continuation receipt with each battle.
+When you switch accounts, the next battle can present the previous battle's receipt. The cloud
+verifies both hosted battles and their shared chat before linking the captures for internal research.
+The daemon can finish an active multipart transfer after sign-out, including renewing an expired
+URL for a part whose checksum the original account already authorized.
+The desktop sends the starting-tree changes and encodes the archived transcript against the
+previous winner. Your local chat and transcript stay complete. Without a verified previous
+capture the snapshot waits locally, subject to normal expiry. Older battles without a recorded
+account use the chat owner for admission.
+
 Before export, project both contestants' Git trees through the same path exclusions. Environment
 files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
 battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
@@ -186,8 +197,12 @@ capture that does not fit with `battle_budget_exceeded`. The worker records that
 skip; it never removes a stored capture to make room.
 
 The local queue belongs to the signed-in account and destination. The daemon forwards capture
-requests to `POST /api/research/snapshots`. The worker sends the bytes directly to the presigned
-part URLs the signed-in control plane returns, and follows no redirect. It accepts only
+requests to `POST /api/research/snapshots`. For a control plane that supports deferred completion,
+the daemon obtains signed URLs and registers the expected multipart checksum while the owner is
+signed in. When an account switch stops the engine, the daemon can finish those exact writes
+until the URLs expire. The cloud checks storage and records completion under the original account.
+An attempt that still needs authorization waits for its owner. The desktop sends the bytes directly
+to storage and follows no redirect. It accepts only
 presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
 so a packaged desktop needs no storage setting or credential. For local development against a
 loopback control plane, `RESEARCH_SNAPSHOT_S3_ENDPOINT` names a LocalStack origin; the worker then

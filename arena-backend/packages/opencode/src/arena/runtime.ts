@@ -123,7 +123,7 @@ async function openLocalStore() {
           researchSnapshots: {
             partition: credentials.researchPartition,
             accountID: credentials.researchAccountID,
-            destination: credentials.controlPlaneUrl,
+            destination: credentials.researchDestination,
           },
         }
       : {}),

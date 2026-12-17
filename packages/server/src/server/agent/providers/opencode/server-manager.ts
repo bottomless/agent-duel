@@ -159,6 +159,7 @@ function arenaStdinPayload(credentials: ArenaCredentials, controlTokenHash: stri
         token: credentials.token,
         controlPlaneUrl: credentials.controlPlaneUrl,
         researchPartition: credentials.researchPartition,
+        researchDestination: credentials.researchDestination ?? credentials.controlPlaneUrl,
         researchAccountID: credentials.researchAccountID,
         controlTokenHash,
       });

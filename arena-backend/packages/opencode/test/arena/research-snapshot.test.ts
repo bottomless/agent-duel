@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test"
-import { createHash } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
-import { gunzipSync, zstdDecompressSync } from "node:zlib"
+import { gzipSync, gunzipSync, zstdDecompressSync } from "node:zlib"
 import { connectLocalStore } from "../../src/arena/local-store"
 import { exportTreeArchive } from "../../src/arena/research-snapshot/archive"
 import { applyInIsolation, exportSidePatch } from "../../src/arena/research-snapshot/patch"
@@ -488,6 +488,140 @@ describe("research snapshot jobs", () => {
     } finally {
       await resumed.close()
     }
+  })
+
+  test("switching accounts in one chat retains the next round and stages only its repository diff", async () => {
+    const fixture = await fixtureRepository()
+    await using _project = fixture.dir
+    const first = await store({ hosted: true })
+    await using home = first.home
+    const root = fixture.root
+    const unchanged = blob(root, Buffer.alloc(256 * 1024, 42))
+    const tree = (readme: string) => mktree(root, [
+      { mode: "100644", type: "blob", name: "unchanged.bin", oid: unchanged },
+      { mode: "100644", type: "blob", name: "README.md", oid: blob(root, readme) },
+    ])
+    const previous = tree("round one winner\n")
+    const next = tree("round one winner\nround two edit\n")
+    const ref = "refs/battles/turn-2/base"
+    const commit = git(root, ["commit-tree", next, "-m", "round two"])
+    git(root, ["update-ref", ref, commit])
+    try {
+      await admit(first.local, root)
+      await first.local.turns.updateOne({ _id: "turn-1" }, { $set: { appliedSide: "a", runIDs: { a: "first-winner", b: "first-other" } } })
+      await first.local.runs.insertOne({ _id: "first-winner", turnID: "turn-1", finalTree: previous } as never)
+      first.local.snapshotJobs!.update(baseJobID("turn-1"), 1, { state: "done" })
+    } finally {
+      await first.local.close()
+    }
+
+    const scope = { partition: "partition-b", accountID: "account-b", destination: "https://plane.example", exportDelayMs: 0 }
+    const reopen = () => connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const second = await reopen()
+    const jobs = second.snapshotJobs!
+    const actions: string[] = []
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
+      actions.push(JSON.parse(String(init.body)).action)
+      return Response.json({ enabled: true, inventoryVersion: 1, limits, deniedPaths: [] })
+    } })
+    const directory = path.join(home.path, "snapshots")
+    const collector = new SnapshotCollector({ jobs, sourceID: second.sourceID, directory, transfer, warn() {} })
+    try {
+      await second.turns.insertOne({ _id: "turn-2", accountId: scope.accountID, chatID: "chat-1", turnIndex: 1,
+        state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: next, permanentRef: ref } } as never)
+      for (const kind of ["repo", "inputs", "environment"] as const) expect(jobs.admitFrozen(kind, "turn-2")).toBe(true)
+      await second.runs.insertOne({ _id: "second-a", turnID: "turn-2", side: "a", finalTree: next,
+        finalCommit: commit, permanentRef: ref, refVerifiedAt: new Date() } as never)
+      await collector.flush()
+      expect(actions).toEqual(["policy"])
+      expect(jobs.forTurn("turn-2").map(j => j.state)).toEqual(Array(6).fill("waiting_for_round_link"))
+      const base = jobs.get(baseJobID("turn-2"))!
+      expect(JSON.parse(base.stagedMeta!)).toMatchObject({ previousTurnID: "turn-1", retainedBaseTree: previous, retainedEndTree: next })
+      expect(base.stagedBytes).toBeLessThan(1024)
+      expect(await applyInIsolation({ repository: { root }, baseTree: previous, patchFile: base.stagedPath!, empty: false })).toBe(next)
+      expect(await second.turns.findOne({ _id: "turn-1" })).toMatchObject({ chatID: "chat-1", appliedSide: "a" })
+    } finally {
+      await collector.close()
+      await second.close()
+    }
+    const resumed = await reopen()
+    try {
+      const held = resumed.snapshotJobs!.get(baseJobID("turn-2"))!
+      expect(held.state).toBe("waiting_for_round_link")
+      expect(resumed.snapshotJobs!.referencedStagingFiles().has(held.stagedPath!)).toBe(true)
+      expect(resumed.snapshotJobs!.next(Date.now() + 1000)).toBeUndefined()
+    } finally {
+      await resumed.close()
+    }
+  })
+
+  test("continues from the previous upload attempt without a completion receipt and journals a transcript diff", async () => {
+    const first = await store({ hosted: true })
+    await using home = first.home
+    const project = await fixtureRepository()
+    await using _repo = project.dir
+    const content = randomBytes(64 * 1024)
+    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt"] : [])]))
+    const tree = (text: string) => mktree(project.root, [
+      { mode: "100644", type: "blob", oid: blob(project.root, content), name: "common.bin" },
+      { mode: "100644", type: "blob", oid: blob(project.root, text), name: "note" },
+    ])
+    const previous = tree("one"), current = tree("two")
+    const attempt = "1".repeat(64)
+    const directory = path.join(home.path, "snapshots")
+    const url = "http://127.0.0.1:8790"
+    let round = 0
+    const declarations: Record<string, unknown>[] = []
+    const transfer = new SnapshotTransfer({ url, token: "fixture",
+      fetch: async (_url, init) => {
+        const body = JSON.parse(String(init.body))
+        if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [], incrementalVersion: 1, battleLinkVersion: 1 })
+        if (body.action === "incrementalCandidates") return Response.json({ candidates: [] })
+        declarations.push(body)
+        return Response.json({ status: "ready", captureID: attempt, partBytes: 1_000_000, parts: [], objectID: "2".repeat(64) })
+      } })
+    const putTurn = async (local: typeof first.local, baseTree: string) => {
+      const id = "round-" + round, winner = "winner-" + round, ref = "refs/battles/" + id + "/base"
+      const commit = git(project.root, ["commit-tree", baseTree, "-m", id])
+      git(project.root, ["update-ref", ref, commit])
+      await local.turns.insertOne({ _id: id, accountId: round ? "account-b" : "account-a", chatID: "chat",
+        turnIndex: round, state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: baseTree, permanentRef: ref },
+        appliedSide: "a", runIDs: { a: winner, b: "other-" + round } } as never)
+      await local.runs.insertOne({ _id: winner, turnID: id, finalTree: baseTree } as never)
+      const data = gzipSync(messages(round))
+      await local.artifacts.insertOne({ _id: winner + "|transcript", turnID: id, runID: winner, kind: "transcript", compression: "gzip", data } as never)
+    }
+    const run = async (local: typeof first.local) => {
+      const collector = new SnapshotCollector({ jobs: local.snapshotJobs!, directory, sourceID: local.sourceID, transfer, warn() {} })
+      try { await collector.flush() } finally { await collector.close() }
+    }
+    try {
+      await first.local.chats.insertOne({ _id: "chat", userId: "account-a", repository: { projectID: "p", root: project.root } } as never)
+      await putTurn(first.local, previous)
+      await run(first.local)
+      first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: "uploading", captureID: attempt, roundReceipt: null })
+    } finally { await first.local.close() }
+    round++
+    const second = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "b",
+      researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0 } })
+    try {
+      await putTurn(second, current)
+      await run(second)
+      expect(second.snapshotJobs!.get(baseJobID("round-1"))?.state).toBe("done")
+      expect(declarations).toHaveLength(2)
+      const parent = declarations[1]!.previousBattle as { accountID: string; turnID: string; receipt: string }
+      expect(parent.accountID).toBe("account-a")
+      expect(parent.turnID).toBe("round-0")
+      expect(createHash("sha256").update(parent.receipt).digest("hex") === declarations[0]!.battleReceiptHash).toBe(true)
+      expect(declarations[1]!.battleReceiptHash !== declarations[0]!.battleReceiptHash).toBe(true)
+      expect(declarations[1]).toMatchObject({ roundParentID: attempt, kind: "base", turnID: "round-1" })
+      expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
+      const wire = second.researchQueue!.peek(100).map(row => JSON.parse(row.json)).find(row => row.id === "winner-1|transcript")
+      expect(wire.document.compression).toBe("round-delta-v1")
+      expect(wire.document.storedSize).toBeLessThan(512)
+      const original = await second.artifacts.findOne({ _id: "winner-1|transcript" })
+      expect(gunzipSync(original!.data!)).toEqual(messages(1))
+    } finally { await second.close() }
   })
 
   test("a BYOK store has no snapshot jobs at all", async () => {

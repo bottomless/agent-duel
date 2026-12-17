@@ -38,6 +38,7 @@ export class ResearchQueue {
   constructor(
     private readonly database: Database,
     private readonly partition: string,
+    private readonly projectMutation: (mutation: ResearchMutation) => ResearchMutation | undefined = mutation => mutation,
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_queue (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
@@ -82,7 +83,8 @@ export class ResearchQueue {
       const mutation = mutationSchema.parse(decode(JSON.parse(item.json)))
       let records
       try {
-        records = projectResearchRecords(mutation).flatMap(researchWireRecords)
+        const projected = this.projectMutation(mutation)
+        records = projected ? projectResearchRecords(projected).flatMap(researchWireRecords) : []
       } catch {
         this.database.transaction(() => {
           this.database
