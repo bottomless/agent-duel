@@ -1,6 +1,6 @@
 import { app, type BrowserWindow, powerMonitor } from "electron";
 import log from "electron-log/main";
-import { noteGpuRestart } from "./gpu-restart.js";
+import { noteGpuRestart, noteGpuRestartsFailed } from "./gpu-restart.js";
 
 // COMPAT(darwinCompositorWatchdog): added in v0.1.78, target removal after
 // 2026-11-19. Workaround for Electron/Chromium macOS display-sleep compositor
@@ -83,6 +83,7 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
   let recovering = false;
   let lastRecoveryAt = 0;
   let consecutiveRecoveries = 0;
+  let gaveUp = false;
   let screenLocked = false;
 
   const recoverCompositor = async () => {
@@ -134,6 +135,7 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
     if (result.producedFrame === true) {
       stalledChecks = 0;
       consecutiveRecoveries = 0;
+      gaveUp = false;
       return;
     }
 
@@ -147,6 +149,14 @@ export function setupDarwinCompositorWatchdog(win: BrowserWindow): void {
       })
     ) {
       void recoverCompositor();
+    } else if (
+      !gaveUp &&
+      consecutiveRecoveries >= MAX_CONSECUTIVE_RECOVERIES &&
+      stalledChecks >= FRAME_STALL_CHECKS_TO_RECOVER
+    ) {
+      gaveUp = true;
+      log.warn("[compositor-watchdog] GPU process restarts did not bring the window back");
+      noteGpuRestartsFailed(consecutiveRecoveries);
     }
   };
 

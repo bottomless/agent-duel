@@ -1,43 +1,32 @@
 # Protocol Validation
 
-The client validates inbound WebSocket messages with a zod-aot generated validator instead of runtime Zod on the hot path. Zod remains the authoring source of truth for schemas and TypeScript types.
+The client checks every inbound WebSocket message with `WSOutboundMessageSchema`, through
+`validateWSOutboundMessage` in `packages/protocol/src/validation/ws-outbound.ts`. The same Zod
+schemas define the TypeScript types.
 
-The reason is mobile performance. A captured 353 KB provider snapshot cost about 10.9 ms and 5.9 MB allocated per message for `JSON.parse` plus Zod on Hermes. After moving provider-model normalization out of the schema so zod-aot could compile the hot subtree, the generated validator path measured about 2.5 ms and 1.2 MB allocated.
+Zod drops keys a schema does not name. When the daemon starts sending a new field, add it to the
+message's schema, or the app never receives it. A field declared `z.unknown()`, such as a run's
+`messages`, passes through whole.
 
-## Runtime Path
+## No generated validators
 
-`packages/protocol/src/validation/ws-outbound.ts` is the shipped boundary. It validates the envelope with a generated validator that checks only each session message's `type` tag, then runs the generated validator for that one message type and returns the validated data. Issue paths from the message validator, including nested union branches, are prefixed with `message`, so callers see the same issues as when one validator covered the whole envelope. It does not normalize, repair, or re-validate the generated result.
+Paseo compiled these schemas into generated validators with zod-aot, because Zod was slow on phones
+running Hermes. Agent Duel ships only a desktop app, and there the generated code cost more than it
+saved (2026-12-11):
 
-Keep one generated function per message type. zod-aot inlines every nested schema into the function it compiles, so compiling `WSOutboundMessageSchema` as a whole produced one 11 MB function. On V8 (daemon clients, plugin hosts, the CLI, and Electron), the Maglev tier compiled that function once it was hot, allocating about 800 MB and stalling for seconds, and compiled it again after each deoptimization. Hermes has no JIT, so mobile never showed it. `packages/protocol/tests/validation/ws-outbound.test.ts` fails if a generated function grows past 1 MB.
+- It was 7.8 MB of the app window's 28.6 MB bundle, and every client that imports the protocol,
+  such as the CLI, loaded it too. V8 also compiled its large functions once they ran often.
+- Zod checks a live battle message in about 0.005 ms, and a 1.3 MB one in 0.3 ms, less than the
+  1.1 ms its `JSON.parse` takes.
 
-Generated validators preserve unknown keys where Zod object parsing strips them. The client dispatch path uses known `type` and payload fields, so this passthrough behavior is accepted for inbound messages. The wire format is unchanged.
+## Schema purity
 
-Provider model normalization is a parser-side compatibility shim in the client consumers that need it. Newer daemons normalize at the provider registry source.
+Message schemas are structural declarations. Do not put `.transform()`, `.catch()`, or
+`.preprocess()` on WebSocket message schemas. If parsed data needs normalization, put it in an
+explicit consumer or post-validation pass.
 
-## Codegen Ownership
+Use `z.discriminatedUnion()` when every branch has a shared literal tag, so Zod checks one branch
+instead of trying each in turn.
 
-The protocol package owns generation.
-
-- `packages/protocol/src/validation/ws-outbound-envelope.ts` defines the tag-only envelope schema and exposes the session message schemas that get their own validators.
-- `packages/protocol/scripts/generate-validation-aot.mjs` writes the zod-aot discovery entry and the runtime schema metadata, runs the exact-pinned compiler, and applies the small local compiler patches before generation. It also emits the `type` → validator map the boundary dispatches through.
-- `packages/protocol/scripts/watch-validation-aot.mjs` reruns generation while editing protocol sources.
-- `packages/protocol/codegen/generated/ws-outbound.compile.ts`, `packages/protocol/src/generated/validation/ws-outbound.aot.ts`, and `packages/protocol/src/generated/validation/ws-outbound-schema-metadata.ts` are generated and gitignored. The metadata module lets generated code reach schema fallback/default values.
-
-Generation runs from protocol-owned lifecycle hooks: `prebuild`, `pretypecheck`, `pretest`, and `watch`. Installs do not run generation: published packages consume protocol from prebuilt `dist`, and local build/typecheck/test flows generate the source file at the point it is actually needed.
-
-## Regression Tests
-
-zod-aot is exact-pinned and young enough that compiler patches are treated as part of this package. `packages/protocol/tests/validation/ws-outbound.test.ts` keeps small regression tests for the patched cases:
-
-- discriminated-union branch output must propagate `.default()` fields
-- current sequential item routing must accept `tool_call`-like status branches
-- generated runtime imports must keep `.js` extensions for packaged Node ESM
-- the generated WebSocket envelope accepts a minimal valid message and rejects a corrupted one
-
-## Schema Purity
-
-Message schemas are structural declarations. Do not put `.transform()`, `.catch()`, or `.preprocess()` on WebSocket message schemas. If parsed data needs normalization, put it in an explicit consumer or post-validation pass.
-
-Use `z.discriminatedUnion()` when every branch has a shared literal tag. Plain `z.union()` is acceptable only when there is no shared literal discriminator or when a generated-code regression test proves that specific shape is miscompiled.
-
-Defaults are allowed only on primitive leaves. Do not place `.default()` on large arrays, item schemas, or big containers in inbound message schemas.
+Defaults are allowed only on primitive leaves. Do not place `.default()` on large arrays, item
+schemas, or big containers in inbound message schemas.

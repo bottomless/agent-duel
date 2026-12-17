@@ -1,4 +1,4 @@
-import { battleLimit } from "./spending-limit"
+import { battleLimit, type FollowUpTarget } from "./spending-limit"
 import { randomBytes } from "crypto"
 import { REPLAY_PATH } from "@agent-duel/arena-service/stream-recovery"
 import { ArenaCredentialsError, arenaCredentials } from "./credentials"
@@ -173,9 +173,10 @@ export async function battleAssignmentsDecided(scopeID: string, assignmentID: st
   }
 }
 
-export async function checkBattleReply(scopeID: string) {
+/** Whether the control plane still takes a pre-vote reply to `target`; the refusal code when it does not. */
+export async function checkBattleReply(scopeID: string, target: FollowUpTarget) {
   if (arenaCredentials()?.mode !== "hosted") return
-  return (await request({ action: "check_follow_up", scopeID })).limit
+  return (await request({ action: "check_follow_up", scopeID, target })).limit
 }
 
 export async function createSingleAssignment(scopeID: string, modelSize: SingleAgentModelSize = "medium") {

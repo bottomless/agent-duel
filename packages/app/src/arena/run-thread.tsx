@@ -29,6 +29,7 @@ import { resolveToolCallIcon } from "@/utils/tool-call-icon";
 import { isWeb } from "@/constants/platform";
 import { useHoldStreamPosition } from "@/agent-stream/hold-position";
 import { arenaThreadMessages } from "./run-thread-selection";
+import { useHiddenThreadRows, useThreadRowExpanded } from "./thread-window";
 import { ToolCallExpansionContext } from "@/tool-calls/expansion-context";
 import { createToolCallExpansion } from "@/tool-calls/expansion";
 import {
@@ -68,6 +69,7 @@ import {
   projectArenaActivitySegments,
   summarizeArenaWork,
   type ArenaActivityPart,
+  type ArenaActivityRow,
   type ArenaActivitySegment,
   type ArenaWorkPresentation,
 } from "./work-summary";
@@ -472,6 +474,29 @@ function activityPartKey(entry: ArenaActivityPart): string {
   return `${entry.messageId}:${entry.partIndex}`;
 }
 
+/** Whether one of these parts, or a subagent one started, is waiting on an answer. */
+function partsNeedInput(
+  parts: readonly ArenaActivityPart[],
+  context: AssistantPartsContext,
+): boolean {
+  return parts.some(({ part }) => {
+    if (pendingQuestionForPart(part, context.pendingQuestions)) return true;
+    if (pendingPermissionForPart(part, context.pendingPermissions)) return true;
+    const child = context.subagents.get(part);
+    return child ? sessionNeedsInput(child, context) : false;
+  });
+}
+
+function rowNeedsInput(row: ArenaActivityRow, context: AssistantPartsContext): boolean {
+  const segments = row.kind === "earlier" ? row.segments : [row.segment];
+  return segments.some((segment) =>
+    partsNeedInput(
+      segment.content ? [segment.content, ...segment.trailing] : segment.trailing,
+      context,
+    ),
+  );
+}
+
 function sessionNeedsInput(session: ArenaSessionThread, context: AssistantPartsContext): boolean {
   // Every packet draws each subagent's row again. With nothing waiting on an answer, no part of
   // its transcript can be, so the walk is skipped.
@@ -534,8 +559,7 @@ function ArenaActivitySegmentView({
   awaitingResponse: boolean;
 }) {
   useTranslation();
-  const [expanded, setExpanded] = useState(false);
-  const toggle = useCallback(() => setExpanded((current) => !current), []);
+  const [expanded, toggle] = useThreadRowExpanded(segment.key);
   const workEntries = segment.trailing.filter((entry) => arenaPartShouldFold(entry.part, context));
   const visibleEntries = segment.trailing.filter(
     (entry) => !arenaPartShouldFold(entry.part, context),
@@ -673,61 +697,68 @@ function ArenaEarlierActivity({
   );
 }
 
-function ArenaActivityGroup({
-  messageIds,
-  context,
-  isLatest,
-}: {
-  messageIds: string[];
-  context: AssistantPartsContext;
-  isLatest: boolean;
-}) {
-  const segments = useMemo(
-    () =>
-      projectArenaActivitySegments(
-        messageIds,
-        context.run.parts ?? {},
-        (part) => context.subagents.has(part),
-        // A group a later message followed is settled, as is every group once the run stops.
-        { settled: !isLatest || context.run.runState !== "pending" },
-      ),
-    [context.run.parts, context.run.runState, context.subagents, isLatest, messageIds],
+interface ActivityGroupRows {
+  rows: ArenaActivityRow[];
+  /** The segment the run is working on: the last one of a thread's last group. */
+  latest: ArenaActivitySegment | undefined;
+  awaitingResponse: boolean;
+}
+
+function activityGroupRows(
+  messageIds: string[],
+  context: Pick<AssistantPartsContext, "run" | "subagents">,
+  isLatest: boolean,
+): ActivityGroupRows {
+  const { run, subagents } = context;
+  const segments = projectArenaActivitySegments(
+    messageIds,
+    run.parts ?? {},
+    (part) => subagents.has(part),
+    // A group a later message followed is settled, as is every group once the run stops.
+    { settled: !isLatest || run.runState !== "pending" },
   );
-  const awaitingResponse = isLatest && arenaRunIsAwaitingResponse(context.run);
-  const visibleSegments = useMemo(
-    () =>
-      segments.length === 0 && awaitingResponse
-        ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
-        : segments,
-    [awaitingResponse, messageIds, segments],
-  );
-  // The fold walks the whole exchange, and a new fold makes the folded row summarize its work
-  // again, so it is worked out only when the segments change rather than on every render.
-  const { runState } = context.run;
-  const { subagents } = context;
-  const rows = useMemo(
-    () =>
-      projectArenaActivityRows(
-        visibleSegments,
-        runState,
-        (segment) => segmentStandsAlone(segment, subagents),
-        { superseded: !isLatest },
-      ),
-    [isLatest, runState, subagents, visibleSegments],
-  );
-  return rows.map((row) =>
-    row.kind === "earlier" ? (
-      <ArenaEarlierActivity key={row.key} segments={row.segments} context={context} />
-    ) : (
-      <ArenaActivitySegmentView
-        key={row.key}
-        segment={row.segment}
-        context={context}
-        isLatest={isLatest && row.segment === visibleSegments.at(-1)}
-        awaitingResponse={awaitingResponse && row.segment === visibleSegments.at(-1)}
-      />
+  const awaitingResponse = isLatest && arenaRunIsAwaitingResponse(run);
+  const visible =
+    segments.length === 0 && awaitingResponse
+      ? [{ key: `${messageIds[0]}:activity`, content: null, trailing: [] }]
+      : segments;
+  return {
+    rows: projectArenaActivityRows(
+      visible,
+      run.runState,
+      (segment) => segmentStandsAlone(segment, subagents),
+      { superseded: !isLatest },
     ),
-  );
+    latest: isLatest ? visible.at(-1) : undefined,
+    awaitingResponse,
+  };
+}
+
+function ArenaActivityGroup({
+  group,
+  hidden,
+  context,
+}: {
+  group: ActivityGroupRows;
+  /** How many of the group's first rows the thread leaves out. */
+  hidden: number;
+  context: AssistantPartsContext;
+}) {
+  return group.rows
+    .slice(hidden)
+    .map((row) =>
+      row.kind === "earlier" ? (
+        <ArenaEarlierActivity key={row.key} segments={row.segments} context={context} />
+      ) : (
+        <ArenaActivitySegmentView
+          key={row.key}
+          segment={row.segment}
+          context={context}
+          isLatest={row.segment === group.latest}
+          awaitingResponse={group.awaitingResponse && row.segment === group.latest}
+        />
+      ),
+    );
 }
 
 function ArenaSubagent({
@@ -851,7 +882,14 @@ function ArenaTaskPrompt({ text }: { text: string }) {
   );
 }
 
-function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
+function ArenaSessionMessages({
+  context,
+  leading,
+}: {
+  context: AssistantPartsContext;
+  /** Shows above the session's first row, so it waits until that row is drawn. */
+  leading?: ReactNode;
+}) {
   useTranslation();
   const { run } = context;
   const isSubagent = context.sessionPath.length > 1;
@@ -864,7 +902,29 @@ function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
     () => buildRenderGroups({ messages: run.messages, parts: run.parts, id: run.id }),
     [run.messages, run.parts, run.id],
   );
-  return renderGroups.map((group) => {
+  const { subagents } = context;
+  // The fold walks the whole exchange, and a new fold makes the folded row summarize its work
+  // again, so it is worked out only when the run changes rather than on every render.
+  const groupRows = useMemo(
+    () =>
+      renderGroups.map((group) =>
+        group.kind === "assistant"
+          ? activityGroupRows(group.messageIds, { run, subagents }, group === renderGroups.at(-1))
+          : null,
+      ),
+    [renderGroups, run, subagents],
+  );
+  const rowCounts = groupRows.map((group) => group?.rows.length ?? 1);
+  const hiddenRows = useHiddenThreadRows(
+    rowCounts.reduce((sum, count) => sum + count, 0),
+    firstRowNeedingInput(groupRows, context),
+    !isSubagent,
+  );
+  let rowsAbove = 0;
+  const messages = renderGroups.map((group, index) => {
+    const hidden = hiddenRows - rowsAbove;
+    rowsAbove += rowCounts[index];
+    if (hidden >= rowCounts[index] && hidden > 0) return null;
     if (group.kind === "compaction") {
       const presentation = compactionPresentation(group, run.runState);
       return (
@@ -911,16 +971,36 @@ function ArenaSessionMessages({ context }: { context: AssistantPartsContext }) {
         </ArenaMessageAnchor>
       );
     }
-    return (
+    const rows = groupRows[index];
+    return rows ? (
       <View key={group.key} style={styles.assistantMessage}>
-        <ArenaActivityGroup
-          messageIds={group.messageIds}
-          context={context}
-          isLatest={group === renderGroups.at(-1)}
-        />
+        <ArenaActivityGroup group={rows} hidden={Math.max(0, hidden)} context={context} />
       </View>
-    );
+    ) : null;
   });
+  return (
+    <>
+      {hiddenRows === 0 ? leading : null}
+      {messages}
+    </>
+  );
+}
+
+/** The row a question or permission waits in, which a thread never leaves out. */
+function firstRowNeedingInput(
+  groups: readonly (ActivityGroupRows | null)[],
+  context: AssistantPartsContext,
+): number {
+  if (context.pendingQuestions.length === 0 && context.pendingPermissions.length === 0) {
+    return Infinity;
+  }
+  let above = 0;
+  for (const group of groups) {
+    const index = group?.rows.findIndex((row) => rowNeedsInput(row, context)) ?? -1;
+    if (index >= 0) return above + index;
+    above += group?.rows.length ?? 1;
+  }
+  return Infinity;
 }
 
 // Every packet renders the battle again. A packet leaves the runs it does not touch as they were
@@ -1004,13 +1084,19 @@ export const ArenaRunThread = memo(function ArenaRunThread({
 
   return (
     <View style={styles.thread}>
-      {leading}
-      {run.activityOmitted ? (
-        <Text style={styles.muted} testID="arena-run-activity-omitted">
-          {t("arena.earlierTooLarge")}
-        </Text>
-      ) : null}
-      <ArenaSessionMessages context={assistantPartsContext} />
+      <ArenaSessionMessages
+        context={assistantPartsContext}
+        leading={
+          <>
+            {leading}
+            {run.activityOmitted ? (
+              <Text style={styles.muted} testID="arena-run-activity-omitted">
+                {t("arena.earlierTooLarge")}
+              </Text>
+            ) : null}
+          </>
+        }
+      />
       {sessions.unattached.map((session) => (
         <ArenaSubagent key={session.id} session={session} context={assistantPartsContext} />
       ))}

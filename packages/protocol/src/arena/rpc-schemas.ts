@@ -522,6 +522,9 @@ export const ArenaSnapshotSchema = z
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),
       spendingLimit: z.enum(["battle_spend_limit", "battle_follow_up_limit"]).optional(),
+      // The follow-up target whose allowance is used up while the other can still take replies:
+      // `one` refuses replies to Agent A or B alone, `both` refuses replies to Both.
+      followUpTargetLimit: z.enum(["one", "both"]).optional(),
       canVote: z.boolean(),
       // Both results can be chosen (`canTie` in the engine's `arena/domain.ts`).
       canTie: z.boolean(),

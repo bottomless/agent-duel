@@ -18,13 +18,14 @@ import type { Model } from "@opencode/schema/model"
 import type { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { reasoningContext } from "../reasoning"
+import { followUpTarget, type FollowUpTarget } from "../spending-limit"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
-import { OUTPUT_TOKEN_LIMIT } from "../model-profile"
+import { DEFAULT_MODEL_OUTPUT_LIMIT } from "@agent-duel/arena-service/pool"
 import {
   canCompactHistory,
   repliedSinceCheckpoint,
@@ -153,9 +154,10 @@ function arenaModel(ref: Model.Ref) {
   return String(ref.providerID) === String(PROVIDER_ID)
 }
 
-function capOutput(event: { model: Model.Ref; options: { maxTokens?: number } }) {
+// Core leaves utility calls unbounded. Keep them from reserving a full contestant reply.
+function capUtilityOutput(event: { model: Model.Ref; options: { maxTokens?: number } }) {
   if (!arenaModel(event.model)) return
-  event.options.maxTokens = Math.min(event.options.maxTokens ?? OUTPUT_TOKEN_LIMIT, OUTPUT_TOKEN_LIMIT)
+  event.options.maxTokens = Math.min(event.options.maxTokens ?? DEFAULT_MODEL_OUTPUT_LIMIT, DEFAULT_MODEL_OUTPUT_LIMIT)
 }
 
 function arenaSession(options: ArenaEngineRuntimeOptions, sessionID: string) {
@@ -226,8 +228,12 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
-// A contestant and its children share the registry assignment, even across worktree plugin instances.
-const deliveredFollowUps = new WeakSet<Assignment>()
+// Keyed by the battle turn and the side's assignment ID, which its children share and which survive
+// a rebind on resume.
+// The value is the newest pre-vote follow-up the contestant received; its calls carry that target
+// so the control plane charges them to the matching allowance.
+const deliveredFollowUps = new Map<string, { messageID: string; target: FollowUpTarget }>()
+const followUpKey = (assignment: Assignment) => `${assignment.scopeID}\0${assignment.assignmentID}`
 
 function install(context: Context, options: InstalledOptions) {
   return Effect.gen(function* () {
@@ -337,18 +343,21 @@ function install(context: Context, options: InstalledOptions) {
 
     const observeFollowUp = (event: Pick<SessionRequest, "sessionID" | "messages">) => {
       const assignment = options.assignments.assignments.get(String(event.sessionID))
-      if (
-        !assignment?.telemetry ||
-        assignment.rootSessionID !== String(event.sessionID) ||
-        deliveredFollowUps.has(assignment)
-      )
+      if (!assignment?.telemetry || assignment.rootSessionID !== String(event.sessionID)) return
+      // A compacted history can drop the follow-up itself, and a compaction pass can see an older one;
+      // message IDs ascend, so an older follow-up never replaces a newer target.
+      for (let index = event.messages.length - 1; index >= 0; index--) {
+        const message = event.messages[index]
+        if (message.role !== "user" || message.metadata?.arenaFollowUp !== assignment.scopeID) continue
+        const messageID = String(message.id)
+        const seen = deliveredFollowUps.get(followUpKey(assignment))
+        if (seen && seen.messageID > messageID) return
+        deliveredFollowUps.set(followUpKey(assignment), {
+          messageID,
+          target: followUpTarget(String(message.metadata?.arenaFollowUpTarget ?? "")),
+        })
         return
-      if (
-        event.messages.some(
-          (message) => message.role === "user" && message.metadata?.arenaFollowUp === assignment.scopeID,
-        )
-      )
-        deliveredFollowUps.add(assignment)
+      }
     }
     const prepareContext = (event: {
       model: Model.Ref
@@ -450,20 +459,18 @@ function install(context: Context, options: InstalledOptions) {
         ensureAssignment(context, options, String(event.sessionID)).pipe(
           Effect.andThen(Effect.sync(() => prepareContext(event))),
           Effect.andThen(boundSize(event)),
-          Effect.andThen(Effect.sync(() => capOutput(event))),
+          Effect.andThen(Effect.sync(() => capUtilityOutput(event))),
         ),
       {
         providerID: String(PROVIDER_ID),
       },
     )
-    // Core sends no output limit for titles and generate requests, so the provider would reserve the
-    // drawn model's whole output. Primary and compaction requests already carry the catalog limit.
     yield* context.session.hook(
       "title",
       (event) =>
         Effect.sync(() => {
           observeFollowUp(event)
-          capOutput(event)
+          capUtilityOutput(event)
         }),
       {
         providerID: String(PROVIDER_ID),
@@ -503,9 +510,10 @@ function install(context: Context, options: InstalledOptions) {
               context.session.get({ sessionID: event.sessionID }).pipe(
                 Effect.map((session) => {
                   const assignment = options.assignments?.assignments.get(sessionID)
+                  const followUp = assignment && deliveredFollowUps.get(followUpKey(assignment))?.target
                   event.headers = {
                     ...event.headers,
-                    ...(assignment && deliveredFollowUps.has(assignment) ? { "x-arena-follow-up": "1" } : {}),
+                    ...(followUp ? { "x-arena-follow-up": "1", "x-arena-follow-up-target": followUp } : {}),
                     ...requestHeaders({
                       sessionID,
                       kind: event.kind,

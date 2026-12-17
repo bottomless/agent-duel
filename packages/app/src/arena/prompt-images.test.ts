@@ -190,4 +190,17 @@ describe("arenaUserMessageContent", () => {
       ]),
     ).toEqual({ text: "", images: [], attachments: [{ label: "Review comments", kind: "text" }] });
   });
+
+  it("shows the command the user typed and not the instructions it sent", () => {
+    expect(
+      arenaUserMessageContent("msg-command", [
+        { type: "text", text: "/review main" },
+        {
+          type: "text",
+          text: "You are a code reviewer.",
+          metadata: { arenaAttachment: { label: "/review", kind: "command" } },
+        },
+      ]),
+    ).toEqual({ text: "/review main", images: [], attachments: [] });
+  });
 });

@@ -1245,6 +1245,62 @@ describe("OpenCodeAgentClient adapter smoke tests", () => {
     expect(runtime.acquisitions.every((acquisition) => acquisition.releaseCount === 1)).toBe(true);
   });
 
+  test("archives the Arena chat of an unloaded session through the engine route in arena mode only", async () => {
+    const cwd = tmpCwd();
+    const handle = { provider: "opencode" as const, sessionId: "session-1", metadata: { cwd } };
+    const runtime = new TestOpenCodeHarness();
+    const arenaClient = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      arenaMode: true,
+    });
+    const plainClient = new OpenCodeAgentClient(logger, undefined, {
+      serverManager: runtime,
+      createClient: runtime.createClient,
+      arenaMode: false,
+    });
+    const requests: Array<{ url: string; method?: string; headers: Record<string, string> }> = [];
+    let status = 200;
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      requests.push({
+        url: String(input),
+        method: init?.method,
+        headers: Object.fromEntries(new Headers(init?.headers)),
+      });
+      return status === 200
+        ? new Response("null", { status, headers: { "Content-Type": "application/json" } })
+        : new Response("Arena mode is disabled", { status });
+    });
+
+    try {
+      await plainClient.archiveArenaChat(handle);
+      expect(requests).toEqual([]);
+
+      await arenaClient.archiveArenaChat(handle);
+      // No chat for the session, as for a live session.
+      status = 404;
+      await arenaClient.archiveArenaChat(handle);
+      status = 500;
+      await expect(arenaClient.archiveArenaChat(handle)).rejects.toThrow(
+        "Failed to archive Arena chat (500): Arena mode is disabled",
+      );
+    } finally {
+      fetchMock.mockRestore();
+      rmSync(cwd, { recursive: true, force: true });
+    }
+
+    expect(requests).toHaveLength(3);
+    expect(requests[0]).toEqual({
+      url: "http://127.0.0.1:1234/arena/sessions/session-1/archive",
+      method: "POST",
+      headers: expect.objectContaining({
+        "x-opencode-directory": encodeURIComponent(cwd),
+        "x-paseo-control-token": "test-opencode-control-token",
+      }),
+    });
+    expect(runtime.acquisitions.every((acquisition) => acquisition.releaseCount === 1)).toBe(true);
+  });
+
   test("encodes the directory when asking Arena for git metadata", async () => {
     const runtime = new TestOpenCodeHarness();
     const client = new OpenCodeAgentClient(logger, undefined, {

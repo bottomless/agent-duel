@@ -124,6 +124,10 @@ export const en = {
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit:
       "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
+    followUpOneLimit:
+      "Your follow-up allowance for one agent is used up. You can still send to Both, or vote and continue this chat.",
+    followUpBothLimit:
+      "Your follow-up allowance for Both is used up. You can still send to Agent A or Agent B, or vote and continue this chat.",
     actionFailed: "Battle action failed",
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:
@@ -203,6 +207,7 @@ export const en = {
     diskFullDetail:
       "Agent Duel can't save this battle until the disk has room. Free some space, for example with Free up in Settings, and it finishes by itself.",
     lowDisk: "Low disk space",
+    lowMemory: "Low memory",
     lowDiskDetail:
       "This battle needs about {{needed}} free and the disk has {{free}}. If the disk fills up, the battle waits for space instead of failing.",
     mergeConflicts: "Some files have merge conflicts",

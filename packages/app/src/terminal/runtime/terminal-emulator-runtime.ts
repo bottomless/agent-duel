@@ -32,6 +32,7 @@ import {
 } from "../local-links/terminal-local-link-provider";
 import { isFindShortcut, type FindShortcutPlatform } from "@/pane-find/find-shortcut";
 import { isMacUserAgent } from "@/utils/mac-user-agent";
+import { createHiddenRelease } from "@/utils/release-while-hidden";
 import { resolveTerminalFontFamily, resolveTerminalFontSize } from "./terminal-font";
 import { imageExtension, readTerminalFile, type TerminalFile } from "../file-paste";
 
@@ -631,16 +632,18 @@ export class TerminalEmulatorRuntime {
       }
       imageAddon = null;
     };
-    const disposeWebglRenderer = (): void => {
-      if (!webglAddon) {
-        return;
-      }
+    const releaseWebglContext = (): boolean => {
+      if (!webglAddon) return false;
       try {
         webglAddon.dispose();
       } catch {
         // ignore
       }
       webglAddon = null;
+      return true;
+    };
+    const disposeWebglRenderer = (): void => {
+      if (!releaseWebglContext()) return;
       disposeImageAddon();
       // WebGL and DOM renderers can have different cell dimensions.
       this.fitAndEmitResize?.({ forceRefresh: true, shouldClaim: false });
@@ -671,15 +674,35 @@ export class TerminalEmulatorRuntime {
     };
     registerProtocolQuerySuppression();
 
+    const attachWebglRenderer = (): void => {
+      webglAddon = new WebglAddon();
+      webglAddon.onContextLoss(() => {
+        disposeWebglRenderer();
+      });
+      terminal.loadAddon(webglAddon);
+    };
+    // Each context holds its own buffers and glyph textures, and Chromium drops the oldest one past
+    // sixteen. A hidden terminal draws nothing, so it gives its context back; images stay loaded.
+    let hadWebglContext = false;
+    const hiddenRelease = createHiddenRelease({
+      release: () => {
+        hadWebglContext = releaseWebglContext();
+      },
+      restore: () => {
+        if (!hadWebglContext) return;
+        try {
+          attachWebglRenderer();
+        } catch {
+          disposeWebglRenderer();
+        }
+      },
+    });
+
     let webglAddonRaf: number | null = requestAnimationFrame(() => {
       webglAddonRaf = null;
       try {
         disposeWebglRenderer();
-        webglAddon = new WebglAddon();
-        webglAddon.onContextLoss(() => {
-          disposeWebglRenderer();
-        });
-        terminal.loadAddon(webglAddon);
+        attachWebglRenderer();
         imageAddon = new ImageAddon();
         terminal.loadAddon(imageAddon);
         registerProtocolQuerySuppression();
@@ -792,6 +815,8 @@ export class TerminalEmulatorRuntime {
     ];
 
     const resizeObserver = new ResizeObserver(() => {
+      // Before fitting: the two renderers measure a cell differently.
+      hiddenRelease.update({ width: input.root.offsetWidth, height: input.root.offsetHeight });
       fitAndEmitResize({ shouldClaim: false });
     });
     resizeObserver.observe(input.root);
@@ -890,6 +915,7 @@ export class TerminalEmulatorRuntime {
           cancelAnimationFrame(webglAddonRaf);
           webglAddonRaf = null;
         }
+        hiddenRelease.dispose();
         disposeWebglRenderer();
         disposeImageAddon();
       },

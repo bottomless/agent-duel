@@ -77,6 +77,9 @@ function createAnswer(document: AssignmentSetDocument) {
 }
 
 async function createSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
+  const apiKey = context.openRouterApiKey
+  if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
+  const outputs = await context.validateModels(apiKey)
   requireOnly(input, ["action", "kind", "scopeID", "modelSize"])
   const kind = input.kind
   if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
@@ -99,7 +102,9 @@ async function createSet(db: ArenaDb, context: ArenaContext, userId: string, inp
     kind === "battle"
       ? samplePair(context.pool, context.random)
       : [modelSize === "medium" ? mediumModel : sampleOne(context.pool, context.random)]
-  const privateAssignments: readonly PrivateAssignment[] = profiles.map((model) => {
+  const privateAssignments: readonly PrivateAssignment[] = profiles.map((profile) => {
+    const maxCompletionTokens = outputs?.get(profile.canonicalSlug)
+    const model = maxCompletionTokens === undefined ? profile : { ...profile, maxCompletionTokens }
     const value = { assignmentID: context.uuid(), model }
     return kind === "single" ? { ...value, modelSize } : value
   })
@@ -245,12 +250,7 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
   try {
     const db = await context.db()
     const input = record(await request.json())
-    if (input.action === "create") {
-      const apiKey = context.openRouterApiKey
-      if (!apiKey) return Response.json({ error: "Arena contestants are unavailable" }, { status: 503 })
-      await context.validateModels(apiKey)
-      return await createSet(db, context, caller.id, input)
-    }
+    if (input.action === "create") return await createSet(db, context, caller.id, input)
     if (input.action === "resolve") return await resolveSet(db, context, caller.id, input)
     return Response.json({ error: "Arena assignment action is invalid" }, { status: 400 })
   } catch (error) {
