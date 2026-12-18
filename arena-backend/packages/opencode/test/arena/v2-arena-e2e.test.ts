@@ -258,7 +258,13 @@ describe("Arena v2 battle integration", () => {
       return (await response.json()) as {
         chat: { id: string; canonicalSessionID: string; activeTurnID?: string }
         runs?: readonly { side: "a" | "b"; sessionID: string; messages?: readonly unknown[] }[]
-        turn?: { id: string; state: string; spendingLimit?: string; selectableSides?: string[] }
+        turn?: {
+          id: string
+          state: string
+          spendingLimit?: string
+          selectableSides?: string[]
+          decisionRevision?: number
+        }
       }
     }
     let current = await snapshot()
@@ -380,10 +386,11 @@ describe("Arena v2 battle integration", () => {
         data: { code: "battle_follow_up_limit", message: expect.stringContaining("Vote to continue") },
       })
     }
+    // The reply or Retry above reopened the ballot, so the vote carries the revision the screen shows.
     const voted = await request(`/arena/turns/${turnID}/vote`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },
-      body: JSON.stringify({ vote: "a" }),
+      body: JSON.stringify({ vote: "a", context: { revision: current.turn?.decisionRevision ?? 0, early: false } }),
     })
     expect(voted.status).toBe(200)
     await voted.text()
