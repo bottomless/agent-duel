@@ -1109,3 +1109,24 @@ for (const inFlight of [false, true]) {
     expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
   }, 45_000)
 }
+
+test("another account can still finish a discard the first account saved", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote")
+  const transition = b.store.transitionTurn.bind(b.store)
+  b.store.transitionTurn = async (...args) => {
+    if (args[1] === "discarding") throw new Error("Cannot start cleanup")
+    return transition(...args)
+  }
+  try {
+    expect((await b.send("stop-resolution", { resolution: "discard", revision: 0 })).ok).toBe(false)
+  } finally {
+    b.store.transitionTurn = transition
+  }
+  // Startup after a switch finishes this cleanup too; Retry covers a cleanup that fails there again.
+  using other = signInAs("other-account")
+  const done = await json<PublicSnapshot>(await b.send("retry-resolution", {}))
+  expect(done.turn?.state).toBe("discarded")
+  expect(done.chat.status).toBe("ready")
+  expect(other.requests).toEqual([])
+}, 45_000)

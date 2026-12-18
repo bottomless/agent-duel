@@ -14740,7 +14740,8 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
-      if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
+      // A saved decision only has local cleanup left, which needs no account.
+      if (!turn.resolution && startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
       if (revision !== (turn.decisionRevision ?? 0)) {
         return yield* Effect.fail(new Error("The battle changed before your choice was saved. Try again."))
       }
