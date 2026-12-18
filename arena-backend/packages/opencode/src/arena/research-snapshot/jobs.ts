@@ -194,6 +194,9 @@ export function environmentJobID(turnID: string) {
   return `environment:${turnID}`
 }
 
+/** A follow-up battle waits this long for the previous battle's upload, then uploads on its own. */
+export const ROUND_LINK_WAIT_MS = 60 * 60_000
+
 function waitingForLink(base: SnapshotJob) {
   return base.state === "preparing_round_diff" || base.state === "waiting_for_round_link"
 }
@@ -332,6 +335,11 @@ export class SnapshotJobs {
 
   private now() {
     return (this.scope.now ?? Date.now)()
+  }
+
+  /** A linked round admitted before this time stops waiting for its previous battle. */
+  roundLinkCutoff() {
+    return this.now() - ROUND_LINK_WAIT_MS
   }
 
   /**

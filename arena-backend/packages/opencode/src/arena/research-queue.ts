@@ -46,6 +46,8 @@ export class ResearchQueue {
     private readonly database: Database,
     private readonly partition: string,
     private readonly projectMutation: (mutation: ResearchMutation) => Projection | Promise<Projection> = mutation => mutation,
+    /** Artifacts of a linked round admitted before this time stop waiting for its base. */
+    private readonly linkWaitCutoff: () => number = () => 0,
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_queue (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
@@ -89,12 +91,12 @@ export class ResearchQueue {
     const hasJobs = this.database.query("SELECT 1 FROM sqlite_master WHERE name = 'arena_snapshot_jobs'").get()
     const ready = hasJobs ? `AND (waiting_turn IS NULL OR NOT EXISTS (SELECT 1 FROM arena_snapshot_jobs j
       WHERE j.partition = arena_research_mutations.partition AND j.job_id = 'base:' || waiting_turn
-      AND j.linked_round = 1 AND j.state NOT IN ('done','skipped','expired','failed','cancelled')))` : ""
+      AND j.linked_round = 1 AND j.admitted_at > ?3 AND j.state NOT IN ('done','skipped','expired','failed','cancelled')))` : ""
     const pending = this.database
-      .query<PendingMutation, [string, number]>(
-        `SELECT sequence, json FROM arena_research_mutations WHERE partition = ? ${ready} ORDER BY sequence LIMIT ?`,
+      .query<PendingMutation, [string, number] | [string, number, number]>(
+        `SELECT sequence, json FROM arena_research_mutations WHERE partition = ?1 ${ready} ORDER BY sequence LIMIT ?2`,
       )
-      .all(this.partition, limit)
+      .all(...(hasJobs ? [this.partition, limit, this.linkWaitCutoff()] as const : [this.partition, limit] as const))
     for (const item of pending) {
       const mutation = mutationSchema.parse(decode(JSON.parse(item.json)))
       let records

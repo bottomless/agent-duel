@@ -402,13 +402,15 @@ export class SnapshotCollector {
       if (!limits) return this.cancel(job, "collection_disabled")
       const policyDigest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...[...limits.deniedPaths].sort()])).digest("hex")
       if (job.state === "preparing_round_diff") {
-        if (policy.battleLinkVersion && this.options.jobs.donor(job)) {
+        // A control plane that cannot link battles takes this one as an independent checkpoint.
+        if (!policy.battleLinkVersion) return await this.restageRound(job, true)
+        if (this.options.jobs.donor(job)) {
           if (this.options.jobs.update(job.jobID, job.epoch, { state: "pending", stagedPath: null, stagedMeta: null }, job.state))
             await this.removeStaged(job.stagedPath)
           return
         }
         const parent = this.options.jobs.previousJob(job)
-        if (policy.battleLinkVersion && (!parent || ["done", "skipped", "failed", "expired", "cancelled"].includes(parent.state) || this.now() - job.admittedAt >= POLICY_TTL_MS)) {
+        if (!parent || ["done", "skipped", "failed", "expired", "cancelled"].includes(parent.state) || this.now() - job.admittedAt >= POLICY_TTL_MS) {
           return await this.restageRound(job, true)
         }
         return await this.prepareRoundDiff(job, limits, policyDigest)
@@ -1170,6 +1172,8 @@ export class SnapshotCollector {
       return this.restageRound(job, !replaced)
     }
     if (error.code === "round_parent_pending") {
+      // A previous upload can stay open for the cloud's whole abandon window. Stop waiting for it.
+      if (job.admittedAt <= this.options.jobs.roundLinkCutoff()) return this.restageRound(job, true)
       this.options.jobs.update(job.jobID, job.epoch, { detail: error.code, nextAttempt: this.now() + POLICY_TTL_MS })
       this.options.warn({ jobID: job.jobID, state: job.state, reason: error.code })
       return

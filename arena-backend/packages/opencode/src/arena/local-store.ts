@@ -473,7 +473,8 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     private readonly researchPartition?: string,
     researchSnapshots?: AdmissionScope,
   ) {
-    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition, mutation => this.researchMutation(mutation)) : undefined
+    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition, mutation => this.researchMutation(mutation),
+      () => this.snapshotJobs?.roundLinkCutoff() ?? 0) : undefined
     this.snapshotJobs =
       researchPartition && researchSnapshots?.partition === researchPartition
         ? new SnapshotJobs(database, researchSnapshots)
@@ -512,7 +513,10 @@ class LocalDatabase implements ArenaDb, ArenaClient {
         !(artifact.data instanceof Uint8Array) || typeof artifact.turnID !== "string") return mutation
     const base = this.snapshotJobs?.get(baseJobID(artifact.turnID))
     if (!base?.linkedRound || ["skipped", "failed", "cancelled", "expired"].includes(base.state)) return mutation
-    if (base.state !== "done") return new WaitForSnapshot(artifact.turnID)
+    if (base.state !== "done") {
+      // The full artifact is always valid. Waiting only saves bytes, so it stops at the link deadline.
+      return base.admittedAt > this.snapshotJobs!.roundLinkCutoff() ? new WaitForSnapshot(artifact.turnID) : mutation
+    }
     const previous = this.snapshotJobs!.previousRound(base)
     if (!previous?.side) return mutation
     const priorTurn: unknown = this.row("turns", previous.turnID)
@@ -544,8 +548,9 @@ class LocalDatabase implements ArenaDb, ArenaClient {
       throw error
     })
     if (!priorData) return mutation
-    const delta = await transcriptDelta(priorData, artifact.data)
-    return { ...mutation, document: { ...artifact, ...delta } }
+    // A transcript past the delta's size limit, or a parent that no longer decodes, uploads whole.
+    const delta = await transcriptDelta(priorData, artifact.data).catch(() => undefined)
+    return delta ? { ...mutation, document: { ...artifact, ...delta } } : mutation
   }
 
   cacheVersion(collection: string) {

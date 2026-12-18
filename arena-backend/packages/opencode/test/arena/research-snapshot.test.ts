@@ -16,7 +16,7 @@ import {
   CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
 } from "../../src/arena/research-snapshot/transfer"
 import {
-  baseJobID, environmentJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+  baseJobID, environmentJobID, inputsJobID, ROUND_LINK_WAIT_MS, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
 } from "../../src/arena/research-snapshot/jobs"
 import { environmentSource, writeEnvironmentSource } from "../../src/arena/research-snapshot/environment"
 import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
@@ -527,20 +527,24 @@ describe("research snapshot jobs", () => {
     try {
       await admit(first.local, root)
       await first.local.turns.updateOne({ _id: "turn-1" }, { $set: { appliedSide: "a", runIDs: { a: "first-winner", b: "first-other" } } })
-      await first.local.runs.insertOne({ _id: "first-winner", turnID: "turn-1", finalTree: previous } as never)
+      // The winning side is still queued, so the next round waits for it instead of uploading alone.
+      const winnerRef = "refs/battles/turn-1/a"
+      git(root, ["update-ref", winnerRef, git(root, ["commit-tree", previous, "-m", "round one winner"])])
+      await first.local.runs.insertOne({ _id: "first-winner", turnID: "turn-1", side: "a", finalTree: previous,
+        finalCommit: git(root, ["rev-parse", winnerRef]), permanentRef: winnerRef, refVerifiedAt: new Date() } as never)
       first.local.snapshotJobs!.update(baseJobID("turn-1"), 1, { state: "done" })
     } finally {
       await first.local.close()
     }
 
-    const scope = { partition: "partition-b", accountID: "account-b", destination: "https://plane.example", exportDelayMs: 0 }
+    const scope = { partition: "partition-b", accountID: "account-b", destination: "http://127.0.0.1:8790", exportDelayMs: 0 }
     const reopen = () => connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
     const second = await reopen()
     const jobs = second.snapshotJobs!
     const actions: string[] = []
     const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
       actions.push(JSON.parse(String(init.body)).action)
-      return Response.json({ enabled: true, inventoryVersion: 1, limits, deniedPaths: [] })
+      return Response.json({ enabled: true, inventoryVersion: 1, incrementalVersion: 1, battleLinkVersion: 1, limits, deniedPaths: [] })
     } })
     const directory = path.join(home.path, "snapshots")
     const collector = new SnapshotCollector({ jobs, sourceID: second.sourceID, directory, transfer, warn() {} })
@@ -577,14 +581,18 @@ describe("research snapshot jobs", () => {
     }
   })
 
-  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "unacknowledged-turn", "unacknowledged-transcript", "unacknowledged-image"])(
+  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "unacknowledged-turn", "unacknowledged-transcript", "unacknowledged-image", "no-link", "stuck-parent", "oversized-transcript"])(
     "collects a switched battle and journals its transcript (%s)", async scenario => {
     const first = await store({ hosted: true })
     await using home = first.home
     const project = await fixtureRepository()
     await using _repo = project.dir
     const content = randomBytes(64 * 1024)
-    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt"] : [])]))
+    // Past the 64 MiB limit of the transcript delta once decompressed.
+    const oversized = scenario === "oversized-transcript" ? Buffer.alloc(65 * 1024 * 1024, 32).toString() : ""
+    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt", oversized] : [])]))
+    let skew = 0
+    const clock = () => Date.now() + skew
     const tree = (text: string) => mktree(project.root, [
       { mode: "100644", type: "blob", oid: blob(project.root, content), name: "common.bin" },
       { mode: "100644", type: "blob", oid: blob(project.root, text), name: "note" },
@@ -598,9 +606,12 @@ describe("research snapshot jobs", () => {
     const transfer = new SnapshotTransfer({ url, token: "fixture",
       fetch: async (_url, init) => {
         const body = JSON.parse(String(init.body))
-        if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [], incrementalVersion: 1, battleLinkVersion: 1 })
+        // An older or non-incremental control plane advertises no battle links.
+        if (body.action === "policy") return Response.json({ enabled: true, limits, deniedPaths: [],
+          ...(scenario === "no-link" && round ? {} : { incrementalVersion: 1, battleLinkVersion: 1 }) })
         if (body.action === "incrementalCandidates") return Response.json({ candidates: [] })
         if (scenario === "checkpoint" && body.roundParentID) return Response.json({ code: "round_checkpoint_required", error: "Checkpoint required" }, { status: 409 })
+        if (scenario === "stuck-parent" && body.roundParentID) return Response.json({ code: "round_parent_pending", error: "The previous upload is in progress" }, { status: 409 })
         declarations.push(body)
         return Response.json({ status: "ready", captureID: attempt, partBytes: 1_000_000, parts: [], objectID: "2".repeat(64) })
       } })
@@ -618,7 +629,7 @@ describe("research snapshot jobs", () => {
       await local.artifacts.insertOne({ _id: winner + "|image|" + imageID, runID: winner, turnID: id, kind: "image", mimeType: "image/png", data: image, contentHash: imageID, storedSize: image.length } as never)
     }
     const run = async (local: typeof first.local) => {
-      const collector = new SnapshotCollector({ jobs: local.snapshotJobs!, directory, sourceID: local.sourceID, transfer, warn() {} })
+      const collector = new SnapshotCollector({ jobs: local.snapshotJobs!, directory, sourceID: local.sourceID, transfer, now: clock, warn() {} })
       try { await collector.flush() } finally { await collector.close() }
     }
     try {
@@ -640,12 +651,14 @@ describe("research snapshot jobs", () => {
     } finally { await first.local.close() }
     round++
     const second = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: "b",
-      researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0 } })
+      researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0, now: clock } })
     try {
       await putTurn(second, current)
       const pending = await second.researchQueue!.peek(100)
       expect(pending.map(row => JSON.parse(row.json).id)).not.toContain("winner-1|transcript")
       second.researchQueue!.acknowledge(pending)
+      // The previous upload is still open on the cloud when the link deadline passes.
+      if (scenario === "stuck-parent") skew = ROUND_LINK_WAIT_MS
       if (scenario === "replaced-attempt") {
         const jobs = second.snapshotJobs!
         const donor = jobs.donor.bind(jobs)
@@ -664,7 +677,7 @@ describe("research snapshot jobs", () => {
       } else await run(second)
       expect(second.snapshotJobs!.get(baseJobID("round-1"))?.state).toBe("done")
       expect(declarations).toHaveLength(2)
-      const checkpoint = scenario === "checkpoint" || scenario === "skipped-parent" || scenario === "return-to-owner"
+      const checkpoint = ["checkpoint", "skipped-parent", "return-to-owner", "no-link", "stuck-parent"].includes(scenario)
       if (checkpoint) expect(declarations[1]!.roundParentID).toBeUndefined()
       else {
         const parent = declarations[1]!.previousBattle as { accountID: string; turnID: string; receipt: string }
@@ -677,8 +690,11 @@ describe("research snapshot jobs", () => {
       }
       const wireRecords = (await second.researchQueue!.peek(100)).map(row => JSON.parse(row.json))
       const wire = wireRecords.find(row => row.id === "winner-1|transcript")
-      const fullTranscript = checkpoint || ["no-winner", "missing-transcript", "unacknowledged-turn", "unacknowledged-transcript"].includes(scenario)
-      expect(wireRecords.some(row => row.collection === "images")).toBe(fullTranscript || scenario === "unacknowledged-image")
+      const fullTranscript = checkpoint || ["no-winner", "missing-transcript", "unacknowledged-turn", "unacknowledged-transcript", "oversized-transcript"].includes(scenario)
+      // The oversized transcript still links its base, so the previous round already holds the image.
+      expect(wireRecords.some(row => row.collection === "images"))
+        .toBe((fullTranscript && scenario !== "oversized-transcript") || scenario === "unacknowledged-image")
+      expect(second.researchQueue!.rejected()).toEqual([])
       if (fullTranscript) {
         expect(wire.document.compression).toBe("gzip")
       } else {

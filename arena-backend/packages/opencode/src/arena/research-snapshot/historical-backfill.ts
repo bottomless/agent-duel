@@ -710,7 +710,7 @@ export class HistoricalBackfill {
     if (local.some((job) => ["cancelled", "cancelling", "expired"].includes(job.state) && job.kind === "base")) {
       return worklist.settle(turnID, { state: "ineligible", reason: "local_base_removed" })
     }
-    if (local.some((job) => ["pending", "staged", "uploading", "skipping", "cancelling"].includes(job.state))) {
+    if (local.some((job) => ["waiting_for_round_link", "preparing_round_diff", "pending", "staged", "uploading", "skipping", "cancelling"].includes(job.state))) {
       return worklist.settle(turnID, {
         state: "waiting",
         reason: "collection_in_progress",
