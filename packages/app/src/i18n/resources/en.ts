@@ -488,6 +488,8 @@ export const en = {
     discardWinningTitle: "Discard winning changes?",
     discardWinningHelp:
       "This will discard the winning agent’s work from this battle. Your workspace stays as it is.",
+    discardWinningPartialHelp:
+      "This puts your workspace back the way it was before the apply, then discards the winning agent’s work from this battle.",
     discardBattleTitle: "Discard this battle?",
     discardBattleHelp:
       "Discard both agents’ work for this turn. If a choice was already accepted, that result will be applied to your project.",

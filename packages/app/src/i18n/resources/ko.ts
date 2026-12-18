@@ -489,6 +489,8 @@ export const ko: TranslationResources = {
     discardWinningTitle: "승자 변경 사항을 삭제할까요?",
     discardWinningHelp:
       "이번 배틀의 승자 에이전트 작업이 삭제됩니다. 작업 공간은 그대로 유지됩니다.",
+    discardWinningPartialHelp:
+      "작업 공간을 적용 전 상태로 되돌린 다음 이번 배틀의 승자 에이전트 작업을 삭제합니다.",
     discardBattleTitle: "이 배틀을 삭제할까요?",
     discardBattleHelp:
       "이번 턴에서 두 에이전트가 한 작업을 버립니다. 이미 선택이 확정되었다면 해당 결과가 프로젝트에 적용됩니다.",
