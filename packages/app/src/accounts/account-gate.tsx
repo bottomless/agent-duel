@@ -131,18 +131,42 @@ export function AccountGate({ children }: { children: ReactNode }): ReactNode {
     runningCheck.current?.abort();
     const controller = new AbortController();
     runningCheck.current = controller;
+    const isCurrent = () => {
+      const state = useAccountSessionStore.getState();
+      return (
+        !controller.signal.aborted &&
+        state.checkRequest === checkRequest &&
+        state.session?.token === sessionToken
+      );
+    };
     void recheckAccountSession({
       check: async () => {
-        const current = await fetchCurrentSession(endpoint, sessionToken);
-        if (current === null) return false;
+        const current = await fetchCurrentSession(endpoint, sessionToken).catch(
+          (error: unknown) => {
+            if (isCurrent()) useAccountSessionStore.setState({ checkStatus: "failed" });
+            throw error;
+          },
+        );
+        if (!isCurrent() || current === null) return false;
         // The account and the current documents, as the control plane has them now: a terms
         // refusal asks for this check, and the terms show once the account has not accepted them.
         // Set in place, so the app shell stays.
         queryClient.setQueryData(sessionQueryKey(endpoint, sessionToken), current);
-        void queryClient.refetchQueries({ queryKey: methodsQueryKey(endpoint), exact: true });
+        const queryKey = methodsQueryKey(endpoint);
+        await queryClient.refetchQueries({ queryKey, exact: true });
+        if (!isCurrent()) return true;
+        // A failed refetch retains the old documents. Never report them as current.
+        const methods = queryClient.getQueryState<AuthMethodsResponse>(queryKey);
+        const legal = methods?.data?.legal;
+        if (methods?.status !== "success" || !legal) {
+          useAccountSessionStore.setState({ checkStatus: "failed" });
+          return true;
+        }
+        const alreadyCurrent = hasAcceptedLegalDocuments(current.user.legalAcceptance, legal);
+        useAccountSessionStore.setState({ checkStatus: alreadyCurrent ? "current" : "idle" });
         return true;
       },
-      isCurrent: () => useAccountSessionStore.getState().session?.token === sessionToken,
+      isCurrent,
       expire: expireSession,
       signal: controller.signal,
     });

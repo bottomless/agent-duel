@@ -108,6 +108,9 @@ export const ar: TranslationResources = {
     promptUnavailable: "لم يعد طلب هذه المعركة متاحاً.",
     promptAttachments: "كان لهذا الطلب مرفقات. أعد إرساله من محرر الرسالة مع مرفقاته.",
     couldntStart: "تعذر بدء المعركة",
+    checkingTerms: "جارٍ التحقق من الشروط المحدّثة...",
+    termsAutoSend: "تعذّر تحميل الشروط المحدّثة. سنرسل رسالتك فور موافقتك عليها.",
+    termsManualSend: "تعذّر تحميل الشروط المحدّثة. وافق عليها ثم أعد إرسال رسالتك.",
     diskFullDuringSetup: "امتلأ القرص أثناء تجهيز المواجهة. حرّر بعض المساحة وحاول مجددًا.",
     neitherRan: "لم يعمل أي من الوكيلين، لذا تظل هويتاهما مخفيتين. لم يتغير مشروعك.",
     tryAgain: "حاول مجدداً",
@@ -689,6 +692,7 @@ export const ar: TranslationResources = {
     },
     errors: {
       error: "خطأ",
+      termsAcceptanceFailed: "تعذر حفظ موافقتك. تحقق من اتصالك وحاول مرة أخرى.",
       firstSendDiskFull: "تم حفظ رسالتك. وفّر مساحة على القرص، ثم أرسلها مرة أخرى.",
       firstSendRetry: "تم حفظ رسالتك. عالج الخطأ أعلاه، ثم أرسلها مرة أخرى.",
       unableToSave: "غير قادر على الحفظ",

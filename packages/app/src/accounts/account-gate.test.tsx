@@ -254,6 +254,22 @@ describe("AccountGate open report", () => {
     await view.findByText("terms");
   });
 
+  it("can review terms after the session refreshed but the document versions did not", async () => {
+    useAccountSessionStore.setState({ session: storedSession });
+    mocks.currentSession = { user, method: "email" };
+    const view = renderAccountGate();
+    await view.findByText("app");
+    mocks.methodsError = new Error("Document request interrupted");
+    act(() => requestAccountSessionCheck());
+    await waitFor(() => expect(useAccountSessionStore.getState().checkStatus).toBe("failed"));
+    expect(view.queryByText("terms")).toBeNull();
+
+    mocks.methodsError = null;
+    mocks.methods = methods({ legal: { ...legal, termsVersion: "2" } });
+    act(() => requestAccountSessionCheck());
+    await view.findByText("terms");
+  });
+
   it("reports a signed-in window as signed in", async () => {
     mocks.storage.set("agent-duel.app-opened-before", "1");
     useAccountSessionStore.setState({ session: storedSession });

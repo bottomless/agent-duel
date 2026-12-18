@@ -116,6 +116,11 @@ export const fr: TranslationResources = {
     promptAttachments:
       "Ce prompt contenait des pièces jointes. Renvoyez-le depuis la zone de saisie avec celles-ci.",
     couldntStart: "Impossible de lancer la bataille",
+    checkingTerms: "Vérification des conditions mises à jour...",
+    termsAutoSend:
+      "Impossible de charger les conditions mises à jour. Nous enverrons votre message dès que vous les aurez acceptées.",
+    termsManualSend:
+      "Impossible de charger les conditions mises à jour. Acceptez-les, puis renvoyez votre message.",
     diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
@@ -722,6 +727,8 @@ export const fr: TranslationResources = {
     },
     errors: {
       error: "Erreur",
+      termsAcceptanceFailed:
+        "Impossible d’enregistrer votre acceptation. Vérifiez votre connexion et réessayez.",
       firstSendDiskFull:
         "Votre message est enregistré. Libérez de l’espace disque, puis renvoyez-le.",
       firstSendRetry:

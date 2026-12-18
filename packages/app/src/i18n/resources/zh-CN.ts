@@ -107,6 +107,9 @@ export const zhCN: TranslationResources = {
     promptUnavailable: "此对战的提示词已不可用。",
     promptAttachments: "此提示词包含附件。请从输入框附带附件重新发送。",
     couldntStart: "无法开始对战",
+    checkingTerms: "正在检查更新后的条款...",
+    termsAutoSend: "无法加载更新后的条款。接受条款后，系统将自动发送你的消息。",
+    termsManualSend: "无法加载更新后的条款。请接受条款，然后重新发送消息。",
     diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",
@@ -668,6 +671,7 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       error: "错误",
+      termsAcceptanceFailed: "无法保存你的同意记录。请检查网络连接后重试。",
       firstSendDiskFull: "消息已保存。请释放磁盘空间，然后重新发送。",
       firstSendRetry: "消息已保存。请解决上述错误，然后重新发送。",
       unableToSave: "无法保存",
