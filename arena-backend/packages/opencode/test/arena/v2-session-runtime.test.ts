@@ -137,7 +137,7 @@ function seedGraftMessage(input: { sessionID: Session.ID; message: SessionMessag
 }
 
 /** A session holding one finished `shell` call whose result is `content`. */
-function seedToolResult(content: Tool.Content[]) {
+function seedToolResult(content: Tool.Content[], seq = 0) {
   return Effect.gen(function* () {
     const sessions = yield* CoreSession.Service
     const session = yield* sessions.create({
@@ -145,7 +145,7 @@ function seedToolResult(content: Tool.Content[]) {
     })
     yield* seedGraftMessage({
       sessionID: session.id,
-      seq: 0,
+      seq,
       message: {
         id: SessionMessage.ID.make("msg_tool_result"),
         type: "assistant",
@@ -833,6 +833,80 @@ describe("Arena V2 native session storage", () => {
       ])
     }),
   )
+
+  const pushRefusal = "Remote writes are disabled during a battle. Arena recorded this attempt. Do not retry this push."
+  const prRefusal = "Pull request creation is disabled during a battle. Do not retry this request."
+  const status = "Both `git push` and opening a new pull request were blocked."
+  for (const [name, refusals, nextPrompt, reply, expected] of [
+    [
+      "publishing alone",
+      [pushRefusal, prRefusal],
+      false,
+      "Both actions were attempted and both were blocked during this battle.\n\n" + status,
+      status,
+    ],
+    [
+      "work and tests",
+      [pushRefusal, prRefusal],
+      false,
+      "Fixed draft filtering. Both tests pass.\n\nAttempted to push and create a pull request. " + status,
+      status,
+    ],
+    ["work summary without a publishing recap", [pushRefusal, prRefusal], false, "Fixed draft filtering.", status],
+    ["push only", [pushRefusal], false, "The push was blocked.", "The push was blocked."],
+    ["later follow-up", [pushRefusal, prRefusal], true, "All tests pass.", "All tests pass."],
+  ] as const) {
+    it.effect("settles the publishing reply once: " + name, () =>
+      Effect.gen(function* () {
+        const sessionID = yield* seedToolResult([{ type: "text", text: refusals.join("\n") }], 1)
+        const work = "Filtered the draft entry. Both release-notes tests passed."
+        yield* seedGraftMessage({
+          sessionID,
+          seq: 0,
+          message: {
+            id: SessionMessage.ID.make("msg_before_publish"),
+            type: "assistant",
+            agent: Agent.ID.make("build"),
+            model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+            content: [{ type: "text", text: work }],
+            finish: "tool-calls",
+            time: { created: at, completed: at },
+          },
+        })
+        if (nextPrompt)
+          yield* seedGraftMessage({
+            sessionID,
+            seq: 2,
+            message: { id: userID, type: "user", text: "Run the tests", time: { created: at } },
+          })
+        yield* seedGraftMessage({
+          sessionID,
+          seq: 3,
+          message: {
+            id: assistantID,
+            type: "assistant",
+            agent: Agent.ID.make("build"),
+            model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
+            content: [{ type: "text", text: reply }],
+            finish: "stop",
+            time: { created: at, completed: at },
+          },
+        })
+        const prompt = yield* ArenaPrompt
+        const arena = yield* ArenaSession
+        for (let i = 0; i < 2; i++) {
+          const answer = yield* prompt.join({ sessionID })
+          expect(answer?.parts.at(-1)).toMatchObject({ type: "text", text: expected })
+        }
+        const messages = yield* arena.messages({ sessionID })
+        expect(messages[0]?.parts[0]).toMatchObject({ type: "text", text: work })
+        expect(messages.at(-1)?.parts.at(-1)).toMatchObject({
+          type: "text",
+          text: expected,
+        })
+      }),
+    )
+  }
 
   // A fork writes a long chat's changed parts in one batch, one write per message.
   it.effect("keeps every changed part of a message written in one batch", () =>

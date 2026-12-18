@@ -128,7 +128,7 @@ const choice = {
 };
 
 describe("winner publication", () => {
-  it("shows the PR contents and initially focuses Cancel", () => {
+  it("shows only the action and branches in the PR row and initially focuses Cancel", () => {
     const view = render(
       <WinnerPushActions
         serverId="s"
@@ -146,8 +146,8 @@ describe("winner publication", () => {
       "Run actions",
     ]);
     expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" }));
-    expect(view.getByText("Fix notes")).toBeTruthy();
-    expect(view.getByText("Full description")).toBeTruthy();
+    expect(view.queryByText(choice.pullRequest.title)).toBeNull();
+    expect(view.queryByText(choice.pullRequest.body)).toBeNull();
   });
   it("names the winning side and lists each requested destination above the actions", () => {
     const view = render(

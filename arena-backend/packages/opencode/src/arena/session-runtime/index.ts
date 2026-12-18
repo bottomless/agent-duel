@@ -34,6 +34,7 @@ import type { Tool } from "@opencode/schema/tool"
 import { AbsolutePath } from "@opencode/schema/schema"
 import { makeGlobalNode, tags } from "@opencode/util/effect/app-node"
 import { LayerNode } from "@opencode/util/effect/layer-node"
+import { settledPublishingParts } from "../publishing-reply"
 import { failedAnswer, pendingMessage, project, projectSession, partID } from "./projection"
 import { joinPrompt, replaceWords } from "./message-attachments"
 import { CurrentDirectory } from "@/project/instance-context"
@@ -933,7 +934,15 @@ const promptLayer: Layer.Layer<
     ) {
       yield* sessions.wait(sessionID)
       const transcript = yield* arena.messages({ sessionID })
-      if (failure === undefined) return transcript.findLast((entry) => entry.info.role === "assistant")
+      if (failure === undefined) {
+        const last = transcript.findLast((entry) => entry.info.role === "assistant")
+        if (!last || last !== transcript.at(-1)) return last
+        const parts = settledPublishingParts(last, transcript)
+        const changed = parts.filter((part, index) => part !== last.parts[index])
+        if (!changed.length) return last
+        yield* arena.updateParts(changed)
+        return { ...last, parts }
+      }
       const failed = failedAnswer(
         transcript,
         toSessionError(failure),

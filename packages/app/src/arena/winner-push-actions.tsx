@@ -123,14 +123,6 @@ export function WinnerPushActions({
               {choice.pullRequest.head}
               {` → ${choice.pullRequest.base ?? t("arena.defaultPrBase")}`}
             </Text>
-            <Text selectable style={styles.actionLabel}>
-              {choice.pullRequest.title}
-            </Text>
-            {choice.pullRequest.body ? (
-              <Text selectable style={styles.branchNames}>
-                {choice.pullRequest.body}
-              </Text>
-            ) : null}
           </View>
         )}
       </View>
