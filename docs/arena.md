@@ -117,7 +117,9 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
-- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
+- **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
+  at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
+  time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
