@@ -93,7 +93,7 @@ interface BattleToolInput {
 // A path that starts with the side's temp directory as its shell spells it.
 const TEMP_VARIABLE = /^\$(?:\{(?:TMPDIR|TMP|TEMP)\}|(?:TMPDIR|TMP|TEMP)(?![\w]))(?=$|[/\\])/
 
-const prDenial = "Pull request creation is disabled during a battle. The user can publish after the vote."
+const prDenial = "Pull request creation is disabled during a battle. Do not retry this request. Use only the matching one-sentence publishing status in your final answer."
 
 function inspectForgeCommand(words: readonly string[]) {
   const [executable = "", ...args] = words

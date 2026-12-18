@@ -111,6 +111,14 @@ const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/Che
   defaultValue: () => undefined,
 })
 
+const blockedPublishingReply = [
+  "Apply this rule only after an attempted push or PR creation returns an Arena refusal. Reading remote configuration does not count as an attempt. Use exactly one status sentence, once, in the final answer.",
+  "Choose the matching sentence: 'The push was blocked.' / 'The pull request was blocked.' / 'The push and pull request were blocked.'",
+  "If the user requested both but only the push ran, use 'The push was blocked, so I couldn’t open the PR.'",
+  "This sentence is the entire answer for a publishing-only task. For other tasks, append it to the work summary.",
+  "Skip progress commentary about the block, commands, explanations, and next steps unless the user explicitly requests diagnostics. Handle other errors normally.",
+].join(" ")
+
 const defaultOptions: Required<Pick<ArenaEngineRuntimeOptions, "assignments" | "contestantFetch" | "mediaCarriage">> = {
   assignments: ArenaRuntime.registry,
   contestantFetch: ArenaRuntime.contestantFetch,
@@ -374,6 +382,12 @@ function install(context: Context, options: InstalledOptions) {
       )
       if (!event.system.some((part) => part.text === CONTESTANT_IDENTITY)) {
         event.system.unshift({ type: "text", text: CONTESTANT_IDENTITY })
+      }
+      if (
+        options.assignments.assignments.get(String(event.sessionID))?.telemetry &&
+        !event.system.some((part) => part.text === blockedPublishingReply)
+      ) {
+        event.system.push({ type: "text", text: blockedPublishingReply })
       }
     }
     // Runs after every other message rewrite, so it measures what the request will carry.

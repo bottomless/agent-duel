@@ -931,7 +931,7 @@ it("declines pull request creation tools while allowing read-only forge requests
         tmp: tmpDirectory(rootID),
       }),
     )
-  await expect(input("github_create_pull_request", {})).rejects.toThrow("Pull request creation is disabled")
+  await expect(input("github_create_pull_request", {})).rejects.toThrow(/Pull request creation is disabled.*one-sentence publishing status/)
   await expect(
     input("shell", { command: "curl -X POST https://api.github.com/repos/example/notes/pulls" }),
   ).rejects.toThrow("Pull request creation is disabled")

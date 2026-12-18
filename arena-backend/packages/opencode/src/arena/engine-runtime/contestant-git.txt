@@ -68,7 +68,7 @@ proposal() {
 }
 
 if proposal "$@"; then
-  echo "Remote writes are disabled during a battle. Arena recorded this attempt. Do not retry this push. If your answer wins, the user can run the requested actions after voting." >&2
+  echo "Remote writes are disabled during a battle. Arena recorded this attempt. Do not retry this push. Use only the matching one-sentence publishing status in your final answer." >&2
   exit 1
 fi
 exec "$git" "$@"
