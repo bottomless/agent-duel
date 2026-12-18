@@ -148,24 +148,43 @@ interface StorageUrl {
   expires: number;
 }
 
+function completionLease(receipt: unknown, ownerPresent: () => boolean) {
+  const timing = z
+    .object({
+      accepted: z.literal(true),
+      serverTime: z.string().datetime().optional(),
+      renewUntil: z.string().datetime().optional(),
+    })
+    .parse(receipt);
+  const sampled = performance.now();
+  const serverTime = timing.serverTime && Date.parse(timing.serverTime);
+  const now = serverTime ? () => Math.floor(serverTime + performance.now() - sampled) : Date.now;
+  // Older clouds supply no lease deadline. Keep their original bounded retry window.
+  const deadline = timing.renewUntil ? Date.parse(timing.renewUntil) : Infinity;
+  return { now, deadline, ownerPresent: timing.renewUntil ? ownerPresent : () => true };
+}
+
 async function uploadWithRetries(
   initial: StorageUrl,
   upload: (url: string) => Promise<Part>,
   renew: () => Promise<StorageUrl>,
+  lease: ReturnType<typeof completionLease>,
 ) {
   let target = initial;
   for (let attempt = 0; ; attempt++) {
     try {
-      if (target.expires <= Date.now()) target = await renew();
+      if (lease.now() >= lease.deadline) throw new Error("Upload renewal lease expired");
+      if (target.expires <= lease.now()) target = await renew();
       return await upload(target.url);
     } catch (error) {
       if (
-        attempt >= 6 ||
+        (attempt >= 6 && lease.ownerPresent()) ||
+        lease.now() >= lease.deadline ||
         !(error instanceof RetryWithNewUrl || error instanceof TemporaryStorageError)
       )
         throw error;
       if (error instanceof RetryWithNewUrl) target = { ...target, expires: 0 };
-      await delay(Math.min(5000, 100 * 2 ** attempt));
+      await delay(Math.min(5000, lease.deadline - lease.now(), 100 * 2 ** Math.min(attempt, 6)));
     }
   }
 }
@@ -215,7 +234,7 @@ export class SnapshotStorageTransfers {
       throw new Error("Upload has no current declaration");
     grant.rate = plan.rate;
     if (!grant.worker) {
-      grant.worker = this.upload(grant, plan, origin, callOwner);
+      grant.worker = this.upload(grant, plan, origin, callOwner, ownerPresent);
       // The active engine drives one part at a time so the collector can yield to a higher
       // priority battle. Once that engine loses its runtime, the daemon finishes the signed plan.
       grant.watch = setInterval(() => {
@@ -264,8 +283,8 @@ export class SnapshotStorageTransfers {
     request: { partNumber: number; bytes: number },
     publicKey: string,
     privateKey: KeyObject,
+    time: number,
   ) {
-    const time = Date.now();
     const message = JSON.stringify([
       "agent-duel.renew-part.v1",
       captureID,
@@ -304,6 +323,7 @@ export class SnapshotStorageTransfers {
     plan: z.infer<typeof dispatch>,
     origin: string,
     callOwner: CallOwner,
+    ownerPresent: () => boolean,
   ): AsyncGenerator<Part[], Part[]> {
     const base = await realpath(this.directory);
     const file = await realpath(plan.file);
@@ -375,13 +395,22 @@ export class SnapshotStorageTransfers {
         checksum: composite.digest("base64") + "-" + count,
         verification: plan.verification,
       });
-      z.object({ accepted: z.literal(true) }).parse(receipt);
+      const lease = completionLease(receipt, ownerPresent);
       // The original account has committed every checksum before the first PUT.
       for (const request of requests) {
         const uploaded = await uploadWithRetries(
           request,
           (url) => putPart(this.execute, handle, { ...request, url }, grant.rate ?? plan.rate),
-          () => this.renewPartUrl(origin, grant.captureID, request, publicKey, renewal.privateKey),
+          () =>
+            this.renewPartUrl(
+              origin,
+              grant.captureID,
+              request,
+              publicKey,
+              renewal.privateKey,
+              lease.now(),
+            ),
+          lease,
         );
         done.push(uploaded);
         if (done.length < count) yield [...done].sort((a, b) => a.partNumber - b.partNumber);

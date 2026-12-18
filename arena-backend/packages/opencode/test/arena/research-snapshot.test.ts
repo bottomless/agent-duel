@@ -577,7 +577,7 @@ describe("research snapshot jobs", () => {
     }
   })
 
-  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner"])(
+  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "unacknowledged-turn", "unacknowledged-transcript", "unacknowledged-image"])(
     "collects a switched battle and journals its transcript (%s)", async scenario => {
     const first = await store({ hosted: true })
     await using home = first.home
@@ -604,6 +604,7 @@ describe("research snapshot jobs", () => {
         declarations.push(body)
         return Response.json({ status: "ready", captureID: attempt, partBytes: 1_000_000, parts: [], objectID: "2".repeat(64) })
       } })
+    const image = Buffer.from("fixture image"), imageID = createHash("sha256").update(image).digest("hex")
     const putTurn = async (local: typeof first.local, baseTree: string) => {
       const id = "round-" + round, winner = "winner-" + round, ref = "refs/battles/" + id + "/base"
       const commit = git(project.root, ["commit-tree", baseTree, "-m", id])
@@ -611,9 +612,10 @@ describe("research snapshot jobs", () => {
       await local.turns.insertOne({ _id: id, accountId: round ? "account-b" : "account-a", chatID: "chat",
         turnIndex: round, state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: baseTree, permanentRef: ref },
         appliedSide: "a", runIDs: { a: winner, b: "other-" + round } } as never)
-      await local.runs.insertOne({ _id: winner, turnID: id, finalTree: baseTree } as never)
+      await local.runs.insertOne({ _id: winner, turnID: id, finalTree: scenario === "pending-side" && !round ? tree("winner edit") : baseTree } as never)
       const data = gzipSync(messages(round))
-      await local.artifacts.insertOne({ _id: winner + "|transcript", turnID: id, runID: winner, kind: "transcript", compression: "gzip", data } as never)
+      await local.artifacts.insertOne({ _id: winner + "|transcript", turnID: id, runID: winner, kind: "transcript", compression: "gzip", data, imageIDs: [imageID] } as never)
+      await local.artifacts.insertOne({ _id: winner + "|image|" + imageID, runID: winner, turnID: id, kind: "image", mimeType: "image/png", data: image, contentHash: imageID, storedSize: image.length } as never)
     }
     const run = async (local: typeof first.local) => {
       const collector = new SnapshotCollector({ jobs: local.snapshotJobs!, directory, sourceID: local.sourceID, transfer, warn() {} })
@@ -626,6 +628,14 @@ describe("research snapshot jobs", () => {
       await run(first.local)
       if (scenario === "no-winner") await first.local.turns.updateOne({ _id: "round-0" }, { $unset: { appliedSide: "" } } as never)
       if (scenario === "missing-transcript") await first.local.artifacts.deleteOne({ _id: "winner-0|transcript" })
+      const queue = first.local.researchQueue!
+      const batch = await queue.peek(100)
+      queue.acknowledge(batch.filter(row => {
+        const record = JSON.parse(row.json)
+        return !(scenario === "unacknowledged-turn" && record.collection === "turns" ||
+          scenario === "unacknowledged-transcript" && record.id === "winner-0|transcript" ||
+          scenario === "unacknowledged-image" && record.collection === "images")
+      }))
       first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: (scenario === "skipped-parent" || scenario === "return-to-owner") ? "skipped" : "uploading", captureID: attempt, roundReceipt: null })
     } finally { await first.local.close() }
     round++
@@ -665,8 +675,11 @@ describe("research snapshot jobs", () => {
         expect(declarations[1]).toMatchObject({ roundParentID: scenario === "replaced-attempt" ? "3".repeat(64) : attempt, kind: "base", turnID: "round-1" })
         expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
       }
-      const wire = (await second.researchQueue!.peek(100)).map(row => JSON.parse(row.json)).find(row => row.id === "winner-1|transcript")
-      if (checkpoint || scenario === "no-winner" || scenario === "missing-transcript") {
+      const wireRecords = (await second.researchQueue!.peek(100)).map(row => JSON.parse(row.json))
+      const wire = wireRecords.find(row => row.id === "winner-1|transcript")
+      const fullTranscript = checkpoint || ["no-winner", "missing-transcript", "unacknowledged-turn", "unacknowledged-transcript"].includes(scenario)
+      expect(wireRecords.some(row => row.collection === "images")).toBe(fullTranscript || scenario === "unacknowledged-image")
+      if (fullTranscript) {
         expect(wire.document.compression).toBe("gzip")
       } else {
         expect(wire.document.compression).toBe("round-delta-v1")
@@ -1423,7 +1436,7 @@ describe("research snapshot upload scheduling", () => {
   })
 })
 
-test("a staged recipe whose unit file is gone is rebuilt, and the recipe names the unit object", async () => {
+test.each([false, true])("a staged project recipe recovers from lost unit bytes or a refused pin (refused %s)", async refused => {
   await using repo = await tmpdir()
   git(repo.path, ["init", "-q"])
   const readme = git(repo.path, ["hash-object", "-w", "--stdin"], Buffer.from("hello\n"))
@@ -1472,6 +1485,7 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
       if (request.action === "abort") return Response.json({ status: "aborted" })
       if (request.action !== "begin") return Response.json({ candidates: [] })
       if (request.kind !== "inventory") begins.push(request)
+      if (refused && request.incremental) return Response.json({ code: "dependency_unavailable", error: "Frame unavailable" }, { status: 409 })
       if (request.projectUnit) {
         unitBegins++
         // The first time, storage no longer holds the unit: the collector must upload it, but its file is gone.
@@ -1526,7 +1540,8 @@ test("a staged recipe whose unit file is gone is rebuilt, and the recipe names t
     const final = jobs.get(job.jobID)
     expect(final?.state).toBe("done")
     const last = begins.at(-1)!
-    expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
+    if (refused) expect(last.incremental).toBeUndefined()
+    else expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
     expect(unitBegins).toBe(2)
   } finally {
     await collector.close()

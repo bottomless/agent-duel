@@ -75,11 +75,13 @@ function issueRuntimeCapability(): HostedArenaCredentials {
 }
 
 describe("Arena runtime proxy", () => {
-  it.each([true, false])(
-    "finishes after switching accounts despite storage and renewal failures (known expiry %s)",
-    async (knownExpiry) => {
+  it.each(["advertised", "unexpected", "fast-clock-outage"])(
+    "finishes after switching accounts despite storage and renewal failures (%s)",
+    async (scenario) => {
+      const fast = scenario === "fast-clock-outage";
+      const knownExpiry = scenario === "advertised";
       const started = Date.now();
-      const clock = vi.spyOn(Date, "now").mockReturnValue(started);
+      const clock = vi.spyOn(Date, "now").mockReturnValue(started + (fast ? 3_600_000 : 0));
       let refused = true;
       let stalePuts = 0;
       let renewedPuts = 0;
@@ -117,11 +119,11 @@ describe("Arena runtime proxy", () => {
         }
         if (String(url).endsWith("/renewed/2")) {
           if (++renewedPuts === 1) throw new TypeError("connection reset");
-          if (renewedPuts === 2) return new Response(null, { status: 503 });
+          if (renewedPuts <= (fast ? 5 : 2)) return new Response(null, { status: 503 });
         }
         storage.push(part);
         if (storage.length === 1) {
-          clock.mockReturnValue(started + 120_000);
+          clock.mockReturnValue(started + (fast ? 3_600_000 : 120_000));
           clearArenaCredentials();
           login("b");
           next = issueRuntimeCapability();
@@ -132,6 +134,8 @@ describe("Arena runtime proxy", () => {
         if (String(url).startsWith(endpoint)) return storePart(String(url), init);
         if (new Headers(init?.headers).has("x-research-renewal")) {
           calls.push("renewPart");
+          if (fast)
+            expect(Math.abs(JSON.parse(String(init?.body)).time - started)).toBeLessThan(60_000);
           if (++renewals === 1) return new Response(null, { status: 502 });
           expect(new Headers(init?.headers).has("authorization")).toBe(false);
           return Response.json({
@@ -156,13 +160,22 @@ describe("Arena runtime proxy", () => {
         }
         if (body.action === "sign")
           return Response.json({
-            ...(knownExpiry ? { expiresAt: new Date(started + 60_000).toISOString() } : {}),
+            ...(knownExpiry || fast ? { expiresAt: new Date(started + 60_000).toISOString() } : {}),
             urls: [
               { partNumber: 1, bytes: 5, url: endpoint + "/part/1" },
               { partNumber: 2, bytes: 4, url: endpoint + "/part/2" },
             ],
           });
-        if (body.action === "finishWhenStored") return Response.json({ accepted: true });
+        if (body.action === "finishWhenStored")
+          return Response.json({
+            accepted: true,
+            ...(fast
+              ? {
+                  serverTime: new Date(started).toISOString(),
+                  renewUntil: new Date(started + 60_000).toISOString(),
+                }
+              : {}),
+          });
         throw new Error("Unexpected cloud request");
       });
       const app = express();
@@ -212,7 +225,7 @@ describe("Arena runtime proxy", () => {
         expect(await (await send(owner, "/snapshot-storage-transfer", plan)).json()).toHaveLength(
           1,
         );
-        await vi.waitFor(() => expect(storage).toHaveLength(2), { timeout: 6000 });
+        await vi.waitFor(() => expect(storage).toHaveLength(2), { timeout: fast ? 20_000 : 6000 });
         expect(Buffer.concat(storage)).toEqual(data);
         expect(calls).toEqual([
           "begin",
@@ -224,7 +237,7 @@ describe("Arena runtime proxy", () => {
           "renewPart",
         ]);
         expect(stalePuts).toBe(knownExpiry ? 0 : 1);
-        expect(renewedPuts).toBe(3);
+        expect(renewedPuts).toBe(fast ? 6 : 3);
         expect((await send(owner, "/snapshot-storage-transfer", plan)).status).toBe(401);
         expect((await send(next, "/snapshot-storage-transfer", plan)).ok).toBe(false);
       } finally {
@@ -233,6 +246,7 @@ describe("Arena runtime proxy", () => {
         await rm(dir, { recursive: true, force: true });
       }
     },
+    25_000,
   );
 
   it("rejects the session only when the control plane's session route refuses it too", async () => {

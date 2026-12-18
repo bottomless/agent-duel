@@ -522,7 +522,15 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     if (!record(parent) || parent.turnID !== previous.turnID || parent.runID !== runID || parent.compression !== "gzip" ||
         typeof parent.artifactPath !== "string" || path.dirname(parent.artifactPath) !== this.artifactsRoot)
       return mutation
+    const partition = this.snapshotJobs!.previousJob(base)?.partition
+    const receipts = this.researchQueue
+    if (!partition || !receipts || typeof runID !== "string" ||
+        !receipts.confirmed(partition, "turns", previous.turnID, runID) ||
+        !receipts.confirmed(partition, "artifacts", runID + "|transcript", path.basename(parent.artifactPath))) return mutation
     if (artifact.kind === "image") {
+      const hash = artifact.contentHash
+      if (typeof hash !== "string" || !(receipts.confirmed(partition, "images", hash, hash) ||
+        receipts.confirmed(partition, "inheritedImages", JSON.stringify([previous.turnID, hash]), hash))) return mutation
       if (!Array.isArray(parent.imageIDs) || !parent.imageIDs.includes(artifact.contentHash)) return mutation
       const present = await stat(parent.artifactPath).catch((error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return undefined

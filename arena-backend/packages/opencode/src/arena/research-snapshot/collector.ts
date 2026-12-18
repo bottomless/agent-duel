@@ -1001,7 +1001,7 @@ export class SnapshotCollector {
         ? { applied: meta.appliedTree === (meta.retainedEndTree ?? job.endTree), resultTree: meta.appliedTree }
         : undefined
     const receipt = policy.battleLinkVersion ? this.options.jobs.battleReceipt(job) : undefined
-    const donor = typeof roundParentID === "string" ? this.options.jobs.donor(job) : undefined
+    const donor = typeof roundParentID === "string" ? this.options.jobs.donor(job, roundParentID) : undefined
     const previousReceipt = donor && this.options.jobs.battleReceipt(donor)
     if (typeof roundParentID === "string" && donor && roundParentID !== donor.roundReceipt && roundParentID !== donor.captureID && roundParentID !== stagedMetadata(donor).roundAttemptID) {
       return this.restageRound(job, false)
@@ -1178,6 +1178,7 @@ export class SnapshotCollector {
       this.options.jobs.update(job.jobID, job.epoch, { inventorySha256: null })
       return this.retry(job, error)
     }
+    if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".project")) return this.restageRound(job, true)
     if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".delta")) {
       const { transport, ...meta } = stagedMetadata(job)
       if (transport) {

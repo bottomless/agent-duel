@@ -373,7 +373,7 @@ export class SnapshotJobs {
     ).get(randomBytes(32).toString("hex"), ...key)?.receipt
   }
 
-  previousJob(job: SnapshotJob) {
+  previousJob(job: SnapshotJob, preferredID?: string) {
     const previous = this.previousRound(job)
     if (!previous) return
     const winner = job.kind === "base" && previous.side && previous.tree !== previous.baseTree
@@ -383,15 +383,23 @@ export class SnapshotJobs {
     )
     const key = [previous.turnID, job.chatID, job.projectID, job.destination] as const
     const selected = query.get(...key, winner ? "side" : job.kind, winner ? previous.side : job.side)
-    // A verified empty patch has no storage object. Its retained tree is the previous base.
-    if (winner && selected?.state === "done" && selected.stagedBytes === 0)
-      return query.get(...key, "base", null)
+    if (winner) {
+      const base = query.get(...key, "base", null)
+      // A switch can strand a winning patch behind its base. Both trees are valid Git diff sources.
+      if (base && this.canDonate(base) &&
+          (!this.canDonate(selected) || (preferredID && [base.roundReceipt, base.captureID].includes(preferredID))))
+        return base
+    }
     return selected
   }
 
-  donor(job: SnapshotJob) {
-    const parent = this.previousJob(job)
-    if (parent && ((parent.state === "done" && parent.roundReceipt) || (parent.state === "uploading" && parent.captureID))) return parent
+  private canDonate(job: SnapshotJob | null) {
+    return job && ((job.state === "done" && job.roundReceipt) || (job.state === "uploading" && job.captureID))
+  }
+
+  donor(job: SnapshotJob, preferredID?: string) {
+    const parent = this.previousJob(job, preferredID)
+    if (parent && this.canDonate(parent)) return parent
   }
 
   reactivateLinkedBases(now: number) {

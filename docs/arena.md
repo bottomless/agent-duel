@@ -98,7 +98,10 @@ verifies both hosted battles and their shared chat before linking the captures f
 The daemon can finish an active multipart transfer after sign-out, including renewing an expired
 URL for a part whose checksum the original account already authorized.
 The desktop sends the starting-tree changes and encodes the archived transcript against the
-previous winner. Your local chat and transcript stay complete. While the previous upload finishes, the next battle waits. If its donor was skipped, expired,
+previous winner when its winning turn and transcript have been acknowledged. Images are reused
+only after their bytes are available to research. A winning patch that is still on the signed-out
+account can be bypassed by diffing against that battle’s uploaded base. Your local chat and
+transcript stay complete. While the previous upload finishes, the next battle waits. If its donor was skipped, expired,
 or reached the restore depth limit, the desktop uploads the current battle as an independent
 checkpoint. Its next round can use diffs again. Older battles without a recorded
 account use the chat owner for admission.

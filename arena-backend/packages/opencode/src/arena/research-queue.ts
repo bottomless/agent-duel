@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { Database } from "bun:sqlite"
 import { z } from "zod"
 import { encode, decode } from "./local-value"
@@ -51,6 +52,9 @@ export class ResearchQueue {
       collection TEXT NOT NULL, record_id TEXT NOT NULL, revision INTEGER NOT NULL,
       json TEXT NOT NULL, bytes INTEGER NOT NULL,
       UNIQUE(partition, collection, record_id, revision))`)
+    database.run(`CREATE TABLE IF NOT EXISTS arena_research_donor_receipts (
+      partition TEXT NOT NULL, collection TEXT NOT NULL, id TEXT NOT NULL, revision INTEGER NOT NULL,
+      marker TEXT NOT NULL, confirmed INTEGER NOT NULL, PRIMARY KEY (partition, collection, id))`)
     database.run("CREATE INDEX IF NOT EXISTS arena_research_pending ON arena_research_queue(partition, sequence)")
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_retry (
       partition TEXT PRIMARY KEY, failures INTEGER NOT NULL, next_attempt INTEGER NOT NULL)`)
@@ -94,6 +98,7 @@ export class ResearchQueue {
     for (const item of pending) {
       const mutation = mutationSchema.parse(decode(JSON.parse(item.json)))
       let records
+      let inherited = false
       try {
         const projected = await this.projectMutation(mutation)
         if (projected instanceof WaitForSnapshot) {
@@ -101,6 +106,7 @@ export class ResearchQueue {
             .run(projected.turnID, this.partition, item.sequence)
           continue
         }
+        inherited = projected === undefined
         records = projected ? projectResearchRecords(projected).flatMap(researchWireRecords) : []
       } catch {
         this.database.transaction(() => {
@@ -121,6 +127,7 @@ export class ResearchQueue {
       }
       this.database.transaction(() => {
         if (!this.claim(item)) return
+        this.prepareDonorReceipt(mutation, inherited)
         for (const record of records) {
           const json = JSON.stringify(record)
           this.database
@@ -135,6 +142,37 @@ export class ResearchQueue {
           this.quarantineDependentManifests()
       })()
     }
+  }
+
+  /** Only a successful wire acknowledgement makes the matching local winner or artifact a donor. */
+  confirmed(partition: string, collection: string, id: string, marker: string) {
+    return !!this.database.query(`SELECT 1 FROM arena_research_donor_receipts
+      WHERE partition = ? AND collection = ? AND id = ? AND marker = ? AND confirmed = 1`)
+      .get(partition, collection, id, marker)
+  }
+
+  private prepareDonorReceipt(mutation: ResearchMutation, inherited: boolean) {
+    const { collection, id, revision, document } = mutation
+    let marker: string | undefined
+    if (collection === "turns") {
+      const side = document?.appliedSide
+      const runs = document?.runIDs as Record<string, unknown> | undefined
+      const winner = (side === "a" || side === "b") && runs?.[side]
+      marker = typeof winner === "string" ? winner : ""
+    } else if (collection === "artifacts" && id.endsWith("|transcript")) {
+      marker = document?.data instanceof Uint8Array ? createHash("sha256").update(document.data).digest("hex") : ""
+    } else if (inherited && document?.kind === "image" && typeof document.turnID === "string" && typeof document.contentHash === "string") {
+      // Its base is ready and the previous winner already resolves this exact image.
+      this.saveReceipt("inheritedImages", JSON.stringify([document.turnID, document.contentHash]), revision, document.contentHash, 1)
+    }
+    if (marker !== undefined) this.saveReceipt(collection, id, revision, marker, 0)
+  }
+
+  private saveReceipt(collection: string, id: string, revision: number, marker: string, confirmed: number) {
+    this.database.query(`INSERT INTO arena_research_donor_receipts VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(partition, collection, id) DO UPDATE SET revision = excluded.revision, marker = excluded.marker,
+        confirmed = excluded.confirmed WHERE excluded.revision > revision`)
+      .run(this.partition, collection, id, revision, marker, confirmed)
   }
 
   private claim(item: PendingMutation) {
@@ -208,7 +246,7 @@ export class ResearchQueue {
           FROM arena_research_queue WHERE partition = ? AND sequence = ?`)
           .run(reason, this.partition, record.sequence)
       }
-      this.acknowledge(records)
+      this.removeQueued(records, false)
       this.quarantineDependentManifests()
     })()
   }
@@ -275,11 +313,21 @@ export class ResearchQueue {
   }
 
   acknowledge(records: readonly QueuedResearchRecord[]) {
+    this.removeQueued(records, true)
+  }
+
+  private removeQueued(records: readonly QueuedResearchRecord[], accepted: boolean) {
     this.database.transaction(() => {
-      for (const record of records)
-        this.database
-          .query("DELETE FROM arena_research_queue WHERE partition = ? AND sequence = ?")
-          .run(this.partition, record.sequence)
+      for (const record of records) {
+        const row = this.database.query<{ collection: string; id: string; revision: number }, [string, number]>(
+          "DELETE FROM arena_research_queue WHERE partition = ? AND sequence = ? RETURNING collection, record_id AS id, revision")
+          .get(this.partition, record.sequence)
+        if (!accepted || !row) continue
+        if (row.collection === "images") this.saveReceipt(row.collection, row.id, row.revision, row.id, 1)
+        else if (row.collection === "turns" || row.collection === "artifacts")
+          this.database.query(`UPDATE arena_research_donor_receipts SET confirmed = 1
+            WHERE partition = ? AND collection = ? AND id = ? AND revision = ?`).run(this.partition, row.collection, row.id, row.revision)
+      }
       this.database.query("DELETE FROM arena_research_retry WHERE partition = ?").run(this.partition)
     })()
   }
