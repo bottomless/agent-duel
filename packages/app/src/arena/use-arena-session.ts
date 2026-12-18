@@ -16,6 +16,7 @@ import type {
   ArenaRun,
   ArenaSnapshot,
   ArenaVote,
+  ArenaVoteContext,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useArenaStream } from "./use-arena-stream";
 import { createArenaControlView } from "./control-view";
@@ -242,6 +243,7 @@ export type ArenaTurnAction =
       kind: "vote";
       turnId: string;
       vote: ArenaVote;
+      context?: ArenaVoteContext;
       acceptFailed?: boolean;
       token?: string;
     }
@@ -250,6 +252,7 @@ export type ArenaTurnAction =
       kind: "resolve_stop";
       turnId: string;
       resolution: "discard" | "apply_a" | "apply_b";
+      revision: number;
       discardReason?: ArenaDiscardReason;
       discardReasonText?: string;
       token?: string;
@@ -357,11 +360,12 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.vote,
         action.acceptFailed,
         action.token,
+        action.context,
       );
     case "stop":
       return client.arenaStop(agentId, action.turnId);
     case "resolve_stop":
-      return client.arenaResolveStop(agentId, action.turnId, action.resolution, {
+      return client.arenaResolveStop(agentId, action.turnId, action.resolution, action.revision, {
         discardReason: action.discardReason,
         discardReasonText: action.discardReasonText,
         token: action.token,

@@ -117,7 +117,9 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
-- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
+- **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
+  at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
+  time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
@@ -2066,6 +2068,9 @@ actually verified. Use one utility request; increase evidence quality before add
 - **Early vote** while still `running` claims the resolution, then cancels the loser in the
   background until it reports terminal. Ties are rejected here — a tie needs both results. The
   early choice asks before sending one, since the other side's work is gone the moment it lands.
+  Send the revision shown for votes, Keep and Discard. Retry or a reply can reopen a side before
+  the click reaches the engine, even without a state change. A normal vote never cancels a run.
+  If the other side finishes during the reveal, record the same choice as a normal vote.
 - **Tie** applies **A**, deterministically (`voteResolution` in `arena/domain.ts`), so it needs two
   results that can be chosen (`canTie`). Over a failed run it would record a vote for a failure
   and put that run's unfinished work in the checkout.
@@ -2124,13 +2129,12 @@ actually verified. Use one utility request; increase evidence quality before add
   step it reaches afterwards ends as an interrupt, so it cannot write over recovery. Fork a turn’s
   work with `forkTurnWork` so it carries that mark.
 
-  The app waits two minutes for a Discard. The engine gives up at 90 seconds and refuses, so a
-  Discard still queued behind recovery never runs after the app reported it failed. The check sits
-  where the write is issued (`recordDiscard`). A Discard already recorded answers with the battle
-  as it stands and finishes in the background.
+  The app waits two minutes for a Discard. At 90 seconds the engine cancels a Discard still
+  queued behind recovery. Once the engine starts saving the request, keep the ballot closed
+  and let the discard finish in the background even if the client stops waiting.
 
-**Applying** (`promoteImpl` in `arena/service.ts`) records the resolution and enters `applying`
-in one compare-and-set. Acknowledge votes, kept sides, and review answers after that durable claim
+**Applying** starts with a durable choice. A regular vote records the resolution and enters
+`applying` in one compare-and-set. Acknowledge votes, kept sides, and review answers after that durable claim
 (`applyInBackground`); Git work can exceed the client's wait. The feed carries progress and failures,
 including `application_failed` and `canonicalization_failed`.
 
@@ -2251,7 +2255,12 @@ the checkout under those locks, and `commit` writes the refs. A refusal after th
 puts it back from the safety refs. If that undo fails too, the turn parks as `manual` with
 `partial` set: the callout says the workspace is partly changed and offers only **Restore my
 workspace** and Discard, and any retry or discard runs the undo again first (`restore_workspace`
-mode of `retry_resolution`). The checkout branch and the switch target are never in the locked set,
+mode of `retry_resolution`). Startup and Retry use the checkout recorded when the apply began.
+A safety snapshot alone cannot tell which changes happened later. If the apply record is incomplete
+or restoring a path could overwrite later work, leave the checkout and remaining refs untouched.
+This includes ignored files on disk and files whose only copy is staged.
+
+The checkout branch and the switch target are never in the locked set,
 which is what lets the checkout be written while the locks are held. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
 
@@ -2289,6 +2298,29 @@ unresolved record contains identities. The server retains assignments permanentl
 unresolved battle remains resolvable. Mask failed run text as "Contestant run failed", except for
 approved neutral recovery messages. Rejected user keys have a BYOK-only message; see
 [Bring your own key](accounts.md#bring-your-own-key).
+
+Serialize decisions, Stop, Retry and replies per turn from admission through the local write or
+run reset. Otherwise another window can reopen the battle while the control plane already holds
+a winner. Save the pending choice without the vote token before contacting the control plane.
+The engine owns the lock from that write through a client disconnect. If the response is lost,
+the request can still commit after a read shows an open ballot. Invalidate its decision epoch
+on the same assignment pair before reopening. The first write wins. A committed choice can be
+read again without the vote token. An invalidated request cannot decide the next ballot.
+Save the new epoch with the local unlock so recovery can repeat a lost invalidation safely.
+
+On startup, check even ballots with no pending choice. An older engine could exit between the
+remote decision and the first local write. Reopen voting only when the control plane confirms
+the pair is undecided. A recorded Discard can resume cleanup without contacting it. Offer
+Retry resolution until the chat releases the turn, including when the turn already reads
+`discarded`. Another turn can own the checkout after release.
+
+An early pick still has to cancel the loser after recovering the saved decision. If both
+sides are already saving their results, keep the reveal in memory so finalization can apply
+the choice even if the connection drops.
+Never reopen the ballot because a Git operation outlasted the client. Offer only Retry
+resolution when saving a decision needs another attempt. After a crash, Discard and archive
+can still meet an earlier choice. Finish it and tell the voter which side was kept. Archive
+waits for the result before closing the chat.
 
 A committed `discard` has no side to honour. Every request that meets it must finish that discard
 (`discardCommitted`), including after another window's Retry or reply claimed the turn back to

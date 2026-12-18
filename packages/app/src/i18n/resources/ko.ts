@@ -491,7 +491,10 @@ export const ko: TranslationResources = {
       "이번 배틀의 승자 에이전트 작업이 삭제됩니다. 작업 공간은 그대로 유지됩니다.",
     discardBattleTitle: "이 배틀을 삭제할까요?",
     discardBattleHelp:
-      "이번 차례의 두 에이전트 작업이 삭제됩니다. 이전 채팅 기록과 프로젝트는 변경되지 않습니다.",
+      "이번 턴에서 두 에이전트가 한 작업을 버립니다. 이미 선택이 확정되었다면 해당 결과가 프로젝트에 적용됩니다.",
+    retryDiscard: "배틀을 삭제했습니다. 정리를 완료하려면 다시 시도하세요.",
+    retryChoice: "다시 시도하여 선택이 저장되었는지 확인하세요.",
+    earlierChoice: "이미 선택이 확정되어 {{side}}의 결과를 유지합니다.",
     discardBattle: "배틀 삭제",
     acceptSide: "{{side}} 수락",
     acceptedFailedNote: "(실패, 수락됨)",

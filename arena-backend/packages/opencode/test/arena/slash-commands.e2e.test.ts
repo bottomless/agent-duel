@@ -18,7 +18,12 @@ type Completion = {
 }
 type Snapshot = {
   readonly chat: { readonly id: string; readonly canonicalSessionID: string; readonly activeTurnID?: string }
-  readonly turn?: { readonly id: string; readonly state: string; readonly prompt: string }
+  readonly turn?: {
+    readonly id: string
+    readonly state: string
+    readonly prompt: string
+    readonly decisionRevision?: number
+  }
   readonly history: readonly unknown[]
   readonly runs?: readonly {
     readonly id: string
@@ -179,7 +184,11 @@ async function chat(config: unknown = {}) {
       send(`/arena/turns/${(await snapshot()).turn!.id}/reply`, { prompt, target }),
     voted: () => until((current) => current.turn?.state === "awaiting_vote", "the battle waits for a vote"),
     vote: async () => {
-      const response = await send(`/arena/turns/${(await snapshot()).turn!.id}/vote`, { vote: "a" })
+      const { turn } = await snapshot()
+      const response = await send(`/arena/turns/${turn!.id}/vote`, {
+        vote: "a",
+        context: { revision: turn!.decisionRevision ?? 0, early: turn!.state === "running" },
+      })
       expect(response.status).toBe(200)
       return until((current) => !current.chat.activeTurnID, "the winner is applied")
     },
@@ -543,6 +552,49 @@ test("Retry sends the message of a command that failed before it was sent", asyn
   expect(textOf(completions.find((item) => item.side === "b" && item.tools)!)).toContain("Report: ready")
   expect(current.turn?.prompt).toBe("/check the parser")
 }, 60_000)
+
+for (const action of ["stop", "vote"] as const) {
+  test(`${action} preempts a follow-up command on a finished side`, async () => {
+    const started = path.join(home, `${action}-started`)
+    const release = path.join(home, `${action}-release`)
+    const battle = await chat(
+      shellCommand(`touch "${started}"; while [ ! -f "${release}" ]; do sleep 0.1; done; echo done`),
+    )
+    const pending = Promise.withResolvers<void>()
+    respond = async (completion) => {
+      if (completion.side === "b" && completion.tools) await pending.promise
+      return "Done."
+    }
+    try {
+      await battle.start("Explain the project")
+      const current = await battle.until(
+        (next) => next.runs?.some((run) => run.side === "a" && run.selectable) === true,
+        "side A finishes",
+      )
+      const reply = battle.reply("/check the parser", "a")
+      await battle.until(() => Bun.file(started).exists(), "the follow-up command starts")
+      const decision = battle.send(
+        `/arena/turns/${current.turn!.id}/${action}`,
+        action === "vote" ? { vote: "a", context: { revision: 0, early: true } } : undefined,
+        "POST",
+      )
+      expect(await Promise.race([decision.then((r) => r.status), Bun.sleep(5000)])).toBe(200)
+      expect((await failure(await reply)).data.message).toBe(
+        "The battle changed before your reply was delivered. Send it again.",
+      )
+      await writeFile(release, "")
+      pending.resolve()
+      await battle.until(
+        (next) => (action === "vote" ? !next.chat.activeTurnID : next.turn?.state === "awaiting_stop_resolution"),
+        "the decision takes effect",
+      )
+      expect(completions.filter((item) => item.tools && item.side === "a")).toHaveLength(1)
+    } finally {
+      await writeFile(release, "")
+      pending.resolve()
+    }
+  }, 45_000)
+}
 
 test("an early vote and Stop do not wait for a side's command", async () => {
   const config = shellCommand('case "$PWD" in *-b) sleep 45;; esac; echo ready')

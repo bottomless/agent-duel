@@ -350,14 +350,15 @@ test(
       await commit("middle", "kept\n", "2025-08-01T12:00:00Z")
       await commit("recent", "kept\n", "2026-05-01T12:00:00Z")
 
-      const first = await history("first", "2026-06-01T12:00:00Z")
+      const first = await history("first", "2028-06-01T12:00:00Z")
+      expect(first.diagnostics.historyCutoff).toBe("2025-05-01T12:00:00.000Z")
       expect(first.diagnostics.shallowCount).toBe(1)
       const firstDonor = await remember("first", first)
 
       // The winner's branch and commit, minutes later: the same cut.
       git("checkout", "-qb", "feature")
       await commit("winner", "the answer\n", "2026-06-01T12:10:00Z")
-      const second = await history("second", "2026-06-01T12:30:00Z")
+      const second = await history("second", "2028-06-01T12:30:00Z")
       expect(second.diagnostics.boundaryDigest).toBe(first.diagnostics.boundaryDigest)
       const secondDelta = await delta("second", second, firstDonor)
       expect((await stat(secondDelta)).size).toBeLessThan(second.bytes / 20)
@@ -366,7 +367,7 @@ test(
 
       // Nine days on, the oldest kept commit falls out of the window and every commit ID changes.
       await commit("later", "next day\n", "2026-06-09T12:00:00Z")
-      const third = await history("third", "2026-06-10T12:00:00Z")
+      const third = await history("third", "2028-06-10T12:00:00Z")
       expect(third.diagnostics.boundaryDigest).not.toBe(second.diagnostics.boundaryDigest)
       const thirdDelta = await delta("third", third, secondDonor)
       expect((await stat(thirdDelta)).size).toBeLessThan(third.bytes / 20)

@@ -177,15 +177,22 @@ function stoppingPhase(turn: NonNullable<ArenaSnapshot["turn"]>): ArenaDecisionP
   };
 }
 
+function retryResolutionPhase(turn: NonNullable<ArenaSnapshot["turn"]>): ArenaDecisionPhase {
+  if (turn.resolution?.kind === "stopped" && turn.resolution.resolution === "discard") {
+    return { kind: "retry_resolution", detail: i18n.t("arena.retryDiscard") };
+  }
+  // The choice may still need confirmation from the control plane before there is a winner.
+  const detail = turn.resolution
+    ? resolutionRetryDetail(turn.gitApplication)
+    : i18n.t("arena.retryChoice");
+  return { kind: "retry_resolution", detail };
+}
+
 export function arenaDecisionPhase(snapshot: ArenaSnapshot): ArenaDecisionPhase {
   const turn = snapshot.turn;
   const runA = snapshot.runs.find((run) => run.side === "a");
   const runB = snapshot.runs.find((run) => run.side === "b");
-  // Neither parked state reaches the bar — `showsArenaDecisionBar` sends both to the callout — so
-  // this is the rest: a failed canonicalization, or a promotion that never reached the checkout.
-  if (turn?.canRetryResolution) {
-    return { kind: "retry_resolution", detail: resolutionRetryDetail(turn.gitApplication) };
-  }
+  if (turn?.canRetryResolution) return retryResolutionPhase(turn);
   if (!turn) return transitional(i18n.t("arena.prepareWorkspaces"), true);
   if (turn.resolution) return transitional(i18n.t("arena.resolving"), true);
   switch (turn.state) {

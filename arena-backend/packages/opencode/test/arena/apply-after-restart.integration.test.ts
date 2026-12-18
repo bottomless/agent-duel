@@ -1,13 +1,16 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
+import { Effect } from "effect"
 import { access, chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { chatSlug } from "@/arena/domain"
-import { refRoot } from "@/arena/git"
+import { LayerNode } from "@opencode/util/effect/layer-node"
+import { promoteWinnerState, refRoot } from "@/arena/git"
 import { connectLocalStore } from "@/arena/local-store"
 import type { TurnDocument } from "@/arena/records"
 import { registry, setStoreForTest } from "@/arena/runtime"
+import { Git } from "@/git"
 import { arenaRequest, installOpenRouterStub, json, type PublicSnapshot, waitForTurn } from "./harness"
 
 afterEach(() => {
@@ -1103,6 +1106,619 @@ test.each([
       expect((await store.turn(turnID))?.state).toBe("applying")
       expect(await checkoutState(root)).toEqual(before)
     } finally {
+      router.restore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+const tenLines = (first: string, last: string) =>
+  [first, "2", "3", "4", "5", "6", "7", "8", "9", last].join("\n") + "\n"
+const git = (root: string, args: string[]) =>
+  $`git ${args}`
+    .cwd(root)
+    .quiet()
+    .nothrow()
+    .text()
+    .then((text) => text.trim())
+
+/**
+ * A chat whose apply a quit cut off once the checkout was written, left by the real apply: the winner
+ * rewrites the first line of `shared.txt`, adds `winner.txt` and ignores `*.log`. The developer's
+ * `notes.txt` was in the checkout before the vote. The winner's run is saved, so recovery can apply it.
+ * With `commits` the apply moves the branch to the winner's commit; with `staged` it stages the
+ * winner's changes; otherwise they land as edits in the files.
+ */
+async function cutOffApply(
+  store: Store,
+  root: string,
+  before?: (root: string) => Promise<unknown>,
+  { commits = false, staged = false } = {},
+) {
+  await writeFile(path.join(root, "app.txt"), "app\n")
+  await writeFile(path.join(root, "shared.txt"), tenLines("1", "10"))
+  await writeFile(path.join(root, ".gitignore"), "")
+  await $`git add app.txt shared.txt .gitignore`.cwd(root).quiet()
+  await $`git commit -q -m "test: project files"`.cwd(root).quiet()
+  // A branch the developer can switch to, one commit away from this one.
+  const branch = await git(root, ["branch", "--show-current"])
+  await $`git switch -q -c other`.cwd(root).quiet()
+  await writeFile(path.join(root, "other.txt"), "other\n")
+  await $`git add other.txt`.cwd(root).quiet()
+  await $`git commit -q -m "test: another branch"`.cwd(root).quiet()
+  await $`git switch -q ${branch}`.cwd(root).quiet()
+  const head = await git(root, ["rev-parse", "HEAD"])
+  const headTree = await git(root, ["rev-parse", "HEAD^{tree}"])
+
+  const chatID = await openChat(root, "Cut off mid-apply")
+  const turnID = await seedTurn(store, root, chatID, "applying")
+  // The winner's result, built beside the checkout.
+  const winner = await realpath(await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-winner-")))
+  await $`git worktree add -q --detach ${winner} ${head}`.cwd(root).quiet()
+  await writeFile(path.join(winner, "shared.txt"), tenLines("1 winner", "10"))
+  await writeFile(path.join(winner, "winner.txt"), "winner\n")
+  await writeFile(path.join(winner, ".gitignore"), "*.log\n")
+  await $`git add -A`.cwd(winner).quiet()
+  await $`git commit -q -m winner`.cwd(winner).quiet()
+  const resultCommit = await git(winner, ["rev-parse", "HEAD"])
+  await $`git worktree remove --force ${winner}`.cwd(root).quiet()
+  await store.sessionArchives.insertOne({ _id: "archive-a", runID: "run-a", artifactIDs: ["artifact-a"] } as never)
+  await store.artifacts.insertOne({ _id: "artifact-a" } as never)
+  await store.runs.insertOne({
+    _id: "run-a",
+    turnID,
+    side: "a",
+    worktree: winner,
+    rootSessionID: "ses_run_a",
+    descendantSessionIDs: [],
+    sourceCanonicalSessionID: "ses_canonical",
+    assignment: contestant("a"),
+    worktreeName: path.basename(winner),
+    portAliases: {},
+    services: [],
+    retention: "none",
+    runState: "complete",
+    durationMs: 1_000,
+    selectable: true,
+    retries: [],
+    permissionOutcomes: [],
+    questionOutcomes: [],
+    toolCount: 0,
+    testCommands: [],
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    finalCommit: resultCommit,
+    finalIndexTree: headTree,
+    branchAtRun: branch,
+    archiveComplete: true,
+    transcriptArchiveID: "archive-a",
+  } as never)
+  await store.updateTurn(turnID, { gitApplication: { state: "pending", resultCommit, branch } })
+
+  // What the developer had in the checkout at the vote, then the apply itself, kept from finishing.
+  await writeFile(path.join(root, "notes.txt"), "developer notes\n")
+  await before?.(root)
+  const safetyRef = `${refRoot((await store.turn(turnID))!)}/public-safety`
+  await Effect.runPromise(
+    promoteWinnerState({
+      canonical: root,
+      expectedBranch: branch,
+      frozenHead: head,
+      baseWorkingTree: head,
+      baseIndexTree: head,
+      resultCommit,
+      finalIndexTree: commits || staged ? await git(root, ["rev-parse", `${resultCommit}^{tree}`]) : headTree,
+      ...(commits ? { checkoutAction: { action: "agent" as const, agent: resultCommit } } : {}),
+      safetyRef,
+      retainSafetyRef: true,
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+  return { chatID, turnID, safetyRef, branch, head }
+}
+
+type Checkout = Awaited<ReturnType<typeof checkout>>
+
+/** The branch, the index, the status and the files, as the developer sees the checkout. */
+async function checkout(root: string) {
+  const files: Record<string, string | undefined> = {}
+  for (const name of [
+    ".gitignore",
+    "app.txt",
+    "later.log",
+    "later.txt",
+    "notes.txt",
+    "other.txt",
+    "shared.txt",
+    "winner.txt",
+  ]) {
+    const file = path.join(root, name)
+    files[name] = await stat(file).then(
+      async (found) => `${(found.mode & 0o777).toString(8)} ${await readFile(file, "utf8")}`,
+      () => undefined,
+    )
+  }
+  return {
+    branch: await git(root, ["symbolic-ref", "-q", "--short", "HEAD"]),
+    head: await git(root, ["rev-parse", "HEAD"]),
+    branches: await git(root, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads"]),
+    subject: await git(root, ["log", "-1", "--format=%s"]),
+    index: await git(root, ["ls-files", "-v", "-s"]),
+    status: (await git(root, ["status", "--porcelain", "--untracked-files=all"]))
+      .split("\n")
+      .filter((line) => !line.includes(".agent-duel"))
+      .join("\n"),
+    files,
+  }
+}
+
+/** Reopens the app over `dataDir`, opens the chat, and holds the apply recovery starts again once the restore is done. */
+async function reopenAfterRestore(dataDir: string, root: string, chatID: string) {
+  const store = await connectLocalStore({ directory: dataDir })
+  const resumed = holdTransition(store, "applying")
+  setStoreForTest(store)
+  const opened = await arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers })
+  return { store, resumed, opened }
+}
+
+const safetyRefs = (root: string) =>
+  git(root, ["for-each-ref", "--format=%(refname)", "refs/battles/*/*/public-safety*"])
+
+/** The checkout before the vote, with the developer's work done since: the apply's own writes are gone. */
+function putBack(state: Checkout, shared = tenLines("1", "10")) {
+  expect(state.files["shared.txt"]).toBe(`644 ${shared}`)
+  expect(state.files["winner.txt"]).toBeUndefined()
+  expect(state.files[".gitignore"]).toBe("644 ")
+  expect(state.files["notes.txt"]).toBe("644 developer notes\n")
+}
+
+/** The winner applied over the developer's work. */
+function applied(state: Checkout, shared = tenLines("1 winner", "10")) {
+  expect(state.files["shared.txt"]).toBe(`644 ${shared}`)
+  expect(state.files["winner.txt"]).toBe("644 winner\n")
+  expect(state.files[".gitignore"]).toBe("644 *.log\n")
+  expect(state.files["notes.txt"]).toBe("644 developer notes\n")
+}
+
+const onBranch = (state: Checkout) => {
+  expect(state.branch).toBe("main")
+  expect(state.subject).toBe("test: project files")
+}
+
+// Recovery puts a cut-off apply's checkout back before it applies the winner again. It reset the
+// checkout to the commit the apply started from and cleaned it, so what was done in the project after
+// the quit went too: edits, new and staged files, modes, commits, and files only the winner's
+// half-written ignore rules covered. It now puts back only what the apply wrote.
+test.each([
+  {
+    name: "an edit to a file the apply did not touch",
+    since: (root: string) => writeFile(path.join(root, "app.txt"), "app, edited after\n"),
+    kept: (state: Checkout) => {
+      onBranch(state)
+      expect(state.files["app.txt"]).toBe("644 app, edited after\n")
+    },
+  },
+  {
+    name: "a local edit hidden by skip-worktree on an unrelated file",
+    since: async (root: string) => {
+      await $`git update-index --skip-worktree -- app.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "local settings\n")
+    },
+    kept: (state: Checkout) => {
+      expect(state.files["app.txt"]).toBe("644 local settings\n")
+      expect(state.index).toMatch(/^S .*\tapp\.txt$/m)
+    },
+  },
+  {
+    name: "a new file",
+    since: (root: string) => writeFile(path.join(root, "later.txt"), "new after\n"),
+    kept: (state: Checkout) => expect(state.files["later.txt"]).toBe("644 new after\n"),
+  },
+  {
+    name: "a staged change",
+    since: async (root: string) => {
+      await writeFile(path.join(root, "app.txt"), "app, staged after\n")
+      await $`git add app.txt`.cwd(root).quiet()
+    },
+    kept: (state: Checkout) => {
+      expect(state.files["app.txt"]).toBe("644 app, staged after\n")
+      expect(state.status.split("\n")).toContain("M  app.txt")
+    },
+  },
+  {
+    name: "a mode change",
+    since: (root: string) => chmod(path.join(root, "app.txt"), 0o755),
+    kept: (state: Checkout) => expect(state.files["app.txt"]).toBe("755 app\n"),
+  },
+  {
+    name: "a commit on the branch",
+    since: async (root: string) => {
+      await writeFile(path.join(root, "app.txt"), "app, committed after\n")
+      await $`git commit -q -m ${"developer: after the cut-off"} -- app.txt`.cwd(root).quiet()
+    },
+    kept: (state: Checkout) => {
+      expect(state.branch).toBe("main")
+      expect(state.subject).toBe("developer: after the cut-off")
+      expect(state.files["app.txt"]).toBe("644 app, committed after\n")
+    },
+  },
+  {
+    name: "a file only the winner's ignore rules cover",
+    since: (root: string) => writeFile(path.join(root, "later.log"), "ignored by the winner's rules\n"),
+    kept: (state: Checkout) => expect(state.files["later.log"]).toBe("644 ignored by the winner's rules\n"),
+  },
+  {
+    name: "an edit, when the quit came before the apply wrote some of its files",
+    cut: async (root: string) => {
+      await writeFile(path.join(root, "shared.txt"), tenLines("1", "10"))
+      await rm(path.join(root, "winner.txt"))
+    },
+    since: (root: string) => writeFile(path.join(root, "app.txt"), "app, edited after\n"),
+    kept: (state: Checkout) => expect(state.files["app.txt"]).toBe("644 app, edited after\n"),
+  },
+])(
+  "recovery of a cut-off apply undoes only what the apply wrote, and keeps $name",
+  async ({ since, kept, cut }) => {
+    const root = await repository()
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    let release = () => {}
+    try {
+      const { chatID, turnID } = await cutOffApply(store, root)
+      await cut?.(root)
+      await store.close()
+      // With the app closed, the developer goes on in the project.
+      await since(root)
+
+      const reopened = await reopenAfterRestore(dataDir, root, chatID)
+      store = reopened.store
+      release = reopened.resumed.release
+      expect(reopened.opened.ok).toBe(true)
+      await reopened.resumed.reached
+      // Put back, and the apply not started again yet.
+      const restored = await checkout(root)
+      putBack(restored)
+      kept(restored)
+      expect(await safetyRefs(root)).toBe("")
+
+      reopened.resumed.release()
+      await waitForTurn(store, turnID, "complete")
+      const after = await checkout(root)
+      applied(after)
+      kept(after)
+    } finally {
+      release()
+      router.restore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+test("recovery reapplies a winner merged with the developer's earlier edit", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+  let store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  let release = () => {}
+  try {
+    const { chatID, turnID } = await cutOffApply(store, root, (root) =>
+      writeFile(path.join(root, "shared.txt"), tenLines("1", "10 developer")),
+    )
+    expect((await checkout(root)).files["shared.txt"]).toBe(`644 ${tenLines("1 winner", "10 developer")}`)
+    await store.close()
+
+    const reopened = await reopenAfterRestore(dataDir, root, chatID)
+    store = reopened.store
+    release = reopened.resumed.release
+    expect(reopened.opened.ok).toBe(true)
+    await reopened.resumed.reached
+    const restored = await checkout(root)
+    putBack(restored, tenLines("1", "10 developer"))
+    expect(await safetyRefs(root)).toBe("")
+
+    reopened.resumed.release()
+    await waitForTurn(store, turnID, "complete")
+    applied(await checkout(root), tenLines("1 winner", "10 developer"))
+  } finally {
+    release()
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+// A file the developer changed before the vote, that the apply merged, and that they changed again
+// after the quit: either copy put back loses the other. A commit that took the apply's half-written
+// files along made them the developer's. Recovery then puts nothing back, keeps the snapshot, and
+// settles the turn on the callout for an apply it could not undo, naming the files. The chat answers;
+// an earlier try at this restore left it unrecovered with only a log line. Both of the callout's actions
+// put the checkout back first, so both are refused the same way, and go through once the file is back
+// as it was before the apply. A Retry then applies the winner over what was done since.
+test.each([
+  {
+    name: "an older apply without a record",
+    since: async (root: string, safetyRef: string) => {
+      await $`git update-ref -d ${safetyRef}-applied`.cwd(root).quiet()
+      await $`git update-ref -d ${safetyRef}-applied-index`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "staged after")
+      await $`git add app.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "app.txt"), "unstaged after")
+    },
+    named: ["apply record is incomplete"],
+  },
+  {
+    name: "a file changed before, by and after it",
+    before: (root: string) => writeFile(path.join(root, "shared.txt"), tenLines("1", "10 developer")),
+    since: (root: string) => writeFile(path.join(root, "shared.txt"), tenLines("1 winner", "10 developer, again")),
+    named: ["shared.txt"],
+  },
+  {
+    name: "a commit that took its half-written files along",
+    since: (root: string) => $`git commit -q -am ${"developer: everything"}`.cwd(root).quiet(),
+    named: [".gitignore", "shared.txt"],
+  },
+])(
+  "recovery of a cut-off apply over $name keeps the checkout and says which files",
+  async ({ before, since, named }) => {
+    const root = await repository()
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    let release = () => {}
+    try {
+      const { chatID, turnID, safetyRef } = await cutOffApply(store, root, before)
+      await store.close()
+      await since(root, safetyRef)
+      await writeFile(path.join(root, "later.txt"), "new after\n")
+      const left = await checkout(root)
+      const refs = await safetyRefs(root)
+
+      const reopened = await reopenAfterRestore(dataDir, root, chatID)
+      store = reopened.store
+      release = reopened.resumed.release
+      expect(reopened.opened.ok).toBe(true)
+      const turn = await waitForTurn(store, turnID, "application_failed")
+      expect(reopened.resumed.moves).toEqual([`${turnID} application_failed`])
+      expect(turn.gitApplication?.state).toBe("manual")
+      expect(turn.gitApplication?.partial).toEqual({ expectedBranch: "main" })
+      for (const file of named) expect(turn.gitApplication?.reason).toContain(file)
+      expect(turn.gitApplication?.reason).toContain(safetyRef)
+      expect(await checkout(root)).toEqual(left)
+      expect(await safetyRefs(root)).toBe(refs)
+
+      const resolve = (mode?: string) =>
+        arenaRequest(inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root), {
+          method: "POST",
+          headers,
+          body: JSON.stringify(mode ? { mode } : {}),
+        })
+      for (const mode of ["restore_workspace", "discard_winner"]) {
+        const refused = await resolve(mode)
+        expect(refused.ok).toBe(false)
+        expect(await refused.text()).toContain(named[0]!)
+      }
+      expect(await checkout(root)).toEqual(left)
+      expect((await store.turn(turnID))?.state).toBe("application_failed")
+      if (!before) return
+
+      // Back as it was before the apply, the restore goes through and keeps the rest.
+      await $`git restore --source=${safetyRef} -- shared.txt`.cwd(root).quiet()
+      expect((await resolve("restore_workspace")).ok).toBe(true)
+      const restored = await checkout(root)
+      putBack(restored, tenLines("1", "10 developer"))
+      expect(restored.files["later.txt"]).toBe("644 new after\n")
+      expect(await safetyRefs(root)).toBe("")
+
+      release()
+      expect((await resolve()).ok).toBe(true)
+      await waitForTurn(store, turnID, "complete")
+      const after = await checkout(root)
+      applied(after, tenLines("1 winner", "10 developer"))
+      expect(after.files["later.txt"]).toBe("644 new after\n")
+    } finally {
+      release()
+      router.restore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  },
+  60_000,
+)
+
+test("Retry after a failed apply never rewinds a branch created since the failure", async () => {
+  const root = await repository()
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-retry-data-"))
+  const store = await connectLocalStore({ directory: dataDir })
+  const router = installOpenRouterStub()
+  process.env.OPENCODE_ARENA = "1"
+  setStoreForTest(store)
+  try {
+    const { turnID, branch, head } = await cutOffApply(store, root, undefined, { commits: true })
+    const turn = await store.turn(turnID)
+    await store.updateTurn(turnID, { gitApplication: { ...turn?.gitApplication, state: "failed" } })
+    await store.transitionTurn(turnID, "application_failed")
+    await $`git switch -q -c later`.cwd(root).quiet()
+    const left = await checkout(root)
+    const refs = await safetyRefs(root)
+    const retry = (mode?: string) =>
+      arenaRequest(inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root), {
+        method: "POST",
+        headers,
+        body: JSON.stringify(mode ? { mode } : {}),
+      })
+
+    expect((await retry()).ok).toBe(true)
+    const failed = await waitForTurn(store, turnID, "application_failed")
+    expect(await checkout(root)).toEqual(left)
+    expect(await safetyRefs(root)).toBe(refs)
+    expect(failed.gitApplication?.partial).toEqual({ expectedBranch: branch })
+    expect(failed.gitApplication?.reason).toContain("switched to later")
+    expect((await retry("restore_workspace")).ok).toBe(false)
+    expect((await retry("discard_winner")).ok).toBe(false)
+    expect(await checkout(root)).toEqual(left)
+    expect(await safetyRefs(root)).toBe(refs)
+
+    await $`git switch -q ${branch}`.cwd(root).quiet()
+    expect((await retry("restore_workspace")).ok).toBe(true)
+    expect(await git(root, ["rev-parse", "later"])).toBe(left.head)
+    expect(await git(root, ["rev-parse", "HEAD"])).toBe(head)
+    putBack(await checkout(root))
+    expect(await safetyRefs(root)).toBe("")
+  } finally {
+    router.restore()
+    await store.close()
+    await rm(root, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true })
+  }
+}, 60_000)
+
+// Recovery writes only to a checkout that is where the apply left it: on the branch it started on or
+// switched to, with no merge, rebase, cherry-pick or revert part way through, the index unlocked, and
+// no commit since over the paths it writes. Otherwise it cannot be sure what it would undo. It moved
+// the original branch back and staged the winner's changes reversed on the branch checked out since,
+// wrote under a merge or a rebase before the apply stopped on it, and wrote files before it failed on
+// the lock. Now it changes nothing and the turn waits on the partial apply callout with the reason.
+// Once the checkout is back where the apply left it, Restore goes through.
+test.each([
+  {
+    name: "the checkout was switched to another branch",
+    since: (root: string) => $`git switch -q other`.cwd(root).quiet(),
+    reason: "switched to other",
+    back: (root: string) => $`git switch -q main`.cwd(root).quiet(),
+  },
+  {
+    name: "a new branch was made from the winner's commit",
+    commits: true,
+    since: (root: string) => $`git switch -q -c later`.cwd(root).quiet(),
+    reason: "switched to later",
+    back: (root: string) => $`git switch -q main`.cwd(root).quiet(),
+  },
+  {
+    name: "HEAD was detached at the winner's commit",
+    commits: true,
+    since: (root: string) => $`git switch -q --detach`.cwd(root).quiet(),
+    reason: "switched to a detached HEAD",
+  },
+  {
+    name: "a merge was started",
+    since: (root: string) => $`git merge -q --no-ff --no-commit other`.cwd(root).quiet(),
+    reason: "a merge was started",
+    back: (root: string) => $`git merge --abort`.cwd(root).quiet(),
+  },
+  {
+    name: "a rebase was started",
+    commits: true,
+    since: (root: string) => $`git rebase --exec false HEAD~1`.cwd(root).quiet().nothrow(),
+    reason: "a rebase was started",
+  },
+  ...["index.lock", "HEAD.lock", "refs/heads/main.lock", "packed-refs.lock"].map((lock) => ({
+    name: `Git holds ${lock}`,
+    commits: lock !== "index.lock",
+    since: (root: string) => writeFile(path.join(root, ".git", lock), ""),
+    reason: lock,
+    back: (root: string) => rm(path.join(root, ".git", lock)),
+  })),
+  ...["skip-worktree", "assume-unchanged"].map((flag) => ({
+    name: `${flag} hides a local edit`,
+    commits: true,
+    since: async (root: string) => {
+      await $`git update-index ${"--" + flag} -- shared.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "shared.txt"), "private local edits\n")
+    },
+    reason: "shared.txt",
+  })),
+  {
+    name: "a cherry-pick was started",
+    since: (root: string) =>
+      $`git cherry-pick -e other`
+        .cwd(root)
+        .env({ ...process.env, GIT_EDITOR: "false" })
+        .quiet()
+        .nothrow(),
+    reason: "a cherry-pick was started",
+  },
+  {
+    name: "a revert was started",
+    since: async (root: string) => {
+      await writeFile(path.join(root, "reverted.txt"), "one\n")
+      await $`git add reverted.txt`.cwd(root).quiet()
+      await $`git commit -q -m one -- reverted.txt`.cwd(root).quiet()
+      await writeFile(path.join(root, "reverted.txt"), "two\n")
+      await $`git commit -q -m two -- reverted.txt`.cwd(root).quiet()
+      // It stops on a conflict, resolved and not committed yet.
+      await $`git revert --no-edit HEAD~1`.cwd(root).quiet().nothrow()
+      await $`git add reverted.txt`.cwd(root).quiet()
+    },
+    reason: "a revert was started",
+  },
+  {
+    name: "a commit took in the apply's staged changes",
+    staged: true,
+    since: (root: string) => $`git commit -q -m ${"developer: the staged files"}`.cwd(root).quiet(),
+    reason: ".gitignore, shared.txt, winner.txt changed",
+  },
+])(
+  "recovery of a cut-off apply leaves the checkout as it is when $name",
+  async ({ commits, staged, since, reason, back }) => {
+    const root = await repository()
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-apply-restart-data-"))
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    let release = () => {}
+    try {
+      const { chatID, turnID, safetyRef } = await cutOffApply(store, root, undefined, { commits, staged })
+      await store.close()
+      await since(root)
+      const left = await checkout(root)
+      const refs = await safetyRefs(root)
+      expect(refs).toContain(`${safetyRef}-applied`)
+
+      const reopened = await reopenAfterRestore(dataDir, root, chatID)
+      store = reopened.store
+      release = reopened.resumed.release
+      const settled = (turn: TurnDocument) => turn.gitApplication?.state === "manual"
+      // Recovery either settles the turn or, having put the checkout back, starts the apply again.
+      await Promise.race([reopened.resumed.reached, waitForTurn(store, turnID, "application_failed", settled)]).catch(
+        () => undefined,
+      )
+      expect(await checkout(root)).toEqual(left)
+      expect(await safetyRefs(root)).toBe(refs)
+      expect(reopened.opened.ok).toBe(true)
+      const turn = await waitForTurn(store, turnID, "application_failed", settled)
+      expect(reopened.resumed.moves).toEqual([`${turnID} application_failed`])
+      expect(turn.gitApplication?.partial).toEqual({ expectedBranch: "main" })
+      expect(turn.gitApplication?.reason).toContain(reason)
+      expect(turn.gitApplication?.reason).toContain(safetyRef)
+      if (!back) return
+
+      await back(root)
+      const restored = await arenaRequest(
+        inProject(`/arena/turns/${encodeURIComponent(turnID)}/retry-resolution`, root),
+        { method: "POST", headers, body: JSON.stringify({ mode: "restore_workspace" }) },
+      )
+      expect(restored.ok).toBe(true)
+      const after = await checkout(root)
+      putBack(after)
+      onBranch(after)
+      expect(await safetyRefs(root)).toBe("")
+    } finally {
+      release()
       router.restore()
       await store.close()
       await rm(root, { recursive: true, force: true })

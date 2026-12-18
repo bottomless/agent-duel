@@ -428,6 +428,20 @@ export type TurnDocument = {
   readonly runIDs: Record<Side, Identifier>
   state: BattleState
   transitionTimestamps: Partial<Record<BattleState, Date>>
+  // A reply can reopen a finished side without leaving the running state.
+  decisionRevision?: number
+  // The assignment service advances this only when invalidating a submission with an unknown outcome.
+  decisionEpoch?: number
+  pendingChoice?: {
+    // A battle left open by a previous build may have no local evidence of which choice was sent.
+    vote?: Vote | "discard"
+    participantID?: string
+    discardReason?: DiscardReason
+    discardReasonText?: string
+    discardStage?: DiscardStage
+    verify?: boolean
+    waitingForResults?: boolean
+  }
   finalizedSides?: Side[]
   selectableSides?: Side[]
   /**
@@ -506,6 +520,8 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
+  /** Saved with the pending apply. The chat and the checkout can both change before recovery. */
+  applyCheckout?: PartialApply
   gitApplication?: {
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string

@@ -55,6 +55,7 @@ import type {
   ArenaSnapshot,
   ArenaResolveStopOptions,
   ArenaVote,
+  ArenaVoteContext,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { MAX_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-message-limit";
 import {
@@ -3028,6 +3029,7 @@ export class DaemonClient {
     vote: ArenaVote,
     acceptFailed?: boolean,
     token?: string,
+    context?: ArenaVoteContext,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.vote.response">({
       message: {
@@ -3035,6 +3037,7 @@ export class DaemonClient {
         agentId,
         turnId,
         vote,
+        context,
         ...(acceptFailed ? { acceptFailed } : {}),
         ...(token ? { token } : {}),
       },
@@ -3062,6 +3065,7 @@ export class DaemonClient {
     agentId: string,
     turnId: string,
     resolution: "discard" | "apply_a" | "apply_b",
+    revision: number,
     options?: ArenaResolveStopOptions,
   ): Promise<ArenaSnapshot> {
     const payload =
@@ -3071,6 +3075,7 @@ export class DaemonClient {
           agentId,
           turnId,
           resolution,
+          revision,
           ...(options?.discardReason ? { discardReason: options.discardReason } : {}),
           ...(options?.discardReasonText ? { discardReasonText: options.discardReasonText } : {}),
           ...(options?.token ? { token: options.token } : {}),

@@ -8,6 +8,7 @@ import {
   ArenaTurnRetryResolutionRequestSchema,
   ArenaTurnStartRequestSchema,
   ArenaTurnVoteRequestSchema,
+  ArenaTurnResolveStopRequestSchema,
 } from "./rpc-schemas.js";
 import { SessionInboundMessageSchema, SessionOutboundMessageSchema } from "../messages.js";
 
@@ -208,6 +209,18 @@ describe("Arena RPC schemas", () => {
     expect(current.turn?.transition?.stoppedCommands[0]?.listeners).toHaveLength(3);
   });
 
+  it("requires the displayed revision when resolving a stopped turn or discarding", () => {
+    const discard = {
+      type: "arena.turn.resolve_stop.request",
+      requestId: "request-1",
+      agentId: "agent-1",
+      turnId: "turn-1",
+      resolution: "discard",
+    };
+    expect(ArenaTurnResolveStopRequestSchema.safeParse(discard).success).toBe(false);
+    expect(ArenaTurnResolveStopRequestSchema.parse({ ...discard, revision: 2 }).revision).toBe(2);
+  });
+
   it("carries an opaque token on both vote requests", () => {
     const vote = ArenaTurnVoteRequestSchema.parse({
       type: "arena.turn.vote.request",
@@ -253,8 +266,10 @@ describe("Arena RPC schemas", () => {
       agentId: "agent-1",
       turnId: "turn-1",
       vote: "a",
+      context: { early: true, revision: 2 },
       participantID: "browser-must-not-supply-this",
     });
+    expect(vote.context).toEqual({ early: true, revision: 2 });
     const singleAgentVote = ArenaSingleAgentVoteRequestSchema.parse({
       type: "arena.single_agent.vote.request",
       requestId: "request-3",

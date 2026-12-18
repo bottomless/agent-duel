@@ -23,6 +23,7 @@ import type {
   ArenaReviewIngestResult,
   ArenaSnapshot,
   ArenaVote,
+  ArenaVoteContext,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaPromptAttachment } from "../arena/prompt-attachments.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -870,6 +871,7 @@ export interface AgentSession {
       participantId: string,
       acceptFailed?: boolean,
       token?: string,
+      context?: ArenaVoteContext,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the
@@ -886,6 +888,7 @@ export interface AgentSession {
     resolveStop(
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
+      revision: number,
       options?: ArenaResolveStopOptions,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;

@@ -510,7 +510,10 @@ export const fr: TranslationResources = {
       "Le travail de l’agent gagnant de cette bataille sera abandonné. Votre espace de travail reste inchangé.",
     discardBattleTitle: "Abandonner cette bataille ?",
     discardBattleHelp:
-      "Le travail des deux agents de ce tour sera abandonné. L’historique précédent et le projet restent inchangés.",
+      "Abandonner le travail des deux agents pour ce tour. Si un choix a déjà été accepté, son résultat sera appliqué au projet.",
+    retryDiscard: "Duel abandonné. Réessayez pour terminer le nettoyage.",
+    retryChoice: "Réessayez pour vérifier si votre choix a été enregistré.",
+    earlierChoice: "Un choix a déjà été accepté. Le résultat de {{side}} est conservé.",
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
