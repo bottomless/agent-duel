@@ -96,7 +96,11 @@ each new battle. For research uploads, the desktop keeps a continuation receipt 
 When you switch accounts, the next battle can present the previous battle's receipt. The cloud
 verifies both hosted battles and their shared chat before linking the captures for internal research.
 The daemon can finish an active multipart transfer after sign-out, including renewing an expired
-URL for a part whose checksum the original account already authorized.
+URL for a part whose checksum the original account already authorized. The daemon saves that
+attempt's renewal key with its part plan in an owner-only file under
+`arena/research-snapshots/detached-uploads`, so a restart, also with no account signed in, finishes
+the upload. The key renews URLs only for those parts and stops at the cloud's renewal deadline. The
+daemon cannot reach the Keychain; the Electron app owns it.
 The desktop sends the starting-tree changes and encodes the archived transcript against the
 previous winner when its winning turn and transcript have been acknowledged. Images are reused
 only after their bytes are available to research. A winning patch that is still on the signed-out

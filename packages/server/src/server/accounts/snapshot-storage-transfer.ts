@@ -1,6 +1,22 @@
-import { createHash, generateKeyPairSync, sign, type KeyObject } from "node:crypto";
+import {
+  createHash,
+  createPrivateKey,
+  generateKeyPairSync,
+  sign,
+  type KeyObject,
+} from "node:crypto";
 import { constants } from "node:fs";
-import { open, realpath, type FileHandle } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  writeFile,
+  type FileHandle,
+} from "node:fs/promises";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -34,6 +50,33 @@ const signed = z.object({
   ),
 });
 type Part = z.infer<typeof part> & { checksumSHA256?: string };
+const sha256Base64 = z.string().regex(/^[A-Za-z0-9+/]{43}=$/);
+/**
+ * What a restarted daemon needs to finish an attempt the original account committed. The key can
+ * only renew URLs for these exact part checksums, and the cloud stops honoring it at renewUntil.
+ */
+const resumeRecord = z.object({
+  version: z.literal(1),
+  captureID: z.string().regex(/^[a-f0-9]{64}$/),
+  origin: z.string().url(),
+  file: z.string(),
+  bytes: z.number().int().positive(),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  partBytes: z.number().int().positive(),
+  checksums: z.array(sha256Base64).min(1),
+  stored: z.array(z.number().int().positive()),
+  rate: z.number().nonnegative(),
+  renewUntil: z.string().datetime(),
+  publicKey: z.string().min(1),
+  privateKey: z.string().min(1),
+});
+type ResumeRecord = z.infer<typeof resumeRecord>;
+interface PartRequest {
+  partNumber: number;
+  checksumSHA256: string;
+  start: number;
+  bytes: number;
+}
 type Grant = z.infer<typeof reply> &
   z.infer<typeof declaration> & {
     runtime: string;
@@ -203,12 +246,160 @@ async function uploadWithRetries(
 /** A verified begin authorizes this engine generation to hand one immutable staged file to the daemon. */
 export class SnapshotStorageTransfers {
   private readonly grants = new Map<string, Grant>();
+  /** Attempts a previous daemon left unfinished, keyed by capture ID. */
+  private readonly resumed = new Map<string, AbortController>();
   constructor(
     private readonly directory: string,
     private readonly execute: typeof fetch,
     private readonly endpoint?: string,
     private readonly onInterrupted?: (captureID: string) => void,
   ) {}
+
+  private get resumeDirectory() {
+    return path.join(this.directory, "detached-uploads");
+  }
+
+  private resumePath(record: Pick<ResumeRecord, "captureID" | "publicKey">) {
+    // One file per key: a newer attempt on the same capture never removes the older file's
+    // successor, and the cloud refuses the replaced key.
+    const key = createHash("sha256").update(record.publicKey).digest("hex").slice(0, 16);
+    return path.join(this.resumeDirectory, `${record.captureID}-${key}.json`);
+  }
+
+  private async saveResume(record: ResumeRecord) {
+    await mkdir(this.resumeDirectory, { recursive: true, mode: 0o700 });
+    const target = this.resumePath(record);
+    const temporary = `${target}.${process.pid}.tmp`;
+    await writeFile(temporary, JSON.stringify(record), { mode: 0o600 });
+    await rename(temporary, target);
+  }
+
+  private async dropResume(record: Pick<ResumeRecord, "captureID" | "publicKey">) {
+    await rm(this.resumePath(record), { force: true }).catch(() => {});
+  }
+
+  /**
+   * Continues the attempts a previous daemon committed but did not finish, for example after the
+   * app quit while another account was signed in. No session is needed: each saved key renews
+   * only its own declared parts.
+   */
+  async resumeStored() {
+    const names = await readdir(this.resumeDirectory).catch(() => [] as string[]);
+    for (const name of names) {
+      const file = path.join(this.resumeDirectory, name);
+      if (!name.endsWith(".json")) {
+        await rm(file, { force: true }).catch(() => {});
+        continue;
+      }
+      const parsed = resumeRecord.safeParse(
+        await readFile(file, "utf8")
+          .then((text) => JSON.parse(text) as unknown)
+          .catch(() => null),
+      );
+      if (!parsed.success || file !== this.resumePath(parsed.data)) {
+        await rm(file, { force: true }).catch(() => {});
+        continue;
+      }
+      const record = parsed.data;
+      if (this.grants.get(record.captureID)?.worker || this.resumed.has(record.captureID)) continue;
+      const controller = new AbortController();
+      this.resumed.set(record.captureID, controller);
+      void this.finishResumed(record, controller.signal)
+        .then(
+          () => this.dropResume(record),
+          async () => {
+            if (controller.signal.aborted) return;
+            await this.dropResume(record);
+            this.onInterrupted?.(record.captureID);
+          },
+        )
+        .finally(() => {
+          if (this.resumed.get(record.captureID) === controller)
+            this.resumed.delete(record.captureID);
+        });
+    }
+  }
+
+  private async finishResumed(record: ResumeRecord, signal: AbortSignal) {
+    const handle = await this.openStaged(record.file, record.bytes);
+    try {
+      const { requests, checksums } = await this.planParts(handle, record, record.stored);
+      if (checksums.join() !== record.checksums.join()) throw new Error("Staged file changed");
+      const lease = completionLease({ accepted: true, renewUntil: record.renewUntil }, () => false);
+      const privateKey = createPrivateKey({
+        key: Buffer.from(record.privateKey, "base64"),
+        format: "der",
+        type: "pkcs8",
+      });
+      const stored = [...record.stored];
+      for (const request of requests) {
+        if (signal.aborted) return;
+        await uploadWithRetries(
+          { url: "", expires: 0 },
+          (url) => putPart(this.execute, handle, { ...request, url }, record.rate),
+          () =>
+            this.renewPartUrl(
+              record.origin,
+              record.captureID,
+              request,
+              record.publicKey,
+              privateKey,
+              lease,
+            ),
+          lease,
+        );
+        stored.push(request.partNumber);
+        if (!signal.aborted) await this.saveResume({ ...record, stored });
+      }
+    } finally {
+      await handle.close();
+    }
+  }
+
+  /** Opens the staged file read-only, only inside the engine's own staging folders. */
+  private async openStaged(staged: string, bytes: number) {
+    const base = await realpath(this.directory);
+    const file = await realpath(staged);
+    const rel = path.relative(base, file).split(path.sep);
+    if (rel[0] !== "staging" && !(rel[0] === "sources" && rel[2] === "inventories"))
+      throw new Error("Unexpected staging directory");
+    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      const stat = await handle.stat();
+      if (!stat.isFile() || stat.size !== bytes) throw new Error("Staged file changed");
+      return handle;
+    } catch (error) {
+      await handle.close();
+      throw error;
+    }
+  }
+
+  /** Hashes every part once, and lists the parts storage does not hold yet. */
+  private async planParts(
+    handle: FileHandle,
+    layout: { bytes: number; partBytes: number; sha256: string },
+    stored: readonly number[],
+  ) {
+    const full = createHash("sha256");
+    const composite = createHash("sha256");
+    const checksums: string[] = [];
+    const requests: PartRequest[] = [];
+    const count = Math.ceil(layout.bytes / layout.partBytes);
+    const held = new Set(stored);
+    for (let n = 1; n <= count; n++) {
+      const start = (n - 1) * layout.partBytes;
+      const bytes = Math.min(layout.bytes - start, layout.partBytes);
+      const data = await readPart(handle, start, bytes);
+      full.update(data);
+      const digest = createHash("sha256").update(data).digest();
+      composite.update(digest);
+      checksums.push(digest.toString("base64"));
+      if (!held.has(n))
+        requests.push({ partNumber: n, checksumSHA256: digest.toString("base64"), start, bytes });
+    }
+    if (full.digest("hex") !== layout.sha256) throw new Error("Staged file changed");
+    return { count, checksums, requests, composite: composite.digest("base64") + "-" + count };
+  }
 
   async observeBegin(runtime: string, body: unknown, response: Response) {
     const input = declaration.safeParse(body);
@@ -244,6 +435,8 @@ export class SnapshotStorageTransfers {
     if (!grant || grant.runtime !== runtime || (!grant.worker && grant.expires < Date.now()))
       throw new Error("Upload has no current declaration");
     grant.rate = plan.rate;
+    // The engine took the attempt back, with a session; a resumed worker steps aside.
+    this.resumed.get(plan.captureID)?.abort();
     if (!grant.worker) {
       grant.worker = this.upload(grant, plan, origin, callOwner, ownerPresent);
       // The active engine drives one part at a time so the collector can yield to a higher
@@ -348,39 +541,20 @@ export class SnapshotStorageTransfers {
     callOwner: CallOwner,
     ownerPresent: () => boolean,
   ): AsyncGenerator<Part[], Part[]> {
-    const base = await realpath(this.directory);
-    const file = await realpath(plan.file);
-    const rel = path.relative(base, file).split(path.sep);
-    if (rel[0] !== "staging" && !(rel[0] === "sources" && rel[2] === "inventories"))
-      throw new Error("Unexpected staging directory");
-    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const handle = await this.openStaged(plan.file, grant.bytes);
+    let saved: ResumeRecord | undefined;
     try {
-      const stat = await handle.stat();
-      if (!stat.isFile() || stat.size !== grant.bytes) throw new Error("Staged file changed");
-      const full = createHash("sha256");
-      const composite = createHash("sha256");
-      const checksums: string[] = [];
-      const count = Math.ceil(grant.bytes / grant.partBytes);
       const done: Part[] = [...grant.parts];
-      const stored = new Set(done.map((p) => p.partNumber));
-      const remaining = [];
-      for (let n = 1; n <= count; n++) {
-        const start = (n - 1) * grant.partBytes;
-        const bytes = Math.min(grant.bytes - start, grant.partBytes);
-        const data = await readPart(handle, start, bytes);
-        full.update(data);
-        const digest = createHash("sha256").update(data).digest();
-        composite.update(digest);
-        checksums.push(digest.toString("base64"));
-        if (!stored.has(n))
-          remaining.push({
-            partNumber: n,
-            checksumSHA256: digest.toString("base64"),
-            start,
-            bytes,
-          });
-      }
-      if (full.digest("hex") !== grant.sha256) throw new Error("Staged file changed");
+      const {
+        count,
+        checksums,
+        composite,
+        requests: remaining,
+      } = await this.planParts(
+        handle,
+        grant,
+        done.map((p) => p.partNumber),
+      );
       const requests = [];
       for (let i = 0; i < remaining.length; i += 16) {
         const batch = remaining.slice(i, i + 16);
@@ -406,7 +580,8 @@ export class SnapshotStorageTransfers {
           });
         }
       }
-      // Only this in-memory worker holds the signing key for this attempt.
+      // This worker holds the signing key. It is also saved, owner-only, so a restarted daemon
+      // can finish the parts the original account committed.
       const renewal = generateKeyPairSync("ed25519");
       const publicKey = renewal.publicKey
         .export({ type: "spki", format: "der" })
@@ -415,10 +590,31 @@ export class SnapshotStorageTransfers {
         action: "finishWhenStored",
         captureID: grant.captureID,
         renewal: { key: publicKey, checksums },
-        checksum: composite.digest("base64") + "-" + count,
+        checksum: composite,
         verification: plan.verification,
       });
       const lease = completionLease(receipt, ownerPresent);
+      // A cloud without a renewal deadline cannot renew URLs, so a later daemon could not finish.
+      if (Number.isFinite(lease.deadline)) {
+        saved = {
+          version: 1,
+          captureID: grant.captureID,
+          origin,
+          file: plan.file,
+          bytes: grant.bytes,
+          sha256: grant.sha256,
+          partBytes: grant.partBytes,
+          checksums,
+          stored: done.map((p) => p.partNumber),
+          rate: grant.rate ?? plan.rate,
+          renewUntil: new Date(lease.deadline).toISOString(),
+          publicKey,
+          privateKey: renewal.privateKey
+            .export({ type: "pkcs8", format: "der" })
+            .toString("base64"),
+        };
+        await this.saveResume(saved);
+      }
       // The original account has committed every checksum before the first PUT.
       for (const request of requests) {
         const uploaded = await uploadWithRetries(
@@ -436,10 +632,16 @@ export class SnapshotStorageTransfers {
           lease,
         );
         done.push(uploaded);
+        if (saved) {
+          saved = { ...saved, stored: done.map((p) => p.partNumber) };
+          await this.saveResume(saved);
+        }
         if (done.length < count) yield [...done].sort((a, b) => a.partNumber - b.partNumber);
       }
       return done.sort((a, b) => a.partNumber - b.partNumber);
     } finally {
+      // Runs when the attempt ends in this process. A daemon that quits keeps the file.
+      if (saved) await this.dropResume(saved);
       await handle.close();
     }
   }

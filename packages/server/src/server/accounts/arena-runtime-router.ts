@@ -420,6 +420,11 @@ export function createArenaRuntimeRouter(options: {
           "Interrupted research upload needs its original account to retry",
         ),
     );
+  // Finish uploads a previous daemon committed, also with another account or none signed in.
+  if (transfers)
+    void transfers
+      .resumeStored()
+      .catch(() => options.logger.warn("Could not read interrupted research uploads"));
 
   router.use(
     express.raw({
