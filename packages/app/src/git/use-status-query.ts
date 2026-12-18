@@ -1,10 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import equal from "fast-deep-equal/es6";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isWeb } from "@/constants/platform";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { checkoutStatusQueryKey } from "@/git/query-keys";
+import { decodeUtf8 } from "@/utils/decode-utf8";
 import { type CheckoutStatusPayload, fetchCheckoutStatus } from "./checkout-status-cache";
 
 export type { CheckoutStatusPayload } from "./checkout-status-cache";
@@ -13,9 +15,39 @@ export const CHECKOUT_STATUS_STALE_TIME = 15_000;
 
 // Each follow read is a full local Git refresh. Double the gap after every read that found the
 // checkout unchanged and drop back as soon as one did not, as the daemon's degraded watch poll
-// does. Entry, resume and window focus read at once.
+// does. Entry, resume, window focus and a HEAD change read at once.
 const CHECKOUT_FOLLOW_INTERVAL_MS = 2_000;
 const CHECKOUT_FOLLOW_MAX_INTERVAL_MS = 30_000;
+
+// A branch switch, a detached checkout or a rename rewrites HEAD. The daemon's file watch sees that
+// at once without running Git, so a switch made outside the app shows while the poll is backed off.
+// In a linked worktree .git is a file naming the real git dir.
+function watchGitHead(client: DaemonClient, repoRoot: string, onChange: () => void): () => void {
+  let stopped = false;
+  let release: (() => Promise<void>) | null = null;
+  const watch = async (cwd: string, path: string) => {
+    const { initial, unsubscribe } = await client.subscribeFile({ cwd, path }, onChange);
+    if (stopped) void unsubscribe();
+    else release = unsubscribe;
+    return initial.status === "ready";
+  };
+  const start = async () => {
+    if (await watch(repoRoot, ".git/HEAD")) return;
+    void release?.();
+    release = null;
+    if (stopped) return;
+    const dotGit = decodeUtf8((await client.readFile(repoRoot, ".git")).bytes);
+    const gitDir = /^gitdir: (.+)$/m.exec(dotGit)?.[1]?.trim();
+    if (!gitDir || stopped) return;
+    await watch(/^([A-Za-z]:)?[\\/]/.test(gitDir) ? gitDir : `${repoRoot}/${gitDir}`, "HEAD");
+  };
+  // A host or checkout that cannot be watched keeps the backed-off poll alone.
+  start().catch(() => undefined);
+  return () => {
+    stopped = true;
+    void release?.();
+  };
+}
 
 // Every response carries a fresh requestId; any other difference is a change.
 function isSameCheckoutStatus(a: CheckoutStatusPayload, b: CheckoutStatusPayload): boolean {
@@ -69,22 +101,28 @@ export function useCheckoutStatusQuery({
   });
 
   const { refetch } = query;
+  const readNow = useCallback(() => {
+    followIntervalMsRef.current = CHECKOUT_FOLLOW_INTERVAL_MS;
+    // Join a read already running. Cancelling it would not stop its daemon request, so a fresh
+    // read waiting on it (refreshCheckoutStatus) would join that older request instead.
+    void refetch({ cancelRefetch: false });
+  }, [refetch]);
   useEffect(() => {
     // A project without workspaces has no daemon observer yet. Read local Git on
     // entry/resume and window focus as well as on the interval; keep this off the
     // foreground refresh key.
     if (!followCheckout || !client || !isConnected || !cwd) return;
-    const readNow = () => {
-      followIntervalMsRef.current = CHECKOUT_FOLLOW_INTERVAL_MS;
-      // Join a read already running. Cancelling it would not stop its daemon request, so a fresh
-      // read waiting on it (refreshCheckoutStatus) would join that older request instead.
-      void refetch({ cancelRefetch: false });
-    };
     readNow();
     if (!isWeb || typeof window === "undefined") return;
     window.addEventListener("focus", readNow);
     return () => window.removeEventListener("focus", readNow);
-  }, [followCheckout, client, isConnected, serverId, cwd, refetch]);
+  }, [followCheckout, client, isConnected, serverId, cwd, readNow]);
+
+  const repoRoot = followCheckout && query.data?.isGit ? query.data.repoRoot : null;
+  useEffect(() => {
+    if (!client || !isConnected || !repoRoot) return;
+    return watchGitHead(client, repoRoot, readNow);
+  }, [client, isConnected, repoRoot, readNow]);
 
   return {
     status: query.data ?? null,

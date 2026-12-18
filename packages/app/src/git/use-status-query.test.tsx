@@ -22,6 +22,9 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 const runtime = vi.hoisted(() => ({
   branch: "main",
   reads: 0,
+  // Files the daemon can read and watch, by absolute path, and the watches the hook holds.
+  files: {} as Record<string, string>,
+  watches: [] as Array<{ cwd: string; path: string; onUpdate: () => void; released: boolean }>,
   client: null as null | { getCheckoutStatus: (cwd: string) => Promise<unknown> },
 }));
 
@@ -59,6 +62,36 @@ function answer(): CheckoutStatusPayload {
   return checkoutStatus(`checkout-status-${runtime.reads}`);
 }
 
+// Like DaemonClient over the daemon's file watch: a watch reports every later change to its file.
+const daemonFiles = {
+  subscribeFile: async (target: { cwd: string; path: string }, onUpdate: () => void) => {
+    const watch = { ...target, onUpdate, released: false };
+    runtime.watches.push(watch);
+    const status = `${target.cwd}/${target.path}` in runtime.files ? "ready" : "missing";
+    return {
+      initial: { status },
+      unsubscribe: async () => {
+        watch.released = true;
+      },
+    };
+  },
+  readFile: async (root: string, path: string) => {
+    const text = runtime.files[`${root}/${path}`];
+    if (text === undefined) throw new Error("File unavailable.");
+    return { bytes: new TextEncoder().encode(text) };
+  },
+};
+
+// Git rewrote HEAD outside the app, as a switch from Terminal does. No focus event.
+async function headChanged(file: string) {
+  await act(async () => {
+    for (const watch of runtime.watches) {
+      if (!watch.released && `${watch.cwd}/${watch.path}` === file) watch.onUpdate();
+    }
+    await vi.advanceTimersByTimeAsync(0);
+  });
+}
+
 let queryClient: QueryClient;
 
 function wrapper({ children }: { children: ReactNode }) {
@@ -81,7 +114,9 @@ describe("following the checkout on the New chat screen", () => {
     vi.useFakeTimers();
     runtime.branch = "main";
     runtime.reads = 0;
-    runtime.client = { getCheckoutStatus: vi.fn(async () => answer()) };
+    runtime.files = { "/repo/.git/HEAD": "ref: refs/heads/main\n" };
+    runtime.watches = [];
+    runtime.client = { ...daemonFiles, getCheckoutStatus: vi.fn(async () => answer()) };
     queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   });
 
@@ -113,6 +148,57 @@ describe("following the checkout on the New chat screen", () => {
     await wait(2_000);
     expect(readsAtSwitch).toBe(readsBeforeSwitch + 1);
     expect(runtime.reads).toBe(readsAtSwitch + 1);
+  });
+
+  it("shows a branch switch made outside the app within 2 s while the poll is backed off", async () => {
+    const { result } = followCheckout();
+    await wait(31_000);
+    const readsBeforeSwitch = runtime.reads;
+
+    // The next poll is 30 s away and the window does not get a focus event.
+    runtime.branch = "feature";
+    await headChanged("/repo/.git/HEAD");
+    await wait(1_500);
+
+    expect(result.current.status?.currentBranch).toBe("feature");
+    expect(runtime.reads).toBe(readsBeforeSwitch + 1);
+  });
+
+  it("watches HEAD in the git dir of a linked worktree, where .git is a file", async () => {
+    runtime.files = {
+      "/repo/.git": "gitdir: /main/.git/worktrees/repo\n",
+      "/main/.git/worktrees/repo/HEAD": "ref: refs/heads/main\n",
+    };
+    const { result } = followCheckout();
+    await wait(31_000);
+    expect(runtime.watches).toMatchObject([
+      { cwd: "/repo", path: ".git/HEAD", released: true },
+      { cwd: "/main/.git/worktrees/repo", path: "HEAD", released: false },
+    ]);
+
+    runtime.branch = "feature";
+    await headChanged("/main/.git/worktrees/repo/HEAD");
+    await wait(1_500);
+
+    expect(result.current.status?.currentBranch).toBe("feature");
+  });
+
+  it("stops watching HEAD when it stops following the checkout", async () => {
+    const { rerender } = renderHook(
+      ({ follow }) => useCheckoutStatusQuery({ serverId: "server", cwd, followCheckout: follow }),
+      { wrapper, initialProps: { follow: true } },
+    );
+    await wait(0);
+    expect(runtime.watches).toMatchObject([{ cwd: "/repo", path: ".git/HEAD", released: false }]);
+
+    // As when the window is hidden or a branch is picked.
+    rerender({ follow: false });
+    expect(runtime.watches[0]?.released).toBe(true);
+    const readsAfterStop = runtime.reads;
+    await headChanged("/repo/.git/HEAD");
+    await wait(59_000);
+
+    expect(runtime.reads).toBe(readsAfterStop);
   });
 
   it("reads at once when the window gets focus back", async () => {
@@ -169,7 +255,7 @@ describe("following the checkout on the New chat screen", () => {
         return request;
       },
     };
-    runtime.client = client;
+    runtime.client = { ...daemonFiles, ...client };
     followCheckout();
     await act(async () => {
       answers.shift()?.();
@@ -201,6 +287,7 @@ describe("following the checkout on the New chat screen", () => {
     const answers: Array<() => void> = [];
     let inFlight: Promise<CheckoutStatusPayload> | null = null;
     runtime.client = {
+      ...daemonFiles,
       getCheckoutStatus: () => {
         if (inFlight) return inFlight;
         const status = answer();
@@ -254,5 +341,6 @@ describe("following the checkout on the New chat screen", () => {
     await wait(59_000);
 
     expect(runtime.reads).toBe(1);
+    expect(runtime.watches).toHaveLength(0);
   });
 });
