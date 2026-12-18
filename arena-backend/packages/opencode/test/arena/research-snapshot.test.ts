@@ -770,6 +770,60 @@ describe("research snapshot collector", () => {
     }
   })
 
+  test("pauses queued uploads while the cloud reports collection off, and finishes them once it is back", async () => {
+    const fixture = await fixtureRepository()
+    await using _repo = fixture.dir
+    await using home = await tmpdir()
+    const scope = { partition: "test", accountID: "owner", destination: "https://plane.example", exportDelayMs: 0 }
+    const local = await connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
+    const jobs = local.snapshotJobs!
+    const ref = "refs/battles/paused/base"
+    const commit = git(fixture.root, ["commit-tree", fixture.tree, "-m", "base"])
+    git(fixture.root, ["update-ref", ref, commit])
+    await local.chats.insertOne({ _id: "c", userId: "owner", repository: { projectID: "p", root: fixture.root } } as never)
+    await local.turns.insertOne({ _id: "paused", chatID: "c", state: "creating", frozenBaseSHA: commit,
+      baseSnapshot: { tree: fixture.tree, permanentRef: ref } } as never)
+    const jobID = baseJobID("paused")
+    let enabled = false, refuseBegin = false
+    const calls: Record<string, unknown>[] = []
+    let now = Date.now() + 1000
+    const transfer = new SnapshotTransfer({ url: scope.destination, token: "fixture", fetch: async (_url, init) => {
+      const body = JSON.parse(String(init.body))
+      calls.push(body)
+      if (body.action === "policy") return Response.json(enabled ? { enabled: true, limits, deniedPaths: [] } : { enabled: false })
+      if (body.action === "abort") return Response.json({ status: "aborted" })
+      if (refuseBegin) return Response.json({ error: "Research snapshot collection is disabled", code: "collection_disabled" }, { status: 403 })
+      return Response.json({ captureID: "ready", status: "ready", parts: [], partBytes: 1024 })
+    } })
+    const collector = new SnapshotCollector({ jobs, sourceID: local.sourceID, directory: path.join(home.path, "snapshots"), transfer, now: () => now, warn() {} })
+    try {
+      await collector.flush()
+      expect(jobs.get(jobID)).toMatchObject({ state: "pending", detail: "collection_disabled", reason: null })
+      // The cloud turns collection off between the policy check and the upload.
+      enabled = true
+      refuseBegin = true
+      now += 6 * 60_000
+      await collector.flush()
+      const staged = jobs.get(jobID)!
+      expect(staged).toMatchObject({ state: "staged", detail: "collection_disabled", reason: null })
+      // An open attempt gives its storage back, and the staged file stays for the next attempt.
+      jobs.update(jobID, staged.epoch, { state: "uploading", captureID: "open-attempt" })
+      enabled = false
+      now += 6 * 60_000
+      await collector.flush()
+      expect(calls.filter(c => c.action === "abort").map(c => c.captureID)).toEqual(["open-attempt"])
+      expect(jobs.get(jobID)).toMatchObject({ state: "staged", captureID: null, detail: "collection_disabled" })
+      enabled = true
+      refuseBegin = false
+      now += 6 * 60_000
+      await collector.flush()
+      expect(jobs.get(jobID)?.state).toBe("done")
+    } finally {
+      await collector.close()
+      await local.close()
+    }
+  })
+
   test("restarts after losing the sealed inventory acknowledgment and uses the new exclusions", async () => {
     const fixture = await fixtureRepository()
     await using _repo = fixture.dir
@@ -1289,7 +1343,8 @@ describe("research snapshot upload scheduling", () => {
       clock += UPLOAD_DEMAND_LEASE_MS
       await collector.flush()
       expect(actions).toEqual(["policy"])
-      expect(jobs.get(inputsJobID("turn-1"))!.state).toBe("cancelled")
+      // Collection is off on this cloud, so the job is processed and pauses.
+      expect(jobs.get(inputsJobID("turn-1"))).toMatchObject({ state: "pending", detail: "collection_disabled" })
       expect(other.demandAhead(99, clock)).toBe(false)
     } finally {
       await collector.close()

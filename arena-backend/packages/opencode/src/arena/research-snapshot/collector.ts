@@ -327,6 +327,21 @@ export class SnapshotCollector {
     await rm(source, { recursive: true, force: true }).catch(() => undefined)
   }
 
+  /**
+   * The cloud reports collection off, which a bad deploy can do for minutes. Keep the job: a
+   * cancelled base is never collected again, not even by the backfill. Release any open attempt's
+   * storage and look again later. Local expiry ends a job whose collection stays off.
+   */
+  private async pause(job: SnapshotJob) {
+    const released = !job.captureID || await this.options.transfer.abort(job.captureID).then(() => true, (error: unknown) =>
+      error instanceof SnapshotTransferError && [404, 409, 410].includes(error.status))
+    this.options.jobs.update(job.jobID, job.epoch, {
+      ...(released && job.captureID ? { captureID: null, parts: null, ...(job.state === "uploading" ? { state: "staged" } : {}) } : {}),
+      detail: "collection_disabled",
+      nextAttempt: this.now() + POLICY_TTL_MS,
+    })
+  }
+
   private cancel(job: SnapshotJob, reason: string) {
     if (!this.options.jobs.update(job.jobID, job.epoch, {
       state: job.captureID ? "cancelling" : "cancelled",
@@ -387,16 +402,7 @@ export class SnapshotCollector {
       }
       if (job.state === "skipping" && (job.kind !== "base" || job.inventorySha256 || job.reason === "inventory_too_large")) return await this.reportSkip(job)
       const policy = await this.currentPolicy()
-      if (!policy.enabled) {
-        if (this.options.migrationWorkers && job.recovery) return this.cancel(job, "collection_disabled")
-        for (const active of this.options.jobs.active()) {
-          if (this.options.migrationWorkers && active.recovery) continue
-          if (active.partition === this.options.jobs.partition && active.state !== "cancelling") {
-            this.cancel(active, "collection_disabled")
-          }
-        }
-        return
-      }
+      if (!policy.enabled) return await this.pause(job)
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
@@ -1209,7 +1215,7 @@ export class SnapshotCollector {
     if (error.status === 403 && error.code === "collection_disabled") {
       this.policy = { value: { enabled: false }, at: this.now() }
       const current = this.options.jobs.get(job.jobID)
-      if (current?.epoch === job.epoch) this.cancel(current, "collection_disabled")
+      if (current?.epoch === job.epoch) await this.pause(current)
       return
     }
     if (error.status === 409 && (error.code === "base_skipped" || error.code === "capture_skipped")) {

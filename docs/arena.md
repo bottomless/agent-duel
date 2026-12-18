@@ -203,7 +203,11 @@ The control plane holds each battle to one byte budget across all of its capture
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
 skip; it never removes a stored capture to make room.
 
-The local queue belongs to the signed-in account and destination. The daemon forwards capture
+The local queue belongs to the signed-in account and destination. When the control plane reports
+collection off, the desktop pauses each job, releases any open upload attempt, and checks again
+every five minutes. It does not cancel them: one bad deploy can report collection off, and a
+cancelled base is never collected again, not even by the backfill. Local expiry ends jobs whose
+collection stays off. The daemon forwards capture
 requests to `POST /api/research/snapshots`. For a control plane that supports deferred completion,
 the daemon obtains signed URLs and registers the expected multipart checksum while the owner is
 signed in. When an account switch stops the engine, the daemon can finish those exact writes
