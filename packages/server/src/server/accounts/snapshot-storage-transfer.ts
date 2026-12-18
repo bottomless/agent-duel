@@ -156,12 +156,23 @@ function completionLease(receipt: unknown, ownerPresent: () => boolean) {
       renewUntil: z.string().datetime().optional(),
     })
     .parse(receipt);
-  const sampled = performance.now();
-  const serverTime = timing.serverTime && Date.parse(timing.serverTime);
-  const now = serverTime ? () => Math.floor(serverTime + performance.now() - sampled) : Date.now;
+  let sampled = performance.now();
+  let serverTime = timing.serverTime ? Date.parse(timing.serverTime) : undefined;
+  const now = () =>
+    serverTime === undefined ? Date.now() : Math.floor(serverTime + performance.now() - sampled);
+  // A laptop can suspend its monotonic clock during sleep. Re-anchor to the cloud on renewal.
+  function synchronize(time: string) {
+    serverTime = Date.parse(time);
+    sampled = performance.now();
+  }
   // Older clouds supply no lease deadline. Keep their original bounded retry window.
   const deadline = timing.renewUntil ? Date.parse(timing.renewUntil) : Infinity;
-  return { now, deadline, ownerPresent: timing.renewUntil ? ownerPresent : () => true };
+  return {
+    now,
+    synchronize,
+    deadline,
+    ownerPresent: timing.renewUntil ? ownerPresent : () => true,
+  };
 }
 
 async function uploadWithRetries(
@@ -283,28 +294,40 @@ export class SnapshotStorageTransfers {
     request: { partNumber: number; bytes: number },
     publicKey: string,
     privateKey: KeyObject,
-    time: number,
+    lease: ReturnType<typeof completionLease>,
   ) {
-    const message = JSON.stringify([
-      "agent-duel.renew-part.v1",
-      captureID,
-      request.partNumber,
-      time,
-    ]);
-    const answer = await storageFetch(this.execute, origin + "/api/research/snapshots", {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(30_000),
-      headers: { "Content-Type": "application/json", "X-Research-Renewal": "1" },
-      body: JSON.stringify({
-        action: "renewPart",
-        captureID: captureID,
-        partNumber: request.partNumber,
+    const renew = (time: number) => {
+      const message = JSON.stringify([
+        "agent-duel.renew-part.v1",
+        captureID,
+        request.partNumber,
         time,
-        key: publicKey,
-        signature: sign(null, Buffer.from(message), privateKey).toString("base64"),
-      }),
-    });
+      ]);
+      return storageFetch(this.execute, origin + "/api/research/snapshots", {
+        method: "POST",
+        redirect: "error",
+        signal: AbortSignal.timeout(30_000),
+        headers: { "Content-Type": "application/json", "X-Research-Renewal": "1" },
+        body: JSON.stringify({
+          action: "renewPart",
+          captureID: captureID,
+          partNumber: request.partNumber,
+          time,
+          key: publicKey,
+          signature: sign(null, Buffer.from(message), privateKey).toString("base64"),
+        }),
+      });
+    };
+    let answer = await renew(lease.now());
+    if (answer.status === 403) {
+      const clock = z
+        .object({ code: z.literal("renewal_clock_skew"), serverTime: z.string().datetime() })
+        .safeParse(await answer.json().catch(() => null));
+      if (clock.success) {
+        lease.synchronize(clock.data.serverTime);
+        if (lease.now() < lease.deadline) answer = await renew(lease.now());
+      }
+    }
     if (!answer.ok) throw new Error("Cloud refused upload URL renewal");
     const { urls, expiresAt } = signed.parse(await answer.json());
     const target = urls[0];
@@ -408,7 +431,7 @@ export class SnapshotStorageTransfers {
               request,
               publicKey,
               renewal.privateKey,
-              lease.now(),
+              lease,
             ),
           lease,
         );

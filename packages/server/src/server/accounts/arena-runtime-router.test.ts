@@ -75,10 +75,12 @@ function issueRuntimeCapability(): HostedArenaCredentials {
 }
 
 describe("Arena runtime proxy", () => {
-  it.each(["advertised", "unexpected", "fast-clock-outage"])(
+  it.each(["advertised", "unexpected", "fast-clock-outage", "suspended-clock"])(
     "finishes after switching accounts despite storage and renewal failures (%s)",
     async (scenario) => {
       const fast = scenario === "fast-clock-outage";
+      const sleep = scenario === "suspended-clock";
+      const sleepMs = 15 * 60_000;
       const knownExpiry = scenario === "advertised";
       const started = Date.now();
       const clock = vi.spyOn(Date, "now").mockReturnValue(started + (fast ? 3_600_000 : 0));
@@ -123,25 +125,42 @@ describe("Arena runtime proxy", () => {
         }
         storage.push(part);
         if (storage.length === 1) {
-          clock.mockReturnValue(started + (fast ? 3_600_000 : 120_000));
+          if (!fast) clock.mockReturnValue(started + (sleep ? sleepMs : 120_000));
           clearArenaCredentials();
           login("b");
           next = issueRuntimeCapability();
         }
         return new Response(null, { headers: { etag: "stored-" + storage.length } });
       }
+      function renewPart(init?: RequestInit) {
+        calls.push("renewPart");
+        if (fast)
+          expect(Math.abs(JSON.parse(String(init?.body)).time - started)).toBeLessThan(60_000);
+        if (++renewals === 1) {
+          if (sleep) {
+            expect(JSON.parse(String(init?.body)).time).toBeLessThan(started + 60_000);
+            return Response.json(
+              {
+                code: "renewal_clock_skew",
+                serverTime: new Date(started + sleepMs).toISOString(),
+              },
+              { status: 403 },
+            );
+          }
+          return new Response(null, { status: 502 });
+        }
+        if (sleep)
+          expect(Math.abs(JSON.parse(String(init?.body)).time - started - sleepMs)).toBeLessThan(
+            60_000,
+          );
+        expect(new Headers(init?.headers).has("authorization")).toBe(false);
+        return Response.json({
+          urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }],
+        });
+      }
       const execute = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url).startsWith(endpoint)) return storePart(String(url), init);
-        if (new Headers(init?.headers).has("x-research-renewal")) {
-          calls.push("renewPart");
-          if (fast)
-            expect(Math.abs(JSON.parse(String(init?.body)).time - started)).toBeLessThan(60_000);
-          if (++renewals === 1) return new Response(null, { status: 502 });
-          expect(new Headers(init?.headers).has("authorization")).toBe(false);
-          return Response.json({
-            urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }],
-          });
-        }
+        if (new Headers(init?.headers).has("x-research-renewal")) return renewPart(init);
         expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-a");
         const body = JSON.parse(
           init?.body instanceof ArrayBuffer
@@ -160,7 +179,9 @@ describe("Arena runtime proxy", () => {
         }
         if (body.action === "sign")
           return Response.json({
-            ...(knownExpiry || fast ? { expiresAt: new Date(started + 60_000).toISOString() } : {}),
+            ...(knownExpiry || fast || sleep
+              ? { expiresAt: new Date(started + 60_000).toISOString() }
+              : {}),
             urls: [
               { partNumber: 1, bytes: 5, url: endpoint + "/part/1" },
               { partNumber: 2, bytes: 4, url: endpoint + "/part/2" },
@@ -169,10 +190,10 @@ describe("Arena runtime proxy", () => {
         if (body.action === "finishWhenStored")
           return Response.json({
             accepted: true,
-            ...(fast
+            ...(fast || sleep
               ? {
                   serverTime: new Date(started).toISOString(),
-                  renewUntil: new Date(started + 60_000).toISOString(),
+                  renewUntil: new Date(started + (sleep ? 2 * sleepMs : 60_000)).toISOString(),
                 }
               : {}),
           });
