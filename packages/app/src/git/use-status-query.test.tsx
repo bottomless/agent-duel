@@ -195,6 +195,59 @@ describe("following the checkout on the New chat screen", () => {
     await expect(freshRead).resolves.toMatchObject({ currentBranch: "feature" });
   });
 
+  it("shows a branch switch by the next short poll when focus comes back during an older read", async () => {
+    // Like DaemonClient, a request for a checkout joins the one already in flight. The daemon
+    // answers with the checkout as it was when that request started.
+    const answers: Array<() => void> = [];
+    let inFlight: Promise<CheckoutStatusPayload> | null = null;
+    runtime.client = {
+      getCheckoutStatus: () => {
+        if (inFlight) return inFlight;
+        const status = answer();
+        const request = new Promise<CheckoutStatusPayload>((resolve) => {
+          answers.push(() => {
+            inFlight = null;
+            resolve(status);
+          });
+        });
+        inFlight = request;
+        return request;
+      },
+    };
+    const { result } = followCheckout();
+    // Back off to a 16 s gap and leave the next poll running. Without focus the one after it
+    // would be 30 s away.
+    for (const gap of [2_000, 4_000, 8_000, 16_000]) {
+      await act(async () => {
+        answers.shift()?.();
+        await vi.advanceTimersByTimeAsync(gap);
+      });
+    }
+    expect(answers).toHaveLength(1);
+
+    // The branch moves while a poll is running, then the window gets focus. The focus read joins
+    // that poll, so it answers with the old branch.
+    runtime.branch = "feature";
+    await act(async () => {
+      window.dispatchEvent(new Event("focus"));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      answers.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.status?.currentBranch).toBe("main");
+
+    // Focus put the gap back to the short end, so the next poll comes within 4 s and shows it.
+    await wait(4_000);
+    expect(answers).toHaveLength(1);
+    await act(async () => {
+      answers.shift()?.();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(result.current.status?.currentBranch).toBe("feature");
+  });
+
   it("does not poll when it is not following the checkout", async () => {
     renderHook(() => useCheckoutStatusQuery({ serverId: "server", cwd }), { wrapper });
 
