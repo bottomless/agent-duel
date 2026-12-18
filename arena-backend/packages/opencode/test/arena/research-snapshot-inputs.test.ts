@@ -796,11 +796,20 @@ describe("machine record", () => {
     expect(localValue("API_URL", "http://host.docker.internal:4000/v1")).toBe("http://host.docker.internal:4000/v1")
     expect(localValue("DB_HOST", "localhost")).toBe("localhost")
     expect(localValue("DB_ADDR", "127.0.0.1:5432")).toBe("127.0.0.1:5432")
+    // A port number, when the name says it is one.
+    expect(localValue("MONGO_PORT", "27170")).toBe("27170")
+    expect(localValue("PORT", "3000")).toBe("3000")
+    expect(localValue("PORT_HTTP", "8080")).toBe("8080")
+    expect(localValue("mongoPort", "27017")).toBe("27017")
+    expect(localValue("SUPPORT_PIN", "4321")).toBeUndefined()
+    expect(localValue("REPORT_ID", "1234")).toBeUndefined()
+    expect(localValue("MONGO_PORT", "70000")).toBeUndefined()
+    expect(localValue("MONGO_PORT", "secret-27170")).toBeUndefined()
     // Anything else stays on the machine.
     expect(localValue("OPENROUTER_API_KEY", "sk-or-v1-secret")).toBeUndefined()
     expect(localValue("DATABASE_URL", "postgres://user:pass@db.example.com:5432/app")).toBeUndefined()
     expect(localValue("CALLBACK", "https://localhost.evil.example.com/")).toBeUndefined()
-    expect(localValue("PORT", "3000")).toBeUndefined()
+    expect(localValue("TIMEOUT", "3000")).toBeUndefined()
     expect(localValue("EMPTY", "")).toBeUndefined()
   })
 

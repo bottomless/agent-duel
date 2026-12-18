@@ -41,13 +41,20 @@ const SNAPSHOT_LABEL = "agent-duel.research-snapshot"
 /** Copy targets left behind by a crash are removed by a later capture once older than this. */
 const STALE_SNAPSHOT_MS = 60 * 60 * 1000
 
-/** How much one turn may copy, and how long its services may stay paused. */
+/**
+ * How much one turn may copy, and how long its services may stay paused. The bytes are on disk, so
+ * they bound local disk and copy time only: databases reserve space they have not written, which
+ * compresses to almost nothing. The upload is limited by its compressed size, at export.
+ */
 export interface ServiceDataBudget {
   readonly bytes: number
   readonly pauseMs: number
 }
 
-export const DEFAULT_SERVICE_DATA_BUDGET: ServiceDataBudget = { bytes: 1024 * 1024 * 1024, pauseMs: 20_000 }
+export const DEFAULT_SERVICE_DATA_BUDGET: ServiceDataBudget = { bytes: 8 * 1024 * 1024 * 1024, pauseMs: 20_000 }
+
+/** Room kept under the compressed limit for the record and the tar's end. */
+const RECORD_RESERVE_BYTES = 1024 * 1024
 
 export type MountOmission =
   | "outside_project"
@@ -89,6 +96,20 @@ export interface CapturedContainer {
     readonly files: readonly string[]
   }
   readonly mounts: readonly CapturedMount[]
+  /**
+   * The host ports the container published, as Docker bound them. A restore publishes exactly these:
+   * the compose file's own ports can come out differently, since they may read a contestant
+   * worktree's `.env` that the restored project does not have.
+   */
+  readonly ports?: readonly CapturedPort[]
+}
+
+export interface CapturedPort {
+  readonly container: number
+  readonly protocol: "tcp" | "udp" | "sctp"
+  readonly host: number
+  /** The host address it was bound to; absent for every address. */
+  readonly hostIP?: string
 }
 
 export interface ServicesRecord {
@@ -125,6 +146,32 @@ export interface InspectedContainer {
   readonly State?: { readonly Running?: boolean; readonly Paused?: boolean }
   readonly Config?: { readonly Image?: string; readonly Labels?: Record<string, string> | null }
   readonly Mounts?: readonly InspectedMount[] | null
+  readonly NetworkSettings?: {
+    readonly Ports?: Record<string, readonly { readonly HostIp?: string; readonly HostPort?: string }[] | null> | null
+  } | null
+}
+
+/** The container's published ports, once each: Docker lists a port bound on every address for IPv4 and IPv6. */
+export function publishedPorts(item: Pick<InspectedContainer, "NetworkSettings">): CapturedPort[] {
+  const ports = new Map<string, CapturedPort>()
+  for (const [key, bindings] of Object.entries(item.NetworkSettings?.Ports ?? {})) {
+    const match = /^(\d{1,5})\/(tcp|udp|sctp)$/.exec(key)
+    if (!match || !bindings) continue
+    for (const binding of bindings) {
+      const host = Number(binding.HostPort)
+      if (!Number.isInteger(host) || host < 1 || host > 65535) continue
+      const address = binding.HostIp ?? ""
+      const every = address === "" || address === "0.0.0.0" || address === "::"
+      const port: CapturedPort = {
+        container: Number(match[1]),
+        protocol: match[2] as CapturedPort["protocol"],
+        host,
+        ...(every ? {} : { hostIP: address }),
+      }
+      ports.set(`${port.hostIP ?? ""}|${host}|${port.protocol}`, port)
+    }
+  }
+  return [...ports.values()].sort((left, right) => left.host - right.host || left.container - right.container)
 }
 
 interface PlannedMount {
@@ -272,6 +319,7 @@ export async function planServiceData(
         image: item.Config?.Image || item.Image,
         imageID: item.Image,
         compose: { origin, service, directory: relativeWithin(root, directory) ?? "", files: relativeFiles },
+        ports: publishedPorts(item),
       },
       mounts,
       omitted,
@@ -667,10 +715,32 @@ export async function freezeServiceData(input: {
   }
 }
 
+/** Compresses `chunks` into `file` as one zstd frame; rejects with `SnapshotSkip` past `limit` bytes. */
+async function compressFrame(chunks: AsyncIterable<Buffer> | Iterable<Buffer>, file: string, limit: number) {
+  const meter = new Meter(limit)
+  await pipeline(chunks, zstdCompressor(), meter, createWriteStream(file, { mode: 0o600 }))
+  return meter.bytes
+}
+
+async function* volumeEntry(entry: { name: string; file: string; size: number }): AsyncGenerator<Buffer> {
+  yield header({ name: Buffer.from(entry.name), mode: 0o644, size: entry.size, type: "0" })
+  let read = 0
+  for await (const chunk of createReadStream(entry.file)) {
+    read += (chunk as Buffer).length
+    yield chunk as Buffer
+  }
+  if (read !== entry.size) throw new Error("A volume tar changed while it was packaged")
+  yield padding(entry.size)
+}
+
 /**
  * Packages the services' data: a pax tar, zstd compressed, whose first entry is the record and whose
  * other entries are the volume tars it names. A bind mount under a path the control plane denies is
  * left out here, with its tar, and named in the record.
+ *
+ * Each entry is its own zstd frame, so a volume is compressed before the record names it: one that
+ * would take the archive past the services limit is left out as `too_large` and the rest still go.
+ * A zstd reader reads concatenated frames as one stream.
  */
 export async function exportServices(input: {
   readonly source: string
@@ -685,68 +755,95 @@ export async function exportServices(input: {
     throw new SnapshotSkip("services_not_captured", "no services record was written at the freeze")
   const record = JSON.parse(text) as ServicesRecord
   const denied = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths)
-  const files: { name: string; file: string; size: number }[] = []
+  const limit = input.limits.maxServicesBytes ?? input.limits.maxArchiveBytes
+  const partial = `${input.destination}.partial`
+  const frames: string[] = []
+  const meter = new Meter(limit)
   let mounts = 0
   let omitted = 0
-  const containers = await Promise.all(
-    record.containers.map(async (container) => ({
-      ...container,
-      compose: { ...container.compose, files: container.compose.files.filter((file) => !denied(file)) },
-      mounts: await Promise.all(
-        container.mounts.map(async (mount): Promise<CapturedMount> => {
-          if (!mount.archive) {
-            omitted++
-            return mount
-          }
-          if (mount.path && denied(mount.path)) {
-            omitted++
-            const { archive: _archive, bytes: _bytes, ...rest } = mount
-            return { ...rest, omitted: "denied_path" }
-          }
-          const file = path.join(input.source, ...mount.archive.split("/"))
-          const size = await stat(file).then((stats) => stats.size)
-          files.push({ name: mount.archive, file, size })
-          mounts++
-          return mount
-        }),
-      ),
-    })),
-  )
-  const document = { ...record, baseTree: input.baseTree, containers, engine: input.engine }
-  const meter = new Meter(input.limits.maxArchiveBytes)
-  const partial = `${input.destination}.partial`
-  async function* entries(): AsyncGenerator<Buffer> {
-    const meta = Buffer.from(`${JSON.stringify(document)}\n`)
-    yield header({ name: Buffer.from(SERVICES_RECORD_NAME), mode: 0o644, size: meta.length, type: "0" })
-    yield meta
-    yield padding(meta.length)
-    for (const entry of files) {
-      yield header({ name: Buffer.from(entry.name), mode: 0o644, size: entry.size, type: "0" })
-      let read = 0
-      for await (const chunk of createReadStream(entry.file)) {
-        read += (chunk as Buffer).length
-        yield chunk as Buffer
-      }
-      if (read !== entry.size) throw new Error("A volume tar changed while it was packaged")
-      yield padding(entry.size)
-    }
-    yield Buffer.alloc(1024)
-  }
   try {
     await mkdir(path.dirname(input.destination), { recursive: true })
     await rm(partial, { force: true })
-    await pipeline(entries(), zstdCompressor(), meter, createWriteStream(partial, { flags: "wx", mode: 0o600 }))
+    let used = 0
+    const containers: CapturedContainer[] = []
+    for (const container of record.containers) {
+      const kept: CapturedMount[] = []
+      for (const mount of container.mounts) {
+        if (!mount.archive) {
+          omitted++
+          kept.push(mount)
+          continue
+        }
+        const { archive: _archive, bytes: _bytes, ...rest } = mount
+        if (mount.path && denied(mount.path)) {
+          omitted++
+          kept.push({ ...rest, omitted: "denied_path" })
+          continue
+        }
+        const file = path.join(input.source, ...mount.archive.split("/"))
+        const size = await stat(file).then((stats) => stats.size)
+        const frame = `${partial}.${frames.length}`
+        const room = limit - RECORD_RESERVE_BYTES - used
+        const bytes =
+          room > 0
+            ? await compressFrame(volumeEntry({ name: mount.archive, file, size }), frame, room).catch(
+                async (error: unknown) => {
+                  await rm(frame, { force: true })
+                  if (error instanceof SnapshotSkip) return undefined
+                  throw error
+                },
+              )
+            : undefined
+        if (bytes === undefined) {
+          omitted++
+          kept.push({ ...rest, omitted: "too_large" })
+          continue
+        }
+        used += bytes
+        frames.push(frame)
+        mounts++
+        kept.push(mount)
+      }
+      containers.push({
+        ...container,
+        compose: { ...container.compose, files: container.compose.files.filter((file) => !denied(file)) },
+        mounts: kept,
+      })
+    }
+    const document = { ...record, baseTree: input.baseTree, containers, engine: input.engine }
+    const meta = Buffer.from(`${JSON.stringify(document)}\n`)
+    const head = `${partial}.head`
+    const tail = `${partial}.tail`
+    await compressFrame(
+      [
+        header({ name: Buffer.from(SERVICES_RECORD_NAME), mode: 0o644, size: meta.length, type: "0" }),
+        meta,
+        padding(meta.length),
+      ],
+      head,
+      RECORD_RESERVE_BYTES,
+    )
+    await compressFrame([Buffer.alloc(1024)], tail, RECORD_RESERVE_BYTES)
+    // Taken before head and tail join `frames` for cleanup: the generator reads it only once piped.
+    const parts = [head, ...frames, tail]
+    frames.push(head, tail)
+    async function* archive(): AsyncGenerator<Buffer> {
+      for (const file of parts) for await (const chunk of createReadStream(file)) yield chunk as Buffer
+    }
+    await pipeline(archive(), meter, createWriteStream(partial, { flags: "wx", mode: 0o600 }))
     await syncFile(partial)
     await rename(partial, input.destination)
   } catch (error) {
     await rm(partial, { force: true }).catch(() => undefined)
     throw error
+  } finally {
+    await Promise.all(frames.map((frame) => rm(frame, { force: true }).catch(() => undefined)))
   }
   return {
     path: input.destination,
     bytes: meter.bytes,
     sha256: meter.hash.digest("hex"),
     exportMs: Math.round(performance.now() - started),
-    diagnostics: { containers: containers.length, mounts, omitted, pausedMs: record.pausedMs },
+    diagnostics: { containers: record.containers.length, mounts, omitted, pausedMs: record.pausedMs },
   }
 }

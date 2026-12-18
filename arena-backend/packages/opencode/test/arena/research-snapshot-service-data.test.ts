@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
@@ -10,6 +10,7 @@ import {
   exportServices,
   freezeServiceData,
   planServiceData,
+  publishedPorts,
   SERVICES_RECORD_NAME,
   servicesSource,
   type InspectedContainer,
@@ -318,3 +319,94 @@ test.skipIf(!hasImage)(
   },
   120_000,
 )
+
+test("limits the services archive by its compressed size and leaves out only the volumes past it", async () => {
+  const source = await directory()
+  await mkdir(path.join(source, "volumes"))
+  // Reserved database space: large on disk, almost nothing compressed.
+  await writeFile(path.join(source, "volumes", "0.tar"), Buffer.alloc(8 * 1024 * 1024))
+  await writeFile(path.join(source, "volumes", "1.tar"), randomBytes(3 * 1024 * 1024))
+  const small = randomBytes(16 * 1024)
+  await writeFile(path.join(source, "volumes", "2.tar"), small)
+  const mount = (index: number, destination: string) => ({
+    type: "volume" as const,
+    destination,
+    archive: `volumes/${index}.tar`,
+    bytes: 0,
+  })
+  const record: ServicesRecord = {
+    format: "agent-duel-services",
+    formatVersion: 1,
+    capturedAt: "2026-12-18T00:00:00.000Z",
+    pausedMs: 1,
+    containers: [
+      {
+        image: "mongo:7",
+        compose: { origin: "project", service: "db", directory: "", files: ["compose.yml"] },
+        mounts: [mount(0, "/data/db"), mount(1, "/data/big"), mount(2, "/data/configdb")],
+      },
+    ],
+    unsupported: [],
+  }
+  await writeFile(path.join(source, SERVICES_RECORD_NAME), JSON.stringify(record))
+  const staged = path.join(await directory(), "services.tar.zst")
+  const exported = await exportServices({
+    source,
+    baseTree: "0".repeat(40),
+    limits: {
+      maxArchiveBytes: 1024,
+      maxServicesBytes: 3 * 1024 * 1024,
+      maxFiles: 100,
+      maxPatchBytes: 1024,
+      deniedPaths: [],
+    },
+    destination: staged,
+    engine: {},
+  })
+  expect(exported.diagnostics).toMatchObject({ mounts: 2, omitted: 1 })
+  expect(exported.bytes).toBeLessThan(3 * 1024 * 1024)
+
+  const chunks: Buffer[] = []
+  for await (const chunk of zstdChunks(staged)) chunks.push(chunk)
+  const unpacked = path.join(await directory(), "archive")
+  await untar(Buffer.concat(chunks), unpacked)
+  // The record first, then each kept volume once: the control plane's reader rejects anything else.
+  expect((await $`tar -tf ${unpacked}.tar`.text()).trim().split("\n")).toEqual([
+    SERVICES_RECORD_NAME,
+    "volumes/0.tar",
+    "volumes/2.tar",
+  ])
+  const packaged = JSON.parse(await readFile(path.join(unpacked, SERVICES_RECORD_NAME), "utf8")) as ServicesRecord
+  expect(packaged.containers[0]!.mounts.map((item) => item.archive ?? item.omitted)).toEqual([
+    "volumes/0.tar",
+    "too_large",
+    "volumes/2.tar",
+  ])
+  expect((await readFile(path.join(unpacked, "volumes", "0.tar"))).length).toBe(8 * 1024 * 1024)
+  expect(await readFile(path.join(unpacked, "volumes", "2.tar"))).toEqual(small)
+  expect(await Bun.file(path.join(unpacked, "volumes", "1.tar")).exists()).toBe(false)
+})
+
+test("records each published port once, with the address it was bound to", () => {
+  expect(
+    publishedPorts({
+      NetworkSettings: {
+        Ports: {
+          "27017/tcp": [{ HostIp: "127.0.0.1", HostPort: "27170" }],
+          "6379/tcp": [
+            { HostIp: "0.0.0.0", HostPort: "6379" },
+            { HostIp: "::", HostPort: "6379" },
+          ],
+          // Exposed but not published.
+          "8080/tcp": null,
+          "53/udp": [{ HostIp: "", HostPort: "5353" }],
+        },
+      },
+    }),
+  ).toEqual([
+    { container: 53, protocol: "udp", host: 5353 },
+    { container: 6379, protocol: "tcp", host: 6379 },
+    { container: 27017, protocol: "tcp", host: 27170, hostIP: "127.0.0.1" },
+  ])
+  expect(publishedPorts({})).toEqual([])
+})

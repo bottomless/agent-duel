@@ -33,6 +33,8 @@ export const collectionPolicySchema = z.object({
       maxPatchBytes: z.number().int().positive(),
       /** The largest history bundle. The control plane also counts it against the battle's budget. */
       maxRepoBytes: z.number().int().positive().optional(),
+      /** The largest services archive, compressed; `maxArchiveBytes` when absent. */
+      maxServicesBytes: z.number().int().positive().optional(),
     })
     .optional(),
   deniedPaths: z.array(z.string()).optional(),
@@ -50,6 +52,7 @@ export interface EffectiveLimits {
   readonly maxFiles: number
   readonly maxPatchBytes: number
   readonly maxRepoBytes?: number | undefined
+  readonly maxServicesBytes?: number | undefined
   readonly deniedPaths: readonly string[]
 }
 
@@ -156,12 +159,13 @@ export function readSnapshotSettings(file: string) {
 
 export function effectiveLimits(policy: CollectionPolicy, extraDeniedPaths: readonly string[]): EffectiveLimits | undefined {
   if (!policy.enabled || !policy.limits) return undefined
-  const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes } = policy.limits
+  const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes, maxServicesBytes } = policy.limits
   return {
     maxArchiveBytes,
     maxFiles,
     maxPatchBytes,
     ...(maxRepoBytes === undefined ? {} : { maxRepoBytes }),
+    ...(maxServicesBytes === undefined ? {} : { maxServicesBytes }),
     deniedPaths: [...new Set([...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? []), ...extraDeniedPaths])],
   }
 }

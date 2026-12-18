@@ -90,10 +90,17 @@ export function connection(variable: string, value: string): Connection | undefi
 /** A bare address of this machine, such as `localhost` or `127.0.0.1:5432`. */
 const LOCAL_ADDRESS = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal)(?::\d{1,5})?$/i
 const MAX_LOCAL_VALUE = 2048
+const PORT_NUMBER = /^[1-9]\d{0,4}$/
+
+function isPort(variable: string, value: string) {
+  if (!PORT_NUMBER.test(value) || Number(value) > 65535) return false
+  // Word boundaries need the original case for camelCase names, so test both spellings.
+  return /(?:^|_)PORTS?(?:_|$)/i.test(variable) || /(?:[a-z0-9])Ports?(?:[A-Z_]|$)|^ports?(?:[A-Z_]|$)/.test(variable)
+}
 
 /**
- * A dotenv value kept whole because it points at this machine: a URL whose host is local, or a bare
- * local address. It names a service the capture restores, such as a database in Docker, and the
+ * A dotenv value kept whole because it points at this machine: a URL whose host is local, a bare
+ * local address, or a port number in a variable named for a port (`MONGO_PORT=27170`). It names a service the capture restores, such as a database in Docker, and the
  * restored project needs it to reach that service. Credentials inside such a URL are kept: they open
  * only a local development service whose data the capture holds anyway. Every other value stays here.
  */
@@ -101,6 +108,8 @@ export function localValue(variable: string, value: string) {
   const trimmed = value.trim()
   if (!trimmed || trimmed.length > MAX_LOCAL_VALUE || /[\r\n]/.test(trimmed)) return undefined
   if (LOCAL_ADDRESS.test(trimmed)) return trimmed
+  // A port number names where a local service listens, such as compose's host port.
+  if (isPort(variable, trimmed)) return trimmed
   return connection(variable, trimmed)?.local ? trimmed : undefined
 }
 

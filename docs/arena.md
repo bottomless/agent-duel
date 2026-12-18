@@ -112,8 +112,9 @@ for the base and is skipped with it, and a control plane that does not name its 
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
   and language; the names of staged dotenv variables and of the variables contestants' shells
   inherit, with the scheme, locality and port of URL-valued ones; the whole value of a dotenv
-  variable that points at this machine (`localValue`: a URL with a local host, or a bare
-  `localhost:6379`), credentials included, so a restore reaches the services `services` brings
+  variable that points at this machine (`localValue`: a URL with a local host, a bare
+  `localhost:6379`, or a port number in a variable with "port" as a word of its name, such as
+  `MONGO_PORT=27170`), credentials included, so a restore reaches the services `services` brings
   back, and no other value; Git settings
   from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
   containers and service programs already running (`services.ts`), asking only a Docker that is
@@ -127,8 +128,13 @@ for the base and is skipped with it, and a control plane that does not name its 
   and each Git-ignored writable bind mount inside the project is copied into a fresh Docker volume,
   then resume; the copies leave Docker in the background. The copy runs in a container of the
   service's own image with no network, so nothing is pulled. Dependency mounts such as
-  `node_modules`, tracked folders and anything outside the project are named and left out. A
-  service's unsaved memory, such as Redis writes since its last save, is not captured. A desktop
+  `node_modules`, tracked folders and anything outside the project are named and left out. Each
+  container's published host ports are recorded as Docker bound them, because a contestant's
+  container got its port from its worktree's `.env` and the compose file alone gives another. Each
+  volume is compressed on its own, and one that would take the upload past the control plane's
+  services limit is named and left out; the copy's size on disk is no guide, since databases
+  reserve space they have not written. A service's unsaved memory, such as Redis writes since its
+  last save, is not captured. A desktop
   pauses nothing unless the cached policy names the `services` format: the copy holds whatever the
   person's local databases hold, and the control plane turns it on.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
