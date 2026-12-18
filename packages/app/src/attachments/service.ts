@@ -94,6 +94,15 @@ export async function persistAttachmentFromFileUri(input: {
   });
 }
 
+/** An image whose bytes are in the message itself, the chat's history or a battle's run. */
+function isHeldElsewhere(attachment: AttachmentMetadata): boolean {
+  return (
+    attachment.storageType === "inline" ||
+    attachment.storageType === "daemon-history" ||
+    attachment.storageType === "arena-part"
+  );
+}
+
 function dataUrlBase64(url: string): string {
   return url.slice(url.indexOf(",") + 1);
 }
@@ -110,6 +119,24 @@ async function attachmentBase64(
     return dataUrlBase64(await resolveArenaPartImage(attachment));
   }
   return await store.encodeBase64({ attachment });
+}
+
+/**
+ * The image saved in this device's attachment store. A rewind needs it: it removes the message,
+ * and with it the chat history a `daemon-history` image is read from. One already in the store is
+ * returned as it is.
+ */
+export async function storeAttachmentLocally(
+  attachment: AttachmentMetadata,
+): Promise<AttachmentMetadata> {
+  if (!isHeldElsewhere(attachment)) return attachment;
+  const store = await getAttachmentStore();
+  const data = await attachmentBase64(attachment, store);
+  return await persistAttachmentFromDataUrl({
+    dataUrl: `data:${attachment.mimeType};base64,${data}`,
+    mimeType: attachment.mimeType,
+    fileName: attachment.fileName,
+  });
 }
 
 export async function encodeAttachmentsForSend(
@@ -182,12 +209,7 @@ export async function deleteAttachments(
   const store = await getAttachmentStore();
   await Promise.all(
     attachments.map(async (attachment) => {
-      if (
-        attachment.storageType === "inline" ||
-        attachment.storageType === "daemon-history" ||
-        attachment.storageType === "arena-part"
-      )
-        return;
+      if (isHeldElsewhere(attachment)) return;
       try {
         await store.delete({ attachment });
       } catch (error) {

@@ -7,6 +7,7 @@ import type {
 } from "@/attachments/types";
 import { getWorkspaceAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
+import { useRewindComposerRestore } from "@/components/rewind/composer-restore";
 import {
   isWorkspaceAttachment,
   isPullRequestContextAttachment,
@@ -111,6 +112,14 @@ function useWorkspaceAttachmentBinding({
       ),
     [suppressedKeys, workspaceAttachmentKeys, workspaceAttachments],
   );
+
+  // A rewind counts what this composer shows as a draft, not a review it has dismissed.
+  const showWorkspaceAttachments = useRewindComposerRestore()?.showWorkspaceAttachments;
+  useEffect(() => {
+    if (!showWorkspaceAttachments) return;
+    showWorkspaceAttachments(activeWorkspaceAttachments);
+    return () => showWorkspaceAttachments(null);
+  }, [activeWorkspaceAttachments, showWorkspaceAttachments]);
 
   const selectedAttachments = useMemo<ComposerAttachment[]>(
     () =>
