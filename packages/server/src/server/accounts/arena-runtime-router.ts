@@ -18,7 +18,6 @@ import {
   networkUnavailableBody,
 } from "./network-unavailable.js";
 import {
-  assignmentNotFoundBody,
   controlPlaneFailedBody,
   controlPlaneUnreachableBody,
   noteArenaTermsRefusal,
@@ -56,9 +55,6 @@ type Fetch = typeof fetch;
 // The assignment route's error text reaches the user through the engine, and it can name a model.
 // The comparison and metadata routes fail with their status only.
 const assignmentsRoute = "/api/arena/assignments";
-// A reveal for a battle the caller's account has no assignment set for. Twin of `resolveSet` in
-// `arena-backend/packages/arena-service/src/assignments.ts`, which the daemon cannot import.
-const assignmentNotFoundError = "Arena assignment was not found";
 // Routes whose terms refusal is the user's own action, not a contestant or a research upload.
 const userActionRoutes = new Set([
   assignmentsRoute,
@@ -83,8 +79,7 @@ function sendUnavailable(res: express.Response, path: string): void {
  * Settles a control-plane error answer to a user's action. A terms or update refusal is named by
  * its code and passes; a single-agent allowance refusal passes with the daemon's fixed text; a
  * payment refusal carries fixed text and passes; any other assignment error
- * is replaced with fixed, marked text, and its own text goes to the log only. A reveal the account
- * has no assignment for gets its own mark, since a retry cannot succeed. Returns the answer to
+ * is replaced with fixed, marked text, and its own text goes to the log only. Returns the answer to
  * pass on.
  */
 async function settleErrorAnswer(
@@ -97,7 +92,7 @@ async function settleErrorAnswer(
   }
   if (answered.status !== 403 && path !== assignmentsRoute) return answered;
   const body = await answered.text().catch(() => "");
-  const code = answered.status === 403 ? readField(body, "code") : undefined;
+  const code = answered.status === 403 ? readCode(body) : undefined;
   // The control plane's coded refusals of the caller say what to do, and name no model: they
   // pass in their own words (the update refusal carries the download link).
   if (code === "terms_acceptance_required" || code === "app_update_required") {
@@ -122,18 +117,14 @@ async function settleErrorAnswer(
     { path, status: answered.status, body: body.slice(0, 500) },
     "Arena control plane refused an assignment",
   );
-  // The text alone: a 404 from a host that does not serve the route blames no account.
-  if (answered.status === 404 && readField(body, "error") === assignmentNotFoundError) {
-    return Response.json(assignmentNotFoundBody, { status: answered.status });
-  }
   return Response.json(controlPlaneFailedBody, { status: answered.status });
 }
 
-function readField(body: string, field: "code" | "error"): unknown {
+function readCode(body: string): unknown {
   try {
     const payload: unknown = JSON.parse(body);
-    return typeof payload === "object" && payload !== null
-      ? Reflect.get(payload, field)
+    return typeof payload === "object" && payload !== null && "code" in payload
+      ? payload.code
       : undefined;
   } catch {
     return undefined;

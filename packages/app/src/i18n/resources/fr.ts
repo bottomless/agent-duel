@@ -142,8 +142,8 @@ export const fr: TranslationResources = {
     requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
     serverUnreachable:
       "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
-    assignmentNotFound:
-      "Cette bataille n’est pas sur le compte avec lequel vous êtes connecté. Si vous l’avez lancée depuis un autre compte, connectez-vous avec celui-ci pour voter ou l’abandonner.",
+    battleOtherAccount:
+      "Cette bataille a été lancée depuis un autre compte. Connectez-vous avec ce compte pour la poursuivre.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",

@@ -96,19 +96,19 @@ describe("neutralBattleActionError", () => {
     );
   });
 
-  it("says the battle is on another account in the window's language, without Try again", async () => {
-    const notFound = daemonError(
-      "This battle isn't on the account you're signed in with. If you started it from another account, sign in with that one to vote on it or discard it.",
-      "arena_assignment_not_found",
+  it("says another account started the battle in the window's language", async () => {
+    const refused = daemonError(
+      "This battle was started from another account. Sign in with that account to continue it.",
+      "arena_battle_other_account",
       "arena.turn.vote.request",
     );
     await i18n.changeLanguage("fr");
     try {
-      const shown = neutralBattleActionError(notFound) as Error & { code?: unknown };
+      const shown = neutralBattleActionError(refused) as Error & { code?: unknown };
       expect({ message: shown.message, code: shown.code }).toEqual({
         message:
-          "Cette bataille n’est pas sur le compte avec lequel vous êtes connecté. Si vous l’avez lancée depuis un autre compte, connectez-vous avec celui-ci pour voter ou l’abandonner.",
-        code: "arena_assignment_not_found",
+          "Cette bataille a été lancée depuis un autre compte. Connectez-vous avec ce compte pour la poursuivre.",
+        code: "arena_battle_other_account",
       });
     } finally {
       await i18n.changeLanguage("en");

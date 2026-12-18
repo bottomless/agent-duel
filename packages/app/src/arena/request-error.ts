@@ -1,9 +1,11 @@
 import {
-  ARENA_ASSIGNMENT_NOT_FOUND_CODE,
   ARENA_CONTROL_PLANE_FAILED_CODE,
   CONTROL_PLANE_UNREACHABLE_CODE,
 } from "@getpaseo/protocol/accounts/schemas";
 import { i18n } from "@/i18n/i18next";
+
+// The engine refuses a battle another account started before it asks the control plane anything.
+const BATTLE_OTHER_ACCOUNT_CODE = "arena_battle_other_account";
 
 /** The error a failed battle start shows: a control-plane failure says the battle did not start. */
 export function neutralBattleStartError(error: unknown): unknown {
@@ -36,8 +38,8 @@ class ArenaRequestError extends Error {
  * contestant pool check names an unavailable model), so the daemon already swapped it for fixed
  * text and logged the original. A request whose assignment request got no answer says to check the
  * network, which a bare "Try again" does not hint at, since every retry fails the same way until
- * it is back. A battle another account started says to sign in with that account, since a retry
- * on this one cannot succeed. Every other error says what to do (terms, a trunk conflict, a chat that is too large,
+ * it is back. A battle another account started says to sign in with that account, since no retry
+ * on this one can succeed. Every other error says what to do (terms, a trunk conflict, a chat that is too large,
  * a missing key, an expired session) and keeps its words, without the request details the client
  * appends for logs.
  */
@@ -50,8 +52,8 @@ function neutralArenaRequestError(error: unknown, failedText: string): unknown {
   if (code === CONTROL_PLANE_UNREACHABLE_CODE) {
     return new ArenaRequestError(i18n.t("arena.serverUnreachable"), code, error);
   }
-  if (code === ARENA_ASSIGNMENT_NOT_FOUND_CODE) {
-    return new ArenaRequestError(i18n.t("arena.assignmentNotFound"), code, error);
+  if (code === BATTLE_OTHER_ACCOUNT_CODE) {
+    return new ArenaRequestError(i18n.t("arena.battleOtherAccount"), code, error);
   }
   const userMessage =
     "userMessage" in error && typeof error.userMessage === "string" ? error.userMessage : null;

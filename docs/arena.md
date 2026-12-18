@@ -2309,7 +2309,8 @@ read again without the vote token. An invalidated request cannot decide the next
 Save the new epoch with the local unlock so recovery can repeat a lost invalidation safely.
 
 On startup, check even ballots with no pending choice. An older engine could exit between the
-remote decision and the first local write. Reopen voting only when the control plane confirms
+remote decision and the first local write. Skip a battle another account started: only that account
+can check it ([Accounts](accounts.md)). Reopen voting only when the control plane confirms
 the pair is undecided. A recorded Discard can resume cleanup without contacting it. Offer
 Retry resolution until the chat releases the turn, including when the turn already reads
 `discarded`. Another turn can own the checkout after release.

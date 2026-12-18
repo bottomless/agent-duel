@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
 import { resolveAssignments } from "@/arena/assignment-client"
+import { arenaCredentials, setArenaCredentials } from "@/arena/credentials"
 import { connectLocalStore } from "@/arena/local-store"
 import { registry, setStoreForTest } from "@/arena/runtime"
 import { tmpdir } from "../fixture/fixture"
@@ -1031,3 +1032,80 @@ test("restart after invalidation but before saving its epoch resumes the same ba
   expect((await b.send("vote", { vote: "b" })).ok).toBe(true)
   expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("b")
 }, 45_000)
+
+// Switching accounts restarts the engine with the new account. The control plane keys a battle's
+// pair by the account that drew it: another account's resolve or invalidate finds nothing, and its
+// create draws a new pair of its own.
+function signInAs(account: string) {
+  const inner = globalThis.fetch
+  const saved = arenaCredentials()
+  if (saved?.mode !== "hosted") throw new Error("Hosted test credentials are missing")
+  setArenaCredentials({ ...saved, researchAccountID: account })
+  const requests: string[] = []
+  const drawn = new Map<string, readonly [string, string]>()
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+    if (url.pathname.startsWith("/api/openrouter/")) {
+      requests.push("contestant")
+      return Response.json({ error: { message: "Arena assignment is invalid" } }, { status: 403 })
+    }
+    if (url.pathname !== "/api/arena/assignments") return inner(input, init)
+    const body = JSON.parse(String(init?.body)) as { action: string; scopeID: string }
+    requests.push(body.action)
+    if (body.action !== "create") return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+    const pair = drawn.get(body.scopeID) ?? ([`${account}-a`, `${account}-b`] as const)
+    drawn.set(body.scopeID, pair)
+    return Response.json({ assignments: pair.map((assignmentID) => ({ assignmentID })), decided: false })
+  }) as typeof fetch
+  return {
+    requests,
+    [Symbol.dispose]() {
+      globalThis.fetch = inner
+      setArenaCredentials(saved)
+    },
+  }
+}
+
+for (const inFlight of [false, true]) {
+  test(`another account leaves a battle untouched for the account that started it (${inFlight ? "vote in flight" : "open ballot"})`, async () => {
+    await using b = await battle()
+    await waitForTurn(b.store, b.id, "awaiting_vote")
+    if (inFlight) {
+      await b.store.updateTurn(b.id, { pendingChoice: { vote: "a", verify: true } })
+      await resolveAssignments("battle", b.id, "select:a")
+    }
+    const decision = (turn: Awaited<ReturnType<typeof b.store.turn>>) => ({
+      state: turn?.state,
+      pendingChoice: turn?.pendingChoice,
+      decisionEpoch: turn?.decisionEpoch,
+      resolution: turn?.resolution,
+    })
+    const before = decision(await b.store.turn(b.id))
+    {
+      using other = signInAs("other-account")
+      await b.reopen()
+      // An open ballot has no saved choice to retry, so only a pending one offers that.
+      const actions: ReadonlyArray<readonly [string, object]> = [
+        ["vote", { vote: "b" }],
+        ["reply", { prompt: "Keep going", target: "a" }],
+        ["retry", {}],
+        ["stop-resolution", { resolution: "discard", revision: 0 }],
+        ...(inFlight ? ([["retry-resolution", {}]] as const) : []),
+      ]
+      const refusal = async (response: Response) => ({
+        status: response.status,
+        code: ((await response.json()) as { data?: { code?: string } }).data?.code,
+      })
+      const refused = { status: 400, code: "arena_battle_other_account" }
+      for (const [action, body] of actions) {
+        expect({ action, ...(await refusal(await b.send(action, body))) }).toEqual({ action, ...refused })
+      }
+      expect(await refusal(await b.archive())).toEqual(refused)
+      expect(other.requests).toEqual([])
+      expect(decision(await b.store.turn(b.id))).toEqual(before)
+    }
+    await b.reopen()
+    if (!inFlight) expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+    expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+  }, 45_000)
+}

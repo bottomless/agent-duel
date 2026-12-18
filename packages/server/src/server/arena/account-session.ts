@@ -5,8 +5,6 @@ import {
   ACCOUNT_TERMS_REQUIRED_MESSAGE,
   APP_UPDATE_REQUIRED_CODE,
   APP_UPDATE_REQUIRED_MESSAGE,
-  ARENA_ASSIGNMENT_NOT_FOUND_CODE,
-  ARENA_ASSIGNMENT_NOT_FOUND_MESSAGE,
   ARENA_CONTROL_PLANE_FAILED_CODE,
   ARENA_CONTROL_PLANE_FAILED_MESSAGE,
   CONTROL_PLANE_UNREACHABLE_CODE,
@@ -17,7 +15,6 @@ import { arenaSessionRefusals, isArenaSessionRejected } from "../accounts/creden
 import {
   arenaTermsRefusals,
   arenaUpdateRefusals,
-  isAssignmentNotFound,
   isControlPlaneFailure,
   isControlPlaneUnreachable,
 } from "../accounts/control-plane-outcomes.js";
@@ -84,20 +81,6 @@ export class ArenaControlPlaneUnreachableError extends Error {
   }
 }
 
-/**
- * This battle action failed because the control plane has no assignment for the battle on the
- * signed-in account (`assignmentNotFoundBody`): another account started it, so a retry fails the
- * same way.
- */
-export class ArenaAssignmentNotFoundError extends Error {
-  readonly code = ARENA_ASSIGNMENT_NOT_FOUND_CODE;
-
-  constructor(cause: unknown) {
-    super(ARENA_ASSIGNMENT_NOT_FOUND_MESSAGE, { cause });
-    this.name = "ArenaAssignmentNotFoundError";
-  }
-}
-
 /** Arena failures that the app receives in these words and by code, without the generic prefix. */
 export function isArenaAccountError(error: unknown): error is Error & { readonly code: string } {
   return (
@@ -105,8 +88,7 @@ export function isArenaAccountError(error: unknown): error is Error & { readonly
     error instanceof ArenaTermsRequiredError ||
     error instanceof ArenaUpdateRequiredError ||
     error instanceof ArenaControlPlaneError ||
-    error instanceof ArenaControlPlaneUnreachableError ||
-    error instanceof ArenaAssignmentNotFoundError
+    error instanceof ArenaControlPlaneUnreachableError
   );
 }
 
@@ -162,7 +144,6 @@ export async function runWithArenaAccountSession(
     // Only this request's own failed answer, which carries the failure mark in its text.
     if (isControlPlaneFailure(error)) throw new ArenaControlPlaneError(error);
     if (isControlPlaneUnreachable(error)) throw new ArenaControlPlaneUnreachableError(error);
-    if (isAssignmentNotFound(error)) throw new ArenaAssignmentNotFoundError(error);
     throw error;
   }
 }

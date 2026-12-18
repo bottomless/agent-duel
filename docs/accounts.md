@@ -257,6 +257,14 @@ remembers a few, and forgets them when the account changes. A signed-out session
 again, though it still verifies locally and another tab may still present it: the control plane has
 revoked it. Ordinary non-Arena agents are not restarted.
 
+A battle records the account that drew its pair (`TurnDocument.userId`). The control plane keys
+the pair by that account, so another account cannot decide, verify or continue it, and its
+verification would draw a stray pair under the new account. After a switch the engine refuses a
+vote, reply, Retry, discard or archive on another account's battle before it sends anything
+(`arena_battle_other_account`, worded by the app), and startup leaves its ballot unchecked. The
+battle waits unchanged until that account signs in again. Battles recorded before the field have no
+owner and are not refused.
+
 Contestant inference requires both a scope ID and an assignment ID owned by the authenticated user
 and still unresolved. The server selects the model and provider from that assignment and stops
 authorizing it after resolution without deleting its permanent identity
@@ -386,11 +394,8 @@ a mark. The request whose own error has that mark fails with `arena_control_plan
 failure elsewhere at the same time does not change it. An assignment request that got no answer at
 all (`controlPlaneGaveNoAnswer`) carries its own mark instead and fails with
 `control_plane_unreachable`, so a battle start or a follow-up says to check the connection or VPN.
-The control plane keys a battle's assignments by the account that started it, so a vote or discard
-from another account gets a 404 `Arena assignment was not found`. That answer carries its own mark
-and fails with `arena_assignment_not_found`, which says to sign in with the account that started
-the battle, because a retry on this account fails the same way. The comparison and metadata routes
-fail with their status only. Every other refusal reaches the app in its own words.
+The comparison and metadata routes fail with their status only. Every other refusal reaches the app
+in its own words.
 
 When the session check itself gets no answer (a 5xx, a timeout), neither side signs out: the
 daemon answers a contestant's 401 as "Waiting for network" and checks again after a backoff

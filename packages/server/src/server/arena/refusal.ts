@@ -11,6 +11,7 @@ const ARENA_REFUSAL_CODES = new Set([
   "battle_follow_up_limit",
   "battle_follow_up_both_limit",
   "arena_steer_delivered",
+  "arena_battle_other_account",
 ]);
 
 /** A terminal engine error response, or a failure preparing the request before dispatch. */

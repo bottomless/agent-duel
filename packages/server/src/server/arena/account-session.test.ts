@@ -19,7 +19,6 @@ import {
   ArenaTermsRequiredError,
   ArenaUpdateRequiredError,
   arenaRequestSettled,
-  isArenaAccountError,
   runWithArenaAccountSession,
 } from "./account-session.js";
 
@@ -130,24 +129,6 @@ describe("runWithArenaAccountSession", () => {
         "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
       cause: engine,
     });
-  });
-
-  it("says a vote's battle is on another account when the control plane has no assignment for it", async () => {
-    signIn("account-session-token");
-    const text =
-      "This battle isn't on the account you're signed in with. If you started it from another account, sign in with that one to vote on it or discard it.";
-    // The engine words the failed reveal with the answer's text, which the proxy marked.
-    const engine = new Error(`${text} [arena_assignment_not_found]`);
-    const failed = await runWithArenaAccountSession("arena.turn.vote.request", async () => {
-      throw engine;
-    }).catch((error: unknown) => error);
-    expect(failed).toMatchObject({
-      code: "arena_assignment_not_found",
-      message: text,
-      cause: engine,
-    });
-    // In its own words and code, not "Request failed:" with `handler_error` (`rpcFailure`).
-    expect(isArenaAccountError(failed)).toBe(true);
   });
 
   it("names a refused build in the control plane's words, with the download link", async () => {

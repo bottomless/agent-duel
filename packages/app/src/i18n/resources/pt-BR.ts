@@ -141,8 +141,8 @@ export const ptBR: TranslationResources = {
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:
       "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
-    assignmentNotFound:
-      "Esta batalha não está na conta com que você entrou. Se você a iniciou em outra conta, entre com essa conta para votar nela ou descartá-la.",
+    battleOtherAccount:
+      "Esta batalha foi iniciada em outra conta. Entre com essa conta para continuá-la.",
     trunkUnavailable: "Trunk indisponível",
     fewerFiles: "Mostrar menos arquivos",
     working: "trabalhando",
