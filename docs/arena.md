@@ -975,15 +975,17 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
-contestant host. Fetch still works. A contestant that tries to push its
-committed tip to a single branch defaults to **Choose & push** when voting opens. The button menu
-shows the destination and lets you choose that contestant locally instead. To keep the vote blind,
-Arena offers only branches already in your checkout or named in your prompt. A contestant-created
-name can identify the model. Repeated pushes to the same branch use the last attempted commit. With a custom push refspec, use an explicit destination such as
-`git push origin HEAD:topic` to offer it at the vote. Choosing it applies the winner locally,
-then pushes that exact commit from the developer checkout. A changed tip or origin, or a remote
-rejection, leaves the winner available locally. A vote without a push request, a tie, or an early
-pick keeps changes local. The guard covers the configured `origin` only.
+contestant host. Fetch still works. Both vote buttons stay neutral. Once the vote is recorded
+and the winner is applied locally, a dialog appears if that contestant tried to push its
+committed tip to one or more named branches. The dialog lists each eligible git push command in request order with its resolved destinations.
+Run the listed actions together or cancel. Cancel dismisses the dialog and preserves the vote. A multi-branch push is atomic so a rejection
+on one branch leaves the others untouched. A supported `gh pr create` attempt appears after the pushes when its head is one of the requested destinations.
+Only publication from the developer checkout can push the verified winning SHA. A failed push
+leaves the commit local. A PR failure after a successful push can be retried without pushing again.
+
+Contestant shells refuse GitHub CLI pull-request creation during a battle. A contestant that only attempted a push proposes only that push. A PR attempt alone, a dry run,
+a losing contestant’s push, a tie, or an early pick does not open the dialog. The origin and CLI
+guards cover normal Git workflows; contestant processes still have network access.
 
 Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing

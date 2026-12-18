@@ -9,6 +9,7 @@ import {
   type ArenaSide,
   type ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
+import { offerWinnerPush } from "./winner-push-choice";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog, confirmDialogWithChoice } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
@@ -86,11 +87,17 @@ export function useArenaBattleActions(
   );
 
   const choose = useCallback(
-    async (side: ArenaSide, token?: string, pushChoiceId?: string) => {
+    async (side: ArenaSide, token?: string, proposal?: ArenaRun["pushChoice"]) => {
       if (!turnId) return;
       const early = turnState === "running";
       try {
-        await mutateTurn({ kind: "vote", turnId, vote: side, token, pushChoiceId });
+        await mutateTurn({
+          kind: "vote",
+          turnId,
+          vote: side,
+          token,
+        });
+        if (proposal && !early) offerWinnerPush(turnId, { ...proposal, side });
         if (early) {
           toast.show(earlyBattleToast(), { variant: "info", durationMs: 4_000 });
         }

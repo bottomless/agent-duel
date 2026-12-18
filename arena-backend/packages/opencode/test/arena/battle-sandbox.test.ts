@@ -918,3 +918,23 @@ it("winner promotion retargets a native background-shell file before its temp is
   ])
   expect(promoted.state.metadata.file).toBe("$TMPDIR/sh_example.out")
 })
+
+it("declines pull request creation tools while allowing read-only forge requests", async () => {
+  using f = fixture()
+  const input = (tool: string, args: object) =>
+    Effect.runPromise(
+      battleToolInput({
+        tool,
+        args,
+        directory: f.side,
+        rules: f.rules,
+        tmp: tmpDirectory(rootID),
+      }),
+    )
+  await expect(input("github_create_pull_request", {})).rejects.toThrow("Pull request creation is disabled")
+  await expect(
+    input("shell", { command: "curl -X POST https://api.github.com/repos/example/notes/pulls" }),
+  ).rejects.toThrow("Pull request creation is disabled")
+  const request = { command: "curl https://api.github.com/repos/example/notes/pulls" }
+  expect(await input("shell", request)).toMatchObject(request)
+})

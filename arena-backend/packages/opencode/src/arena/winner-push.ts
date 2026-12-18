@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 import { createHash, randomUUID } from "node:crypto"
 import { copyFile, mkdtemp, open, writeFile, realpath, rm } from "node:fs/promises"
 import path from "node:path"
@@ -8,10 +10,13 @@ import { Git } from "@/git"
 import { ShellSelect } from "@opencode/core/shell/select"
 import { buildWindowsGitLauncher } from "./engine-runtime/windows-git-launcher"
 import bashInit from "./engine-runtime/git-bash-env.txt"
+import ghScript from "./engine-runtime/contestant-gh.txt"
 import script from "./engine-runtime/contestant-git.txt"
 
-export type PushProposal = { id: string; branch: string; commit: string; origin: string }
-export type PushOutcome = { branch: string; state: "published" | "failed" }
+export type PushAction = { args: string[]; branches: string[] }
+export type RequestedPr = { head: string; base?: string; draft?: boolean; title?: string; body?: string }
+export type PushProposal = { id: string; branch: string; branches?: string[]; commit: string; origin: string; actions?: PushAction[]; pullRequest?: RequestedPr }
+export type PushOutcome = { branch: string; branches?: string[]; state: "published" | "failed"; pullRequestUrl?: string }
 
 // The shim belongs to the engine. Only the receipt lives in a contestant-writable directory.
 declare const ARENA_BUNDLED_GIT_LAUNCHER: string
@@ -25,9 +30,12 @@ async function installShim() {
     } else {
       await buildWindowsGitLauncher(exe)
     }
+    await copyFile(exe, path.join(bin, "gh.exe"))
+    await writeFile(path.join(bin, "contestant-gh.sh"), ghScript)
     await writeFile(path.join(bin, "contestant-git.sh"), script)
     await writeFile(path.join(bin, "bash-env"), bashInit)
   } else {
+    await writeFile(path.join(bin, "gh"), ghScript, { mode: 0o700 })
     await writeFile(path.join(bin, "git"), script, { mode: 0o700 })
   }
   return bin
@@ -61,6 +69,7 @@ export async function contestantGitEnvironment(tmp: string, worktree: string, en
     PATH: [bin, basePath].join(path.delimiter),
     ...(bash ? { ARENA_GIT_BASH: bash, BASH_ENV: startup, ARENA_USER_BASH_ENV: inheritedStartup ?? "" } : {}),
     ARENA_REAL_GIT: shellPath(git),
+    ARENA_REAL_GH: shellPath(Bun.which(windows ? "gh.exe" : "gh", { PATH: basePath }) ?? ""),
     ARENA_PUSH_RECEIPT: shellPath(path.join(tmp, "origin-pushes")),
     ARENA_PUSH_WORKTREE: shellPath(await realpath(worktree).catch(() => worktree)),
   }
@@ -71,11 +80,70 @@ export const originTarget = Effect.fn("Arena.originTarget")(function* (cwd: stri
   const result = yield* git.run(["remote", "get-url", "--push", "--all", "origin"], { cwd })
   const url = result.text().trim()
   if (result.exitCode !== 0 || !url || /[\r\n]/.test(url)) return
-  return { fingerprint: createHash("sha256").update(url).digest("hex") }
+  const slug =
+    /^(?:git@github\.com:|ssh:\/\/git@github\.com\/|https:\/\/github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i.exec(
+      url,
+    )
+  return {
+    github: slug ? { owner: slug[1], repo: slug[2] } : undefined,
+    fingerprint: createHash("sha256").update(url).digest("hex"),
+  }
+})
+
+// Read only regular bounded receipts from this contestant. Never run a recorded command.
+async function readReceipt(filePath: string, limit: number) {
+  const file = await open(filePath, constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW).catch(() => undefined)
+  if (!file) return ""
+  try {
+    if (!(await file.stat()).isFile()) return ""
+    const buffer = Buffer.alloc(limit)
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
+    return bytesRead < limit ? buffer.toString("utf8", 0, bytesRead) : ""
+  } finally {
+    await file.close()
+  }
+}
+
+export const requestedWinnerPr = Effect.fn("Arena.requestedWinnerPr")(function* (cwd: string, tmp: string, proposal: PushProposal) {
+  const receipt = yield* Effect.promise(() => readReceipt(path.join(tmp, "origin-pushes.pr"), 65536).catch(() => ""))
+  if (!receipt.endsWith("\0")) return
+  const [tip, branch, repoOverride, ...argv] = receipt.slice(0, -1).split("\0")
+  if (tip !== proposal.commit) return
+  const target = yield* originTarget(cwd)
+  if (!target?.github || target.fingerprint !== proposal.origin) return
+  const slug = target.github.owner + "/" + target.github.repo
+  let repo = repoOverride
+  const pr: RequestedPr = { head: branch }
+  const command: string[] = []
+  for (let i = 0; i < argv.length; i++) {
+    const [flag, ...inline] = argv[i].split("=")
+    const value = () => inline.length ? inline.join("=") : argv[++i]
+    switch (flag) {
+      case "pr": case "create": command.push(flag); break
+      case "-R": case "--repo": repo = value(); break
+      case "-H": case "--head": pr.head = value(); break
+      case "-B": case "--base": pr.base = value(); break
+      case "-t": case "--title": pr.title = value(); break
+      case "-b": case "--body": pr.body = value(); break
+      case "-d": case "--draft": pr.draft = true; break
+      case "--fill": break
+      default: return
+    }
+    if (i >= argv.length) return
+  }
+  if (command.join(" ") !== "pr create" || (repo && repo.toLowerCase() !== slug.toLowerCase())) return
+  if (!(proposal.branches ?? [proposal.branch]).includes(pr.head)) return
+  const git = yield* Git.Service
+  if (pr.base === undefined) {
+    const base = yield* git.run(["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"], { cwd })
+    if (base.exitCode === 0) pr.base = base.text().trim().replace(/^refs\/remotes\/origin\//, "")
+  }
+  if (pr.base !== undefined && (pr.base === pr.head || (yield* git.run(["check-ref-format", "refs/heads/" + pr.base], { cwd })).exitCode !== 0)) return
+  return pr
 })
 
 export function clearPushReceipt(tmp: string) {
-  return rm(path.join(tmp, "origin-pushes"), { force: true })
+  return Promise.all(["origin-pushes", "origin-pushes.pr"].map(file => rm(path.join(tmp, file), { force: true })))
 }
 
 export const readPushProposal = Effect.fn("Arena.readPushProposal")(function* (
@@ -83,49 +151,34 @@ export const readPushProposal = Effect.fn("Arena.readPushProposal")(function* (
   worktree: string,
   head: string,
 ) {
-  const contents = yield* Effect.tryPromise(async () => {
-    const file = await open(
-      path.join(tmp, "origin-pushes"),
-      constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW,
-    ).catch(() => undefined)
-    if (!file) return ""
-    try {
-      if (!(await file.stat()).isFile()) return ""
-      const buffer = Buffer.alloc(8192)
-      const { bytesRead } = await file.read(buffer, 0, buffer.length, 0)
-      return bytesRead < buffer.length ? buffer.toString("utf8", 0, bytesRead) : ""
-    } finally {
-      await file.close()
-    }
-  }).pipe(Effect.orElseSucceed(() => ""))
-  const attempts = contents.trimEnd().split("\n")
-  const last = attempts.at(-1)?.match(/^([0-9a-f]{40}|[0-9a-f]{64}) ([^ ]+)$/)
-  if (!last || last[1] !== head) return null
-  const [, commit, branch] = last
-  // A later commit may supersede an earlier one on the same destination. Multiple
-  // destinations do not describe one publication the voter can authorize.
-  if (!attempts.every((line) => line.slice(line.indexOf(" ") + 1) === branch)) return null
+  const contents = yield* Effect.promise(() => readReceipt(path.join(tmp, "origin-pushes"), 8192).catch(() => ""))
+  // Retried pushes to one destination supersede the previous tip. Only the winning
+  // commit can be sent, even if an earlier version was intended for another branch.
+  const latest = new Map<string, string>()
+  const requests: { tip: string; action: PushAction }[] = []
+  for (const line of contents.trimEnd().split("\n")) {
+    const [resolved, command, ...args] = line.split("\t")
+    const [tip, ...branches] = resolved.split(" ")
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(tip) || !branches.length || branches.some(name => !name)) return null
+    if (command !== undefined && command !== "push") return null
+    // Older receipts held one resolved destination per line.
+    const action = { args: command ? args : ["origin", ...branches.map(name => `HEAD:refs/heads/${name}`)], branches }
+    requests.push({ tip, action })
+    for (const name of branches) latest.set(name, tip)
+  }
+  const actions = requests
+    .filter(({ tip, action }) => tip === head && action.branches.every(name => latest.get(name) === head))
+    .map(({ action }) => action)
+  const branches = [...new Set(actions.flatMap(action => action.branches))]
+  const branch = branches[0]
+  if (!branch) return null
   const git = yield* Git.Service
-  if ((yield* git.run(["check-ref-format", `refs/heads/${branch}`], { cwd: worktree })).exitCode !== 0) return null
+  for (const name of branches) {
+    if ((yield* git.run(["check-ref-format", `refs/heads/${name}`], { cwd: worktree })).exitCode !== 0) return null
+  }
   const origin = yield* git.run(["config", "--get", "arena.originPushFingerprint"], { cwd: worktree })
   const fingerprint = origin.text().trim()
-  return /^[0-9a-f]{64}$/.test(fingerprint) ? { id: randomUUID(), branch, commit, origin: fingerprint } : null
-})
-
-/** Only display destinations the voter already knows. A new, contestant-named branch can
- * disclose the contestant's identity before the vote. */
-export const knownPushDestination = Effect.fn("Arena.knownPushDestination")(function* (
-  cwd: string,
-  prompt: string,
-  branch: string,
-) {
-  const names = new Set([branch, `origin/${branch}`, `refs/heads/${branch}`])
-  if (prompt.split(/[\s`'":,;()]+/).some((word) => names.has(word.replace(/[.!?]$/, "")))) return true
-  const git = yield* Git.Service
-  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
-    if ((yield* git.run(["show-ref", "--verify", "--quiet", ref], { cwd })).exitCode === 0) return true
-  }
-  return false
+  return /^[0-9a-f]{64}$/.test(fingerprint) ? { id: randomUUID(), actions, branch, ...(branches.length > 1 ? { branches } : {}), commit: head, origin: fingerprint } : null
 })
 
 export const publishWinner = Effect.fn("Arena.publishWinner")(function* (
@@ -133,7 +186,9 @@ export const publishWinner = Effect.fn("Arena.publishWinner")(function* (
   proposal: PushProposal,
   appliedHead: string,
 ) {
-  const failed: PushOutcome = { branch: proposal.branch, state: "failed" }
+  const destination = { branch: proposal.branch, ...(proposal.branches ? { branches: proposal.branches } : {}) }
+  const branches = proposal.branches ?? [proposal.branch]
+  const failed: PushOutcome = { ...destination, state: "failed" }
   if (proposal.commit !== appliedHead) return failed
   const git = yield* Git.Service
   const target = yield* originTarget(cwd)
@@ -147,14 +202,96 @@ export const publishWinner = Effect.fn("Arena.publishWinner")(function* (
       "-c",
       "remote.origin.mirror=false",
       "push",
+      ...(branches.length > 1 ? ["--atomic"] : []),
       "--no-force",
       "--no-follow-tags",
       "--recurse-submodules=no",
       "--",
       "origin",
-      `${proposal.commit}:refs/heads/${proposal.branch}`,
+      ...branches.map(branch => `${proposal.commit}:refs/heads/${branch}`),
     ],
     { cwd, env: { GIT_TERMINAL_PROMPT: "0" } },
   )
-  return pushed.exitCode === 0 ? { branch: proposal.branch, state: "published" as const } : failed
+  return pushed.exitCode === 0 ? { ...destination, state: "published" as const } : failed
 })
+
+const runCli = promisify(execFile)
+
+/** PR creation never pushes. Resolve the base on GitHub and check the published head again on retry. */
+export const createWinnerPullRequest = Effect.fn("Arena.createWinnerPullRequest")(function* (
+  cwd: string,
+  proposal: PushProposal,
+) {
+  const target = yield* originTarget(cwd)
+  if (!target?.github || target.fingerprint !== proposal.origin) {
+    return yield* Effect.fail(new Error("The published origin has changed."))
+  }
+  const pr = proposal.pullRequest
+  if (!pr) return yield* Effect.fail(new Error("No pull request was requested."))
+  const { owner, repo } = target.github
+  const git = yield* Git.Service
+  const title = (yield* git.run(["show", "-s", "--format=%s", proposal.commit], { cwd })).text().trim()
+  return yield* Effect.tryPromise({
+    try: async () => {
+      const api = async (...args: string[]) =>
+        (
+          await runCli("gh", ["api", "--hostname", "github.com", ...args], {
+            cwd,
+            timeout: 15000,
+            windowsHide: true,
+            env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+          })
+        ).stdout.trim()
+      return await getOrCreatePublishedPr({ owner, repo, branch: pr.head, commit: proposal.commit, title: pr.title ?? title, base: pr.base, draft: pr.draft, body: pr.body }, api)
+    },
+    catch: (error) =>
+      new Error(
+        `Branch pushed. Could not open the pull request. ${error instanceof Error && "code" in error ? (error.code === "ENOENT" ? "Install the GitHub CLI to continue." : "Check GitHub CLI access and try again.") : String(error)}`,
+      ),
+  })
+})
+
+export async function getOrCreatePublishedPr(
+  {
+    owner,
+    repo,
+    branch,
+    commit,
+    title, base: requestedBase, draft, body,
+  }: { owner: string; repo: string; branch: string; commit: string; title: string; base?: string; draft?: boolean; body?: string },
+  api: (...args: string[]) => Promise<string>,
+) {
+  const endpoint = `repos/${owner}/${repo}`
+  const base = requestedBase ?? await api(endpoint, "--jq", ".default_branch")
+  if (base === branch) throw new Error("The published branch is the repository’s default branch.")
+  const sha = await api(`${endpoint}/branches/${encodeURIComponent(branch)}`, "--jq", ".commit.sha")
+  if (sha !== commit) throw new Error("The published branch has changed.")
+  const pulls = endpoint + "/pulls"
+  const find = () =>
+    api(pulls, "--method", "GET", "-f", `head=${owner}:${branch}`, "-f", `base=${base}`, "--jq", ".[0].number // empty")
+  let number = await find()
+  if (!number) {
+    try {
+      number = await api(
+        pulls,
+        "--method",
+        "POST",
+        "-f",
+        `head=${branch}`,
+        "-f",
+        `base=${base}`,
+        "-f",
+        `title=${title || branch}`,
+        ...(body === undefined ? [] : ["-f", `body=${body}`]),
+        ...(draft ? ["-F", "draft=true"] : []),
+        "--jq",
+        ".number",
+      )
+    } catch (error) {
+      number = await find()
+      if (!number) throw error
+    }
+  }
+  if (!/^[1-9]\d*$/.test(number)) throw new Error("GitHub returned an invalid pull request number.")
+  return `https://github.com/${owner}/${repo}/pull/${number}`
+}

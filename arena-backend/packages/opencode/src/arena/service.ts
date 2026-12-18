@@ -61,7 +61,8 @@ import { InstanceStore } from "@/project/instance-store"
 import { Git } from "@/git"
 import {
   clearPushReceipt,
-  knownPushDestination,
+  requestedWinnerPr,
+  createWinnerPullRequest,
   publishWinner,
   readPushProposal,
   type PushProposal,
@@ -441,7 +442,9 @@ class ArenaLowDiskSpaceError extends Error {
   readonly code = LOW_DISK_CODE
 
   constructor(volume: string) {
-    super(`The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`)
+    super(
+      `The ${volume} drive needs at least ${ArenaDiskSpace.criticalFreeMiB} MiB free to start a battle. Free some space and try again.`,
+    )
   }
 }
 
@@ -1277,7 +1280,12 @@ type SideRuntime = {
  * A no-op unless this engine collects snapshots, and never a reason for a prompt to fail.
  */
 function recordSideInputs(
-  side: { readonly rootSessionID: string; readonly turnID: string; readonly side: "a" | "b"; readonly worktree: string },
+  side: {
+    readonly rootSessionID: string
+    readonly turnID: string
+    readonly side: "a" | "b"
+    readonly worktree: string
+  },
   prompt: { readonly parts: readonly unknown[]; readonly readable: readonly string[] } | undefined,
 ) {
   try {
@@ -5400,14 +5408,14 @@ export const layer: Layer.Layer<
         const attempt = yield* withGit(
           readPushProposal(ArenaContestant.tmpDirectory(run.sessionID), run.worktree.directory, result.rawHead),
         )
-        const pushProposal =
-          attempt && (yield* withGit(knownPushDestination(chat.repository.root, turn.userPrompt, attempt.branch)))
-            ? attempt
-            : null
+        const pullRequest = attempt ? yield* withGit(requestedWinnerPr(chat.repository.root, ArenaContestant.tmpDirectory(run.sessionID), attempt)) : undefined
         yield* promise(() =>
           store.updateRun(run.runID, {
             rawHead: result.rawHead,
-            pushProposal,
+            pushProposal: attempt && {
+              ...attempt,
+              pullRequest,
+            },
             ...(result.branch ? { finalBranch: result.branch } : {}),
             branchChanged,
             refChanges,
@@ -8209,11 +8217,11 @@ export const layer: Layer.Layer<
           const differing = yield* restore
           if (differing.length > 0) {
             const paths = differing.slice(0, 20).join(", ")
-            yield* Effect.fail(new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`))
+            yield* Effect.fail(
+              new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`),
+            )
           }
-        }).pipe(
-          Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })),
-        )
+        }).pipe(Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })))
         restoring = false
         if (input.claim.rollback) yield* promise(() => store.clearComparison(turn._id, input.claim.comparisonID))
         return yield* Effect.forEach(sides, ({ run, reset }) =>
@@ -8229,7 +8237,12 @@ export const layer: Layer.Layer<
               if (input.claim.rollback) {
                 yield* promise(input.claim.rollback)
               } else {
-                const restored = yield* promise(() => store.restoreRunningReplySides(turn, sides.map(({ run }) => run)))
+                const restored = yield* promise(() =>
+                  store.restoreRunningReplySides(
+                    turn,
+                    sides.map(({ run }) => run),
+                  ),
+                )
                 // The other side may have tried to finalize while ours was still claimed.
                 if (restored?.finalizedSides?.length === 2) yield* finalizeReadyTurn(store, restored, canonical)
               }
@@ -10472,11 +10485,13 @@ export const layer: Layer.Layer<
           // should find nothing to do; it also copies `origin`. A failure here only costs the
           // send a full mirror.
           const mirrorWarmHost = (slot: WarmWorktreeRecord) =>
-            withGit(mirrorCanonicalRefs({
-              canonical: chat.repository.root,
-              host: hostRepoPath(slot.directory),
-              worktree: slot.directory,
-            })).pipe(
+            withGit(
+              mirrorCanonicalRefs({
+                canonical: chat.repository.root,
+                host: hostRepoPath(slot.directory),
+                worktree: slot.directory,
+              }),
+            ).pipe(
               preparationPhase("mirror-refs", { chatID: chat._id, turnID, side: slot.side }),
               Effect.as({ ...slot, refsMirrored: true }),
               Effect.catchCause((cause) =>
@@ -13086,7 +13101,7 @@ export const layer: Layer.Layer<
       let push = turn.gitApplication?.push
       if (turn.requestedPush && !push) {
         const proposal = turn.requestedPush
-        const failed = { branch: proposal.branch, state: "failed" as const }
+        const failed = { branch: proposal.branch, ...(proposal.branches ? { branches: proposal.branches } : {}), state: "failed" as const }
         const claimed = yield* promise(() => store.claimWinnerPush(turn._id))
         push =
           claimed && winner.pushProposal?.id === proposal.id
@@ -13188,9 +13203,55 @@ export const layer: Layer.Layer<
       })
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (turn.resolution && pushChoiceId && turn.state === "complete") {
+        const applied = turn.gitApplication
+        if (
+          turn.resolution.kind !== "vote" ||
+          selected === "tie" ||
+          turn.vote !== selected ||
+          turn.appliedSide !== selected ||
+          applied?.state !== "applied" ||
+          !turn.resultingCanonicalSHA
+        ) {
+          return yield* Effect.fail(new Error("This winner is unavailable for publication."))
+        }
+        const winner = yield* promise(() => store.run(turn.runIDs[selected]))
+        const proposal = winner?.pushProposal
+        if (proposal?.id !== pushChoiceId) return yield* Effect.fail(new Error("The push destination has changed."))
+        const chat = yield* promise(() => store.chat(turn.chatID))
+        if (!chat) return yield* Effect.fail(new Error("Battle workspace unavailable."))
+        const canonicalHead = turn.resultingCanonicalSHA
+        yield* withRepositoryMutation(
+          chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+          Effect.gen(function* () {
+            const current = (yield* promise(() => store.turn(id)))?.gitApplication
+            if (current?.state !== "applied") return yield* Effect.fail(new Error("The winner is no longer applied."))
+            let push = current.push
+            if (!push) {
+              if (!(yield* promise(() => store.claimCompletedWinnerPush(id)))) {
+                return yield* Effect.fail(
+                  new Error("The push was already started. Check the remote branch before retrying."),
+                )
+              }
+              push = yield* withGit(publishWinner(chat.repository.root, proposal, canonicalHead)).pipe(
+                Effect.timeout("60 seconds"),
+                Effect.catchCause(() => Effect.succeed({ branch: proposal.branch, ...(proposal.branches ? { branches: proposal.branches } : {}), state: "failed" as const })),
+              )
+              const published = { ...current, push }
+              yield* promise(() => store.updateTurn(id, { gitApplication: published }))
+            }
+            if (proposal.pullRequest && push.state === "published" && !push.pullRequestUrl) {
+              const pullRequestUrl = yield* withGit(createWinnerPullRequest(chat.repository.root, proposal))
+              const published = { ...current, push: { ...push, pullRequestUrl } }
+              yield* promise(() => store.updateTurn(id, { gitApplication: published }))
+            }
+          }),
+        )
+        return yield* respond(store, turn.chatID)
+      }
       if (turn.resolution) return yield* respond(store, turn.chatID)
-      if (pushChoiceId !== undefined && (selected === "tie" || acceptFailed || turn.state !== "awaiting_vote")) {
-        return yield* Effect.fail(new Error("Choose a finished contestant to publish its commit."))
+      if (pushChoiceId !== undefined) {
+        return yield* Effect.fail(new Error("Record the vote before publishing the winner."))
       }
       if (turn.state === "running") {
         // A Retry from another window can reopen the side between the press and this request.
@@ -13262,21 +13323,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error("Arena can only choose a result that finished"))
       }
       const resolved = voteResolution(selected)
-      const proposal = runs.find((run) => run.side === selected)?.pushProposal
-      if (pushChoiceId !== undefined && (!proposal || proposal.id !== pushChoiceId)) {
-        return yield* Effect.fail(new Error("This push choice has changed. Refresh the battle before choosing."))
-      }
-      return yield* promote(
-        store,
-        turn,
-        resolved.appliedSide,
-        resolved,
-        selected,
-        false,
-        votingParticipantID,
-        castVote,
-        pushChoiceId ? (proposal ?? undefined) : undefined,
-      )
+      return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID, castVote)
     })
 
     const recordReview = Effect.fn("Arena.recordReview")(function* (

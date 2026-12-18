@@ -63,10 +63,10 @@ import {
 import {
   clearPushReceipt,
   contestantGitEnvironment,
-  knownPushDestination,
   originTarget,
   publishWinner,
   readPushProposal,
+  requestedWinnerPr,
 } from "../../src/arena/winner-push"
 import { decideRef, type BranchAction } from "../../src/arena/branch-review"
 import { prepareEvidence } from "../../src/arena/comparison-evidence"
@@ -3133,8 +3133,21 @@ describe("ArenaGit", () => {
       const nested = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, { ...process.env, ...env }))
       expect(nested.ARENA_REAL_GIT).toBe(env.ARENA_REAL_GIT)
       expect(nested.PATH).toBe(env.PATH)
-      expect(yield* knownPushDestination(canonical, "Push to origin/new-work.", "new-work")).toBe(true)
-      expect(yield* knownPushDestination(canonical, "Fix the tests", "codex/new-work")).toBe(false)
+      for (const args of [
+        ["pr", "create"],
+        ["--repo", "example/notes", "pr", "create"],
+        ["api", "-X", "POST", "repos/example/notes/pulls"],
+      ]) {
+        const refused = yield* Effect.promise(() =>
+          $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'gh "$@"'} sh ${args}`
+            .env({ ...process.env, ...env })
+            .cwd(worktree)
+            .quiet()
+            .nothrow(),
+        )
+        expect(refused.exitCode).toBe(1)
+        expect(refused.stderr.toString()).toContain("Pull request creation is disabled during a battle")
+      }
       const push = (args: string[]) =>
         Effect.promise(() =>
           $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'git push "$@"'} sh ${args}`
@@ -3146,7 +3159,7 @@ describe("ArenaGit", () => {
       for (const args of [
         ["--force", "origin", "HEAD:fixture"],
         ["--dry-run", "origin", "HEAD:fixture"],
-        ["origin", "HEAD:fixture", "HEAD:other"],
+        ["origin", "HEAD:fixture", ":other"],
         ["origin", ":fixture"],
         ["origin", "HEAD:refs/tags/test"],
       ]) {
@@ -3214,8 +3227,43 @@ describe("ArenaGit", () => {
       yield* Effect.promise(() => $`git push origin ${newer + ":refs/heads/fixture"}`.cwd(canonical).quiet())
       expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("failed")
       expect((yield* fixtureTip()).stdout.toString().trim()).toBe(newer)
+      yield* push(["--atomic", "origin", "HEAD:fixture", "HEAD:another"])
       yield* push(["origin", "HEAD:another"])
-      expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
+      const batch = yield* readPushProposal(tmp, worktree, tip)
+      expect(batch?.branches).toEqual(["fixture", "another"])
+      expect(batch?.actions).toEqual([
+        { args: ["origin", "HEAD:fixture"], branches: ["fixture"] },
+        { args: ["--atomic", "origin", "HEAD:fixture", "HEAD:another"], branches: ["fixture", "another"] },
+        { args: ["origin", "HEAD:another"], branches: ["another"] },
+      ])
+      expect((yield* publishWinner(canonical, batch!, tip)).state).toBe("failed")
+      const another = yield* Effect.promise(() => $`git show-ref --verify --quiet refs/heads/another`.cwd(remote).nothrow().quiet())
+      expect(another.exitCode).not.toBe(0)
+      yield* Effect.promise(() => clearPushReceipt(tmp))
+      yield* push(["origin", "HEAD:docs/notes"])
+      yield* push(["origin", "HEAD:release/notes"])
+      const valid = yield* readPushProposal(tmp, worktree, tip)
+      expect((yield* publishWinner(canonical, valid!, tip))).toMatchObject({ state: "published", branches: ["docs/notes", "release/notes"] })
+      for (const ref of ["docs/notes", "release/notes"]) {
+        expect((yield* Effect.promise(() => $`git rev-parse ${ref}`.cwd(remote).quiet().text())).trim()).toBe(tip)
+      }
+      // Being able to open a PR must never add it to a push-only request.
+      yield* Effect.promise(() => $`git remote set-url origin https://github.com/example/notes.git`.cwd(canonical).quiet())
+      const ghOrigin = yield* originTarget(canonical)
+      const recorded = { ...valid!, origin: ghOrigin!.fingerprint }
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toBeUndefined()
+      const pr = (args: string[]) => Effect.promise(() =>
+        $`${env.ARENA_GIT_BASH ?? "sh"} -c ${'gh "$@"'} sh ${args}`.env({ ...process.env, ...env, GH_REPO: "", GH_HOST: "github.com" }).cwd(worktree).quiet().nothrow(),
+      )
+      const args = ["pr", "create", "--head", "release/notes", "--base", "staging", "--draft", "--title", "Notes", "--body", "First line\nSecond line"]
+      expect((yield* pr(args)).exitCode).toBe(1)
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toEqual({
+        head: "release/notes", base: "staging", draft: true, title: "Notes", body: "First line\nSecond line",
+      })
+      expect(yield* requestedWinnerPr(canonical, tmp, { ...recorded, commit: "stale" })).toBeUndefined()
+      yield* pr(["-R", "other/repo", ...args])
+      expect(yield* requestedWinnerPr(canonical, tmp, recorded)).toBeUndefined()
+
     }),
   )
 

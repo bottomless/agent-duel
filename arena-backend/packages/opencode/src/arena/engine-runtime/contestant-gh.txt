@@ -1,0 +1,65 @@
+#!/bin/sh
+# Executed only in contestant shells. Keep the original argv intact for read commands.
+deny() {
+  echo 'Pull request creation is disabled during a battle. Do not retry this request. The user can confirm a pull request for the winning push after voting.' >&2
+  exit 1
+}
+record_pr() {
+  [ -n "$ARENA_PUSH_RECEIPT" ] || return
+  [ "$("$ARENA_REAL_GIT" rev-parse --show-toplevel 2>/dev/null)" -ef "$ARENA_PUSH_WORKTREE" ] || return
+  [ "${GH_HOST:-github.com}" = github.com ] || return
+  tip=$("$ARENA_REAL_GIT" rev-parse --verify HEAD) || return
+  branch=$("$ARENA_REAL_GIT" symbolic-ref --quiet --short HEAD) || branch=
+  file=$(mktemp "${ARENA_PUSH_RECEIPT}.pr.XXXXXX") || return
+  printf '%s\0' "$tip" "$branch" "${GH_REPO:-}" "$@" > "$file" && mv -f "$file" "${ARENA_PUSH_RECEIPT}.pr"
+}
+check() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -R|--repo|--hostname) shift; [ "$#" -gt 0 ] && shift ;;
+      -*) shift ;;
+      *) break ;;
+    esac
+  done
+  case "$1" in
+    pr)
+      shift
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -R|--repo) shift; [ "$#" -gt 0 ] && shift ;;
+          -*) shift ;;
+          create) return 2 ;;
+          *) break ;;
+        esac
+      done ;;
+    api)
+      shift
+      pulls=false; graphql=false; write=false; method=; opaque=false
+      for arg do
+        case "$arg" in
+          */pulls|*/pulls/|*/pulls\?*) pulls=true ;;
+          graphql|*/graphql) graphql=true ;;
+          *createPullRequest*) mutation=true ;;
+          --input|--input=*) opaque=true; write=true ;;
+          query=@*) opaque=true ;;
+          -[fF]*|--field*|--raw-field*|--input*) write=true ;;
+        esac
+      done
+      while [ "$#" -gt 0 ]; do
+        case "$1" in
+          -X|--method) shift; method=$1 ;;
+          -X*) method=${1#-X} ;;
+          --method=*) method=${1#--method=} ;;
+        esac
+        [ "$#" -gt 0 ] && shift
+      done
+      case "$method" in [Pp][Oo][Ss][Tt]) write=true ;; '') ;; *) write=false ;; esac
+      if "$pulls" && "$write"; then deny; fi
+      if "$graphql" && { [ "${mutation:-false}" = true ] || "$opaque"; }; then deny; fi ;;
+  esac
+}
+mutation=false
+check "$@"
+if [ "$?" = 2 ]; then record_pr "$@"; deny; fi
+if [ -z "$ARENA_REAL_GH" ]; then echo 'GitHub CLI is not installed.' >&2; exit 127; fi
+exec "$ARENA_REAL_GH" "$@"

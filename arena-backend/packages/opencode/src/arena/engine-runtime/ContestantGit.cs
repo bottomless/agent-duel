@@ -12,10 +12,11 @@ internal static class ContestantGit
         int end = command.StartsWith("\"") ? command.IndexOf('"', 1) + 1 : command.IndexOfAny(new[] { ' ', '\t' });
         string tail = end < 0 ? "" : command.Substring(end).TrimStart(' ', '\t');
         string program = Environment.GetEnvironmentVariable("ARENA_REAL_GIT");
-        if (args.Length > 0 && args[0] == "push")
+        bool github = String.Equals(Path.GetFileNameWithoutExtension(typeof(ContestantGit).Assembly.Location), "gh", StringComparison.OrdinalIgnoreCase);
+        if (github || (args.Length > 0 && args[0] == "push"))
         {
             program = Environment.GetEnvironmentVariable("ARENA_GIT_BASH");
-            string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "contestant-git.sh").Replace('\\', '/');
+            string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, github ? "contestant-gh.sh" : "contestant-git.sh").Replace('\\', '/');
             // The recorder is a POSIX script. Do not source the contestant's Bash startup file a second time.
             tail = "--posix \"" + script + "\" " + tail;
         }

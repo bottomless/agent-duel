@@ -1,3 +1,4 @@
+import { openExternalUrl } from "@/utils/open-external-url";
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import { arenaSubscription, showRetriedSummary } from "./stream-subscription";
@@ -8,13 +9,14 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { GitBranch, GitCompareArrows, Info } from "lucide-react-native";
+import { GitPullRequest, GitBranch, GitCompareArrows, Info } from "lucide-react-native";
 import type {
   ArenaComparisonDiff,
   ArenaHistoryItem,
   ArenaRun,
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
+import { ExpandableBadge } from "@/components/message";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -224,19 +226,42 @@ function RevealedIdentity({
   );
 }
 
-function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
+export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
   const { t } = useTranslation();
   const push = item.gitApplication?.push;
+  const prUrl = push?.pullRequestUrl;
+  const viewPr = useCallback(() => {
+    if (prUrl) void openExternalUrl(prUrl);
+  }, [prUrl]);
   if (!push) return null;
   const failed = push.state === "failed";
   return (
-    <Text
-      accessibilityLiveRegion="polite"
-      testID={`arena-push-result-${item.id}`}
-      style={failed ? styles.conflictBadge : styles.mutedBadge}
-    >
-      {t(failed ? "arena.winnerPushFailed" : "arena.winnerPublished", { branch: push.branch })}
-    </Text>
+    <View accessibilityLiveRegion="polite" testID={`arena-push-result-${item.id}`}>
+      {(push.branches ?? [push.branch]).map((branch) => (
+        <ExpandableBadge
+          key={branch}
+          label={t(failed ? "arena.pushFailedAction" : "arena.pushedCommitAction")}
+          secondaryLabel={`origin/${branch}`}
+          icon={GitBranch}
+          isError={failed}
+          isExpanded={false}
+          disableOuterSpacing
+          compactLabel
+          flushRow
+        />
+      ))}
+      {prUrl && (
+        <ExpandableBadge
+          label={t("arena.viewWinnerPr")}
+          icon={GitPullRequest}
+          isExpanded={false}
+          onToggle={viewPr}
+          disableOuterSpacing
+          compactLabel
+          flushRow
+        />
+      )}
+    </View>
   );
 }
 
@@ -914,7 +939,7 @@ function DecidedBattleSummary({
     <View style={styles.keptNotice} testID={`arena-summary-${item.id}`}>
       {keptModel(item) ? null : <ArenaUnkeptLine agentId={agentId} item={item} />}
       {keptModel(item) && !answered ? <ArenaEmptyKeptLine agentId={agentId} item={item} /> : null}
-      <WinnerPushResult item={item} />
+      {!answered && <WinnerPushResult item={item} />}
       <CollapsedGitConflicts serverId={serverId} workspaceId={workspaceId} item={item} />
     </View>
   );

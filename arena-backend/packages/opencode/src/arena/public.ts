@@ -106,7 +106,7 @@ export type PublicRun = {
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   readonly finalCommit?: string
-  readonly pushChoice?: { branch: string; id: string }
+  readonly pushChoice?: { actions?: { args: string[]; branches: string[] }[]; branch: string; branches?: string[]; id: string; pullRequest?: { head: string; base?: string; draft?: boolean } }
   readonly finalTree?: string
   readonly permanentRef?: string
   readonly selectable: boolean
@@ -535,7 +535,15 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
         ...(run.pushProposal && run.runState === "complete"
-          ? { pushChoice: { branch: run.pushProposal.branch, id: run.pushProposal.id } }
+          ? {
+              pushChoice: {
+                branch: run.pushProposal.branch,
+                branches: run.pushProposal.branches,
+                actions: run.pushProposal.actions,
+                id: run.pushProposal.id,
+                pullRequest: run.pushProposal.pullRequest && { head: run.pushProposal.pullRequest.head, base: run.pushProposal.pullRequest.base, draft: run.pushProposal.pullRequest.draft },
+              },
+            }
           : {}),
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),

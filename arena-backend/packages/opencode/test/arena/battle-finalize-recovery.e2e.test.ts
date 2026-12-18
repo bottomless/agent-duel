@@ -323,7 +323,7 @@ describe("Arena real battle finalize recovery", () => {
   }
 
   for (const outcome of ["published", "rejected", "interrupted"] as const) {
-    test(`winner publication through the vote: ${outcome}`, async () => {
+    test(`winner publication after the vote: ${outcome}`, async () => {
       const { directory, request, waitFor, canonicalHead, remote, runtime } = await startBattle("publish")
       const ready = await waitFor((s) => s.turn?.state === "awaiting_vote", "vote with push choice")
       const turnID = ready.turn!.id
@@ -338,43 +338,36 @@ describe("Arena real battle finalize recovery", () => {
         await $`git push origin ${remoteBefore + ":refs/heads/main"}`.cwd(directory).quiet()
       }
       const store = await runtime.store()
-      const claim = store.claimWinnerPush.bind(store)
-      if (outcome === "interrupted") {
-        store.claimWinnerPush = async (id) => {
-          expect(await claim(id)).toBe(true)
-          throw new Error("test interruption after the durable push claim")
-        }
-      }
       const headers = { "x-opencode-directory": directory }
-      try {
-        const voted = await request(`/arena/turns/${turnID}/vote`, {
+      const vote = async (body: object) => {
+        const response = await request(`/arena/turns/${turnID}/vote`, {
           method: "POST",
           headers,
-          body: JSON.stringify({ vote: "a", pushChoiceId: winner.pushChoice!.id }),
+          body: JSON.stringify(body),
         })
-        expect(voted.status).toBe(200)
-        await voted.text()
-        if (outcome === "interrupted") {
-          await waitFor((s) => s.turn?.state === "canonicalization_failed", "interrupted publication")
-          store.claimWinnerPush = claim
-          const retry = await request(`/arena/turns/${turnID}/retry-resolution`, {
-            method: "POST",
-            headers,
-            body: "{}",
-          })
-          expect(retry.status).toBe(200)
-          await retry.text()
-        }
-        await waitFor((s) => !s.chat.activeTurnID, "completed vote")
-        expect((await store.turn(turnID))?.gitApplication?.push).toEqual({
-          state: outcome === "published" ? "published" : "failed",
-          branch: "main",
-        })
-        expect(await head(directory)).toBe(expected)
-        expect(await head(remote)).toBe(outcome === "published" ? expected : remoteBefore)
-      } finally {
-        store.claimWinnerPush = claim
+        await response.text()
+        return response.status
       }
+      const publish = { vote: "a", pushChoiceId: winner.pushChoice!.id }
+      expect(await vote(publish)).not.toBe(200)
+      expect(await vote({ vote: "a" })).toBe(200)
+      await waitFor((s) => !s.chat.activeTurnID, "completed vote")
+      expect(await head(remote)).toBe(remoteBefore)
+      expect(await vote({ ...publish, vote: "b" })).not.toBe(200)
+      if (outcome === "interrupted") {
+        expect(await store.claimCompletedWinnerPush(turnID)).toBe(true)
+        expect(await vote(publish)).not.toBe(200)
+        expect(await head(remote)).toBe(remoteBefore)
+        return
+      }
+      expect(await vote(publish)).toBe(200)
+      expect(await vote(publish)).toBe(200)
+      expect((await store.turn(turnID))?.gitApplication?.push).toEqual({
+        state: outcome === "published" ? "published" : "failed",
+        branch: "main",
+      })
+      expect(await head(directory)).toBe(expected)
+      expect(await head(remote)).toBe(outcome === "published" ? expected : remoteBefore)
     }, 60_000)
   }
 

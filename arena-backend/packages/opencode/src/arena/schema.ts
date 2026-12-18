@@ -173,7 +173,14 @@ export const ReviewAnswer = Schema.Struct({
 })
 
 const GitApplication = Schema.Struct({
-  push: Schema.optional(Schema.Struct({ branch: Schema.String, state: Schema.Literals(["published", "failed"]) })),
+  push: Schema.optional(
+    Schema.Struct({
+      branch: Schema.String,
+      branches: Schema.optional(Schema.Array(Schema.String)),
+      state: Schema.Literals(["published", "failed"]),
+      pullRequestUrl: Schema.optional(Schema.String),
+    }),
+  ),
   // `review` is the one state that reports work not yet done: the promotion stopped before
   // writing anything, and `review.items` are the questions it needs answered first.
   state: Schema.Literals(["pending", "applied", "blocked", "failed", "conflicted", "manual", "review", "discarded"]),
@@ -300,7 +307,9 @@ const PublicRun = Schema.Struct({
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),
-  pushChoice: Schema.optional(Schema.Struct({ branch: Schema.String, id: Schema.String })),
+  pushChoice: Schema.optional(
+    Schema.Struct({ actions: Schema.optional(Schema.Array(Schema.Struct({ args: Schema.Array(Schema.String), branches: Schema.Array(Schema.String) }))), branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)), id: Schema.String, pullRequest: Schema.optional(Schema.Struct({ head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean) })) }),
+  ),
   finalTree: Schema.optional(Schema.String),
   permanentRef: Schema.optional(Schema.String),
   selectable: Schema.Boolean,

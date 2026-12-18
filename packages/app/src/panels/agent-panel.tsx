@@ -172,7 +172,8 @@ import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
 import { useArenaBattleActions } from "@/arena/use-battle-actions";
 import { showsArenaDecisionBar } from "@/arena/decision-state";
-import { ArenaBattleSummary } from "@/arena/battle-summary";
+import { ArenaRow } from "@/agent-stream/arena-row-layout";
+import { ArenaBattleSummary, WinnerPushResult } from "@/arena/battle-summary";
 import { ArenaBattleResult, ArenaTurnHead } from "@/arena/turn-head";
 import { arenaTurnHeads } from "@/arena/turn-heads";
 import { useArenaShownBattle } from "@/arena/shown-battle";
@@ -2050,7 +2051,7 @@ function ArenaAgentStream({
     return index >= 0 && !rows.slice(index + 1).some((row) => row.kind === "user_message");
   }, [forkBoundaryAfterItemId, shownStream]);
   const ruledRowIds = useRuledRows(battleHistory, presentedStream, shownStream);
-  const { turnHeads, turnFooterEnds, answeredTurnIds, userRowIds } = useTurnHeads(
+  const { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows, userRowIds } = useTurnHeads(
     agent.id,
     battleHistory,
     arenaSession.data?.singleAgentTurns,
@@ -2072,6 +2073,13 @@ function ArenaAgentStream({
   const arenaAfterItems = useMemo(() => {
     const anchors: (string | null)[] = JSON.parse(summaryAnchorKey);
     const groups = new Map<string, React.ReactNode[]>();
+    for (const [anchor, item] of publishedRows) {
+      groups.set(anchor, [
+        <ArenaRow answer key={item.id + "-publication"}>
+          <WinnerPushResult item={item} />
+        </ArenaRow>,
+      ]);
+    }
     for (const [index, historyItem] of summaryPlacement.inline.entries()) {
       const anchor = anchors[index];
       if (!anchor) continue;
@@ -2094,7 +2102,15 @@ function ArenaAgentStream({
         <View key={`arena-summaries-${anchor}`}>{nodes}</View>,
       ]),
     );
-  }, [agent.id, answeredTurnIds, serverId, summaryAnchorKey, summaryPlacement.inline, workspaceId]);
+  }, [
+    agent.id,
+    answeredTurnIds,
+    publishedRows,
+    serverId,
+    summaryAnchorKey,
+    summaryPlacement.inline,
+    workspaceId,
+  ]);
 
   // The active battle owns setup progress and the contestant panes in the stream. It reads the
   // transcripts itself, so this element, and the stream holding it, stay the same while the
@@ -2486,6 +2502,7 @@ interface TurnHeads {
   turnFooterEnds: ReadonlyMap<string, React.ReactNode>;
   /** The battles whose result ends a footer in the chat; any other kept battle shows it alone. */
   answeredTurnIds: ReadonlySet<string>;
+  publishedRows: ReadonlyMap<string, ArenaSnapshot["history"][number]>;
   userRowIds: ReadonlySet<string>;
 }
 
@@ -2522,7 +2539,7 @@ function useTurnHeads(
         .join("\n"),
     [stream],
   );
-  const { turnHeads, turnFooterEnds, answeredTurnIds } = useMemo(() => {
+  const { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows } = useMemo(() => {
     const pairs: {
       heads: [string, { turn: string } | { prompt: string } | null][];
       ends: [string, string][];
@@ -2540,18 +2557,21 @@ function useTurnHeads(
       );
     }
     const ends = new Map<string, React.ReactNode>();
+    const publications = new Map<string, ArenaSnapshot["history"][number]>();
     for (const [row, turnId] of pairs.ends) {
       const item = byTurn.get(turnId);
+      if (item?.gitApplication?.push) publications.set(row, item);
       if (item) ends.set(row, <ArenaBattleResult agentId={agentId} item={item} />);
     }
     return {
       turnHeads: heads,
       turnFooterEnds: ends,
+      publishedRows: publications,
       answeredTurnIds: new Set(pairs.ends.map(([, turnId]) => turnId)),
     };
   }, [agentId, layoutKey, history, singleAgentTurns]);
   const userRowIds = useMemo(() => new Set(userKey ? userKey.split("\n") : []), [userKey]);
-  return { turnHeads, turnFooterEnds, answeredTurnIds, userRowIds };
+  return { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows, userRowIds };
 }
 
 function useSingleAgentRatingDialog({

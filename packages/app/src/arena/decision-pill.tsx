@@ -6,7 +6,6 @@ import { StyleSheet } from "react-native-unistyles";
 import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   ArenaRunningPillButton,
-  ArenaVoteWithPushOption,
   ArenaSideChoiceButton,
   ArenaBalancedChoiceGroup,
   ArenaChoiceGroup,
@@ -24,6 +23,9 @@ import {
 import { isArenaBattleOnScreen } from "./summary-anchor";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
 import { useHostedButtonUrl, HostedButton } from "./hosted-button";
+
+import { useWinnerPushChoices } from "./winner-push-choice";
+import { WinnerPushActions } from "./winner-push-actions";
 
 type PushChoice = NonNullable<ArenaSnapshot["runs"][number]["pushChoice"]>;
 
@@ -44,9 +46,9 @@ function BattlePaneDecision({
   const { pending, pendingAction } = actions;
   const choose = useCallback(
     (token?: string) => {
-      void actions.choose(side, token);
+      void actions.choose(side, token, pushChoice);
     },
-    [actions, side],
+    [actions, side, pushChoice],
   );
   const pickEarly = useCallback(
     (token?: string) => {
@@ -124,26 +126,9 @@ function BattlePaneDecision({
       </HostedButton>
     );
   }
-  if (pushChoice) {
-    return (
-      <ArenaVoteWithPushOption
-        key={pushChoice.id}
-        side={side}
-        destination={pushChoice}
-        actions={actions}
-        hostedUrl={hostedUrl}
-        loading={pendingVote}
-      />
-    );
-  }
+  const label = t("arena.choose", { side: sideLabel });
   return (
-    <HostedButton
-      url={hostedUrl}
-      choice={side}
-      label={t("arena.choose", { side: sideLabel })}
-      disabled={pending}
-      onVote={choose}
-    >
+    <HostedButton url={hostedUrl} choice={side} label={label} disabled={pending} onVote={choose}>
       <ArenaSideChoiceButton
         side={side}
         kind="vote"
@@ -424,16 +409,13 @@ function DecisionChoices({
   if (stopped) middle = <DiscardDecision actions={actions} />;
   // With a middle choice the sides share a width, so Tie sits at the exact centre and stays there
   // when the decision just made puts the models' names in the sides' places.
-  if (middle) {
-    return (
-      <ArenaBalancedChoiceGroup testID="arena-battle-choice-row">
-        {sideA}
-        {middle}
-        {sideB}
-      </ArenaBalancedChoiceGroup>
-    );
-  }
-  return (
+  return middle ? (
+    <ArenaBalancedChoiceGroup testID="arena-battle-choice-row">
+      {sideA}
+      {middle}
+      {sideB}
+    </ArenaBalancedChoiceGroup>
+  ) : (
     <ArenaChoiceGroup testID="arena-battle-choice-row">
       {sideA}
       {sideB}
@@ -530,7 +512,16 @@ export function ArenaDecisionPill({
   const phase = arenaDecisionPhase(snapshot);
   const live = arenaDecisionRowVisible(snapshot);
   const decided = useDecidedHold(snapshot, live);
-  const visible = live || decided !== null;
+  const result = snapshot.turn ?? snapshot.history.at(-1);
+  const choice = useWinnerPushChoices((choices) => result && choices[result.id]);
+  const offer =
+    choice &&
+    result?.state === "complete" &&
+    result.appliedSide === choice.side &&
+    result.gitApplication?.state === "applied" &&
+    result.gitApplication.push?.state !== "failed" &&
+    !result.gitApplication.push?.pullRequestUrl;
+  const visible = Boolean(offer || live || decided);
   // An early pick, the vote and the choice after a stop all use the hosted buttons.
   const hostedUrl = useHostedButtonUrl(serverId, "battle", live ? snapshot.turn?.id : undefined);
   const handleLayout = useCallback(
@@ -543,6 +534,22 @@ export function ArenaDecisionPill({
   }, [onHeightChange, visible]);
   if (!visible) return null;
 
+  let content: ReactNode;
+  if (offer && result) {
+    content = (
+      <WinnerPushActions serverId={serverId} agentId={agentId} item={result} choice={choice} />
+    );
+  } else if (decided && !live) {
+    content = <DecidedChoice turn={decided} />;
+  } else {
+    content = (
+      <>
+        <DecisionHintRow phase={phase} actions={actions} />
+        <DecisionRow runs={snapshot.runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />
+      </>
+    );
+  }
+
   return (
     <View
       style={styles.container}
@@ -550,14 +557,7 @@ export function ArenaDecisionPill({
       pointerEvents="box-none"
       testID="arena-decision-pill"
     >
-      {decided && !live ? (
-        <DecidedChoice turn={decided} />
-      ) : (
-        <>
-          <DecisionHintRow phase={phase} actions={actions} />
-          <DecisionRow runs={snapshot.runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />
-        </>
-      )}
+      {content}
     </View>
   );
 }

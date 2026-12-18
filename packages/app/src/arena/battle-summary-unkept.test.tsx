@@ -15,6 +15,8 @@ vi.mock("@/contexts/toast-context", () => ({
   useToast: () => ({ error: vi.fn(), success: vi.fn(), show: vi.fn() }),
 }));
 
+import { WinnerPushActions } from "./winner-push-actions";
+import { offerWinnerPush, useWinnerPushChoices } from "./winner-push-choice";
 import { ArenaBattleSummary } from "./battle-summary";
 import { useArenaShownBattleStore } from "./shown-battle";
 
@@ -40,6 +42,7 @@ const keptEmpty = {
 
 afterEach(() => {
   cleanup();
+  useWinnerPushChoices.setState({}, true);
   useArenaShownBattleStore.setState({ byAgent: {} });
 });
 
@@ -91,6 +94,8 @@ describe("a side chosen at a Stop before it did anything", () => {
   });
 });
 
+const appliedItem: ArenaHistoryItem = { ...keptEmpty, gitApplication: { state: "applied" } };
+
 const publicationCases = (["published", "failed"] as const).map((state) => ({
   state,
   item: {
@@ -99,14 +104,87 @@ const publicationCases = (["published", "failed"] as const).map((state) => ({
   },
 }));
 
+const twoBranchChoice = {
+  side: "b" as const,
+  id: "proposal-b",
+  actions: [
+    { args: ["origin", "HEAD:docs/notes"], branches: ["docs/notes"] },
+    { args: ["origin", "HEAD:release/notes"], branches: ["release/notes"] },
+  ],
+  branch: "docs/notes",
+  branches: ["docs/notes", "release/notes"],
+};
+
 describe("winner publication", () => {
-  it.each(publicationCases)("shows the $state result in the collapsed chat", ({ item, state }) => {
+  it("lets the voter keep the applied winner local", () => {
+    offerWinnerPush(keptEmpty.id, {
+      side: "a",
+      id: "proposal-a",
+      branch: "docs/topic",
+      pullRequest: { head: "docs/topic", base: "main" },
+    });
     const view = render(
-      <ArenaBattleSummary serverId="s" workspaceId="w" agentId="agent" item={item} />,
+      <WinnerPushActions
+        serverId="s"
+        agentId="agent"
+        item={appliedItem}
+        choice={useWinnerPushChoices.getState()[keptEmpty.id]!}
+      />,
       { wrapper: TestQueryProvider },
     );
-    expect(view.getByTestId("arena-push-result-turn-1").textContent).toContain(
-      state === "published" ? "Pushed to origin/topic" : "Winner saved locally. Check origin/topic",
-    );
+    expect(view.getByTestId("arena-push-destination").textContent).toContain("origin/docs/topic");
+    expect(view.getByTestId("arena-requested-pr").textContent).toContain("docs/topic → main");
+    expect(view.getAllByRole("button").map((button) => button.textContent)).toEqual([
+      "Cancel",
+      "Run actions",
+    ]);
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Run actions" }));
+    fireEvent.click(view.getByTestId("arena-cancel-actions"));
+    expect(useWinnerPushChoices.getState()[keptEmpty.id]).toBeUndefined();
   });
+  it("names the winning side and lists each requested destination above the actions", () => {
+    const view = render(
+      <WinnerPushActions
+        serverId="s"
+        agentId="agent"
+        item={appliedItem}
+        choice={twoBranchChoice}
+      />,
+      { wrapper: TestQueryProvider },
+    );
+    expect(
+      view.getByText("Actions requested by Agent B", {
+        exact: true,
+      }),
+    ).toBeTruthy();
+    expect(view.getByTestId("arena-push-destination").textContent).toContain("origin/docs/notes");
+    expect(view.getByTestId("arena-push-destination").textContent).toContain(
+      "origin/release/notes",
+    );
+    expect(view.getAllByText(/^git push /).map((row) => row.textContent)).toEqual([
+      "git push origin HEAD:docs/notes",
+      "git push origin HEAD:release/notes",
+    ]);
+    expect(view.queryByTestId("arena-requested-pr")).toBeNull();
+    expect(view.getByTestId("arena-run-actions").textContent).toBe("Run actions");
+  });
+  it.each(publicationCases)(
+    "shows the $state result when the kept answer has no rows",
+    ({ item, state }) => {
+      const view = render(
+        <ArenaBattleSummary
+          serverId="s"
+          workspaceId="w"
+          agentId="agent"
+          item={item}
+          answered={false}
+        />,
+        { wrapper: TestQueryProvider },
+      );
+      expect(view.getByTestId("arena-push-result-turn-1").textContent).toContain(
+        state === "published" ? "Pushed commit" : "Push failed",
+      );
+      expect(view.getByTestId("arena-push-result-turn-1").textContent).toContain("origin/topic");
+    },
+  );
 });

@@ -1393,6 +1393,14 @@ export class Store {
     return this.turns.find({ chatID }).sort({ turnIndex: 1 }).toArray()
   }
 
+  async claimCompletedWinnerPush(turnID: string) {
+    const result = await this.turns.updateOne(
+      { _id: turnID, state: "complete", "gitApplication.state": "applied", pushClaimedAt: { $exists: false } },
+      { $set: { pushClaimedAt: new Date() } },
+    )
+    return result.modifiedCount === 1
+  }
+
   async claimWinnerPush(turnID: string) {
     const claimed = await this.turns.findOneAndUpdate(
       { _id: turnID, state: "canonicalizing", requestedPush: { $exists: true }, pushClaimedAt: { $exists: false } },
