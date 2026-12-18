@@ -12,7 +12,7 @@ import {
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog, confirmDialogWithChoice } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
-import { DISCARD_WINNER_CONFIRMATION } from "./review";
+import { discardWinnerConfirmation } from "./review";
 import { earlyBattleToast } from "./constants";
 import type { ArenaPendingPermission, ArenaPermissionReply } from "./permission";
 import { arenaQuestionAnswers, type ArenaPendingQuestion } from "./question";
@@ -326,15 +326,16 @@ export function useArenaBattleActions(
     [mutateTurn, showError, turnId],
   );
 
+  const partlyApplied = turn?.gitApplication?.partial !== undefined;
   const discardWinner = useCallback(async () => {
     if (!turnId) return;
     try {
-      if (!(await confirmDialog(DISCARD_WINNER_CONFIRMATION))) return;
+      if (!(await confirmDialog(discardWinnerConfirmation(partlyApplied)))) return;
       await mutateTurn({ kind: "retry_resolution", turnId, mode: "discard_winner" });
     } catch (error) {
       showError(error);
     }
-  }, [mutateTurn, showError, turnId]);
+  }, [mutateTurn, partlyApplied, showError, turnId]);
 
   // Puts back a workspace an apply left half written. The daemon runs nothing else with it.
   const restoreWorkspace = useCallback(() => {

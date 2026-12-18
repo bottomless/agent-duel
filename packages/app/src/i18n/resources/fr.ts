@@ -508,6 +508,8 @@ export const fr: TranslationResources = {
     discardWinningTitle: "Abandonner les modifications gagnantes ?",
     discardWinningHelp:
       "Le travail de l’agent gagnant de cette bataille sera abandonné. Votre espace de travail reste inchangé.",
+    discardWinningPartialHelp:
+      "Votre espace de travail est d’abord remis dans l’état où il était avant l’application, puis le travail de l’agent gagnant de cette bataille est abandonné.",
     discardBattleTitle: "Abandonner cette bataille ?",
     discardBattleHelp:
       "Abandonner le travail des deux agents pour ce tour. Si un choix a déjà été accepté, son résultat sera appliqué au projet.",

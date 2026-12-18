@@ -500,6 +500,8 @@ export const ptBR: TranslationResources = {
     discardWinningTitle: "Descartar alterações vencedoras?",
     discardWinningHelp:
       "Isso descarta o trabalho do agente vencedor desta batalha. Seu espaço de trabalho fica como está.",
+    discardWinningPartialHelp:
+      "Isso devolve seu espaço de trabalho ao estado de antes da aplicação e depois descarta o trabalho do agente vencedor desta batalha.",
     discardBattleTitle: "Descartar esta batalha?",
     discardBattleHelp:
       "Descarte o trabalho dos dois agentes neste turno. Se uma escolha já foi aceita, o resultado será aplicado ao projeto.",

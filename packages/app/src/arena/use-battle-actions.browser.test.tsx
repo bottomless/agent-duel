@@ -383,3 +383,62 @@ it("closes the old discard confirmation even if a retry already returned to voti
     vi.unstubAllGlobals();
   }
 });
+
+function DiscardWinner({ turn }: { turn: Turn }) {
+  const { discardWinner } = useArenaBattleActions("server", "agent", turn);
+  const discard = useCallback(() => void discardWinner(), [discardWinner]);
+  return (
+    <button type="button" onClick={discard}>
+      Discard winning changes
+    </button>
+  );
+}
+
+describe("discard winning changes confirmation", () => {
+  // The daemon puts a partly applied workspace back before it discards the winner.
+  it.each([
+    [
+      { state: "manual", partial: {} },
+      "This puts your workspace back the way it was before the apply",
+    ],
+    [{ state: "manual" }, "Your workspace stays as it is."],
+  ] as const)("for %o says %s", async (gitApplication, expected) => {
+    vi.stubGlobal("React", React);
+    await i18n.changeLanguage("en");
+    const unregister = registerConfirmDialogHost();
+    const queryClient = new QueryClient();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (turn: Turn) =>
+      act(() =>
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <ToastApiProvider api={toast}>
+              <DiscardWinner turn={turn} />
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+    try {
+      render({
+        ...runningTurn(),
+        state: "application_failed",
+        appliedSide: "a",
+        gitApplication,
+        canDiscardWinner: true,
+      });
+      act(() => container.querySelector("button")!.click());
+      const request = selectActiveConfirmDialog(useConfirmDialogStore.getState());
+      expect(request?.message).toContain(expected);
+      answerConfirmDialog(request!.id, false);
+      await act(async () => {});
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      unregister();
+      queryClient.clear();
+      vi.unstubAllGlobals();
+    }
+  });
+});
