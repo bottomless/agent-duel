@@ -234,13 +234,18 @@ export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
     if (prUrl) void openExternalUrl(prUrl);
   }, [prUrl]);
   if (!push) return null;
-  const failed = push.state === "failed";
+  const failed = push.state !== "published";
+  const labels = {
+    unknown: "arena.pushUnconfirmed",
+    failed: "arena.pushFailedAction",
+    published: "arena.pushedCommitAction",
+  } as const;
   return (
     <View accessibilityLiveRegion="polite" testID={`arena-push-result-${item.id}`}>
       {(push.branches ?? [push.branch]).map((branch) => (
         <ExpandableBadge
           key={branch}
-          label={t(failed ? "arena.pushFailedAction" : "arena.pushedCommitAction")}
+          label={t(labels[push.state])}
           secondaryLabel={`origin/${branch}`}
           icon={GitBranch}
           isError={failed}
@@ -250,6 +255,7 @@ export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
           flushRow
         />
       ))}
+      {push.reason && <Text selectable>{push.reason}</Text>}
       {prUrl && (
         <ExpandableBadge
           label={t("arena.viewWinnerPr")}

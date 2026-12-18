@@ -16,7 +16,6 @@ vi.mock("@/contexts/toast-context", () => ({
 }));
 
 import { WinnerPushActions } from "./winner-push-actions";
-import { offerWinnerPush, useWinnerPushChoices } from "./winner-push-choice";
 import { ArenaBattleSummary } from "./battle-summary";
 import { useArenaShownBattleStore } from "./shown-battle";
 
@@ -42,7 +41,6 @@ const keptEmpty = {
 
 afterEach(() => {
   cleanup();
-  useWinnerPushChoices.setState({}, true);
   useArenaShownBattleStore.setState({ byAgent: {} });
 });
 
@@ -107,6 +105,7 @@ const publicationCases = (["published", "failed"] as const).map((state) => ({
 const twoBranchChoice = {
   side: "b" as const,
   id: "proposal-b",
+  commit: "0123456789",
   actions: [
     { args: ["origin", "HEAD:docs/notes"], branches: ["docs/notes"] },
     { args: ["origin", "HEAD:release/notes"], branches: ["release/notes"] },
@@ -115,20 +114,28 @@ const twoBranchChoice = {
   branches: ["docs/notes", "release/notes"],
 };
 
+const choice = {
+  side: "a" as const,
+  commit: "abcdef12345",
+  id: "proposal-a",
+  branch: "docs/topic",
+  pullRequest: {
+    head: "docs/topic",
+    base: "main",
+    title: "Fix notes",
+    body: "Full description",
+  },
+};
+
 describe("winner publication", () => {
-  it("lets the voter keep the applied winner local", () => {
-    offerWinnerPush(keptEmpty.id, {
-      side: "a",
-      id: "proposal-a",
-      branch: "docs/topic",
-      pullRequest: { head: "docs/topic", base: "main" },
-    });
+  it("shows the PR contents and initially focuses Cancel", () => {
     const view = render(
       <WinnerPushActions
         serverId="s"
         agentId="agent"
         item={appliedItem}
-        choice={useWinnerPushChoices.getState()[keptEmpty.id]!}
+        choice={choice}
+        side="a"
       />,
       { wrapper: TestQueryProvider },
     );
@@ -138,9 +145,9 @@ describe("winner publication", () => {
       "Cancel",
       "Run actions",
     ]);
-    expect(document.activeElement).toBe(view.getByRole("button", { name: "Run actions" }));
-    fireEvent.click(view.getByTestId("arena-cancel-actions"));
-    expect(useWinnerPushChoices.getState()[keptEmpty.id]).toBeUndefined();
+    expect(document.activeElement).toBe(view.getByRole("button", { name: "Cancel" }));
+    expect(view.getByText("Fix notes")).toBeTruthy();
+    expect(view.getByText("Full description")).toBeTruthy();
   });
   it("names the winning side and lists each requested destination above the actions", () => {
     const view = render(
@@ -149,6 +156,7 @@ describe("winner publication", () => {
         agentId="agent"
         item={appliedItem}
         choice={twoBranchChoice}
+        side="b"
       />,
       { wrapper: TestQueryProvider },
     );
@@ -161,10 +169,7 @@ describe("winner publication", () => {
     expect(view.getByTestId("arena-push-destination").textContent).toContain(
       "origin/release/notes",
     );
-    expect(view.getAllByText(/^git push /).map((row) => row.textContent)).toEqual([
-      "git push origin HEAD:docs/notes",
-      "git push origin HEAD:release/notes",
-    ]);
+    expect(view.getByText("Push commit 01234567")).toBeTruthy();
     expect(view.queryByTestId("arena-requested-pr")).toBeNull();
     expect(view.getByTestId("arena-run-actions").textContent).toBe("Run actions");
   });

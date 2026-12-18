@@ -2,12 +2,21 @@
 # All commands still use the contestant's Git. Record only winning-tip branch pushes
 # to the blocked origin in this contestant's checkout.
 git=$ARENA_REAL_GIT
-[ "$1" = push ] || exec "$git" "$@"
-[ "$("$git" rev-parse --show-toplevel 2>/dev/null)" -ef "$ARENA_PUSH_WORKTREE" ] || exec "$git" "$@"
-case "$("$git" remote get-url --push --all origin 2>/dev/null)" in
-  file://*/HEAD/push-disabled-during-battle) ;;
-  *) exec "$git" "$@" ;;
-esac
+# Git accepts options before its subcommand. Only a plain push in this worktree
+# can produce an offer, but every push through the contestant launcher is refused.
+subcommand() {
+  while [ "$#" -gt 0 ]; do
+    case "$1" in
+      -c|-C|--git-dir|--work-tree|--namespace|--config-env|--exec-path|--super-prefix) shift ;;
+      --) shift; break ;;
+      -*) ;;
+      *) break ;;
+    esac
+    [ "$#" -gt 0 ] && shift
+  done
+  [ "$1" = push ]
+}
+subcommand "$@" || exec "$git" "$@"
 
 proposal() {
   # Eligible arguments are options or Git refs, so tabs and newlines cannot occur in them.
@@ -67,8 +76,13 @@ proposal() {
   printf '%s%s%s\n' "$tip" "$destinations" "$argv" >> "$ARENA_PUSH_RECEIPT"
 }
 
-if proposal "$@"; then
-  echo "Remote writes are disabled during a battle. Arena recorded this attempt. Do not retry this push. Use only the matching one-sentence publishing status in your final answer." >&2
-  exit 1
+recorded=
+if [ "$1" = push ] &&
+   [ "$("$git" rev-parse --show-toplevel 2>/dev/null)" -ef "$ARENA_PUSH_WORKTREE" ]; then
+  case "$("$git" remote get-url --push --all origin 2>/dev/null)" in
+    file://*/HEAD/push-disabled-during-battle)
+      if proposal "$@"; then recorded=" Arena recorded this attempt."; fi ;;
+  esac
 fi
-exec "$git" "$@"
+echo "Remote writes are disabled during a battle.${recorded} Do not retry this push. Use only the matching one-sentence publishing status in your final answer." >&2
+exit 1

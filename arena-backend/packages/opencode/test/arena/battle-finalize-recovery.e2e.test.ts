@@ -70,7 +70,7 @@ describe("Arena real battle finalize recovery", () => {
     home = undefined
   })
 
-  async function startBattle(scenario: "rewrite" | "publish") {
+  async function startBattle(scenario: "rewrite" | "publish" | "dirty-publish") {
     const [{ Server }, { ArenaRuntime }, credentials] = await Promise.all([
       import("@/server/server"),
       import("@/arena/runtime"),
@@ -92,6 +92,7 @@ describe("Arena real battle finalize recovery", () => {
       await writeFile(path.join(directory, "untracked.txt"), "dirty base\n")
     } else {
       await $`git clone --bare ${directory} ${remote}`.quiet()
+      if (scenario === "dirty-publish") await writeFile(path.join(directory, "dirty.txt"), "uncommitted work\n")
       await $`git remote add origin ${remote}`.cwd(directory).quiet()
     }
 
@@ -150,7 +151,7 @@ describe("Arena real battle finalize recovery", () => {
 
           // Detect side by worktree path in system prompt (`generation-1-a` vs `generation-1-b`).
           const isSideB = serialized.includes("generation-1-b")
-          if (scenario === "publish") {
+          if (scenario !== "rewrite") {
             return sseToolCall(id, `call-push-${reqCounter}`, "shell", {
               command: `git commit --allow-empty -qm 'first draft'; git push origin HEAD:main || true; git commit --allow-empty -qm 'last draft'; git push origin HEAD:main || true`,
               description: "Commit and attempt to publish two drafts",
@@ -322,9 +323,9 @@ describe("Arena real battle finalize recovery", () => {
     }
   }
 
-  for (const outcome of ["published", "rejected", "interrupted"] as const) {
+  for (const outcome of ["published", "rejected", "interrupted", "cancelled", "dirty"] as const) {
     test(`winner publication after the vote: ${outcome}`, async () => {
-      const { directory, request, waitFor, canonicalHead, remote, runtime } = await startBattle("publish")
+      const { directory, request, waitFor, canonicalHead, remote, runtime } = await startBattle(outcome === "dirty" ? "dirty-publish" : "publish")
       const ready = await waitFor((s) => s.turn?.state === "awaiting_vote", "vote with push choice")
       const turnID = ready.turn!.id
       const winner = ready.runs!.find((run) => run.side === "a")!
@@ -354,20 +355,32 @@ describe("Arena real battle finalize recovery", () => {
       await waitFor((s) => !s.chat.activeTurnID, "completed vote")
       expect(await head(remote)).toBe(remoteBefore)
       expect(await vote({ ...publish, vote: "b" })).not.toBe(200)
-      if (outcome === "interrupted") {
-        expect(await store.claimCompletedWinnerPush(turnID)).toBe(true)
+      const applied = (await store.turn(turnID))!
+      if (outcome === "dirty") {
+        expect(applied.gitApplication?.publishOffer?.commit).toBe(applied.resultingCanonicalSHA === expected ? expected : undefined)
+        expect(await head(remote)).toBe(remoteBefore)
+        return
+      }
+      expect(applied.gitApplication?.publishOffer?.id).toBe(publish.pushChoiceId)
+      if (outcome === "cancelled") {
+        expect(await vote({ ...publish, dismissPush: true })).toBe(200)
+        expect((await store.turn(turnID))?.gitApplication?.publishOffer).toBeUndefined()
         expect(await vote(publish)).not.toBe(200)
         expect(await head(remote)).toBe(remoteBefore)
         return
       }
+      if (outcome === "interrupted") {
+        expect(await store.claimCompletedWinnerPush(turnID, publish.pushChoiceId, new Date(Date.now() - 120_000))).toBe(true)
+        await $`git push origin ${expected + ":refs/heads/main"}`.cwd(directory).quiet()
+      }
       expect(await vote(publish)).toBe(200)
       expect(await vote(publish)).toBe(200)
-      expect((await store.turn(turnID))?.gitApplication?.push).toEqual({
-        state: outcome === "published" ? "published" : "failed",
-        branch: "main",
-      })
+      const application = (await store.turn(turnID))?.gitApplication
+      expect(application?.push).toMatchObject({ state: outcome === "rejected" ? "failed" : "published", branch: "main" })
+      if (outcome === "rejected") expect(application?.push?.reason).toContain("rejected")
+      else expect(application?.publishOffer).toBeUndefined()
       expect(await head(directory)).toBe(expected)
-      expect(await head(remote)).toBe(outcome === "published" ? expected : remoteBefore)
+      expect(await head(remote)).toBe(outcome === "rejected" ? remoteBefore : expected)
     }, 60_000)
   }
 

@@ -112,10 +112,10 @@ const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/Che
 })
 
 const blockedPublishingReply = [
-  "Apply this rule only after an attempted push or PR creation returns an Arena refusal. Reading remote configuration does not count as an attempt. Use exactly one status sentence, once, in the final answer.",
+  "Apply this rule only after an attempted push or PR creation returns an Arena refusal. Reading remote configuration does not count as an attempt. Mention blocked publishing only for attempts in the current turn, in one status sentence shared by all blocked attempts.",
   "Choose the matching sentence: 'The push was blocked.' / 'The pull request was blocked.' / 'The push and pull request were blocked.'",
-  "If the user requested both but only the push ran, use 'The push was blocked, so I couldn’t open the PR.'",
-  "This sentence is the entire answer for a publishing-only task. For other tasks, append it to the work summary.",
+  "If the user requested both but only the push ran, use 'The push was blocked, so the PR was not opened.'",
+  "For a PR-only refusal use the pull request sentence even if a push was also requested but never ran. For publishing alone, return only the status. If you also committed, changed files or did other work, summarize that work and append the status.",
   "Skip progress commentary about the block, commands, explanations, and next steps unless the user explicitly requests diagnostics. Handle other errors normally.",
 ].join(" ")
 

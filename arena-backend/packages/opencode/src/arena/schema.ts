@@ -173,11 +173,16 @@ export const ReviewAnswer = Schema.Struct({
 })
 
 const GitApplication = Schema.Struct({
+  publishOffer: Schema.optional(Schema.Struct({
+    id: Schema.String, commit: Schema.String, branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)),
+    pullRequest: Schema.optional(Schema.Struct({head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean), title: Schema.optional(Schema.String), body: Schema.optional(Schema.String)})),
+  })),
   push: Schema.optional(
     Schema.Struct({
       branch: Schema.String,
       branches: Schema.optional(Schema.Array(Schema.String)),
-      state: Schema.Literals(["published", "failed"]),
+      state: Schema.Literals(["published", "failed", "unknown"]),
+      reason: Schema.optional(Schema.String),
       pullRequestUrl: Schema.optional(Schema.String),
     }),
   ),

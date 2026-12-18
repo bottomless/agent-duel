@@ -484,6 +484,9 @@ export const ar: TranslationResources = {
     discardBattle: "تجاهل المعركة",
     acceptSide: "قبول {{side}}",
     acceptedFailedNote: "(فشل، مقبول)",
+    pushCommitAction: "دفع الالتزام {{commit}}",
+    defaultPrBase: "الفرع الافتراضي",
+    pushUnconfirmed: "لم يتم تأكيد الدفع",
     pushedCommitAction: "تم دفع التثبيت",
     pushFailedAction: "فشل الدفع",
     requestedActions: "الإجراءات التي طلبها الوكيل {{side}}",
@@ -491,11 +494,6 @@ export const ar: TranslationResources = {
     createDraftWinnerPr: "إنشاء مسودة طلب سحب",
     createWinnerPr: "إنشاء طلب سحب",
     viewWinnerPr: "عرض طلب السحب",
-    winnerSavedLocally: "حُفظ التزام الوكيل {{side}} محليًا",
-    keptWinnerLocal: "تم الاحتفاظ بالالتزام الفائز محليًا",
-    winnerPublished: "تم الدفع إلى origin/{{branch}}",
-    winnerPushFailed:
-      "تم حفظ نتيجة الفائز محليًا. تحقّق من origin/{{branch}} قبل إعادة محاولة الدفع.",
     acceptFailedTitle: "هل تقبل عمل الوكيل {{side}} الفاشل؟",
     acceptFailedHelp:
       "فشل الوكيل {{side}} قبل أن ينتهي، لذا قد يكون عمله جزئيًا. تصبح ملفاته ومحادثته سجل هذه الدردشة، ويُهمل عمل الوكيل الآخر. لا يُحتسب هذا تصويتًا.",

@@ -534,7 +534,7 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
-        ...(run.pushProposal && run.runState === "complete"
+        ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))
           ? {
               pushChoice: {
                 branch: run.pushProposal.branch,

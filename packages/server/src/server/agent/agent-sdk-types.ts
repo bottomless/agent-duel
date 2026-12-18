@@ -871,6 +871,7 @@ export interface AgentSession {
       acceptFailed?: boolean,
       token?: string,
       pushChoiceId?: string,
+      dismissPush?: boolean,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the

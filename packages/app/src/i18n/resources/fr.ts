@@ -509,6 +509,9 @@ export const fr: TranslationResources = {
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
+    pushCommitAction: "Pousser le commit {{commit}}",
+    defaultPrBase: "branche par défaut",
+    pushUnconfirmed: "Push non confirmé",
     pushedCommitAction: "Commit poussé",
     pushFailedAction: "Échec du push",
     requestedActions: "Actions demandées par l’agent {{side}}",
@@ -516,11 +519,6 @@ export const fr: TranslationResources = {
     createDraftWinnerPr: "Créer une pull request en brouillon",
     createWinnerPr: "Créer une pull request",
     viewWinnerPr: "Voir la pull request",
-    winnerSavedLocally: "Le commit de l’agent {{side}} est enregistré localement",
-    keptWinnerLocal: "Commit gagnant conservé en local",
-    winnerPublished: "Modifications poussées vers origin/{{branch}}",
-    winnerPushFailed:
-      "Résultat enregistré localement. Vérifiez origin/{{branch}} avant de réessayer.",
     acceptFailedTitle: "Accepter le travail échoué de l'agent {{side}} ?",
     acceptFailedHelp:
       "L'agent {{side}} a échoué avant de terminer, son travail peut donc être partiel. Ses fichiers et sa conversation rejoignent l'historique de ce chat, et le travail de l'autre agent est abandonné. Cela ne compte pas comme un vote.",

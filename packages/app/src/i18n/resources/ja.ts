@@ -493,6 +493,9 @@ export const ja: TranslationResources = {
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
+    pushCommitAction: "コミット {{commit}} をプッシュ",
+    defaultPrBase: "デフォルトブランチ",
+    pushUnconfirmed: "プッシュ未確認",
     pushedCommitAction: "コミットをプッシュしました",
     pushFailedAction: "プッシュに失敗しました",
     requestedActions: "エージェント {{side}} が要求した操作",
@@ -500,11 +503,6 @@ export const ja: TranslationResources = {
     createDraftWinnerPr: "ドラフトのプルリクエストを作成",
     createWinnerPr: "プルリクエストを作成",
     viewWinnerPr: "プルリクエストを表示",
-    winnerSavedLocally: "エージェント{{side}}のコミットをローカルに保存しました",
-    keptWinnerLocal: "勝者のコミットをローカルに保持しました",
-    winnerPublished: "origin/{{branch}} にプッシュしました",
-    winnerPushFailed:
-      "勝者の変更をローカルに保存しました。再度プッシュする前に origin/{{branch}} を確認してください。",
     acceptFailedTitle: "エージェント {{side}} の失敗した作業を受け入れますか？",
     acceptFailedHelp:
       "エージェント {{side}} は完了前に失敗したため、作業が不完全な可能性があります。そのファイルと会話がこのチャットの履歴になり、もう一方のエージェントの作業は破棄されます。これは投票として数えられません。",

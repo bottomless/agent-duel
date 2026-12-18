@@ -1,4 +1,4 @@
-import type { PushProposal, PushOutcome } from "./winner-push"
+import type { PushProposal, PushOutcome, PublishOffer } from "./winner-push"
 import type { BattleLimit } from "./spending-limit"
 import type {
   BattleState,
@@ -500,9 +500,9 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
-  requestedPush?: PushProposal
   pushClaimedAt?: Date
   gitApplication?: {
+    readonly publishOffer?: PublishOffer
     readonly push?: PushOutcome
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string

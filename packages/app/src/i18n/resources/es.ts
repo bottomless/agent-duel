@@ -501,6 +501,9 @@ export const es: TranslationResources = {
     discardBattle: "Descartar batalla",
     acceptSide: "Aceptar {{side}}",
     acceptedFailedNote: "(falló, aceptado)",
+    pushCommitAction: "Enviar el commit {{commit}}",
+    defaultPrBase: "rama predeterminada",
+    pushUnconfirmed: "Envío sin confirmar",
     pushedCommitAction: "Commit enviado",
     pushFailedAction: "Error al enviar",
     requestedActions: "Acciones solicitadas por el agente {{side}}",
@@ -508,11 +511,6 @@ export const es: TranslationResources = {
     createDraftWinnerPr: "Crear pull request de borrador",
     createWinnerPr: "Crear solicitud de cambios",
     viewWinnerPr: "Ver solicitud de cambios",
-    winnerSavedLocally: "El commit del agente {{side}} está guardado localmente",
-    keptWinnerLocal: "El commit ganador se guardó en local",
-    winnerPublished: "Enviado a origin/{{branch}}",
-    winnerPushFailed:
-      "Resultado guardado localmente. Comprueba origin/{{branch}} antes de reintentar el envío.",
     acceptFailedTitle: "¿Aceptar el trabajo fallido del agente {{side}}?",
     acceptFailedHelp:
       "El agente {{side}} falló antes de terminar, por lo que su trabajo puede estar incompleto. Sus archivos y su conversación pasan al historial de este chat, y el trabajo del otro agente se descarta. Esto no cuenta como voto.",

@@ -24,19 +24,14 @@ import { isArenaBattleOnScreen } from "./summary-anchor";
 import { useArenaBattleActions, type ArenaBattleActions } from "./use-battle-actions";
 import { useHostedButtonUrl, HostedButton } from "./hosted-button";
 
-import { useWinnerPushChoices } from "./winner-push-choice";
 import { WinnerPushActions } from "./winner-push-actions";
-
-type PushChoice = NonNullable<ArenaSnapshot["runs"][number]["pushChoice"]>;
 
 function BattlePaneDecision({
   side,
   phase,
   actions,
   hostedUrl,
-  pushChoice,
 }: {
-  pushChoice?: PushChoice;
   side: ArenaSide;
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
@@ -46,9 +41,9 @@ function BattlePaneDecision({
   const { pending, pendingAction } = actions;
   const choose = useCallback(
     (token?: string) => {
-      void actions.choose(side, token, pushChoice);
+      void actions.choose(side, token);
     },
-    [actions, side, pushChoice],
+    [actions, side],
   );
   const pickEarly = useCallback(
     (token?: string) => {
@@ -357,9 +352,7 @@ function DecisionChoices({
   phase,
   actions,
   hostedUrl,
-  runs,
 }: {
-  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -385,22 +378,10 @@ function DecisionChoices({
   // A failed side shows Accept in its Choose's place, or nothing if its result was not saved. Its
   // Retry is the battle's, on the failure line above.
   const sideA = (
-    <BattlePaneDecision
-      side="a"
-      pushChoice={runs.find((run) => run.side === "a")?.pushChoice}
-      phase={phase}
-      actions={actions}
-      hostedUrl={hostedUrl}
-    />
+    <BattlePaneDecision side="a" phase={phase} actions={actions} hostedUrl={hostedUrl} />
   );
   const sideB = (
-    <BattlePaneDecision
-      side="b"
-      pushChoice={runs.find((run) => run.side === "b")?.pushChoice}
-      phase={phase}
-      actions={actions}
-      hostedUrl={hostedUrl}
-    />
+    <BattlePaneDecision side="b" phase={phase} actions={actions} hostedUrl={hostedUrl} />
   );
   let middle: ReactNode = null;
   if (phase.kind === "awaiting_vote" && phase.canTie) {
@@ -477,9 +458,7 @@ function DecisionRow({
   phase,
   actions,
   hostedUrl,
-  runs,
 }: {
-  runs: ArenaSnapshot["runs"];
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
   hostedUrl: string | null;
@@ -488,7 +467,7 @@ function DecisionRow({
     return <RunningSides phase={phase} actions={actions} hostedUrl={hostedUrl} />;
   }
   if (!pillHasChoice(phase)) return null;
-  return <DecisionChoices runs={runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />;
+  return <DecisionChoices phase={phase} actions={actions} hostedUrl={hostedUrl} />;
 }
 
 /**
@@ -512,15 +491,10 @@ export function ArenaDecisionPill({
   const phase = arenaDecisionPhase(snapshot);
   const live = arenaDecisionRowVisible(snapshot);
   const decided = useDecidedHold(snapshot, live);
-  const result = snapshot.turn ?? snapshot.history.at(-1);
-  const choice = useWinnerPushChoices((choices) => result && choices[result.id]);
-  const offer =
-    choice &&
-    result?.state === "complete" &&
-    result.appliedSide === choice.side &&
-    result.gitApplication?.state === "applied" &&
-    result.gitApplication.push?.state !== "failed" &&
-    !result.gitApplication.push?.pullRequestUrl;
+  const result = [snapshot.turn, ...snapshot.history.toReversed()].find(
+    (item) => item?.state === "complete" && item.appliedSide && item.gitApplication?.publishOffer,
+  );
+  const offer = result?.gitApplication?.publishOffer;
   const visible = Boolean(offer || live || decided);
   // An early pick, the vote and the choice after a stop all use the hosted buttons.
   const hostedUrl = useHostedButtonUrl(serverId, "battle", live ? snapshot.turn?.id : undefined);
@@ -535,9 +509,16 @@ export function ArenaDecisionPill({
   if (!visible) return null;
 
   let content: ReactNode;
-  if (offer && result) {
+  if (offer && result?.appliedSide) {
     content = (
-      <WinnerPushActions serverId={serverId} agentId={agentId} item={result} choice={choice} />
+      <WinnerPushActions
+        serverId={serverId}
+        agentId={agentId}
+        key={result.id}
+        item={result}
+        choice={offer}
+        side={result.appliedSide}
+      />
     );
   } else if (decided && !live) {
     content = <DecidedChoice turn={decided} />;
@@ -545,7 +526,7 @@ export function ArenaDecisionPill({
     content = (
       <>
         <DecisionHintRow phase={phase} actions={actions} />
-        <DecisionRow runs={snapshot.runs} phase={phase} actions={actions} hostedUrl={hostedUrl} />
+        <DecisionRow phase={phase} actions={actions} hostedUrl={hostedUrl} />
       </>
     );
   }

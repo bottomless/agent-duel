@@ -337,7 +337,7 @@ describe("ArenaDecisionPill", () => {
     fireEvent.click(view.getByTestId("arena-choose-a"));
 
     await waitFor(() => {
-      expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined, undefined);
+      expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
     });
   });
 
@@ -361,13 +361,10 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByText("main")).toBeNull();
     view.rerender(pill("replacement"));
     fireEvent.click(view.getByTestId("arena-choose-a"));
-    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined, {
-      id: "replacement",
-      branch: "main",
-    });
+    expect(testMocks.actions.choose).toHaveBeenCalledWith("a", undefined);
   });
 
-  it("forwards the hosted vote token while retaining the post-vote destination", async () => {
+  it("forwards the hosted vote token without submitting a publication choice", async () => {
     testMocks.hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
     const view = render(
       <ArenaDecisionPill
@@ -381,10 +378,7 @@ describe("ArenaDecisionPill", () => {
       />,
     );
     submit(view, "a", "push-token");
-    expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "push-token", {
-      id: "push-id",
-      branch: "topic",
-    });
+    expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "push-token");
   });
 
   describe("after a stop", () => {

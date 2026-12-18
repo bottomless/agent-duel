@@ -82,3 +82,6 @@ jobs:
       - name: Verify contestant pushes and winner publication with Git for Windows
         working-directory: arena-backend/packages/opencode
         run: bun test --timeout 120000 test/arena/git.test.ts -t "publishes only a verified contestant commit"
+      - name: Verify post-vote publication and recovery
+        working-directory: arena-backend/packages/opencode
+        run: bun run test ./test/arena/battle-finalize-recovery.e2e.test.ts -t "winner publication after the vote" --bail

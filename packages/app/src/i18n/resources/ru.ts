@@ -493,6 +493,9 @@ export const ru: TranslationResources = {
     discardBattle: "Отменить битву",
     acceptSide: "Принять {{side}}",
     acceptedFailedNote: "(ошибка, принято)",
+    pushCommitAction: "Отправить коммит {{commit}}",
+    defaultPrBase: "ветка по умолчанию",
+    pushUnconfirmed: "Отправка не подтверждена",
     pushedCommitAction: "Коммит отправлен",
     pushFailedAction: "Не удалось отправить",
     requestedActions: "Действия, запрошенные агентом {{side}}",
@@ -500,11 +503,6 @@ export const ru: TranslationResources = {
     createDraftWinnerPr: "Создать черновик pull request",
     createWinnerPr: "Создать пул-реквест",
     viewWinnerPr: "Открыть пул-реквест",
-    winnerSavedLocally: "Коммит агента {{side}} сохранён локально",
-    keptWinnerLocal: "Коммит победителя оставлен локально",
-    winnerPublished: "Отправлено в origin/{{branch}}",
-    winnerPushFailed:
-      "Результат сохранён локально. Перед повторной отправкой проверьте origin/{{branch}}.",
     acceptFailedTitle: "Принять незавершённую работу агента {{side}}?",
     acceptFailedHelp:
       "Агент {{side}} завершился с ошибкой, поэтому его работа может быть неполной. Его файлы и переписка станут историей этого чата, а работа другого агента будет отброшена. Это не считается голосом.",

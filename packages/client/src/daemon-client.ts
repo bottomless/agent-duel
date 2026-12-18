@@ -3029,6 +3029,7 @@ export class DaemonClient {
     acceptFailed?: boolean,
     token?: string,
     pushChoiceId?: string,
+    dismissPush?: boolean,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.vote.response">({
       message: {
@@ -3038,6 +3039,7 @@ export class DaemonClient {
         vote,
         ...(acceptFailed ? { acceptFailed } : {}),
         ...(pushChoiceId ? { pushChoiceId } : {}),
+        ...(dismissPush ? { dismissPush } : {}),
         ...(token ? { token } : {}),
       },
       timeout: 120_000,

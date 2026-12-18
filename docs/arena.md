@@ -977,7 +977,7 @@ refs, reflogs and stash equal to the checkout's, whatever a previous contestant 
 repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
 contestant host. Fetch still works. Both vote buttons stay neutral. Once the vote is recorded
 and the winner is applied locally, a dialog appears if that contestant tried to push its
-committed tip to one or more named branches. The dialog lists each eligible git push command in request order with its resolved destinations.
+committed tip to one or more named branches. The dialog shows the commit Arena will push, every destination branch, and the title and description of any requested PR. It survives a reload. If applying the winner changes its commit, there is no publish offer.
 Run the listed actions together or cancel. Cancel dismisses the dialog and preserves the vote. A multi-branch push is atomic so a rejection
 on one branch leaves the others untouched. A supported `gh pr create` attempt appears after the pushes when its head is one of the requested destinations.
 Only publication from the developer checkout can push the verified winning SHA. A failed push

@@ -28,7 +28,7 @@ check() {
         case "$1" in
           -R|--repo) shift; [ "$#" -gt 0 ] && shift ;;
           -*) shift ;;
-          create) return 2 ;;
+          create|new) return 2 ;;
           *) break ;;
         esac
       done ;;

@@ -3123,7 +3123,7 @@ describe("ArenaGit", () => {
       const env = yield* Effect.promise(() => contestantGitEnvironment(tmp, worktree, shellEnv))
       if (env.ARENA_GIT_BASH) {
         const startup = yield* Effect.promise(() =>
-          $`${env.ARENA_GIT_BASH} -c ${'echo "$ARENA_TEST_SOURCED"; command -v git'}`
+          $`${env.ARENA_GIT_BASH} -c ${'echo "$ARENA_TEST_SOURCED"; type -P git'}`
             .env({ ...shellEnv, ...env }).cwd(worktree).quiet().text(),
         )
         expect(startup.trim().split(/\r?\n/)[0]).toBe("yes")
@@ -3135,6 +3135,7 @@ describe("ArenaGit", () => {
       expect(nested.PATH).toBe(env.PATH)
       for (const args of [
         ["pr", "create"],
+        ["pr", "new"],
         ["--repo", "example/notes", "pr", "create"],
         ["api", "-X", "POST", "repos/example/notes/pulls"],
       ]) {
@@ -3158,13 +3159,16 @@ describe("ArenaGit", () => {
             .nothrow(),
         )
       for (const args of [
+        [remote, "HEAD:fixture"],
         ["--force", "origin", "HEAD:fixture"],
         ["--dry-run", "origin", "HEAD:fixture"],
         ["origin", "HEAD:fixture", ":other"],
         ["origin", ":fixture"],
         ["origin", "HEAD:refs/tags/test"],
       ]) {
-        expect((yield* push(args)).exitCode).not.toBe(0)
+        const refusal = yield* push(args)
+        expect(refusal.exitCode).not.toBe(0)
+        expect(refusal.stderr.toString()).toContain("Remote writes are disabled")
       }
       expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
       yield* Effect.promise(() =>
@@ -3217,7 +3221,9 @@ describe("ArenaGit", () => {
       const fixtureTip = () =>
         Effect.promise(() => $`git rev-parse --verify refs/heads/fixture`.cwd(remote).quiet().nothrow())
       expect((yield* fixtureTip()).exitCode).not.toBe(0)
-      expect((yield* publishWinner(canonical, proposal!, tip)).state).toBe("published")
+      const interrupted = yield* publishWinner(canonical, proposal!, tip, false, 0)
+      expect(interrupted.state).toBe("unknown")
+      expect((yield* publishWinner(canonical, proposal!, tip, true)).state).toBe("published")
       expect((yield* fixtureTip()).stdout.toString().trim()).toBe(tip)
       expect((yield* Effect.promise(() => $`git rev-parse origin/fixture`.cwd(canonical).quiet().text())).trim()).toBe(
         tip,

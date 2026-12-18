@@ -269,11 +269,29 @@ export type ArenaReviewAnswer = z.infer<typeof ArenaReviewAnswerSchema>;
 
 const ArenaGitApplicationSchema = z
   .object({
+    publishOffer: z
+      .object({
+        id: z.string(),
+        commit: z.string(),
+        branch: z.string(),
+        branches: z.array(z.string()).optional(),
+        pullRequest: z
+          .object({
+            head: z.string(),
+            base: z.string().optional(),
+            draft: z.boolean().optional(),
+            title: z.string().optional(),
+            body: z.string().optional(),
+          })
+          .optional(),
+      })
+      .optional(),
     push: z
       .object({
         branch: z.string(),
         branches: z.array(z.string()).optional(),
-        state: z.enum(["published", "failed"]),
+        state: z.enum(["published", "failed", "unknown"]),
+        reason: z.string().optional(),
         pullRequestUrl: z.string().optional(),
       })
       .optional(),
@@ -940,6 +958,7 @@ export const ArenaTurnVoteRequestSchema = z.object({
   vote: ArenaVoteSchema,
   acceptFailed: z.boolean().optional(),
   pushChoiceId: z.string().optional(),
+  dismissPush: z.boolean().optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnVoteResponseSchema = z.object({

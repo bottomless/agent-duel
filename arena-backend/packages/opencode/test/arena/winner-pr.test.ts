@@ -61,3 +61,17 @@ test("uses the requested base, body and draft status", async () => {
   expect(created).toContain("body=Release notes")
   expect(created).toContain("draft=true")
 })
+
+test("retries a failed creation against the same published head", async () => {
+  const gh = github()
+  let first = true
+  const api = async (...args: string[]) => {
+    if (first && args.includes("POST")) {
+      first = false
+      throw new Error("temporarily unavailable")
+    }
+    return gh.api(...args)
+  }
+  await expect(getOrCreatePublishedPr(winner, api)).rejects.toThrow("temporarily unavailable")
+  expect(await getOrCreatePublishedPr(winner, api)).toBe("https://github.com/example/notes/pull/7")
+})

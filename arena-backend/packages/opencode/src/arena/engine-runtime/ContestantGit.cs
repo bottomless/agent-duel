@@ -13,12 +13,17 @@ internal static class ContestantGit
         string tail = end < 0 ? "" : command.Substring(end).TrimStart(' ', '\t');
         string program = Environment.GetEnvironmentVariable("ARENA_REAL_GIT");
         bool github = String.Equals(Path.GetFileNameWithoutExtension(typeof(ContestantGit).Assembly.Location), "gh", StringComparison.OrdinalIgnoreCase);
-        if (github || (args.Length > 0 && args[0] == "push"))
+        if (github || Array.IndexOf(args, "push") >= 0)
         {
             program = Environment.GetEnvironmentVariable("ARENA_GIT_BASH");
             string script = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, github ? "contestant-gh.sh" : "contestant-git.sh").Replace('\\', '/');
             // The recorder is a POSIX script. Do not source the contestant's Bash startup file a second time.
             tail = "--posix \"" + script + "\" " + tail;
+        }
+        if (String.IsNullOrEmpty(program))
+        {
+            Console.Error.WriteLine("Arena could not locate the configured Git executable.");
+            return 127;
         }
         using (var child = Process.Start(new ProcessStartInfo(program, tail) { UseShellExecute = false }))
         {

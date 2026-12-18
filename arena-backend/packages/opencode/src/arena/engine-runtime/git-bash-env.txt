@@ -8,4 +8,12 @@ case "$PATH" in
   "$arena_git_bin":*) ;;
   *) export PATH="$arena_git_bin:$PATH" ;;
 esac
+# Common Git Bash reads can call Git directly. Keep other invocations on the
+# launcher so global options before push are handled the same as in a native shell.
+git() {
+  case "$1" in
+    status|log|diff|show|rev-parse|ls-files) "$ARENA_REAL_GIT" "$@" ;;
+    *) command git "$@" ;;
+  esac
+}
 unset arena_git_bin

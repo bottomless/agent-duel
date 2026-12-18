@@ -65,7 +65,8 @@ import {
   createWinnerPullRequest,
   publishWinner,
   readPushProposal,
-  type PushProposal,
+  winnerPublishOffer,
+  type PushOutcome,
 } from "./winner-push"
 import { Image } from "@/image/image"
 import { ARENA_OFFLINE_MESSAGE, SessionRetry } from "@/session/retry"
@@ -1554,6 +1555,7 @@ export interface Interface {
     acceptFailed?: boolean,
     token?: string,
     pushChoiceId?: string,
+    dismissPush?: boolean,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly recordReview: (
     turnID: string,
@@ -12659,13 +12661,11 @@ export const layer: Layer.Layer<
       retry?: boolean,
       rawParticipantID?: string,
       castVote?: CastVote,
-      requestedPush?: PushProposal,
     ) {
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       if (!retry) {
         const revealed = yield* promise(() => resolvedPlacement(turn, assignmentDecision(resolution), castVote))
-        const requestedSide = side
         resolution = committedResolution(resolution, revealed.decision)
         if (!resolution.appliedSide) {
           yield* discardCommitted(store, turn._id, revealed)
@@ -12681,7 +12681,6 @@ export const layer: Layer.Layer<
             turnID: turn._id,
             resolution,
             vote,
-            ...(revealed.decision === `select:${requestedSide}` && requestedPush ? { requestedPush } : {}),
             ...(discardedReason ? { voteDiscardedReason: discardedReason } : {}),
             ...(acceptedFailed ? { acceptedFailedSide: acceptedFailed } : {}),
             participantID: participantID(rawParticipantID),
@@ -13098,22 +13097,7 @@ export const layer: Layer.Layer<
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
       const messages = yield* sessions.messages({ sessionID: canonicalID }).pipe(Effect.mapError(error))
-      let push = turn.gitApplication?.push
-      if (turn.requestedPush && !push) {
-        const proposal = turn.requestedPush
-        const failed = { branch: proposal.branch, ...(proposal.branches ? { branches: proposal.branches } : {}), state: "failed" as const }
-        const claimed = yield* promise(() => store.claimWinnerPush(turn._id))
-        push =
-          claimed && winner.pushProposal?.id === proposal.id
-            ? yield* withRepositoryMutation(
-                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-                withGit(publishWinner(chat.repository.root, proposal, applied.resultingHead)),
-              ).pipe(
-                Effect.timeout("60 seconds"),
-                Effect.catchCause(() => Effect.succeed(failed)),
-              )
-            : failed
-      }
+      const publishOffer = resolution.kind === "vote" ? winnerPublishOffer(winner.pushProposal, applied.resultingHead) : undefined
       yield* promise(() =>
         store.updateTurn(turn._id, {
           resultingCanonicalSHA: applied.resultingHead,
@@ -13124,7 +13108,7 @@ export const layer: Layer.Layer<
           // winner carried and the discard's recovery ref are both repeated here -- otherwise
           // canonicalization silently drops the only pointer to the discarded work.
           gitApplication: {
-            ...(push ? { push } : {}),
+            ...(publishOffer ? { publishOffer } : {}),
             state: "applied",
             resultCommit,
             ...(refOutcomes.length > 0 ? { refs: refOutcomes } : {}),
@@ -13171,7 +13155,6 @@ export const layer: Layer.Layer<
       retry?: boolean,
       rawParticipantID?: string,
       castVote?: CastVote,
-      requestedPush?: PushProposal,
     ) => Effect.Effect<ReturnType<typeof project>, Error> = (
       store,
       turn,
@@ -13181,9 +13164,8 @@ export const layer: Layer.Layer<
       retry,
       rawParticipantID,
       castVote,
-      requestedPush,
     ) =>
-      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote, requestedPush).pipe(
+      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote).pipe(
         Effect.mapError(error),
       )
 
@@ -13194,6 +13176,7 @@ export const layer: Layer.Layer<
       acceptFailed?: boolean,
       token?: string,
       pushChoiceId?: string,
+      dismissPush?: boolean,
     ) {
       const store = yield* available()
       const castVote = submittedVote(token)
@@ -13203,6 +13186,7 @@ export const layer: Layer.Layer<
       })
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (dismissPush && !pushChoiceId) return yield* Effect.fail(new Error("Missing publication choice."))
       if (turn.resolution && pushChoiceId && turn.state === "complete") {
         const applied = turn.gitApplication
         if (
@@ -13224,35 +13208,53 @@ export const layer: Layer.Layer<
         yield* withRepositoryMutation(
           chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
           Effect.gen(function* () {
-            const current = (yield* promise(() => store.turn(id)))?.gitApplication
+            const latest = yield* promise(() => store.turn(id))
+            const current = latest?.gitApplication
             if (current?.state !== "applied") return yield* Effect.fail(new Error("The winner is no longer applied."))
-            let push = current.push
-            if (!push) {
-              if (!(yield* promise(() => store.claimCompletedWinnerPush(id)))) {
-                return yield* Effect.fail(
-                  new Error("The push was already started. Check the remote branch before retrying."),
-                )
-              }
-              push = yield* withGit(publishWinner(chat.repository.root, proposal, canonicalHead)).pipe(
-                Effect.timeout("60 seconds"),
-                Effect.catchCause(() => Effect.succeed({ branch: proposal.branch, ...(proposal.branches ? { branches: proposal.branches } : {}), state: "failed" as const })),
-              )
-              const published = { ...current, push }
-              yield* promise(() => store.updateTurn(id, { gitApplication: published }))
+            if (!current.publishOffer) {
+              if (dismissPush || current.push?.state === "published") return
+              return yield* Effect.fail(new Error("This publication offer is no longer available."))
+            }
+            if (current.publishOffer.id !== pushChoiceId || proposal.commit !== canonicalHead) {
+              return yield* Effect.fail(new Error("The publication offer has changed."))
+            }
+            const claim = new Date()
+            if (!(yield* promise(() => store.claimCompletedWinnerPush(id, pushChoiceId, claim)))) {
+              return yield* Effect.fail(new Error("Publication is in progress. Try again shortly."))
+            }
+            const { publishOffer, ...closed } = current
+            if (dismissPush) {
+              // A previous process may have sent the push before it stopped. Preserve that uncertainty on dismissal.
+              const push = closed.push ?? (latest?.pushClaimedAt ? {
+                branch: proposal.branch, branches: proposal.branches, state: "unknown" as const,
+                reason: "Publication was interrupted. Check the remote branches.",
+              } : undefined)
+              yield* promise(() => store.finishWinnerPush(id, claim, { ...closed, push }))
+              return
+            }
+            let push: PushOutcome | undefined = current.push
+            if (push?.state !== "published") {
+              push = yield* withGit(publishWinner(
+                chat.repository.root, proposal, canonicalHead, !!latest?.pushClaimedAt || push?.state === "unknown",
+              ))
             }
             if (proposal.pullRequest && push.state === "published" && !push.pullRequestUrl) {
-              const pullRequestUrl = yield* withGit(createWinnerPullRequest(chat.repository.root, proposal))
-              const published = { ...current, push: { ...push, pullRequestUrl } }
-              yield* promise(() => store.updateTurn(id, { gitApplication: published }))
+              const opened = yield* withGit(createWinnerPullRequest(chat.repository.root, { ...proposal, pullRequest: publishOffer.pullRequest })).pipe(Effect.timeout("25 seconds"), Effect.mapError(error), Effect.result)
+              if (opened._tag === "Failure") {
+                yield* promise(() => store.finishWinnerPush(id, claim, { ...current, push }))
+                return yield* Effect.fail(opened.failure)
+              }
+              push = { ...push, pullRequestUrl: opened.success }
             }
+            yield* promise(() => store.finishWinnerPush(id, claim, { ...(push?.state === "published" ? closed : current), push }))
           }),
         )
         return yield* respond(store, turn.chatID)
       }
-      if (turn.resolution) return yield* respond(store, turn.chatID)
       if (pushChoiceId !== undefined) {
         return yield* Effect.fail(new Error("Record the vote before publishing the winner."))
       }
+      if (turn.resolution) return yield* respond(store, turn.chatID)
       if (turn.state === "running") {
         // A Retry from another window can reopen the side between the press and this request.
         if (acceptFailed) return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
@@ -14420,8 +14422,8 @@ export const layer: Layer.Layer<
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
       retryBattle,
-      vote: (turnID, selected, participantID, acceptFailed, token, pushChoiceId) =>
-        vote(turnID, selected, participantID, acceptFailed, token, pushChoiceId).pipe(Effect.mapError(error)),
+      vote: (turnID, selected, participantID, acceptFailed, token, pushChoiceId, dismissPush) =>
+        vote(turnID, selected, participantID, acceptFailed, token, pushChoiceId, dismissPush).pipe(Effect.mapError(error)),
       recordReview,
       retryResolution,
       retryComparison,

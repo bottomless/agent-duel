@@ -115,6 +115,7 @@ export const VotePayload = Schema.Struct({
   participantID: Schema.optional(Schema.String),
   acceptFailed: Schema.optional(Schema.Boolean),
   pushChoiceId: Schema.optional(Schema.String),
+  dismissPush: Schema.optional(Schema.Boolean),
   /** Opaque to the engine; passed to the reveal. */
   token: Schema.optional(Schema.String),
 })

@@ -1926,8 +1926,11 @@ export class Turn extends HeyApiClient {
       directory?: string
       workspace?: string
       vote?: "a" | "b" | "tie"
-      participantID?: string
-      token?: string
+      participantID?: string | null
+      acceptFailed?: boolean | null
+      pushChoiceId?: string | null
+      dismissPush?: boolean | null
+      token?: string | null
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1941,6 +1944,9 @@ export class Turn extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "vote" },
             { in: "body", key: "participantID" },
+            { in: "body", key: "acceptFailed" },
+            { in: "body", key: "pushChoiceId" },
+            { in: "body", key: "dismissPush" },
             { in: "body", key: "token" },
           ],
         },

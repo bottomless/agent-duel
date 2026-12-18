@@ -107,7 +107,7 @@ function inspectForgeCommand(words: readonly string[]) {
   // explicitly addressed executable and direct GitHub API calls in the shell tool.
   const directGh = name === "gh" && /[\\/]/.test(executable)
   const api = args.includes("api")
-  if (directGh && args.some((word, i) => word === "pr" && args[i + 1] === "create")) throw new Error(prDenial)
+  if (directGh && args.some((word, i) => word === "pr" && ["create", "new"].includes(args[i + 1]))) throw new Error(prDenial)
   if (name === "gh" && !(directGh && api)) return
   const rest = args.some((word) =>
     name === "curl"
@@ -133,6 +133,9 @@ export function battleToolInput({ tool, args, directory, rules, tmp }: BattleToo
   return Effect.gen(function* () {
     if (/(?:^|[./:_-])create_pull_request$/i.test(tool)) {
       return yield* new Tool.Error({ message: prDenial })
+    }
+    if (/(?:^|[./:_-])(?:push_files|create_or_update_file|delete_file|create_branch)$/i.test(tool)) {
+      return yield* new Tool.Error({ message: "Remote writes are disabled during a battle. Do not retry. Report the blocked write in one short sentence." })
     }
     if (typeof args !== "object" || args === null) return args
     const params = args as Record<string, unknown>
