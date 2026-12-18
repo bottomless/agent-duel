@@ -511,10 +511,7 @@ describe("OptimizePlugin", () => {
           Effect.gen(function* () {
             const withQuestion = withTools(id, ["execute", "question"])
             yield* hooks.trigger("session", "context", withQuestion)
-            // Agent Duel vendor patch: the question-tool line is left out (see session/system-prompt.ts).
-            expect(withQuestion.system[0]?.text).not.toContain(
-              "use the `question` tool instead of asking in plain text",
-            )
+            expect(withQuestion.system[0]?.text).toContain("use the `question` tool instead of asking in plain text")
             expect(withQuestion.system[0]?.text).not.toContain("${OPENCODE_TOOL_GUIDANCE}")
 
             const withoutQuestion = withTools(id, ["execute"])
