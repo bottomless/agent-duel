@@ -19,34 +19,36 @@ export const CHECKOUT_STATUS_STALE_TIME = 15_000;
 const CHECKOUT_FOLLOW_INTERVAL_MS = 2_000;
 const CHECKOUT_FOLLOW_MAX_INTERVAL_MS = 30_000;
 
-// A branch switch, a detached checkout or a rename rewrites HEAD. The daemon's file watch sees that
-// at once without running Git, so a switch made outside the app shows while the poll is backed off.
-// In a linked worktree .git is a file naming the real git dir.
+// A branch switch, a detached checkout or a rename rewrites HEAD, or in a reftable repository the
+// table list. The daemon's file watch sees that at once without running Git, so a switch made
+// outside the app shows while the poll is backed off. In a linked worktree .git is a file naming
+// the real git dir.
 function watchGitHead(client: DaemonClient, repoRoot: string, onChange: () => void): () => void {
-  let stopped = false;
-  let release: (() => Promise<void>) | null = null;
+  const stop = new AbortController();
+  const signal = stop.signal;
   const watch = async (cwd: string, path: string) => {
-    const { initial, unsubscribe } = await client.subscribeFile({ cwd, path }, onChange);
-    if (stopped) void unsubscribe();
-    else release = unsubscribe;
-    return initial.status === "ready";
+    const { initial, unsubscribe } = await client.subscribeFile({ cwd, path, signal }, onChange);
+    if (initial.status === "ready") return true;
+    void unsubscribe();
+    return false;
   };
   const start = async () => {
-    if (await watch(repoRoot, ".git/HEAD")) return;
-    void release?.();
-    release = null;
-    if (stopped) return;
-    const dotGit = decodeUtf8((await client.readFile(repoRoot, ".git")).bytes);
-    const gitDir = /^gitdir: (.+)$/m.exec(dotGit)?.[1]?.trim();
-    if (!gitDir || stopped) return;
-    await watch(/^([A-Za-z]:)?[\\/]/.test(gitDir) ? gitDir : `${repoRoot}/${gitDir}`, "HEAD");
+    let gitDir = repoRoot;
+    let inGitDir = ".git/";
+    if (!(await watch(repoRoot, ".git/HEAD"))) {
+      const dotGit = decodeUtf8((await client.readFile(repoRoot, ".git")).bytes);
+      const named = /^gitdir: (.+)$/m.exec(dotGit)?.[1]?.trim();
+      if (!named || signal.aborted) return;
+      gitDir = /^([A-Za-z]:)?[\\/]/.test(named) ? named : `${repoRoot}/${named}`;
+      inGitDir = "";
+      if (!(await watch(gitDir, "HEAD"))) return;
+    }
+    await watch(gitDir, `${inGitDir}reftable/tables.list`);
   };
   // A host or checkout that cannot be watched keeps the backed-off poll alone.
   start().catch(() => undefined);
-  return () => {
-    stopped = true;
-    void release?.();
-  };
+  // Aborting releases every watch, including one still being set up.
+  return () => stop.abort();
 }
 
 // Every response carries a fresh requestId; any other difference is a change.

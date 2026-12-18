@@ -62,12 +62,20 @@ function answer(): CheckoutStatusPayload {
   return checkoutStatus(`checkout-status-${runtime.reads}`);
 }
 
-// Like DaemonClient over the daemon's file watch: a watch reports every later change to its file.
+// Like DaemonClient over the daemon's file watch: a watch reports every later change to its file
+// until it is released or its signal aborts.
 const daemonFiles = {
-  subscribeFile: async (target: { cwd: string; path: string }, onUpdate: () => void) => {
-    const watch = { ...target, onUpdate, released: false };
+  subscribeFile: async (
+    { cwd: root, path, signal }: { cwd: string; path: string; signal?: AbortSignal },
+    onUpdate: () => void,
+  ) => {
+    if (signal?.aborted) throw new Error("Subscription released");
+    const watch = { cwd: root, path, onUpdate, released: false };
     runtime.watches.push(watch);
-    const status = `${target.cwd}/${target.path}` in runtime.files ? "ready" : "missing";
+    signal?.addEventListener("abort", () => {
+      watch.released = true;
+    });
+    const status = `${root}/${path}` in runtime.files ? "ready" : "missing";
     return {
       initial: { status },
       unsubscribe: async () => {
@@ -82,7 +90,8 @@ const daemonFiles = {
   },
 };
 
-// Git rewrote HEAD outside the app, as a switch from Terminal does. No focus event.
+// Git rewrote HEAD (or the reftable list) outside the app, as a switch from Terminal does. No focus
+// event.
 async function headChanged(file: string) {
   await act(async () => {
     for (const watch of runtime.watches) {
@@ -174,10 +183,26 @@ describe("following the checkout on the New chat screen", () => {
     expect(runtime.watches).toMatchObject([
       { cwd: "/repo", path: ".git/HEAD", released: true },
       { cwd: "/main/.git/worktrees/repo", path: "HEAD", released: false },
+      { cwd: "/main/.git/worktrees/repo", path: "reftable/tables.list", released: true },
     ]);
 
     runtime.branch = "feature";
     await headChanged("/main/.git/worktrees/repo/HEAD");
+    await wait(1_500);
+
+    expect(result.current.status?.currentBranch).toBe("feature");
+  });
+
+  it("watches the table list in a reftable repository, where HEAD is a placeholder", async () => {
+    runtime.files = {
+      "/repo/.git/HEAD": "ref: refs/heads/.invalid\n",
+      "/repo/.git/reftable/tables.list": "0x000000000001-0x000000000003-0d7e11a2.ref\n",
+    };
+    const { result } = followCheckout();
+    await wait(31_000);
+
+    runtime.branch = "feature";
+    await headChanged("/repo/.git/reftable/tables.list");
     await wait(1_500);
 
     expect(result.current.status?.currentBranch).toBe("feature");
@@ -189,11 +214,14 @@ describe("following the checkout on the New chat screen", () => {
       { wrapper, initialProps: { follow: true } },
     );
     await wait(0);
-    expect(runtime.watches).toMatchObject([{ cwd: "/repo", path: ".git/HEAD", released: false }]);
+    expect(runtime.watches).toMatchObject([
+      { cwd: "/repo", path: ".git/HEAD", released: false },
+      { cwd: "/repo", path: ".git/reftable/tables.list", released: true },
+    ]);
 
     // As when the window is hidden or a branch is picked.
     rerender({ follow: false });
-    expect(runtime.watches[0]?.released).toBe(true);
+    expect(runtime.watches.every((watch) => watch.released)).toBe(true);
     const readsAfterStop = runtime.reads;
     await headChanged("/repo/.git/HEAD");
     await wait(59_000);
