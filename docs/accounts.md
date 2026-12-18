@@ -261,9 +261,11 @@ A battle records the account that drew its pair (`TurnDocument.userId`). The con
 the pair by that account, so another account cannot decide, verify or continue it, and its
 verification would draw a stray pair under the new account. After a switch the engine refuses a
 vote, reply, Retry, discard, summary retry or archive on another account's battle before it sends
-anything (`arena_battle_other_account`, worded by the app). Startup leaves its ballot unchecked and
-asks for neither its reply allowance nor its summary. The battle waits until that account signs in
-again; only a discard that account already saved can still finish its local cleanup. A
+anything (`arena_battle_other_account`). The app words it on the battle's own actions; a workspace
+archive passes only the engine's English text. Startup leaves its ballot unchecked and asks for
+neither its reply allowance nor its summary. The battle waits until that account signs in again;
+only a discard that account already saved can still finish its local cleanup, and a battle that never
+started still closes locally, whose remote close then fails as before. A
 bring-your-own-key engine has no account, so it refuses every signed-in account's battle. Battles
 recorded before the field have no owner and are not refused.
 
