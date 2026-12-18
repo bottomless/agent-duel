@@ -28,6 +28,8 @@ interface UseWorkingDiffOptions {
   defaultComparison?: WorkingDiffComparison;
   /** Measure changes from this commit instead of the checkout's base branch. */
   comparisonBase?: string;
+  /** `comparisonBase` is a snapshot commit on top of HEAD: a battle started with uncommitted work. */
+  comparisonBaseIsSnapshot?: boolean;
 }
 
 export function useWorkingDiff({
@@ -40,6 +42,7 @@ export function useWorkingDiff({
   presentation,
   defaultComparison,
   comparisonBase,
+  comparisonBaseIsSnapshot,
 }: UseWorkingDiffOptions) {
   const {
     status,
@@ -83,6 +86,7 @@ export function useWorkingDiff({
     cwd,
     mode: diffMode,
     baseRef,
+    baseIsSnapshot: comparisonBaseIsSnapshot,
     ignoreWhitespace,
     enabled: enabled && isGit,
     queryScope,

@@ -167,8 +167,28 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
         if (mergeBaseSha) comparisonBaseSha = mergeBaseSha;
       }
     }
+    // A merge base that is the commit under a snapshot would count the snapshot's own edits as the
+    // head's. A head that left that commit's line keeps the merge base.
+    const snapshotParent = async () =>
+      (
+        await runGitCommand(["rev-parse", "--verify", "--quiet", `${baseSha}^`], {
+          cwd,
+          acceptExitCodes: [0, 1],
+        })
+      ).stdout.trim();
+    let snapshotFiles: string[] = [];
+    if (compare.baseIsSnapshot && mergeBaseSha && (await snapshotParent()) === mergeBaseSha) {
+      comparisonBaseSha = baseSha;
+      mergeBaseSha = "";
+      // The snapshot's new files stay counted even once the head ignores them, as the engine does.
+      const added = await runGitCommand(
+        ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", `${baseSha}^`, baseSha],
+        { cwd },
+      );
+      snapshotFiles = added.stdout.split("\0").filter(Boolean);
+    }
     if (compare.head.kind === "worktree" && compare.base.kind !== "index")
-      privateIndex = await prepareAllChangesIndex(cwd, comparisonBaseSha);
+      privateIndex = await prepareAllChangesIndex(cwd, comparisonBaseSha, snapshotFiles);
     return await readComparisonList(
       compare,
       { baseSha, headSha, mergeBaseSha, comparisonBaseSha },

@@ -55,6 +55,7 @@ function ChangesPanel() {
       state={changesState}
       onStateChange={setChangesState}
       comparisonBase={pane.comparisonBase}
+      comparisonBaseIsSnapshot={pane.comparisonBaseIsSnapshot}
       // A contestant commits as it works, so uncommitted alone can be empty. All changes
       // since the turn started is what its diff stat counts.
       defaultComparison={pane.comparisonBase ? "all" : undefined}

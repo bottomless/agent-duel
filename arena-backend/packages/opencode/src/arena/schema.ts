@@ -374,6 +374,7 @@ export const Snapshot = Schema.Struct({
         Schema.Array(Schema.Struct({ kind: Schema.Literals(["image", "text", "file"]), label: Schema.String })),
       ),
       baseSHA: Schema.String,
+      startedWithUncommittedWork: Schema.optional(Schema.Boolean),
       comparisonState: Schema.Literals(["pending", "running", "complete", "skipped", "failed"]),
       activeOperations: Schema.optional(ActiveOperations),
       operationProgress: Schema.optional(Schema.Array(OperationProgress)),
