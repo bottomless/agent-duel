@@ -525,7 +525,11 @@ describe("Arena v2 engine runtime", () => {
         model,
         system: contextEvent.system,
         messages: [...contextEvent.messages, Message.user("hello")],
-        http: { headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }) },
+        http: {
+          headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }),
+          // Core's model resolver gives a session request the transport Arena registers for its provider.
+          fetch: AISDK.requestFetch({}, String(PROVIDER_ID)),
+        },
       })
       yield* request.pipe(Stream.runDrain, Effect.provide(clientLayer))
     }).pipe(Effect.provide(aisdkLayer), Effect.scoped)
@@ -653,7 +657,11 @@ describe("Arena v2 engine runtime", () => {
             .stream({
               model,
               prompt: "hello",
-              http: { headers: requestHeaders({ sessionID, kind }) },
+              // Core's model resolver gives a session request the transport Arena registers for its provider.
+              http: {
+                headers: requestHeaders({ sessionID, kind }),
+                fetch: AISDK.requestFetch({}, String(PROVIDER_ID)),
+              },
             })
             .pipe(Stream.runCollect, Effect.provide(clientLayer), Effect.result)
         })
@@ -670,7 +678,11 @@ describe("Arena v2 engine runtime", () => {
 
       // 1st timeout: heartbeats alone do not move the deadline.
       const stalled = yield* failure("heartbeat")
-      expect(stalled.reason).toMatchObject({ _tag: "Transport", operation: "read", message: "SSE read timed out" })
+      expect(stalled.reason).toMatchObject({
+        _tag: "Network",
+        operation: "read",
+        message: "Connection lost while reading the response: SSE read timed out",
+      })
       expect(idleRecovery(sessionID)).toBe(1)
       // The pane names the idle retry with the neutral recovery label, never the transport text.
       expect(yield* retryDecision({ type: "provider.transport", message: "SSE read timed out" })).toEqual({
@@ -698,7 +710,7 @@ describe("Arena v2 engine runtime", () => {
       // note, and retry with "Waiting for network" (bounded, not persistent).
       const headless = yield* failure("no-headers")
       expect(headless.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         operation: "request",
         message: "Response headers timed out",
       })
@@ -766,7 +778,6 @@ describe("Arena v2 engine runtime", () => {
     const finish = (reason: string) => ({ id: "r", choices: [{ index: 0, delta: {}, finish_reason: reason }] })
     let answer: () => Promise<Response> = () => Promise.reject(new Error("SSE read timed out"))
     const fetch = ArenaEngineIdle.idleBudgetFetch(() => answer(), {
-      headerTimeoutMs: 1_000,
       mainSession: (headers) => {
         const sessionID = headers.get("x-session")
         return sessionID ? { sessionID, rootSessionID: headers.get("x-root") ?? sessionID } : undefined

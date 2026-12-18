@@ -339,6 +339,25 @@ describe("PluginSupervisor", () => {
     }),
   )
 
+  // Agent Duel vendor patch: gateway discovery is not registered (see plugin/internal.ts).
+  it.effect("does not register gateway discovery", () =>
+    Effect.gen(function* () {
+      const directory = yield* tmpdirScoped()
+      const locations = yield* LocationServiceMap.Service
+      const inventory = yield* Effect.gen(function* () {
+        const plugins = yield* Plugin.Service
+        yield* plugins.awaitActivation
+        return yield* plugins.list()
+      }).pipe(
+        Effect.scoped,
+        Effect.provide(locations.get(Location.Ref.make({ directory: AbsolutePath.make(directory.path) }))),
+      )
+      const status = (id: string) => inventory.find((plugin) => plugin.id === id)?.state.status
+      expect(status("opencode.provider.discovery")).toBeUndefined()
+      expect(status("opencode.provider.dynamic")).toBe("active")
+    }),
+  )
+
   // Agent Duel vendor patch: a project's opencode.json can come from a contestant's winning edit. Arena registers its
   // engine (contestant restrictions, Arena models) and web search through the SDK; compaction keeps background
   // summaries off.

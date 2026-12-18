@@ -117,7 +117,9 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
-- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
+- **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
+  at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
+  time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
@@ -2657,14 +2659,17 @@ the contestant's own model requests count toward either budget; title and compac
 neither count nor end a recovery. Both counters live in memory and reset after an engine restart;
 continuing an interrupted battle still requires Retry.
 
-The chunk deadline is Core's, inside `AISDK.providerFetch`. It moves on every parsed SSE event, so
-chunks that carry only OpenRouter `reasoning_details` keep a long thought alive, and keep-alive
-comments do not, so a stalled model still times out. The engine plugin wraps the Arena fetch with
-`providerFetch` (`engine-runtime/plugin.ts`). Assigning the Arena fetch to the SDK options directly
-drops every timeout, and a stalled stream then waits forever. The header deadline and the budget
-are ours (`engine-runtime/idle.ts`), and Core's header timeout stays off for contestants so Arena
-owns that deadline and its recovery budget. Core's own header deadline reports `Response headers
-timed out` through HTTP hooks too. When the runtime abandons a request, the daemon's Arena proxy aborts its control-plane
+Both deadlines are ours (`headerDeadline` and `streamDeadline` in `engine-runtime/idle.ts`). The chunk
+deadline moves on every parsed SSE event, so chunks that carry only OpenRouter `reasoning_details` keep
+a long thought alive, and keep-alive comments do not, so a stalled model still times out. Since
+OpenCode 2.6 an SDK request goes out through the AI package's executor: the HTTP hooks, then the
+provider's transport. The engine plugin registers Arena's transport for its provider
+(`AISDK.registerTransport`, a vendor patch, since provider settings must stay JSON): the deadlines
+around the credential-bearing proxy, so the proxy's telemetry sees which deadline aborted a request.
+The executor's own deadlines are off for Arena, since its chunk deadline moves on any bytes, comments
+included. The budget count wraps the SDK's fetch instead (`idleBudgetFetch`), above the executor: an
+exhausted budget then fails with its own message, which the executor would otherwise report as a lost
+connection. When the runtime abandons a request, the daemon's Arena proxy aborts its control-plane
 request too; otherwise the hosted function keeps streaming, and billing, until its own time limit.
 
 The control plane owns model-specific compaction limits (`arena-service/src/openrouter.ts`), since

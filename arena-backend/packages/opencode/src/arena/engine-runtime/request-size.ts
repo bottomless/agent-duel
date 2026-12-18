@@ -1,13 +1,5 @@
-import {
-  AssistantMessage,
-  Message,
-  TextPart,
-  ToolMessage,
-  UserMessage,
-  type ContentPart,
-  type SystemPart,
-  type ToolResultPart,
-} from "@opencode/ai"
+import { Message, TextPart, type ContentPart, type SystemPart, type ToolResultPart } from "@opencode/ai"
+import { AssistantMessage, ToolMessage, UserMessage } from "@opencode/ai/effect"
 import type { Content } from "@opencode/schema/tool"
 import { MEDIA_FILE_BYTES } from "@agent-duel/arena-service/media"
 

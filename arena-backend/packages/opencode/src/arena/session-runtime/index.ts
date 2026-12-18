@@ -335,7 +335,7 @@ const CLEARED = "[Old tool result content cleared]"
  */
 const incompleteStream = (failure: unknown) =>
   failure instanceof AIError
-    ? failure.reason._tag === "InvalidProviderOutput" && failure.reason.classification === "incomplete-stream"
+    ? failure.reason._tag === "Provider" && failure.reason.problem === "incomplete-stream"
     : failure instanceof StepFailedError && failure.error.type === "provider.invalid-output"
 
 const normalizeError = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, Error, R> =>

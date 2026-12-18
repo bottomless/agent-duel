@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/p
 import os from "node:os"
 import path from "node:path"
 import { rememberHistoryProjection } from "../../src/arena/research-snapshot/history-checkpoint"
-import { makePinnedRepoDelta } from "../../src/arena/research-snapshot/incremental-git"
+import { makePinnedRepoDelta, type IncrementalCandidate } from "../../src/arena/research-snapshot/incremental-git"
 import type { SnapshotJob } from "../../src/arena/research-snapshot/jobs"
 import { freezeRepository, verifyRepoBundle } from "../../src/arena/research-snapshot/repo-bundle"
 
@@ -13,27 +13,61 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex")
 const limits = { maxArchiveBytes: 2_000_000, maxFiles: 100, maxPatchBytes: 2_000_000, deniedPaths: [".env", ".env.*"] }
 const policyDigest = sha("frozen-policy")
 
+function gitAt(date: string, cwd: string, ...args: string[]) {
+  return execFileSync("git", args, {
+    cwd,
+    env: {
+      PATH: process.env.PATH,
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_COMMITTER_DATE: date,
+      GIT_AUTHOR_DATE: "2020-01-01T00:00:00Z",
+      GIT_AUTHOR_NAME: "Test",
+      GIT_AUTHOR_EMAIL: "test@fixture",
+      GIT_COMMITTER_NAME: "Test",
+      GIT_COMMITTER_EMAIL: "test@fixture",
+    },
+  })
+    .toString()
+    .trim()
+}
+
+function job(turnID: string, stagedSha256 = "") {
+  return {
+    turnID,
+    projectID: "p",
+    chatID: "c",
+    kind: "repo",
+    stagedSha256,
+    stagedMeta: JSON.stringify({ policyDigest }),
+  } as SnapshotJob
+}
+
+async function restoreWithCloudReader(deltaPath: string, donor: IncrementalCandidate, donorPath: string) {
+  const cloud = process.env.AGENT_DUEL_GIT_READER_CHECKOUT
+  if (!cloud) return
+  const { restoreGitDelta } = await import(
+    path.join(cloud, "packages/control-plane/src/research-snapshots/incremental-git-reader.ts")
+  )
+  const output = deltaPath + ".restored"
+  await restoreGitDelta({
+    kind: "repo",
+    deltaPath,
+    output,
+    dependencies: [{ ...donor, path: donorPath }],
+    temporaryDirectory: path.dirname(deltaPath),
+  })
+  return output
+}
+
 for (const format of ["sha1", "sha256"] as const) {
   test(
     "pack-first historical and live Git " + format,
     async () => {
       const work = await mkdtemp(path.join(os.tmpdir(), "pack-first-spec-"))
       const root = path.join(work, "checkout")
-      const git = (cwd: string, ...args: string[]) =>
-        execFileSync("git", args, {
-          cwd,
-          env: {
-            PATH: process.env.PATH,
-            GIT_CONFIG_GLOBAL: "/dev/null",
-            GIT_CONFIG_NOSYSTEM: "1",
-            GIT_AUTHOR_NAME: "Test",
-            GIT_AUTHOR_EMAIL: "test@fixture",
-            GIT_COMMITTER_NAME: "Test",
-            GIT_COMMITTER_EMAIL: "test@fixture",
-          },
-        })
-          .toString()
-          .trim()
+      let commitDate = "2022-03-01T12:00:00Z"
+      const git = (cwd: string, ...args: string[]) => gitAt(commitDate, cwd, ...args)
       const cacheDirectory = path.join(work, "cache")
       const commit = (msg: string) => {
         git(root, "add", "-A")
@@ -47,7 +81,7 @@ for (const format of ["sha1", "sha256"] as const) {
           : undefined
         const record = await freezeRepository({
           repository: { root },
-          now: new Date().toISOString(),
+          now: "2025-06-01T00:00:00Z",
           destination: source,
           pinObjects: true,
           frozen,
@@ -67,15 +101,6 @@ for (const format of ["sha1", "sha256"] as const) {
           rememberProjection,
         })
       }
-      const job = (turnID: string, stagedSha256 = "") =>
-        ({
-          turnID,
-          projectID: "p",
-          chatID: "c",
-          kind: "repo",
-          stagedSha256,
-          stagedMeta: JSON.stringify({ policyDigest }),
-        }) as SnapshotJob
       try {
         await mkdir(root)
         git(root, "init", "-q", "-b", "main", "--object-format=" + format)
@@ -92,6 +117,7 @@ for (const format of ["sha1", "sha256"] as const) {
         await writeFile(path.join(work, "unrelated"), "unreachable secret")
         const unrelated = git(root, "hash-object", "-w", path.join(work, "unrelated"))
         await writeFile(path.join(root, "winner"), "retained winner")
+        commitDate = "2023-03-01T12:00:00Z"
         const winner = commit("winner")
         const cold = await freeze("cold", winner)
         expect(
@@ -100,6 +126,7 @@ for (const format of ["sha1", "sha256"] as const) {
           ),
         ).toBeUndefined()
         const baseline = await full(cold, "cold-full", true)
+        expect(baseline.diagnostics.historyCutoff).toBe("2022-03-01T12:00:00.000Z")
         const candidate = {
           id: sha("cold"),
           kind: "repo" as const,
@@ -146,21 +173,11 @@ for (const format of ["sha1", "sha256"] as const) {
           const header = JSON.parse(tar.subarray(512, 512 + parseInt(tar.subarray(124, 135).toString(), 8)).toString())
           expect(header.mode).toBe(mode)
           const retained = await full(source, "fallback-" + mode, false)
+          expect(delta!.metadata.historyCutoff).toBe(retained.diagnostics.historyCutoff)
           expect(delta!.bytes).toBeLessThan(retained.bytes)
           expect(header.refsDigest).toBe(retained.diagnostics.refsDigest)
-          const cloud = process.env.AGENT_DUEL_GIT_READER_CHECKOUT
-          if (cloud) {
-            const { restoreGitDelta } = await import(
-              path.join(cloud, "packages/control-plane/src/research-snapshots/incremental-git-reader.ts")
-            )
-            const target = path.join(work, mode + ".restored")
-            await restoreGitDelta({
-              kind: "repo",
-              deltaPath: output,
-              output: target,
-              dependencies: [{ ...candidate, path: baseline.path }],
-              temporaryDirectory: work,
-            })
+          const target = await restoreWithCloudReader(output, candidate, baseline.path)
+          if (target) {
             expect(git(work, "bundle", "list-heads", target)).toBe(git(work, "bundle", "list-heads", retained.path))
             const inspected = path.join(work, mode + ".git")
             git(work, "init", "--bare", "--quiet", "--object-format=" + format, inspected)
@@ -191,3 +208,92 @@ for (const format of ["sha1", "sha256"] as const) {
     30000,
   )
 }
+
+test("an earlier cutoff restores the missing merge parent in pinned deltas", async () => {
+  const work = await mkdtemp(path.join(os.tmpdir(), "pinned-merge-cutoff-"))
+  try {
+    const root = path.join(work, "checkout")
+    await mkdir(root)
+    const git = (cwd: string, ...args: string[]) => gitAt("2026-12-01T12:00:00Z", cwd, ...args)
+    git(root, "init", "-q", "-b", "main")
+    await writeFile(path.join(root, "asset"), randomBytes(120_000))
+    git(root, "add", "asset")
+    const tree = git(root, "write-tree")
+    const commit = (date: string, message: string, ...parents: string[]) =>
+      gitAt(date + "T12:00:00Z", root, "commit-tree", tree, "-m", message, ...parents.flatMap(oid => ["-p", oid]))
+    const older = commit("2025-09-01", "older root")
+    const newer = commit("2025-12-20", "newer root")
+    const merge = commit("2026-06-02", "merge", newer, older)
+    const tip = commit("2026-12-01", "latest", merge)
+    git(root, "update-ref", "refs/heads/main", merge)
+    git(root, "update-ref", "refs/heads/latest", tip)
+
+    const cacheDirectory = path.join(work, "cache")
+    async function freeze(name: string, date: string) {
+      const source = path.join(work, name)
+      const record = await freezeRepository({
+        repository: { root },
+        destination: source,
+        now: date + "T12:00:00Z",
+        pinObjects: true,
+      })
+      expect(record.pinned).toBe(true)
+      return source
+    }
+    const donor = await freeze("donor", "2028-01-01")
+    const baseline = await verifyRepoBundle({ source: donor, limits, scratch: donor, rememberProjection: true })
+    expect(baseline.diagnostics.shallowCount).toBe(0)
+    expect(baseline.diagnostics.head.oid).not.toBe(merge)
+    const candidate: IncrementalCandidate = {
+      id: sha("donor"),
+      kind: "repo",
+      turnID: "first",
+      chatID: "c",
+      sha256: baseline.sha256,
+      depth: 0,
+    }
+    await rememberHistoryProjection(donor, cacheDirectory, candidate.id, job("first", baseline.sha256))
+
+    // A historical capture can have identical refs. Deleting the newest branch widens the window too.
+    const identicalRefs = await freeze("identical-refs", "2026-06-02")
+    git(root, "update-ref", "-d", "refs/heads/latest")
+    const changedRefs = await freeze("changed-refs", "2028-01-01")
+    for (const source of [identicalRefs, changedRefs]) {
+      const scratch = path.join(source, "full")
+      await mkdir(scratch)
+      const full = await verifyRepoBundle({ source, limits, scratch })
+      expect(full.diagnostics.historyCutoff).toBe("2025-06-02T12:00:00.000Z")
+      expect(full.diagnostics.head.oid).toBe(merge)
+      const output = path.join(source, "delta")
+      const delta = await makePinnedRepoDelta({
+        source,
+        job: job("next"),
+        output,
+        cacheDirectory,
+        policyDigest,
+        candidates: [candidate],
+        limits,
+        maxBytes: limits.maxArchiveBytes,
+      })
+      expect(delta?.dependencies).toEqual([candidate.id])
+      expect(delta?.metadata.refsDigest).toBe(full.diagnostics.refsDigest)
+
+      // The encoder verifies its pack with only the donor as an alternate. In cloud QA also
+      // restore the shipped container, then compare both graphs with the standalone bundle.
+      const parents = (dir: string) => git(dir, "rev-list", "--all", "--parents").split("\n").sort()
+      const expected = parents(path.join(scratch, "verified.git"))
+      expect(expected).toContain(`${merge} ${newer} ${older}`)
+      expect(parents(path.join(source, "verified-history", "repo.git"))).toEqual(expected)
+      const bundle = await restoreWithCloudReader(output, candidate, baseline.path)
+      if (bundle) {
+        expect(git(work, "bundle", "list-heads", bundle)).toBe(git(work, "bundle", "list-heads", full.path))
+        const restored = path.join(source, "restored.git")
+        git(work, "init", "--bare", "--quiet", restored)
+        git(restored, "fetch", "-q", bundle, "+refs/heads/*:refs/heads/*")
+        expect(parents(restored)).toEqual(expected)
+      }
+    }
+  } finally {
+    await rm(work, { recursive: true, force: true })
+  }
+})

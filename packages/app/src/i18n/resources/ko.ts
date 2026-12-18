@@ -2549,6 +2549,8 @@ export const ko: TranslationResources = {
     },
     errors: {
       failed: "에이전트를 되감지 못했습니다",
+      composerHasDraft: "먼저 작성창의 메시지를 보내거나 지운 다음 되감으세요.",
+      composerTookDraft: "되감았지만 작성창에 초안이 생겨 메시지를 되돌려 놓지 않았습니다.",
     },
   },
   diffViewer: {
