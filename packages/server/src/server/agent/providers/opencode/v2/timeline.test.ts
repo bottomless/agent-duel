@@ -200,3 +200,30 @@ test("a battle steer is dated when the user sent it, not when the runner deliver
     new Date(delivered).toISOString(),
   ]);
 });
+
+test("a user message keeps its pasted images and leaves out its other files", async () => {
+  const png =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";
+  const events = await collectTimelineSnapshot(new V2Timeline(false), [
+    {
+      id: "with-image",
+      type: "user",
+      text: "What color is this?",
+      files: [
+        { data: png, mime: "image/png", source: { type: "inline" } },
+        { data: "bm90ZXM=", mime: "text/plain", source: { type: "inline" }, name: "notes.txt" },
+      ],
+      time: { created: 1 },
+    },
+    { id: "text-only", type: "user", text: "And now?", time: { created: 2 } },
+  ]);
+  expect(events.map((event) => event.type === "timeline" && event.item)).toEqual([
+    {
+      type: "user_message",
+      messageId: "with-image",
+      text: "What color is this?",
+      images: [{ mimeType: "image/png", data: png }],
+    },
+    { type: "user_message", messageId: "text-only", text: "And now?" },
+  ]);
+});

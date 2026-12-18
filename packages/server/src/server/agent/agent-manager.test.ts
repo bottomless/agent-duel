@@ -30,6 +30,7 @@ import type { ProviderOptions } from "@getpaseo/protocol/agent-types";
 import { projectTimelineRows } from "./timeline-projection.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { startAgentRun } from "./agent-prompt.js";
+import { findHistoryImage } from "../arena/history-images.js";
 import { StaleProviderSessionError } from "./stale-provider-session-error.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
@@ -12493,6 +12494,44 @@ test("authoritative timeline keeps a submitted prompt's images and attachments",
   } finally {
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("a sent message keeps a screenshot over the row budget for windows to fetch by reference", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-sent-screenshot-"));
+  const manager = new AgentManager({ clients: { codex: new TestAgentClient() }, logger });
+  // A full-window screenshot is far over the 256 KiB row budget.
+  const screenshot = "A".repeat(1024 * 1024);
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    await startAgentRun(
+      manager,
+      agent.id,
+      [
+        { type: "text", text: "What is in this screenshot?" },
+        { type: "image", mimeType: "image/png", data: screenshot },
+      ],
+      logger,
+      { runOptions: { clientMessageId: "screenshot-client" } },
+    );
+
+    const rows = manager.fetchTimeline(agent.id, { limit: 0 }).rows;
+    expect(rows.find((row) => row.item.type === "user_message")?.item).toMatchObject({
+      messageId: "screenshot-client",
+      images: [{ mimeType: "image/png", data: screenshot }],
+    });
+    // What `agent.timeline.get_image` answers a window that shows it.
+    expect(findHistoryImage(manager.getTimeline(agent.id), "screenshot-client", 0)).toEqual({
+      mimeType: "image/png",
+      data: screenshot,
+    });
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
     rmSync(workdir, { recursive: true, force: true });
   }
 });

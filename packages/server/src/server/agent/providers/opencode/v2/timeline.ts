@@ -126,9 +126,15 @@ export class V2Timeline {
     if (this.content.has(message.id)) return;
     this.content.set(message.id, message.text);
     const clientMessageId = message.metadata?.paseoClientMessageId;
+    // A pasted image is stored as one of the message's files; the row a send records carries it
+    // too, so a chat rebuilt from history (a battle vote, a rewind) still shows it.
+    const images = (message.files ?? []).flatMap((file) =>
+      file.mime.startsWith("image/") && file.data ? [{ mimeType: file.mime, data: file.data }] : [],
+    );
     push({
       type: "user_message",
       ...readMessage(message.text, message.metadata),
+      ...(images.length > 0 ? { images } : {}),
       messageId: message.id,
       ...(this.includeClientMessageId && typeof clientMessageId === "string"
         ? { clientMessageId }

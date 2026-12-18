@@ -1,6 +1,7 @@
 import type { FeedbackContext, FeedbackContextTarget } from "@getpaseo/protocol/feedback/schemas";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { AgentTimelineRow } from "../agent/agent-timeline-store-types.js";
+import { limitInlineAgentTimelineItemContent } from "../agent/agent-timeline-content.js";
 import type { WorkspaceGitRuntimeSnapshot } from "../workspace-git-service.js";
 import { READ_ONLY_GIT_ENV } from "../checkout-git-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
@@ -90,15 +91,20 @@ export function createFeedbackContextCapture(
     async capture(target) {
       const agent = await feedbackAgent(dependencies, target);
       const rows = await dependencies.agents.getTimelineRows(agent.id);
+      // The upload carries each row's images inline, so they stay within the row budget.
       const timeline = rows.map((row) =>
         row.providerMessageId
           ? {
               seq: row.seq,
               timestamp: row.timestamp,
-              item: row.item,
+              item: limitInlineAgentTimelineItemContent(row.item),
               providerMessageId: row.providerMessageId,
             }
-          : { seq: row.seq, timestamp: row.timestamp, item: row.item },
+          : {
+              seq: row.seq,
+              timestamp: row.timestamp,
+              item: limitInlineAgentTimelineItemContent(row.item),
+            },
       );
 
       let git: FeedbackContext["git"];
