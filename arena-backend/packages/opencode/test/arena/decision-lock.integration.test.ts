@@ -1125,12 +1125,15 @@ test("a bring-your-own-key engine leaves a signed-in account's battle alone", as
 test("startup asks nothing for another account's battle it opens to the vote", async () => {
   await using b = await battle()
   await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
-  // The engine stopped after both sides finished and before the vote opened, as a switch can stop it.
+  // The engine stopped after both sides finished and before the vote opened, as a switch can stop it,
+  // so the summary was never written.
+  await b.store.comparisons.deleteOne({ turnID: b.id })
   await b.store.updateTurn(b.id, { state: "finalizing", comparisonState: "pending" })
   {
     using other = signInAs("other-account")
     expect((await b.reopen()).turn?.state).toBe("awaiting_vote")
-    // The allowance check and the summary start in the background once the vote opens.
+    // The allowance check and the summary would start in the background once the vote opens. Work
+    // that never starts has no signal to wait for; a slow host can only miss a regression here.
     await Bun.sleep(1_000)
     expect(other.requests).toEqual([])
     const summary = await b.send("retry-comparison")
@@ -1142,6 +1145,7 @@ test("startup asks nothing for another account's battle it opens to the vote", a
   }
   await b.reopen()
   expect((await b.send("retry-comparison")).status).toBe(200)
+  await waitForTurn(b.store, b.id, "awaiting_vote", (turn) => turn.comparisonState === "complete")
   expect((await b.send("vote", { vote: "a" })).status).toBe(200)
   expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
 }, 45_000)
