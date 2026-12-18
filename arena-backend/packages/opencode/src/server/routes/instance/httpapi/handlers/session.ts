@@ -252,12 +252,21 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       return true
     })
 
+    // These start the agent as a prompt does, so they wait for the chat's recovery as a prompt does
+    // (`beginNormalTurn`).
+    const requireRecovered = (sessionID: SessionID) =>
+      arena.requireRecovered(sessionID).pipe(
+        Effect.tapError((error) => Effect.logWarning("Arena refused a normal turn", { sessionID, error })),
+        Effect.mapError(() => new HttpApiError.BadRequest({})),
+      )
+
     const init = Effect.fn("SessionHttpApi.init")(function* (ctx: {
       params: { sessionID: SessionID }
       payload: typeof InitPayload.Type
     }) {
       yield* requireSession(ctx.params.sessionID)
       yield* assertSessionMutationAllowed(ctx.params.sessionID)
+      yield* requireRecovered(ctx.params.sessionID)
       yield* promptSvc
         .command({
           sessionID: ctx.params.sessionID,
@@ -296,6 +305,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
       payload: typeof SummarizePayload.Type
     }) {
       yield* assertSessionMutationAllowed(ctx.params.sessionID)
+      yield* requireRecovered(ctx.params.sessionID)
       yield* revertSvc.cleanup(yield* requireSession(ctx.params.sessionID))
       const messages = yield* SessionError.mapStorageNotFound(session.messages({ sessionID: ctx.params.sessionID }))
       const defaultAgent = yield* agentSvc.defaultAgent()
@@ -414,6 +424,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* requireSession(ctx.params.sessionID)
       yield* assertSessionMutationAllowed(ctx.params.sessionID)
+      yield* requireRecovered(ctx.params.sessionID)
       return ArenaPrivacy.message(
         yield* promptSvc
           .command({ ...ctx.payload, sessionID: ctx.params.sessionID })
@@ -427,6 +438,7 @@ export const sessionHandlers = HttpApiBuilder.group(InstanceHttpApi, "session", 
     }) {
       yield* requireSession(ctx.params.sessionID)
       yield* assertSessionMutationAllowed(ctx.params.sessionID)
+      yield* requireRecovered(ctx.params.sessionID)
       return ArenaPrivacy.message(
         yield* SessionError.mapBusy(promptSvc.shell({ ...ctx.payload, sessionID: ctx.params.sessionID })),
       )

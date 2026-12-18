@@ -11,10 +11,29 @@
 export const GPU_RESTART_WINDOW_MS = 5_000;
 
 let restartAt: number | null = null;
+let restarts = 0;
+let restartsFailed: ((attempts: number) => void) | null = null;
 
 /** Called immediately before the watchdog kills the GPU process. */
 export function noteGpuRestart(now = Date.now()): void {
   restartAt = now;
+  restarts += 1;
+}
+
+/** Calls the listener when the watchdog gives up on a window that still draws nothing. */
+export function onGpuRestartsFailed(listener: (attempts: number) => void): void {
+  restartsFailed = listener;
+}
+
+export function noteGpuRestartsFailed(attempts: number): void {
+  restartsFailed?.(attempts);
+}
+
+/** The watchdog's restarts in this run for a crash report, or null without any. */
+export function describeGpuRestarts(now = Date.now()): string | null {
+  if (restartAt === null) return null;
+  const seconds = Math.round((now - restartAt) / 1000);
+  return `gpu restarted by the app: ${restarts} times because a window stopped drawing, last ${seconds} s before`;
 }
 
 /** Whether a child process of this type ending now is the watchdog's own restart, not a crash. */

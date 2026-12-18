@@ -6,7 +6,11 @@ import { app, autoUpdater as electronAutoUpdater } from "electron";
 import { UUID } from "builder-util-runtime";
 import log from "electron-log/main";
 import { autoUpdater } from "electron-updater";
-import { recordSessionEnding, resolvePaseoHome, withdrawSessionEnding } from "@getpaseo/server";
+import {
+  recordSessionEnding,
+  resolvePaseoHome,
+  withdrawSessionEnding,
+} from "@getpaseo/server/crash-reports";
 import { readPackagedDeploymentConfig } from "../deployment-config.js";
 import {
   createAppUpdateService,

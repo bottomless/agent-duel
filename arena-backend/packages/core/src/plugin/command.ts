@@ -34,6 +34,7 @@ export const Plugin = define({
         editor.add({
           name,
           description,
+          portable: true,
           execute: (input) =>
             ctx.session
               .prompt({
@@ -51,6 +52,7 @@ export const Plugin = define({
         editor.add({
           name,
           description: prompt.description,
+          portable: true,
           execute: (input) =>
             Effect.gen(function* () {
               const args = Command.parseArguments(input.prompt.text)

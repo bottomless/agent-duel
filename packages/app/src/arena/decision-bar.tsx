@@ -27,7 +27,8 @@ import { Button } from "@/components/ui/button";
 import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { usePaneFocus } from "@/panels/pane-context";
-import type { BattleLimit } from "./limit-refusal";
+import { battleLimitMessageKey, turnLimitMessageKey, type BattleLimit } from "./limit-refusal";
+import { deriveArenaReplyState } from "./reply-state";
 import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
@@ -831,12 +832,7 @@ export function LiveBattleLimitDialog({
     refusal ?? (witnessed && isLimitVoteReady(turn) && cutOff ? turn.spendingLimit : undefined);
   if (!reason) return null;
   return (
-    <BattleSpendingLimitDialog
-      dismiss={dismiss}
-      message={t(
-        reason === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
-      )}
-    />
+    <BattleSpendingLimitDialog dismiss={dismiss} message={t(battleLimitMessageKey(reason, turn))} />
   );
 }
 
@@ -856,10 +852,11 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
 }) {
   const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
-  const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
-  const limitMessage =
-    limit &&
-    t(limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit");
+  const limitKey = turnLimitMessageKey(
+    snapshot.turn,
+    deriveArenaReplyState(snapshot).replyActions.length > 0,
+  );
+  const limitMessage = limitKey && t(limitKey);
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -872,7 +869,7 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
     [onHeightChange],
   );
   const shown =
-    (Boolean(limit) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
+    (Boolean(limitKey) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
   useEffect(() => {
     if (shown) return;
     if (lastHeightRef.current === 0) return;

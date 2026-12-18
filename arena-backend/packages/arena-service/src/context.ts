@@ -1,8 +1,9 @@
 import type { ArenaDb } from "./collection"
 import type { EndpointLabelReader } from "./endpoint-label"
+import type { endpointOutputReader } from "./endpoint-output"
 import type { MediaStore } from "./media-store"
 import type { MetadataRateLimit } from "./metadata"
-import type { ModelPool } from "./pool"
+import type { CatalogOutputs, ModelPool } from "./pool"
 import type { MediaUploadLimit } from "./media-limit"
 import type { WebSearchRateLimit } from "./websearch"
 
@@ -37,7 +38,8 @@ export type ArenaContext = {
   readonly random: () => number
   readonly uuid: () => string
   readonly now: () => Date
-  readonly validateModels: (apiKey: string) => Promise<void>
+  readonly validateModels: (apiKey: string) => Promise<CatalogOutputs | void>
+  readonly readEndpointOutput: ReturnType<typeof endpointOutputReader>
   readonly networkUnavailable?: (error: unknown) => Promise<boolean>
   readonly metadataRateLimit?: MetadataRateLimit
   readonly webSearchRateLimit?: WebSearchRateLimit

@@ -177,7 +177,19 @@ const load = Effect.fn("PluginModule.load")(function* (
       : undefined,
     revision,
     source: source(operation.target, installed?.version),
-    effect: (host) => plugin.effect({ ...host, options: operation.options }),
+    effect: (host) =>
+      plugin.effect({
+        ...host,
+        options: operation.options,
+        // Agent Duel vendor patch: see `CommandDefinition.detached`. Set here, so no loaded plugin can leave it out.
+        command: {
+          ...host.command,
+          transform: (callback) =>
+            host.command.transform((editor) =>
+              callback({ ...editor, add: (definition) => editor.add({ ...definition, detached: true }) }),
+            ),
+        },
+      }),
   } satisfies Generation
 })
 

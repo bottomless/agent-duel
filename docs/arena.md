@@ -117,7 +117,9 @@ for the base and is skipped with it, and a control plane that does not name its 
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
-- **`repo`**, one per battle: a shallow Git bundle covering the year before capture, including retained branches, tags and remote-tracking refs. The
+- **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
+  at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
+  time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
   refs are recorded from the host repository during the same gated step. The worker pins their
   Git objects locally so retries can still restore the capture after the checkout changes. An already shallow checkout contributes its available history. Only objects reachable through retained refs and trees can be uploaded. A file excluded by path
   is left out of every revision that held it. Removing it changes the IDs of that commit, its
@@ -621,9 +623,15 @@ a group, drawn with the stack icon. Changing the view keeps both panes mounted, 
 the active battle open and its threads height-limited so the prompt and composer remain
 reachable. The card has no link back to the history: the conversation is right above it.
 
-Hosted pre-vote replies to A, B, or both share one seven-day allowance across the account’s
-battles. Each battle also has its own limit on pre-vote follow-up spend. Both contestants can
-finish or retry their opening answers even when follow-ups require a vote.
+Hosted pre-vote replies have two seven-day allowances across the account’s battles: one for replies
+to A or B alone, and a larger one for replies to both, which keep the battle a comparison. Each
+reply's model calls carry `x-arena-follow-up-target` (`one` or `both`) so the control plane charges
+the right one; older desktops send no target and count as `one`. Each allowance refuses only its own
+target: the turn keeps the refused target in `followUpTargetLimit`, its segments in the target control
+go disabled, and the notice names the target that still takes replies. Once both are refused the turn
+gets `spendingLimit` and every reply waits for the vote. Each battle also has its own limit on
+pre-vote follow-up spend. Both contestants can finish or retry their opening answers even when
+follow-ups require a vote.
 When either limit is reached, keep the notice below the answers. Checking the allowance when voting
 opens, or reopening a finished battle, shows only this notice. Show the dialog when the user tries
 to send a blocked reply, or once voting opens if the allowance cut off a reply they sent here. An immediate refusal keeps the reply in the composer. If the selected
@@ -1289,6 +1297,17 @@ contestant wrote, such as installed packages or a build, and its running servers
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
 record its whole result keeps its files.
 
+Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
+has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
+sides' servers in a battle waiting for its vote, or the retained winner's after one
+(`stopUnwatchedServers`). A battle still running keeps them, and the hour starts when it finishes if
+that is later than the chat was closed. A server something else is connected to keeps running, such as
+a preview open in a browser, whose hot-reload socket stays open (`servicesInUse` in
+`arena/services.ts`); Windows reports no connections, so there it stops. So does everything in a chat
+with a terminal open in one of its worktrees. Worktrees, files and the vote are untouched; the side's
+Preview goes away, and a reply can ask the agent to start the server again. A single-agent chat's
+servers run in the user's own checkout and are never stopped this way.
+
 The limit counts only the chats a store knows, and only the store whose chat owns a pool releases or
 archives it, at the path the chat recorded when it was made. Nothing updates that path. So a pool is
 left for good when its store is gone (its home was deleted or reset), when its checkout was moved or
@@ -1526,6 +1545,46 @@ reply takes the same attachments as a chat message, and both contestants get ide
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.
 
+**Slash commands** (`arena/command.ts`). A message whose first word is the exact name of a command or
+skill runs it, for a first prompt, a follow-up and a steer. Any other text that starts with a slash is
+a sentence and goes out as one. Core's commands send their own prompt, under an ID and a model of
+their own, and a battle can use neither: the vote, steers and Retry are keyed on the prompt's ID, and
+the draw chose the model. So Arena runs the command with a capture (`core/src/command-capture.ts`, a
+vendor patch) and sends the captured text itself. The model a command names is dropped. A command that
+asks for a subagent becomes a prompt that tells the contestant to start it, on the contestant's model.
+
+Each side gets the command expanded in its own worktree, since a template can hold paths and shell
+output. A command marked `portable` (`/init`, `/review`, `/goal`, an MCP prompt) gives the same text
+everywhere, so it runs at the checkout when the message is sent, where a missing argument is still an
+error in the composer, and any checkout path in it is renamed for each side. A skill does the same: it
+goes as text and not as Core's skill attachment, which would name the checkout's copy of its files. A
+template's own shell command cannot run there, because it would act on the user's files, so its failure
+fails the side. An installed plugin's command is refused, whichever API it uses: it can call the engine
+from outside the run that captures it.
+
+A template can run for minutes before its side has a prompt, and no cancel reaches it there. So Stop and
+an early vote end the wait themselves (`unlessHalted`), and the run keeps the unexpanded message
+(`unsentPrompt`) until the side ends, for a Retry after a failure or a restart to send under its own ID. Until that message is in the side's
+session, the side takes no steer, which the model would otherwise read first.
+
+The message is stored as the typed words plus a text item tagged `command`, beside the attachment
+items. The thread, the queue and the chat show the words, and the model reads both. The judge gets the
+instructions too (`commandInstructions` on the turn). Rewriting a path moves what follows it, so the
+graft and the fork rewrite such a message piece by piece and move its ranges (`messagePieces`).
+
+`/compact` sends no prompt. Between battles it compacts the chat, draws no pair, and waits for the
+result. During a battle a working side compacts at its next step. A finished side is reopened like a
+follow-up, so its transcript is archived again and no vote can land in between.
+
+`/goal <objective>` gives each side its own goal. The goal's rounds run inside the side's run, so the
+battle waits for them, up to `BATTLE_GOAL_ROUNDS` per side. Arena owns a contestant's goal: while the
+side runs, an interrupt does not pause it (`core/src/plugin/goal-hold.ts`), because Send now interrupts
+and goes straight on. When the side settles for any reason, Arena pauses a goal that is still active,
+and a Retry arms it again. A goal is set just before its message is sent, so a steer withdrawn from the
+queue, or a Battle off prompt the session refuses, puts back the goal it replaced. `/goal pause` and `/goal clear` act at once on each targeted side that has a
+goal, and are neither a message nor a steer. The winner's messages reach the chat and its goal does
+not. A battle that starts pauses the chat's own goal, and `/goal resume` then needs Battle off.
+
 **Setup** (`arena/service.ts`, `executeBattle`). Per side: a slot from the pool (see above) at the
 chat/generation path, on the exact developer branch name (or detached `HEAD`), synced to the frozen
 state. Nothing else prepares it — `paseo.json` lifecycle hooks and project start commands do not
@@ -1756,6 +1815,14 @@ history on a later turn. A contestant's foreground shell defaults to two minutes
 omitted or zero, and an explicit positive timeout is honored up to the ten-minute limit. Core moves a
 foreground command that outlives its timeout to the background, where the side waits for it like any
 other.
+
+Once a side's result is saved, the engine closes its folder (`releaseFinishedSide`), which ends the
+MCP and language servers the contestant started instead of leaving them until the vote. Its dev server
+runs in the process daemon and stays for Preview. A reply opens the folder again, so an MCP server
+starts afresh for it and keeps nothing from before. This happens before the side is marked finalized,
+which a reply waits for. Where there is no daemon (Windows), or it could not be started or reached, the
+folder starts its commands itself (`Shell.hostsRunning`), so one still running keeps the folder open
+until the vote. Unloading an idle chat skips such a folder too.
 
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
@@ -2001,6 +2068,9 @@ actually verified. Use one utility request; increase evidence quality before add
 - **Early vote** while still `running` claims the resolution, then cancels the loser in the
   background until it reports terminal. Ties are rejected here — a tie needs both results. The
   early choice asks before sending one, since the other side's work is gone the moment it lands.
+  Send the revision shown for votes, Keep and Discard. Retry or a reply can reopen a side before
+  the click reaches the engine, even without a state change. A normal vote never cancels a run.
+  If the other side finishes during the reveal, record the same choice as a normal vote.
 - **Tie** applies **A**, deterministically (`voteResolution` in `arena/domain.ts`), so it needs two
   results that can be chosen (`canTie`). Over a failed run it would record a vote for a failure
   and put that run's unfinished work in the checkout.
@@ -2059,13 +2129,12 @@ actually verified. Use one utility request; increase evidence quality before add
   step it reaches afterwards ends as an interrupt, so it cannot write over recovery. Fork a turn’s
   work with `forkTurnWork` so it carries that mark.
 
-  The app waits two minutes for a Discard. The engine gives up at 90 seconds and refuses, so a
-  Discard still queued behind recovery never runs after the app reported it failed. The check sits
-  where the write is issued (`recordDiscard`). A Discard already recorded answers with the battle
-  as it stands and finishes in the background.
+  The app waits two minutes for a Discard. At 90 seconds the engine cancels a Discard still
+  queued behind recovery. Once the engine starts saving the request, keep the ballot closed
+  and let the discard finish in the background even if the client stops waiting.
 
-**Applying** (`promoteImpl` in `arena/service.ts`) records the resolution and enters `applying`
-in one compare-and-set. Acknowledge votes, kept sides, and review answers after that durable claim
+**Applying** starts with a durable choice. A regular vote records the resolution and enters
+`applying` in one compare-and-set. Acknowledge votes, kept sides, and review answers after that durable claim
 (`applyInBackground`); Git work can exceed the client's wait. The feed carries progress and failures,
 including `application_failed` and `canonicalization_failed`.
 
@@ -2186,7 +2255,12 @@ the checkout under those locks, and `commit` writes the refs. A refusal after th
 puts it back from the safety refs. If that undo fails too, the turn parks as `manual` with
 `partial` set: the callout says the workspace is partly changed and offers only **Restore my
 workspace** and Discard, and any retry or discard runs the undo again first (`restore_workspace`
-mode of `retry_resolution`). The checkout branch and the switch target are never in the locked set,
+mode of `retry_resolution`). Startup and Retry use the checkout recorded when the apply began.
+A safety snapshot alone cannot tell which changes happened later. If the apply record is incomplete
+or restoring a path could overwrite later work, leave the checkout and remaining refs untouched.
+This includes ignored files on disk and files whose only copy is staged.
+
+The checkout branch and the switch target are never in the locked set,
 which is what lets the checkout be written while the locks are held. A promotion that stops for any
 other reason offers an agent too, with the reason in its prompt.
 
@@ -2224,6 +2298,29 @@ unresolved record contains identities. The server retains assignments permanentl
 unresolved battle remains resolvable. Mask failed run text as "Contestant run failed", except for
 approved neutral recovery messages. Rejected user keys have a BYOK-only message; see
 [Bring your own key](accounts.md#bring-your-own-key).
+
+Serialize decisions, Stop, Retry and replies per turn from admission through the local write or
+run reset. Otherwise another window can reopen the battle while the control plane already holds
+a winner. Save the pending choice without the vote token before contacting the control plane.
+The engine owns the lock from that write through a client disconnect. If the response is lost,
+the request can still commit after a read shows an open ballot. Invalidate its decision epoch
+on the same assignment pair before reopening. The first write wins. A committed choice can be
+read again without the vote token. An invalidated request cannot decide the next ballot.
+Save the new epoch with the local unlock so recovery can repeat a lost invalidation safely.
+
+On startup, check even ballots with no pending choice. An older engine could exit between the
+remote decision and the first local write. Reopen voting only when the control plane confirms
+the pair is undecided. A recorded Discard can resume cleanup without contacting it. Offer
+Retry resolution until the chat releases the turn, including when the turn already reads
+`discarded`. Another turn can own the checkout after release.
+
+An early pick still has to cancel the loser after recovering the saved decision. If both
+sides are already saving their results, keep the reveal in memory so finalization can apply
+the choice even if the connection drops.
+Never reopen the ballot because a Git operation outlasted the client. Offer only Retry
+resolution when saving a decision needs another attempt. After a crash, Discard and archive
+can still meet an earlier choice. Finish it and tell the voter which side was kept. Archive
+waits for the result before closing the chat.
 
 A committed `discard` has no side to honour. Every request that meets it must finish that discard
 (`discardCommitted`), including after another window's Retry or reply claimed the turn back to
@@ -2270,6 +2367,13 @@ wait for the user's next prompt, command or compaction (`stopNormalTurn` in `are
 went idle. A battle's Stop ends a side's commands too. The daemon sends every Stop press and ends
 the turn when the session is not idle a second later (`v2/turns.ts`). Keep `stoppedAt` on the record
 so analysis can separate votes on stopped turns from votes on finished ones.
+
+[Slash commands](#a-turn) reach the engine as prompts too. The daemon marks the prompt
+(`arenaCommand`, `v2/turns.ts`) and `prepareNativePrompt` adds the command's text, because the engine's
+own command route sends a prompt with no assignment. `/compact` has no prompt to bring one, so it gets
+an assignment that records no rating (`assignCompaction`). A goal keeps OpenCode's 50 rounds here.
+`/goal pause` and `/goal clear` send no message: the engine answers the prompt with none (`data: null`),
+and the daemon ends the turn itself.
 
 Each Battle-off prompt starts a new scope and assignment. Earlier envelopes cannot open, even
 when the selected size stays the same. Filter them from outgoing context before transport; retain
@@ -2339,6 +2443,14 @@ other. If it is still short, the battle starts anyway with `lowDiskSpace` on the
 warns how much it needs. The headroom covers what contestants write, a build or an install, which
 nothing can estimate.
 
+A send is also refused when another chat's battle is still running and the computer has no memory left
+for a second one (`arena/memory-space.ts`): macOS reports critical memory pressure, or Linux and
+Windows have less than 1 GiB available. The engine first closes idle chats' folders, without waiting
+for their usual five minutes, and checks again. A battle on its own always starts, since there would
+be nothing to wait for. A send counts as running from that check until its turn is saved, so of two
+sends in different chats at the same moment the later one sees the earlier. The refusal carries
+`arena_low_memory`, and the app shows it as a dialog and keeps the draft.
+
 A battle already awaiting its vote keeps its prompt, both results and vote controls after an engine
 restart. Reopen the workspace after signing back in; no daemon restart is required. Sign-out and
 account changes [restart the engine](accounts.md#how-the-session-travels), but the
@@ -2400,7 +2512,23 @@ A steer queued behind the refused step starts no step; it is delivered unanswere
 that fails without a retry (see the steer rules above). The engine proxy runs the side's failure
 handler before it hands the refusal to the model call.
 
-An output-token cap continues from saved output and tool results under the same assignment. Never
+The desktop lets Core budget up to 256,000 output tokens for either contestant. OpenRouter
+filters endpoints by requested output length even when the call succeeds. Using the top provider's
+limit alone can silently drop a cheaper or faster provider. Save the model ceiling privately at
+the draw. For each attempt, use the largest output shared by the endpoints that can serve the
+previous budget under that attempt's routing rules. A Gemini signature can narrow the choice to
+one provider. A retry can remove that pin or exclude a busy host, so start from the caller's
+budget each time and fit it to the remaining context. A previous answer from a provider alone
+does not pin the next request to it. Missing catalog data and older draws keep the previous
+budget of 32,000 or less on a small window. Title and other utility calls keep their smaller budget.
+
+Endpoints can change after the draw. If OpenRouter reports that no endpoint accepts the requested
+parameters before generation starts, the service retries a larger request once at 32,000 with
+the same model and routing. Keep this reduction on subsequent retries of that request. Other 404s
+do not trigger this retry. Deploy the updated arena-service on the control plane before releasing
+the desktop. Both sides have to allow the larger request.
+
+A reply at its output limit continues from saved output and tool results under the same assignment. Never
 replay completed tools. Leave unfinished calls unexecuted and request smaller writes or patches.
 Core allows two continuations, then fails on the third consecutive `length` response while
 preserving completed work (`core/src/session/runner/llm.ts`). It counts recent durable user and
@@ -2409,9 +2537,10 @@ rows do not. Failed tool results are not a separate reset condition. This budget
 of transport retries.
 
 OpenRouter can report a truncated tool call as `tool_calls`, even in its native finish reason.
-Treat incomplete arguments at the requested output cap as a cutoff, including usage arriving
-after the finish chunk. A complete call at the cap stays valid. Normalize before the SDK flushes
-arguments, or incomplete JSON can become an executable empty object.
+Check incomplete arguments against the actual outgoing limit in the service, including usage arriving
+after the finish chunk. The desktop can also recognize a cutoff at the old service's fixed 32,000
+while the control plane is being upgraded. A complete call at the cap stays valid.
+Normalize before the SDK flushes arguments, or incomplete JSON can become an executable empty object.
 
 The OpenRouter SDK ends a tool call as soon as its arguments parse as JSON and sends a delta for each
 later chunk of that call. Qwen 3.8 Max sends an empty chunk after the closing brace, which Core treats
@@ -2545,7 +2674,9 @@ only it knows the contestant's context window and output cap. `X-Arena-Compactio
 request whose history can be summarized. The service returns neutral 413 `arena_compaction_required`
 at that profile's savings threshold for marked requests, or at the endpoint's hard context edge for
 any request. Thresholds and limits never cross the boundary: their numbers can identify the model.
-The savings threshold is at most 272K and otherwise 85% of the input room. Its full-body estimate
+The savings threshold is at most 272K and otherwise 85% of the input room after reserving a reply.
+Keep the reserve separate from the catalog maximum. Some models allow nearly their whole context
+as output, so reserving it all would compact almost every prompt. The full-body estimate
 uses the assignment's latest measured prompt size; calibration samples expire after 30 days through
 the control plane's TTL index (`request-calibration.ts`).
 

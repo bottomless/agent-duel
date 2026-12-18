@@ -1731,6 +1731,9 @@ export class Stop extends HeyApiClient {
       directory?: string
       workspace?: string
       resolution?: "discard" | "apply_a" | "apply_b"
+      revision?: number
+      discardReason?: "both_wrong" | "changed_mind" | "other"
+      token?: string
     },
     options?: Options<never, ThrowOnError>,
   ) {
@@ -1743,6 +1746,9 @@ export class Stop extends HeyApiClient {
             { in: "query", key: "directory" },
             { in: "query", key: "workspace" },
             { in: "body", key: "resolution" },
+            { in: "body", key: "revision" },
+            { in: "body", key: "discardReason" },
+            { in: "body", key: "token" },
           ],
         },
       ],
@@ -1927,6 +1933,11 @@ export class Turn extends HeyApiClient {
       workspace?: string
       vote?: "a" | "b" | "tie"
       participantID?: string
+      context?: {
+        revision: number
+        early: boolean
+      }
+      acceptFailed?: boolean
       token?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -1941,6 +1952,8 @@ export class Turn extends HeyApiClient {
             { in: "query", key: "workspace" },
             { in: "body", key: "vote" },
             { in: "body", key: "participantID" },
+            { in: "body", key: "context" },
+            { in: "body", key: "acceptFailed" },
             { in: "body", key: "token" },
           ],
         },

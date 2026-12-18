@@ -129,6 +129,10 @@ export const ko: TranslationResources = {
     battleSpendLimit: "이 배틀이 사용 금액 한도에 도달했습니다. 채팅을 계속하려면 투표하세요.",
     battleFollowUpLimit:
       "배틀 후속 질문 한도를 모두 사용했습니다. 투표하고 이 채팅을 계속할 수 있습니다.",
+    followUpOneLimit:
+      "에이전트 하나에 보내는 후속 질문 한도를 모두 사용했습니다. 둘 다에게는 계속 보낼 수 있고, 투표하고 이 채팅을 계속할 수도 있습니다.",
+    followUpBothLimit:
+      "둘 다에게 보내는 후속 질문 한도를 모두 사용했습니다. 에이전트 A나 에이전트 B에게는 계속 보낼 수 있고, 투표하고 이 채팅을 계속할 수도 있습니다.",
     actionFailed: "배틀 작업 실패",
     requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
     serverUnreachable:
@@ -210,6 +214,7 @@ export const ko: TranslationResources = {
     diskFullDetail:
       "디스크에 공간이 생길 때까지 Agent Duel이 이 배틀을 저장할 수 없습니다. 설정의 정리 등으로 공간을 확보하면 자동으로 마무리됩니다.",
     lowDisk: "디스크 공간 부족",
+    lowMemory: "메모리 부족",
     lowDiskDetail:
       "이 배틀에는 약 {{needed}}의 여유 공간이 필요하지만 디스크에는 {{free}}만 남아 있습니다. 디스크가 가득 차면 배틀은 실패하지 않고 공간이 생길 때까지 기다립니다.",
     mergeConflicts: "일부 파일에 병합 충돌이 있습니다",
@@ -488,7 +493,10 @@ export const ko: TranslationResources = {
       "이번 배틀의 승자 에이전트 작업이 삭제됩니다. 작업 공간은 그대로 유지됩니다.",
     discardBattleTitle: "이 배틀을 삭제할까요?",
     discardBattleHelp:
-      "이번 차례의 두 에이전트 작업이 삭제됩니다. 이전 채팅 기록과 프로젝트는 변경되지 않습니다.",
+      "이번 턴에서 두 에이전트가 한 작업을 버립니다. 이미 선택이 확정되었다면 해당 결과가 프로젝트에 적용됩니다.",
+    retryDiscard: "배틀을 삭제했습니다. 정리를 완료하려면 다시 시도하세요.",
+    retryChoice: "다시 시도하여 선택이 저장되었는지 확인하세요.",
+    earlierChoice: "이미 선택이 확정되어 {{side}}의 결과를 유지합니다.",
     discardBattle: "배틀 삭제",
     acceptSide: "{{side}} 수락",
     acceptedFailedNote: "(실패, 수락됨)",
@@ -502,6 +510,7 @@ export const ko: TranslationResources = {
     discardReasonBothWrong: "둘 다 틀림",
     discardReasonChangedMind: "마음이 바뀜",
     discardReasonOther: "기타",
+    discardReasonOtherPlaceholder: "자세히 (선택 사항)",
     chatTooLarge:
       "이 배틀이 너무 커서 표시할 수 없습니다. 새 채팅에서 계속하세요. 코드 변경 사항은 이미 프로젝트에 있습니다.",
     comparisonTooLarge: "비교가 너무 커서 표시할 수 없습니다.",

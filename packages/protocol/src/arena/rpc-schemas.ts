@@ -522,6 +522,10 @@ export const ArenaSnapshotSchema = z
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),
       spendingLimit: z.enum(["battle_spend_limit", "battle_follow_up_limit"]).optional(),
+      // The follow-up target whose allowance is used up while the other can still take replies:
+      // `one` refuses replies to Agent A or B alone, `both` refuses replies to Both.
+      followUpTargetLimit: z.enum(["one", "both"]).optional(),
+      decisionRevision: z.number().int().nonnegative().optional(),
       canVote: z.boolean(),
       // Both results can be chosen (`canTie` in the engine's `arena/domain.ts`).
       canTie: z.boolean(),
@@ -917,6 +921,7 @@ export const ArenaTurnVoteRequestSchema = z.object({
   ...ArenaAgentRequestFields,
   turnId: z.string(),
   vote: ArenaVoteSchema,
+  context: z.object({ revision: z.number().int().nonnegative(), early: z.boolean() }).optional(),
   acceptFailed: z.boolean().optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
@@ -944,12 +949,21 @@ export const ArenaTurnRetryResponseSchema = z.object({
 });
 export const ArenaDiscardReasonSchema = z.enum(["both_wrong", "changed_mind", "other"]);
 export type ArenaDiscardReason = z.infer<typeof ArenaDiscardReasonSchema>;
+export interface ArenaResolveStopOptions {
+  readonly discardReason?: ArenaDiscardReason;
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string;
+  readonly token?: string;
+}
 export const ArenaTurnResolveStopRequestSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.request"),
   ...ArenaAgentRequestFields,
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
+  revision: z.number().int().nonnegative(),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  /** Free text that only accompanies `discardReason: "other"`; the dialog hides it otherwise. */
+  discardReasonText: z.string().trim().min(1).max(500).optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({
@@ -1129,5 +1143,6 @@ export type ArenaSide = z.infer<typeof ArenaSideSchema>;
 export type ArenaSummaryLink = z.infer<typeof ArenaSummaryLinkSchema>;
 export type ArenaReplyTarget = z.infer<typeof ArenaReplyTargetSchema>;
 export type ArenaVote = z.infer<typeof ArenaVoteSchema>;
+export type ArenaVoteContext = NonNullable<z.infer<typeof ArenaTurnVoteRequestSchema>["context"]>;
 export type ArenaSingleAgentVote = "up" | "down";
 export type ArenaPermissionReply = z.infer<typeof ArenaPermissionReplySchema>;

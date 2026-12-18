@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { joinPrompt, replaceWords, splitMessage } from "../../src/arena/session-runtime/message-attachments"
+import {
+  appendCommand,
+  joinPrompt,
+  messagePieces,
+  replaceWords,
+  splitMessage,
+} from "../../src/arena/session-runtime/message-attachments"
 
 const note = {
   type: "text" as const,
@@ -42,5 +48,26 @@ describe("message attachments", () => {
   test("shows the whole text when the ranges do not fit it", () => {
     const { metadata } = joinPrompt("Long enough words", [note])
     expect(splitMessage("short", metadata)).toEqual({ words: "short", attachments: [] })
+  })
+
+  test("keeps each range on its text when a path in the words or a command's text is rewritten", () => {
+    const stored = appendCommand("Read /w/side-a/x", undefined, { name: "check", text: "Check /w/side-a now" })
+    const split = messagePieces(stored.text, stored.metadata)!
+    expect(split.pieces.filter((piece) => piece.command).map((piece) => piece.text)).toEqual(["Check /w/side-a now"])
+    const moved = split.join(split.pieces.map((piece) => piece.text.replaceAll("/w/side-a", "/repo")))
+    expect(splitMessage(moved.text, moved.metadata)).toEqual({
+      words: "Read /repo/x",
+      attachments: [{ text: "Check /repo now", metadata: { arenaAttachment: { label: "/check", kind: "command" } } }],
+    })
+  })
+
+  test("adds a command's text after attachments the message already has", () => {
+    const prompt = joinPrompt("/check it", [note])
+    const stored = appendCommand(prompt.text, prompt.metadata, { name: "check", text: "Check it well" })
+    expect(splitMessage(stored.text, stored.metadata)).toMatchObject({
+      words: "/check it",
+      attachments: [{ text: note.text }, { text: "Check it well" }],
+    })
+    expect(messagePieces("Hello", undefined)).toBeUndefined()
   })
 })

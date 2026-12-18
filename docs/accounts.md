@@ -164,7 +164,7 @@ The daemon password and account session are separate credentials; a remote clien
   The code is in `packages/server/src/server/crash-reports/`.
 - A report carries what it found in the feedback context's `log` lines, since the crash schema is
   strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
-  the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
+  the engine's last stderr and memory or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
   then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
   grow its page file, and every process that asks for memory then fails at once. So no report is
   recorded while a disk the app depends on has less than 512 MiB free (`isDiskNearlyFull`): the
@@ -175,6 +175,17 @@ The daemon password and account session are separate credentials; a remote clien
   logs on a timer would fill a tail in a quiet hour, so a tail keeps only the newest of each
   (`store.ts`). Name a disk by what the app keeps on it, never by its path. A report recorded on the
   next start, such as an unclean shutdown, describes that start.
+- On Windows, native code that calls `abort()` ends the engine with `0xC0000409` and prints
+  nothing. Bun's crash handler never runs, and JavaScriptCore's own assertions end the same way.
+  Bun also starts with an error mode that keeps Windows Error Reporting from recording the crash,
+  so the engine turns reporting back on and prints its memory to stdout every 30 seconds
+  (`arena-backend/packages/opencode/src/arena/crash-diagnostics.ts`). Windows holds a crashed
+  process while it writes the record, about 3 seconds by default, so the engine asks for a queued
+  report without a window: 1-2 seconds, and no "stopped working" dialog on any machine. For an engine exit with a
+  Windows crash status, the daemon waits up to 15 seconds for Windows to file its record and adds
+  the faulting module, offset and fast-fail code from the Application log
+  (`windows-error-report.ts`) beside the engine's newest memory sample. Together they tell a machine
+  out of commit from a bug in Bun or a native module.
 - The daemon reports the same crash once a day and counts the repeats into the next report
   (`reporter.ts`). The last report's time is kept in `crash-reports/repeats.state`, so a
   restarted app does not report it again. An engine that cannot start fails on every try, and the activity poll asks for
@@ -192,7 +203,8 @@ The daemon password and account session are separate credentials; a remote clien
   message before a release sends it; an older one drops it without an error. Electron's `killed`
   reason also covers a process the app ends itself, so a caller that does must say so: the macOS
   compositor watchdog announces its GPU restart before it kills (`noteGpuRestart`), and that end
-  is not reported.
+  is not reported. Every later report lists those restarts (`describeGpuRestarts`), and a window that
+  three of them did not bring back is reported once.
 - Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
   the app's first minute goes only to the desktop log; one sooner, a second, or one after which no
   new GPU process starts (`launch-failed`) is reported (`GPU_EXIT_STARTUP_MS`). Its message has no

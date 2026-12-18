@@ -11,9 +11,12 @@ import {
   releaseRunningMarker,
   resolvePaseoHome,
   startSystemStateSampling,
-} from "@getpaseo/server";
+} from "@getpaseo/server/crash-reports";
 import { describeElectronState, startElectronStateSampling } from "./crash-report-electron.js";
-import { isExpectedGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
+import {
+  isExpectedGpuRestart,
+  onGpuRestartsFailed,
+} from "./window/compositor-watchdog/gpu-restart.js";
 
 type CrashInput = Parameters<typeof recordCrashReport>[0]["crash"];
 
@@ -138,6 +141,15 @@ export function startCrashReporting(): void {
       message: `A window's renderer process ended: ${details.reason}`,
       ...childExit(details.reason, details.exitCode),
       external: endedFromOutside(details.reason),
+    });
+  });
+  onGpuRestartsFailed((attempts) => {
+    record({
+      process: "window",
+      kind: "exit",
+      message: `A window stopped drawing, and restarting the GPU process ${attempts} times did not bring it back`,
+      exitCode: null,
+      signal: null,
     });
   });
   app.on("child-process-gone", (_event, details) => {

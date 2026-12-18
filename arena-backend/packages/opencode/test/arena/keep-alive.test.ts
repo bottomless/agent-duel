@@ -250,6 +250,9 @@ describe("ArenaKeepAlive", () => {
             "X-Session-Id": "session-root",
             "x-arena-request-id": "00000000-0000-4000-8000-000000000001",
             "x-arena-generation-classification": classification,
+            // A follow-up to both sides: its ping is charged to the same allowance.
+            "x-arena-follow-up": "1",
+            "x-arena-follow-up-target": "both",
           },
           body: JSON.stringify({
             model: "contestant",
@@ -293,6 +296,8 @@ describe("ArenaKeepAlive", () => {
     expect(ping.headers.get(KEEP_ALIVE_HEADER)).toBe("1")
     expect(ping.headers.get("X-Arena-Assignment-ID")).toBe("opaque-assignment")
     expect(ping.headers.has("X-Arena-Generation-ID")).toBe(false)
+    expect(ping.headers.get("x-arena-follow-up")).toBe("1")
+    expect(ping.headers.get("x-arena-follow-up-target")).toBe("both")
     expect(ping.body).toEqual({ ...real.body, max_tokens: 1 })
     expect(telemetryCalls).toEqual(["start", "complete"])
     expect(streamProgress("session-root")?.generationID).toBe(progress?.generationID)

@@ -250,6 +250,8 @@ describe("Arena runtime proxy", () => {
           "X-Arena-Scope-ID": "battle-1",
           "X-Arena-Generation-ID": "gen_00000000000000000000000000000001",
           "X-Arena-Compaction": "auto",
+          "X-Arena-Follow-Up": "1",
+          "X-Arena-Follow-Up-Target": "both",
         },
         body: JSON.stringify({ model: "contestant", stream: true }),
       },
@@ -272,6 +274,9 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("x-agent-duel-os")).toBe(process.platform);
     expect(new Headers(init?.headers).get("x-agent-duel-arch")).toBe(process.arch);
     expect(new Headers(init?.headers).get("x-arena-compaction")).toBe("auto");
+    // The control plane charges a follow-up to the allowance for its target: one agent or both.
+    expect(new Headers(init?.headers).get("x-arena-follow-up")).toBe("1");
+    expect(new Headers(init?.headers).get("x-arena-follow-up-target")).toBe("both");
   });
 
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {

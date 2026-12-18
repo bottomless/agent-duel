@@ -6115,6 +6115,7 @@ export class Session {
             this.clientId,
             msg.acceptFailed,
             msg.token,
+            msg.context,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({
@@ -6148,12 +6149,11 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(
-            msg.turnId,
-            msg.resolution,
-            msg.discardReason,
-            msg.token,
-          );
+          const result = await arena.resolveStop(msg.turnId, msg.resolution, msg.revision, {
+            discardReason: msg.discardReason,
+            discardReasonText: msg.discardReasonText,
+            token: msg.token,
+          });
           this.syncArenaPreviewRoutes(result);
           await this.agentManager.hydrateArenaWinner(msg.agentId, result);
           this.emit({
@@ -9328,6 +9328,13 @@ export class Session {
         throw new Error("Arena did not confirm the empty draft was archived");
       }
       if (snapshot) this.syncArenaPreviewRoutes(snapshot);
+    }
+    if (emptyDraftAgentId !== undefined) return;
+    // A chat the daemon never loaded (its folder is gone, say) has no session here, and the engine
+    // kept its battle going after the workspace was archived. It is asked by the chat's stored record.
+    for (const record of await this.agentStorage.listByWorkspace(workspaceId)) {
+      if (record.archivedAt || this.agentManager.getAgent(record.id)) continue;
+      await this.agentManager.archiveStoredArenaChat(record);
     }
   }
 

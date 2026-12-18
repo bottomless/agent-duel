@@ -536,3 +536,235 @@ describe("an engine refused for a non-loopback daemon listener", () => {
     expect(h.read).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("polls between full reads", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  });
+
+  function owner(agentId: string, sessionID: string) {
+    return {
+      agentId,
+      sessionID,
+      workspaceId: `workspace-${agentId}`,
+      title: agentId,
+      cwd: "/repo",
+    };
+  }
+  function quiet(agentId: string, sessionID: string): ArenaActivity {
+    return activity({
+      agentId,
+      sessionID,
+      chatID: `chat-${agentId}`,
+      turnID: `old-${agentId}`,
+      state: "complete",
+      resolved: true,
+      runs: activity().runs.map((run) =>
+        Object.assign(run, { runState: "complete", startedAt: "start-0", completedAt: "done-0" }),
+      ),
+    });
+  }
+  // One battle running in "agent", nothing running in "other". Reads return only the sessions
+  // asked for, as the engine does.
+  function pollHarness() {
+    vi.useFakeTimers();
+    const h = serviceHarness();
+    let rows: ArenaSessionActivity[] = [activity(), quiet("other", "native-2")];
+    h.read.mockImplementation(async (...args: unknown[]) => {
+      const sessionIDs = args[0] as string[];
+      return rows.filter((row) => sessionIDs.includes(row.sessionID));
+    });
+    h.listOwners.mockResolvedValue([owner("agent", "native"), owner("other", "native-2")]);
+    return {
+      ...h,
+      setRows: (next: ArenaSessionActivity[]) => {
+        rows = next;
+      },
+    };
+  }
+
+  it("reads only the chat with a battle in progress until the next full read", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(5);
+    for (const call of [2, 3, 4, 5]) expect(h.read).toHaveBeenNthCalledWith(call, ["native"]);
+    expect(h.service.snapshot().map((row) => row.agentId)).toEqual(["agent", "other"]);
+    expect(h.onChange.mock.calls.flatMap(([, removed]) => removed)).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
+  it("announces a battle that started and finished in another chat between full reads", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    h.setRows([
+      activity(),
+      ready(activity({ agentId: "other", sessionID: "native-2", chatID: "chat-other" })),
+    ]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.onNotification.mock.calls.map(([event]) => [event.agentId, event.title])).toEqual([
+      ["other", "Agent A finished"],
+      ["other", "Agent B finished"],
+      ["other", "Battle ready"],
+    ]);
+  });
+
+  it("reads every chat again after a failed read", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    h.read.mockRejectedValueOnce(new Error("offline"));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.service.snapshot().every((row) => row.stale)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    expect(h.service.snapshot().some((row) => row.stale)).toBe(false);
+  });
+
+  it("reads every chat at once after a vote or other request", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.service.beginMutation("other")();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
+  it("reads every chat on every poll while no battle is in progress", async () => {
+    const h = pollHarness();
+    h.setRows([quiet("agent", "native"), quiet("other", "native-2")]);
+    // However long ago the last full read was, an idle poll is a full one.
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.read).toHaveBeenCalledTimes(2);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
+  it("polls a battle that only waits for the choice as an idle one", async () => {
+    const h = pollHarness();
+    h.setRows([{ ...ready(activity()), comparisonState: "running" }, quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.setRows([{ ...ready(activity()), comparisonState: "complete" }, quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    // The poll that saw the wait settle is followed a second later by a full read.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(5);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
+  it("polls a stopped battle as an idle one once both sides have settled", async () => {
+    const h = pollHarness();
+    // Stop skips the summary. Side A had finished, side B is still being cut off.
+    const stopped = (state: ArenaActivity["state"], b: "pending" | "stopped") => ({
+      ...activity(),
+      state,
+      comparisonState: "skipped" as const,
+      runs: finish(activity(), "a").runs.map((run) =>
+        run.side === "b" ? Object.assign(run, { runState: b }) : run,
+      ),
+    });
+    h.setRows([stopped("stopping", "pending"), quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    // The stop can wait for a side that has not settled yet.
+    h.setRows([stopped("awaiting_stop_resolution", "pending"), quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.setRows([stopped("awaiting_stop_resolution", "stopped"), quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(5);
+    // The full read is due here (5 s since the first), then nothing until the next one.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(6);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(6);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(7);
+    // Keeping a side reads every chat at once, then the apply every second.
+    h.setRows([{ ...stopped("applying", "stopped"), resolved: true }, quiet("other", "native-2")]);
+    h.service.beginMutation("agent")();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.read).toHaveBeenCalledTimes(8);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(9);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+  });
+
+  it("reads a chat applying the chosen side every second until the apply ends", async () => {
+    const h = pollHarness();
+    const applying = { ...ready(activity()), resolved: true, requiresDecision: false };
+    h.setRows([{ ...applying, state: "applying" }, quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    h.setRows([{ ...applying, state: "application_failed" }, quiet("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(3);
+    expect(h.service.snapshot()[0]?.state).toBe("application_failed");
+    // A failed apply waits for the user, so after one full read it polls as an idle chat.
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(4);
+  });
+
+  it("polls a chosen side still applying after half a minute as an idle chat", async () => {
+    const h = pollHarness();
+    const applying = { ...ready(activity()), resolved: true, requiresDecision: false };
+    h.setRows([{ ...applying, state: "cleanup_pending" }, quiet("other", "native-2")]);
+    await h.service.refresh();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native"]);
+    await vi.advanceTimersByTimeAsync(29_000);
+    const reads = h.read.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(h.read).toHaveBeenCalledTimes(reads);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenCalledTimes(reads + 1);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+  });
+
+  it("reads a chat archived and restored between full reads at once", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    h.listOwners.mockResolvedValue([owner("agent", "native")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.service.snapshot().map((row) => row.agentId)).toEqual(["agent"]);
+    h.listOwners.mockResolvedValue([owner("agent", "native"), owner("other", "native-2")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2"]);
+    expect(h.service.snapshot().map((row) => row.agentId)).toEqual(["agent", "other"]);
+  });
+
+  it("reads every chat when a new chat appears", async () => {
+    const h = pollHarness();
+    await h.service.refresh();
+    h.listOwners.mockResolvedValue([
+      owner("agent", "native"),
+      owner("other", "native-2"),
+      owner("third", "native-3"),
+    ]);
+    h.setRows([activity(), quiet("other", "native-2"), quiet("third", "native-3")]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(h.read).toHaveBeenLastCalledWith(["native", "native-2", "native-3"]);
+    expect(h.service.snapshot().map((row) => row.agentId)).toContain("third");
+  });
+});
