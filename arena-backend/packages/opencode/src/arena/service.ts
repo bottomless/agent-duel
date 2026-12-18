@@ -468,9 +468,9 @@ function signedInAccount() {
   return credentials?.mode === "hosted" ? credentials.researchAccountID : undefined
 }
 
+/** A BYOK engine on the same store has no account, so a signed-in account's battle is not its own either. */
 function startedByOtherAccount(turn: Pick<TurnDocument, "userId">) {
-  const account = signedInAccount()
-  return !!turn.userId && !!account && turn.userId !== account
+  return !!turn.userId && turn.userId !== signedInAccount()
 }
 
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
@@ -6714,6 +6714,9 @@ export const layer: Layer.Layer<
       /** Completed once the summary's Git step ends, whether it succeeded or not. */
       compared?: Deferred.Deferred<void>,
     ) {
+      // The control plane scopes a summary by the account that drew the pair, so another account's
+      // battle gets none here. That account can retry it (`retryComparison`).
+      if (startedByOtherAccount(turn)) return
       const gitDone = compared ? Deferred.succeed(compared, undefined) : Effect.void
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       const finished = (side: Side) => runs.find((run) => run._id === turn.runIDs[side])?.runState === "complete"
@@ -6916,8 +6919,9 @@ export const layer: Layer.Layer<
       // A final response can spend the last dollar without another model call to refuse. Both
       // follow-up allowances are checked, one after the other, so the second sees the first's refusal.
       // Voting remains available while the account check runs or the control plane is offline.
+      // Another account's battle skips it: a reply checks its own allowance when it is sent.
       yield* Effect.forEach(
-        ["one", "both"] as const,
+        startedByOtherAccount(turn) ? [] : (["one", "both"] as const),
         (target) =>
           promise(async () => {
             const limit = await checkBattleReply(turn._id, target)
@@ -14531,6 +14535,7 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
       // A press that lost to a retry already running, or to one that already landed, gets the
       // current snapshot: the summary in progress or the summary itself, not an error.
       const superseded = (state: TurnDocument["comparisonState"]) =>
