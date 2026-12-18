@@ -530,7 +530,6 @@ describe("history bundle", () => {
     const root = path.join(dir.path, "project")
     await mkdir(root, { recursive: true })
     git(root, ["init", "-q", "-b", "main"])
-    await commit(root, "README.md", "one\n", "first")
     const blob = git(root, ["hash-object", "-w", "--stdin"], Buffer.from("a key\n"))
     const tree = git(root, ["mktree"], Buffer.from(`100644 blob ${blob}\ta-copy.txt\n100644 blob ${blob}\tserver.pem\n`))
     git(root, ["tag", "-a", "tagged-tree", "-m", "a tree", tree])
@@ -583,7 +582,11 @@ describe("history bundle", () => {
     expect(result.diagnostics.shallowCount).toBe(1)
   })
 
-  test("drops old branch and tag tips and transports a genuine one-year shallow boundary", async () => {
+  test.each([
+    ["dormant", "2026-01-01T00:00:00Z", "2028-01-01T00:00:00Z"],
+    ["active", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"],
+    ["future-dated", "2027-06-01T00:00:00Z", "2026-01-01T00:00:00Z"],
+  ])("%s repository restores the last year of history", async (_, tipDate, frozenAt) => {
     const dir = await tmpdir()
     const root = dir.path
     git(root, ["init", "-q", "-b", "main"])
@@ -596,18 +599,26 @@ describe("history bundle", () => {
     }
     const old = object("2024-12-31T23:59:59Z")
     const boundary = object("2025-01-01T00:00:00Z", old)
-    const tip = object("2025-04-02T00:00:00Z", boundary)
-    git(root, ["update-ref", "refs/heads/main", tip])
+    const tip = object(tipDate, boundary)
+    git(root, ["update-ref", "refs/heads/main", boundary])
+    git(root, ["tag", "-a", "release", "-m", "latest commit", tip])
     git(root, ["update-ref", "refs/heads/legacy", old])
     git(root, ["tag", "-a", "old-tag", "-m", "old", old])
+    for (const [name, commit] of [["old-tree", old], ["boundary-tree", boundary]] as const) {
+      const tagger = git(root, ["show", "-s", "--format=%cn <%ce> %ct +0000", commit])
+      const tag = git(root, ["mktag"], Buffer.from(`object ${tree}\ntype tree\ntag ${name}\ntagger ${tagger}\n\ntree\n`))
+      git(root, ["update-ref", "refs/tags/" + name, tag])
+    }
     const source = path.join(root, "frozen")
-    await freezeRepository({repository:{root}, destination:source, now:"2026-01-01T00:00:00Z"})
+    await freezeRepository({repository:{root}, destination:source, now:frozenAt})
     const scratch = path.join(root, "verification")
     await mkdir(scratch)
     const result = await verifyRepoBundle({source, limits, scratch})
     const restored = path.join(scratch, "verified.git")
     expect(result.diagnostics.shallowCount).toBe(1)
-    expect(result.diagnostics.omittedRefs).toBe(2)
+    expect(result.diagnostics.historyCutoff).toBe("2025-01-01T00:00:00.000Z")
+    expect(result.diagnostics.omittedRefs).toBe(3)
+    expect(git(restored, ["tag", "-l"])).toBe("boundary-tree\nrelease")
     expect(git(restored, ["rev-parse", "--is-shallow-repository"])).toBe("true")
     expect(git(restored, ["rev-list", "--all", "--count"])).toBe("2")
     expect(() => git(restored, ["cat-file", "-e", old])).toThrow()
