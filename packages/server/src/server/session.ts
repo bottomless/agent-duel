@@ -368,7 +368,7 @@ import { discoverRecentProjects } from "./recent-projects.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
-import { requestHostedButtonUrl } from "./arena/hosted-button.js";
+import { requestHostedButtonPage } from "./arena/hosted-button.js";
 
 function createArenaPreviewRouteManagerIfAvailable(
   serviceProxy: ServiceProxySubsystem | null,
@@ -3402,13 +3402,13 @@ export class Session {
   private async handleArenaHostedButton(
     msg: Extract<SessionInboundMessage, { type: "arena.hosted_button.get.request" }>,
   ): Promise<void> {
-    const url = await requestHostedButtonUrl(
+    const page = await requestHostedButtonPage(
       { kind: msg.kind, scopeId: msg.scopeId },
       { logger: this.sessionLogger },
     );
     this.emit({
       type: "arena.hosted_button.get.response",
-      payload: { requestId: msg.requestId, url },
+      payload: { requestId: msg.requestId, page },
     });
   }
 
