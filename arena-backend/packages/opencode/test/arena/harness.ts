@@ -681,3 +681,12 @@ export async function json<T>(response: Response) {
   if (!response.ok) throw new Error(`Arena request failed with ${response.status}: ${text}`)
   return JSON.parse(text) as T
 }
+
+/**
+ * The decision revision the app sends with a vote: the one the public turn shows. A reply or
+ * Retry raises it, so a vote after either without it is refused as a stale screen's.
+ */
+export async function shownRevision(turnID: string, headers: Record<string, string>) {
+  const shown = await json<PublicSnapshot>(await arenaRequest(`/arena/turns/${turnID}`, { headers }))
+  return shown.turn?.decisionRevision ?? 0
+}

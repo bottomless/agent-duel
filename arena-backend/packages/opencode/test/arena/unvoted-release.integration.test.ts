@@ -9,7 +9,15 @@ import { Global } from "@opencode/util/global"
 import { setStoreForTest } from "@/arena/runtime"
 import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
-import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
+import {
+  arenaRequest,
+  installOpenRouterStub,
+  json,
+  memoryStore,
+  type PublicSnapshot,
+  shownRevision,
+  waitForTurn,
+} from "./harness"
 
 const headers = (directory: string) => ({ "content-type": "application/json", "x-opencode-directory": directory })
 const exists = (file: string) =>
@@ -195,12 +203,15 @@ test("an unvoted battle's files go, a reply brings them back, and the vote still
       await arenaRequest(`/arena/chats/${chat.chatID}`, { headers: headers(root) }),
     )
     expect(shown.runs.map((run: { worktreeActive: boolean }) => run.worktreeActive)).toEqual([true, true])
+    // Each reply reopened the ballot, the refused one too, so the vote carries the revision the
+    // screen now shows.
+    expect(shown.turn?.decisionRevision).toBeGreaterThan(0)
 
     await json(
       await arenaRequest(`/arena/turns/${turnID}/vote`, {
         method: "POST",
         headers: headers(root),
-        body: JSON.stringify({ vote: "a" }),
+        body: JSON.stringify({ vote: "a", context: { revision: shown.turn!.decisionRevision!, early: false } }),
       }),
     )
     await waitForTurn(memory.store, turnID, "complete")
@@ -290,11 +301,12 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
         expect(await exists(path.join(run.worktree, "deps/current/index.js"))).toBe(false)
       }
       await chmod(path.join(output, "index.js"), 0o644)
+      const revision = await shownRevision(id, headers(root))
       await json(
         await arenaRequest(`/arena/turns/${id}/vote`, {
           method: "POST",
           headers: headers(root),
-          body: JSON.stringify({ vote: "a" }),
+          body: JSON.stringify({ vote: "a", context: { revision, early: false } }),
         }),
       )
       await waitForTurn(memory.store, id, "complete")
