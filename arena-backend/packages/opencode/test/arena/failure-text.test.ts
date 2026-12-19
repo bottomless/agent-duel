@@ -3,13 +3,17 @@ import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { Effect } from "effect"
+import * as ArenaGit from "@/arena/git"
 import type { Snapshot } from "@/arena/schema"
 import * as GitState from "@/worktree/git-state"
 
-// A battle that cannot prepare its worktrees shows why under "Battle couldn't start", from the
-// snapshot's `environment.warmPair.error`. Windows beta.33 showed the failure's whole stack there,
-// below the sentence naming the program that held the folder. Built like
-// `archive-missing-worktree.test.ts`, because `test/fixture` does not load on the 2.0 engine.
+// The app shows a failure's text as the engine records it: a battle that cannot prepare its
+// worktrees under "Battle couldn't start", from the snapshot's `environment.warmPair.error`, and a
+// winner that cannot be applied under "Git application failed", from `turn.gitApplication.reason`.
+// Windows beta.33 showed the failure's whole stack under the first, below the sentence naming the
+// program that held the folder. Built like `archive-missing-worktree.test.ts`, because
+// `test/fixture` does not load on the 2.0 engine.
 
 const gitUser = "git -c user.name=test -c user.email=test@example.com"
 
@@ -189,9 +193,20 @@ function holdHostCopies() {
   return held
 }
 
-/** The text the app shows for a failed pair: what failed, never a stack frame or a cause block. */
-function expectMessageOnly(error: string | undefined) {
-  expect(error).toContain("EPERM: operation not permitted, rename")
+/** What Git answers when a lock file from a process that died is still in the repository. */
+const lockedRef =
+  "fatal: cannot lock ref 'refs/arena/selected': Unable to create 'refs/arena/selected.lock': File exists."
+
+/** The selected result cannot be recorded, before any of it is written to the checkout. */
+function lockSelectedRef() {
+  const locked = spyOn(ArenaGit, "selectResult").mockImplementation(() => Effect.fail(new Error(lockedRef)))
+  restore.push(() => locked.mockRestore())
+  return locked
+}
+
+/** The text the app shows for a failure: what failed, never a stack frame or a cause block. */
+function expectMessageOnly(error: string | undefined, message = "EPERM: operation not permitted, rename") {
+  expect(error).toContain(message)
   expect(error).not.toMatch(/^\s+at /m)
   expect(error).not.toContain("[cause]")
 }
@@ -237,4 +252,21 @@ test("a pair that fails while it is prepared after the vote says what failed, wi
   expectMessageOnly(failed.error)
   const shown = await request<Snapshot>(`/arena/turns/${encodeURIComponent(turnID)}`)
   expectMessageOnly(shown.environment.warmPair?.error)
+}, 120_000)
+
+test("a winner that cannot be applied says what failed, without the stack", async () => {
+  const { store, request, until, votedChat } = await startArena()
+  let locked: ReturnType<typeof lockSelectedRef> | undefined
+  const { turnID } = await votedChat(() => {
+    locked = lockSelectedRef()
+  })
+  const failed = await until("the failed application", async () => {
+    const stored = await store.turn(turnID)
+    return stored?.gitApplication?.state === "failed" ? stored.gitApplication : undefined
+  })
+  expect(locked).toHaveBeenCalled()
+  expectMessageOnly(failed.reason, lockedRef)
+  const shown = await request<Snapshot>(`/arena/turns/${encodeURIComponent(turnID)}`)
+  expect(shown.turn?.gitApplication?.state).toBe("failed")
+  expectMessageOnly(shown.turn?.gitApplication?.reason, lockedRef)
 }, 120_000)

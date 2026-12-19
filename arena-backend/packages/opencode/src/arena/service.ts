@@ -7662,10 +7662,11 @@ export const layer: Layer.Layer<
               Effect.catchCause((cause) =>
                 promise(() =>
                   store.updateTurn(turn._id, {
-                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                    gitApplication: { state: "failed", reason: causeMessage(cause) },
                   }),
                 ).pipe(
                   Effect.andThen(promise(() => store.transitionTurn(turn._id, "application_failed"))),
+                  Effect.andThen(Effect.logError("Arena application failed", { turnID: turn._id, cause })),
                   Effect.as(undefined),
                 ),
               ),
@@ -12157,10 +12158,11 @@ export const layer: Layer.Layer<
           Effect.catchCause((cause) =>
             promise(() =>
               store.updateTurn(turn._id, {
-                gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                gitApplication: { state: "failed", reason: causeMessage(cause) },
               }),
             ).pipe(
               Effect.andThen(promise(() => store.transitionTurn(turn._id, "application_failed"))),
+              Effect.andThen(Effect.logError("Arena application failed", { turnID: turn._id, cause })),
               Effect.as(undefined),
             ),
           ),
@@ -13583,7 +13585,7 @@ export const layer: Layer.Layer<
               if (current?.state === "applying") {
                 yield* promise(() =>
                   store.updateTurn(turnID, {
-                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                    gitApplication: { state: "failed", reason: causeMessage(cause) },
                   }),
                 )
                 yield* promise(() => store.transitionTurn(turnID, "application_failed"))
