@@ -969,6 +969,7 @@ export async function shellPaths(
 export async function shellOutsideDirectories(command: string, cwd: string, project: readonly string[]) {
   const roots = project.map(resolveExistingPrefix)
   const directories = (await shellPaths(command, cwd))
+    .filter((target) => !target.startsWith("/dev/"))
     .map((target) => {
       const resolved = resolveExistingPrefix(target)
       return target.endsWith("/") && resolved !== "/" ? resolved + "/" : resolved
