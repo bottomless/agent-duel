@@ -8,7 +8,7 @@ import {
   isGroupableToolCall,
   isSubagentCall,
 } from "@/tool-calls/detail-level/grouping";
-import { arenaKeptAnswerRowIds, type ArenaPresentedStream } from "./summary-anchor";
+import { visitArenaKeptAnswerRows, type ArenaPresentedStream } from "./summary-anchor";
 
 /**
  * Who answered a turn: a battle's kept side, or the chat's single agent, with the message ID of
@@ -47,10 +47,8 @@ export function arenaTurnHeads(
 ): ArenaTurnHeads {
   const rows = orderArenaChat([...stream.tail, ...stream.head], { lastTurnOpen });
   const battleOf = new Map<string, ArenaHistoryItem>();
-  for (const item of history) {
-    if (!battleKeptSide(item)) continue;
-    for (const id of arenaKeptAnswerRowIds(item, stream)) battleOf.set(id, item);
-  }
+  const keptHistory = history.filter((item) => Boolean(battleKeptSide(item)));
+  visitArenaKeptAnswerRows(keptHistory, rows, (battle, id) => battleOf.set(id, battle));
   const heads = new Map<string, ArenaTurnAuthor>();
   const answerRowIds = new Set<string>();
   const lastText = new Map<ArenaHistoryItem, string>();

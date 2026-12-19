@@ -3525,3 +3525,68 @@ test("keeps a live background shell visible and stoppable after its launch is re
     await session.close();
   }
 });
+
+test("handles /goal out of band and keeps its instruction entry in sync", async () => {
+  const harness = new V2Harness();
+  const puts: Array<{ key: string; value: unknown }> = [];
+  const removals: string[] = [];
+  harness.api.session.instructions.entry.list = async () => [];
+  harness.api.session.instructions.entry.put = async (input) => {
+    puts.push({ key: String(input.key), value: input.value });
+  };
+  harness.api.session.instructions.entry.remove = async (input) => {
+    removals.push(String(input.key));
+  };
+  harness.api.command.list = async () => ({ location: harness.info.location, data: [] });
+  harness.api.skill.list = async () => ({ location: harness.info.location, data: [] });
+  const client = new OpenCodeV2AgentClient({
+    logger: createTestLogger(),
+    runtime: harness.runtime,
+  });
+  const session = await client.createSession({ provider: "opencode", cwd: "/tmp/project" });
+  const events: AgentStreamEvent[] = [];
+  const send = async (text: string) => {
+    const handler = session.tryHandleOutOfBand?.(text);
+    expect(handler).not.toBeNull();
+    await handler?.run({ emit: (event) => events.push(event) });
+  };
+  try {
+    expect(await session.listCommands()).toContainEqual({
+      name: "goal",
+      description: "Set, pause, resume, or clear the agent's goal",
+      argumentHint: "[<objective>|pause|resume|clear]",
+      kind: "command",
+    });
+    await send("/goal ship feature");
+    expect(puts.at(-1)).toMatchObject({
+      key: "paseo-goal",
+      value: { objective: "ship feature", status: "active" },
+    });
+    await send("/goal pause");
+    expect(puts.at(-1)).toMatchObject({
+      key: "paseo-goal",
+      value: { objective: "ship feature", status: "paused" },
+    });
+    await send("/goal clear");
+    expect(removals).toContain("paseo-goal");
+    expect(events).toEqual([
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "assistant_message", text: "Goal set: ship feature\n\n" },
+      },
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "assistant_message", text: "Goal paused.\n\n" },
+      },
+      {
+        type: "timeline",
+        provider: "opencode",
+        item: { type: "assistant_message", text: "Goal cleared.\n\n" },
+      },
+    ]);
+  } finally {
+    await session.close();
+  }
+});

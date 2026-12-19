@@ -872,6 +872,7 @@ export interface AgentSession {
       acceptFailed?: boolean,
       token?: string,
       context?: ArenaVoteContext,
+      userId?: string,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the

@@ -70,6 +70,30 @@ function focusSenderWindow(sender: Electron.WebContents): BrowserWindow | null {
   return win;
 }
 
+/**
+ * GNOME on Wayland ignores focus requests without an xdg-activation token. A notification click
+ * carries that activation, so it can raise the window and open the linked chat.
+ */
+export function showWaylandFocusNotification(onOpen: () => void): void {
+  if (!Notification.isSupported()) return;
+  const icon = getNotificationIcon();
+  const notification = new Notification({
+    title: "Agent Duel",
+    body: "Click to open the linked chat.",
+    ...(icon ? { icon } : {}),
+    silent: true,
+  });
+  activeNotifications.add(notification);
+  notification.on("click", () => {
+    activeNotifications.delete(notification);
+    onOpen();
+  });
+  notification.on("close", () => {
+    activeNotifications.delete(notification);
+  });
+  notification.show();
+}
+
 export function registerNotificationHandlers(): void {
   let sendMacNotification: ReturnType<typeof createMacNotificationDelivery> | null = null;
   try {

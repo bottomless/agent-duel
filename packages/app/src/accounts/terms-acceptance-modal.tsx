@@ -5,6 +5,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import type { LegalDocuments } from "@getpaseo/protocol/accounts/schemas";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
+import { useFailedFirstSendNotice } from "@/composer/draft/failed-first-send";
 import { acceptTerms, signOut, AccountsRequestError, type AccountsEndpoint } from "./client";
 import { LegalCheckbox } from "./legal-checkbox";
 import { useAccountSessionStore, type AccountSession } from "./session-store";
@@ -34,6 +35,7 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
       if (useAccountSessionStore.getState().session?.token !== session.token) return;
       queryClient.setQueryData(["accounts", "session", endpoint.baseUrl, session.token], result);
       updateUser(result.user);
+      useFailedFirstSendNotice.getState().termsAccepted();
     },
     onError: (error) => {
       if (error instanceof AccountsRequestError && error.status === 409) {

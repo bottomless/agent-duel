@@ -145,6 +145,12 @@ describe("clampToSafeRevealBoundary", () => {
       }
     }
   });
+
+  it("finds the cluster start past the scan window without splitting it", () => {
+    // The Prepend character joins the following ASCII letter, which joins its combining marks.
+    const text = `\u0600a${"\u0301".repeat(300)}`;
+    expect(clampToSafeRevealBoundary(text, 260)).toBe(0);
+  });
 });
 
 describe("nextTextRevealFrame", () => {

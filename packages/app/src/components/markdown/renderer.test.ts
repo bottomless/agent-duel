@@ -13,7 +13,11 @@ import { decodeMarkdownImage, getMarkdownImageStatus } from "./image-decoding";
 import { describe, expect, it } from "vitest";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { createMarkdownStyles } from "./styles";
-import { prepareMarkdownSource, PENDING_MARKDOWN_IMAGE } from "./source";
+import {
+  createMarkdownSourceStreamState,
+  prepareMarkdownSource,
+  PENDING_MARKDOWN_IMAGE,
+} from "./source";
 import { normalizeMarkdownHtml } from "./html";
 
 it("recognizes complete known commands in inline code", () => {
@@ -823,6 +827,30 @@ it("preserves backslashes and decodes entities inside HTML code", () => {
   expect(prepareMarkdownSource(source).render()).toBe("`" + String.raw`\*literal\* <img>` + "`");
 });
 
+it("skips HTML normalization when tags only appear inside code", () => {
+  const fenced = "```ts\nconst value = new Map<string, Array<number>>();\n```";
+  expect(normalizeMarkdownHtml(fenced)).toBe(fenced);
+  const crlfFence = "```ts\r\nconst value = new Map<string, number>();\r\n```";
+  expect(normalizeMarkdownHtml(crlfFence)).toBe(crlfFence);
+  const inline = "Type `Record<string, number>` and `Array<T>`.";
+  expect(normalizeMarkdownHtml(inline)).toBe(inline);
+  const quotedFence = "> ```ts\n> const value: Foo<Bar> = 1;\n> ```";
+  expect(normalizeMarkdownHtml(quotedFence)).toBe(quotedFence);
+  expect(normalizeMarkdownHtml("`<span>x</span>` and <b>bold</b>")).toBe(
+    "`<span>x</span>` and **bold**",
+  );
+});
+
+it("normalizes HTML after an unclosed backtick in an earlier block", () => {
+  // An unclosed backtick ends with its paragraph; it must not hide later HTML.
+  expect(
+    normalizeMarkdownHtml("Paragraph with ` open.\n\n<b>bold</b>\n\nAnother ` backtick."),
+  ).toBe("Paragraph with ` open.\n\n**bold**\n\nAnother ` backtick.");
+  expect(normalizeMarkdownHtml("# heading ` open\nnext ` line <b>bold</b>")).toBe(
+    "# heading ` open\nnext ` line **bold**",
+  );
+});
+
 it.each([false, true])(
   "caps inline images to the paragraph line height (compact: %s)",
   (compact) => {
@@ -1135,3 +1163,63 @@ it.each([false, true])(
     expect(markdownStyle.codeBlock?.fontSize).toBe(theme.fontSize.code);
   },
 );
+
+it("reuses empty image lists and link recognition across plain source prepares", () => {
+  const first = prepareMarkdownSource("First plain paragraph.");
+  const second = prepareMarkdownSource("Another plain paragraph.");
+  expect(first.images).toBe(second.images);
+  expect(first.linkRecognition).toBe(second.linkRecognition);
+  const streamState = createMarkdownSourceStreamState();
+  const streamed = prepareMarkdownSource(
+    "First paragraph.\n\nSecond paragraph.\n",
+    undefined,
+    {},
+    streamState,
+  );
+  expect(streamed.images).toBe(first.images);
+  expect(streamed.linkRecognition).toBe(first.linkRecognition);
+});
+
+it("prepares streaming Markdown incrementally with the same result as a full pass", () => {
+  const source = [
+    "Intro with `src/app/index.tsx` and a link [docs](https://example.com/docs).",
+    "",
+    "| A | B |",
+    "| - | - |",
+    "| x | y |",
+    "",
+    "An image:",
+    "![Shot](https://x/a.png)",
+    "",
+    "A ||spoiler|| and &amp; entity in prose.",
+    "",
+    "```ts",
+    "const value = a && b;",
+    "```",
+    "",
+    "- one",
+    "- two",
+    "",
+    "Final paragraph with `unknown`.",
+    "",
+  ].join("\n");
+  const options = { commandNames: new Set(["code-review"]) };
+  const streamState = createMarkdownSourceStreamState();
+  const urls = new Map([["https://x/a.png", "blob:x"]]);
+  for (let end = 0; end <= source.length; end += 7) {
+    const text = source.slice(0, end);
+    const full = prepareMarkdownSource(text, "/workspace/repo", options);
+    const streamed = prepareMarkdownSource(text, "/workspace/repo", options, streamState);
+    expect(streamed.render(urls), `prefix ${end}`).toBe(full.render(urls));
+    expect(
+      streamed.images.map((image) => image.source),
+      `prefix ${end} images`,
+    ).toEqual(full.images.map((image) => image.source));
+    expect(streamed.linkRecognition.inlineCode.test("src/app/index.tsx"), `prefix ${end}`).toBe(
+      full.linkRecognition.inlineCode.test("src/app/index.tsx"),
+    );
+    expect(streamed.linkRecognition.inlineCode.test("unknown"), `prefix ${end}`).toBe(
+      full.linkRecognition.inlineCode.test("unknown"),
+    );
+  }
+});

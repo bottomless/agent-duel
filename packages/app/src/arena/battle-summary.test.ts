@@ -187,6 +187,36 @@ describe("a discarded battle between two votes", () => {
     );
     expect(stream.tail.map((item) => item.id)).toEqual(["user-1", "answer-1"]);
   });
+
+  it("keeps the projected tail identity across live head updates", () => {
+    const canonical = [
+      user("user-1", 10),
+      answer("answer-1", 11),
+      user("user-3", 30),
+      answer("answer-3", 31),
+    ];
+    const history = [voted1, discarded, voted3];
+    const first = projectDiscardedArenaPrompts(
+      { tail: canonical, head: [answer("live-1", 32)] },
+      history,
+      options,
+    );
+    const nextHead = [{ ...answer("live-1", 32), text: "live-1 more" } as StreamItem];
+    const second = projectDiscardedArenaPrompts(
+      { tail: canonical, head: nextHead },
+      history,
+      options,
+    );
+    expect(second.tail).toBe(first.tail);
+    expect(second.head).toBe(nextHead);
+    expect(second.tail.map((item) => item.id)).toEqual([
+      "user-1",
+      "answer-1",
+      "arena-prompt:turn-2",
+      "user-3",
+      "answer-3",
+    ]);
+  });
 });
 
 describe("arenaSummaryAnchors", () => {

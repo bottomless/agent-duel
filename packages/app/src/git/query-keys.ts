@@ -41,9 +41,10 @@ export function checkoutPrStatusQueryKey(serverId: string, cwd: string) {
 
 // A base ref extends the key, so invalidating a checkout's commits reaches every base.
 export function checkoutCommitsQueryKey(serverId: string, cwd: string, baseRef?: string) {
-  return baseRef === undefined
-    ? (["checkoutCommits", serverId, cwd] as const)
-    : (["checkoutCommits", serverId, cwd, baseRef] as const);
+  const base = baseRef?.trim();
+  return base
+    ? (["checkoutCommits", serverId, cwd, base] as const)
+    : (["checkoutCommits", serverId, cwd] as const);
 }
 
 export function checkoutCommitFileDiffQueryKey(

@@ -19,6 +19,12 @@ export async function commands(client: V2Api, directory: string): Promise<AgentS
       argumentHint: "",
       kind: "command",
     });
+  result.set("goal", {
+    name: "goal",
+    description: "Set, pause, resume, or clear the agent's goal",
+    argumentHint: "[<objective>|pause|resume|clear]",
+    kind: "command",
+  });
   for (const command of configured.data)
     result.set(command.name, {
       name: command.name,

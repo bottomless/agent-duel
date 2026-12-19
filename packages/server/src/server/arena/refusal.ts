@@ -4,6 +4,7 @@
  * no error at all.
  */
 const ARENA_REFUSAL_CODES = new Set([
+  "arena_account_mismatch",
   "arena_side_closing",
   "arena_low_disk_space",
   "arena_low_memory",

@@ -52,6 +52,11 @@ export type DiscardStage = (typeof DiscardStage)[number]
 /** What `error` on a run starts with when its result could not be saved. */
 export const RESULT_NOT_SAVED_MESSAGE = "Arena result finalization failed"
 
+/** The engine's wait limit stopped a run's background agents or commands. */
+export const BACKGROUND_WAIT_ERROR_PREFIX = "Background child agents or commands exceeded the"
+export const BACKGROUND_WAIT_MESSAGE =
+  "Background agents or commands ran past the wait limit and were stopped. Retry the run to continue."
+
 export type VoteResolution = {
   readonly kind: "vote"
   readonly vote: Vote
@@ -346,7 +351,7 @@ export function runFailure(run: Pick<RetryableRun, "error" | "failure" | "errorR
     (line) => line === contentFilterMessage || line.includes('"message":"Provider blocked the response'),
   )
   if (filtered) return "content_filter"
-  if (lines.some((line) => line.includes("Background child agents or commands exceeded the"))) {
+  if (lines.some((line) => line.includes(BACKGROUND_WAIT_ERROR_PREFIX))) {
     return "background_wait"
   }
   if (run.errorRetryable === true) return "external"

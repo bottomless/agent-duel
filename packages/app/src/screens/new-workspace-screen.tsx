@@ -1588,6 +1588,38 @@ export function NewWorkspaceScreen({
     ],
   );
 
+  const autoRetryAfterTerms = useFailedFirstSendNotice((state) => state.autoRetryPending);
+  useEffect(() => {
+    if (!autoRetryAfterTerms) return;
+    if (
+      !isScreenFocused ||
+      !clientReady ||
+      !chatDraft.isHydrated ||
+      !composerState ||
+      !selectedSourceDirectory ||
+      isPending
+    ) {
+      return;
+    }
+    if (!useFailedFirstSendNotice.getState().takeAutoRetry()) return;
+    void handleSubmitNewWorkspace({
+      text: chatDraft.textSource.getSnapshot(),
+      attachments: chatDraft.attachments,
+      cwd: selectedSourceDirectory,
+    });
+  }, [
+    autoRetryAfterTerms,
+    chatDraft.attachments,
+    chatDraft.isHydrated,
+    chatDraft.textSource,
+    clientReady,
+    composerState,
+    handleSubmitNewWorkspace,
+    isPending,
+    isScreenFocused,
+    selectedSourceDirectory,
+  ]);
+
   const agentControlsWithDisabled = useMemo(
     () =>
       composerState

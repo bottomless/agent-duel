@@ -2043,9 +2043,18 @@ function ArenaAgentStream({
       ...arenaOnScreenBattleRowIds(find(onScreenTurnId), presentedStream),
     ]);
     if (hidden.size === 0) return presentedStream;
+    const hiddenKey = [...hidden].sort().join("\u0000");
+    const tail = filterHiddenStreamTail(presentedStream.tail, hidden, hiddenKey);
+    let headChanged = false;
+    const head = presentedStream.head.filter((item) => {
+      if (!hidden.has(item.id)) return true;
+      headChanged = true;
+      return false;
+    });
+    if (tail === presentedStream.tail && !headChanged) return presentedStream;
     return {
-      tail: presentedStream.tail.filter((item) => !hidden.has(item.id)),
-      head: presentedStream.head.filter((item) => !hidden.has(item.id)),
+      tail,
+      head: headChanged ? head : presentedStream.head,
     };
   }, [battleHistory, presentedStream, shownTurnId, onScreenTurnId]);
   const chatHasRows = shownStream.tail.length + shownStream.head.length > 0;
@@ -2469,6 +2478,34 @@ const AgentComposerSection = memo(function AgentComposerSection({
     </View>
   );
 });
+
+const filteredStreamTailCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
+
+// Filtering stable history for a stable hidden-row set returns the cached array, so a battle
+// that hides rows does not hand the stream view a new tail on every streamed token.
+function filterHiddenStreamTail(
+  tail: StreamItem[],
+  hidden: ReadonlySet<string>,
+  hiddenKey: string,
+): StreamItem[] {
+  let byKey = filteredStreamTailCache.get(tail);
+  if (!byKey) {
+    byKey = new Map();
+    filteredStreamTailCache.set(tail, byKey);
+  }
+  const cached = byKey.get(hiddenKey);
+  if (cached) return cached;
+  let changed = false;
+  const filtered = tail.filter((item) => {
+    if (!hidden.has(item.id)) return true;
+    changed = true;
+    return false;
+  });
+  const result = changed ? filtered : tail;
+  if (byKey.size >= 8) byKey.clear();
+  byKey.set(hiddenKey, result);
+  return result;
+}
 
 /**
  * Each prompt that starts a turn after the chat's first row, a battle's or a plain turn's, has a

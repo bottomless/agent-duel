@@ -3,15 +3,24 @@
 // before `…_9`. A forked chat holds those copies, and its inherited battles are bounded by them.
 const FORK_COPY = /^(.+)_(\d+)$/;
 
-function orderKey(id: string): { base: string; seq: number } {
+export interface MessageOrderKey {
+  base: string;
+  seq: number;
+}
+
+/** Parsed transcript order key for one message ID, reusable across comparisons. */
+export function messageOrderKey(id: string): MessageOrderKey {
   const match = FORK_COPY.exec(id);
-  return match ? { base: match[1], seq: Number(match[2]) } : { base: id, seq: -1 };
+  return match ? { base: match[1]!, seq: Number(match[2]) } : { base: id, seq: -1 };
+}
+
+/** Compares two pre-parsed transcript order keys. */
+export function compareMessageOrderKeys(left: MessageOrderKey, right: MessageOrderKey): number {
+  if (left.base !== right.base) return left.base < right.base ? -1 : 1;
+  return left.seq - right.seq;
 }
 
 /** Compares two canonical message IDs in transcript order, fork copies included. */
 export function compareMessageIds(left: string, right: string): number {
-  const a = orderKey(left);
-  const b = orderKey(right);
-  if (a.base !== b.base) return a.base < b.base ? -1 : 1;
-  return a.seq - b.seq;
+  return compareMessageOrderKeys(messageOrderKey(left), messageOrderKey(right));
 }

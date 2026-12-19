@@ -30,9 +30,127 @@ const BLOCK_TAGS = new Set([
 ]);
 const EMPHASIS: Readonly<Record<string, string>> = { b: "**", strong: "**", i: "*", em: "*" };
 
+interface SourceRange {
+  start: number;
+  end: number;
+}
+
+const HTML_CANDIDATE = /<[!/?A-Za-z]/g;
+
+function collectCodeRanges(source: string): SourceRange[] {
+  const fences: SourceRange[] = [];
+  let lineStart = 0;
+  let fence: { character: string; length: number; start: number } | null = null;
+  while (lineStart <= source.length) {
+    let lineEnd = source.indexOf("\n", lineStart);
+    if (lineEnd === -1) lineEnd = source.length;
+    let line = source.slice(lineStart, lineEnd);
+    if (line.endsWith("\r")) line = line.slice(0, -1);
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+      if (close && close[1]![0] === fence.character && close[1]!.length >= fence.length) {
+        fences.push({ start: fence.start, end: lineEnd });
+        fence = null;
+      }
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})([^\r\n]*)$/.exec(line);
+      if (open) {
+        const marker = open[1]!;
+        if (!(marker[0] === "`" && open[2]!.includes("`"))) {
+          fence = { character: marker[0]!, length: marker.length, start: lineStart };
+        }
+      }
+    }
+    if (lineEnd === source.length) break;
+    lineStart = lineEnd + 1;
+  }
+  if (fence) fences.push({ start: fence.start, end: source.length });
+  const ranges = [...fences];
+
+  // Inline code spans on one line outside fences, pairing backtick runs of equal length.
+  // A span across a line break is left out so an unclosed backtick cannot swallow HTML in a
+  // later block; when a tag is not clearly inside code, the full Markdown parse decides.
+  const scanLine = (start: number, end: number) => {
+    const runs: { start: number; end: number }[] = [];
+    let index = start;
+    while (index < end) {
+      if (source.charCodeAt(index) !== 96) {
+        index += 1;
+        continue;
+      }
+      let runEnd = index + 1;
+      while (runEnd < end && source.charCodeAt(runEnd) === 96) runEnd += 1;
+      runs.push({ start: index, end: runEnd });
+      index = runEnd;
+    }
+    if (runs.length < 2) return;
+    const nextSame: number[] = Array.from({ length: runs.length }, () => -1);
+    const nextByLength = new Map<number, number>();
+    for (let run = runs.length - 1; run >= 0; run -= 1) {
+      const length = runs[run]!.end - runs[run]!.start;
+      const next = nextByLength.get(length);
+      if (next !== undefined) nextSame[run] = next;
+      nextByLength.set(length, run);
+    }
+    let run = 0;
+    while (run < runs.length) {
+      const close = nextSame[run]!;
+      if (close < 0) {
+        run += 1;
+        continue;
+      }
+      ranges.push({ start: runs[run]!.start, end: runs[close]!.end });
+      run = close + 1;
+    }
+  };
+  const scanGap = (start: number, end: number) => {
+    let position = start;
+    while (position < end) {
+      let lineEnd = position;
+      while (lineEnd < end) {
+        const code = source.charCodeAt(lineEnd);
+        if (code === 10 || code === 13) break;
+        lineEnd += 1;
+      }
+      scanLine(position, lineEnd);
+      if (lineEnd >= end) break;
+      const skipCrLf =
+        source.charCodeAt(lineEnd) === 13 &&
+        lineEnd + 1 < end &&
+        source.charCodeAt(lineEnd + 1) === 10;
+      position = lineEnd + (skipCrLf ? 2 : 1);
+    }
+  };
+  let gapStart = 0;
+  for (const block of fences) {
+    scanGap(gapStart, block.start);
+    gapStart = block.end;
+  }
+  scanGap(gapStart, source.length);
+  return ranges.sort((left, right) => left.start - right.start);
+}
+
+// HTML inside fenced or inline code is never an HTML node. Skipping the Markdown parse when
+// every tag-like run is code avoids reparsing long streamed code blocks on every frame.
+function hasHtmlOutsideCode(source: string): boolean {
+  if (source.includes("\\`")) return true;
+  const ranges = collectCodeRanges(source);
+  HTML_CANDIDATE.lastIndex = 0;
+  let rangeIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = HTML_CANDIDATE.exec(source))) {
+    const index = match.index;
+    while (rangeIndex < ranges.length && ranges[rangeIndex]!.end <= index) rangeIndex += 1;
+    const range = ranges[rangeIndex];
+    if (!range || index < range.start) return true;
+  }
+  return false;
+}
+
 /** Convert comment HTML to Markdown while preserving the original spelling of code. */
 export function normalizeMarkdownHtml(source: string): string {
-  if (!source.includes("<")) return source;
+  if (!source.includes("<") || !/<[!/?A-Za-z]/.test(source)) return source;
+  if (!hasHtmlOutsideCode(source)) return source;
   const htmlRanges: { start: number; end: number }[] = [];
   function findHtml(node: Nodes) {
     if (node.type === "html" && node.position) {
@@ -40,6 +158,7 @@ export function normalizeMarkdownHtml(source: string): string {
     } else if ("children" in node) node.children.forEach(findHtml);
   }
   findHtml(fromMarkdown(source));
+  if (htmlRanges.length === 0) return source;
   const codeRanges: { start: number; end: number }[] = [];
   // Disable HTML parsing so code inside <details> remains visible to the Markdown parser.
   const tree = fromMarkdown(source, {

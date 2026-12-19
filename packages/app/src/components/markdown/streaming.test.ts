@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { splitStreamingMarkdown } from "./streaming";
+import { createStreamingMarkdownSplitState, splitStreamingMarkdown } from "./streaming";
 
 describe("native streaming Markdown", () => {
   it("keeps completed messages together for selection", () => {
@@ -67,5 +67,66 @@ describe("native streaming Markdown", () => {
       previous = head.length;
     }
     expect(previous).toBeGreaterThan(1000);
+  }, 15000);
+  it("keeps the same split when state is reused across streaming prefixes", () => {
+    const fixture = readFileSync(new URL("./streaming.fixture.md", import.meta.url), "utf8");
+    const state = createStreamingMarkdownSplitState();
+    for (let end = 0; end <= fixture.length; end++) {
+      const text = fixture.slice(0, end);
+      expect(splitStreamingMarkdown(text, true, state), `prefix ${end}`).toEqual(
+        splitStreamingMarkdown(text, true),
+      );
+    }
+  }, 15000);
+  it("keeps an open code fence with tag-like code in the tail without reparsing", () => {
+    const source = [
+      "Intro.",
+      "",
+      "```ts",
+      "const value = new Map<string, Array<number>>();",
+      "",
+      'const next = value.get("key");',
+      "",
+      "```",
+      "",
+      "Following paragraph.",
+      "",
+    ].join("\n");
+    const state = createStreamingMarkdownSplitState();
+    for (let end = 0; end <= source.length; end += 2) {
+      const text = source.slice(0, end);
+      expect(splitStreamingMarkdown(text, true, state), `prefix ${end}`).toEqual(
+        splitStreamingMarkdown(text, true),
+      );
+    }
+    expect(splitStreamingMarkdown("Intro.\n\n```ts\nconst x: Foo<Bar> = 1;\n\n", true)).toEqual({
+      head: "Intro.\n\n",
+      tail: "```ts\nconst x: Foo<Bar> = 1;\n\n",
+    });
+  });
+  it("starts over when the source is replaced instead of extended", () => {
+    const state = createStreamingMarkdownSplitState();
+    splitStreamingMarkdown("Intro.\n\nNext\n", true, state);
+    expect(splitStreamingMarkdown("Other.\n\nMore\n", true, state)).toEqual(
+      splitStreamingMarkdown("Other.\n\nMore\n", true),
+    );
+  });
+  it("keeps the same split across CRLF, setext, list and table interruptions", () => {
+    const sources = [
+      "Intro.\r\n\r\n```ts\r\nconst x = a < b;\r\n```\r\n\r\nNext.\r\n",
+      "Intro.\n\nFirst line\nSecond line\n---\n\nNext.\n",
+      "Intro.\n\nParagraph line\n- item\n\nNext.\n",
+      "Intro.\n\nParagraph line\n| A | B |\n| - | - |\n| x | y |\n\nNext.\n",
+      "Intro.\n\nParagraph line\n\nNext paragraph\nmore text\n\nEnd.\n",
+    ];
+    for (const source of sources) {
+      const state = createStreamingMarkdownSplitState();
+      for (let end = 0; end <= source.length; end += 1) {
+        const text = source.slice(0, end);
+        expect(splitStreamingMarkdown(text, true, state), `prefix ${end} of ${source}`).toEqual(
+          splitStreamingMarkdown(text, true),
+        );
+      }
+    }
   }, 15000);
 });

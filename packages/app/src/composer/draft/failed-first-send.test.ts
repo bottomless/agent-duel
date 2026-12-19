@@ -6,6 +6,7 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import type { DraftInput } from "@/stores/draft-store";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { AccountTermsRequiredError } from "@/accounts/session-rejected";
 import {
   firstAgentCreationFailed,
   readAdmittedFirstBattle,
@@ -146,6 +147,31 @@ describe("returnFailedFirstSendToNewChat", () => {
     useFailedFirstSendNotice.getState().dismiss();
     expect(useFailedFirstSendNotice.getState().message).toBeNull();
     expect(savedDrafts).toEqual([draft]);
+  });
+
+  it("keeps a terms refusal and arms one automatic retry after acceptance", async () => {
+    const { deps } = createDeps([]);
+    deps.showError = useFailedFirstSendNotice.getState().show;
+    await returnFailedFirstSendToNewChat(
+      failed(
+        new UnadmittedFirstSendError(
+          new Error("Terms required", { cause: new AccountTermsRequiredError() }),
+          null,
+        ),
+      ),
+      deps,
+    );
+    expect(useFailedFirstSendNotice.getState()).toMatchObject({
+      message: "Terms required",
+      retryAfterTerms: true,
+    });
+    useFailedFirstSendNotice.getState().termsAccepted();
+    expect(useFailedFirstSendNotice.getState()).toMatchObject({
+      message: null,
+      autoRetryPending: true,
+    });
+    expect(useFailedFirstSendNotice.getState().takeAutoRetry()).toBe(true);
+    expect(useFailedFirstSendNotice.getState().takeAutoRetry()).toBe(false);
   });
 
   it("archives a refused creation with no agent and preserves the disk-full retry instruction", async () => {

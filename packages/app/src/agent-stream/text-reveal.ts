@@ -84,6 +84,27 @@ export function isTextRevealPacingSupported(): boolean {
  * This only moves the *rendered* boundary. The reveal counter stays monotonic, so
  * a long cluster can never stall the reveal — the next frame steps past it.
  */
+const REVEAL_BOUNDARY_SCAN_CHARS = 256;
+
+// Grapheme breaks depend on the code points around them, not on the whole string.
+// An ASCII code unit after another ASCII code unit (except LF after CR) is always a
+// grapheme boundary: neither unit can be a combining mark, joiner, regional indicator,
+// or Prepend character, so segmenting from there matches segmentation of the full text.
+function findRevealBoundaryWindowStart(text: string, index: number): number {
+  let start = Math.max(0, index - REVEAL_BOUNDARY_SCAN_CHARS);
+  while (start > 0) {
+    const code = text.charCodeAt(start);
+    if (code < 0x80) {
+      const previous = text.charCodeAt(start - 1);
+      if (previous < 0x80 && !(previous === 0x0d && code === 0x0a)) {
+        return start;
+      }
+    }
+    start -= 1;
+  }
+  return 0;
+}
+
 export function clampToSafeRevealBoundary(text: string, index: number): number {
   if (index <= 0) {
     return 0;
@@ -91,9 +112,18 @@ export function clampToSafeRevealBoundary(text: string, index: number): number {
   if (index >= text.length) {
     return text.length;
   }
+  if (!graphemeSegmenter) {
+    return 0;
+  }
 
-  const segment = graphemeSegmenter?.segment(text).containing(index);
-  return segment?.index ?? 0;
+  const windowStart = findRevealBoundaryWindowStart(text, index);
+  const windowEnd = Math.min(text.length, index + 2);
+  if (windowStart === 0) {
+    return graphemeSegmenter.segment(text.slice(0, windowEnd)).containing(index)?.index ?? 0;
+  }
+  const window = text.slice(windowStart, windowEnd);
+  const segment = graphemeSegmenter.segment(window).containing(index - windowStart);
+  return segment ? windowStart + segment.index : 0;
 }
 
 export interface TextRevealFrame {

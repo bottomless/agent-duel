@@ -983,4 +983,108 @@ export async function shellOutsideDirectories(command: string, cwd: string, proj
   return [...new Set(directories)].map((directory) => path.join(directory, "*"))
 }
 
+function commandWordSets(node: Node): string[][] | undefined {
+  const nameNode = node.childForFieldName("name")
+  if (!nameNode) return undefined
+  const parts = [nameNode, ...node.childrenForFieldName("argument").filter((child): child is Node => child !== null)]
+  let sets: string[][] = [[]]
+  for (const part of parts) {
+    const words = literalWords(part.text)
+    if (!words) return undefined
+    const next: string[][] = []
+    for (const prefix of sets) {
+      for (const word of words) {
+        next.push([...prefix, word])
+        if (next.length > 64) return undefined
+      }
+    }
+    sets = next
+  }
+  return sets
+}
+
+function gitPushWords(words: readonly string[]): boolean {
+  const executable = executableWords(words)
+  const name = path.basename(executable[0] ?? "")
+  if (name === "git") {
+    let index = 1
+    while (index < executable.length) {
+      const word = executable[index]
+      if (word === "--") {
+        index++
+        break
+      }
+      if (!word.startsWith("-")) break
+      if (
+        [
+          "-C",
+          "-c",
+          "--git-dir",
+          "--work-tree",
+          "--namespace",
+          "--config-env",
+          "--super-prefix",
+          "--exec-path",
+        ].includes(word)
+      ) {
+        index += 2
+        continue
+      }
+      index++
+    }
+    return executable[index] === "push"
+  }
+  if (name === "xargs" || name === "find") {
+    for (let index = 1; index < executable.length; index++) {
+      if (name === "find" && !["-exec", "-execdir", "-ok", "-okdir"].includes(executable[index])) continue
+      const command = name === "find" ? executable.slice(index + 1) : executable.slice(index)
+      if (gitPushWords(command)) return true
+      if (name === "xargs") {
+        const gitIndex = executable.indexOf("git", index)
+        if (gitIndex >= 0 && gitPushWords(executable.slice(gitIndex))) return true
+      }
+    }
+  }
+  return false
+}
+
+function shellCodeTexts(words: readonly string[]): string[] {
+  const executable = executableWords(words)
+  const name = path.basename(executable[0] ?? "")
+  if (name === "eval") return [executable.slice(1).join(" ")]
+  if (!["bash", "csh", "dash", "fish", "ksh", "sh", "tcsh", "zsh"].includes(name)) return []
+  const flag = executable.findIndex((word, index) => index > 0 && /^-[A-Za-z]*c/.test(word))
+  return flag >= 0 && executable[flag + 1] ? [executable[flag + 1]] : []
+}
+
+async function scanGitPush(parserInstance: Parser, text: string, depth = 0): Promise<boolean> {
+  if (depth > 8) return false
+  const tree = parserInstance.parse(text + "\n")
+  if (!tree) return false
+  try {
+    const commands = tree.rootNode.descendantsOfType("command")
+    const nested: string[] = []
+    for (const command of commands) {
+      if (!command) continue
+      const sets = commandWordSets(command)
+      if (!sets) continue
+      for (const words of sets) {
+        if (gitPushWords(words)) return true
+        nested.push(...shellCodeTexts(words))
+      }
+    }
+    for (const code of nested) {
+      if (await scanGitPush(parserInstance, code, depth + 1)) return true
+    }
+    return false
+  } finally {
+    tree.delete()
+  }
+}
+
+/** Whether a contestant shell command runs `git push`, including wrappers and nested shell code. */
+export async function gitPushViolation(command: string): Promise<boolean> {
+  return scanGitPush(await parser(), command)
+}
+
 export * as ArenaOutsideProject from "./outside-project.js"

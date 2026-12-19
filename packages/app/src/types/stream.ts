@@ -1890,13 +1890,24 @@ function getTailAssistantToResume(params: {
 /**
  * Flush head items to tail, avoiding duplicates.
  */
+const tailItemIdCache = new WeakMap<StreamItem[], ReadonlySet<string>>();
+
+function tailItemIds(tail: StreamItem[]): ReadonlySet<string> {
+  let ids = tailItemIdCache.get(tail);
+  if (!ids) {
+    ids = new Set(tail.map((item) => item.id));
+    tailItemIdCache.set(tail, ids);
+  }
+  return ids;
+}
+
 export function flushHeadToTail(tail: StreamItem[], head: StreamItem[]): StreamItem[] {
   if (head.length === 0) {
     return tail;
   }
 
   const finalized = finalizeHeadItems(head);
-  const tailIds = new Set(tail.map((item) => item.id));
+  const tailIds = tailItemIds(tail);
   const newItems = finalized.filter((item) => !tailIds.has(item.id));
 
   if (newItems.length === 0) {
@@ -2139,7 +2150,7 @@ export function applyStreamEvent(params: {
     const reservedItemIds =
       (incomingKind === "assistant_message" && getActiveAssistantHeadIndex(nextHead) < 0) ||
       (incomingKind === "thought" && nextHead.length === 0)
-        ? new Set(nextTail.map((item) => item.id))
+        ? tailItemIds(nextTail)
         : undefined;
     const reduced = reduceStreamUpdate(nextHead, event, timestamp, {
       source,

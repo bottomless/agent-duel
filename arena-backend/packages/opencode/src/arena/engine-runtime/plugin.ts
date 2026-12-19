@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto"
-import { mkdir } from "node:fs/promises"
+import { chmod, mkdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Context as EffectContext, Effect, Stream } from "effect"
 import type { Message, SystemPart } from "@opencode/ai"
@@ -40,7 +40,7 @@ import { ArenaEngineSandbox, previewEnvironment } from "./sandbox"
 import { safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 import type { ToolExecutionGate } from "./gate"
 import { getArenaAutoAccept } from "./auto-accept"
-import { askOutsideProject, isTrusted, shellOutsideDirectories } from "./outside-project"
+import { askOutsideProject, gitPushViolation, isTrusted, shellOutsideDirectories } from "./outside-project"
 import { battlePathDenial, battleToolInput } from "./battle-sandbox"
 import {
   readNetworkUnavailable,
@@ -112,6 +112,36 @@ const CurrentToolSession = EffectContext.Reference<string | undefined>("agent-du
 const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/CheckedShell", {
   defaultValue: () => undefined,
 })
+
+const PUSH_GUARD_HOOK = `#!/bin/sh
+echo "Arena contestants cannot push before the vote. Commit your work locally; the winning changes are applied after the vote." >&2
+exit 1
+`
+const pushGuards = new Map<string, Promise<void>>()
+
+function installPushGuard(directory: string): Promise<void> {
+  const known = pushGuards.get(directory)
+  if (known) return known
+  const pending = (async () => {
+    await mkdir(directory, { recursive: true })
+    const hook = path.join(directory, "pre-push")
+    await writeFile(hook, PUSH_GUARD_HOOK, { mode: 0o755 })
+    await chmod(hook, 0o755).catch(() => undefined)
+  })().catch((cause) => {
+    pushGuards.delete(directory)
+    throw cause
+  })
+  pushGuards.set(directory, pending)
+  return pending
+}
+
+function applyPushGuard(env: Record<string, string | undefined>, directory: string) {
+  const current = Number(env.GIT_CONFIG_COUNT)
+  const count = Number.isInteger(current) && current >= 0 ? current : 0
+  env[`GIT_CONFIG_KEY_${count}`] = "core.hooksPath"
+  env[`GIT_CONFIG_VALUE_${count}`] = directory
+  env.GIT_CONFIG_COUNT = String(count + 1)
+}
 
 const defaultOptions: Required<Pick<ArenaEngineRuntimeOptions, "assignments" | "contestantFetch" | "mediaCarriage">> = {
   assignments: ArenaRuntime.registry,
@@ -709,6 +739,14 @@ function install(context: Context, options: InstalledOptions) {
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()
         yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))
+        if (assignment?.telemetry) {
+          const hooks = path.join(tmpDirectory(owner), "arena-git-hooks")
+          const installed = yield* Effect.tryPromise(() => installPushGuard(hooks)).pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          )
+          if (installed) applyPushGuard(event.env, hooks)
+        }
       }),
     )
 
@@ -757,6 +795,10 @@ function install(context: Context, options: InstalledOptions) {
             // scanning every run in the store for the session.
             const runID = options.assignments.assignments.get(sessionID)?.runID
             if (runID !== undefined) {
+              const pushRefusal = yield* Effect.tryPromise(() => gitPushViolation(command)).pipe(
+                Effect.orElseSucceed(() => false),
+              )
+              if (pushRefusal) return yield* new Tool.Error({ message: ArenaPorts.pushViolation() })
               // A failed lookup refuses nothing, matching the legacy shell policy.
               const refusal = yield* Effect.tryPromise(async () => {
                 const environment = await ArenaPorts.environment(await ArenaRuntime.store(), runID)
@@ -864,7 +906,8 @@ function install(context: Context, options: InstalledOptions) {
               const called = original(params, call).pipe(Effect.provideService(CurrentToolSession, sessionID))
               // A contestant's read is recorded from the bytes the tool itself took from the file,
               // and only once the tool returned them.
-              const recorder = assignment.telemetry && info.name === ReadTool.name ? ArenaRuntime.snapshotInputs() : undefined
+              const recorder =
+                assignment.telemetry && info.name === ReadTool.name ? ArenaRuntime.snapshotInputs() : undefined
               const chunks: ReadChunk[] = []
               const execute = recorder
                 ? called.pipe(

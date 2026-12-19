@@ -159,6 +159,7 @@ export class OpenCodeV2Session implements AgentSession {
   // The deferred part that an explicit choice dropped, kept until a choice for that part
   // succeeds, so the last of several refused choices can still restore it.
   private readonly droppedDeferral: DeferredSelection = {};
+  private goal: { objective: string; status: "active" | "paused" } | null = null;
   constructor(
     private connection: V2Connection,
     private info: SessionInfo,
@@ -290,8 +291,8 @@ export class OpenCodeV2Session implements AgentSession {
       interruptSteer: (runId, messageId) => api().interruptSteer(runId, messageId),
       discardSteer: (runId, messageIds) => api().discardSteer(runId, messageIds),
       retryBattle: (turnId) => api().retryBattle(turnId),
-      vote: (turnId, vote, participantId, acceptFailed, token, context) =>
-        api().vote(turnId, vote, participantId, acceptFailed, token, context),
+      vote: (turnId, vote, participantId, acceptFailed, token, context, userId) =>
+        api().vote(turnId, vote, participantId, acceptFailed, token, context, userId),
       recordReview: (turnId, events, participantId, ipAddress) =>
         api().recordReview(turnId, events, participantId, ipAddress),
       stop: (turnId) => api().stop(turnId),
@@ -319,6 +320,7 @@ export class OpenCodeV2Session implements AgentSession {
     this.launchEnv = environment;
     this.watchExit(this.connection);
     await this.configureConnection();
+    await this.restoreGoal();
     const location = { directory: this.config.cwd };
     this.modes = modesFromV2((await this.client.agent.list({ location })).data);
     // Live snapshots read only the tail and splice it onto this copy.
@@ -1006,6 +1008,91 @@ export class OpenCodeV2Session implements AgentSession {
   async listCommands() {
     await this.reconnectIfExited();
     return commands(this.client, this.config.cwd);
+  }
+  private static readonly GOAL_INSTRUCTION_KEY = "paseo-goal";
+  private async restoreGoal() {
+    try {
+      const entries = await this.client.session.instructions.entry.list({ sessionID: this.id });
+      const value = entries.find(
+        (entry) => entry.key === OpenCodeV2Session.GOAL_INSTRUCTION_KEY,
+      )?.value;
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      const objective = Reflect.get(value, "objective");
+      const status = Reflect.get(value, "status");
+      if (
+        typeof objective === "string" &&
+        objective.length > 0 &&
+        (status === "active" || status === "paused")
+      ) {
+        this.goal = { objective, status };
+      }
+    } catch (error) {
+      this.logger.debug(
+        { error: toDiagnosticErrorMessage(error), sessionId: this.id },
+        "OpenCode could not load the session goal",
+      );
+    }
+  }
+  private async persistGoal() {
+    await this.reconnectIfExited();
+    if (!this.goal) {
+      await this.client.session.instructions.entry.remove({
+        sessionID: this.id,
+        key: OpenCodeV2Session.GOAL_INSTRUCTION_KEY,
+      });
+      return;
+    }
+    await this.client.session.instructions.entry.put({
+      sessionID: this.id,
+      key: OpenCodeV2Session.GOAL_INSTRUCTION_KEY,
+      value: {
+        instruction: "Current goal. Keep working toward it until it is complete or cleared.",
+        objective: this.goal.objective,
+        status: this.goal.status,
+      },
+    });
+  }
+  private async executeGoalCommand(args: string | undefined): Promise<string> {
+    const trimmed = (args ?? "").trim();
+    if (!trimmed) return "Usage: /goal <objective>|pause|resume|clear";
+    const lower = trimmed.toLowerCase();
+    try {
+      if (lower === "clear") {
+        this.goal = null;
+        await this.persistGoal();
+        return "Goal cleared.";
+      }
+      if (lower === "pause" || lower === "resume") {
+        if (!this.goal) return "No goal is set.";
+        this.goal = { ...this.goal, status: lower === "pause" ? "paused" : "active" };
+        await this.persistGoal();
+        return lower === "pause" ? "Goal paused." : "Goal resumed.";
+      }
+      this.goal = { objective: trimmed, status: "active" };
+      await this.persistGoal();
+      return `Goal set: ${trimmed}`;
+    } catch (error) {
+      return `Failed to update goal: ${toDiagnosticErrorMessage(error)}`;
+    }
+  }
+  tryHandleOutOfBand(prompt: AgentPromptInput) {
+    if (typeof prompt !== "string") return null;
+    const match = /^\/goal(?:\s+([\s\S]*))?$/.exec(prompt.trim());
+    if (!match) return null;
+    const args = match[1];
+    return {
+      run: async ({ emit }: { emit: (event: AgentStreamEvent) => void }) => {
+        const text = await this.executeGoalCommand(args);
+        emit({
+          type: "timeline",
+          provider: "opencode",
+          item: {
+            type: "assistant_message",
+            text: `${text.replace(/\n+$/u, "")}\n\n`,
+          },
+        });
+      },
+    };
   }
   describePersistence(): AgentPersistenceHandle {
     return {

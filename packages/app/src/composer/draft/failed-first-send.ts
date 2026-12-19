@@ -8,19 +8,44 @@ import {
 } from "@getpaseo/client/internal/daemon-client";
 import { startArenaTurn } from "@/arena/start";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { AccountTermsRequiredError } from "@/accounts/session-rejected";
 import { create } from "zustand";
+
+interface FailedFirstSendNoticeOptions {
+  retryAfterTerms?: boolean;
+}
 
 interface FailedFirstSendNoticeState {
   message: string | null;
-  show: (message: string) => void;
+  retryAfterTerms: boolean;
+  autoRetryPending: boolean;
+  show: (message: string, options?: FailedFirstSendNoticeOptions) => void;
+  termsAccepted: () => void;
+  takeAutoRetry: () => boolean;
   dismiss: () => void;
 }
 
 // Survives the redirect back to New chat, without persisting an old error across launches.
-export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set) => ({
+export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set, get) => ({
   message: null,
-  show: (message) => set({ message }),
-  dismiss: () => set({ message: null }),
+  retryAfterTerms: false,
+  autoRetryPending: false,
+  show: (message, options) =>
+    set({
+      message,
+      retryAfterTerms: options?.retryAfterTerms === true,
+      autoRetryPending: false,
+    }),
+  termsAccepted: () => {
+    if (!get().retryAfterTerms) return;
+    set({ message: null, retryAfterTerms: false, autoRetryPending: true });
+  },
+  takeAutoRetry: () => {
+    if (!get().autoRetryPending) return false;
+    set({ autoRetryPending: false });
+    return true;
+  },
+  dismiss: () => set({ message: null, retryAfterTerms: false, autoRetryPending: false }),
 }));
 
 /** No start was sent, or a settled start left no visible turn. Archive still checks at the engine. */
@@ -141,7 +166,7 @@ export interface FailedFirstSendDeps {
    */
   forgetWorkspace: (serverId: string, workspaceId: string) => void;
   navigate: (route: Href) => void;
-  showError: (message: string) => void;
+  showError: (message: string, options?: FailedFirstSendNoticeOptions) => void;
   retryMessage: string;
   diskFullMessage: string;
   archiveWorkspace: (
@@ -171,9 +196,19 @@ export async function returnFailedFirstSendToNewChat(
   deps.forgetWorkspace(input.serverId, input.workspaceId);
   deps.navigate(route);
   const message = input.error instanceof Error ? input.error.message : String(input.error);
-  const nextStep = /ENOSPC|no space left on device/i.test(message)
-    ? deps.diskFullMessage
-    : deps.retryMessage;
-  deps.showError(`${message}\n\n${nextStep}`);
+  const retryAfterTerms = hasTermsRequiredCause(input.error);
+  let nextStep: string | null = deps.retryMessage;
+  if (/ENOSPC|no space left on device/i.test(message)) nextStep = deps.diskFullMessage;
+  if (retryAfterTerms) nextStep = null;
+  deps.showError(nextStep ? `${message}\n\n${nextStep}` : message, { retryAfterTerms });
   return true;
+}
+
+function hasTermsRequiredCause(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 5 && current instanceof Error; depth += 1) {
+    if (current instanceof AccountTermsRequiredError) return true;
+    current = current.cause;
+  }
+  return false;
 }

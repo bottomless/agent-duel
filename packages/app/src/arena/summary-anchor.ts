@@ -3,8 +3,12 @@ import type { AgentTimelinePromptIndexPayload } from "@getpaseo/client/internal/
 import type { AgentTimelineCursorState } from "@/stores/session-store";
 import { createUserMessage, type StreamItem } from "@/types/stream";
 import { isResolvingBattleState } from "./battle-result";
-import { orderArenaChat } from "./chat-order";
-import { compareMessageIds } from "./message-order";
+import {
+  compareMessageIds,
+  compareMessageOrderKeys,
+  messageOrderKey,
+  type MessageOrderKey,
+} from "./message-order";
 
 export function isArenaBattleUnresolved(snapshot: ArenaSnapshot | undefined): boolean {
   return snapshot?.chat.status === "battle_active" && snapshot.turn?.resolution === undefined;
@@ -114,19 +118,55 @@ export function projectPendingArenaPrompt(
  * so without them the chat lost the prompt and the discarded card had no row to sit under.
  * A turn older than the first loaded row waits for its page, rather than landing at its top.
  */
+const discardedPromptCache = new WeakMap<
+  StreamItem[],
+  {
+    history: readonly ArenaHistoryItem[];
+    onScreenTurnId: string | null;
+    hasOlderTimeline: boolean;
+    tail: StreamItem[];
+  }
+>();
+
 export function projectDiscardedArenaPrompts(
   stream: ArenaPresentedStream,
   history: readonly ArenaHistoryItem[],
   options: { onScreenTurnId: string | null; hasOlderTimeline: boolean },
 ): ArenaPresentedStream {
+  // When every discarded prompt lands inside the tail, the projected tail does not depend on
+  // the live head. Keep its identity across head-only stream updates so downstream history
+  // memos are reused instead of reprojected for every token.
+  const cacheable = stream.tail.length > 0;
+  const cached = cacheable ? discardedPromptCache.get(stream.tail) : undefined;
+  if (
+    cached &&
+    cached.history === history &&
+    cached.onScreenTurnId === options.onScreenTurnId &&
+    cached.hasOlderTimeline === options.hasOlderTimeline
+  ) {
+    return { tail: cached.tail, head: stream.head };
+  }
   let projected = stream;
+  let tailOnly = cacheable;
   for (const item of history) {
     if (item.prompt === undefined || item.canonicalUserMessageID) continue;
     if (item.id === options.onScreenTurnId) continue;
     const timestamp = new Date(item.createdAt);
-    const first = [...projected.tail, ...projected.head][0];
+    const first = projected.tail[0] ?? projected.head[0];
     if (options.hasOlderTimeline && (!first || first.timestamp > timestamp)) continue;
+    const tailMatchIndex = projected.tail.findIndex(
+      (row) => row.kind === "user_message" && row.timestamp > timestamp,
+    );
+    if (tailMatchIndex < 0) tailOnly = false;
     projected = insertPromptRow(projected, item.id, item.prompt, timestamp);
+  }
+  if (cacheable && tailOnly) {
+    discardedPromptCache.set(stream.tail, {
+      history,
+      onScreenTurnId: options.onScreenTurnId,
+      hasOlderTimeline: options.hasOlderTimeline,
+      tail: projected.tail,
+    });
   }
   return projected;
 }
@@ -141,10 +181,24 @@ function insertPromptRow(
   const { tail, head } = stream;
   // Assistant timestamps can refresh during replay. Use the next user prompt as
   // the boundary so the previous answer stays with its original turn.
-  const nextItem = [...tail, ...head].findIndex(
-    (item) => item.kind === "user_message" && item.timestamp > timestamp,
-  );
-  const index = nextItem < 0 ? tail.length + head.length : nextItem;
+  let index = -1;
+  for (let rowIndex = 0; rowIndex < tail.length; rowIndex += 1) {
+    const row = tail[rowIndex]!;
+    if (row.kind === "user_message" && row.timestamp > timestamp) {
+      index = rowIndex;
+      break;
+    }
+  }
+  if (index < 0) {
+    for (let rowIndex = 0; rowIndex < head.length; rowIndex += 1) {
+      const row = head[rowIndex]!;
+      if (row.kind === "user_message" && row.timestamp > timestamp) {
+        index = tail.length + rowIndex;
+        break;
+      }
+    }
+  }
+  if (index < 0) index = tail.length + head.length;
   if (index <= tail.length) {
     return { tail: [...tail.slice(0, index), prompt, ...tail.slice(index)], head };
   }
@@ -187,14 +241,16 @@ function lastBattlePromptIndex(
   if (!first) return streamItems.findIndex((streamItem) => isCanonicalPrompt(item, streamItem));
   const last = item.canonicalLastMessageID;
   if (!last) return streamItems.findIndex((streamItem) => isCanonicalPrompt(item, streamItem));
-  return streamItems.findLastIndex(
-    (streamItem) =>
-      isCanonicalPrompt(item, streamItem) ||
-      (streamItem.kind === "user_message" &&
-        streamItem.messageId !== undefined &&
-        compareMessageIds(streamItem.messageId, first) >= 0 &&
-        compareMessageIds(streamItem.messageId, last) <= 0),
-  );
+  const firstKey = messageOrderKey(first);
+  const lastKey = messageOrderKey(last);
+  return streamItems.findLastIndex((streamItem) => {
+    if (isCanonicalPrompt(item, streamItem)) return true;
+    if (streamItem.kind !== "user_message" || streamItem.messageId === undefined) return false;
+    const key = messageOrderKey(streamItem.messageId);
+    return (
+      compareMessageOrderKeys(key, firstKey) >= 0 && compareMessageOrderKeys(key, lastKey) <= 0
+    );
+  });
 }
 
 /**
@@ -209,6 +265,190 @@ export function arenaSummaryAnchor(
   return streamItems.find((streamItem) => isCanonicalPrompt(item, streamItem))?.id ?? null;
 }
 
+interface PromptMatch {
+  index: number;
+  id: string;
+  /** Position among user-message rows for kept-range lookups; 0 for summary anchors. */
+  position: number;
+}
+
+interface PromptMaps {
+  byId: Map<string, PromptMatch>;
+  byMessageId: Map<string, PromptMatch>;
+}
+
+interface KeptLookup extends PromptMaps {
+  userIndexes: number[];
+  userMessageKeys: (MessageOrderKey | undefined)[];
+}
+
+interface KeptAnswerRange {
+  start: number;
+  end: number;
+}
+
+function recordPrompt(
+  maps: PromptMaps,
+  streamItem: ArenaAnchorItem,
+  index: number,
+  position = 0,
+): void {
+  if (streamItem.kind !== "user_message") return;
+  const entry = { index, id: streamItem.id, position };
+  if (streamItem.messageId !== undefined && !maps.byMessageId.has(streamItem.messageId)) {
+    maps.byMessageId.set(streamItem.messageId, entry);
+  }
+  if (!maps.byId.has(streamItem.id)) maps.byId.set(streamItem.id, entry);
+}
+
+function buildKeptLookup(items: ReadonlyArray<ArenaAnchorItem>): KeptLookup {
+  const lookup: KeptLookup = {
+    byId: new Map(),
+    byMessageId: new Map(),
+    userIndexes: [],
+    userMessageKeys: [],
+  };
+  for (let index = 0; index < items.length; index += 1) {
+    const streamItem = items[index]!;
+    if (streamItem.kind !== "user_message") continue;
+    const position = lookup.userIndexes.length;
+    recordPrompt(lookup, streamItem, index, position);
+    lookup.userIndexes.push(index);
+    lookup.userMessageKeys.push(
+      streamItem.messageId === undefined ? undefined : messageOrderKey(streamItem.messageId),
+    );
+  }
+  return lookup;
+}
+
+/** The earliest prompt row matching a battle: canonical ID on either field, projected row by ID. */
+function promptMatchFor(item: ArenaHistoryItem, maps: PromptMaps): PromptMatch | undefined {
+  const canonical = item.canonicalUserMessageID;
+  if (!canonical) return maps.byId.get(arenaPromptRowId(item.id));
+  const byMessageId = maps.byMessageId.get(canonical);
+  const byId = maps.byId.get(canonical);
+  if (!byMessageId) return byId;
+  if (!byId) return byMessageId;
+  return byId.index <= byMessageId.index ? byId : byMessageId;
+}
+
+function findLastBattlePromptPosition(
+  item: ArenaHistoryItem,
+  items: ReadonlyArray<ArenaAnchorItem>,
+  promptPosition: number,
+  lookup: KeptLookup,
+): number {
+  const first = item.canonicalUserMessageID;
+  const last = item.canonicalLastMessageID;
+  if (!first || !last) return promptPosition;
+  const firstKey = messageOrderKey(first);
+  const lastKey = messageOrderKey(last);
+  for (let position = lookup.userIndexes.length - 1; position >= 0; position -= 1) {
+    const streamItem = items[lookup.userIndexes[position]!]!;
+    if (isCanonicalPrompt(item, streamItem)) return position;
+    const key = lookup.userMessageKeys[position];
+    if (
+      key &&
+      compareMessageOrderKeys(key, firstKey) >= 0 &&
+      compareMessageOrderKeys(key, lastKey) <= 0
+    ) {
+      return position;
+    }
+  }
+  return -1;
+}
+
+function keptAnswerRangeInLookup(
+  item: ArenaHistoryItem,
+  items: ReadonlyArray<ArenaAnchorItem>,
+  lookup: KeptLookup,
+): KeptAnswerRange | null {
+  const promptMatch = promptMatchFor(item, lookup);
+  if (!promptMatch) return null;
+  const lastPromptPosition = findLastBattlePromptPosition(
+    item,
+    items,
+    promptMatch.position,
+    lookup,
+  );
+  if (lastPromptPosition < 0) return null;
+  const nextUserIndex = lookup.userIndexes[lastPromptPosition + 1];
+  const end = nextUserIndex === undefined ? items.length - 1 : nextUserIndex - 1;
+  return { start: promptMatch.index + 1, end };
+}
+
+export function visitArenaKeptAnswerRows(
+  history: readonly ArenaHistoryItem[],
+  items: ReadonlyArray<ArenaAnchorItem>,
+  visit: (battle: ArenaHistoryItem, rowId: string) => void,
+): void {
+  const lookup = buildKeptLookup(items);
+  for (const item of history) {
+    const range = keptAnswerRangeInLookup(item, items, lookup);
+    if (!range) continue;
+    for (let index = range.start; index <= range.end; index += 1) {
+      visit(item, items[index]!.id);
+    }
+  }
+}
+
+/** Single-battle kept range without building indexes for the whole stream. */
+function keptAnswerRangeInItems(
+  item: ArenaHistoryItem,
+  items: readonly ArenaAnchorItem[],
+): KeptAnswerRange | null {
+  const promptIndex = items.findIndex((streamItem) => isCanonicalPrompt(item, streamItem));
+  if (promptIndex < 0) return null;
+  const first = item.canonicalUserMessageID;
+  const last = item.canonicalLastMessageID;
+  let lastPromptIndex = promptIndex;
+  if (first && last) {
+    const firstKey = messageOrderKey(first);
+    const lastKey = messageOrderKey(last);
+    lastPromptIndex = -1;
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const streamItem = items[index]!;
+      if (streamItem.kind !== "user_message") continue;
+      if (isCanonicalPrompt(item, streamItem)) {
+        lastPromptIndex = index;
+        break;
+      }
+      if (streamItem.messageId === undefined) continue;
+      const key = messageOrderKey(streamItem.messageId);
+      if (
+        compareMessageOrderKeys(key, firstKey) >= 0 &&
+        compareMessageOrderKeys(key, lastKey) <= 0
+      ) {
+        lastPromptIndex = index;
+        break;
+      }
+    }
+  }
+  if (lastPromptIndex < 0) return null;
+  let nextUserIndex: number | null = null;
+  for (let index = lastPromptIndex + 1; index < items.length; index += 1) {
+    if (items[index]!.kind === "user_message") {
+      nextUserIndex = index;
+      break;
+    }
+  }
+  const end = nextUserIndex === null ? items.length - 1 : nextUserIndex - 1;
+  return { start: promptIndex + 1, end };
+}
+
+function keptAnswerRowIdsInItems(
+  item: ArenaHistoryItem,
+  items: readonly ArenaAnchorItem[],
+): Set<string> {
+  const ids = new Set<string>();
+  const range = keptAnswerRangeInItems(item, items);
+  if (!range) return ids;
+  for (let index = range.start; index <= range.end; index += 1) {
+    ids.add(items[index]!.id);
+  }
+  return ids;
+}
+
 /**
  * The rows of a decided battle's kept answer: everything after its own prompt through the end of
  * the battle, replies sent inside it included. Show battle stands the battle in for them.
@@ -217,15 +457,7 @@ export function arenaKeptAnswerRowIds(
   item: ArenaHistoryItem,
   stream: ArenaPresentedStream,
 ): Set<string> {
-  const items = orderArenaChat([...stream.tail, ...stream.head]);
-  const promptIndex = items.findIndex((streamItem) => isCanonicalPrompt(item, streamItem));
-  const lastPromptIndex = lastBattlePromptIndex(item, items);
-  if (promptIndex < 0 || lastPromptIndex < 0) return new Set();
-  const nextUserOffset = items
-    .slice(lastPromptIndex + 1)
-    .findIndex((streamItem) => streamItem.kind === "user_message");
-  const endIndex = nextUserOffset < 0 ? items.length - 1 : lastPromptIndex + nextUserOffset;
-  return new Set(items.slice(promptIndex + 1, endIndex + 1).map((streamItem) => streamItem.id));
+  return keptAnswerRowIdsInItems(item, [...stream.tail, ...stream.head]);
 }
 
 /**
@@ -238,9 +470,10 @@ export function arenaOnScreenBattleRowIds(
   stream: ArenaPresentedStream,
 ): Set<string> {
   if (!item?.canonicalUserMessageID) return new Set();
-  const prompt = arenaSummaryAnchor(item, orderArenaChat([...stream.tail, ...stream.head]));
+  const items = [...stream.tail, ...stream.head];
+  const prompt = arenaSummaryAnchor(item, items);
   if (!prompt) return new Set();
-  return new Set([prompt, ...arenaKeptAnswerRowIds(item, stream)]);
+  return new Set([prompt, ...keptAnswerRowIdsInItems(item, items)]);
 }
 
 /**
@@ -252,10 +485,11 @@ export function arenaTurnStartRowIds(
   history: readonly ArenaHistoryItem[],
   stream: ArenaPresentedStream,
 ): Set<string> {
+  const items = [...stream.tail, ...stream.head];
   const inside = new Set<string>();
-  for (const item of history) for (const id of arenaKeptAnswerRowIds(item, stream)) inside.add(id);
+  visitArenaKeptAnswerRows(history, items, (_battle, id) => inside.add(id));
   const ids = new Set<string>();
-  for (const row of [...stream.tail, ...stream.head]) {
+  for (const row of items) {
     if (row.kind === "user_message" && !inside.has(row.id)) ids.add(row.id);
   }
   return ids;
@@ -270,8 +504,17 @@ export function arenaSummaryAnchors(
   history: readonly ArenaHistoryItem[],
   stream: ArenaPresentedStream,
 ): (string | null)[] {
-  const items = orderArenaChat([...stream.tail, ...stream.head]);
-  return history.map((item) => arenaSummaryAnchor(item, items));
+  const maps: PromptMaps = { byId: new Map(), byMessageId: new Map() };
+  let index = 0;
+  for (const item of stream.tail) {
+    recordPrompt(maps, item, index);
+    index += 1;
+  }
+  for (const item of stream.head) {
+    recordPrompt(maps, item, index);
+    index += 1;
+  }
+  return history.map((item) => promptMatchFor(item, maps)?.id ?? null);
 }
 
 /**

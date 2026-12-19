@@ -19,6 +19,7 @@ import { AssignmentRegistry } from "@/arena/proxy"
 import { createArenaEnginePlugin, permissionRules, sandboxForSession } from "@/arena/engine-runtime"
 import {
   askOutsideProject,
+  gitPushViolation,
   isNetworkPath,
   isTrusted,
   shellOutsideDirectories,
@@ -93,6 +94,33 @@ describe("directories that never ask", async () => {
     expect(isTrusted([path.join(Global.Path.data, "*")], [])).toBe(false)
     expect(isTrusted([path.join(`${Global.Path.data}/tool-output-old`, "*")], [])).toBe(false)
     expect(isTrusted([`${OUT}/*`, path.join(Global.Path.tmp, "*")], [])).toBe(false)
+  })
+})
+
+describe("git push detection", async () => {
+  it.each([
+    "git push",
+    "git push origin main",
+    "git -C repo push --force",
+    "git --git-dir=.git push",
+    "sh -c 'git push origin HEAD'",
+    'bash -lc "cd repo && git push"',
+    "eval 'git push'",
+    "echo repo | xargs git push",
+    "find . -exec git push \\;",
+  ])("refuses %s", async (command) => {
+    expect(await gitPushViolation(command)).toBe(true)
+  })
+
+  it.each([
+    "git status",
+    "git commit -m push",
+    "git log --grep=push",
+    "echo git push",
+    "cat <<'EOF'\ngit push\nEOF",
+    "sh -c 'echo git push'",
+  ])("allows %s", async (command) => {
+    expect(await gitPushViolation(command)).toBe(false)
   })
 })
 

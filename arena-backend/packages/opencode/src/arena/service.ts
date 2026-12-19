@@ -451,6 +451,15 @@ export class ArenaSideClosingError extends Error {
 
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
 
+/** A vote refused because the battle belongs to another signed-in account. */
+export class ArenaAccountMismatchError extends Error {
+  readonly code = "arena_account_mismatch"
+  constructor() {
+    super("This battle belongs to another account. Sign in with that account to vote.")
+    this.name = "ArenaAccountMismatchError"
+  }
+}
+
 const LOW_DISK_CODE = "arena_low_disk_space"
 
 class ArenaLowDiskSpaceError extends Error {
@@ -1324,7 +1333,12 @@ type SideRuntime = {
  * A no-op unless this engine collects snapshots, and never a reason for a prompt to fail.
  */
 function recordSideInputs(
-  side: { readonly rootSessionID: string; readonly turnID: string; readonly side: "a" | "b"; readonly worktree: string },
+  side: {
+    readonly rootSessionID: string
+    readonly turnID: string
+    readonly side: "a" | "b"
+    readonly worktree: string
+  },
   prompt: { readonly parts: readonly unknown[]; readonly readable: readonly string[] } | undefined,
 ) {
   try {
@@ -1614,6 +1628,7 @@ export interface Interface {
     acceptFailed?: boolean,
     token?: string,
     context?: VoteContext,
+    userID?: string,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly recordReview: (
     turnID: string,
@@ -6131,6 +6146,14 @@ export const layer: Layer.Layer<
             runID: run.runID,
             cancel: cancelRun(run.worktree.directory, run.sessionID),
             paused: waitsOutsideModel(run),
+            progress: Effect.gen(function* () {
+              const children = yield* descendants(run.sessionID)
+              if (children.length === 0) return 0
+              const updated = yield* Effect.forEach(children, (id) =>
+                sessions.get(id).pipe(Effect.match({ onFailure: () => 0, onSuccess: (info) => info.time.updated })),
+              )
+              return Math.max(0, ...updated)
+            }).pipe(Effect.catchCause(() => Effect.succeed(0))),
           }).pipe(
             Effect.catch((cause) =>
               Effect.logWarning("Arena could not check a contestant's child agents", { runID: run.runID, cause }).pipe(
@@ -8835,11 +8858,11 @@ export const layer: Layer.Layer<
           const differing = yield* restore
           if (differing.length > 0) {
             const paths = differing.slice(0, 20).join(", ")
-            yield* Effect.fail(new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`))
+            yield* Effect.fail(
+              new Error(`Restored sides still differ. Try again once these files stop changing: ${paths}`),
+            )
           }
-        }).pipe(
-          Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })),
-        )
+        }).pipe(Effect.onError(() => Effect.forEach(released, releaseAgain, { discard: true })))
         restoring = false
         if (input.claim.rollback) yield* promise(() => store.clearComparison(turn._id, input.claim.comparisonID))
         return yield* Effect.forEach(sides, ({ run, reset }) =>
@@ -8855,7 +8878,12 @@ export const layer: Layer.Layer<
               if (input.claim.rollback) {
                 yield* promise(input.claim.rollback)
               } else {
-                const restored = yield* promise(() => store.restoreRunningReplySides(turn, sides.map(({ run }) => run)))
+                const restored = yield* promise(() =>
+                  store.restoreRunningReplySides(
+                    turn,
+                    sides.map(({ run }) => run),
+                  ),
+                )
                 // The other side may have tried to finalize while ours was still claimed.
                 if (restored?.finalizedSides?.length === 2) yield* finalizeReadyTurn(store, restored, canonical)
               }
@@ -14251,9 +14279,13 @@ export const layer: Layer.Layer<
       acceptFailed?: boolean,
       token?: string,
       context?: VoteContext,
+      userID?: string,
     ) {
       const store = yield* available()
-      return yield* runDecision(id, admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context))
+      return yield* runDecision(
+        id,
+        admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, userID),
+      )
     })
 
     const admitVote = Effect.fnUntraced(function* (
@@ -14264,6 +14296,7 @@ export const layer: Layer.Layer<
       acceptFailed?: boolean,
       token?: string,
       context?: VoteContext,
+      userID?: string,
     ) {
       const castVote = submittedVote(token)
       const votingParticipantID = yield* Effect.try({
@@ -14272,6 +14305,13 @@ export const layer: Layer.Layer<
       })
       const turn = yield* settledDecisionTurn(store, id, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      const normalizedUserID = userID?.trim()
+      if (normalizedUserID) {
+        const chat = yield* promise(() => store.chat(turn.chatID))
+        if (chat?.userId && chat.userId !== normalizedUserID) {
+          return yield* Effect.fail(new ArenaAccountMismatchError())
+        }
+      }
       if (turn.resolution) return yield* respond(store, turn.chatID)
       // Retry may already have reopened the turn before the request reaches the engine.
       // Only the screen where the voter confirmed cancellation can authorize an early pick.
@@ -15477,8 +15517,10 @@ export const layer: Layer.Layer<
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
       retryBattle: (turnID) => forChat({ turnID }, retryBattle(turnID)),
-      vote: (turnID, selected, participantID, acceptFailed, token, context) =>
-        forChat({ turnID }, vote(turnID, selected, participantID, acceptFailed, token, context)).pipe(Effect.mapError(error)),
+      vote: (turnID, selected, participantID, acceptFailed, token, context, userID) =>
+        forChat({ turnID }, vote(turnID, selected, participantID, acceptFailed, token, context, userID)).pipe(
+          Effect.mapError(error),
+        ),
       recordReview,
       retryResolution: (turnID, ...rest) => forChat({ turnID }, retryResolution(turnID, ...rest)),
       retryComparison,

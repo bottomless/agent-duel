@@ -51,7 +51,10 @@ import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
 import { recordSystemSleeps } from "./system/sleeps.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
-import { registerNotificationHandlers } from "./features/notifications.js";
+import {
+  registerNotificationHandlers,
+  showWaylandFocusNotification,
+} from "./features/notifications.js";
 import { createExternalUrlOpener } from "./features/opener.js";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
@@ -859,6 +862,32 @@ desktopWindowOwner = createDesktopWindowOwner<AgentDeepLinkTarget>({
 // App lifecycle
 // ---------------------------------------------------------------------------
 
+function isWaylandSession(): boolean {
+  return (
+    process.platform === "linux" &&
+    Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland")
+  );
+}
+
+async function routeAgentDeepLink(
+  target: AgentDeepLinkTarget,
+  allowFocusFallback: boolean,
+): Promise<void> {
+  const hadWindow = BrowserWindow.getAllWindows().some((window) => !window.isDestroyed());
+  try {
+    await desktopWindowOwner.openOrFocusAgent(target);
+  } catch (error) {
+    log.error("[window] failed to route agent link", error);
+    return;
+  }
+  if (!allowFocusFallback || !hadWindow || !isWaylandSession()) return;
+  showWaylandFocusNotification(() => {
+    void desktopWindowOwner
+      .openOrFocusAgent(target)
+      .catch((error) => log.error("[window] failed to route agent link", error));
+  });
+}
+
 function receiveAgentDeepLink(input: string): void {
   const target = parseAgentDeepLink(input);
   if (!target) {
@@ -866,9 +895,7 @@ function receiveAgentDeepLink(input: string): void {
   }
 
   if (bootstrapIsComplete) {
-    void desktopWindowOwner
-      .openOrFocusAgent(target)
-      .catch((error) => log.error("[window] failed to route agent link", error));
+    void routeAgentDeepLink(target, true);
     return;
   }
 
@@ -878,9 +905,7 @@ function receiveAgentDeepLink(input: string): void {
       return undefined;
     }
     pendingAgentNavigation = null;
-    void desktopWindowOwner
-      .openOrFocusAgent(target)
-      .catch((error) => log.error("[window] failed to route queued agent link", error));
+    void routeAgentDeepLink(target, false);
     return undefined;
   });
 }
@@ -909,7 +934,7 @@ function setupSingleInstanceLock(): boolean {
     const agentTarget = parseAgentDeepLinkFromArgv(commandLine);
     if (agentTarget) {
       void bootstrapComplete
-        .then(() => desktopWindowOwner.openOrFocusAgent(agentTarget))
+        .then(() => routeAgentDeepLink(agentTarget, true))
         .catch((error) => log.error("[window] failed to route second-instance agent link", error));
       return;
     }
@@ -1043,7 +1068,7 @@ async function bootstrap(): Promise<void> {
   if (pendingAgentNavigation) {
     const target = pendingAgentNavigation;
     pendingAgentNavigation = null;
-    await desktopWindowOwner.openOrFocusAgent(target);
+    void routeAgentDeepLink(target, false);
   }
 
   app.on("activate", () => {

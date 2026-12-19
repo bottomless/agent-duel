@@ -391,39 +391,52 @@ const EMPTY_STREAM_HEAD: StreamItem[] = [];
  * `afterItems` keyed by the row that draws each anchor: an item folded into a work row is drawn by
  * that row's host, so what follows the item follows the row.
  */
+const afterItemsByRowCache = new WeakMap<
+  ReadonlyMap<string, ReactNode>,
+  { key: string; result: ReadonlyMap<string, ReactNode> }
+>();
+
 function afterItemsByRow(
   afterItems: ReadonlyMap<string, ReactNode> | undefined,
   lanes: readonly (readonly StreamItem[])[],
   groupsByHostId: ToolCallGroupLookup<OverviewToolCallGroup>,
 ): ReadonlyMap<string, ReactNode> | undefined {
   if (!afterItems?.size || groupsByHostId.size === 0) return afterItems;
-  let byRow: Map<string, ReactNode> | null = null;
+  const folded: { hostId: string; itemId: string; after: ReactNode }[] = [];
   for (const lane of lanes) {
     for (const row of lane) {
       const hostId = row.id;
       const group = groupsByHostId.get(hostId);
       if (!group) continue;
       for (const item of group.run.calls) {
-        const after = item.id === hostId ? undefined : afterItems.get(item.id);
-        if (after === undefined) continue;
-        byRow ??= new Map(afterItems);
-        byRow.delete(item.id);
-        const existing = byRow.get(hostId);
-        byRow.set(
-          hostId,
-          existing === undefined ? (
-            after
-          ) : (
-            <>
-              {existing}
-              {after}
-            </>
-          ),
-        );
+        if (item.id === hostId) continue;
+        const after = afterItems.get(item.id);
+        if (after !== undefined) folded.push({ hostId, itemId: item.id, after });
       }
     }
   }
-  return byRow ?? afterItems;
+  if (folded.length === 0) return afterItems;
+  const key = folded.map(({ hostId, itemId }) => `${hostId}\u0000${itemId}`).join("\u0001");
+  const cached = afterItemsByRowCache.get(afterItems);
+  if (cached?.key === key) return cached.result;
+  const byRow = new Map(afterItems);
+  for (const { hostId, itemId, after } of folded) {
+    byRow.delete(itemId);
+    const existing = byRow.get(hostId);
+    byRow.set(
+      hostId,
+      existing === undefined ? (
+        after
+      ) : (
+        <>
+          {existing}
+          {after}
+        </>
+      ),
+    );
+  }
+  afterItemsByRowCache.set(afterItems, { key, result: byRow });
+  return byRow;
 }
 
 /**

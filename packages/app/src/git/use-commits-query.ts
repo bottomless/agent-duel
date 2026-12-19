@@ -76,6 +76,7 @@ export function useCheckoutCommitsQuery({
   baseRef,
   enabled = true,
 }: UseCheckoutCommitsQueryOptions): CheckoutCommitsQueryResult {
+  const baseRefName = baseRef?.trim() || undefined;
   const retainedPanelActive = useRetainedPanelActive();
   const queryEnabledByCaller = enabled && retainedPanelActive;
   const client = useHostRuntimeClient(serverId);
@@ -93,12 +94,12 @@ export function useCheckoutCommitsQuery({
   const queryEnabled = queryEnabledByCaller && capabilityPresent && canFetch;
 
   const query = useFetchQuery<CheckoutCommitsData>({
-    queryKey: checkoutCommitsQueryKey(serverId, cwd, baseRef),
+    queryKey: checkoutCommitsQueryKey(serverId, cwd, baseRefName),
     queryFn: async () => {
       if (!client) {
         throw new Error("Host disconnected");
       }
-      const data = await client.listCheckoutCommits(cwd, { baseRef });
+      const data = await client.listCheckoutCommits(cwd, { baseRef: baseRefName });
       const commits = data.commits.map((commit) => {
         invariant(commit.isOnBase !== undefined, "Host omitted commit base classification");
         return { ...commit, isOnBase: commit.isOnBase };

@@ -10,6 +10,7 @@ import {
   type ToolCallDetailProjection,
 } from "@/tool-calls/detail-level/projection";
 import type { StreamItem, UserMessageItem } from "@/types/stream";
+import type { ToolCallGroupLookup } from "@/tool-calls/detail-level/grouping";
 import { collapseTurns, type TurnCollapse } from "./turn-collapse/model";
 import type { ReadingRowReplacements } from "./reading-anchor";
 
@@ -45,6 +46,37 @@ function groupedRowHosts(
     }
   }
   return hosts;
+}
+
+const excludedGroupLookups = new WeakMap<
+  object,
+  WeakMap<ReadonlySet<string>, ToolCallGroupLookup<unknown>>
+>();
+
+// The wrapped lookup is rebuilt for each presentation unless its groups and nested rows are
+// unchanged. Reusing it keeps downstream history revisions stable across streamed text.
+function withoutNestedLookup<T>(
+  groups: ToolCallGroupLookup<T>,
+  nestedItemIds: ReadonlySet<string>,
+): ToolCallGroupLookup<T> {
+  let byNested = excludedGroupLookups.get(groups);
+  if (!byNested) {
+    byNested = new WeakMap();
+    excludedGroupLookups.set(groups, byNested);
+  }
+  const cached = byNested.get(nestedItemIds);
+  if (cached) return cached as ToolCallGroupLookup<T>;
+  let hidden = 0;
+  for (const id of nestedItemIds) {
+    if (groups.has(id)) hidden += 1;
+  }
+  const lookup: ToolCallGroupLookup<T> = {
+    size: groups.size - hidden,
+    get: (id: string) => (nestedItemIds.has(id) ? undefined : groups.get(id)),
+    has: (id: string) => !nestedItemIds.has(id) && groups.has(id),
+  };
+  byNested.set(nestedItemIds, lookup as ToolCallGroupLookup<unknown>);
+  return lookup;
 }
 
 const NO_COLLAPSED_TURNS: StreamPresentation["turns"] = collapseTurns({
@@ -148,17 +180,15 @@ export function createStreamPresentation() {
     const { tail, ...turns } = collapsed;
     if (turns.nestedItemIds.size === 0) return { ...projection, tail, turns };
     // Opening a turn reveals its raw calls; those rows must not become group hosts again.
-    const withoutExpandedRows = (groups: StreamPresentation["groupsByHostId"]) => ({
-      size: groups.size - [...turns.nestedItemIds].filter((id) => groups.has(id)).length,
-      get: (id: string) => (turns.nestedItemIds.has(id) ? undefined : groups.get(id)),
-      has: (id: string) => !turns.nestedItemIds.has(id) && groups.has(id),
-    });
     return {
       ...projection,
       tail,
       turns,
-      groupsByHostId: withoutExpandedRows(projection.groupsByHostId),
-      historyGroupUpdatesByHostId: withoutExpandedRows(projection.historyGroupUpdatesByHostId),
+      groupsByHostId: withoutNestedLookup(projection.groupsByHostId, turns.nestedItemIds),
+      historyGroupUpdatesByHostId: withoutNestedLookup(
+        projection.historyGroupUpdatesByHostId,
+        turns.nestedItemIds,
+      ),
     };
   }
 

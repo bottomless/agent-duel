@@ -10,6 +10,8 @@ import {
   canTie,
   canVote,
   identitiesRevealed,
+  BACKGROUND_WAIT_ERROR_PREFIX,
+  BACKGROUND_WAIT_MESSAGE,
   INTERRUPTED_RUN_MESSAGE,
   RESULT_NOT_SAVED_MESSAGE,
   type Resolution,
@@ -300,6 +302,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   // This refusal can distinguish providers while the vote is still blind.
   if (message.includes(conversationBlockedMessage))
     return revealed ? conversationBlockedMessage : "Contestant run failed"
+  if (message.split("\n").some((line) => line.includes(BACKGROUND_WAIT_ERROR_PREFIX))) return BACKGROUND_WAIT_MESSAGE
   if (message.split("\n").includes(contentFilterMessage)) return contentFilterMessage
   for (const safe of [
     ArenaResponseRecovery.EXHAUSTED,

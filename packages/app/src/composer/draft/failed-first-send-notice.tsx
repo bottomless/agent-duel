@@ -12,12 +12,14 @@ export function FailedFirstSendNotice() {
   if (message === null) return null;
   return (
     <View style={styles.notice} testID="failed-first-send-notice">
-      <Button variant="ghost" size="md" onPress={dismiss} testID="failed-first-send-dismiss">
-        {t("common.actions.dismiss")}
-      </Button>
       <Text accessibilityRole="alert" style={styles.message}>
         {message}
       </Text>
+      <View style={styles.actions}>
+        <Button variant="secondary" size="sm" onPress={dismiss} testID="failed-first-send-dismiss">
+          {t("common.actions.dismiss")}
+        </Button>
+      </View>
     </View>
   );
 }
@@ -30,7 +32,8 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[3],
     marginBottom: theme.spacing[3],
     gap: theme.spacing[2],
-    alignItems: "flex-start",
+    alignItems: "stretch",
   },
-  message: { color: theme.colors.destructive, alignSelf: "stretch" },
+  message: { color: theme.colors.destructive },
+  actions: { flexDirection: "row", justifyContent: "flex-end" },
 }));

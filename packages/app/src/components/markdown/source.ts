@@ -1,6 +1,11 @@
 import { classifyAssistantFileLink } from "@/assistant-file-links";
 import { ASSISTANT_FILE_EXTENSIONS } from "@/assistant-file-links/extensions";
 import { normalizeMarkdownHtml } from "./html";
+import {
+  createStreamingMarkdownSplitState,
+  splitStreamingMarkdown,
+  type StreamingMarkdownSplitState,
+} from "./streaming";
 import { gfmTable } from "micromark-extension-gfm-table";
 import { gfmTableFromMarkdown } from "mdast-util-gfm-table";
 import type { AssistantFileLinkSource } from "@/assistant-file-links";
@@ -53,21 +58,58 @@ function textPattern(forgeReferencePattern?: string): RegExp {
   return pattern;
 }
 
-function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
+const INLINE_CODE_URL_PATTERN = /^(?:https?:\/\/[^\s<>]+)$/;
+const inlineCodePatterns = new Map<string, RegExp>();
+const INLINE_CODE_PATTERN_CACHE_LIMIT = 64;
+const INLINE_CODE_PATTERN_MAX_KEY_LENGTH = 2048;
+
+function inlineCodePattern(inlineCodePaths: ReadonlySet<string>): RegExp {
+  if (inlineCodePaths.size === 0) return INLINE_CODE_URL_PATTERN;
   // The engine accepts regexes on both platforms. Classify complete code spans
   // first, then pass literal matches rather than maintaining a second path grammar.
   const alternatives = [...inlineCodePaths].map((path) =>
     path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"),
   );
-  return {
-    linkRecognition: {
-      text: textPattern(forgeReferencePattern),
-      inlineCode: new RegExp(
-        String.raw`^(?:https?://[^\s<>]+${alternatives.length ? `|${alternatives.join("|")}` : ""})$`,
-      ),
-    },
-    linkSource: markdownLinkSource,
-  };
+  // JSON keeps the path boundaries unambiguous even when a path contains a separator character.
+  const key = JSON.stringify(alternatives);
+  if (key.length <= INLINE_CODE_PATTERN_MAX_KEY_LENGTH) {
+    const cached = inlineCodePatterns.get(key);
+    if (cached) {
+      inlineCodePatterns.delete(key);
+      inlineCodePatterns.set(key, cached);
+      return cached;
+    }
+  }
+  const pattern = new RegExp(String.raw`^(?:https?://[^\s<>]+|${alternatives.join("|")})$`);
+  if (key.length <= INLINE_CODE_PATTERN_MAX_KEY_LENGTH) {
+    if (inlineCodePatterns.size >= INLINE_CODE_PATTERN_CACHE_LIMIT) {
+      const oldest = inlineCodePatterns.keys().next().value;
+      if (oldest !== undefined) inlineCodePatterns.delete(oldest);
+    }
+    inlineCodePatterns.set(key, pattern);
+  }
+  return pattern;
+}
+
+const linkRecognitions = new WeakMap<
+  RegExp,
+  WeakMap<RegExp, { text: RegExp; inlineCode: RegExp }>
+>();
+
+function linkMetadata(inlineCodePaths: ReadonlySet<string>, forgeReferencePattern?: string) {
+  const text = textPattern(forgeReferencePattern);
+  const inlineCode = inlineCodePattern(inlineCodePaths);
+  let byInlineCode = linkRecognitions.get(text);
+  if (!byInlineCode) {
+    byInlineCode = new WeakMap();
+    linkRecognitions.set(text, byInlineCode);
+  }
+  let linkRecognition = byInlineCode.get(inlineCode);
+  if (!linkRecognition) {
+    linkRecognition = { text, inlineCode };
+    byInlineCode.set(inlineCode, linkRecognition);
+  }
+  return { linkRecognition, linkSource: markdownLinkSource };
 }
 
 function collectInlineCodePaths(
@@ -76,6 +118,7 @@ function collectInlineCodePaths(
   commandNames?: ReadonlySet<string>,
 ): ReadonlySet<string> {
   const paths = new Set<string>();
+  if (!source.includes("`")) return paths;
   const previousEnds = new Map<number, number>();
   // Collect candidates between consecutive runs of equal length. The engine owns
   // Markdown context (escapes, fences, authored links); extra candidates are harmless
@@ -122,6 +165,9 @@ export interface MarkdownImage {
   end: number;
 }
 
+const EMPTY_IMAGES: MarkdownImage[] = [];
+const EMPTY_INLINE_CODE_PATHS: ReadonlySet<string> = new Set();
+
 function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string): string | null {
   if (link.title !== null || !workspaceRoot || !link.url.startsWith(`${workspaceRoot}/`))
     return null;
@@ -130,17 +176,70 @@ function workspaceHoverTitle(link: Link, markup: string, workspaceRoot?: string)
   return link.url.slice(workspaceRoot.length + 1);
 }
 
+export interface MarkdownSourceOptions {
+  supportsSvg?: boolean;
+  commandNames?: ReadonlySet<string>;
+  /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
+  forgeReferencePattern?: string;
+}
+
+export interface PreparedMarkdownSource {
+  images: MarkdownImage[];
+  linkRecognition: ReturnType<typeof linkMetadata>["linkRecognition"];
+  linkSource: typeof markdownLinkSource;
+  render(
+    urls?: ReadonlyMap<string, string>,
+    unavailableImages?: ReadonlySet<string>,
+    pendingImages?: ReadonlySet<string>,
+  ): string;
+}
+
+interface MarkdownSourceStreamSegment {
+  prepared: PreparedMarkdownSource;
+  offset: number;
+}
+
+export interface MarkdownSourceStreamState {
+  split: StreamingMarkdownSplitState;
+  /** Closed head blocks, kept as separate prepared parts so growth only prepares the new suffix. */
+  segments: MarkdownSourceStreamSegment[];
+  headSource: string;
+  headOptionsKey: string;
+  headInlineCodePaths: Set<string>;
+  headImages: MarkdownImage[];
+  cachedImages: MarkdownImage[] | null;
+  cachedImagesHead: MarkdownImage[] | null;
+  cachedImagesHeadCount: number;
+}
+
+export function createMarkdownSourceStreamState(): MarkdownSourceStreamState {
+  return {
+    split: createStreamingMarkdownSplitState(),
+    segments: [],
+    headSource: "",
+    headOptionsKey: "",
+    headInlineCodePaths: new Set(),
+    headImages: [],
+    cachedImages: null,
+    cachedImagesHead: null,
+    cachedImagesHeadCount: 0,
+  };
+}
+
+function markdownSourceOptionsKey(
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+): string {
+  const commands = options.commandNames ? [...options.commandNames].sort().join("\u0000") : "";
+  return `${workspaceRoot ?? ""}\u0001${options.supportsSvg === false ? "0" : "1"}\u0001${options.forgeReferencePattern ?? ""}\u0001${commands}`;
+}
+
 /** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
-export function prepareMarkdownSource(
+function prepareOwnedMarkdownSource(
   source: string,
-  workspaceRoot?: string,
-  options: {
-    supportsSvg?: boolean;
-    commandNames?: ReadonlySet<string>;
-    /** Regex source for forge references such as `#12`; see `@/git/forge-shorthand`. */
-    forgeReferencePattern?: string;
-  } = {},
-) {
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+): { result: PreparedMarkdownSource; inlineCodePaths: ReadonlySet<string> } {
   source = normalizeMarkdownHtml(source);
   const images: MarkdownImage[] = [];
   let tree: Root | undefined;
@@ -149,22 +248,30 @@ export function prepareMarkdownSource(
       extensions: [gfmTable()],
       mdastExtensions: [gfmTableFromMarkdown()],
     }));
-  const metadata = linkMetadata(
-    collectInlineCodePaths(source, workspaceRoot, options.commandNames),
-    options.forgeReferencePattern,
-  );
+  const inlineCodePaths = collectInlineCodePaths(source, workspaceRoot, options.commandNames);
+  const metadata = linkMetadata(inlineCodePaths, options.forgeReferencePattern);
   const edits: { start: number; end: number; text: string }[] = [];
   if (
     !source.includes("![") &&
     !source.includes("||") &&
     !source.includes("&") &&
     // Match content, header, and delimiter lines; quote-only lines count as blank.
-    !/^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)(?=[\t >:|-]*\|)[\t >|]*:?-[-\t :|]*$/m.test(
-      source,
+    !(
+      source.includes("|") &&
+      /^[\t >]*[^\t >\r\n][^\r\n]*(?:\r\n|\r|\n)[^\r\n]+(?:\r\n|\r|\n)(?=[\t >:|-]*\|)[\t >|]*:?-[-\t :|]*$/m.test(
+        source,
+      )
     ) &&
     !(workspaceRoot && source.includes("]("))
   ) {
-    return { images, ...metadata, render: () => source };
+    return {
+      result: {
+        images: EMPTY_IMAGES,
+        ...metadata,
+        render: () => source,
+      },
+      inlineCodePaths: inlineCodePaths.size === 0 ? EMPTY_INLINE_CODE_PATHS : inlineCodePaths,
+    };
   }
 
   const definitions = new Map<string, { url: string; title?: string | null }>();
@@ -287,32 +394,134 @@ export function prepareMarkdownSource(
   }
   visit(getTree());
   return {
+    result: {
+      images,
+      ...metadata,
+      render(
+        urls: ReadonlyMap<string, string> = new Map(),
+        unavailableImages: ReadonlySet<string> = new Set(),
+        pendingImages: ReadonlySet<string> = new Set(),
+      ) {
+        const replacements = [...edits];
+        for (const image of images) {
+          const unavailable = unavailableImages.has(image.source);
+          const pending = pendingImages.has(image.source);
+          if (!unavailable && !pending && /^(https?:|data:|blob:)/i.test(image.source)) continue;
+          let url = unavailable ? undefined : urls.get(image.source);
+          if (pending && !unavailable) url = PENDING_MARKDOWN_IMAGE;
+          replacements.push({
+            start: image.start,
+            end: image.end,
+            text: url
+              ? `![${image.alt.replace(/[[\]\\]/g, "\\$&")}](<${url}>${image.title ? ` ${JSON.stringify(image.title)}` : ""})`
+              : escapeMarkdownText(image.alt),
+          });
+        }
+        let result = source;
+        for (const edit of replacements.sort((a, b) => b.start - a.start)) {
+          result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
+        }
+        return result;
+      },
+    },
+    inlineCodePaths,
+  };
+}
+
+function resetStreamHead(streamState: MarkdownSourceStreamState, optionsKey: string): void {
+  streamState.segments = [];
+  streamState.headSource = "";
+  streamState.headOptionsKey = optionsKey;
+  streamState.headInlineCodePaths = new Set();
+  streamState.headImages = [];
+  streamState.cachedImages = null;
+  streamState.cachedImagesHead = null;
+  streamState.cachedImagesHeadCount = 0;
+}
+
+function appendStreamHead(
+  streamState: MarkdownSourceStreamState,
+  head: string,
+  workspaceRoot: string | undefined,
+  options: MarkdownSourceOptions,
+): void {
+  if (head.length <= streamState.headSource.length) return;
+  const offset = streamState.headSource.length;
+  const owned = prepareOwnedMarkdownSource(head.slice(offset), workspaceRoot, options);
+  streamState.segments.push({ prepared: owned.result, offset });
+  for (const path of owned.inlineCodePaths) streamState.headInlineCodePaths.add(path);
+  for (const image of owned.result.images) {
+    streamState.headImages.push({
+      ...image,
+      start: offset + image.start,
+      end: offset + image.end,
+    });
+  }
+  streamState.headSource = head;
+}
+
+function streamImages(
+  streamState: MarkdownSourceStreamState,
+  headLength: number,
+  tailImages: MarkdownImage[],
+): MarkdownImage[] {
+  if (
+    tailImages.length === 0 &&
+    streamState.cachedImages !== null &&
+    streamState.cachedImagesHead === streamState.headImages &&
+    streamState.cachedImagesHeadCount === streamState.headImages.length
+  ) {
+    return streamState.cachedImages;
+  }
+  const images =
+    streamState.headImages.length === 0 && tailImages.length === 0
+      ? EMPTY_IMAGES
+      : [
+          ...streamState.headImages,
+          ...tailImages.map((image) => ({
+            ...image,
+            start: headLength + image.start,
+            end: headLength + image.end,
+          })),
+        ];
+  streamState.cachedImages = tailImages.length === 0 ? images : null;
+  streamState.cachedImagesHead = streamState.headImages;
+  streamState.cachedImagesHeadCount = streamState.headImages.length;
+  return images;
+}
+
+/** Preserve source spelling; adapt workspace images, spoiler delimiters, and entity text. */
+export function prepareMarkdownSource(
+  source: string,
+  workspaceRoot?: string,
+  options: MarkdownSourceOptions = {},
+  streamState?: MarkdownSourceStreamState,
+): PreparedMarkdownSource {
+  if (!streamState) return prepareOwnedMarkdownSource(source, workspaceRoot, options).result;
+  const { head, tail } = splitStreamingMarkdown(source, true, streamState.split);
+  // No closed block yet: the whole message is still mutable source.
+  if (head.length === 0) return prepareOwnedMarkdownSource(source, workspaceRoot, options).result;
+  const optionsKey = markdownSourceOptionsKey(workspaceRoot, options);
+  if (streamState.headOptionsKey !== optionsKey || !head.startsWith(streamState.headSource)) {
+    resetStreamHead(streamState, optionsKey);
+  }
+  appendStreamHead(streamState, head, workspaceRoot, options);
+  const segments = streamState.segments;
+  const tailOwned =
+    tail.length > 0 ? prepareOwnedMarkdownSource(tail, workspaceRoot, options) : null;
+  const inlineCodePaths = new Set(streamState.headInlineCodePaths);
+  if (tailOwned) for (const path of tailOwned.inlineCodePaths) inlineCodePaths.add(path);
+  const metadata = linkMetadata(inlineCodePaths, options.forgeReferencePattern);
+  const images = streamImages(streamState, head.length, tailOwned?.result.images ?? EMPTY_IMAGES);
+  return {
     images,
     ...metadata,
-    render(
-      urls: ReadonlyMap<string, string> = new Map(),
-      unavailableImages: ReadonlySet<string> = new Set(),
-      pendingImages: ReadonlySet<string> = new Set(),
-    ) {
-      const replacements = [...edits];
-      for (const image of images) {
-        const unavailable = unavailableImages.has(image.source);
-        const pending = pendingImages.has(image.source);
-        if (!unavailable && !pending && /^(https?:|data:|blob:)/i.test(image.source)) continue;
-        let url = unavailable ? undefined : urls.get(image.source);
-        if (pending && !unavailable) url = PENDING_MARKDOWN_IMAGE;
-        replacements.push({
-          start: image.start,
-          end: image.end,
-          text: url
-            ? `![${image.alt.replace(/[[\]\\]/g, "\\$&")}](<${url}>${image.title ? ` ${JSON.stringify(image.title)}` : ""})`
-            : escapeMarkdownText(image.alt),
-        });
+    render(urls, unavailableImages, pendingImages) {
+      let result = "";
+      for (const segment of segments) {
+        result += segment.prepared.render(urls, unavailableImages, pendingImages);
       }
-      let result = source;
-      for (const edit of replacements.sort((a, b) => b.start - a.start)) {
-        result = result.slice(0, edit.start) + edit.text + result.slice(edit.end);
-      }
+      if (tailOwned) result += tailOwned.result.render(urls, unavailableImages, pendingImages);
       return result;
     },
   };

@@ -227,6 +227,15 @@ describe("ArenaPublic", () => {
     expect(project(input).runs[0]?.error).toBe("Contestant run failed")
   })
 
+  test.each([false, true])("shows the background wait message even while blind, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    input.runs[0]!.runState = "error"
+    input.runs[0]!.error = "Error: Background child agents or commands exceeded the 5h wait time limit"
+    expect(project(input).runs[0]?.error).toBe(
+      "Background agents or commands ran past the wait limit and were stopped. Retry the run to continue.",
+    )
+  })
+
   test.each([false, true])("hides a saved Git timeout stack even after reveal, revealed=%s", (revealed) => {
     const input = snapshot(revealed)
     input.runs[0]!.runState = "stopped"

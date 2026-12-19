@@ -864,7 +864,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   }, [
     contentWidth,
     isActive,
-    segments,
+    segments.historyVirtualized,
+    segments.historyMounted,
     virtualRows,
     measureVirtualizedRows,
     reconcileReadingPosition,

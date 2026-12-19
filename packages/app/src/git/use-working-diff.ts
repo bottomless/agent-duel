@@ -30,6 +30,10 @@ interface UseWorkingDiffOptions {
   comparisonBase?: string;
 }
 
+function normalizeComparisonBase(comparisonBase: string | undefined): string | undefined {
+  return comparisonBase?.trim() || undefined;
+}
+
 export function useWorkingDiff({
   serverId,
   workspaceId,
@@ -57,8 +61,11 @@ export function useWorkingDiff({
     (state) => state.sessions[serverId]?.serverInfo?.features?.diffSubscription === true,
   );
   // COMPAT(diffSubscription): added in v0.15.0, remove after 2027-05-06.
+  const comparisonBaseRef = normalizeComparisonBase(comparisonBase);
   const baseRef =
-    comparisonBase ?? (modernDiff ? gitStatus?.comparisonBaseRef : gitStatus?.baseRef) ?? undefined;
+    comparisonBaseRef ??
+    (modernDiff ? gitStatus?.comparisonBaseRef : gitStatus?.baseRef) ??
+    undefined;
   const currentBranchName =
     gitStatus?.currentBranch && gitStatus.currentBranch !== "HEAD" ? gitStatus.currentBranch : null;
 

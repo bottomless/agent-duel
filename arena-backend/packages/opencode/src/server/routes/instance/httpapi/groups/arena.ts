@@ -117,6 +117,8 @@ export const VotePayload = Schema.Struct({
   acceptFailed: Schema.optional(Schema.Boolean),
   /** Opaque to the engine; passed to the reveal. */
   token: Schema.optional(Schema.String),
+  /** Signed-in account the daemon resolved for the connection, never sent by the app. */
+  userID: Schema.optional(Schema.String),
 })
 export const SingleAgentVotePayload = Schema.Struct({
   ratingID: Schema.String,

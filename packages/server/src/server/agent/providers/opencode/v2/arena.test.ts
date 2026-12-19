@@ -183,6 +183,41 @@ test("an engine refusal the app words itself keeps its code; other failures do n
   expect(unanswered).not.toBeInstanceOf(SettledArenaRequestError);
 });
 
+test("a vote sends the account and keeps the account-mismatch refusal code", async () => {
+  let body: unknown;
+  const server = createServer(async (request, response) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(Buffer.from(chunk));
+    body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    response.writeHead(400, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        name: "ArenaApiError",
+        data: {
+          message: "This battle belongs to another account. Sign in with that account to vote.",
+          code: "arena_account_mismatch",
+        },
+      }),
+    );
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = createArenaSessionApi({
+    connection: () => ({
+      serverUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      controlToken: "refusal-test",
+    }),
+    sessionId: "ses_canonical",
+    directory: "/tmp/arena-project",
+  });
+  const refused = await api
+    .vote("turn-1", "a", "voter", false, "token", undefined, "user-1")
+    .catch((error: unknown) => error);
+  expect(body).toMatchObject({ vote: "a", participantID: "voter", userID: "user-1" });
+  expect(refused).toBeInstanceOf(ArenaRefusalError);
+  expect(refused).toMatchObject({ code: "arena_account_mismatch" });
+});
+
 test("managed V2 generations report process exit even to late subscribers", async () => {
   const pending = Promise.withResolvers<Error>();
   const events = managedV2ProcessEvents({ processExit: pending.promise });

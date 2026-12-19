@@ -6119,6 +6119,7 @@ export class Session {
             msg.acceptFailed,
             msg.token,
             msg.context,
+            this.accountUserId,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({

@@ -41,7 +41,9 @@ describe("Arena background child wait limit", () => {
         if (!Exit.isFailure(result)) throw new Error("Expected a failed side")
         const reason = Cause.pretty(result.cause)
         expect(reason).toContain("Background child agents or commands exceeded the 50ms wait time limit")
-        expect(JSON.stringify(side.logs)).toContain("Background child agents or commands exceeded the 50ms wait time limit")
+        expect(JSON.stringify(side.logs)).toContain(
+          "Background child agents or commands exceeded the 50ms wait time limit",
+        )
         expect(JSON.stringify(side.logs)).toContain("side-a")
         expect(side.events).toEqual(["wait ended", "cancel children"])
         yield* TestClock.adjust("1 hour")
@@ -133,6 +135,29 @@ describe("Arena background child wait limit", () => {
         yield* TestClock.adjust("1 hour")
         expect(side.events).toEqual(["wait ended"])
         expect(side.logs).toEqual([])
+      }),
+    ))
+
+  test("progress from an active child resets the wait limit", () =>
+    run(
+      Effect.gen(function* () {
+        const ended = yield* Deferred.make<Exit.Exit<string, Error>>()
+        let progress = 0
+        const fiber = yield* withChildWaitLimit(Deferred.await(ended), {
+          runID: "side-a",
+          limitMs: 50,
+          cancel: Effect.void,
+          progress: Effect.sync(() => progress),
+        }).pipe(Effect.forkChild)
+        yield* Effect.yieldNow
+        yield* TestClock.adjust("40 millis")
+        progress = 1
+        yield* TestClock.adjust("20 millis")
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* TestClock.adjust("30 millis")
+        expect(fiber.pollUnsafe()).toBeUndefined()
+        yield* Deferred.succeed(ended, Exit.succeed("done"))
+        expect(yield* Fiber.join(fiber)).toEqual(Exit.succeed("done"))
       }),
     ))
 

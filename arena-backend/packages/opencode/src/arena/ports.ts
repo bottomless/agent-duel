@@ -179,4 +179,8 @@ export function violation(environment: Environment, command: string): string | u
   return undefined
 }
 
+export function pushViolation(): string {
+  return "Arena contestants cannot push before the vote. Commit your work locally; the winning changes are applied after the vote."
+}
+
 export * as ArenaPorts from "./ports"
