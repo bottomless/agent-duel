@@ -329,6 +329,7 @@ import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
+import { causeMessage } from "./cause-message"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -7839,7 +7840,7 @@ export const layer: Layer.Layer<
                 warmPreparation: {
                   ...turn.warmPreparation!,
                   state: "failed",
-                  error: Cause.pretty(refreshed.cause),
+                  error: causeMessage(refreshed.cause),
                 },
               }),
             )
@@ -8546,7 +8547,7 @@ export const layer: Layer.Layer<
             if (current?.warmPreparation?.state === "pending") {
               yield* promise(() =>
                 store.updateTurn(activeTurn._id, {
-                  warmPreparation: { ...current.warmPreparation!, state: "failed", error: Cause.pretty(cause) },
+                  warmPreparation: { ...current.warmPreparation!, state: "failed", error: causeMessage(cause) },
                 }),
               )
             }
@@ -11403,7 +11404,8 @@ export const layer: Layer.Layer<
             discard: true,
           }),
         )
-        yield* writeWarmRecord(store, owner, { ...pending, state: "failed", error: Cause.pretty(outcome.cause) })
+        yield* Effect.logWarning("Arena warm pair failed", { chatID: chat._id, generation, cause: outcome.cause })
+        yield* writeWarmRecord(store, owner, { ...pending, state: "failed", error: causeMessage(outcome.cause) })
         distrustWarmPair(store, chat._id, generation)
         warmMarks.delete(key)
         yield* disposeWarmSessions(forkedSessions)
@@ -12431,10 +12433,15 @@ export const layer: Layer.Layer<
           discard: true,
         }),
       )
+      yield* Effect.logWarning("Arena warm pair failed", {
+        chatID: chat._id,
+        generation: chat.turnCount,
+        cause: reconciled.cause,
+      })
       yield* writeWarmRecord(store, found.owner, {
         ...preparation,
         state: "failed",
-        error: Cause.pretty(reconciled.cause),
+        error: causeMessage(reconciled.cause),
       })
       yield* disposeWarmSessions([a.forkedSessionID, b.forkedSessionID])
     })
