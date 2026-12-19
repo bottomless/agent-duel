@@ -976,6 +976,8 @@ export const ar: TranslationResources = {
       insertAndSend: "أدخل النسخ وأرسل",
       failed: "فشل الإملاء:{{error}}",
       failedRetry: "فشل الإملاء. اضغط على إعادة المحاولة.",
+      listening: "جارٍ الاستماع…",
+      processing: "جارٍ النسخ…",
     },
     question: {
       responseFailed: "تعذر إرسال ردك. حاول مرة أخرى.",

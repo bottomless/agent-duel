@@ -1017,6 +1017,8 @@ export const fr: TranslationResources = {
       insertAndSend: "Insérer la transcription et envoyer",
       failed: "Échec de la dictée : {{error}}",
       failedRetry: "La dictée a échoué. Appuyez sur Réessayer.",
+      listening: "Écoute en cours…",
+      processing: "Transcription en cours…",
     },
     question: {
       responseFailed: "Impossible d’envoyer votre réponse. Réessayez.",
