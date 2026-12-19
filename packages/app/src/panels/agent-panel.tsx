@@ -160,7 +160,11 @@ import {
 } from "@/arena/composer-state";
 import { announceArenaReplySent } from "@/arena/reply-sent";
 import { useDraftStore } from "@/stores/draft-store";
-import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
+import {
+  recoverBattleReplyDrafts,
+  rememberQueuedSteerAttachments,
+  rememberReplyAttachments,
+} from "@/arena/unanswered-follow-up";
 import {
   BattleReplyLimitError,
   battleLimitMessageKey,
@@ -3018,14 +3022,17 @@ function ActiveAgentComposer({
       }
       const release = retainArenaPromptImages(payload.attachments);
       const replyID = crypto.randomUUID();
+      const chips = composerWorkspaceAttachment.userAttachmentsOnly(payload.attachments);
       const forgetAttachments = rememberReplyAttachments(
         chatDraftKey,
         replyableBattleTurn,
         replyID,
-        composerWorkspaceAttachment.userAttachmentsOnly(payload.attachments),
+        chips,
       );
+      const before = arenaSession.data;
+      let sent;
       try {
-        await arenaReplyMutation.mutateAsync({
+        sent = await arenaReplyMutation.mutateAsync({
           replyID,
           kind: "reply",
           turnId: replyableBattleTurn.id,
@@ -3041,6 +3048,14 @@ function ActiveAgentComposer({
       } finally {
         release();
       }
+      rememberQueuedSteerAttachments(
+        chatDraftKey,
+        replyableBattleTurn,
+        before,
+        sent,
+        action.target,
+        chips,
+      );
       onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
       const queuedMessage = isArenaSessionCommand(prompt)
@@ -3053,7 +3068,16 @@ function ActiveAgentComposer({
         });
       }
     },
-    [arenaReplyMutation, chatDraftKey, onReplyAttempt, replyActions, replyableBattleTurn, t, toast],
+    [
+      arenaReplyMutation,
+      arenaSession.data,
+      chatDraftKey,
+      onReplyAttempt,
+      replyActions,
+      replyableBattleTurn,
+      t,
+      toast,
+    ],
   );
   useEffect(() => {
     const snapshot = arenaSession.data;

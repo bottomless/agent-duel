@@ -201,6 +201,10 @@ export const ko: TranslationResources = {
       "지금 보내지 못했습니다. 메시지는 대기 중입니다. 다시 시도하거나 현재 작업이 끝날 때까지 기다리세요.",
     deleteQueuedFailed: "대기 중인 메시지를 삭제하지 못했습니다. 다시 시도하세요.",
     deleteQueued: "대기 중인 메시지 삭제",
+    editQueuedFailed:
+      "대기 중인 메시지를 편집하지 못했습니다. 아직 대기 중입니다. 다시 시도하세요.",
+    editQueuedDraft: "입력창에 이미 메시지가 있습니다. 보내거나 지운 다음 이 메시지를 편집하세요.",
+    editQueuedAttachments: "이미지나 파일은 돌아오지 않았습니다. 보내기 전에 다시 첨부하세요.",
     checkout: "내 체크아웃",
     branch: "브랜치",
     worktree: "워크트리",
