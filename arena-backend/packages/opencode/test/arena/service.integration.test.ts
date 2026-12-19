@@ -4,6 +4,7 @@ import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { createHash, randomBytes } from "crypto"
 import { imageArtifactID } from "@agent-duel/arena-service/research-protocol"
 import { createServer } from "net"
+import path from "path"
 import { Global } from "@opencode/util/global"
 import type { SessionV1 } from "../../src/arena/session-shape"
 import { rename, rm, stat, writeFile } from "fs/promises"
@@ -761,7 +762,10 @@ async function waitForQuestions(
  * answer after the command. Asking after a tool keeps the question in the contestant's own
  * worktree, as in a battle past its first steps.
  */
-function askAfterShell(askingOrdinals: ReadonlyArray<number>) {
+function askAfterShell(
+  askingOrdinals: ReadonlyArray<number>,
+  command: (ordinal: number) => string = () => "printf ready",
+) {
   const ordinals = new Map<string, number>()
   return (input: {
     readonly model: string
@@ -772,7 +776,7 @@ function askAfterShell(askingOrdinals: ReadonlyArray<number>) {
     const lastUser = input.messages.findLastIndex((message) => message.role === "user")
     const results = input.messages.slice(lastUser + 1).filter((message) => message.role === "tool").length
     const key = `${ordinal}-${results}`
-    if (results === 0) return contestantResponse("contestant", ordinal, "bash", false, "printf ready", key)
+    if (results === 0) return contestantResponse("contestant", ordinal, "bash", false, command(ordinal), key)
     if (results === 1 && askingOrdinals.includes(ordinal)) {
       return contestantResponse("contestant", ordinal, "question", false, undefined, key)
     }
@@ -3305,6 +3309,127 @@ describe("Arena service vertical slice", () => {
       router.restore()
     }
   }, 30_000)
+
+  // A Rust crate and the build cargo leaves in an unignored `target/`, tagged as a cache.
+  const rustBuild =
+    "mkdir -p src target/debug && printf 'fn main() {}\\n' > src/main.rs && " +
+    "printf 'Signature: 8a477f597d28d172789f06886806bc55\\n' > target/CACHEDIR.TAG && " +
+    "printf 'build' > target/debug/game.exe"
+
+  /** A checkout whose excludes leave `target/` visible, as the machine's global excludes may not. */
+  const cacheFixture = async (message: string) => {
+    const directory = await tmpdir({
+      git: true,
+      config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
+    })
+    const excludes = path.join(directory.path, ".git", "test-excludes")
+    await writeFile(excludes, "")
+    await $`git config core.excludesFile ${excludes}`.cwd(directory.path).quiet()
+    await $`git add opencode.json`.cwd(directory.path).quiet()
+    await $`git commit -m ${message}`.cwd(directory.path).quiet()
+    return directory
+  }
+
+  test("an early pick saves the loser without the build cache its tool tagged", async () => {
+    await using directory = await cacheFixture("test: configure early pick cache fixture")
+    const store = await openLocalFixture()
+    // The first contestant builds and then waits on a question; the second writes one file and ends.
+    const router = installOpenRouterStub({
+      respond: askAfterShell([1], (ordinal) => (ordinal === 1 ? rustBuild : "printf 'winner\\n' > winner.txt")),
+    })
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+
+    try {
+      const headers = {
+        "content-type": "application/json",
+        "x-opencode-directory": directory.path,
+      }
+      const source = await startLocalSession(directory.path, headers)
+      const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
+      const admitted = await json<PublicSnapshot>(
+        await request(`/arena/chats/${attached.chat.id}/turns`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: "Build the game." }),
+        }),
+      )
+      const turnID = admitted.turn?.id
+      if (!turnID) throw new Error("Arena did not return an admitted cache turn")
+      const pending = await waitForQuestions(request, headers, turnID, 1)
+      const asking = pending.runs.find((run) => run.questions?.length)
+      if (!asking) throw new Error("Arena did not expose the pending question")
+      const winner = asking.side === "a" ? "b" : "a"
+      await waitForSelectableRun(store, turnID, winner)
+
+      const pick = (vote: string) =>
+        request(`/arena/turns/${turnID}/vote`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ vote, context: { revision: 0, early: true } }),
+        })
+      expect((await pick(winner)).status).toBe(200)
+      // A second window still showing the running battle picks the other side. The turn already
+      // holds its pick, so it answers with that pick and changes nothing: the side whose cache was
+      // left out is never the one applied.
+      const stale = await json<PublicSnapshot>(await pick(asking.side))
+      expect(stale.turn?.selectedEarly).toBe(true)
+      const completed = await waitForTurn(store, turnID, "complete", 20_000)
+      expect(completed.appliedSide).toBe(winner)
+
+      const loser = (await store.runsForTurn(turnID)).find((run) => run.side === asking.side)
+      if (!loser?.finalCommit) throw new Error("Arena did not save the early pick's loser")
+      const saved = (await $`git ls-tree -r --name-only ${loser.finalCommit}`.cwd(directory.path).quiet().text())
+        .trim()
+        .split("\n")
+      expect(saved).toContain("src/main.rs")
+      expect(saved.filter((file) => file.startsWith("target/"))).toEqual([])
+      expect((await fs.readFile(path.join(directory.path, "winner.txt"), "utf8")).trimEnd()).toBe("winner")
+    } finally {
+      router.restore()
+    }
+  }, 60_000)
+
+  test("a vote applies the winner's build cache its tool tagged, with its source", async () => {
+    await using directory = await cacheFixture("test: configure vote cache fixture")
+    const store = await openLocalFixture()
+    const router = installOpenRouterStub({ respond: askAfterShell([], () => rustBuild) })
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+
+    try {
+      const headers = {
+        "content-type": "application/json",
+        "x-opencode-directory": directory.path,
+      }
+      const source = await startLocalSession(directory.path, headers)
+      const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
+      const admitted = await json<PublicSnapshot>(
+        await request(`/arena/chats/${attached.chat.id}/turns`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ prompt: "Build the game." }),
+        }),
+      )
+      const turnID = admitted.turn?.id
+      if (!turnID) throw new Error("Arena did not return an admitted cache turn")
+      await waitForTurn(store, turnID, "awaiting_vote", 20_000)
+
+      const voted = await request(`/arena/turns/${turnID}/vote`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ vote: "a" }),
+      })
+      expect(voted.status).toBe(200)
+      await waitForTurn(store, turnID, "complete", 20_000)
+
+      // Git for Windows may check text out with CRLF.
+      expect((await fs.readFile(path.join(directory.path, "src/main.rs"), "utf8")).trimEnd()).toBe("fn main() {}")
+      expect(await fs.readFile(path.join(directory.path, "target/debug/game.exe"), "utf8")).toBe("build")
+    } finally {
+      router.restore()
+    }
+  }, 60_000)
 
   test("resumes both contestants after completed results and returns to voting", async () => {
     await using directory = await tmpdir({

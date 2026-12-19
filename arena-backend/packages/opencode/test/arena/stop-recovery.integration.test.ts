@@ -860,6 +860,100 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
+  test("a restart after an early pick saves the loser without the build cache its tool tagged", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "60000"
+    setStoreForTest(store)
+
+    const canonicalID = nextSessionID()
+    // The loser never settles, so the engine stops with the pick claimed and the loser unsaved.
+    const fixture1 = createFixtureLayer(repo, canonicalID, "stuck")
+    let turnID = ""
+    let winner: RunDocument | undefined
+    let loser: RunDocument | undefined
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            const started = yield* arena.startTurn(resolved.chat.id, "Restart after an early pick.")
+            turnID = started.turn!.id
+            winner = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run.finalizedAt !== undefined, "first side saved"),
+            )
+            loser = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run._id !== winner!._id, "other side running"),
+            )
+            // The loser built a Rust crate. Cargo tagged `target/`; the checkout does not ignore it.
+            const at = loser.worktree
+            yield* Effect.promise(async () => {
+              await mkdir(path.join(at, "src"), { recursive: true })
+              await mkdir(path.join(at, "target/debug"), { recursive: true })
+              await writeFile(path.join(at, "src/main.rs"), "fn main() {}\n")
+              await writeFile(
+                path.join(at, "target/CACHEDIR.TAG"),
+                "Signature: 8a477f597d28d172789f06886806bc55\n# created by cargo\n",
+              )
+              await writeFile(path.join(at, "target/debug/game.exe"), "build")
+            })
+            const picked = yield* arena.vote(turnID, winner.side, undefined, undefined, undefined, {
+              revision: 0,
+              early: true,
+            })
+            expect(picked.turn?.state).toBe("early_selected")
+          }),
+        ).pipe(Effect.provide(fixture1.layer)),
+      )
+      expect((await store.run(loser!._id))?.finalizedAt).toBeUndefined()
+
+      await store.close()
+      store = await connectLocalStore({ directory: dataDir })
+      setStoreForTest(store)
+      const fixture2 = createFixtureLayer(repo, canonicalID, "cancelable")
+      for (const run of await store.runsForTurn(turnID)) {
+        const sid = SessionID.make(run.rootSessionID)
+        fixture2.sessions.set(sid, {
+          info: makeSessionInfo(sid, run.worktree, `Side ${run.side}`),
+          messages:
+            run._id === winner!._id
+              ? completedMessages(sid, run.worktree, "Restart after an early pick.")
+              : inProgressMessages(sid, run.worktree, "Restart after an early pick."),
+        })
+      }
+
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            yield* arena.session(canonicalID)
+            const completed = yield* Effect.promise(() => waitForTurn(store, turnID, "complete"))
+            expect(completed.appliedSide).toBe(winner!.side)
+            const saved = yield* Effect.promise(() => store.run(loser!._id))
+            expect(saved?.runState).toBe("interrupted")
+            const finalCommit = saved?.finalCommit
+            if (!finalCommit) throw new Error("Recovery did not save the early pick's loser")
+            const files = (yield* Effect.promise(() =>
+              $`git ls-tree -r --name-only ${finalCommit}`.cwd(repo).quiet().text(),
+            ))
+              .trim()
+              .split("\n")
+            expect(files).toContain("src/main.rs")
+            expect(files.filter((file) => file.startsWith("target/"))).toEqual([])
+          }),
+        ).pipe(Effect.provide(fixture2.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 30_000)
+
   test.each(["recover", "timeout", "discard"] as const)(
     "watchdog recovery: %s",
     async (scenario) => {

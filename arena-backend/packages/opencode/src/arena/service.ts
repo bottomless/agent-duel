@@ -5408,6 +5408,12 @@ export const layer: Layer.Layer<
         const chat = yield* promise(() => store.chat(turn.chatID))
         if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
         const permanentRef = stored?.permanentRef ?? `${refRoot(turn)}/${run.side}`
+        // An early vote's loser is never applied, and the winner's apply waits for this save: a
+        // Rust `target/` it built held the vote for two minutes. Its tagged caches stay out. A side
+        // that started saving before the vote keeps everything, as does every side a vote may apply.
+        const decided = yield* promise(() => store.turn(turn._id))
+        const leaveOutCaches =
+          decided?.resolution?.kind === "early" && decided.appliedSide !== undefined && decided.appliedSide !== run.side
         // Canonical holds the authoritative admitted refs; a previous attempt may have imported them
         // without recording the result, while the contestant's host copy can be rewritten or pruned.
         const previous = yield* step(
@@ -5439,6 +5445,7 @@ export const layer: Layer.Layer<
                   ...(previous.commit ? { expectedPermanentCommit: previous.commit } : {}),
                   ...(previous.indexTree ? { expectedFinalIndexTree: previous.indexTree } : {}),
                   ...(stored?.branchAtRun ? { battleBranch: stored.branchAtRun } : {}),
+                  ...(leaveOutCaches ? { leaveOutCaches } : {}),
                 }),
               ).pipe(gitDeadline("saving worktree changes")),
             ),
@@ -5449,6 +5456,14 @@ export const layer: Layer.Layer<
               Effect.promise(() => resumeProcessGroups(paused)),
             ),
         ).pipe(Effect.mapError(error))
+        if (result.leftOutCaches) {
+          yield* Effect.logInfo("Arena left an early vote loser's tagged caches out of its result", {
+            turnID: turn._id,
+            runID: run.runID,
+            side: run.side,
+            paths: result.leftOutCaches,
+          })
+        }
         const { refChanges, refChangesPrefix } = yield* step(
           "importing_results",
           "importRefsMs",

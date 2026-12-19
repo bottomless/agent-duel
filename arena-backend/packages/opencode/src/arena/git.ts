@@ -6,6 +6,7 @@ import {
   copyFile,
   lstat,
   mkdtemp,
+  open,
   readdir,
   readFile,
   readlink,
@@ -61,6 +62,11 @@ export type FinalizeInput = {
   readonly forceBaseParent?: boolean
   /** The branch the side's checkout started on; absent when it started detached. */
   readonly battleBranch?: string
+  /**
+   * Leave out the cache directories the side's tools tagged and the base holds nothing of
+   * (`taggedCacheDirectories`). Only for a result nobody will apply: an early vote's loser.
+   */
+  readonly leaveOutCaches?: boolean
 }
 
 export type FinalizedResult = {
@@ -96,6 +102,8 @@ export type FinalizedResult = {
   readonly permanentRef: string
   /** Line counts from `changesFrom` to `finalCommit`. */
   readonly diff: readonly DiffStat[]
+  /** The cache directories `FinalizeInput.leaveOutCaches` kept out of `finalTree`. */
+  readonly leftOutCaches?: readonly string[]
 }
 
 export type ApplyInput = {
@@ -3134,6 +3142,8 @@ interface WorkingTreeSnapshotOptions {
   readonly trackedTree?: string
   /** A tree whose files stay in the snapshot while they are on disk, even once ignored. */
   readonly keepFilesOf?: string
+  /** Leave out the tagged cache directories this tree holds nothing of (`taggedCacheDirectories`). */
+  readonly leaveOutCachesNewTo?: string
 }
 
 interface SnapshotIndexInput extends WorkingTreeSnapshotOptions {
@@ -3336,11 +3346,84 @@ const untrackedExclusions = Effect.fnUntraced(function* (
   )
   const repositories: string[] = []
   const unreadable: string[] = []
+  const cacheTags: string[] = []
   for (const entry of listed.text().split("\0")) {
     if (entry.endsWith("/")) repositories.push(entry.slice(0, -1))
     else if (entry && windowsUnreadablePath(entry)) unreadable.push(entry)
+    else if (entry.endsWith(`/${CACHE_TAG}`)) cacheTags.push(entry)
   }
-  return { repositories, unreadable }
+  return { repositories, unreadable, cacheTags }
+})
+
+// The Cache Directory Tagging Specification (https://bford.info/cachedir/): a tool marks a
+// directory whose contents it can regenerate with this file, and backup tools skip it. Cargo tags
+// its `target/`.
+const CACHE_TAG = "CACHEDIR.TAG"
+const CACHE_TAG_SIGNATURE = Buffer.from("Signature: 8a477f597d28d172789f06886806bc55")
+
+/** Whether the file at `path` is a cache tag: a regular file that starts with the signature. */
+async function signedCacheTag(path: string) {
+  const stats = await lstat(path).catch(() => undefined)
+  if (!stats?.isFile()) return false
+  const handle = await open(path, "r").catch(() => undefined)
+  if (!handle) return false
+  try {
+    const head = Buffer.alloc(CACHE_TAG_SIGNATURE.length)
+    const { bytesRead } = await handle.read(head, 0, head.length, 0)
+    return bytesRead === head.length && head.equals(CACHE_TAG_SIGNATURE)
+  } catch {
+    return false
+  } finally {
+    await handle.close().catch(() => undefined)
+  }
+}
+
+/**
+ * The directories whose tool tagged them as a regenerable cache (`CACHE_TAG`) and that are new to
+ * `tree`: neither it nor the snapshot's index holds anything at or under them. `tags` are untracked
+ * tag files. A directory the base or the index holds stays, so a result never drops a file the side
+ * started with or staged, and only the outermost of nested tagged directories is named. Names are
+ * compared without case: a checkout that ignores case reads `Target/` as `target/`, and keeping a
+ * directory is always safe.
+ */
+const taggedCacheDirectories = Effect.fnUntraced(function* (
+  git: Git.Interface,
+  root: string,
+  input: { readonly tags: readonly string[]; readonly indexPaths: ReadonlySet<string>; readonly tree: string },
+) {
+  if (input.tags.length === 0) return []
+  const signed = (yield* Effect.promise(() =>
+    Promise.all(
+      input.tags.map(async (tag) =>
+        (await signedCacheTag(join(root, tag))) ? tag.slice(0, -CACHE_TAG.length - 1) : undefined,
+      ),
+    ),
+  )).filter((directory): directory is string => !!directory)
+  if (signed.length === 0) return []
+  const listed = yield* run(git, root, "read_cache_base_paths", [
+    "ls-tree",
+    "-r",
+    "-t",
+    "-z",
+    "--name-only",
+    "--full-tree",
+    input.tree,
+  ])
+  const held = new Set(
+    [...listed.text().split("\0"), ...input.indexPaths].filter(Boolean).map((path) => path.toLowerCase()),
+  )
+  const holds = (directory: string) => {
+    const name = directory.toLowerCase()
+    if (held.has(name)) return true
+    const prefix = `${name}/`
+    for (const path of held) if (path.startsWith(prefix)) return true
+    return false
+  }
+  const fresh = signed.filter((directory) => !holds(directory))
+  return fresh.filter(
+    (directory) =>
+      !fresh.some((other) => other !== directory && directory.toLowerCase().startsWith(`${other.toLowerCase()}/`)),
+  )
 })
 
 /**
@@ -3497,12 +3580,25 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
   return yield* Effect.gen(function* () {
     const env = { GIT_INDEX_FILE: index }
     const seeded = yield* seedSnapshotIndex({ git, root, index, ...options })
-    const { repositories: embedded, unreadable } = yield* untrackedExclusions(git, root, env)
+    const { repositories: embedded, unreadable, cacheTags } = yield* untrackedExclusions(git, root, env)
+    const leftOutCaches = options?.leaveOutCachesNewTo
+      ? yield* taggedCacheDirectories(git, root, {
+          tags: cacheTags,
+          indexPaths: seeded.paths,
+          tree: options.leaveOutCachesNewTo,
+        })
+      : []
     yield* run(
       git,
       root,
       "stage_snapshot",
-      ["add", "-A", "--", ".", ...[...embedded, ...unreadable].map((path) => `:(exclude,literal)${path}`)],
+      [
+        "add",
+        "-A",
+        "--",
+        ".",
+        ...[...embedded, ...unreadable, ...leftOutCaches].map((path) => `:(exclude,literal)${path}`),
+      ],
       { env: { ...env, ...MESSAGES_UNTRANSLATED } },
     )
     if (unreadable.length > 0) yield* Effect.logWarning(UNREADABLE_WARNING, { paths: unreadable })
@@ -3528,7 +3624,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
       { discard: true },
     )
     const tree = yield* read(git, root, "write_snapshot_tree", ["write-tree"], { env })
-    return { tree, nestedRepositories }
+    return { tree, nestedRepositories, leftOutCaches }
   }).pipe(
     // Each attempt seeds the index again, so a retry starts from no partial staging.
     Effect.ensuring(
@@ -3713,7 +3809,10 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   // latter uses a temporary index and therefore does not disturb the staged/unstaged
   // presentation that remains visible in the retained contestant worktree.
   const finalIndexTree = yield* read(git, root, "read_final_index", ["write-tree"])
-  const finalTree = yield* readWorkingTree(git, root, { keepFilesOf: input.baseSHA })
+  const { tree: finalTree, leftOutCaches } = yield* readWorkingTreeState(git, root, {
+    keepFilesOf: input.baseSHA,
+    ...(input.leaveOutCaches ? { leaveOutCachesNewTo: input.baseSHA } : {}),
+  })
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)
   const agentCommits = yield* readCommitChain(git, root, frozenHead, rawHead)
@@ -3813,6 +3912,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     ...(start?.ref ? { changesFromRef: start.ref } : {}),
     permanentRef: input.permanentRef,
     diff: parseStats(stats),
+    ...(leftOutCaches.length > 0 ? { leftOutCaches } : {}),
   } satisfies FinalizedResult
 })
 

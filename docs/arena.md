@@ -1845,7 +1845,11 @@ apply it with the win (`DEPENDENCY_FOLDERS` in `src/worktree/index.ts`). A name 
 already holds is not excluded: a committed `node_modules`, or an untracked `__pycache__` the
 checkout does not ignore. The contestant is checked against the base, and in a committed
 `node_modules` the exclude would drop a new package's files while its edits to tracked ones still
-apply. When both are in, the
+apply. An early vote's loser also leaves out every untracked folder a tool tagged as a cache with
+`CACHEDIR.TAG`, as Cargo tags `target/`, unless the base or the side's index holds something in it
+(`taggedCacheDirectories` in `arena/git.ts`). Nobody applies that result, and the winner's apply
+waits until it is saved: a 1.6 GiB `target/` held one vote for two minutes. A side a vote may apply
+keeps its caches, so the checkout gets everything the winner made. When both are in, the
 turn becomes `awaiting_vote` and the comparison starts in the background
 (`startUtility` in `arena/service.ts`). A failed side skips comparison generation; see [review behavior](#what-this-is-for). A failed
 comparison never blocks a vote.
