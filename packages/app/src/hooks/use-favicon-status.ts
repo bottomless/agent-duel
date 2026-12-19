@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
-import { getIsElectronRuntimeMac } from "@/constants/layout";
 import { useAggregatedAgents } from "./use-aggregated-agents";
 import { getDesktopHost } from "@/desktop/host";
 import { useSessionStore } from "@/stores/session-store";
@@ -10,7 +9,7 @@ import {
   isArenaActivityInterruptible,
 } from "@/arena/activity-store";
 import { arenaActivityStatus } from "@getpaseo/protocol/arena/activity";
-import { isNative } from "@/constants/platform";
+import { getIsElectron, isNative } from "@/constants/platform";
 
 type FaviconStatus = "none" | "running" | "attention";
 type ColorScheme = "dark" | "light";
@@ -110,8 +109,8 @@ async function reportRunningWork(running: boolean) {
   }
 }
 
-async function updateMacDockBadge(entries: Record<string, string>) {
-  if (isNative || !getIsElectronRuntimeMac()) return;
+async function updateDockBadge(entries: Record<string, string>) {
+  if (isNative || !getIsElectron()) return;
 
   const desktopWindow = getDesktopHost()?.window?.getCurrentWindow?.();
   if (!desktopWindow || typeof desktopWindow.setBadgeEntries !== "function") {
@@ -121,7 +120,7 @@ async function updateMacDockBadge(entries: Record<string, string>) {
   try {
     await desktopWindow.setBadgeEntries(entries);
   } catch (error) {
-    console.warn("[useFaviconStatus] Failed to update macOS dock badge", error);
+    console.warn("[useFaviconStatus] Failed to update dock badge", error);
   }
 }
 
@@ -160,7 +159,7 @@ export function useFaviconStatus() {
   }, [agents, colorScheme, arenaHosts]);
 
   useEffect(() => {
-    void updateMacDockBadge(dockBadgeEntries);
+    void updateDockBadge(dockBadgeEntries);
   }, [dockBadgeEntries]);
 
   const runningWork = useMemo(() => deriveRunningWork(agents, arenaHosts), [agents, arenaHosts]);
