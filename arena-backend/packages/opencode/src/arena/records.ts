@@ -390,6 +390,8 @@ export type AttachmentSummary = {
 }
 
 export type TurnDocument = {
+  /** Verified hosted account at the assignment draw. Local provenance only. */
+  readonly accountId?: string
   readonly _id: Identifier
   readonly chatID: Identifier
   /** Absent on historical turns recorded before per-turn build provenance. */

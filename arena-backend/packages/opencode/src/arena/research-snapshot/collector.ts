@@ -260,6 +260,7 @@ export class SnapshotCollector {
       await this.removeStaged(expired.stagedPath)
       this.options.warn({ jobID: expired.jobID, state: "expired", reason: "local_expiry" })
     }
+    this.options.jobs.reactivateLinkedBases(this.now())
     await this.sweepSources(localExpiryMs).catch(() => undefined)
     if (this.reconciled) return
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
@@ -326,6 +327,21 @@ export class SnapshotCollector {
     await rm(source, { recursive: true, force: true }).catch(() => undefined)
   }
 
+  /**
+   * The cloud reports collection off, which a bad deploy can do for minutes. Keep the job: a
+   * cancelled base is never collected again, not even by the backfill. Release any open attempt's
+   * storage and look again later. Local expiry ends a job whose collection stays off.
+   */
+  private async pause(job: SnapshotJob) {
+    const released = !job.captureID || await this.options.transfer.abort(job.captureID).then(() => true, (error: unknown) =>
+      error instanceof SnapshotTransferError && [404, 409, 410].includes(error.status))
+    this.options.jobs.update(job.jobID, job.epoch, {
+      ...(released && job.captureID ? { captureID: null, parts: null, ...(job.state === "uploading" ? { state: "staged" } : {}) } : {}),
+      detail: "collection_disabled",
+      nextAttempt: this.now() + POLICY_TTL_MS,
+    })
+  }
+
   private cancel(job: SnapshotJob, reason: string) {
     if (!this.options.jobs.update(job.jobID, job.epoch, {
       state: job.captureID ? "cancelling" : "cancelled",
@@ -386,20 +402,25 @@ export class SnapshotCollector {
       }
       if (job.state === "skipping" && (job.kind !== "base" || job.inventorySha256 || job.reason === "inventory_too_large")) return await this.reportSkip(job)
       const policy = await this.currentPolicy()
-      if (!policy.enabled) {
-        if (this.options.migrationWorkers && job.recovery) return this.cancel(job, "collection_disabled")
-        for (const active of this.options.jobs.active()) {
-          if (this.options.migrationWorkers && active.recovery) continue
-          if (active.partition === this.options.jobs.partition && active.state !== "cancelling") {
-            this.cancel(active, "collection_disabled")
-          }
-        }
-        return
-      }
+      if (!policy.enabled) return await this.pause(job)
       if (!settings) throw new Error("Cannot read local snapshot path exclusions")
       const limits = effectiveLimits(policy, settings.deniedPathsFor(job.projectRoot))
       if (!limits) return this.cancel(job, "collection_disabled")
       const policyDigest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...[...limits.deniedPaths].sort()])).digest("hex")
+      if (job.state === "preparing_round_diff") {
+        // A control plane that cannot link battles takes this one as an independent checkpoint.
+        if (!policy.battleLinkVersion) return await this.restageRound(job, true)
+        if (this.options.jobs.donor(job)) {
+          if (this.options.jobs.update(job.jobID, job.epoch, { state: "pending", stagedPath: null, stagedMeta: null }, job.state))
+            await this.removeStaged(job.stagedPath)
+          return
+        }
+        const parent = this.options.jobs.previousJob(job)
+        if (!parent || ["done", "skipped", "failed", "expired", "cancelled"].includes(parent.state) || this.now() - job.admittedAt >= POLICY_TTL_MS) {
+          return await this.restageRound(job, true)
+        }
+        return await this.prepareRoundDiff(job, limits, policyDigest)
+      }
       const staged = stagedMetadata(job)
       // Legacy storage cannot reopen a previously skipped non-side slot at a newer epoch.
       // Keep the recovered job queued for the cloud upgrade, within normal local retention.
@@ -437,7 +458,7 @@ export class SnapshotCollector {
           objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1", engine: {}, diagnostics: {},
         })
         if (begin.status !== "ready") {
-          const parts = await this.options.transfer.uploadParts({ captureID: begin.captureID, file: plan.file, bytes: plan.bytes,
+          const parts = await this.options.transfer.uploadParts({ finishWhenStored: policy.finishWhenStored, captureID: begin.captureID, file: plan.file, bytes: plan.bytes,
             partBytes: begin.partBytes, done: begin.parts, onPart: () => {}, signal: this.shutdown.signal })
           await this.options.transfer.complete({ captureID: begin.captureID, parts })
         }
@@ -461,12 +482,42 @@ export class SnapshotCollector {
       return await this.upload(job, policy)
     } catch (error) {
       if (this.closed) return
+      if (job.state === "preparing_round_diff") return this.retry(job, error, MAX_EXPORT_RETRY_MS)
       if (error instanceof SnapshotTransferError) {
         if (sendingInventory && error.status === 413) return this.skip(job, "inventory_too_large", error.message)
         if (sendingInventory && ["superseded", "upload_expired", "not_uploading"].includes(error.code ?? "")) return this.retry(job, error)
         return this.transferFailed(job, error)
       }
       this.retry(job, error, job.state === "pending" ? MAX_EXPORT_RETRY_MS : MAX_RETRY_MS)
+    }
+  }
+
+  private async prepareRoundDiff(job: SnapshotJob, limits: EffectiveLimits, policyDigest: string) {
+    if (job.stagedPath && stagedMetadata(job).policyDigest === policyDigest && await stat(job.stagedPath).then(s => s.size === job.stagedBytes, () => false)) {
+      this.options.jobs.update(job.jobID, job.epoch, { state: "waiting_for_round_link" }, job.state)
+      return
+    }
+    const previous = this.options.jobs.previousRound(job)
+    const wait = (detail: string) => {
+      this.options.jobs.update(job.jobID, job.epoch, { state: "waiting_for_round_link", detail }, job.state)
+      this.options.warn({ jobID: job.jobID, state: "waiting_for_round_link", reason: detail })
+    }
+    if (!previous?.tree) return wait("previous_tree_unavailable")
+    try {
+      await this.verifyAnchor(job)
+      const patch = await exportSidePatch({
+        repository: repository(job), baseTree: previous.tree, endTree: job.baseTree, limits,
+        destination: path.join(this.staging, stagingName(job) + ".round.patch"),
+      })
+      const saved = this.options.jobs.update(job.jobID, job.epoch, {
+        state: "waiting_for_round_link", stagedPath: patch.path, stagedBytes: patch.bytes, stagedSha256: patch.sha256,
+        stagedMeta: JSON.stringify({ previousTurnID: previous.turnID, ...patch.summary, policyDigest }),
+      }, job.state)
+      if (!saved) await this.removeStaged(patch.path)
+      else this.options.warn({ jobID: job.jobID, state: "waiting_for_round_link" })
+    } catch (error) {
+      if (error instanceof SnapshotSkip) return wait(error.reason)
+      throw error
     }
   }
 
@@ -566,7 +617,7 @@ export class SnapshotCollector {
       if (job.kind === "repo") {
         // Package the frozen refs under the same path policy as the starting tree.
         const source = repoSource(this.options.directory, job.turnID)
-        if (this.canStageDelta(job, policy)) {
+        if (this.canStageDelta(job, policy) && !this.options.jobs.get(baseJobID(job.turnID))?.linkedRound) {
           const offer = await this.options.transfer
             .incrementalCandidates(identity(job, this.options.sourceID), [])
             .catch((error: unknown) => {
@@ -619,14 +670,16 @@ export class SnapshotCollector {
       if (extended(job)) {
         if (job.kind === "reads") await this.options.recorded?.(job.turnID, job.side ?? "a")
         const capture = identity(job, this.options.sourceID)
-        const cacheDirectory = this.cacheDirectory
+        const linked = !stagedMetadata(job).forceFull && this.options.jobs.get(baseJobID(job.turnID))?.linkedRound
+        const prior = linked ? this.roundDonor(job, policyDigest) : undefined
+        const cacheDirectory = prior?.cacheDirectory ?? this.cacheDirectory
         const tryDelta = this.canStageDelta(job, policy)
         const ids = tryDelta ? await knownSupplementalObjects({ job, cacheDirectory }).catch(() => []) : []
         let lookupFailure: unknown
         const onLookupFailure = (error: unknown) => {
           if (tryDelta && (!(error instanceof SnapshotTransferError) || ![400, 404, 405].includes(error.status))) lookupFailure = error
         }
-        const offer = policy.incrementalVersion === 1
+        const offer = prior ? { candidates: [prior.candidate], hasContentCatalog: false, maxPayloadBytes: undefined } : policy.incrementalVersion === 1
           ? await this.options.transfer.incrementalCandidates(capture, ids).catch(error => { onLookupFailure(error); return undefined })
           : undefined
         const physicalLimits = { ...limits, maxArchiveBytes: Math.min(limits.maxArchiveBytes, offer?.maxPayloadBytes ?? Infinity) }
@@ -636,9 +689,10 @@ export class SnapshotCollector {
           !(candidate.turnID === job.turnID && candidate.kind === job.kind && (candidate.side ?? null) === job.side)
         ) : []
         const encoder = policy.incrementalVersion === 1 ? supplementalEncoder({
-          job, output: destination + ".delta", cacheDirectory, limits: physicalLimits, policyDigest, candidates,
+          job, indexProject: policy.battleLinkVersion === 1, ...(prior ? { donorScope: prior.donor } : {}), output: destination + ".delta", cacheDirectory, limits: physicalLimits, policyDigest, candidates,
           hasContentCatalog: tryDelta && offer ? offer.hasContentCatalog : false,
           findContents: async hashes => {
+            if (prior) return { matches: [] }
             try { return await this.options.transfer.findContents(capture, { policyDigest, hashes }) }
             catch (error) { onLookupFailure(error); throw error }
           },
@@ -653,7 +707,7 @@ export class SnapshotCollector {
                 frameCache: policy.projectUnitsVersion && !stagedMetadata(job).forceProjectBytes ? this.frameCache : undefined,
                 frameScope: JSON.stringify([job.projectID, policyDigest]),
                 encoder,
-                projectUnits: policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
+                projectUnits: !linked && policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
                 destination,
                 engine,
               })
@@ -664,7 +718,7 @@ export class SnapshotCollector {
                 frameCache: policy.projectUnitsVersion && !stagedMetadata(job).forceProjectBytes ? this.frameCache : undefined,
                 frameScope: JSON.stringify([job.projectID, policyDigest]),
                 encoder,
-                projectUnits: policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
+                projectUnits: !linked && policy.projectUnitsVersion === 1 && !stagedMetadata(job).forceFull,
                 destination,
                 engine,
               })).catch(error => {
@@ -678,8 +732,16 @@ export class SnapshotCollector {
           exportMs: staged.exportMs,
           admissionToStagedMs: this.now() - job.admittedAt,
         }
-        if (staged.delta) await this.stageLazyDelta(job, staged.path, staged.delta, { ...meta, policyDigest })
-        else if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest })) await this.removeStaged(staged.path)
+        if (linked && !staged.delta && Number(staged.diagnostics.totalBytes) > 0) {
+          await this.removeStaged(staged.path)
+          await this.restageRound(job, true)
+          return
+        }
+        if (prior && staged.delta?.dependencies.length === 1 && staged.delta.dependencies[0] === prior.candidate.id) {
+          if (!this.stageRecorded(job, staged.path, staged.delta.bytes, staged.delta.sha256, { ...meta, policyDigest, roundParentID: prior.candidate.id, roundInputsIndex: staged.delta.transport.inputsIndex }))
+            await this.removeStaged(staged.path)
+        } else if (staged.delta) await this.stageLazyDelta(job, staged.path, staged.delta, { ...meta, policyDigest })
+        else if (!this.stageRecorded(job, staged.path, staged.bytes, staged.sha256, { ...meta, policyDigest, ...(staged.roundInputsIndex ? { roundInputsIndex: staged.roundInputsIndex } : {}) })) await this.removeStaged(staged.path)
         return
       }
       if (job.kind === "base") {
@@ -730,6 +792,19 @@ export class SnapshotCollector {
     }
   }
 
+  private roundDonor(job: SnapshotJob, policyDigest: unknown) {
+    const donor = this.options.jobs.donor(job)
+    const id = donor?.roundReceipt ?? donor?.captureID
+    if (!donor || !id || !donor.stagedSha256 || typeof policyDigest !== "string") return
+    const meta = stagedMetadata(donor)
+    if (meta.policyDigest !== policyDigest || donor.kind === "environment") return
+    const retained = donor.kind === "side" ? meta.retainedEndTree ?? donor.endTree : meta.retainedBaseTree ?? donor.baseTree
+    const cacheDirectory = path.join(this.options.directory, "incremental", createHash("sha256")
+      .update(JSON.stringify([donor.partition, this.options.sourceID])).digest("hex"))
+    return { donor, cacheDirectory, candidate: { id, kind: donor.kind, chatID: donor.chatID, turnID: donor.turnID,
+      tree: typeof retained === "string" ? retained : undefined, sha256: donor.stagedSha256, side: donor.side ?? undefined, depth: 0, policyDigest } }
+  }
+
   private async recordArtifact(
     job: SnapshotJob,
     full: { path: string; bytes: number; sha256: string },
@@ -738,6 +813,26 @@ export class SnapshotCollector {
     limits: EffectiveLimits,
   ) {
     const output = full.path + ".delta"
+    if (!stagedMetadata(job).forceFull && (job.linkedRound || (job.kind === "repo" && this.options.jobs.get(baseJobID(job.turnID))?.linkedRound))) {
+      const prior = this.roundDonor(job, fullMeta.policyDigest)
+      if (!policy.battleLinkVersion || !prior) {
+        await this.removeStaged(full.path)
+        await this.restageRound(job, true)
+        return
+      }
+      const delta = await makeGitDelta({ job, fullPath: full.path, fullMeta, output, limits, cacheDirectory: prior.cacheDirectory,
+        requireDelta: true, candidates: [prior.candidate] })
+      if (!delta) {
+        await this.removeStaged(full.path)
+        await this.restageRound(job, true)
+        return
+      }
+      const digest = createHash("sha256")
+      for await (const chunk of createReadStream(output)) digest.update(chunk)
+      if (!this.stageRecorded(job, output, (await stat(output)).size, digest.digest("hex"), { ...fullMeta, roundParentID: prior.candidate.id }))
+        await this.removeStaged(output)
+      return
+    }
     const cacheDirectory = this.cacheDirectory
     // A history cut at one year is a delta too: it names its boundaries, and the control plane cuts
     // the rebuilt bundle there.
@@ -814,7 +909,7 @@ export class SnapshotCollector {
       attempts: 0,
       nextAttempt: this.now(),
       detail: null,
-    })
+    }, job.state)
   }
 
   private async upload(job: SnapshotJob, policy: CollectionPolicy) {
@@ -831,15 +926,18 @@ export class SnapshotCollector {
       return
     }
     this.shutdown.signal.throwIfAborted()
-    let { transport, ...meta } = stagedMetadata(job)
+    let { transport, roundParentID, gitFrame, roundInputsIndex: _localIndex, roundAttemptID: _localAttempt, ...meta } = stagedMetadata(job)
     if (job.stagedPath.endsWith(".project")) {
       const frames = JSON.parse(await readFile(job.stagedPath, "utf8")).frames as ProjectFrame[]
       const full = job.stagedPath.slice(0, -".project".length)
       const dependencies = new Set<string>()
       for (const [index, frame] of frames.entries()) {
         if ("inline" in frame) continue
+        const singleGit = policy.battleLinkVersion && frames.length === 1 && (job.kind === "base" || job.kind === "repo")
+        if (singleGit) gitFrame = frame.fingerprint
         const begin = await this.options.transfer.begin({
           ...identity(job, this.options.sourceID),
+          ...(singleGit ? { lookupGitUnit: true as const } : {}),
           projectUnit: frame.fingerprint,
           inventoryVersion: 1,
           inventorySha256: job.inventorySha256 ?? undefined,
@@ -848,7 +946,18 @@ export class SnapshotCollector {
           engine: {},
           bytes: frame.bytes,
           sha256: frame.sha256,
+        }).catch(async (error: unknown) => {
+          if (!singleGit || !(error instanceof SnapshotTransferError && error.code === "project_unit_missing")) throw error
+          // A cold frame is the battle's whole Git artifact. Authorize its final slot before the first PUT.
+          const size = await stat(full).catch(() => undefined)
+          if (size?.size !== frame.bytes) {
+            await this.restageRound(job, true)
+          } else if (this.options.jobs.update(job.jobID, job.epoch, { state: "staged", stagedPath: full, stagedBytes: frame.bytes,
+            stagedSha256: frame.sha256, stagedMeta: JSON.stringify({ ...meta, gitFrame }), captureID: null, parts: null })) {
+            await rm(job.stagedPath!, { force: true })
+          }
         })
+        if (!begin) return
         let objectID = begin.objectID
         if (begin.status !== "ready") {
           const file = job.kind === "base" || job.kind === "repo" ? full : path.join(full + ".units", String(index))
@@ -874,6 +983,7 @@ export class SnapshotCollector {
             return
           }
           const parts = await this.options.transfer.uploadParts({
+            finishWhenStored: policy.finishWhenStored,
             captureID: begin.captureID,
             file,
             bytes: frame.bytes,
@@ -898,7 +1008,20 @@ export class SnapshotCollector {
       job.kind === "side" && typeof meta.appliedTree === "string"
         ? { applied: meta.appliedTree === (meta.retainedEndTree ?? job.endTree), resultTree: meta.appliedTree }
         : undefined
+    const receipt = policy.battleLinkVersion ? this.options.jobs.battleReceipt(job) : undefined
+    const donor = typeof roundParentID === "string" ? this.options.jobs.donor(job, roundParentID) : undefined
+    const previousReceipt = donor && this.options.jobs.battleReceipt(donor)
+    if (typeof roundParentID === "string" && donor && roundParentID !== donor.roundReceipt && roundParentID !== donor.captureID && roundParentID !== stagedMetadata(donor).roundAttemptID) {
+      return this.restageRound(job, false)
+    }
+    if (typeof roundParentID === "string" && (!donor || !previousReceipt)) {
+      throw new SnapshotTransferError(409, "round_parent_unavailable", "Previous battle receipt unavailable")
+    }
     const begun = await this.options.transfer.begin({
+      ...(typeof gitFrame === "string" ? { gitFrame } : {}),
+      ...(receipt ? { battleReceiptHash: createHash("sha256").update(receipt).digest("hex") } : {}),
+      ...(typeof roundParentID === "string" && donor && previousReceipt ? { roundParentID,
+        previousBattle: { accountID: donor.accountID, turnID: donor.turnID, receipt: previousReceipt } } : {}),
       ...identity(job, this.options.sourceID),
       ...(policy.inventoryVersion ? { inventoryVersion: 1, inventorySha256: job.inventorySha256 ?? undefined } : {}),
       objectFormat: typeof meta.objectFormat === "string" ? meta.objectFormat : "sha1",
@@ -912,6 +1035,7 @@ export class SnapshotCollector {
     if (begun.status === "ready") return this.finish(job, policy, begun.objectID)
     if (!this.options.jobs.update(job.jobID, job.epoch, { state: "uploading", captureID: begun.captureID })) return
     const parts = await this.options.transfer.uploadParts({
+      finishWhenStored: policy.finishWhenStored, verification,
       captureID: begun.captureID,
       file: job.stagedPath,
       bytes: job.stagedBytes,
@@ -933,9 +1057,10 @@ export class SnapshotCollector {
   }
 
   private async finish(job: SnapshotJob, policy: CollectionPolicy, objectID?: string) {
+    if (objectID) this.options.jobs.update(job.jobID, job.epoch, { roundReceipt: objectID })
     // The machine record is stored whole and never a delta donor: nothing to remember locally.
     if (job.kind === "environment") return this.markDone(job)
-    if (objectID && job.stagedPath && !(job.stagedPath.endsWith(".project") && (job.kind === "inputs" || job.kind === "reads"))) {
+    if (objectID && job.stagedPath && (stagedMetadata(job).roundInputsIndex || !(job.stagedPath.endsWith(".project") && (job.kind === "inputs" || job.kind === "reads")))) {
       const fullPath = job.stagedPath.replace(/\.(?:delta|project)$/, "")
       const supplemental = job.kind === "inputs" || job.kind === "reads"
       if (supplemental && policy.incrementalVersion === 1) {
@@ -943,7 +1068,7 @@ export class SnapshotCollector {
         // Once the object is ready, retries have only catalog pages to send. Persist this before
         // touching the local index or making a catalog request.
         if (!this.uploadActive(job) || !this.options.jobs.update(job.jobID, job.epoch, { state: "staged", captureID: null, parts: null,
-          stagedMeta: JSON.stringify({ ...stagedMetadata(job), contentIndex }) })) return
+          stagedMeta: JSON.stringify({ ...stagedMetadata(job), roundAttemptID: this.options.jobs.get(job.jobID)?.captureID, contentIndex }) })) return
         const current = this.options.jobs.get(job.jobID)
         if (!current || current.epoch !== job.epoch) return
         return this.publishContentIndex(current, contentIndex)
@@ -1020,7 +1145,9 @@ export class SnapshotCollector {
 
   private async markDone(job: SnapshotJob) {
     if (this.uploadActive(job) && this.options.jobs.update(job.jobID, job.epoch, { state: "done", attempts: 0, detail: null })) {
-      if (job.kind === "base") this.options.jobs.wakeBaseDependents(job.turnID)
+      if (job.kind === "base") {
+        this.options.jobs.wakeBaseDependents(job.turnID)
+      }
       if (job.recovery) this.options.historicalProgress?.()
       await this.removeStaged(job.stagedPath)
       await this.releaseSource(job)
@@ -1028,11 +1155,40 @@ export class SnapshotCollector {
     }
   }
 
+  private async restageRound(job: SnapshotJob, checkpoint: boolean) {
+    const current = this.options.jobs.get(job.jobID)
+    if (!current || current.epoch !== job.epoch) return
+    if (current.captureID) await this.options.transfer.abort(current.captureID).catch((error: unknown) => {
+      if (!(error instanceof SnapshotTransferError && [404, 409, 410].includes(error.status))) throw error
+    })
+    if (this.options.jobs.update(job.jobID, job.epoch, {
+      state: "pending", captureID: null, parts: null, stagedPath: null, stagedBytes: null, stagedSha256: null,
+      stagedMeta: checkpoint ? JSON.stringify({ forceFull: true }) : null,
+      ...(checkpoint && job.kind === "base" ? { linkedRound: 0 } : {}),
+      nextAttempt: this.now(),
+    }, current.state)) await this.removeStaged(current.stagedPath)
+  }
+
   private async transferFailed(job: SnapshotJob, error: SnapshotTransferError) {
+    if (error.code === "round_checkpoint_required") return this.restageRound(job, true)
+    if (error.code === "round_parent_unavailable") {
+      const parentID = stagedMetadata(job).roundParentID
+      const donor = this.options.jobs.donor(job)
+      const replaced = donor && parentID !== donor.captureID && parentID !== donor.roundReceipt && parentID !== stagedMetadata(donor).roundAttemptID
+      return this.restageRound(job, !replaced)
+    }
+    if (error.code === "round_parent_pending") {
+      // A previous upload can stay open for the cloud's whole abandon window. Stop waiting for it.
+      if (job.admittedAt <= this.options.jobs.roundLinkCutoff()) return this.restageRound(job, true)
+      this.options.jobs.update(job.jobID, job.epoch, { detail: error.code, nextAttempt: this.now() + POLICY_TTL_MS })
+      this.options.warn({ jobID: job.jobID, state: job.state, reason: error.code })
+      return
+    }
     if (error.code === "inventory_not_ready") {
       this.options.jobs.update(job.jobID, job.epoch, { inventorySha256: null })
       return this.retry(job, error)
     }
+    if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".project")) return this.restageRound(job, true)
     if (error.code === "dependency_unavailable" && job.stagedPath?.endsWith(".delta")) {
       const { transport, ...meta } = stagedMetadata(job)
       if (transport) {
@@ -1059,7 +1215,7 @@ export class SnapshotCollector {
     if (error.status === 403 && error.code === "collection_disabled") {
       this.policy = { value: { enabled: false }, at: this.now() }
       const current = this.options.jobs.get(job.jobID)
-      if (current?.epoch === job.epoch) this.cancel(current, "collection_disabled")
+      if (current?.epoch === job.epoch) await this.pause(current)
       return
     }
     if (error.status === 409 && (error.code === "base_skipped" || error.code === "capture_skipped")) {

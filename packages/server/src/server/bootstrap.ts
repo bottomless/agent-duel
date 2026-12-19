@@ -956,6 +956,8 @@ export async function createPaseoDaemon(
     "/api/arena-runtime",
     createArenaRuntimeRouter({
       logger: logger.child({ module: "arena-runtime-proxy" }),
+      snapshotDirectory: path.join(config.paseoHome, "arena", "research-snapshots"),
+      snapshotStorageEndpoint: process.env.RESEARCH_SNAPSHOT_S3_ENDPOINT,
       appVersion: daemonVersion,
     }),
   );

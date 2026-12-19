@@ -9,6 +9,7 @@ export interface HostedArenaCredentials {
   readonly mode: "hosted"
   readonly token: string
   readonly controlPlaneUrl: string
+  readonly researchDestination: string
   readonly researchPartition: string
   readonly researchAccountID: string
   readonly controlTokenHash: string
@@ -65,15 +66,18 @@ function parseHosted(value: Record<string, unknown>): HostedArenaCredentials {
       "token",
       "controlPlaneUrl",
       "controlTokenHash",
+      "researchDestination",
       "researchPartition",
       "researchAccountID",
     ])
   )
     throw new ArenaCredentialsError()
-  const { token, controlPlaneUrl, controlTokenHash, researchPartition, researchAccountID } = value
+  const { token, controlPlaneUrl, controlTokenHash, researchDestination, researchPartition, researchAccountID } = value
   if (
     typeof researchAccountID !== "string" ||
     !researchAccountID.trim() ||
+    typeof researchDestination !== "string" ||
+    !researchDestination.trim() ||
     typeof researchPartition !== "string" ||
     !researchPartition.trim() ||
     typeof token !== "string" ||
@@ -94,6 +98,7 @@ function parseHosted(value: Record<string, unknown>): HostedArenaCredentials {
   }
   return {
     mode: "hosted",
+    researchDestination,
     researchPartition,
     researchAccountID,
     token: token.trim(),

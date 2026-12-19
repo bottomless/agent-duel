@@ -7,6 +7,7 @@ export interface HostedArenaCredentials {
   readonly token: string;
   readonly controlPlaneUrl: string;
   readonly researchPartition: string;
+  readonly researchDestination?: string;
   readonly researchAccountID: string;
 }
 
@@ -141,6 +142,7 @@ export function issueArenaLaunchCredentials(
     credentials: {
       mode: "hosted",
       researchPartition: current.researchPartition,
+      researchDestination: current.controlPlaneUrl,
       researchAccountID: current.researchAccountID,
       token,
       controlPlaneUrl: `${daemonBaseUrl.replace(/\/$/, "")}/api/arena-runtime`,

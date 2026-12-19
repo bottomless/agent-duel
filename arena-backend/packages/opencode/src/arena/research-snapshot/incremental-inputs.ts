@@ -662,6 +662,7 @@ export async function makeInputsDelta(input: {
   /** The job's staged metadata: the diagnostics the full archive was recorded with. */
   readonly fullMeta: Record<string, unknown>
   readonly output: string
+  readonly donorScope?: SnapshotJob
   readonly candidates: readonly IncrementalCandidate[]
   readonly findContents?: (hashes: string[]) => Promise<{ matches: { sha256: string; candidate: IncrementalCandidate }[] }>
   readonly limits: EffectiveLimits
@@ -676,14 +677,14 @@ export async function makeInputsDelta(input: {
   if (!kind) return undefined
   try {
     await rm(input.output, { force: true })
-    const catalog = catalogOf(input)
+    const catalog = catalogOf(input.donorScope ? { ...input, job: input.donorScope } : input)
     const donors = await usableDonors(catalog, input.job, input.candidates)
     if (donors.length === 0 && !input.findContents) return undefined
     const scan = input.frozen ? input.frozen.scan : await scanOf(catalog, kind, input.fullPath)
     if (scan.contentBytes > MAX_LOGICAL_BYTES || !agrees(kind, scan, input.fullMeta)) return undefined
     const needed = await distinctContents(catalog.indexes, scan)
     const total = [...needed.values()].reduce((sum, size) => sum + size, 0)
-    if (total === 0) return undefined
+    if (total === 0 && !input.donorScope) return undefined
 
     const ranked: (Donor & { readonly covered: number })[] = []
     for (const donor of donors) {
@@ -720,6 +721,7 @@ export async function makeInputsDelta(input: {
       for (const [sha256, source] of claims) sources.set(sha256, { dependency, path: source })
       reusedBytes += gain
     }
+    if (input.donorScope && !chosen.length && donors[0]) chosen.push(donors[0])
     const dependencies = chosen.map(({ candidate, record }) => ({ id: candidate.id, kind: record.kind, sha256: candidate.sha256, depth: candidate.depth }))
     const policyDigest = input.fullMeta.policyDigest
     if (input.findContents && typeof policyDigest === "string" && SHA256_HEX.test(policyDigest)) {
@@ -923,6 +925,8 @@ export async function knownSupplementalObjects(input: { job: SnapshotJob; cacheD
 }
 
 export function supplementalEncoder(input: {
+  indexProject?: boolean | undefined
+  donorScope?: SnapshotJob
   job: SnapshotJob
   output: string
   cacheDirectory: string
@@ -932,8 +936,10 @@ export function supplementalEncoder(input: {
   hasContentCatalog?: boolean | undefined
   findContents: NonNullable<Parameters<typeof makeInputsDelta>[0]["findContents"]>
 }): SupplementalEncoder {
-  const catalog = catalogOf(input)
+  const catalog = catalogOf(input.donorScope ? { ...input, job: input.donorScope } : input)
   return {
+    requireDelta: !!input.donorScope,
+    ...(input.indexProject ? { indexProject: async (layout: SupplementalLayout) => (await indexLayout(catalog, layout).catch(() => undefined))?.sha256 } : {}),
     async delta(layout) {
       if (!input.candidates.length && input.hasContentCatalog === false) return
       let scan = await indexLayout(catalog, layout).catch(() => undefined)
@@ -1037,6 +1043,8 @@ async function readRecipeIndex(catalog: Catalog, job: SnapshotJob, key: string, 
 function uploadedPayload(job: SnapshotJob, fullPath: string) {
   const stored = job.stagedSha256 && SHA256_HEX.test(job.stagedSha256) ? job.stagedSha256 : null
   if (!job.stagedPath || !stored) return { stored: null, logical: null, lazy: false }
+  const linkedIndex = z.object({ roundInputsIndex: sha256Schema }).safeParse(parseStagedMetadata(job.stagedMeta))
+  if (linkedIndex.success) return { stored, logical: linkedIndex.data.roundInputsIndex, lazy: true }
   if (path.resolve(job.stagedPath) === path.resolve(fullPath)) return { stored, logical: stored, lazy: false }
   // A delta was uploaded; the job's metadata names the full archive it was made from.
   const meta = z

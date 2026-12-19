@@ -300,9 +300,14 @@ export class SnapshotTransfer {
     }))
   }
 
-  begin(input: Omit<CaptureIdentity, "kind"> & {
+  async begin(input: Omit<CaptureIdentity, "kind"> & {
     readonly kind: CaptureIdentity["kind"] | "inventory" | "sideInventory" | "readsInventory" | "inputsInventory" | "repoInventory"
+    readonly battleReceiptHash?: string
+    readonly previousBattle?: { accountID: string; turnID: string; receipt: string }
+    readonly roundParentID?: string
     readonly inventoryVersion?: 1
+    readonly lookupGitUnit?: true
+    readonly gitFrame?: string
     readonly projectUnit?: string
     readonly inventoryGeneration?: number
     readonly inventorySha256?: string
@@ -315,7 +320,7 @@ export class SnapshotTransfer {
     /** Sent with an empty patch, which has no object to upload and completes at once. */
     readonly verification?: { readonly applied: boolean; readonly resultTree: string }
   }) {
-    return this.call("begin", { ...input }, beginSchema)
+    return this.call("begin", input, beginSchema)
   }
 
   skip(input: CaptureIdentity & { readonly reason: string; readonly detail?: string; readonly diagnostics?: object }) {
@@ -370,6 +375,8 @@ export class SnapshotTransfer {
    * so the caller can persist progress.
    */
   async uploadParts(input: {
+    readonly finishWhenStored?: boolean
+    readonly verification?: { applied: boolean; resultTree: string }
     readonly captureID: string
     readonly file: string
     readonly bytes: number
@@ -380,6 +387,39 @@ export class SnapshotTransfer {
     readonly onPart: (parts: readonly UploadedPart[]) => void
     readonly signal?: AbortSignal
   }) {
+    if (input.finishWhenStored && new URL(this.options.url).pathname.endsWith("/api/arena-runtime")) {
+      const count = Math.max(1, Math.ceil(input.bytes / input.partBytes))
+      const received = new Set(input.done.map(part => part.partNumber))
+      const endpoint = this.options.url.replace(/\/$/, "") + "/snapshot-storage-transfer"
+      for (;;) {
+        const rate = input.background ? this.pacer.rate() : 0
+        const started = performance.now()
+        const response = await (this.options.fetch ?? fetch)(endpoint, {
+          method: "POST",
+          redirect: "error",
+          signal: input.signal,
+          headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
+          body: JSON.stringify({ captureID: input.captureID, file: input.file, verification: input.verification, rate }),
+        })
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null)
+          const code = z.object({ code: z.string().regex(/^[a-z][a-z_]{0,47}$/) }).safeParse(payload)
+          throw new SnapshotTransferError(response.status, code.success ? code.data.code : "storage_transfer_failed", "Daemon storage transfer did not finish")
+        }
+        const parts = z.array(partSchema).parse(await response.json())
+        let added = 0
+        for (const { partNumber } of parts) {
+          if (!received.has(partNumber)) {
+            added += Math.min(input.partBytes, input.bytes - (partNumber - 1) * input.partBytes)
+            received.add(partNumber)
+          }
+        }
+        this.pacer.observe(added, performance.now() - started, rate)
+        input.onPart(parts)
+        if (parts.length === count || input.yieldAfterPart?.()) return parts
+        if (!added) throw new SnapshotTransferError(502, "no_upload_progress", "Daemon did not acknowledge a part")
+      }
+    }
     const count = Math.max(1, Math.ceil(input.bytes / input.partBytes))
     const parts = new Map(input.done.map((part) => [part.partNumber, part]))
     const missing = Array.from({ length: count }, (_, index) => index + 1).filter((number) => !parts.has(number))

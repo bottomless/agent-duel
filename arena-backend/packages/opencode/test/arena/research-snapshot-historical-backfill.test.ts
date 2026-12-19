@@ -377,3 +377,34 @@ test("retries a cloud outage, reuses a ready base, and cancels reconstructed job
     await resumed.close()
   }
 })
+
+test("leaves a returning owner's battle to its linked round while that round waits", async () => {
+  await using project = await tmpdir()
+  await using data = await tmpdir()
+  const root = project.path
+  const f = await fixture(root)
+  const db = path.join(data.path, "db")
+  const local = await reopen(db)
+  const checked: string[] = []
+  try {
+    await local.chats.insertOne({ _id: "chat", userId: scope.accountID, repository: { projectID: "project", root } } as never)
+    // Another account ran the previous round, so this owner's next battle links to it.
+    await local.turns.insertOne({ _id: "bob-round", chatID: "chat", turnIndex: 0, accountId: "bob", state: "complete" } as never)
+    await local.turns.insertOne({ _id: "back", chatID: "chat", turnIndex: 1, accountId: scope.accountID, state: "creating",
+      frozenBaseSHA: f.commit, baseSnapshot: { tree: f.tree, permanentRef: "refs/battles/back/base" } } as never)
+    await local.turns.updateOne({ _id: "back" }, { $set: { state: "complete" } })
+    expect(local.snapshotJobs!.get("base:back")).toMatchObject({ state: "preparing_round_diff", linkedRound: 1 })
+    local.historicalWorklist!.seed()
+    const worker = new HistoricalBackfill({
+      worklist: local.historicalWorklist!, jobs: local.snapshotJobs!, directory: path.join(data.path, "snapshots"),
+      deniedPathsFor: async () => [],
+      transfer: { async backfillStatus({ turnID }) { checked.push(turnID); return { status: "eligible", captures: [] } } },
+    })
+    await worker.run(signal)
+    expect(checked).not.toContain("back")
+    expect(local.historicalWorklist!.get("back")).toMatchObject({ state: "waiting", reason: "collection_in_progress" })
+    expect(local.snapshotJobs!.forTurn("back").map((job) => job.kind)).toEqual(["base"])
+  } finally {
+    await local.close()
+  }
+})

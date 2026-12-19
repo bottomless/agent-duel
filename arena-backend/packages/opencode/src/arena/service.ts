@@ -270,6 +270,7 @@ import {
   snapshotInputs,
   store as runtimeStore,
 } from "./runtime"
+import { arenaCredentials } from "./credentials"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
 import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
@@ -8431,8 +8432,10 @@ export const layer: Layer.Layer<
         b: assignment(pair.b),
       }
       const now = new Date()
+      const session = arenaCredentials()
       const turn: TurnDocument = {
         _id: turnID,
+        ...(session?.mode === "hosted" ? { accountId: session.researchAccountID } : {}),
         chatID: chat._id,
         build,
         ...(admittedParticipantID ? { participantID: admittedParticipantID } : {}),
