@@ -813,10 +813,13 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
-  The live clock also leaves out a sleep of the machine that the renderer saw (the wall clock moved
-  further than the monotonic one); the settled duration does not, so the number can rise when the run ends.
-  Sleep detection only runs while a running battle's heading is mounted, and the sleeps it records are
-  kept in memory, so reloading the window loses them.
+  The live clock also leaves out a sleep of the machine; the settled duration does not, so the number
+  can rise when the run ends. The desktop's main process records each suspend and resume from
+  Electron's `powerMonitor` for as long as the app runs, so a reload or a sleep with no battle open
+  keeps them (`packages/desktop/src/system/sleeps.ts`). The renderer also checks whether the wall
+  clock moved further than the monotonic one, while a running battle's heading is mounted. That check
+  is the only one in the browser harness, and it misses every sleep on Windows, where Chromium's
+  monotonic clock counts the sleep too. A sleep both see counts once, as `powerMonitor` reported it.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that

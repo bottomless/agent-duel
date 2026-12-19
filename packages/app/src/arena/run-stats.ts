@@ -116,6 +116,22 @@ export function arenaSuspendGapMs(wallDeltaMs: number, monotonicDeltaMs: number)
   return gapMs >= ARENA_SUSPEND_MIN_MS ? gapMs : 0;
 }
 
+function overlapsAny(sleep: ArenaSleepInterval, others: readonly ArenaSleepInterval[]): boolean {
+  return others.some((other) => sleep.startMs < other.endMs && other.startMs < sleep.endMs);
+}
+
+/**
+ * The sleeps a running clock leaves out: every one the system reported, and every one the clock
+ * check detected that no reported sleep overlaps, so a sleep both saw counts once, as reported.
+ */
+export function mergeArenaSleeps(
+  reported: readonly ArenaSleepInterval[],
+  detected: readonly ArenaSleepInterval[],
+): readonly ArenaSleepInterval[] {
+  const unreported = detected.filter((sleep) => !overlapsAny(sleep, reported));
+  return [...reported, ...unreported];
+}
+
 /**
  * The time of the sleeps that the run's clock still counts: the part of each
  * sleep inside the run, up to `to`, that is not already covered by a wait for
