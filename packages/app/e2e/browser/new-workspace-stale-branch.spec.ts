@@ -187,6 +187,44 @@ test("follows an external branch switch before the project's first chat without 
   }
 });
 
+test("shows an external branch switch within seconds once the poll has backed off", async ({
+  page,
+}) => {
+  test.setTimeout(90_000);
+  const client = await connectNewWorkspaceDaemonClient();
+  const repo = await createTempGitRepo("head-watch-", { branches: ["feature", "main"] });
+  const project = await addProjectViaDaemon(client, repo.path);
+  let reads = 0;
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = ws.connectToServer();
+    ws.onMessage((message) => {
+      const request = JSON.parse(message.toString()).message;
+      if (request?.type === "checkout_status_request" && request.refreshGit) reads += 1;
+      server.send(message);
+    });
+    server.onMessage((message) => ws.send(message));
+  });
+  try {
+    await gotoAppShell(page);
+    await waitForSidebarHydration(page);
+    await openNewWorkspaceComposer(page, project);
+    await selectNewWorkspaceIsolation(page, "local");
+    const label = page.getByTestId("new-workspace-ref-picker-trigger");
+    await expect(label).toContainText("main");
+    // Unchanged reads move the poll to 30 s apart (2, 6, 14 and 30 s), so the next one is about
+    // 25 s away. A fixed 2 s poll would read about 17 times here. The page gets no focus event.
+    const readsBeforeIdle = reads;
+    await page.waitForTimeout(35_000);
+    expect(reads - readsBeforeIdle).toBeLessThanOrEqual(5);
+    switchRepoBranchOutsideApp(repo.path, "feature");
+    await expect(label).toContainText("feature", { timeout: 3_000 });
+  } finally {
+    await client.removeProject(project.projectId);
+    await client.close();
+    await repo.cleanup();
+  }
+});
+
 test("reuses a branch created in Local mode after an external switch", async ({ page }) => {
   const client = await connectNewWorkspaceDaemonClient();
   const repo = await createTempGitRepo("created-branch-", { branches: ["main"] });

@@ -119,6 +119,31 @@ describe("feedback context", () => {
     });
   });
 
+  it("uploads a message's images within the row budget, since the upload carries them inline", async () => {
+    const rows: AgentTimelineRow[] = [
+      {
+        ...userMessage,
+        item: limitAgentTimelineItemContent({
+          type: "user_message",
+          text: "bug",
+          messageId: "message-1",
+          images: [{ mimeType: "image/png", data: "A".repeat(1024 * 1024) }],
+        }),
+      },
+    ];
+    const capture = createFeedbackContextCapture({
+      agents: { getAgent: () => agent("workspace-1"), getTimelineRows: async () => rows },
+      storage: { get: async () => ({ workspaceId: "workspace-1" }) },
+      loadAgent: async () => agent("workspace-1"),
+      git: notGit,
+    });
+
+    const context = await capture.capture(feedback);
+    expect(context.timeline).toEqual([
+      { ...userMessage, item: { type: "user_message", text: "bug", messageId: "message-1" } },
+    ]);
+  });
+
   it("captures the canonical timeline and a fresh git status", async () => {
     const capture = createFeedbackContextCapture({
       agents: {

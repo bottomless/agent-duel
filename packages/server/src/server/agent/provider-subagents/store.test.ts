@@ -84,6 +84,27 @@ describe("ProviderSubagentStore", () => {
     });
   });
 
+  test("keeps a child's message images within the row budget, since its pages carry them inline", () => {
+    const subagents = new ProviderSubagentStore();
+    subagents.apply("parent-a", "opencode", {
+      type: "timeline",
+      id: "child-1",
+      item: {
+        type: "user_message",
+        text: "What is in this screenshot?",
+        messageId: "child-message",
+        images: [{ mimeType: "image/png", data: "A".repeat(1024 * 1024) }],
+      },
+    });
+
+    const [row] = subagents.fetchTimeline("parent-a", "child-1").rows;
+    expect(row?.item).toEqual({
+      type: "user_message",
+      text: "What is in this screenshot?",
+      messageId: "child-message",
+    });
+  });
+
   test("pages provider history on projected item boundaries", () => {
     const subagents = new ProviderSubagentStore();
     for (let index = 0; index < 101; index += 1) {

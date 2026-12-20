@@ -813,10 +813,13 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
-  The live clock also leaves out a sleep of the machine that the renderer saw (the wall clock moved
-  further than the monotonic one); the settled duration does not, so the number can rise when the run ends.
-  Sleep detection only runs while a running battle's heading is mounted, and the sleeps it records are
-  kept in memory, so reloading the window loses them.
+  The live clock also leaves out a sleep of the machine; the settled duration does not, so the number
+  can rise when the run ends. The desktop's main process records each suspend and resume from
+  Electron's `powerMonitor` for as long as the app runs, so a reload or a sleep with no battle open
+  keeps them (`packages/desktop/src/system/sleeps.ts`). The renderer also checks whether the wall
+  clock moved further than the monotonic one, while a running battle's heading is mounted. That check
+  is the only one in the browser harness, and it misses every sleep on Windows, where Chromium's
+  monotonic clock counts the sleep too. A sleep both see counts once, as `powerMonitor` reported it.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
@@ -2660,14 +2663,17 @@ the contestant's own model requests count toward either budget; title and compac
 neither count nor end a recovery. Both counters live in memory and reset after an engine restart;
 continuing an interrupted battle still requires Retry.
 
-The chunk deadline is Core's, inside `AISDK.providerFetch`. It moves on every parsed SSE event, so
-chunks that carry only OpenRouter `reasoning_details` keep a long thought alive, and keep-alive
-comments do not, so a stalled model still times out. The engine plugin wraps the Arena fetch with
-`providerFetch` (`engine-runtime/plugin.ts`). Assigning the Arena fetch to the SDK options directly
-drops every timeout, and a stalled stream then waits forever. The header deadline and the budget
-are ours (`engine-runtime/idle.ts`), and Core's header timeout stays off for contestants so Arena
-owns that deadline and its recovery budget. Core's own header deadline reports `Response headers
-timed out` through HTTP hooks too. When the runtime abandons a request, the daemon's Arena proxy aborts its control-plane
+Both deadlines are ours (`headerDeadline` and `streamDeadline` in `engine-runtime/idle.ts`). The chunk
+deadline moves on every parsed SSE event, so chunks that carry only OpenRouter `reasoning_details` keep
+a long thought alive, and keep-alive comments do not, so a stalled model still times out. Since
+OpenCode 2.6 an SDK request goes out through the AI package's executor: the HTTP hooks, then the
+provider's transport. The engine plugin registers Arena's transport for its provider
+(`AISDK.registerTransport`, a vendor patch, since provider settings must stay JSON): the deadlines
+around the credential-bearing proxy, so the proxy's telemetry sees which deadline aborted a request.
+The executor's own deadlines are off for Arena, since its chunk deadline moves on any bytes, comments
+included. The budget count wraps the SDK's fetch instead (`idleBudgetFetch`), above the executor: an
+exhausted budget then fails with its own message, which the executor would otherwise report as a lost
+connection. When the runtime abandons a request, the daemon's Arena proxy aborts its control-plane
 request too; otherwise the hosted function keeps streaming, and billing, until its own time limit.
 
 The control plane owns model-specific compaction limits (`arena-service/src/openrouter.ts`), since

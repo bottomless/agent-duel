@@ -494,6 +494,8 @@ export const ja: TranslationResources = {
       "このワークスペースの{{operation}}が完了または中止されると、Arenaは勝者の変更を適用します。",
     discardWinningTitle: "勝者の変更を破棄しますか？",
     discardWinningHelp: "このバトルの勝者の作業を破棄します。ワークスペースはそのままです。",
+    discardWinningPartialHelp:
+      "ワークスペースを適用前の状態に戻してから、このバトルの勝者の作業を破棄します。",
     discardBattleTitle: "このバトルを破棄しますか？",
     discardBattleHelp:
       "このターンの両エージェントの作業を破棄します。すでに選択が確定している場合は、その結果をプロジェクトに適用します。",
@@ -2570,6 +2572,9 @@ export const ja: TranslationResources = {
     },
     errors: {
       failed: "エージェントの巻き戻しに失敗しました",
+      composerHasDraft: "先に入力欄のメッセージを送信するか消去してから、巻き戻してください。",
+      composerTookDraft:
+        "巻き戻しましたが、入力欄に下書きが入ったため、メッセージは戻されませんでした。",
     },
   },
   diffViewer: {

@@ -714,3 +714,12 @@ export function signInAs(account: string) {
     },
   }
 }
+
+/**
+ * The decision revision the app sends with a vote: the one the public turn shows. A reply or
+ * Retry raises it, so a vote after either without it is refused as a stale screen's.
+ */
+export async function shownRevision(turnID: string, headers: Record<string, string>) {
+  const shown = await json<PublicSnapshot>(await arenaRequest(`/arena/turns/${turnID}`, { headers }))
+  return shown.turn?.decisionRevision ?? 0
+}

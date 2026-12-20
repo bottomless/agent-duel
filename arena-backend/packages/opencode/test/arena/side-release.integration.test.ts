@@ -8,7 +8,15 @@ import path from "node:path"
 import { Global } from "@opencode/util/global"
 import { setStoreForTest } from "@/arena/runtime"
 import type { Store } from "@/arena/mongo"
-import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
+import {
+  arenaRequest,
+  installOpenRouterStub,
+  json,
+  memoryStore,
+  type PublicSnapshot,
+  shownRevision,
+  waitForTurn,
+} from "./harness"
 
 const headers = (directory: string) => ({ "content-type": "application/json", "x-opencode-directory": directory })
 const SERVER = path.join(import.meta.dir, "../fixture/mcp-lifecycle-stdio.ts")
@@ -147,11 +155,12 @@ test.skipIf(process.platform === "win32")(
       expect(await ended(second)).toBe(true)
       expect(devServers.map(alive)).toEqual([true, true])
 
+      const revision = await shownRevision(turnID, headers(root))
       await json(
         await arenaRequest(`/arena/turns/${turnID}/vote`, {
           method: "POST",
           headers: headers(root),
-          body: JSON.stringify({ vote: "a" }),
+          body: JSON.stringify({ vote: "a", context: { revision, early: false } }),
         }),
       )
       await waitForTurn(memory.store, turnID, "complete")

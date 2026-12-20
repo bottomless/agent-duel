@@ -484,6 +484,8 @@ export const ar: TranslationResources = {
     discardWinningTitle: "هل تتجاهل التغييرات الفائزة؟",
     discardWinningHelp:
       "سيؤدي هذا إلى تجاهل عمل الوكيل الفائز من هذه المعركة. تبقى مساحة عملك كما هي.",
+    discardWinningPartialHelp:
+      "سيؤدي هذا إلى إعادة مساحة عملك إلى ما كانت عليه قبل التطبيق، ثم تجاهل عمل الوكيل الفائز من هذه المعركة.",
     discardBattleTitle: "هل تتجاهل هذه المعركة؟",
     discardBattleHelp:
       "سيُهمل عمل كلا الوكيلين في هذه الجولة. إذا سبق قبول اختيار، فستُطبّق نتيجته على مشروعك.",
@@ -2527,6 +2529,8 @@ export const ar: TranslationResources = {
     },
     errors: {
       failed: "فشل في إرجاع الوكيل",
+      composerHasDraft: "أرسل الرسالة الموجودة في محرر الرسالة أو امسحها أولاً، ثم أعد الترجيع.",
+      composerTookDraft: "تم الترجيع، لكن محرر الرسالة فيه مسودة الآن، لذا لم تُعَد الرسالة إليه.",
     },
   },
   diffViewer: {

@@ -468,6 +468,8 @@ export const zhCN: TranslationResources = {
     busyHelp: "此工作区中的 {{operation}} 完成或中止后，Arena 将应用获胜更改。",
     discardWinningTitle: "放弃获胜更改？",
     discardWinningHelp: "这将放弃本场对战获胜智能体的工作。你的工作区保持不变。",
+    discardWinningPartialHelp:
+      "这会先将你的工作区恢复到应用前的状态，然后放弃本场对战获胜智能体的工作。",
     discardBattleTitle: "放弃本场对战？",
     discardBattleHelp: "放弃本轮两个智能体的工作。如果之前的选择已被接受，该结果将应用到项目中。",
     retryDiscard: "对战已放弃。请重试以完成清理。",
@@ -2486,6 +2488,8 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       failed: "回退 agent 失败",
+      composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
+      composerTookDraft: "已回退，但输入框中已有草稿，因此未放回该消息。",
     },
   },
   diffViewer: {

@@ -18,6 +18,8 @@ export interface Sources {
   readonly system?: { readonly path: AbsolutePath; readonly present: boolean }
   /** macOS MDM managed preferences plist (`ai.opencode.managed`), when one is deployed. */
   readonly preferences?: AbsolutePath
+  /** Read the Windows Group Policy registry key (`HKLM\SOFTWARE\Policies\opencode`). */
+  readonly registry?: boolean
   readonly global?: AbsolutePath
   readonly explicit?: AbsolutePath
   readonly direct: readonly AbsolutePath[]
@@ -102,6 +104,9 @@ export function stripPreferenceMetadata(json: string) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return json
   return JSON.stringify(Object.fromEntries(Object.entries(parsed).filter(([key]) => !preferenceMetadata.has(key))))
 }
+
+/** Windows Group Policy key whose `Config` string value holds managed config; only administrators can write HKLM. */
+export const registryKey = "HKLM\\SOFTWARE\\Policies\\opencode"
 
 /** The project's personal config dir under the global config dir, layered above the repo's own `.opencode` dirs. */
 export const overlay = Effect.fn("ConfigDiscovery.overlay")(function* (options?: Options) {
@@ -222,15 +227,18 @@ export const discover = Effect.fn("ConfigDiscovery.discover")(function* (options
   const visible = visibleEntries.map((entry) => entry.item)
 
   const userConfig = globalEnabled && options?.userConfig !== false
-  // A custom system directory replaces platform discovery, so it also skips host MDM preferences.
+  // A custom system directory replaces platform discovery, so it also skips host MDM preferences and Group Policy.
+  // Agent Duel vendor patch: so does `userConfig: false`; both are the machine's own config.
+  const platformManaged = userConfig && (options?.system ?? true) === true
   const preferences =
-    userConfig && (options?.system ?? true) === true && process.platform === "darwin"
+    platformManaged && process.platform === "darwin"
       ? (yield* Effect.filter(preferencePaths(ConfigHost.userName()), fs.isFile)).at(0)
       : undefined
 
   return {
     system: userConfig && system ? { path: system, present: yield* fs.isDir(system) } : undefined,
     preferences,
+    registry: platformManaged && process.platform === "win32",
     global: userConfig ? globalDirectory : undefined,
     explicit: options?.file ? AbsolutePath.make(path.resolve(options.file)) : undefined,
     direct: visible.filter((item) => ![".agents", ".claude", ".opencode"].includes(path.basename(item))).toReversed(),

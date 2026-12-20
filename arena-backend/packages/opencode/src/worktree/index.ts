@@ -253,13 +253,42 @@ function failedRemoves(...chunks: string[]) {
  * installs while its edits to the tracked ones still count, and the vote would apply half an
  * install.
  *
+ * A name whose files the checkout's own rules ignore while its folder stays unignored is left
+ * out too (`DEPENDENCY_PROBES`). Those rules already keep what a contestant puts there out of its
+ * result, and excluding the folder changes how the contestant lists its ignored content: a
+ * project that ignores `*.pyc` and not `__pycache__/` lists each cache file as an ignored root and
+ * the folder as none, the exclude made the folder one root, and the copy check failed every
+ * battle in that project.
+ *
  * Only names that are never source: `vendor`, `target`, `build` and `deps` are dependency or
  * build folders in some ecosystems and real code in others, and a contestant's new code there
  * would silently drop out of its result.
  */
 const DEPENDENCY_FOLDERS = ["node_modules", ".venv", "__pycache__"]
 
-/** `held` is the dependency folder names the frozen base holds, which stay visible. */
+/** A file a folder of each `DEPENDENCY_FOLDERS` name holds. */
+const DEPENDENCY_FILES: Readonly<Record<string, string>> = {
+  node_modules: "probe/index.js",
+  ".venv": "pyvenv.cfg",
+  __pycache__: "probe.cpython-314.pyc",
+}
+
+/**
+ * Each `DEPENDENCY_FOLDERS` name at the root and below it, with that file in it. The checkout's
+ * rules are asked about the folder as the copy asks git about a folder it lists.
+ */
+const DEPENDENCY_PROBES = DEPENDENCY_FOLDERS.flatMap((name) =>
+  ["", "agent-duel-probe/"].map((parent) => ({
+    name,
+    folder: `${parent}${name}/`,
+    file: `${parent}${name}/${DEPENDENCY_FILES[name]}`,
+  })),
+)
+
+/**
+ * `held` is the dependency folder names left out: the ones the frozen base holds, which stay
+ * visible, and the ones whose files the checkout's rules ignore while the folder stays unignored.
+ */
 function withDependencyExcludes(excludes: string, held: ReadonlySet<string>) {
   const folders = DEPENDENCY_FOLDERS.filter((name) => !held.has(name))
   if (folders.length === 0) return excludes
@@ -542,7 +571,8 @@ export const layer: Layer.Layer<
     })
 
     /**
-     * The `DEPENDENCY_FOLDERS` names `tree` holds as a directory at any depth. Read from the
+     * The `DEPENDENCY_FOLDERS` names `tree` holds as a directory at any depth, and those whose
+     * probe file the checkout's rules ignore and probe folder they do not. Read from the
      * checkout, which wrote the frozen tree. Compared without case: a checkout that ignores case
      * matches `node_modules/` against `Node_Modules` too, and keeping a name is always safe.
      */
@@ -559,6 +589,17 @@ export const layer: Layer.Layer<
       for (const directory of listed.text.split("\0")) {
         const name = directory.slice(directory.lastIndexOf("/") + 1).toLowerCase()
         if (DEPENDENCY_FOLDERS.includes(name)) held.add(name)
+      }
+      // One call per name: git refuses every path of a call when one lies beyond a symbolic link,
+      // as in a checkout whose `.venv` links elsewhere. Exit 1 is that none is ignored. Should git
+      // fail, that name's exclude stays as it was.
+      for (const name of DEPENDENCY_FOLDERS) {
+        const probes = DEPENDENCY_PROBES.filter((probe) => probe.name === name)
+        const paths = probes.flatMap((probe) => [probe.folder, probe.file])
+        const probed = yield* git(["check-ignore", "--", ...paths], { cwd: checkout })
+        if (probed.code !== 0) continue
+        const ignored = new Set(probed.text.split(/\r?\n/))
+        if (probes.some((probe) => ignored.has(probe.file) && !ignored.has(probe.folder))) held.add(name)
       }
       return held
     })
