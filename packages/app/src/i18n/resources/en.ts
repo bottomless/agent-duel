@@ -105,8 +105,10 @@ export const en = {
     promptAttachments: "This prompt had attachments. Send it again from the composer with them.",
     couldntStart: "Battle couldn't start",
     checkingTerms: "Checking for updated terms...",
-    termsAutoSend: "The updated terms didn't load. We'll send your message once you accept them.",
-    termsManualSend: "The updated terms didn't load. Accept them, then send your message again.",
+    termsAutoSend:
+      "You need to accept our updated terms first, but they didn’t load. Try again. We’ll send your message once you accept them.",
+    termsManualSend:
+      "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
     diskFullDuringSetup:
       "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",

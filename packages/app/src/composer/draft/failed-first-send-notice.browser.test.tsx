@@ -115,14 +115,19 @@ function renderTermsFailure() {
   return { draftKey, session, refusal };
 }
 
+const automaticSendMessage =
+  "You need to accept our updated terms first, but they didn’t load. Try again. We’ll send your message once you accept them.";
+
 it("explains automatic sending only until the user edits the message", () => {
   const { draftKey } = renderTermsFailure();
-  expect(container.textContent).toContain("We'll send your message once you accept them.");
+  expect(container.textContent).toContain(automaticSendMessage);
   expect(container.textContent).not.toContain("Your draft is saved");
   act(() => useDraftStore.getState().editDraftText({ draftKey, text: "Run lint" }));
-  expect(container.textContent).toContain("Accept them, then send your message again.");
-  expect(container.textContent).not.toContain("We'll send your message");
-  expect(container.textContent).toContain("Try again");
+  expect(container.textContent).toContain(
+    "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
+  );
+  expect(container.textContent).not.toContain("We’ll send your message");
+  expect(container.querySelector('[role="button"]')?.textContent).toBe("Try again");
 });
 
 it("keeps the terms error visible and retries the check once without sending", () => {
@@ -130,9 +135,7 @@ it("keeps the terms error visible and retries the check once without sending", (
   const alert = container.querySelector('[role="alert"]');
   if (!alert) throw new Error("Missing terms error");
   expect(alert.textContent).toContain("Battle couldn't start");
-  expect(alert.textContent).toContain(
-    "The updated terms didn't load. We'll send your message once you accept them.",
-  );
+  expect(alert.textContent).toContain(automaticSendMessage);
   expect(alert.querySelector('[aria-label="Dismiss"]')).toBeNull();
   const retry = alert.querySelector<HTMLElement>('[role="button"]');
   if (!retry) throw new Error("Missing retry action");
@@ -147,7 +150,7 @@ it("keeps the terms error visible and retries the check once without sending", (
   act(() => {
     useAccountSessionStore.setState({ checkStatus: "failed" });
   });
-  expect(alert.textContent).toContain("The updated terms didn't load.");
+  expect(alert.textContent).toContain(automaticSendMessage);
   act(() => retry.click());
   expect(useAccountSessionStore.getState().checkRequest).toBe(session.checkRequest + 2);
 });

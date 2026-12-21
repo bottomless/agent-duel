@@ -115,9 +115,9 @@ export const ptBR: TranslationResources = {
     couldntStart: "Não foi possível iniciar a batalha",
     checkingTerms: "Verificando os termos atualizados...",
     termsAutoSend:
-      "Não foi possível carregar os termos atualizados. Enviaremos sua mensagem assim que você os aceitar.",
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente. Enviaremos sua mensagem assim que você os aceitar.",
     termsManualSend:
-      "Não foi possível carregar os termos atualizados. Aceite os termos e envie sua mensagem novamente.",
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente, aceite os termos e envie sua mensagem.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:

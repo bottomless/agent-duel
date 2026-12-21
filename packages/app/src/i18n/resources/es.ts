@@ -116,9 +116,9 @@ export const es: TranslationResources = {
     couldntStart: "No se pudo iniciar la batalla",
     checkingTerms: "Comprobando los términos actualizados...",
     termsAutoSend:
-      "No se han podido cargar los términos actualizados. Enviaremos tu mensaje cuando los aceptes.",
+      "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo. Enviaremos tu mensaje en cuanto los aceptes.",
     termsManualSend:
-      "No se han podido cargar los términos actualizados. Acéptalos y vuelve a enviar tu mensaje.",
+      "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo, acéptalos y luego envía tu mensaje.",
     diskFullDuringSetup:
       "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",

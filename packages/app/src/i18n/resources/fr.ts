@@ -117,9 +117,9 @@ export const fr: TranslationResources = {
     couldntStart: "Impossible de lancer la bataille",
     checkingTerms: "Vérification des conditions mises à jour...",
     termsAutoSend:
-      "Impossible de charger les conditions mises à jour. Nous enverrons votre message dès que vous les aurez acceptées.",
+      "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez. Nous enverrons votre message dès que vous les aurez acceptées.",
     termsManualSend:
-      "Impossible de charger les conditions mises à jour. Acceptez-les, puis renvoyez votre message.",
+      "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez, acceptez-les, puis envoyez votre message.",
     diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
