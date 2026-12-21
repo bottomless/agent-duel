@@ -133,6 +133,29 @@ export class ResearchQueue {
     }
   }
 
+  /**
+   * The battle of a deleted record, from its ID: a turn, a run, or an ID such as `<turnID>|…` or
+   * `<runID>|…`. A deletion keeps no battle tag: only the owner's session sends it.
+   */
+  private deletedBattleOf(collection: string, id: string): string | undefined {
+    const turn = (turnID: string) =>
+      this.database.query("SELECT 1 FROM arena_documents WHERE collection = 'turns' AND id = ?").get(turnID) ? turnID : undefined
+    const runTurn = (runID: string) =>
+      text(
+        this.database
+          .query<{ turnID: unknown }, [string]>(
+            "SELECT json_extract(document, '$.turnID') AS turnID FROM arena_documents WHERE collection = 'runs' AND id = ?",
+          )
+          .get(runID)?.turnID,
+      )
+    if (collection === "turns") return turn(id)
+    if (collection === "runs") return runTurn(id)
+    const separator = id.lastIndexOf("|")
+    if (separator <= 0) return undefined
+    const prefix = id.slice(0, separator)
+    return turn(prefix) ?? runTurn(prefix)
+  }
+
   /** Projects every waiting mutation, so their records show which battle they belong to. */
   prepareAll() {
     this.prepare(Number.MAX_SAFE_INTEGER)
@@ -171,7 +194,9 @@ export class ResearchQueue {
    */
   private ownerPartition(mutation: ResearchMutation): string | undefined {
     try {
-      const battle = this.battleOf(mutation as z.infer<typeof mutationSchema>)
+      const battle = mutation.document
+        ? this.battleOf(mutation as z.infer<typeof mutationSchema>)
+        : this.deletedBattleOf(mutation.collection, mutation.id)
       if (!battle) return undefined
       const owner = text(
         this.database

@@ -115,11 +115,28 @@ describe("battle uploads", () => {
     signedIn.enqueue({ collection: "chats", id: "chat-1", revision: 7, document: { title: "renamed" } })
     signedIn.enqueue({ collection: "turns", id: "turn-2", revision: 8, document: { chatID: "chat-2" } })
     signedIn.enqueue({ collection: "turns", id: "turn-1", revision: 9, document: null })
+    signedIn.enqueue({ collection: "artifacts", id: "turn-1|warm-1-copy-manifest", revision: 10, document: null })
+    signedIn.enqueue({ collection: "sessionArchives", id: "run-a|archive", revision: 11, document: null })
+    signedIn.enqueue({ collection: "artifacts", id: "turn-2|warm-1-copy-manifest", revision: 12, document: null })
     const placed = database
       .query<{ partition: string; json: string }, []>("SELECT partition, json FROM arena_research_mutations ORDER BY sequence")
       .all()
       .map((row) => [row.partition, JSON.parse(row.json).revision])
-    expect(placed).toEqual([["partition-a", 5], ["partition-a", 6], ["partition-a", 7], ["partition-b", 8], ["partition-b", 9]])
+    // Deletions go to the owner too, untagged: only the owner's session sends them.
+    expect(placed).toEqual([
+      ["partition-a", 5], ["partition-a", 6], ["partition-a", 7], ["partition-b", 8],
+      ["partition-a", 9], ["partition-a", 10], ["partition-a", 11], ["partition-b", 12],
+    ])
+    new ResearchQueue(database, "partition-a").prepareAll()
+    const deletions = database
+      .query<{ record: string; turn: string | null }, []>(
+        "SELECT record_id AS record, turn_id AS turn FROM arena_research_queue WHERE partition = 'partition-a' AND json LIKE '%\"document\":null%' ORDER BY sequence",
+      )
+      .all()
+    expect(deletions).toEqual([
+      { record: "turn-1", turn: null },
+      { record: "turn-1|warm-1-copy-manifest", turn: null },
+    ])
   })
 
   test("a signed-out account's jobs run only for battles with a live key, and a refused key fails nothing", async () => {
