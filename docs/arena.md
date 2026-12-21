@@ -2103,10 +2103,10 @@ actually verified. Use one utility request; increase evidence quality before add
   (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
   cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
   watchdog's two minutes while the app offered only Discard. Stop bounds cancellation and lets
-  each side's result save run to completion. Saving can take minutes on a slow drive. The watchdog
-  waits for the save, and Discard remains available. Recovery also gives saves time to finish.
-  A side that finished on its own before Stop resumes its interrupted save in the turn's own work,
-  so startup can finish while the battle stays in `interrupted_recovery` with Discard available.
+  each side's result save run to completion. Saving can take minutes on a slow drive. Once the
+  watchdog is due and both prompts have stopped, it offers the existing Choose action for a saved
+  side while the other side keeps saving. Choosing or discarding interrupts the outstanding save.
+  Startup resumes unfinished saves in the background so another chat can open while Git waits.
   Keep the existing bounds on recovery probes and worktree cleanup. If opening a folder times out,
   leave its Git discovery running. A timed-out read that records the folder as outside a repository
   would leave it in that state until the engine restarts. Keeping a side

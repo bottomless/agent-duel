@@ -510,11 +510,6 @@ const CallChat = Context.Reference<ChatTarget | undefined>("@opencode/Arena/Call
   defaultValue: () => undefined,
 })
 
-/** Saving a side can take minutes on a slow drive. Canceling its prompt has a separate deadline. */
-const SavingSideResult = Context.Reference<boolean>("@opencode/Arena/SavingSideResult", {
-  defaultValue: () => false,
-})
-
 /**
  * The work one battle fiber does for its turn. The stop watchdog and a Discard from a stuck stop
  * interrupt that fiber and wait only briefly for it, since it can be wedged where an interrupt does
@@ -523,7 +518,7 @@ const SavingSideResult = Context.Reference<boolean>("@opencode/Arena/SavingSideR
  * what recovery wrote. `stopped` completes as soon as Stop claims the turn, so Git the fiber is
  * already running then picks up the limit mid-step where it has a deadline.
  */
-type TurnWork = { abandoned: boolean; readonly stopped: Deferred.Deferred<void> }
+type TurnWork = { abandoned: boolean; interrupting: boolean; readonly stopped: Deferred.Deferred<void> }
 const TurnWork = Context.Reference<TurnWork | undefined>("@opencode/Arena/TurnWork", {
   defaultValue: () => undefined,
 })
@@ -1883,7 +1878,7 @@ export const layer: Layer.Layer<
      */
     const forkTurnWork = <A, E, R>(turnID: string, effect: Effect.Effect<A, E, R>) =>
       Effect.suspend(() => {
-        const work: TurnWork = { abandoned: false, stopped: Deferred.makeUnsafe<void>() }
+        const work: TurnWork = { abandoned: false, interrupting: false, stopped: Deferred.makeUnsafe<void>() }
         return effect.pipe(
           Effect.provideService(TurnWork, work),
           unlimitGit,
@@ -1897,10 +1892,13 @@ export const layer: Layer.Layer<
           Deferred.doneUnsafe(work.stopped, Effect.void)
         }
       })
-    const interruptTurnFibers = Effect.fnUntraced(function* (store: Store, turnID: string) {
+    const interruptTurnFibers = Effect.fnUntraced(function* (store: Store, turnID: string, protectSaves = false) {
       const own = yield* Effect.service(TurnWork)
+      if (protectSaves && sideResultSaves.has(turnID)) return false
       const fibers = [...(activeTurnFibers.get(turnID) ?? [])]
-      if (fibers.length === 0) return
+      if (fibers.length === 0) return true
+      // A save cannot enter between the watchdog's check and the interrupt reaching its fiber.
+      for (const [, work] of fibers) work.interrupting = true
       // Request interrupt on every active fiber for this turn, waiting briefly for interruptible
       // fibers to unwind without blocking forever if one is wedged in an uninterruptible promise.
       const interrupt = Effect.forEach(
@@ -1923,6 +1921,7 @@ export const layer: Layer.Layer<
       for (const [fiber, work] of fibers) {
         if (work !== own && remaining?.has(fiber)) work.abandoned = true
       }
+      return true
     })
     // Per-turn watchdog timers started on `Arena.stop`, and a per-turn lock that keeps the
     // watchdog's interrupted recovery from racing a manual Discard from stuck `stopping`.
@@ -1941,17 +1940,20 @@ export const layer: Layer.Layer<
     // Track saves so the stop watchdog does not interrupt Git while saving a result.
     const sideResultSaves = new Map<string, number>()
     const savingSideResult = <A, E, R>(turnID: string, effect: Effect.Effect<A, E, R>) =>
-      Effect.suspend(() => {
-        sideResultSaves.set(turnID, (sideResultSaves.get(turnID) ?? 0) + 1)
-        return effect.pipe(Effect.provideService(SavingSideResult, true))
-      }).pipe(
-        Effect.ensuring(
+      Effect.acquireUseRelease(
+        Effect.map(Effect.service(TurnWork), (work) => {
+          if (work?.interrupting) return false
+          sideResultSaves.set(turnID, (sideResultSaves.get(turnID) ?? 0) + 1)
+          return true
+        }),
+        (registered) => (registered ? effect : Effect.interrupt),
+        (registered) =>
           Effect.sync(() => {
+            if (!registered) return
             const held = (sideResultSaves.get(turnID) ?? 1) - 1
             if (held > 0) sideResultSaves.set(turnID, held)
             else sideResultSaves.delete(turnID)
           }),
-        ),
       )
     const trustedWarmPairs = new WeakMap<Store, Set<string>>()
     // Pairs trusted again from their seal after a restart. Their forks were localized against a
@@ -2100,15 +2102,12 @@ export const layer: Layer.Layer<
       const configured = Number(process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS)
       return Number.isFinite(configured) && configured > 0 ? configured : 45_000
     }
-    // Bound the whole step, including retries and time spent waiting for repository locks, where
-    // the fiber is `GitLimited` or its turn is stopped while the step runs, unless the step saves
-    // a side's result. Interrupting the Effect releases the Git subprocess before recovery or
-    // cleanup proceeds.
+    // Bound Stop operations, recovery probes, and cleanup that use this deadline. The snapshot
+    // and ref import run separately so slow Git cannot lose a contestant result.
     const gitDeadline =
       (step: string) =>
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         Effect.gen(function* () {
-          if (yield* Effect.service(SavingSideResult)) return yield* effect
           const limited = yield* Effect.service(GitLimited)
           const work = yield* Effect.service(TurnWork)
           if (limited) {
@@ -7661,6 +7660,7 @@ export const layer: Layer.Layer<
               ),
             )
           }
+          if (current?.state === "awaiting_stop_resolution" || current?.resolution) return
           // A stopped battle has no summary to fail.
           if (current?.comparisonState !== "skipped") {
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
@@ -11823,6 +11823,28 @@ export const layer: Layer.Layer<
       )
     })
 
+    const abandonStoppedSaves = Effect.fnUntraced(function* (store: Store, turn: TurnDocument) {
+      if (!turn.transitionTimestamps.stopping) return
+      const runs = yield* promise(() => store.runsForTurn(turn._id))
+      if (runs.every((run) => run.finalizedAt)) return
+      yield* cancelStopWatchdog(turn._id)
+      yield* interruptTurnFibers(store, turn._id)
+      yield* settleAbandonedRuns(store, turn, "stopped", "Arena stopped saving after the battle was decided")
+      const remaining = yield* promise(() => store.runsForTurn(turn._id))
+      yield* Effect.forEach(
+        remaining.filter((run) => !run.finalizedAt),
+        (run) =>
+          Effect.gen(function* () {
+            const at = new Date()
+            yield* promise(() =>
+              store.updateRun(run._id, { applicability: "blocked", selectable: false, finalizedAt: at }),
+            )
+            yield* promise(() => store.markRunFinalized({ turnID: turn._id, side: run.side, selectable: false, at }))
+          }),
+        { discard: true },
+      )
+    })
+
     const cleanup = Effect.fn("Arena.cleanup")(function* (store: Store, turn: TurnDocument, _canonical: string) {
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
@@ -11994,6 +12016,7 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       runs: readonly RunDocument[],
       canonical: string,
+      verify = false,
     ) {
       if (turn.state !== "interrupted_recovery") {
         yield* promise(() => store.transitionTurn(turn._id, "interrupted_recovery"))
@@ -12034,6 +12057,7 @@ export const layer: Layer.Layer<
             // Committed anyway, so the voter can still resume the side or discard the battle.
             Effect.catchCause((cause) =>
               Effect.gen(function* () {
+                if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
                 yield* Effect.logWarning("Arena could not settle an interrupted side", {
                   turnID: turn._id,
                   runID: saved._id,
@@ -12058,6 +12082,11 @@ export const layer: Layer.Layer<
         { concurrency: 2, discard: true },
       )
       yield* promise(() => store.transitionTurn(turn._id, "finalizing"))
+      if (verify) {
+        const latest = yield* promise(() => store.turn(turn._id))
+        if (!latest?.pendingChoice)
+          yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
+      }
       yield* openVote(store, turn, canonical)
     })
 
@@ -12095,75 +12124,115 @@ export const layer: Layer.Layer<
       yield* Effect.logInfo("Arena reopened a battle an earlier restart had parked", { turnID: turn._id })
     })
 
+    const recoveringSaves = new Set<string>()
+    const recoverSavesInBackground = <A, E>(turn: TurnDocument, recover: Effect.Effect<A, E>) =>
+      Effect.suspend(() => {
+        recoveringSaves.add(turn._id)
+        return forkTurnWork(
+          turn._id,
+          recover.pipe(
+            limitGit,
+            Effect.catchCause((cause) => {
+              if (Cause.hasInterruptsOnly(cause)) return Effect.void
+              return Effect.logWarning("Arena could not finish saving an interrupted battle", {
+                turnID: turn._id,
+                cause,
+              }).pipe(Effect.andThen(Effect.sync(() => unrecovered.add(turn.chatID))))
+            }),
+            Effect.ensuring(Effect.sync(() => recoveringSaves.delete(turn._id))),
+            Effect.interruptible,
+          ),
+        )
+      }).pipe(Effect.uninterruptible)
+
+    const verifyRecoveredBallot = (store: Store, turn: TurnDocument): Effect.Effect<void> =>
+      resumePendingChoice(store, turn._id, turn.chatID).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not verify a recovered choice", { turnID: turn._id, cause }),
+        ),
+        Effect.forkIn(scope),
+        Effect.asVoid,
+      )
+
     const recoverExecutingTurn = Effect.fn("Arena.recoverExecutingTurn")(function* (
       store: Store,
       turn: TurnDocument,
       canonical: string,
       liveStop = false,
     ) {
+      if (recoveringSaves.has(turn._id)) return
       if (turn.state === "early_selected" && turn.resolution?.kind === "early" && turn.appliedSide) {
-        const runs = yield* promise(() => store.runsForTurn(turn._id))
-        const unfinished = runs.filter((run) => !run.finalizedAt)
-        yield* Effect.forEach(
-          unfinished,
-          (saved) =>
-            Effect.gen(function* () {
-              const runtime: SideRuntime = {
-                side: saved.side,
-                turnID: saved.turnID,
-                runID: saved._id,
-                sessionID: SessionID.make(saved.rootSessionID),
-                worktree: {
-                  name: `turn-${turn.turnIndex}-${saved.side}`,
-                  directory: saved.worktree,
-                },
-                assignment: saved.assignment,
-              }
-              yield* cancelRun(runtime.worktree.directory, runtime.sessionID)
-              const settled = yield* Effect.exit(
-                finalizeSide(
-                  store,
-                  turn,
-                  runtime,
-                  Exit.fail(new Error("Arena process restarted after an early selection")),
-                  true,
-                  "interrupted",
-                ),
-              )
-              if (Exit.isFailure(settled)) return
-              yield* promise(() => store.updateRun(saved._id, { selectable: false, finalizedAt: new Date() }))
-              yield* promise(() =>
-                store.markRunFinalized({
-                  turnID: turn._id,
+        const appliedSide = turn.appliedSide
+        const finish = Effect.gen(function* () {
+          const runs = yield* promise(() => store.runsForTurn(turn._id))
+          const unfinished = runs.filter((run) => !run.finalizedAt)
+          yield* Effect.forEach(
+            unfinished,
+            (saved) =>
+              Effect.gen(function* () {
+                const runtime: SideRuntime = {
                   side: saved.side,
-                  selectable: false,
-                  at: new Date(),
-                }),
-              )
-            }),
-          { concurrency: 2, discard: true },
-        )
-        return yield* promote(store, turn, turn.appliedSide).pipe(
-          Effect.catchCause((cause) =>
-            promise(() =>
-              store.updateTurn(turn._id, {
-                gitApplication: { state: "failed", reason: causeMessage(cause) },
+                  turnID: saved.turnID,
+                  runID: saved._id,
+                  sessionID: SessionID.make(saved.rootSessionID),
+                  worktree: {
+                    name: `turn-${turn.turnIndex}-${saved.side}`,
+                    directory: saved.worktree,
+                  },
+                  assignment: saved.assignment,
+                }
+                yield* cancelRun(runtime.worktree.directory, runtime.sessionID).pipe(limitGit)
+                const settled = yield* Effect.exit(
+                  finalizeSide(
+                    store,
+                    turn,
+                    runtime,
+                    Exit.fail(new Error("Arena process restarted after an early selection")),
+                    true,
+                    "interrupted",
+                  ),
+                )
+                if (Exit.isFailure(settled)) return
+                yield* promise(() => store.updateRun(saved._id, { selectable: false, finalizedAt: new Date() }))
+                yield* promise(() =>
+                  store.markRunFinalized({
+                    turnID: turn._id,
+                    side: saved.side,
+                    selectable: false,
+                    at: new Date(),
+                  }),
+                )
               }),
-            ).pipe(
-              Effect.andThen(promise(() => store.transitionTurn(turn._id, "application_failed"))),
-              Effect.andThen(Effect.logError("Arena application failed", { turnID: turn._id, cause })),
-              Effect.as(undefined),
-            ),
-          ),
-        )
+            { concurrency: 2, discard: true },
+          )
+          yield* promote(store, turn, appliedSide)
+        }).pipe(unlimitGit, Effect.mapError(error))
+        yield* applyInBackground(store, turn, finish)
+        return
       }
       const runs = yield* promise(() => store.runsForTurn(turn._id))
-      if (canReopenInterruptedBattle(turn, runs)) return yield* reopenInterruptedTurn(store, turn, runs, canonical)
+      const unfinished = runs.some((run) => !run.finalizedAt)
+      if (canReopenInterruptedBattle(turn, runs)) {
+        if (!unfinished) return yield* reopenInterruptedTurn(store, turn, runs, canonical)
+        if (turn.state !== "interrupted_recovery") {
+          const claimed = yield* promise(() => store.claimTransition(turn._id, turn.state, "interrupted_recovery"))
+          if (!claimed.claimed) return
+          turn = claimed.turn
+        }
+        yield* recoverSavesInBackground(
+          turn,
+          reopenInterruptedTurn(store, turn, runs, canonical, true).pipe(
+            Effect.andThen(verifyRecoveredBallot(store, turn)),
+          ),
+        )
+        return
+      }
       if (turn.activeOperations?.length && operationTrackerFor(store).snapshot(turn._id).length === 0) {
         yield* promise(() => store.updateTurn(turn._id, { activeOperations: [] }))
       }
       const stoppedTurn = isStoppingBattle(turn) || turn.transitionTimestamps.stopping !== undefined
-      if (turn.state !== "interrupted_recovery") {
+      const decisionAlreadyOpen = turn.state === "awaiting_stop_resolution"
+      if (turn.state !== "interrupted_recovery" && !decisionAlreadyOpen) {
         const claimed = yield* promise(() => store.claimTransition(turn._id, turn.state, "interrupted_recovery"))
         if (!claimed.claimed) return
       }
@@ -12280,7 +12349,21 @@ export const layer: Layer.Layer<
           ),
         )
       const settle = Effect.gen(function* () {
-        yield* promise(() => store.transitionTurn(turn._id, "awaiting_stop_resolution"))
+        const verify = !liveStop && !decisionAlreadyOpen && unfinished
+        const open = Effect.gen(function* () {
+          if (verify) {
+            const latest = yield* promise(() => store.turn(turn._id))
+            if (latest?.state !== "interrupted_recovery" || latest.resolution) return
+            if (!latest.pendingChoice)
+              yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
+          }
+          return yield* promise(() =>
+            store.claimTransition(turn._id, "interrupted_recovery", "awaiting_stop_resolution"),
+          )
+        })
+        const settled = yield* verify ? stopRecoveryLocks.withLock(turn._id)(open) : open
+        if (!settled?.claimed) return
+        if (verify) yield* verifyRecoveredBallot(store, settled.turn)
         const a = recovered.get("a")
         const b = recovered.get("b")
         if (!stoppedTurn && a && b && turn.comparisonState !== "complete") {
@@ -12302,34 +12385,10 @@ export const layer: Layer.Layer<
           yield* promise(() => store.updateTurn(turn._id, { comparisonState: interruptedComparisonState(turn) }))
         }
       })
-      // A side that ended on its own before the Stop saves its result in the turn's own work, so
-      // the startup pass can finish and the stopped battle remains open to Discard.
-      const ownResult = (saved: RunDocument) =>
-        stoppedTurn &&
-        !saved.finalizedAt &&
-        !saved.finalCommit &&
-        (saved.runState === "complete" || saved.runState === "error")
-      yield* Effect.forEach(
-        runs.filter((saved) => !ownResult(saved)),
-        recoverRun,
-        { concurrency: 2, discard: true },
-      )
-      const later = runs.filter(ownResult)
-      if (later.length === 0) return yield* settle
-      yield* forkTurnWork(
-        turn._id,
-        Effect.forEach(later, recoverRun, {
-          concurrency: 2,
-          discard: true,
-        }).pipe(
-          Effect.andThen(settle),
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.void
-              : Effect.logWarning("Arena could not finish recovering a stopped battle", { turnID: turn._id, cause }),
-          ),
-        ),
-      )
+      const recover = Effect.forEach(runs, recoverRun, { concurrency: 2, discard: true }).pipe(Effect.andThen(settle))
+      if (!unfinished) return yield* recover
+      // Startup and the watchdog must release their gates before Git waits on the worktree.
+      yield* recoverSavesInBackground(turn, recover)
     }, limitGit)
 
     /**
@@ -12697,6 +12756,7 @@ export const layer: Layer.Layer<
               turn.state === "interrupted_recovery"
             ) {
               yield* recoverExecutingTurn(store, turn, chat.repository.root)
+              if (isStoppingBattle(turn) && recoveringSaves.has(turn._id)) yield* startStopWatchdog(store, turn._id)
               return
             }
 
@@ -12707,6 +12767,13 @@ export const layer: Layer.Layer<
               if (turn.resolution?.kind === "stopped" && turn.appliedSide) {
                 yield* applyInBackground(store, turn, promote(store, turn, turn.appliedSide).pipe(unlimitGit))
                 return
+              }
+              if (turn.transitionTimestamps.stopping) {
+                const runs = yield* promise(() => store.runsForTurn(turn._id))
+                if (runs.some((run) => !run.finalizedAt)) {
+                  yield* recoverExecutingTurn(store, turn, chat.repository.root)
+                  return
+                }
               }
               yield* reopenParkedInterruptedTurn(store, turn)
               return
@@ -13569,7 +13636,7 @@ export const layer: Layer.Layer<
           Effect.catchCause((cause) =>
             Effect.gen(function* () {
               const current = yield* promise(() => store.turn(turnID))
-              if (current?.state === "applying") {
+              if (current?.state === "applying" || current?.state === "early_selected") {
                 yield* promise(() =>
                   store.updateTurn(turnID, {
                     gitApplication: { state: "failed", reason: causeMessage(cause) },
@@ -13802,6 +13869,7 @@ export const layer: Layer.Layer<
     const promoteImpl = Effect.fn("Arena.promote")(function* (store: Store, turn: TurnDocument, side: Side) {
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+      yield* abandonStoppedSaves(store, turn)
       const runs = yield* trackOperation(store, turn._id, "preserving_results", ensureArchives(store, turn))
       // Analytics only. Forked and swallowed so a metrics failure can never
       // block or fail a vote.
@@ -14550,56 +14618,62 @@ export const layer: Layer.Layer<
       } satisfies ComparisonSide
     })
 
-    const startStopWatchdog = Effect.fnUntraced(function* (
-      store: Store,
-      turnID: string,
-      delay: number = stopWatchdogMs(),
-    ) {
-      yield* cancelStopWatchdog(turnID)
-      let watchdog: Fiber.Fiber<void, never> | undefined
-      // Saving a result can take minutes, so the watchdog waits until saving is done.
-      const due = Effect.gen(function* () {
-        do {
-          while (sideResultSaves.has(turnID)) yield* Effect.sleep("1 second")
+    const startStopWatchdog: (store: Store, turnID: string, delay?: number) => Effect.Effect<void> = Effect.fnUntraced(
+      function* (store: Store, turnID: string, delay: number = stopWatchdogMs()) {
+        yield* cancelStopWatchdog(turnID)
+        let watchdog: Fiber.Fiber<void, never> | undefined
+        const check = stopRecoveryLocks.withLock(turnID)(
+          Effect.gen(function* () {
+            const current = yield* promise(() => store.turn(turnID))
+            if (!current || !isStoppingBattle(current) || current.resolution !== undefined) return true
+            if (current.pendingChoice) return false
+            if (sideResultSaves.has(turnID) || recoveringSaves.has(turnID)) {
+              const runs = yield* promise(() => store.runsForTurn(turnID))
+              if (runs.some((run) => run.runState === "pending")) return false
+              const saved = runs.some(
+                (run) => run.finalizedAt && run.applicability === "applicable" && run.finalCommit && run.finalIndexTree,
+              )
+              if (!saved) return false
+              // Open the existing Stop choices while the other side saves. The voter's choice
+              // can end that save, so a stalled Git process does not cost both results.
+              yield* promise(() => store.claimTransition(turnID, current.state, "awaiting_stop_resolution"))
+              return true
+            }
+            const chat = yield* promise(() => store.chat(current.chatID))
+            if (!chat) return true
+            yield* Effect.logWarning("Arena stop watchdog fired; interrupting stuck battle", {
+              turnID,
+              timeoutMs: delay,
+              waitingOn: current.operationProgress?.filter((step) => step.state === "running"),
+            })
+            if (!(yield* interruptTurnFibers(store, turnID, true))) return false
+            environmentCopyStops.get(turnID)?.abort(new Error("Arena battle stop timed out"))
+            const latest = yield* promise(() => store.turn(turnID))
+            if (!latest || !isStoppingBattle(latest) || latest.resolution !== undefined) return true
+            yield* recoverExecutingTurn(store, latest, chat.repository.root, true)
+            return !recoveringSaves.has(turnID)
+          }),
+        )
+        watchdog = yield* Effect.gen(function* () {
           yield* Effect.sleep(Duration.millis(delay))
-        } while (sideResultSaves.has(turnID))
-      })
-      watchdog = yield* due.pipe(
-        Effect.andThen(
-          stopRecoveryLocks.withLock(turnID)(
-            Effect.gen(function* () {
-              const current = yield* promise(() => store.turn(turnID))
-              if (!current || !isStoppingBattle(current) || current.resolution !== undefined) return
-              const chat = yield* promise(() => store.chat(current.chatID))
-              if (!chat) return
-              yield* Effect.logWarning("Arena stop watchdog fired; interrupting stuck battle", {
-                turnID,
-                timeoutMs: delay,
-                waitingOn: current.operationProgress?.filter((step) => step.state === "running"),
-              })
-              environmentCopyStops.get(turnID)?.abort(new Error("Arena battle stop timed out"))
-              yield* interruptTurnFibers(store, turnID)
-              const latest = yield* promise(() => store.turn(turnID))
-              if (!latest || !isStoppingBattle(latest) || latest.resolution !== undefined) return
-              yield* recoverExecutingTurn(store, latest, chat.repository.root, true)
+          while (!(yield* check)) yield* Effect.sleep("1 second")
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : Effect.logWarning("Arena stop watchdog failed", { turnID, cause }),
+          ),
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (watchdog && stopWatchdogs.get(turnID) === watchdog) stopWatchdogs.delete(turnID)
             }),
           ),
-        ),
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.void
-            : Effect.logWarning("Arena stop watchdog failed", { turnID, cause }),
-        ),
-        Effect.ensuring(
-          Effect.sync(() => {
-            if (watchdog && stopWatchdogs.get(turnID) === watchdog) stopWatchdogs.delete(turnID)
-          }),
-        ),
-        Effect.interruptible,
-        Effect.forkIn(scope),
-      )
-      stopWatchdogs.set(turnID, watchdog)
-    })
+          Effect.interruptible,
+          Effect.forkIn(scope),
+        )
+        stopWatchdogs.set(turnID, watchdog)
+      },
+    )
 
     // Discard interrupted the stop workers. Once the decision is open again, there is
     // no worker left to wait for, even if the first verification already succeeded.
@@ -14715,7 +14789,11 @@ export const layer: Layer.Layer<
       const resolved = stoppedResolution(selected)
       if (resolved.appliedSide) {
         const side = resolved.appliedSide
-        if (runs.find((run) => run.side === side)?.applicability === "blocked") {
+        const candidate = runs.find((run) => run.side === side)
+        if (turn.transitionTimestamps.stopping && !candidate?.finalizedAt) {
+          return yield* Effect.fail(new Error("Arena is still saving this contestant's changes"))
+        }
+        if (candidate?.applicability === "blocked") {
           return yield* Effect.fail(new Error("Arena side cannot be chosen because its environment setup failed"))
         }
         return yield* decide(store, turn, side, castVote)
@@ -14834,6 +14912,7 @@ export const layer: Layer.Layer<
     ) {
       // A stale retry must not touch an already released checkout or a newer battle in this chat.
       if (chat.status !== "battle_active" || chat.activeTurnID !== turn._id) return
+      yield* abandonStoppedSaves(store, turn)
       if (isDiscardable(turn.state)) {
         yield* cancelStopWatchdog(turn._id)
         yield* recordBattleMetrics(store, turn._id).pipe(
@@ -14989,9 +15068,16 @@ export const layer: Layer.Layer<
           // A battle the engine lost while it ran reveals, as `abortUnresolved` does, and may have no
           // archive to read.
           const lost = expectedState === "finalization_failed" || expectedState === "interrupted_recovery"
-          if (!lost) yield* ensureArchives(store, turn)
-          const stage = stageOverride ?? discardStage(turn, yield* promise(() => store.runsForTurn(turn._id)))
-          revealed ??= yield* revealChoice(store, turn, { vote: "discard", discardReason, discardReasonText, discardStage: stage })
+          const runs = yield* promise(() => store.runsForTurn(turn._id))
+          const savingAfterStop = turn.transitionTimestamps.stopping && runs.some((run) => !run.finalizedAt)
+          if (!lost && !savingAfterStop) yield* ensureArchives(store, turn)
+          const stage = stageOverride ?? discardStage(turn, runs)
+          revealed ??= yield* revealChoice(store, turn, {
+            vote: "discard",
+            discardReason,
+            discardReasonText,
+            discardStage: stage,
+          })
           if (!revealed) return undefined
           if (revealed.decision !== "discard") {
             if (lost) return yield* Effect.fail(new Error(`Arena battle was already resolved as ${revealed.decision}`))
@@ -15132,6 +15218,12 @@ export const layer: Layer.Layer<
           turn.state === "finalization_failed" ||
           turn.state === "interrupted_recovery"
         ) {
+          if (recoveringSaves.has(turn._id)) {
+            yield* cancelStopWatchdog(turn._id)
+            yield* interruptTurnFibers(store, turn._id)
+            const latest = yield* promise(() => store.turn(turn._id))
+            if (latest?.state !== turn.state) continue
+          }
           yield* abortUnresolved(store, turn, turn.state, chat, "Arena workspace was archived before resolution")
         } else if (
           turn.state === "application_failed" ||

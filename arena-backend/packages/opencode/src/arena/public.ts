@@ -545,7 +545,9 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
-        applicable: run.applicability === "applicable",
+        applicable:
+          run.applicability === "applicable" &&
+          (turn?.state !== "awaiting_stop_resolution" || !turn.transitionTimestamps.stopping || !!run.finalizedAt),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

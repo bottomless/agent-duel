@@ -774,7 +774,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test("preserves a completed side when restarting while a stopped battle is still stopping", async () => {
+  test.each(["running", "stopping"] as const)("a slow save leaves other chats open on restart: %s", async (state) => {
     const { repo, dataDir, cleanup } = await createRepo()
     let store = await connectLocalStore({ directory: dataDir })
     const router = installOpenRouterStub()
@@ -810,8 +810,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             originalDuration = finished.durationMs
             originalCommit = finished.finalCommit
 
-            // Simulate user clicking Stop and engine crashing before Side 2 settles.
-            yield* Effect.promise(() => store.transitionTurn(turnID, "stopping"))
+            if (state === "stopping") yield* Effect.promise(() => store.transitionTurn(turnID, "stopping"))
           }),
         ).pipe(Effect.provide(fixture1.layer)),
       )
@@ -823,6 +822,8 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
       const fixture2 = createFixtureLayer(repo, canonicalID, "cancelable")
       process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "1000"
       fixture2.hangFirstRecoveryGit()
+      const unrelatedID = nextSessionID()
+      fixture2.sessions.set(unrelatedID, { info: makeSessionInfo(unrelatedID, repo, "Unrelated chat"), messages: [] })
       // Seed the restarted session store with the two runs' root sessions so recovery can archive Side 2.
       for (const run of await store.runsForTurn(turnID)) {
         const sid = SessionID.make(run.rootSessionID)
@@ -830,16 +831,25 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
           info: makeSessionInfo(sid, run.worktree, `Side ${run.side}`),
           messages: inProgressMessages(sid, run.worktree, "Restart while stopping."),
         })
+        if (run._id !== finishedRunID) {
+          fixture2.holdGit((cwd, args) => cwd === run.worktree && args[0] === "status" && args.includes("--no-renames"))
+        }
       }
 
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
             const arena = yield* ArenaService.Service
-            const recovered = yield* arena.session(canonicalID)
+            const recovering = yield* arena.session(canonicalID).pipe(Effect.timeout("5 seconds"))
             expect(fixture2.interruptedGit()).toEqual(["rev-parse", "--path-format=absolute", "--git-common-dir"])
-            expect(recovered.turn?.state).toBe("awaiting_stop_resolution")
-            expect(recovered.turn?.comparisonState).toBe("skipped")
+            expect(recovering.turn?.state).toBe("interrupted_recovery")
+            yield* fixture2.gitHeld.pipe(Effect.timeout("5 seconds"))
+            expect((yield* arena.session(unrelatedID).pipe(Effect.timeout("5 seconds"))).chat.status).toBe("ready")
+            yield* fixture2.releaseGit
+            const decision = state === "stopping" ? "awaiting_stop_resolution" : "awaiting_vote"
+            yield* Effect.promise(() => waitForTurn(store, turnID, decision))
+            const recovered = yield* arena.session(canonicalID)
+            expect(recovered.turn?.state).toBe(decision)
 
             const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
             const preserved = runs.find((run) => run._id === finishedRunID)
@@ -849,9 +859,12 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(preserved?.finalCommit).toBe(originalCommit)
             expect(preserved?.selectable).toBe(true)
             expect(preserved?.error).toBeUndefined()
-            expect(stoppedSide?.runState).toBe("stopped")
+            expect(stoppedSide?.runState).toBe(state === "stopping" ? "stopped" : "interrupted")
             expect(stoppedSide?.finalizedAt).toBeDefined()
             expect(stoppedSide?.applicability).toBe("applicable")
+            expect(recovered.runs.find((run) => run.id === stoppedSide?._id)?.error).toBe(
+              state === "stopping" ? undefined : "Interrupted when Agent Duel closed",
+            )
           }),
         ).pipe(Effect.provide(fixture2.layer)),
       )
@@ -862,7 +875,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test.each(["recover", "slow save", "discard"] as const)(
+  test.each(["recover", "slow save", "keep saved side", "discard"] as const)(
     "watchdog recovery: %s",
     async (scenario) => {
       const { repo, dataDir, cleanup } = await createRepo()
@@ -928,9 +941,24 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
                   expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
                   return
                 }
+                yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+                const choosing = yield* arena.session(canonicalID)
+                const saved = choosing.runs.find((run) => run.id === finished._id)
+                const saving = choosing.runs.find((run) => run.id !== finished._id)
+                expect(saved?.applicable).toBe(true)
+                expect(saving?.applicable).toBe(false)
+                expect(saving?.finalCommit).toBeUndefined()
+                if (scenario === "keep saved side") {
+                  const choice = finished.side === "a" ? "apply_a" : "apply_b"
+                  const stillSaving = finished.side === "a" ? "apply_b" : "apply_a"
+                  const refused = yield* Effect.exit(arena.resolveStop(turnID, stillSaving, 0))
+                  expect(Exit.isFailure(refused)).toBe(true)
+                  yield* arena.resolveStop(turnID, choice, 0).pipe(Effect.timeout("5 seconds"))
+                  yield* Effect.promise(() => waitForTurn(store, turnID, "complete"))
+                  expect((yield* Effect.promise(() => store.turn(turnID)))?.appliedSide).toBe(finished.side)
+                  return
+                }
                 yield* Effect.sleep("1500 millis")
-                const saving = yield* Effect.promise(() => store.turn(turnID))
-                expect(saving?.state).toBe("interrupted_recovery")
                 yield* fixture.releaseGit
               }
 
@@ -938,6 +966,14 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               // interrupted_recovery, and lands in awaiting_stop_resolution while preserving Side 1.
               const settled = yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
               expect(settled.transitionTimestamps.interrupted_recovery).toBeDefined()
+              yield* Effect.promise(() =>
+                waitForRun(
+                  store,
+                  turnID,
+                  (run) => run._id !== finished._id && !!run.finalizedAt,
+                  "recovered save finished",
+                ),
+              )
 
               const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
               const preserved = runs.find((run) => run._id === finished._id)
@@ -1380,7 +1416,9 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
 
             // Recovery goes ahead without that fiber and settles the side itself.
             yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
-            const recovered = yield* Effect.promise(() => store.run(stuck._id))
+            const recovered = yield* Effect.promise(() =>
+              waitForRun(store, turnID, (run) => run._id === stuck._id && !!run.finalizedAt, "recovered side saved"),
+            )
             expect(recovered?.runState).toBe("stopped")
             expect(recovered?.finalizedAt).toBeDefined()
             expect(recovered?.finalCommit).toBeDefined()
@@ -1528,6 +1566,8 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
         Effect.scoped(
           Effect.gen(function* () {
             const arena = yield* ArenaService.Service
+            yield* arena.session(canonicalID)
+            yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
             const recovered = yield* arena.session(canonicalID)
             expect(recovered.turn?.state).toBe("awaiting_stop_resolution")
             const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
@@ -1674,7 +1714,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               expect(stopping.turn?.canDiscardBattle).toBe(true)
               yield* Effect.sleep("4000 millis")
               const waiting = yield* Effect.promise(() => store.turn(turnID))
-              expect(waiting?.state).toBe("stopping")
+              expect(waiting?.state).toBe("awaiting_stop_resolution")
               expect(waiting?.transitionTimestamps.interrupted_recovery).toBeUndefined()
               const saving = yield* Effect.promise(() => store.run(firstRun._id))
               expect(saving?.finalizedAt).toBeUndefined()
@@ -1694,8 +1734,9 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               }
 
               yield* fixture.releaseGit
-              yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
-              const kept = yield* Effect.promise(() => store.run(firstRun._id))
+              const kept = yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run._id === firstRun._id && !!run.finalizedAt, "finished side saved"),
+              )
               expect(kept?.runState).toBe("complete")
               expect(kept?.selectable).toBe(true)
               expect(kept?.error).toBeUndefined()
