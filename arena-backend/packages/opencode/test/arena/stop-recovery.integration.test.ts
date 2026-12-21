@@ -176,18 +176,19 @@ function inProgressMessages(sessionID: SessionID, directory: string, promptText:
 type SecondSideBehavior = "cancelable" | "stuck" | "slow-settlement"
 
 function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBehavior: SecondSideBehavior) {
-  let hungGitDirectory: string | undefined
   let hangNextGit = false
   let interruptedGit: readonly string[] | undefined
   let failNextWorktreeRemove = false
   const failingWorktreeRemovals = new Set<string>()
   let hungFolder: string | undefined
   let heldGit: ((cwd: string, args: readonly string[]) => boolean) | undefined
-  let wedgedGitDirectory: string | undefined
+  let wedgeCancellation = false
   let holdWorking = false
   const workingGate = Deferred.makeUnsafe<void>()
   const gitGate = Deferred.makeUnsafe<void>()
-  const wedgedGitDone = Deferred.makeUnsafe<void>()
+  const gitHeld = Deferred.makeUnsafe<void>()
+  const cancellationGate = Deferred.makeUnsafe<void>()
+  const wedgedCancellationDone = Deferred.makeUnsafe<void>()
   const removalGate = Deferred.makeUnsafe<void>()
   let holdRemovals = false
   const gitLayer = Layer.effect(
@@ -205,17 +206,13 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             ),
           )
         }
-        if (options.cwd === wedgedGitDirectory) {
-          wedgedGitDirectory = undefined
-          // A step no interrupt reaches, which then finishes: the fiber outlives its interrupt.
-          return Deferred.await(gitGate).pipe(
+        if (heldGit?.(options.cwd, args)) {
+          return Deferred.succeed(gitHeld, undefined).pipe(
+            Effect.andThen(Deferred.await(gitGate)),
             Effect.andThen(git.run(args, options)),
-            Effect.ensuring(Deferred.succeed(wedgedGitDone, undefined)),
-            Effect.uninterruptible,
           )
         }
-        if (heldGit?.(options.cwd, args)) return Deferred.await(gitGate).pipe(Effect.andThen(git.run(args, options)))
-        return options.cwd === hungGitDirectory ? Effect.never : git.run(args, options)
+        return git.run(args, options)
       },
     })),
   ).pipe(Layer.provide(LayerNode.compile(Git.node)))
@@ -377,6 +374,13 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             }),
           cancel: (sessionID) =>
             Effect.gen(function* () {
+              if (wedgeCancellation) {
+                wedgeCancellation = false
+                yield* Deferred.await(cancellationGate).pipe(
+                  Effect.ensuring(Deferred.succeed(wedgedCancellationDone, undefined)),
+                  Effect.uninterruptible,
+                )
+              }
               if (secondSideBehavior === "stuck") return
               if (secondSideBehavior === "slow-settlement") {
                 yield* Deferred.succeed(cancelEntered, undefined)
@@ -483,9 +487,6 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
       hangNextGit = true
     },
     interruptedGit: () => interruptedGit,
-    hangGitIn: (directory: string) => {
-      hungGitDirectory = directory
-    },
     failNextWorktreeRemove: () => {
       failNextWorktreeRemove = true
     },
@@ -499,16 +500,17 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
     holdGit: (matches: (cwd: string, args: readonly string[]) => boolean) => {
       heldGit = matches
     },
-    /** The next Git step in this folder ignores interrupts until `releaseGit`, then runs. */
-    wedgeNextGitIn: (directory: string) => {
-      wedgedGitDirectory = directory
+    gitHeld: Deferred.await(gitHeld),
+    /** The next cancellation outlives its interrupt until `releaseCancellation`. */
+    wedgeNextCancellation: () => {
+      wedgeCancellation = true
     },
+    releaseCancellation: Deferred.succeed(cancellationGate, undefined),
+    wedgedCancellationDone: Deferred.await(wedgedCancellationDone),
     releaseGit: Effect.suspend(() => {
       heldGit = undefined
-      hungGitDirectory = undefined
       return Deferred.succeed(gitGate, undefined)
     }),
-    wedgedGitDone: Deferred.await(wedgedGitDone),
     /** A side whose prompt ended waits here, before it settles, until `releaseSettling`. */
     holdSettling: () => {
       holdWorking = true
@@ -860,7 +862,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test.each(["recover", "timeout", "discard"] as const)(
+  test.each(["recover", "slow save", "discard"] as const)(
     "watchdog recovery: %s",
     async (scenario) => {
       const { repo, dataDir, cleanup } = await createRepo()
@@ -868,7 +870,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
       const router = installOpenRouterStub()
       process.env.OPENCODE_ARENA = "1"
       process.env.OPENCODE_ARENA_STOP_WATCHDOG_MS = "150"
-      if (scenario === "timeout") process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "1000"
+      if (scenario === "slow save") process.env.OPENCODE_ARENA_FINALIZATION_GIT_TIMEOUT_MS = "1000"
       setStoreForTest(store)
 
       const canonicalID = nextSessionID()
@@ -896,7 +898,9 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
                 const stuck = yield* Effect.promise(() =>
                   waitForRun(store, turnID, (run) => run._id !== finished._id, "stuck side"),
                 )
-                fixture.hangGitIn(stuck.worktree)
+                fixture.holdGit(
+                  (cwd, args) => cwd === stuck.worktree && args[0] === "status" && args.includes("--no-renames"),
+                )
               }
               const [stopping, repeated] = yield* Effect.all([arena.stop(turnID), arena.stop(turnID)], {
                 concurrency: 2,
@@ -909,13 +913,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               if (scenario !== "recover") {
                 const recovering = yield* Effect.promise(() => waitForTurn(store, turnID, "interrupted_recovery"))
                 expect(recovering.transitionTimestamps.stopping).toEqual(new Date(stopping.turn!.stoppingAt!))
-                yield* Effect.gen(function* () {
-                  while (true) {
-                    const turn = yield* Effect.promise(() => store.turn(turnID))
-                    if (turn?.activeOperations?.includes("snapshotting_changes")) return
-                    yield* Effect.sleep("5 millis")
-                  }
-                }).pipe(Effect.timeout("2 seconds"))
+                yield* fixture.gitHeld.pipe(Effect.timeout("5 seconds"))
                 const stillStopping = yield* arena.stop(turnID)
                 expect(stillStopping.turn).toMatchObject({
                   state: "interrupted_recovery",
@@ -924,12 +922,16 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
                   activeOperations: expect.arrayContaining(["snapshotting_changes"]),
                 })
                 if (scenario === "discard") {
-                  // The Git test double never returns. Discard must interrupt it, not await its deadline.
+                  // Discard interrupts the save while Git is still waiting.
                   const discarded = yield* arena.resolveStop(turnID, "discard", 0).pipe(Effect.timeout("5 seconds"))
                   expect(discarded.chat.status).toBe("ready")
                   expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("discarded")
                   return
                 }
+                yield* Effect.sleep("1500 millis")
+                const saving = yield* Effect.promise(() => store.turn(turnID))
+                expect(saving?.state).toBe("interrupted_recovery")
+                yield* fixture.releaseGit
               }
 
               // Without restarting, the watchdog fires, interrupts the hung fiber, runs
@@ -945,20 +947,8 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               expect(preserved?.error).toBeUndefined()
               expect(recoveredSide?.runState).toBe("stopped")
               expect(recoveredSide?.finalizedAt).toBeDefined()
-              if (scenario === "timeout") {
-                expect(recoveredSide?.applicability).toBe("blocked")
-                expect(recoveredSide?.error).toBe(
-                  "Arena result finalization failed\nGit timed out while saving worktree changes",
-                )
-                const decision = yield* arena.session(canonicalID)
-                expect(decision.runs.find((run) => run.id === recoveredSide?._id)?.error).toBe(
-                  "Git timed out before this side’s changes could be saved.",
-                )
-                expect(recoveredSide?.finalizationTimings).toMatchObject({
-                  failedStep: "snapshotting_changes",
-                  gitFinalizeMs: expect.any(Number),
-                })
-              }
+              expect(recoveredSide?.applicability).toBe("applicable")
+              expect(recoveredSide?.error).toBeUndefined()
             }),
           ).pipe(Effect.provide(fixture.layer)),
         )
@@ -1385,9 +1375,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
               waitForRun(store, turnID, (run) => run._id !== finished._id, "second side"),
             )
 
-            // The save reads result refs in the canonical repo first. Waiting for worktree Git
-            // can wedge recovery itself if the watchdog interrupts the original save sooner.
-            fixture.wedgeNextGitIn(repo)
+            fixture.wedgeNextCancellation()
             yield* arena.stop(turnID)
 
             // Recovery goes ahead without that fiber and settles the side itself.
@@ -1399,8 +1387,8 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             expect(recovered?.error).toBeUndefined()
 
             // The wedged step finishes and the old fiber unwinds. It writes nothing.
-            yield* fixture.releaseGit
-            yield* fixture.wedgedGitDone
+            yield* fixture.releaseCancellation
+            yield* fixture.wedgedCancellationDone
             yield* Effect.sleep("500 millis")
             expect(yield* Effect.promise(() => store.run(stuck._id))).toEqual(recovered)
             expect((yield* Effect.promise(() => store.turn(turnID)))?.state).toBe("awaiting_stop_resolution")
@@ -1901,7 +1889,7 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test("a side the Stop cut off still saves under the Git limit", async () => {
+  test("a side cut off by Stop can finish saving after the Git deadline", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
     const store = await connectLocalStore({ directory: dataDir })
     const router = installOpenRouterStub()
@@ -1926,24 +1914,29 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             const working = yield* Effect.promise(() =>
               waitForRun(store, turnID, (run) => run._id !== finished._id, "working side"),
             )
-            // Its save never answers, as when Git hangs.
             fixture.holdGit(
               (cwd, args) => cwd === working.worktree && args[0] === "status" && args.includes("--no-renames"),
             )
 
-            const stoppedAt = Date.now()
             const stopping = yield* arena.stop(turnID)
             expect(stopping.turn?.canDiscardBattle).toBe(true)
+            yield* fixture.gitHeld.pipe(Effect.timeout("5 seconds"))
+            yield* Effect.sleep("1500 millis")
+            const saving = yield* Effect.promise(() => store.run(working._id))
+            expect(saving?.runState).toBe("stopped")
+            expect(saving?.finalizedAt).toBeUndefined()
+            expect(saving?.error).toBeUndefined()
+
+            yield* fixture.releaseGit
             yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
-            // The Git limit ended it, not the watchdog.
-            expect(Date.now() - stoppedAt).toBeLessThan(10_000)
 
             const runs = yield* Effect.promise(() => store.runsForTurn(turnID))
             const cut = runs.find((run) => run._id === working._id)
             const kept = runs.find((run) => run._id === finished._id)
             expect(cut?.runState).toBe("stopped")
             expect(cut?.selectable).toBe(false)
-            expect(cut?.error).toContain("Git timed out while saving worktree changes")
+            expect(cut?.applicability).toBe("applicable")
+            expect(cut?.error).toBeUndefined()
             expect(kept?.selectable).toBe(true)
           }),
         ).pipe(Effect.provide(fixture.layer)),
