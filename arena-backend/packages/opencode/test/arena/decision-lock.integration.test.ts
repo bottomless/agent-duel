@@ -1153,3 +1153,27 @@ test("startup asks nothing for another account's battle it opens to the vote", a
   expect((await b.send("vote", { vote: "a" })).status).toBe(200)
   expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
 }, 45_000)
+
+test("the account that started a battle recorded before the owner was can still vote on it", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  expect((await b.store.turn(b.id))?.userId).toBeDefined()
+  await b.store.turns.updateOne({ _id: b.id }, { $unset: { userId: "" } })
+  await b.reopen()
+  expect((await b.store.turn(b.id))?.userId).toBeUndefined()
+  expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+  expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+}, 45_000)
+
+test("another account ends a battle that never started without asking about it", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  await b.store.updateTurn(b.id, { state: "creation_failed" })
+  using other = signInAs("other-account")
+  await b.reopen()
+  // The control plane's close is forked before the cleanup, so it has gone out by the time the turn ends.
+  const ended = await waitForTurn(b.store, b.id, "discarded")
+  expect(ended.resolution?.kind).toBe("aborted")
+  expect((await b.store.chat(ended.chatID))?.status).toBe("ready")
+  expect(other.requests).toEqual([])
+}, 45_000)
