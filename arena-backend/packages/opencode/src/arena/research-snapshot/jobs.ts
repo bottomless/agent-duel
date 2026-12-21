@@ -1,4 +1,5 @@
 import type { Database } from "bun:sqlite"
+import { ensureBattleKeyTable, keyedJobSql } from "../battle-keys"
 import { randomBytes } from "node:crypto"
 import { ARCHIVE_FORMAT_VERSION } from "./archive"
 import { ENVIRONMENT_FORMAT_VERSION } from "./environment"
@@ -113,6 +114,11 @@ export interface AdmissionScope {
   readonly now?: () => number
   /** Packaging waits this long after admission so it stays off the battle-start path. */
   readonly exportDelayMs?: number
+  /**
+   * Only jobs whose battle key the cloud holds: the jobs of a signed-out account, which go on
+   * with battle keys while another account is signed in.
+   */
+  readonly keyedOnly?: boolean
 }
 
 // The machine record is a few KB and must not wait behind, or be paced like, the staged inputs.
@@ -222,6 +228,7 @@ export class SnapshotJobs {
       "CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_work ON arena_snapshot_jobs(partition, state, next_attempt)",
     )
     database.run("CREATE INDEX IF NOT EXISTS arena_snapshot_jobs_turn ON arena_snapshot_jobs(turn_id)")
+    if (scope.keyedOnly) ensureBattleKeyTable(database)
     // Running engines waiting for the shared upload lock. Only a live, renewed lease counts, so a
     // signed-out or stopped partition's queued jobs never hold another engine back.
     database.run(`CREATE TABLE IF NOT EXISTS arena_snapshot_upload_demand (
@@ -687,7 +694,7 @@ export class SnapshotJobs {
 
   /** The desktop drains all staged payloads. Migration workers only prepare historical jobs. */
   next(now: number, scope?: "live" | { historicalTurn: string }) {
-    const filter = scope === "live" ? "AND (recovery IS NULL OR state IN " + networkStates + ")" : scope ? "AND recovery IS NOT NULL AND state NOT IN " + networkStates + " AND turn_id = ?3" : ""
+    const filter = (scope === "live" ? "AND (recovery IS NULL OR state IN " + networkStates + ")" : scope ? "AND recovery IS NOT NULL AND state NOT IN " + networkStates + " AND turn_id = ?3" : "") + this.keyed(now)
     return (
       this.database
         .query<SnapshotJob, [string, number, ...string[]]>(
@@ -699,13 +706,17 @@ export class SnapshotJobs {
     )
   }
 
+  private keyed(now: number) {
+    return this.scope.keyedOnly ? " " + keyedJobSql(now) : ""
+  }
+
   /** When this partition next has work, or undefined when it has none. */
   nextAttemptAt(liveOnly = false) {
     return (
       this.database
         .query<{ at: number | null }, [string]>(
           `SELECT MIN(next_attempt) AS at FROM arena_snapshot_jobs
-          WHERE partition = ? ${liveOnly ? liveFilter : ""} AND state IN ('pending', 'preparing_round_diff', 'staged', 'uploading', 'skipping', 'cancelling')`,
+          WHERE partition = ? ${liveOnly ? liveFilter : ""}${this.keyed(this.now())} AND state IN ('pending', 'preparing_round_diff', 'staged', 'uploading', 'skipping', 'cancelling')`,
         )
         .get(this.scope.partition)?.at ?? undefined
     )
@@ -718,7 +729,7 @@ export class SnapshotJobs {
         .query<{ best: number | null }, [string, number]>(
           `SELECT MIN(${rankSql}) AS best FROM arena_snapshot_jobs
           WHERE partition = ? AND state IN ('pending', 'preparing_round_diff', 'staged', 'uploading', 'skipping', 'cancelling')
-          AND next_attempt <= ? ${liveOnly ? liveFilter : ""} AND (detail IS NULL OR detail NOT IN ${pollingDetails})`,
+          AND next_attempt <= ? ${liveOnly ? liveFilter : ""}${this.keyed(now)} AND (detail IS NULL OR detail NOT IN ${pollingDetails})`,
         )
         .get(this.scope.partition, now)?.best ?? undefined
     )

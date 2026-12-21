@@ -60,7 +60,8 @@ routes; in a BYOK build read it as the in-process service.
 A hosted runtime journals research mutations with the local SQLite write, then validates and
 converts them after commit. Conversion or upload failures must not lose canonical local history.
 Pending revisions survive restarts and account changes; partition the queue by verified account and
-hosted destination so a new account cannot upload its predecessor's records. Account sessions are
+hosted destination so a new account cannot upload its predecessor's records under its own name.
+Account sessions are
 verified locally with the embedded public key, and signing out does not delete local data. BYOK
 creates no research queue or uploader.
 
@@ -215,7 +216,20 @@ requests to `POST /api/research/snapshots`. For a control plane that supports de
 the daemon obtains signed URLs and registers the expected multipart checksum while the owner is
 signed in. When an account switch stops the engine, the daemon can finish those exact writes
 until the URLs expire. The cloud checks storage and records completion under the original account.
-An attempt that still needs authorization waits for its owner. The desktop sends the bytes directly
+The rest of a switched-out account's queued work goes on with battle keys.
+
+**Battle keys.** Uploads belong to the battle, not to the signed-in account. While an account is
+signed in, each of its battles with queued snapshot jobs or research rows gets an Ed25519 key
+(`arena/battle-keys.ts`). The desktop registers the public key with `registerBattleKey`, which
+needs the session and the battle's hosted assignment. After a switch, the engine runs the other
+partitions' jobs and rows for battles with a live key (`arena/battle-uploads.ts`). Each request
+carries a signed claim, and the daemon forwards it without a session. The control plane accepts
+it as the original account, on that battle's captures and records only. It refuses backfill,
+deletions and any record outside the battle, and those wait for the owner's session. A battle-key
+transfer sends its parts itself, because the daemon's detached upload needs a session. Keys last 14
+days. With nobody signed in the engine does not run, so the work waits for any sign-in.
+
+The desktop sends the bytes directly
 to storage and follows no redirect. It accepts only
 presigned HTTPS URLs on a regional AWS S3 bucket endpoint (`<bucket>.s3.<region>.amazonaws.com`),
 so a packaged desktop needs no storage setting or credential. For local development against a

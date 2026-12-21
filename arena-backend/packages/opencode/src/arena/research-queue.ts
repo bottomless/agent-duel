@@ -34,10 +34,17 @@ interface PendingMutation {
   json: string
 }
 
+const text = (value: unknown) => (typeof value === "string" && value ? value : undefined)
+
+/**
+ * The research queue of one partition. A queue made with `battle` sees only that battle's records:
+ * it lets a battle key send them after the account signs out, and leaves the rest to the owner.
+ */
 export class ResearchQueue {
   constructor(
     private readonly database: Database,
     private readonly partition: string,
+    private readonly battle?: string,
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_queue (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
@@ -62,6 +69,91 @@ export class ResearchQueue {
     database.run(
       "CREATE INDEX IF NOT EXISTS arena_research_mutations_pending ON arena_research_mutations(partition, sequence)",
     )
+    // The battle a record belongs to, or NULL when only the owner's session can send it.
+    const columns = database.query<{ name: string }, []>("PRAGMA table_info(arena_research_queue)").all()
+    if (!columns.some((column) => column.name === "turn_id"))
+      database.run("ALTER TABLE arena_research_queue ADD COLUMN turn_id TEXT")
+    database.run("CREATE INDEX IF NOT EXISTS arena_research_battle ON arena_research_queue(partition, turn_id, sequence)")
+  }
+
+  private get retryKey() {
+    return this.battle === undefined ? this.partition : `${this.partition}\u0000${this.battle}`
+  }
+
+  private get battleFilter() {
+    return this.battle === undefined ? "" : " AND turn_id = ?"
+  }
+
+  private scoped(...values: (string | number)[]) {
+    return this.battle === undefined ? values : [...values, this.battle]
+  }
+
+  /**
+   * The battle a mutation's records belong to. A deletion and a record that names no battle stay
+   * with the owner. A chat goes with its newest round, whose key also covers the chat.
+   */
+  private battleOf(mutation: z.infer<typeof mutationSchema>): string | undefined {
+    const document = mutation.document
+    if (!document) return undefined
+    const runTurn = (runID: string | undefined) =>
+      runID
+        ? text(
+            this.database
+              .query<{ turnID: unknown }, [string]>(
+                "SELECT json_extract(document, '$.turnID') AS turnID FROM arena_documents WHERE collection = 'runs' AND id = ?",
+              )
+              .get(runID)?.turnID,
+          )
+        : undefined
+    switch (mutation.collection) {
+      case "turns":
+        return mutation.id
+      case "chats":
+        return text(
+          this.database
+            .query<{ id: string }, [string]>(
+              `SELECT id FROM arena_documents WHERE collection = 'turns' AND json_extract(document, '$."chatID"') = ?
+              ORDER BY json_extract(document, '$.turnIndex') DESC LIMIT 1`,
+            )
+            .get(mutation.id)?.id,
+        )
+      case "runs":
+      case "comparisons":
+      case "battleMetrics":
+      case "reviewEvents":
+      case "events":
+        return text(document.turnID)
+      case "artifacts":
+        return text(document.turnID) ?? runTurn(text(document.runID))
+      case "generations":
+      case "sessionArchives":
+        return runTurn(text(document.runID))
+      default:
+        return undefined
+    }
+  }
+
+  /** Projects every waiting mutation, so their records show which battle they belong to. */
+  prepareAll() {
+    this.prepare(Number.MAX_SAFE_INTEGER)
+  }
+
+  /** The battles with records waiting in this partition. */
+  battles(): string[] {
+    return this.database
+      .query<{ turnID: string }, [string]>(
+        "SELECT DISTINCT turn_id AS turnID FROM arena_research_queue WHERE partition = ? AND turn_id IS NOT NULL",
+      )
+      .all(this.partition)
+      .map((row) => row.turnID)
+  }
+
+  /** Leaves these records to the owner's session: no battle key sends them again. */
+  release(records: readonly QueuedResearchRecord[]) {
+    const query = this.database.query("UPDATE arena_research_queue SET turn_id = NULL WHERE partition = ? AND sequence = ?")
+    this.database.transaction(() => {
+      for (const record of records) query.run(this.partition, record.sequence)
+    })()
   }
 
   enqueue(mutation: ResearchMutation) {
@@ -102,16 +194,22 @@ export class ResearchQueue {
         })()
         continue
       }
+      let battle: string | undefined
+      try {
+        battle = this.battleOf(mutation)
+      } catch {
+        // Without its battle a record still goes with the owner's session.
+      }
       this.database.transaction(() => {
         for (const record of records) {
           const json = JSON.stringify(record)
           this.database
             .query(`INSERT OR IGNORE INTO arena_research_queue
-          (partition, collection, record_id, revision, json, bytes)
-          SELECT ?1, ?2, ?3, ?4, ?5, ?6 WHERE NOT EXISTS (
+          (partition, collection, record_id, revision, json, bytes, turn_id)
+          SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7 WHERE NOT EXISTS (
             SELECT 1 FROM arena_research_rejected
             WHERE partition = ?1 AND collection = ?2 AND record_id = ?3 AND revision = ?4)`)
-            .run(this.partition, record.collection, record.id, record.revision, json, Buffer.byteLength(json))
+            .run(this.partition, record.collection, record.id, record.revision, json, Buffer.byteLength(json), battle ?? null)
         }
         if (records.some((record) => record.document && "$researchChunks" in record.document))
           this.quarantineDependentManifests()
@@ -127,11 +225,11 @@ export class ResearchQueue {
     const records: QueuedResearchRecord[] = []
     let sequence = 0
     let bytes = 0
-    const next = this.database.query<QueuedResearchRecord, [string, number]>(
-      "SELECT sequence, json, bytes FROM arena_research_queue WHERE partition = ? AND sequence > ? ORDER BY sequence LIMIT 1",
+    const next = this.database.query<QueuedResearchRecord, (string | number)[]>(
+      `SELECT sequence, json, bytes FROM arena_research_queue WHERE partition = ? AND sequence > ?${this.battleFilter} ORDER BY sequence LIMIT 1`,
     )
     while (records.length < limit) {
-      const record = next.get(this.partition, sequence)
+      const record = next.get(...this.scoped(this.partition, sequence))
       if (!record || bytes + record.bytes + 1 > maxBytes) break
       records.push(record)
       bytes += record.bytes + 1
@@ -141,6 +239,12 @@ export class ResearchQueue {
   }
 
   get count() {
+    if (this.battle !== undefined)
+      return this.database
+        .query<{ count: number }, [string, string]>(
+          "SELECT COUNT(*) AS count FROM arena_research_queue WHERE partition = ? AND turn_id = ?",
+        )
+        .get(this.partition, this.battle)!.count
     return this.database
       .query<{ count: number }, [string]>(`SELECT
         (SELECT COUNT(*) FROM arena_research_queue WHERE partition = ?1) +
@@ -163,14 +267,14 @@ export class ResearchQueue {
         .query<ResearchRetryState, [string]>(
           "SELECT failures, next_attempt AS nextAttempt FROM arena_research_retry WHERE partition = ?",
         )
-        .get(this.partition) ?? { failures: 0, nextAttempt: 0 }
+        .get(this.retryKey) ?? { failures: 0, nextAttempt: 0 }
     )
   }
 
   defer(state: ResearchRetryState) {
     this.database
       .query("INSERT OR REPLACE INTO arena_research_retry (partition, failures, next_attempt) VALUES (?, ?, ?)")
-      .run(this.partition, state.failures, state.nextAttempt)
+      .run(this.retryKey, state.failures, state.nextAttempt)
   }
 
   pending(records: readonly QueuedResearchRecord[]) {
@@ -222,6 +326,8 @@ export class ResearchQueue {
   }
 
   recoveryAt(now: number, interval: number): number | undefined {
+    // Rejected records come back through the owner's queue only.
+    if (this.battle !== undefined) return undefined
     if (!this.database.query("SELECT 1 FROM arena_research_rejected WHERE partition = ? LIMIT 1").get(this.partition))
       return undefined
     // Persist the deadline so restarts and new rejected writes cannot reset the cooldown.
@@ -236,6 +342,7 @@ export class ResearchQueue {
   }
 
   retryRejected() {
+    if (this.battle !== undefined) return
     this.database.transaction(() => {
       this.database
         .query(`INSERT OR IGNORE INTO arena_research_queue
@@ -260,7 +367,7 @@ export class ResearchQueue {
         this.database
           .query("DELETE FROM arena_research_queue WHERE partition = ? AND sequence = ?")
           .run(this.partition, record.sequence)
-      this.database.query("DELETE FROM arena_research_retry WHERE partition = ?").run(this.partition)
+      this.database.query("DELETE FROM arena_research_retry WHERE partition = ?").run(this.retryKey)
     })()
   }
 }

@@ -977,6 +977,7 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     readonly researchQueue: ResearchQueue | undefined
     readonly historicalWorklist: HistoricalWorklist | undefined
     readonly snapshotJobs: SnapshotJobs | undefined
+    readonly database: Database
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) => Promise<boolean>
   }
 > {
@@ -1020,6 +1021,8 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     researchQueue: local.researchQueue,
     snapshotJobs: local.snapshotJobs,
     historicalWorklist: local.historicalWorklist,
+    /** For the work of other partitions, which battle keys send while this one is signed in. */
+    database,
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) =>
       local.backfillResearch(accountID, signal, options),
   })

@@ -178,6 +178,42 @@ function forwardedHeaders(
   return headers;
 }
 
+// A request the engine signed with a battle key goes to the control plane without the account
+// session, so a battle's uploads finish after its account signs out or another account signs in.
+// The control plane checks the signature. Twin of `research-snapshots/battle-key.ts` in the cloud.
+const battleRequestHeaders = ["x-research-battle", "x-research-battle-signature"];
+
+function battleSigned(req: express.Request): boolean {
+  return (
+    (req.path === "/api/research" || req.path === "/api/research/snapshots") &&
+    Boolean(req.header(battleRequestHeaders[0]!))
+  );
+}
+
+function forwardBattleRequest(
+  execute: Fetch,
+  req: express.Request,
+  controlPlaneUrl: string,
+  signal: AbortSignal,
+  appVersion: string,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    ...clientHeaders(appVersion),
+  };
+  for (const name of battleRequestHeaders) {
+    const value = req.header(name);
+    if (value) headers[name] = value;
+  }
+  return execute(`${controlPlaneUrl}${req.path}`, {
+    signal,
+    method: "POST",
+    headers,
+    body: Uint8Array.from(req.body as Buffer).buffer,
+  });
+}
+
 // The engine waits on a contestant request with this body until the session is replaced, instead
 // of failing the run. Twin of `arena-backend/packages/arena-service/src/request-error.ts`
 // (`sessionRejectedType`), which the daemon cannot import.
@@ -454,7 +490,7 @@ export function createArenaRuntimeRouter(options: {
       return;
     }
 
-    if (isArenaSessionRejected()) {
+    if (isArenaSessionRejected() && !battleSigned(req)) {
       refuseRejectedSession(res, req.path);
       return;
     }
@@ -484,18 +520,27 @@ export function createArenaRuntimeRouter(options: {
       if (!res.writableFinished) disconnected.abort();
     });
     try {
-      const upstream = await forward(
-        execute,
-        options.logger,
-        req,
-        res,
-        token,
-        credentials,
-        disconnected.signal,
-        options.appVersion,
-      );
+      const signedByBattle = battleSigned(req);
+      const upstream = signedByBattle
+        ? await forwardBattleRequest(
+            execute,
+            req,
+            credentials.controlPlaneUrl,
+            disconnected.signal,
+            options.appVersion,
+          )
+        : await forward(
+            execute,
+            options.logger,
+            req,
+            res,
+            token,
+            credentials,
+            disconnected.signal,
+            options.appVersion,
+          );
       if (!upstream) return;
-      await observeSnapshot(transfers || undefined, req, token, upstream);
+      if (!signedByBattle) await observeSnapshot(transfers || undefined, req, token, upstream);
       res.status(upstream.status);
       // x-arena-heartbeat-ms tells the engine the stream carries heartbeats it can time out on.
       // x-arena-keep-alive tells it the control plane took a ping; without it the engine stops pinging.

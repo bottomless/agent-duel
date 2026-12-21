@@ -107,6 +107,7 @@ async function openLocalStore() {
   const { connectLocalStore } = await import("./local-store")
   let uploader: ResearchUploader | undefined
   let collector: SnapshotCollector | undefined
+  let battleUploads: import("./battle-uploads").BattleUploads | undefined
   let backfill: Promise<void> | undefined
   let historical: HistoricalBackfill | undefined
   const historicalProgress = new EventTarget()
@@ -130,6 +131,7 @@ async function openLocalStore() {
     onMutation: () => {
       uploader?.wake()
       collector?.wake()
+      battleUploads?.wake()
     },
     onClose: async () => {
       backfillController.abort()
@@ -137,6 +139,7 @@ async function openLocalStore() {
       inputs = undefined
       await collector?.close()
       await uploader?.close()
+      await battleUploads?.close()
       await backfill
     },
   })
@@ -185,6 +188,21 @@ async function openLocalStore() {
       queue: local.researchQueue,
       warn: (warning) => console.warn("[arena-research] Upload status", warning),
     })
+    // Each battle keeps uploading with its own key, whichever account is signed in.
+    if (local.snapshotJobs) {
+      const { BattleUploads } = await import("./battle-uploads")
+      battleUploads = new BattleUploads({
+        database: local.database,
+        sourceID: local.sourceID,
+        url: credentials.controlPlaneUrl,
+        token: credentials.token,
+        active: { partition: credentials.researchPartition, accountID: credentials.researchAccountID },
+        transfer: new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token }),
+        snapshotDirectory,
+        warnResearch: (warning) => console.warn("[arena-research] Battle upload status", warning),
+        warnSnapshot: (warning) => console.warn("[arena-research-snapshot] Battle job status", warning),
+      })
+    }
   }
   if (credentials?.mode === "hosted") {
     const accountID = credentials.researchAccountID

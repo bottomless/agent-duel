@@ -136,6 +136,14 @@ export interface TransferOptions {
   readonly timeoutMs?: number
   /** The pacer's clock, for tests; defaults to `performance.now`. */
   readonly now?: () => number
+  /**
+   * Signs each request with the key of the battle it names, for the jobs of a signed-out account.
+   * Such a transfer sends its parts itself: the daemon's detached upload needs a session.
+   */
+  readonly battle?: {
+    sign(body: string, turnID: string | undefined, captureID: string | undefined): Record<string, string> | undefined
+    observeServerTime(serverTime: unknown): void
+  }
 }
 
 const LOOPBACK = ["127.0.0.1", "localhost", "[::1]"]
@@ -227,14 +235,24 @@ export class SnapshotTransfer {
     this.pacer = new UploadPacer(options.now)
   }
 
+  /** The battle of each capture this transfer opened, for a battle-signed transfer. */
+  private readonly captureTurns = new Map<string, string>()
+
   private async call<T>(action: string, body: Record<string, unknown>, schema: z.ZodType<T>) {
+    const text = JSON.stringify({ action, ...body })
+    const battle = this.options.battle
+    const captureID = typeof body.captureID === "string" ? body.captureID : undefined
+    const turnID = typeof body.turnID === "string" ? body.turnID : captureID && this.captureTurns.get(captureID)
+    const signature = battle?.sign(text, turnID || undefined, captureID)
+    // No live key: wait as for the network. The owner's session sends the job otherwise.
+    if (battle && !signature) throw new SnapshotTransferError(0, "battle_key_missing", "No live battle key")
     const response = await (this.options.fetch ?? fetch)(
       `${this.options.url.replace(/\/$/, "")}/api/research/snapshots`,
       {
         method: "POST",
         redirect: "error",
-        headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ action, ...body }),
+        headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json", ...signature },
+        body: text,
         signal: AbortSignal.timeout(this.options.timeoutMs ?? 120_000),
       },
     )
@@ -242,16 +260,25 @@ export class SnapshotTransfer {
     if (!response.ok) {
       const code = typeof payload?.code === "string" ? payload.code : undefined
       const error = typeof payload?.error === "string" ? payload.error : `HTTP ${response.status}`
+      // A refused battle key ends nothing: the job waits, and its owner can still send it.
+      if (battle && response.status === 403 && code?.startsWith("battle_")) {
+        if (code === "battle_clock_skew") battle.observeServerTime(payload?.serverTime)
+        throw new SnapshotTransferError(0, code, error)
+      }
       const seconds = Number(response.headers.get("retry-after"))
       const retryAfterMs = response.status === 429 && Number.isSafeInteger(seconds) && seconds > 0
         ? Math.min(seconds, 86400) * 1000 : undefined
       throw new SnapshotTransferError(response.status, code, error, retryAfterMs)
     }
+    if (battle && action === "begin" && turnID && typeof payload?.captureID === "string") this.captureTurns.set(payload.captureID, turnID)
     return schema.parse(payload)
   }
 
-  policy() {
-    return this.call("policy", {}, collectionPolicySchema)
+  async policy() {
+    const policy = await this.call("policy", {}, collectionPolicySchema)
+    if (!this.options.battle) return policy
+    const { finishWhenStored: _detached, ...direct } = policy
+    return direct
   }
 
   /** Whether this account may still send a battle from before collection, and what of it is stored. */
@@ -325,6 +352,11 @@ export class SnapshotTransfer {
 
   skip(input: CaptureIdentity & { readonly reason: string; readonly detail?: string; readonly diagnostics?: object }) {
     return this.call("skip", { ...input }, z.object({ status: z.string() }))
+  }
+
+  /** Registers the battle's public key while its owner is signed in. */
+  registerBattleKey(input: { readonly sourceID: string; readonly turnID: string; readonly chatID: string; readonly key: string }) {
+    return this.call("registerBattleKey", input, z.object({ registered: z.literal(true), expiresAt: z.string() }))
   }
 
   abort(captureID: string) {

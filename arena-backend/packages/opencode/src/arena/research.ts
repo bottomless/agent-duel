@@ -29,6 +29,14 @@ export interface ResearchUploadOptions {
   now?: () => number
   random?: () => number
   fetch?: (url: string, init: RequestInit) => Promise<Response>
+  /**
+   * Signs a batch with a battle key, for a queue that holds one battle of a signed-out account.
+   * Returns undefined while no key is live. The daemon then sends the batch without a session.
+   */
+  battle?: {
+    sign(body: string): Record<string, string> | undefined
+    observeServerTime(serverTime: unknown): void
+  }
 }
 
 export class ResearchUploader {
@@ -117,15 +125,32 @@ export class ResearchUploader {
         const current = this.options.queue.pending(pending)
         if (this.closed || current.length === 0) return
         const payload = `${this.prefix}${current.map((record) => record.json).join(",")}]}`
+        const battle = this.options.battle
+        const signature = battle?.sign(payload)
+        if (battle && !signature) throw new Error("No live battle key")
         const response = await (this.options.fetch ?? fetch)(`${this.options.url.replace(/\/$/, "")}/api/research`, {
           method: "POST",
-          headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json" },
+          headers: { Authorization: `Bearer ${this.options.token}`, "Content-Type": "application/json", ...signature },
           body: payload,
           signal: controller.signal,
         })
         status = response.status
         if (!response.ok) {
-          await response.body?.cancel()
+          const refusal = battle && status === 403 ? await response.json().catch(() => undefined) as Record<string, unknown> | undefined : undefined
+          if (!refusal) await response.body?.cancel()
+          if (refusal?.code === "battle_clock_skew") battle?.observeServerTime(refusal.serverTime)
+          // A battle key sends only what the control plane accepts from it. A record it refuses, or
+          // one the owner's queue would set aside, goes back to the owner untouched.
+          if (battle && ([400, 413, 422].includes(status) || refusal?.code === "battle_scope")) {
+            if (current.length > 1) {
+              const middle = Math.ceil(current.length / 2)
+              await send(current.slice(0, middle))
+              await send(current.slice(middle))
+              return
+            }
+            this.options.queue.release(current)
+            return
+          }
           if ([400, 413, 422].includes(status)) {
             if (current.length > 1) {
               const middle = Math.ceil(current.length / 2)

@@ -952,6 +952,47 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer account-session-token");
   });
 
+  it("sends a battle-signed research request without the account session, also after the session was refused", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    rejectArenaSession("account-session-token");
+    upstream.mockImplementation(async () => Response.json({ received: 1, stored: 1 }));
+    const body = JSON.stringify({ version: 1, sourceID: "source", records: [] });
+    const send = (path: string, headers: Record<string, string>) =>
+      fetch(`${baseUrl}/api/arena-runtime${path}`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${runtime.token}`,
+          "Content-Type": "application/json",
+          ...headers,
+        },
+        body,
+      });
+    const battle = { "x-research-battle": "claim", "x-research-battle-signature": "signature" };
+
+    for (const path of ["/api/research", "/api/research/snapshots"]) {
+      const response = await send(path, battle);
+      expect(response.status).toBe(200);
+      const [url, init] = upstream.mock.calls.at(-1)!;
+      expect(url).toBe(`https://control.agentduel.test${path}`);
+      const forwarded = new Headers(init?.headers);
+      expect(forwarded.get("authorization")).toBeNull();
+      expect(forwarded.get("x-research-battle")).toBe("claim");
+      expect(forwarded.get("x-research-battle-signature")).toBe("signature");
+      expect(Buffer.from(init?.body as ArrayBuffer).toString()).toBe(body);
+    }
+    // The battle headers open no other route, and an unsigned request still needs the session.
+    expect((await send("/api/arena/metadata", battle)).status).toBe(401);
+    expect((await send("/api/research", {})).status).toBe(401);
+    expect(upstream).toHaveBeenCalledTimes(2);
+  });
+
   it("forwards a web search to the control plane's web search route", async () => {
     installArenaCredentials({
       mode: "hosted",
