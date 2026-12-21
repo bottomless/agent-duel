@@ -62,12 +62,20 @@ export class BattleUploads {
     this.scan()
   }
 
-  /** New work in the signed-in account: register keys for its battles soon. */
+  /**
+   * New work: register keys for the signed-in account's battles soon, and pick up writes to other
+   * accounts' battles, which go to those accounts' queues.
+   */
   wake() {
-    if (this.closed || this.unsupported || this.registerTimer) return
+    if (this.closed || this.registerTimer) return
     this.registerTimer = setTimeout(() => {
       this.registerTimer = undefined
-      this.registering ??= this.register().finally(() => (this.registering = undefined))
+      this.scan()
+      for (const entry of this.partitions.values()) {
+        entry.collector?.wake()
+        for (const uploader of entry.uploaders.values()) uploader.wake()
+      }
+      if (!this.unsupported) this.registering ??= this.register().finally(() => (this.registering = undefined))
     }, REGISTER_DELAY_MS)
     this.registerTimer.unref()
   }

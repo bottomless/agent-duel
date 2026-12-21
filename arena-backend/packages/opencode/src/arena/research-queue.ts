@@ -161,7 +161,42 @@ export class ResearchQueue {
     // chunk conversion. Those may fail independently of a valid canonical write.
     this.database
       .query("INSERT INTO arena_research_mutations (partition, json) VALUES (?, ?)")
-      .run(this.partition, JSON.stringify(encode(mutation)))
+      .run(this.ownerPartition(mutation) ?? this.partition, JSON.stringify(encode(mutation)))
+  }
+
+  /**
+   * Uploads belong to the battle. A write to a battle another account owns goes to that account's
+   * queue, where the battle's key sends it, never under the signed-in account. The owner's partition
+   * is known from the battle's key or its snapshot jobs; without either, the write stays here.
+   */
+  private ownerPartition(mutation: ResearchMutation): string | undefined {
+    try {
+      const battle = this.battleOf(mutation as z.infer<typeof mutationSchema>)
+      if (!battle) return undefined
+      const owner = text(
+        this.database
+          .query<{ accountID: unknown }, [string]>(
+            "SELECT json_extract(document, '$.accountId') AS accountID FROM arena_documents WHERE collection = 'turns' AND id = ?",
+          )
+          .get(battle)?.accountID,
+      )
+      if (!owner) return undefined
+      const find = (table: string) => {
+        try {
+          return this.database
+            .query<{ partition: string }, [string, string]>(
+              `SELECT partition FROM ${table} WHERE turn_id = ? AND account_id = ? LIMIT 1`,
+            )
+            .get(battle, owner)?.partition
+        } catch {
+          // The table does not exist yet: nothing has a key or a job.
+          return undefined
+        }
+      }
+      return find("arena_battle_keys") ?? find("arena_snapshot_jobs")
+    } catch {
+      return undefined
+    }
   }
 
   private prepare(limit: number) {

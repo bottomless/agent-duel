@@ -97,6 +97,31 @@ describe("battle uploads", () => {
     ])
   })
 
+  test("a write to another account's battle goes to that account's queue, not the signed-in one", () => {
+    const database = documents()
+    database.query("INSERT INTO arena_documents (collection, id, document) VALUES ('turns', 'turn-2', ?)")
+      .run(JSON.stringify({ chatID: "chat-2", turnIndex: 0, accountId: "account-b", runIDs: { a: "run-c", b: "run-d" } }))
+    new SnapshotJobs(database, { partition: "partition-a", accountID: "account-a", destination: "cloud" })
+    new ResearchQueue(database, "partition-a")
+    const keys = new BattleKeys(database, { sourceID })
+    database.query("INSERT INTO arena_research_queue (partition, collection, record_id, revision, json, bytes, turn_id) VALUES ('partition-a', 'turns', 'turn-1', 1, '{}', 2, 'turn-1')").run()
+    keys.toRegister("partition-a", "account-a")
+    keys.registered("partition-a", "turn-1", Date.now() + 86_400_000)
+
+    // Account B is signed in now.
+    const signedIn = new ResearchQueue(database, "partition-b")
+    signedIn.enqueue({ collection: "turns", id: "turn-1", revision: 5, document: { chatID: "chat-1" } })
+    signedIn.enqueue({ collection: "runs", id: "run-a", revision: 6, document: { turnID: "turn-1" } })
+    signedIn.enqueue({ collection: "chats", id: "chat-1", revision: 7, document: { title: "renamed" } })
+    signedIn.enqueue({ collection: "turns", id: "turn-2", revision: 8, document: { chatID: "chat-2" } })
+    signedIn.enqueue({ collection: "turns", id: "turn-1", revision: 9, document: null })
+    const placed = database
+      .query<{ partition: string; json: string }, []>("SELECT partition, json FROM arena_research_mutations ORDER BY sequence")
+      .all()
+      .map((row) => [row.partition, JSON.parse(row.json).revision])
+    expect(placed).toEqual([["partition-a", 5], ["partition-a", 6], ["partition-a", 7], ["partition-b", 8], ["partition-b", 9]])
+  })
+
   test("a signed-out account's jobs run only for battles with a live key, and a refused key fails nothing", async () => {
     const database = documents()
     new ResearchQueue(database, "partition-a")
