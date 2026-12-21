@@ -19,6 +19,8 @@ interface UseCheckoutDiffQueryOptions {
   cwd: string;
   mode: "uncommitted" | "base" | "all";
   baseRef?: string;
+  /** `baseRef` is a snapshot commit on top of HEAD rather than a commit on its history. */
+  baseIsSnapshot?: boolean;
   ignoreWhitespace?: boolean;
   enabled?: boolean;
   queryScope?: string;
@@ -52,6 +54,7 @@ export function useCheckoutDiffQuery({
   cwd,
   mode,
   baseRef,
+  baseIsSnapshot,
   ignoreWhitespace,
   enabled = true,
   queryScope,
@@ -102,6 +105,7 @@ export function useCheckoutDiffQuery({
       compare: {
         mode: compareMode,
         ...(compareBaseRef ? { baseRef: compareBaseRef } : {}),
+        ...(compareMode !== "uncommitted" && baseIsSnapshot ? { baseIsSnapshot: true } : {}),
         ignoreWhitespace: compareIgnoreWhitespace,
       },
     }),

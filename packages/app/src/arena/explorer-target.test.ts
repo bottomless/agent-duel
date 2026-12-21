@@ -71,8 +71,17 @@ function snapshot(input: {
 describe("selectArenaExplorerTargets", () => {
   it("offers both contestant worktrees, measured from the turn's start, while the turn holds them", () => {
     expect(selectArenaExplorerTargets(snapshot({ state: "running" }))).toEqual([
-      { side: "a", worktree: "/tmp/a", baseCommit: "abc" },
-      { side: "b", worktree: "/tmp/b", baseCommit: "abc" },
+      { side: "a", worktree: "/tmp/a", baseCommit: "abc", baseIsSnapshot: false },
+      { side: "b", worktree: "/tmp/b", baseCommit: "abc", baseIsSnapshot: false },
+    ]);
+  });
+
+  it("says when the turn's start is a snapshot of uncommitted work, not the worktree's HEAD", () => {
+    const input = snapshot({ state: "running" });
+    const dirty = { ...input, turn: { ...input.turn!, startedWithUncommittedWork: true } };
+    expect(selectArenaExplorerTargets(dirty).map((target) => target.baseIsSnapshot)).toEqual([
+      true,
+      true,
     ]);
   });
 
@@ -101,7 +110,9 @@ describe("selectArenaExplorerTargets", () => {
         ],
       }),
     );
-    expect(targets).toEqual([{ side: "b", worktree: "/tmp/b", baseCommit: "abc" }]);
+    expect(targets).toEqual([
+      { side: "b", worktree: "/tmp/b", baseCommit: "abc", baseIsSnapshot: false },
+    ]);
   });
 });
 
@@ -124,8 +135,8 @@ describe("arena explorer option ids", () => {
 
 describe("resolveArenaExplorerTarget", () => {
   const targets = [
-    { side: "a" as const, worktree: "/tmp/a", baseCommit: "abc" },
-    { side: "b" as const, worktree: "/tmp/b", baseCommit: "abc" },
+    { side: "a" as const, worktree: "/tmp/a", baseCommit: "abc", baseIsSnapshot: false },
+    { side: "b" as const, worktree: "/tmp/b", baseCommit: "abc", baseIsSnapshot: false },
   ];
 
   it("resolves a selected side to its worktree", () => {
@@ -133,6 +144,7 @@ describe("resolveArenaExplorerTarget", () => {
       side: "b",
       worktree: "/tmp/b",
       baseCommit: "abc",
+      baseIsSnapshot: false,
     });
   });
 
