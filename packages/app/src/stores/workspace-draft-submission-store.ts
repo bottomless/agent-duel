@@ -4,8 +4,17 @@ import { create } from "zustand";
 import type { ComposerAttachment } from "@/attachments/types";
 import type { AgentProvider } from "@getpaseo/protocol/agent-types";
 import type { WorkspaceDraftTabSetup } from "@/workspace-tabs/model";
+import type { SetupState } from "@/screens/new-workspace/setup-model";
+
+/** The choices behind the actual creation request, retained only for this first submission. */
+export interface FirstSendSetup {
+  choices: SetupState;
+  expectedBranch: string | null;
+  battleMode: boolean;
+}
 
 export interface PendingWorkspaceDraftSubmission {
+  firstSend?: FirstSendSetup;
   /** Already-running creation. Mounting the draft only observes its result. */
   agentCreation?: {
     result: Promise<AgentSnapshotPayload>;

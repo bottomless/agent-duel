@@ -4,6 +4,7 @@ import {
   AccountTermsRequiredError,
   noticeAccountSessionRejection,
   recheckAccountSession,
+  acceptedTermsSince,
 } from "./session-rejected";
 import { useAccountSessionStore } from "./session-store";
 
@@ -45,6 +46,24 @@ describe("noticeAccountSessionRejection", () => {
     expect(useAccountSessionStore.getState().checkRequest).toBe(before + 1);
     // A terms refusal never signs out.
     expect(useAccountSessionStore.getState().expired).toBe(false);
+  });
+
+  it("tells an acceptance after a terms refusal from a new session", () => {
+    const refused = Object.assign(new Error("Request failed"), { code: "account_terms_required" });
+    useAccountSessionStore.setState({ termsAcceptances: 0, sessionChanges: 3 });
+    const accepted = (noticeAccountSessionRejection(refused) as AccountTermsRequiredError).refusal;
+    const signedOut = (noticeAccountSessionRejection(refused) as AccountTermsRequiredError).refusal;
+    const store = useAccountSessionStore.getState();
+
+    expect(accepted).toEqual({ acceptances: 0, sessionChanges: 3 });
+    expect(acceptedTermsSince(accepted)).toBe(false);
+    store.noteTermsAccepted();
+    expect(acceptedTermsSince(accepted)).toBe(true);
+
+    // Signing out from the terms screen and in again never counts as accepting after the refusal.
+    store.clearSession();
+    store.noteTermsAccepted();
+    expect(acceptedTermsSince(signedOut)).toBe(false);
   });
 
   it("returns any other error unchanged without a recheck", () => {

@@ -76,7 +76,10 @@ import { router } from "expo-router";
 import { useDraftStore } from "@/stores/draft-store";
 import { buildNewWorkspaceDraftKey } from "@/stores/draft-keys";
 import { useSessionStore } from "@/stores/session-store";
-import { buildWorkspaceArchiveRedirectRoute } from "@/utils/workspace-archive-navigation";
+import {
+  buildWorkspaceArchiveRedirectRoute,
+  resolveWorkspaceArchiveSourceDirectory,
+} from "@/utils/workspace-archive-navigation";
 import {
   firstAgentCreationFailed,
   hasDraftBattle,
@@ -95,12 +98,22 @@ import {
   type LateFirstBattle,
 } from "@/composer/draft/late-first-battle";
 import { openWorkspaceSidePanelTab } from "@/workspace/side-panel-command";
-import { noticeAccountSessionRejection } from "@/accounts/session-rejected";
+import {
+  AccountTermsRequiredError,
+  noticeAccountSessionRejection,
+  type TermsRefusalMark,
+} from "@/accounts/session-rejected";
 import { neutralBattleStartError } from "@/arena/request-error";
 import { forgetLastWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
 
 function presentBattleStartError(error: unknown): unknown {
   return neutralBattleStartError(noticeAccountSessionRejection(error));
+}
+
+/** When the terms refused this first send, where the account stood at the refusal. */
+function termsRefusalOf(error: unknown): TermsRefusalMark | null {
+  if (!(error instanceof UnadmittedFirstSendError)) return null;
+  return error.cause instanceof AccountTermsRequiredError ? error.cause.refusal : null;
 }
 
 type LostBattleStart = Pick<LateFirstBattle, "agentId" | "prompt" | "result">;
@@ -275,8 +288,17 @@ function failedFirstSendDeps(input: {
         archivedWorkspaceId: workspaceId,
         workspaces: useSessionStore.getState().sessions[serverId]?.workspaces.values() ?? [],
       }),
-    saveNewChatDraft: (draft) =>
-      useDraftStore.getState().saveDraftInput({ draftKey: buildNewWorkspaceDraftKey(), draft }),
+    resolveNewChatSourceDirectory: (serverId, workspaceId) =>
+      resolveWorkspaceArchiveSourceDirectory({
+        serverId,
+        archivedWorkspaceId: workspaceId,
+        workspaces: useSessionStore.getState().sessions[serverId]?.workspaces.values() ?? [],
+      }),
+    saveNewChatDraft: (draft) => {
+      const draftKey = buildNewWorkspaceDraftKey();
+      useDraftStore.getState().saveDraftInput({ draftKey, draft });
+      return useDraftStore.getState().drafts[draftKey].version;
+    },
     forgetWorkspace: (serverId, workspaceId) =>
       forgetLastWorkspaceSelection({ serverId, workspaceId }),
     navigate: (route) => router.replace(route),
@@ -611,7 +633,14 @@ export function WorkspaceDraftComposer({
         attachments: composerWorkspaceAttachment.userAttachmentsOnly(pendingAutoSubmit.attachments),
       };
       return returnFailedFirstSendToNewChat(
-        { serverId, workspaceId, error, draft },
+        {
+          serverId,
+          workspaceId,
+          error,
+          draft,
+          termsRefusal: termsRefusalOf(error),
+          firstSend: pendingAutoSubmit.firstSend,
+        },
         failedFirstSendDeps({
           client,
           showError: useFailedFirstSendNotice.getState().show,
