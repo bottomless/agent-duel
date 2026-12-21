@@ -459,6 +459,16 @@ test("Uncommitted keeps HEAD once a side commits or leaves the commit under the 
   }
 });
 
+// A snapshot that can't be found fails like a missing All changes base, rather than showing HEAD.
+test("Uncommitted refuses a snapshot it can't find", async () => {
+  const { cwd, uncommitted } = await snapshotRepo("diff-snapshot-missing-");
+  try {
+    await expect(uncommitted("0".repeat(40))).rejects.toMatchObject({ code: "REF_NOT_FOUND" });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 async function readBody(comparison: Comparison) {
   const record = await comparison.read(comparison.files[0]);
   if (record.kind !== "ready") throw new Error("Expected a readable file body");
