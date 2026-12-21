@@ -456,7 +456,7 @@ const LOW_DISK_CODE = "arena_low_disk_space"
 
 function setupFailureReason(detail: string | undefined) {
   if (ArenaDiskSpace.isDiskFull(detail)) return LOW_DISK_CODE
-  if (ArenaGitCorruption.corruptObject(detail)) return ArenaGitCorruption.code
+  if (ArenaGitCorruption.isCorruption(detail)) return ArenaGitCorruption.code
   return "Arena battle failed before resolution"
 }
 

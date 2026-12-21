@@ -5,10 +5,22 @@ export const code = "arena_git_corruption"
 export const message =
   "Git found damaged data while preparing the battle. Back up your changes and check the repository with git fsck before retrying."
 
+// Git can also report a corrupt pack after an allocation failure.
+function allocationFailed(detail: string) {
+  return /out of memory|malloc failed/i.test(detail)
+}
+
+export function isCorruption(detail: string | undefined) {
+  if (!detail || allocationFailed(detail)) return false
+  return (
+    !!corruptObject(detail) ||
+    /inflate: data stream error|error: corrupt loose object|fatal: SHA1 COLLISION FOUND/.test(detail)
+  )
+}
+
 export function corruptObject(detail: string | undefined) {
-  // Git can also report a corrupt pack after an allocation failure.
-  if (!detail || /out of memory|malloc failed/i.test(detail)) return
-  return /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64}) \(.*\) is corrupt/.exec(detail)?.[1]
+  if (!detail || allocationFailed(detail)) return
+  return /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64})(?: \(.*\))? is corrupt/.exec(detail)?.[1]
 }
 
 class DamagedRepositoryError extends Error {
@@ -45,7 +57,7 @@ export class Guard {
           maxOutputBytes: 4096,
         })
         const detail = result.stderr.toString("utf8")
-        if (result.exitCode !== 0 && (corruptObject(detail) || detail.includes("inflate: data stream error"))) {
+        if (result.exitCode !== 0 && isCorruption(detail)) {
           return yield* Effect.fail(new DamagedRepositoryError())
         }
         // The object may have existed only in the contestant's copy or been pruned since.

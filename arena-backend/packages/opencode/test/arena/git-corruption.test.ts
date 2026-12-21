@@ -15,6 +15,9 @@ test("a failed allocation or a generic Git error is not evidence of a damaged ob
   expect(ArenaGitCorruption.corruptObject("error: inflate: data stream error")).toBeUndefined()
   expect(ArenaGitCorruption.corruptObject("fatal: unable to write file")).toBeUndefined()
   expect(ArenaGitCorruption.corruptObject(pack)).toBe(oid)
+  expect(ArenaGitCorruption.isCorruption("fatal: fetch-pack: invalid index-pack output")).toBe(false)
+  expect(ArenaGitCorruption.isCorruption("fatal: SHA1 COLLISION FOUND WITH object")).toBe(true)
+  expect(ArenaGitCorruption.isCorruption(`error: malloc failed\n${pack}`)).toBe(false)
 })
 
 test("an error confined to the contestant copy does not block or keep probing the checkout", async () => {
