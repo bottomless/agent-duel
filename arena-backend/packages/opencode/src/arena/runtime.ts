@@ -173,7 +173,10 @@ async function openLocalStore() {
       jobs: local.snapshotJobs,
       wake,
       inputRoots: inputRootsFor,
+      servicesAccepted: () => collector?.acceptsServices() ?? false,
     })
+    // Not awaited: Docker can be slow to answer, and nothing here depends on it.
+    void inputs.resumeServices()
   } else inputs = undefined
   // Research is the hosted product's data; a BYOK build keeps everything local.
   if (credentials?.mode === "hosted") {

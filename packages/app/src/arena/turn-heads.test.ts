@@ -98,6 +98,25 @@ describe("arenaTurnHeads", () => {
     expect(answerRowIds.has("a0")).toBe(true);
   });
 
+  it("heads a reply sent inside a battle with the battle when the battle's own prompt has not loaded", () => {
+    // The loaded page starts at a reply sent inside the battle; the battle's prompt is a page up.
+    const tail = [
+      thought("t0"),
+      text("a0"),
+      prompt("msg_0120"),
+      text("a1"),
+      prompt("msg_0300"),
+      text("later"),
+    ];
+    const kept = battle("turn-1", "msg_0100", "msg_0199");
+    const { heads, ends } = arenaTurnHeads([kept], { tail, head: [] });
+    expect([...heads.entries()]).toEqual([
+      ["a1", { kind: "battle", item: kept }],
+      ["later", { kind: "agent", promptMessageId: "msg_0300" }],
+    ]);
+    expect([...ends.entries()]).toEqual([["a1", kept]]);
+  });
+
   it("ends a kept answer with no text on the row that draws its last run of work", () => {
     // Stopped before writing text: the chat draws reasoning and the calls after it as one run,
     // keyed by its first row, and closes the answer with that row's footer.

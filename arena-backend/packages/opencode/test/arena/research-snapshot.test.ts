@@ -15,7 +15,7 @@ import {
   CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
 } from "../../src/arena/research-snapshot/transfer"
 import {
-  baseJobID, environmentJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+  baseJobID, environmentJobID, inputsJobID, pacedUpload, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
 } from "../../src/arena/research-snapshot/jobs"
 import { environmentSource, writeEnvironmentSource } from "../../src/arena/research-snapshot/environment"
 import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
@@ -336,6 +336,11 @@ describe("research snapshot patches", () => {
 })
 
 describe("research snapshot jobs", () => {
+  test("only the codebase and the sides' changes upload at full speed", () => {
+    const kinds = ["base", "side", "repo", "environment", "reads", "inputs", "services"] as const
+    expect(kinds.filter((kind) => !pacedUpload(kind))).toEqual(["base", "side"])
+  })
+
   async function store(input: { hosted: boolean }) {
     const home = await tmpdir()
     const local = await connectLocalStore({

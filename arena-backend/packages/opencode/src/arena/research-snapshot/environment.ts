@@ -12,7 +12,7 @@ import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
 import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
-import { captureServices, checkoutOf } from "./services"
+import { captureServices, checkoutOf, type Services } from "./services"
 
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
@@ -20,7 +20,7 @@ const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
 // Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
 function readAssignments(text: string) {
   const names = new Set<string>()
-  // Values never leave this process: only what `connection` derives from a URL does.
+  // Values stay in this process, except the ones `localValues` keeps.
   const values = new Map<string, string>()
   let quote = ""
   let variable = ""
@@ -62,29 +62,146 @@ export function isEnvironmentFile(file: string) { return envName.test(path.posix
 export interface Connection {
   readonly variable: string
   readonly scheme: string
-  /** Whether the URL names this machine, such as `localhost` or a `127.x` address. */
+  /** Whether every host the URL names is this machine, such as `localhost` or a `127.x` address. */
   readonly local: boolean
   readonly port?: number
 }
 
 const LOCAL_HOSTS = /^(?:localhost|.*\.localhost|127(?:\.\d{1,3}){3}|::1|0\.0\.0\.0|host\.docker\.internal)$/i
 
+/** A URL parameter that names where to connect: `host`, `hostaddr`, `proxyHost`, `failover_server`, `redirect_uri`. */
+const PLACE_PARAMETER = /(?:hosts?|hostaddr|hostnames?|servers?|addr(?:ess(?:es)?)?|endpoints?|prox(?:y|ies)|nodes?|sentinels?|ur[il]s?)$/i
+/** A dotted name with a letter in its last part, or an IPv4 address: something that can be a host. */
+const HOST_LIKE = /(?:^|[^\w.-])(?:(?:[a-z0-9_-]+\.)+[a-z][a-z0-9-]*|\d{1,3}(?:\.\d{1,3}){3})(?![\w.-])/i
+
+/** Whether every host of a comma-separated list is this machine's, each with at most a port. */
+function localHosts(list: string) {
+  return list.split(",").every((item) => {
+    const match = /^(\[[^\]]*\]|[^:[\]]*)(?::\d{1,5})?$/.exec(item)
+    return match !== null && LOCAL_HOSTS.test(match[1]!.replace(/^\[|\]$/g, ""))
+  })
+}
+
+/** Whether a URL parameter keeps the connection on this machine. A socket path does. */
+function localParameter(text: string) {
+  const separator = text.indexOf("=")
+  let name: string
+  let value: string
+  try {
+    name = decodeURIComponent(separator < 0 ? text : text.slice(0, separator))
+    value = separator < 0 ? "" : decodeURIComponent(text.slice(separator + 1).replaceAll("+", " "))
+  } catch {
+    return false
+  }
+  // Still encoded, a URL of its own, or more than one reading: not something to vouch for.
+  if (/%[0-9a-f]{2}|:\/\/|[@\\]/i.test(value)) return false
+  if (PLACE_PARAMETER.test(name)) return value === "" || /^\/(?!\/)/.test(value) || localHosts(value)
+  return !HOST_LIKE.test(value)
+}
+
 /**
- * What a URL-valued variable connects to: its scheme, whether it stays on this machine, and the
- * port. The user, password, host name, path and query stay behind. The first host of a list
- * (`mongodb://a:1,b:2`) stands for it.
+ * Whether everything a URL can connect to is this machine: each host of its list
+ * (`mongodb://a:1,b:2`) and each one its parameters name (`?host=`). A URL that can be read in more
+ * than one way is not local, since its value would leave this machine with its password.
+ */
+function connectsLocally(scheme: string, rest: string) {
+  // An SRV name is looked up, and its answer names other hosts.
+  if (/\+srv$/i.test(scheme) || /[\s\\]/.test(rest)) return false
+  const [, authority, route, query, fragment] = /^([^/?#]*)([^?#]*)(?:\?([^#]*))?(?:#(.*))?$/.exec(rest)!
+  const user = authority!.lastIndexOf("@")
+  // A second `@` can be an unescaped password character that hides the real host.
+  if (authority!.slice(0, Math.max(user, 0)).includes("@")) return false
+  if (/@|%40|:\/\//i.test(`${route}#${fragment ?? ""}`)) return false
+  return localHosts(authority!.slice(user + 1)) && (query ?? "").split(/[&;]/).every(localParameter)
+}
+
+/**
+ * What a URL-valued variable connects to: its scheme, whether all of it stays on this machine, and
+ * the port of the first host. The user, password, host name, path and query stay behind.
  */
 export function connection(variable: string, value: string): Connection | undefined {
-  const match = /^([a-z][a-z0-9+.-]{0,19}):\/\/(?:[^@/?#]*@)?(\[[^\]]*\]|[^:/?#,]*)(?::(\d{1,5}))?/i.exec(value.trim())
+  const match = /^([a-z][a-z0-9+.-]{0,19}):\/\/((?:[^@/?#]*@)?(?:\[[^\]]*\]|[^:/?#,]*)(?::(\d{1,5}))?.*)$/is.exec(value.trim())
   if (!match) return undefined
-  const host = match[2]!.replace(/^\[|\]$/g, "")
   const port = Number(match[3])
   return {
     variable,
     scheme: match[1]!.toLowerCase(),
-    local: LOCAL_HOSTS.test(host),
+    local: connectsLocally(match[1]!, match[2]!),
     ...(Number.isInteger(port) && port > 0 && port < 65536 ? { port } : {}),
   }
+}
+
+/** A bare address of this machine, such as `localhost` or `127.0.0.1:5432`. */
+const LOCAL_ADDRESS = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal)(?::\d{1,5})?$/i
+const MAX_LOCAL_VALUE = 2048
+const PORT_NUMBER = /^[1-9]\d{0,4}$/
+
+function isPort(variable: string, value: string) {
+  if (!PORT_NUMBER.test(value) || Number(value) > 65535) return false
+  // Word boundaries need the original case for camelCase names, so test both spellings.
+  return /(?:^|_)PORTS?(?:_|$)/i.test(variable) || /(?:[a-z0-9])Ports?(?:[A-Z_]|$)|^ports?(?:[A-Z_]|$)/.test(variable)
+}
+
+/**
+ * A dotenv value kept whole because it points at this machine: a URL whose every host is local, a bare
+ * local address, or a port number in a variable named for a port (`MONGO_PORT=27170`). It names a
+ * service the capture restores, such as a database in Docker, and the restored project needs it to
+ * reach that service. Credentials inside such a URL are kept: they open
+ * only a local development service whose data the capture holds anyway. Every other value stays here.
+ */
+export function localValue(variable: string, value: string) {
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > MAX_LOCAL_VALUE || /[\r\n]/.test(trimmed)) return undefined
+  if (LOCAL_ADDRESS.test(trimmed)) return trimmed
+  // A port number names where a local service listens, such as compose's host port.
+  if (isPort(variable, trimmed)) return trimmed
+  return connection(variable, trimmed)?.local ? trimmed : undefined
+}
+
+const WEB_SCHEMES = /^(?:https?|wss?)$/
+/** `MONGODB_DB`, `POSTGRES_DB`, `DB_NAME`, `MYSQL_DATABASE`, `PGDATABASE`. */
+const DATABASE_NAME = /(?:^|_|^PG)(?:DB|DATABASE)(?:_?NAME)?$/i
+const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
+
+/** The database a local URL opens: `grocerify` in `mongodb://127.0.0.1:27057/grocerify?w=1`. */
+function urlDatabase(value: string) {
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*\/([^/?#]+)/i.exec(value)?.[1]
+}
+
+/**
+ * The values of one dotenv file a restore needs to reach the services the capture brings back:
+ * every `localValue`, a number that is a host port of the project's own containers (`ports`), and
+ * the name of a local database. That name often sits beside a URL without it
+ * (`MONGODB_URI=mongodb://localhost:27017`, `MONGODB_DB=shop`), and without it the restored app opens
+ * an empty database. A file that also reaches a remote database keeps no name from a variable of its
+ * own, since the name could be the remote one's.
+ */
+export function localValues(values: ReadonlyMap<string, string>, ports: ReadonlySet<number> = new Set()) {
+  const local = new Map<string, string>()
+  for (const [variable, value] of values) {
+    const found = localValue(variable, value)
+    if (found !== undefined) local.set(variable, found)
+  }
+  const services = connections(values).filter((item) => !WEB_SCHEMES.test(item.scheme))
+  const databases = new Set(
+    services.filter((item) => item.local).map((item) => urlDatabase(values.get(item.variable)!.trim())),
+  )
+  const named = local.size > 0 && services.every((item) => item.local)
+  for (const [variable, value] of values) {
+    const trimmed = value.trim()
+    if (local.has(variable) || SECRET_NAME.test(variable)) continue
+    const port = PORT_NUMBER.test(trimmed) && ports.has(Number(trimmed))
+    const database = DATABASE_NAME.test(variable) && PLAIN_NAME.test(trimmed) && (named || databases.has(trimmed))
+    if (port || database) local.set(variable, trimmed)
+  }
+  if (!local.size) return undefined
+  return Object.fromEntries([...local].sort(([left], [right]) => left.localeCompare(right)))
+}
+
+/** The host ports of the containers the project or a contestant's worktree started. */
+function projectPorts(services: Services) {
+  const own = (services.containers ?? []).filter((item) => item.compose && item.compose.origin !== "other")
+  return new Set(own.flatMap((item) => item.ports.map((port) => port.host)))
 }
 
 function connections(values: ReadonlyMap<string, string> | Iterable<[string, string | undefined]>) {
@@ -135,7 +252,7 @@ function toolVersions(search: string) {
   return versions
 }
 
-const SECRET_GIT_NAME = /pass|token|secret|extraheader|cookie|auth|credentials?$|privatekey|apikey/i
+const SECRET_NAME = /pass|token|secret|extraheader|cookie|auth|credentials?$|privatekey|apikey/i
 const MAX_GIT_ENTRIES = 2000
 
 /**
@@ -184,7 +301,7 @@ export async function gitSettings(search: string, checkout: string) {
     // The middle part of `url.<base>.insteadof` or `includeif.<condition>.path` is free text.
     const key = first === last ? rawKey : `${rawKey.slice(0, first)}.${redactGitText(rawKey.slice(first + 1, last))}.${name}`
     const raw = newline < 0 ? "" : entry.slice(newline + 1)
-    const value = SECRET_GIT_NAME.test(name) || /\b(?:authorization|bearer)\b/i.test(raw) ? "[redacted]" : redactGitText(raw)
+    const value = SECRET_NAME.test(name) || /\b(?:authorization|bearer)\b/i.test(raw) ? "[redacted]" : redactGitText(raw)
     const settings = (scopes[scope] ??= {})
     const held = settings[key]
     settings[key] = held === undefined ? value : Array.isArray(held) ? [...held, value] : [held, value]
@@ -253,14 +370,22 @@ export async function captureEnvironment(root: string, copied: readonly string[]
   const search = toolSearch(root)
   const machine = toolVersions(search)
   const outside = Promise.all([gitSettings(search, checkoutOf(root)).catch(() => undefined), globalPackages(search).catch(() => undefined)])
-  const services = captureServices(root, search).catch(() => ({}))
+  const services = captureServices(root, search).catch((): Services => ({}))
   const macVersion = process.platform === "darwin" ? exec("/usr/bin/sw_vers", ["-productVersion"], {env:{LC_ALL:"C"},timeout:1000})
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
   const paths = await gitBytes({ root, gitDir: hostRepoPath(root) }, "list_environment_files", [
     "--work-tree=" + root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", "--",
     ":(icase,glob)**/.env", ":(icase,glob)**/.env.*", ":(icase,glob)**/.envrc",
   ]).catch(() => Buffer.alloc(0))
-  const envFiles: { path: string; variables: string[]; connections?: Connection[]; partial?: true }[] = []
+  const envFiles: {
+    path: string
+    variables: string[]
+    connections?: Connection[]
+    /** The values a restore needs to reach local services (`localValues`), by variable. */
+    local?: Record<string, string>
+    partial?: true
+  }[] = []
+  const ports = projectPorts(await services)
   const canonical = await realpath(root)
   for (const file of [...new Set([...copied, ...paths.toString("utf8").split("\0")])].sort()) {
     if (!safeRelativePath(file) || file.split("/").includes(".agent-duel") || !isEnvironmentFile(file) || denied(path.posix.join(path.posix.dirname(file), "placeholder"))) continue
@@ -278,7 +403,8 @@ export async function captureEnvironment(root: string, copied: readonly string[]
       if (bytesRead < stat.size) value = value.slice(0, Math.max(0, value.lastIndexOf("\n")))
       const { variables, values, complete } = readAssignments(value)
       const linked = connections(values)
-      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
+      const local = localValues(values, ports)
+      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(local ? { local } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
     } catch { /* An unreadable file contributes no keys. */ }
     finally { await handle.close() }
   }

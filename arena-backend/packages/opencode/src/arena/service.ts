@@ -311,6 +311,7 @@ import {
   type RootObservation,
   type SlotRootRecord,
 } from "./copy-snapshot"
+import { carryWinnerDotenvFiles } from "./dotenv-carry"
 import {
   assignProxyRoutes,
   captureOwnedServices,
@@ -7732,10 +7733,12 @@ export const layer: Layer.Layer<
       // Research snapshots: side A's staged worktree is what both sides start with. Its ignored
       // roots and its repository's refs are copied out before the side's tools open, so nothing can
       // write under the copy. The freeze is bounded, never fails the battle, and is a no-op for a
-      // turn that is not collected.
+      // turn that is not collected. Both sides reach the same Docker services, so side B waits for
+      // it too: one that was ready first could write to a database while it is being copied.
+      const startingStateFrozen = yield* Deferred.make<void>()
       const freezeStaged = (run: SideRuntime) =>
         run.side !== "a"
-          ? Effect.void
+          ? Deferred.await(startingStateFrozen)
           : Effect.promise(async () => {
               await snapshotInputs()
                 ?.freeze({
@@ -7745,7 +7748,7 @@ export const layer: Layer.Layer<
                   head: turn.baseSnapshot?.canonicalHead,
                 })
                 .catch(() => undefined)
-            })
+            }).pipe(Effect.ensuring(Deferred.succeed(startingStateFrozen, undefined)))
       const finishEnvironmentsWork = Effect.gen(function* () {
         const results = yield* Effect.forEach(
           [runA, runB],
@@ -7785,6 +7788,8 @@ export const layer: Layer.Layer<
               // Never left unset, should the copy not have run at all: the other side may wait on it.
               yield* Deferred.succeed(sideLeftOut[run.side], undefined)
               if (Exit.isSuccess(outcome)) yield* freezeStaged(run)
+              // Nothing is frozen after a failed copy; the other side stops on its own.
+              else if (run.side === "a") yield* Deferred.succeed(startingStateFrozen, undefined)
               if (!refreshing) yield* settleEnvironment(run, outcome)
               return { side: run.side, outcome }
             }),
@@ -7862,8 +7867,8 @@ export const layer: Layer.Layer<
       const finishEnvironments = yield* Effect.cached(finishEnvironmentsWork)
       const settlePreparedSide = Effect.fnUntraced(function* (side: typeof preparedA) {
         const run = side.run
-        // A side that needs no staging this turn has no gate to hold its tools, so its worktree is
-        // frozen here, before its prompt is sent.
+        // A side that needs no staging this turn has no gate to hold its tools, so the starting state
+        // is frozen here, or waited for, before its prompt is sent.
         if (!environmentSetups.get(run.side)) yield* freezeStaged(run)
         const settled = Deferred.await(environmentSettled[run.side])
         const settle = settleSide(store, turn, run, prompt, agent, false, settled, () => stoppedBySibling.has(run.side))
@@ -14189,6 +14194,24 @@ export const layer: Layer.Layer<
           promise(() => store.transitionTurn(turn._id, "canonicalization_failed")).pipe(Effect.ignore),
         ),
       )
+      // The checkout now holds the winner's tracked files; carry its ignored `.env` files too, so the
+      // next turn reaches the services it wired up. Best effort: the vote has already landed.
+      if (winner.worktree) {
+        const manifest = yield* copyManifestForTurn(store, turn).pipe(Effect.option)
+        const carried = yield* Effect.tryPromise(() =>
+          carryWinnerDotenvFiles({
+            worktree: winner.worktree!,
+            checkout: chat.repository.root,
+            ...(Option.isSome(manifest) ? { manifest: manifest.value } : {}),
+          }),
+        ).pipe(Effect.option)
+        if (Option.isSome(carried) && (carried.value.written.length || carried.value.kept.length))
+          yield* Effect.logInfo("Arena carried the winner's ignored .env files into the checkout", {
+            turnID: turn._id,
+            written: carried.value.written,
+            kept: carried.value.kept,
+          })
+      }
       const rootID = SessionID.make(winner.rootSessionID)
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)

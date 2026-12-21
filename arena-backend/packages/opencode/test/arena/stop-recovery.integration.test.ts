@@ -15,7 +15,8 @@ import { Provider } from "@opencode/schema/provider"
 import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
 import type { RunDocument } from "@/arena/records"
-import { registry, setStoreForTest } from "@/arena/runtime"
+import type { SnapshotInputs } from "@/arena/research-snapshot/inputs"
+import { registry, setSnapshotInputsForTest, setStoreForTest } from "@/arena/runtime"
 import { ArenaService } from "@/arena/service"
 import { defaultServiceAdapter, serviceOwnerID } from "@/arena/services"
 import {
@@ -33,7 +34,9 @@ import { Image } from "@/image/image"
 import type { InstanceContext } from "@/project/instance-context"
 import { InstanceStore } from "@/project/instance-store"
 import { MessageID, SessionID } from "@/session/schema"
+import { waitForToolExecution } from "@/session/tool-execution-gate"
 import { Worktree } from "@/worktree"
+import { hostRepoPath } from "@/worktree/layout"
 import { installOpenRouterStub, waitForTurn } from "./harness"
 
 afterEach(() => {
@@ -43,6 +46,7 @@ afterEach(() => {
   delete process.env.OPENCODE_ARENA_DISCARD_REQUEST_TIMEOUT_MS
   delete process.env.OPENCODE_ARENA_CLEANUP_RETRY_MS
   setStoreForTest(undefined)
+  setSnapshotInputsForTest(undefined)
   registry.assignments.clear()
 })
 
@@ -173,7 +177,7 @@ function inProgressMessages(sessionID: SessionID, directory: string, promptText:
   ]
 }
 
-type SecondSideBehavior = "cancelable" | "stuck" | "slow-settlement"
+type SecondSideBehavior = "cancelable" | "stuck" | "slow-settlement" | "completes"
 
 function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBehavior: SecondSideBehavior) {
   let hungGitDirectory: string | undefined
@@ -227,6 +231,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
   const cancelEntered = Deferred.makeUnsafe<void>()
   const acknowledgeCancel = Deferred.makeUnsafe<void>()
   let promptOrdinal = 0
+  let firstTool: ((sessionID: SessionID) => Promise<void>) | undefined
   let currentDirectory = root
   // Every folder whose services were opened, in order.
   const opened: string[] = []
@@ -344,7 +349,9 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               const ordinal = ++promptOrdinal
               const rec = sessions.get(input.sessionID)
               const dir = rec?.info.directory ?? currentDirectory
-              if (ordinal === 1) {
+              const tool = firstTool
+              if (tool) yield* Effect.promise(() => tool(SessionID.make(input.sessionID)))
+              if (ordinal === 1 || secondSideBehavior === "completes") {
                 // Side 1 finishes cleanly right away (tool execution is gated until environment verification finishes).
                 const msgs = completedMessages(input.sessionID, dir, "prompt")
                 if (rec) rec.messages = msgs
@@ -405,7 +412,8 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
             Effect.promise(async () => {
               const name = input.name ?? `slot-${Date.now()}`
               const worktreeDir = path.join(root, ".agent-duel", "worktrees", name)
-              const hostDir = path.join(root, ".agent-duel", "hosts", `${name}.git`)
+              // Where the engine looks for it, so a later turn finds the host of a prepared pair.
+              const hostDir = hostRepoPath(worktreeDir)
               await mkdir(path.dirname(worktreeDir), { recursive: true })
               await mkdir(path.dirname(hostDir), { recursive: true })
               await rm(hostDir, { recursive: true, force: true }).catch(() => undefined)
@@ -524,6 +532,10 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
       holdRemovals = false
       return Deferred.succeed(removalGate, undefined)
     }),
+    /** What every contestant does before it answers. */
+    runFirst: (tool: (sessionID: SessionID) => Promise<void>) => {
+      firstTool = tool
+    },
     /** Opening this folder never answers, as when the Git read of its layout hangs. */
     hangFolder: (directory: string | undefined) => {
       hungFolder = directory
@@ -660,6 +672,72 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
       await cleanup()
     }
   }, 30_000)
+
+  test("neither side writes to a shared service before its starting data is copied", async () => {
+    const { repo, dataDir, cleanup } = await createRepo()
+    const store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+
+    const canonicalID = nextSessionID()
+    const fixture = createFixtureLayer(repo, canonicalID, "completes")
+    // Stands in for the project's database, which both contestants reach.
+    const writes: number[] = []
+    fixture.runFirst(async (sessionID) => {
+      await waitForToolExecution(sessionID, { toolID: "bash", args: { command: "node write-to-database.js" } })
+      writes.push(performance.now())
+    })
+    const copies: { turnID: string; ready: number; before: number; during: number; end: number }[] = []
+    let cold = true
+    setSnapshotInputsForTest({
+      bind() {},
+      recordMessage() {},
+      async flushSide() {},
+      async freeze({ turnID }: { turnID: string }) {
+        const before = writes.length
+        const ready = async () => (await store.runsForTurn(turnID)).filter((run) => run.readyAt).length
+        const deadline = Date.now() + 5_000
+        while (cold && (await ready()) < 2 && Date.now() < deadline) await Bun.sleep(10)
+        // B is ready now, and the slow copy leaves it far more time than its first command needs.
+        await Bun.sleep(1_500)
+        copies.push({ turnID, ready: await ready(), before, during: writes.length, end: performance.now() })
+        return "frozen"
+      },
+    } as unknown as SnapshotInputs)
+
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const arena = yield* ArenaService.Service
+            const resolved = yield* arena.session(canonicalID)
+            // A cold start: each side has its own gate, and B's would open as soon as B is staged.
+            const first = (yield* arena.startTurn(resolved.chat.id, "Write to the database.")).turn!.id
+            yield* Effect.promise(() => waitForTurn(store, first, "awaiting_vote"))
+            expect(copies).toEqual([{ turnID: first, ready: 2, before: 0, during: 0, end: expect.any(Number) }])
+            expect(writes).toHaveLength(2)
+            expect(Math.min(...writes)).toBeGreaterThan(copies[0]!.end)
+
+            // A prepared pair has no gate, so its prompts are what wait.
+            yield* arena.vote(first, "a")
+            yield* Effect.promise(() => waitForTurn(store, first, "complete", (turn) => turn.warmPreparation?.state === "ready"))
+            cold = false
+            const second = (yield* arena.startTurn(resolved.chat.id, "Write to the database again.")).turn!.id
+            yield* Effect.promise(() => waitForTurn(store, second, "awaiting_vote"))
+            expect((yield* Effect.promise(() => store.turn(second)))?.setupTimings?.warmPath).toBe("reused")
+            expect(copies[1]).toMatchObject({ turnID: second, before: 2, during: 2 })
+            expect(writes).toHaveLength(4)
+            expect(Math.min(...writes.slice(2))).toBeGreaterThan(copies[1]!.end)
+          }),
+        ).pipe(Effect.provide(fixture.layer)),
+      )
+    } finally {
+      router.restore()
+      await store.close()
+      await cleanup()
+    }
+  }, 45_000)
 
   test("preserves a completed side on live Stop and records finalization timings", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
