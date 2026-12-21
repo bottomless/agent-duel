@@ -189,7 +189,10 @@ import {
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent/agent-projections.js";
-import { assertPluginTimelineDataSize } from "./agent/agent-timeline-content.js";
+import {
+  assertPluginTimelineDataSize,
+  limitInlineAgentTimelineItemContent,
+} from "./agent/agent-timeline-content.js";
 import { parsePluginClientId } from "./plugins/plugin-session-identity.js";
 import { buildAgentForkContextAttachment } from "./agent/activity-curator.js";
 import { buildAgentPrompt } from "./agent/prompt-attachments.js";
@@ -365,7 +368,7 @@ import { discoverRecentProjects } from "./recent-projects.js";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { CreateAgentLifecycleDispatch } from "./agent/create-agent-lifecycle-dispatch.js";
 import { resolveWorktreeSourceCwd } from "./workspace-source.js";
-import { requestHostedButtonUrl } from "./arena/hosted-button.js";
+import { requestHostedButtonPage } from "./arena/hosted-button.js";
 
 function createArenaPreviewRouteManagerIfAvailable(
   serviceProxy: ServiceProxySubsystem | null,
@@ -3399,13 +3402,13 @@ export class Session {
   private async handleArenaHostedButton(
     msg: Extract<SessionInboundMessage, { type: "arena.hosted_button.get.request" }>,
   ): Promise<void> {
-    const url = await requestHostedButtonUrl(
+    const page = await requestHostedButtonPage(
       { kind: msg.kind, scopeId: msg.scopeId },
       { logger: this.sessionLogger },
     );
     this.emit({
       type: "arena.hosted_button.get.response",
-      payload: { requestId: msg.requestId, url },
+      payload: { requestId: msg.requestId, page },
     });
   }
 
@@ -6115,6 +6118,7 @@ export class Session {
             this.clientId,
             msg.acceptFailed,
             msg.token,
+            msg.context,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({
@@ -6148,12 +6152,11 @@ export class Session {
           return;
         }
         case "arena.turn.resolve_stop.request": {
-          const result = await arena.resolveStop(
-            msg.turnId,
-            msg.resolution,
-            msg.discardReason,
-            msg.token,
-          );
+          const result = await arena.resolveStop(msg.turnId, msg.resolution, msg.revision, {
+            discardReason: msg.discardReason,
+            discardReasonText: msg.discardReasonText,
+            token: msg.token,
+          });
           this.syncArenaPreviewRoutes(result);
           await this.agentManager.hydrateArenaWinner(msg.agentId, result);
           this.emit({
@@ -6472,7 +6475,8 @@ export class Session {
       const event = serializeAgentStreamEvent({
         type: "timeline",
         provider,
-        item: row.item,
+        // These clients predate image refs, so a row's images travel inline here.
+        item: limitInlineAgentTimelineItemContent(row.item),
         ...(row.turnId ? { turnId: row.turnId } : {}),
         timestamp: row.timestamp,
       });
@@ -9328,6 +9332,13 @@ export class Session {
         throw new Error("Arena did not confirm the empty draft was archived");
       }
       if (snapshot) this.syncArenaPreviewRoutes(snapshot);
+    }
+    if (emptyDraftAgentId !== undefined) return;
+    // A chat the daemon never loaded (its folder is gone, say) has no session here, and the engine
+    // kept its battle going after the workspace was archived. It is asked by the chat's stored record.
+    for (const record of await this.agentStorage.listByWorkspace(workspaceId)) {
+      if (record.archivedAt || this.agentManager.getAgent(record.id)) continue;
+      await this.agentManager.archiveStoredArenaChat(record);
     }
   }
 

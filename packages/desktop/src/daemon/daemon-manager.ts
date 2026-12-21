@@ -13,7 +13,7 @@ import {
   TerminalCleanupNotConfirmedError,
   type DaemonInstance,
 } from "@getpaseo/server/daemon-control";
-import { releaseStoppedMarker } from "@getpaseo/server";
+import { releaseStoppedMarker } from "@getpaseo/server/crash-reports";
 import {
   copyAttachmentFileToManagedStorage,
   deleteManagedAttachmentFile,
@@ -52,6 +52,7 @@ import {
 import type { DesktopSettings } from "../settings/desktop-settings.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import { isRunningUnderARM64Translation } from "../system/arm64-translation.js";
+import { listSystemSleeps } from "../system/sleeps.js";
 import { describeSandbox } from "../diagnostics/sandbox.js";
 import { getDesktopAppLogs } from "../diagnostics/app-logs.js";
 import { getDesktopUpdaterDiagnostics } from "../diagnostics/updater.js";
@@ -631,6 +632,7 @@ export function createDaemonCommandHandlers(): Record<string, DesktopCommandHand
     desktop_app_logs: () => getDesktopAppLogs(),
     desktop_update_diagnostics: () => getDesktopUpdaterDiagnostics(),
     desktop_get_system_idle_time: () => powerMonitor.getSystemIdleTime() * 1000,
+    desktop_get_system_sleeps: () => listSystemSleeps(),
     cli_daemon_status: () => getCliDaemonStatus(),
     write_attachment_base64: (args) => writeAttachmentBase64(args ?? {}),
     write_attachment_bytes: (args) => writeAttachmentBytes(args ?? {}),

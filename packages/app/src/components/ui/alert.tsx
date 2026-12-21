@@ -1,13 +1,26 @@
-import { AlertTriangle, CheckCircle2, Info, XCircle, type LucideIcon } from "lucide-react-native";
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Info,
+  X,
+  XCircle,
+  type LucideIcon,
+} from "lucide-react-native";
 import { type ReactNode, useMemo } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import {
   ALERT_ICON_SIZE,
   type AlertSize,
   createControlGeometry,
 } from "@/components/ui/control-geometry";
+import { foregroundIconColorMapping } from "@/components/ui/icon-color";
+import { ToolbarButton } from "@/components/ui/pane-content-toolbar";
+import { ICON_SIZE } from "@/styles/theme";
 import { hexColorWithAlpha } from "@/utils/color";
+
+const ThemedX = withUnistyles(X);
 
 export type AlertVariant = "default" | "info" | "success" | "warning" | "error";
 export type { AlertSize };
@@ -18,6 +31,8 @@ export interface AlertProps {
   variant?: AlertVariant;
   size?: AlertSize;
   children?: ReactNode;
+  /** Shows an X at the end of the title row. Its testID is `${testID}-dismiss`. */
+  onDismiss?: () => void;
   testID?: string;
 }
 
@@ -34,8 +49,10 @@ export function Alert({
   variant = "default",
   size = "md",
   children,
+  onDismiss,
   testID,
 }: AlertProps) {
+  const { t } = useTranslation();
   const { theme } = useUnistyles();
   const accentColor = resolveAccentColor(variant, theme);
   const borderColor =
@@ -71,6 +88,18 @@ export function Alert({
           <View style={[styles.iconSlot, sized.iconSlot]}>{resolvedIcon}</View>
         ) : null}
         {leadContent ? <View style={styles.leadText}>{leadContent}</View> : null}
+        {onDismiss ? (
+          <ToolbarButton
+            label={t("common.actions.dismiss")}
+            onPress={onDismiss}
+            round
+            hitSlop={8}
+            style={styles.dismissButton}
+            testID={testID ? `${testID}-dismiss` : undefined}
+          >
+            <ThemedX size={ICON_SIZE.md} uniProps={foregroundIconColorMapping} />
+          </ToolbarButton>
+        ) : null}
       </View>
       {hasBody ? (
         <View style={resolvedIcon ? sized.indent : null}>
@@ -153,6 +182,10 @@ const styles = StyleSheet.create((theme) => {
     leadText: {
       flex: 1,
       minWidth: 0,
+    },
+    dismissButton: {
+      alignSelf: "flex-start",
+      backgroundColor: theme.colors.surface2,
     },
     leadXs: alert.xs.lead,
     leadSm: alert.sm.lead,

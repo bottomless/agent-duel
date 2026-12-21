@@ -3,13 +3,14 @@
  */
 import React from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AuthMethodsResponse,
   CurrentSessionResponse,
   LegalDocuments,
 } from "@getpaseo/protocol/accounts/schemas";
+import { requestAccountSessionCheck } from "./session-rejected";
 import type { AccountGate } from "./gate";
 import type { AccountSession } from "./session-store";
 
@@ -241,6 +242,32 @@ describe("AccountGate open report", () => {
       launch: "repeat",
       returning: true,
     });
+  });
+
+  it("opens the terms dialog when a battle requests an account recheck after a terms update", async () => {
+    useAccountSessionStore.setState({ session: storedSession });
+    mocks.currentSession = { user, method: "email" };
+    const view = renderAccountGate();
+    await view.findByText("app");
+    mocks.methods = methods({ legal: { ...legal, termsVersion: "2" } });
+    act(() => requestAccountSessionCheck());
+    await view.findByText("terms");
+  });
+
+  it("can review terms after the session refreshed but the document versions did not", async () => {
+    useAccountSessionStore.setState({ session: storedSession });
+    mocks.currentSession = { user, method: "email" };
+    const view = renderAccountGate();
+    await view.findByText("app");
+    mocks.methodsError = new Error("Document request interrupted");
+    act(() => requestAccountSessionCheck());
+    await waitFor(() => expect(useAccountSessionStore.getState().checkStatus).toBe("failed"));
+    expect(view.queryByText("terms")).toBeNull();
+
+    mocks.methodsError = null;
+    mocks.methods = methods({ legal: { ...legal, termsVersion: "2" } });
+    act(() => requestAccountSessionCheck());
+    await view.findByText("terms");
   });
 
   it("reports a signed-in window as signed in", async () => {

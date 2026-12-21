@@ -44,10 +44,24 @@ vi.mock("../../crash-reports/reporter.js", async (importOriginal) => ({
   reportCrash: crashReports.reportCrash,
 }));
 
+// What Windows recorded is read from its event log; these tests decide what it holds, on any
+// platform.
+const windowsErrorReports = vi.hoisted(() => ({ readWindowsErrorReport: vi.fn() }));
+vi.mock("../../crash-reports/windows-error-report.js", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("../../crash-reports/windows-error-report.js")>();
+  return {
+    ...actual,
+    isWindowsCrashExit: (code: number | null) => actual.isWindowsCrashExit(code, "win32"),
+    readWindowsErrorReport: windowsErrorReports.readWindowsErrorReport,
+  };
+});
+
 afterEach(() => {
   vi.useRealTimers();
   clearArenaCredentials();
   crashReports.reportCrash.mockClear();
+  windowsErrorReports.readWindowsErrorReport.mockReset();
 });
 
 describe("Agent Arena OpenCode launch", () => {
@@ -1069,6 +1083,88 @@ describe("OpenCodeServerManager generations", () => {
       sections: [{ title: "engine stderr", lines: [first, second] }],
       logPaths: [resolveEngineLogPath()],
     });
+    await acquired.release();
+    await manager.shutdown();
+  });
+
+  test("an engine crash carries the engine's newest memory sample and how old it was", async () => {
+    vi.useFakeTimers();
+    installArenaCredentials({ mode: "byok", openRouterApiKey: "test-key" });
+    const { manager, runtime } = createTestManager([4498], {
+      autoAnnounce: false,
+      launchKind: "arena-binary",
+    });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4498);
+    const sample = (uptime: number) =>
+      `[arena-memory] ${JSON.stringify({
+        uptime,
+        rss: 512 * 1024 ** 2,
+        peakRss: 1024 ** 3,
+        commit: 600 * 1024 ** 2,
+        peakCommit: 1024 ** 3,
+        heapUsed: 100 * 1024 ** 2,
+        external: 10 * 1024 ** 2,
+        arrayBuffers: 5 * 1024 ** 2,
+        systemCommit: { used: 20 * 1024 ** 3, limit: 32 * 1024 ** 3 },
+        windowsErrorReporting: true,
+      })}\n`;
+    child.stdout.emit("data", Buffer.from(`listening on\n${sample(1)}`));
+    const acquired = await pending;
+    await vi.advanceTimersByTimeAsync(30_000);
+    // The next sample arrives in two chunks; only the whole line counts.
+    const newest = sample(31);
+    child.stdout.emit("data", Buffer.from(newest.slice(0, 50)));
+    child.stdout.emit("data", Buffer.from(newest.slice(50)));
+    await vi.advanceTimersByTimeAsync(12_000);
+    child.exitNormally(1);
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(expect.anything(), {
+      sections: [
+        { title: "engine stderr", lines: [] },
+        {
+          title: "engine memory",
+          lines: [
+            "sampled 12s before the exit, engine up 31s",
+            "engine: rss 512 MiB (peak 1.0 GiB), commit 600 MiB (peak 1.0 GiB), JS heap 100 MiB, external 10 MiB, array buffers 5 MiB",
+            "system commit: 20.0 GiB of 32.0 GiB",
+          ],
+        },
+      ],
+      logPaths: [resolveEngineLogPath()],
+    });
+    await acquired.release();
+    await manager.shutdown();
+  });
+
+  test("a Windows crash status waits for what Windows recorded about the engine", async () => {
+    vi.useFakeTimers();
+    const windowsReport = { title: "windows error report", lines: ["faulting module: x"] };
+    windowsErrorReports.readWindowsErrorReport.mockResolvedValueOnce(windowsReport);
+    const { manager, runtime } = createTestManager([4499], { autoAnnounce: false });
+    const pending = manager.acquireCurrent();
+    await vi.advanceTimersByTimeAsync(0);
+    const child = runtime.processForPort(4499);
+    child.announceListening();
+    const acquired = await pending;
+
+    const exitedAt = Date.now();
+    child.exitNormally(3221226505);
+    await vi.advanceTimersByTimeAsync(ENGINE_EXIT_REPORT_DELAY_MS);
+
+    expect(windowsErrorReports.readWindowsErrorReport).toHaveBeenCalledWith({
+      pid: child.pid,
+      exitedAt,
+    });
+    expect(crashReports.reportCrash).toHaveBeenCalledWith(
+      expect.objectContaining({ exitCode: 3221226505 }),
+      {
+        sections: [{ title: "engine stderr", lines: [] }, windowsReport],
+        logPaths: [resolveEngineLogPath()],
+      },
+    );
     await acquired.release();
     await manager.shutdown();
   });

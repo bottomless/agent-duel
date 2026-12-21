@@ -522,6 +522,10 @@ export const ArenaSnapshotSchema = z
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),
       spendingLimit: z.enum(["battle_spend_limit", "battle_follow_up_limit"]).optional(),
+      // The follow-up target whose allowance is used up while the other can still take replies:
+      // `one` refuses replies to Agent A or B alone, `both` refuses replies to Both.
+      followUpTargetLimit: z.enum(["one", "both"]).optional(),
+      decisionRevision: z.number().int().nonnegative().optional(),
       canVote: z.boolean(),
       // Both results can be chosen (`canTie` in the engine's `arena/domain.ts`).
       canTie: z.boolean(),
@@ -734,9 +738,17 @@ export const ArenaByokStatusGetResponseSchema = z.object({
   }),
 });
 /**
- * The page the control plane serves over a vote button for one battle turn or single-agent rating. A
- * daemon without a control plane, or one that could not reach it, answers null.
+ * The page the control plane serves over a vote button for one battle turn or single-agent rating.
+ * A daemon without a control plane answers `none`, and the app's own buttons take the click. One
+ * that has a control plane and got no page from it answers `unavailable` with why, so the app can
+ * ask again instead of taking that for an answer.
  */
+export const ArenaHostedButtonPageSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ready"), url: z.string().url() }),
+  z.object({ status: z.literal("none") }),
+  z.object({ status: z.literal("unavailable"), detail: z.string().max(64) }),
+]);
+export type ArenaHostedButtonPage = z.infer<typeof ArenaHostedButtonPageSchema>;
 export const ArenaHostedButtonGetRequestSchema = z.object({
   type: z.literal("arena.hosted_button.get.request"),
   requestId: z.string(),
@@ -747,7 +759,7 @@ export const ArenaHostedButtonGetResponseSchema = z.object({
   type: z.literal("arena.hosted_button.get.response"),
   payload: z.object({
     requestId: z.string(),
-    url: z.string().url().nullable(),
+    page: ArenaHostedButtonPageSchema,
   }),
 });
 export const ArenaByokKeySetResultSchema = z.object({ configured: z.boolean() });
@@ -917,6 +929,7 @@ export const ArenaTurnVoteRequestSchema = z.object({
   ...ArenaAgentRequestFields,
   turnId: z.string(),
   vote: ArenaVoteSchema,
+  context: z.object({ revision: z.number().int().nonnegative(), early: z.boolean() }).optional(),
   acceptFailed: z.boolean().optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
@@ -944,12 +957,21 @@ export const ArenaTurnRetryResponseSchema = z.object({
 });
 export const ArenaDiscardReasonSchema = z.enum(["both_wrong", "changed_mind", "other"]);
 export type ArenaDiscardReason = z.infer<typeof ArenaDiscardReasonSchema>;
+export interface ArenaResolveStopOptions {
+  readonly discardReason?: ArenaDiscardReason;
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string;
+  readonly token?: string;
+}
 export const ArenaTurnResolveStopRequestSchema = z.object({
   type: z.literal("arena.turn.resolve_stop.request"),
   ...ArenaAgentRequestFields,
   turnId: z.string(),
   resolution: z.enum(["discard", "apply_a", "apply_b"]),
+  revision: z.number().int().nonnegative(),
   discardReason: ArenaDiscardReasonSchema.optional(),
+  /** Free text that only accompanies `discardReason: "other"`; the dialog hides it otherwise. */
+  discardReasonText: z.string().trim().min(1).max(500).optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnResolveStopResponseSchema = z.object({
@@ -1129,5 +1151,6 @@ export type ArenaSide = z.infer<typeof ArenaSideSchema>;
 export type ArenaSummaryLink = z.infer<typeof ArenaSummaryLinkSchema>;
 export type ArenaReplyTarget = z.infer<typeof ArenaReplyTargetSchema>;
 export type ArenaVote = z.infer<typeof ArenaVoteSchema>;
+export type ArenaVoteContext = NonNullable<z.infer<typeof ArenaTurnVoteRequestSchema>["context"]>;
 export type ArenaSingleAgentVote = "up" | "down";
 export type ArenaPermissionReply = z.infer<typeof ArenaPermissionReplySchema>;

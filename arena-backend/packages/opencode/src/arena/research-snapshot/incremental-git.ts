@@ -869,8 +869,11 @@ export async function makePinnedRepoDelta(input: {
   const started = performance.now()
   try {
     const source = await openPinnedHistory(input.source, record)
-    // Re-evaluate the rolling cutoff even if all branch tips still match yesterday's capture.
-    if (await gitText(source.repository, "check_history_window", ["rev-list", "-1", "--before=" + historyCutoff(record.frozenAt), "--all"], { env: source.env })) return undefined
+    const cutoff = await historyCutoff(source, record.frozenAt)
+    const cutoffMs = Date.parse(cutoff)
+    // Git timestamps have second precision. A commit exactly at the cutoff is retained.
+    const lastExcludedSecond = Math.floor(cutoffMs / 1000) - 1
+    if (await gitText(source.repository, "check_history_window", ["rev-list", "-1", "--min-age=" + lastExcludedSecond, "--all"], { env: source.env })) return undefined
     const targetTypes = await gitText(source.repository, "check_dated_refs", ["for-each-ref", "--format=%(objecttype):%(*objecttype)"], { env: source.env })
     // Tree tags have their own clock and nested tags require peeling. Use the full projector for those.
     if (targetTypes.split("\n").some(type => type !== "commit:" && type !== "tag:commit" && type !== "")) return undefined
@@ -896,7 +899,11 @@ export async function makePinnedRepoDelta(input: {
           alternates: [checkpoint.objects],
         })
         const priorCommits = new Map(prior.commits)
-        const sameRawRefs = record.refsDigest === prior.raw.digest
+        // A narrower window can have removed a merge parent without leaving a shallow marker.
+        // Its objects can still seed the pack, but rebuild the mappings when the window widens.
+        const priorCutoff = prior.raw.cutoff
+        const reuseMappings = typeof priorCutoff === "string" && Date.parse(priorCutoff) <= cutoffMs
+        const reuseRefs = reuseMappings && record.refsDigest === prior.raw.digest
         let refs = prior.refs
         let head = { ...prior.head, ref: record.head.ref }
         let mappings = prior.commits
@@ -906,7 +913,7 @@ export async function makePinnedRepoDelta(input: {
         let attributes = false
         let pack: { bytes: number; sha256: string; objects: number } | undefined
         const packFile = path.join(dir, "pack")
-        if (!sameRawRefs) {
+        if (!reuseRefs) {
           // Only the intersection of the two *frozen* reachable graphs can be a prerequisite.
           const currentCommits = (
             await gitText(
@@ -919,14 +926,15 @@ export async function makePinnedRepoDelta(input: {
             .split("\n")
             .filter(Boolean)
           if (currentCommits.length > 70_000) continue
-          const boundaries = currentCommits.filter((oid) => priorCommits.has(oid)).slice(0, 128)
+          const boundaries = currentCommits.filter((oid) => priorCommits.get(oid)).slice(0, 128)
           if (!boundaries.length) continue
           const retained = await createIsolatedRepository({
             directory: path.join(dir, "retained.git"),
             objectFormat: record.objectFormat,
             alternates: [checkpoint.objects, path.join(source.repository.gitDir, "objects")],
           })
-          const result = await projectHistory(source, retained, record, input.limits, { commits: priorCommits, boundaries })
+          const priorHistory = reuseMappings ? { commits: priorCommits, boundaries } : undefined
+          const result = await projectHistory(source, retained, record, input.limits, cutoff, priorHistory)
           refs = result.refs
           head = result.head
           mappings = currentCommits.map((oid) => [oid, result.commits.get(oid)!])
@@ -1002,8 +1010,9 @@ export async function makePinnedRepoDelta(input: {
           : []
         const omittedRefs = record.refs.length - refs.length
         const metadata = {
-          ...(sameRawRefs ? prior.metadata : {}),
+          ...(reuseRefs ? prior.metadata : {}),
           frozenAt: record.frozenAt,
+          historyCutoff: cutoff,
           refsDigest: digest,
           head,
           refs: refs.length,
@@ -1011,7 +1020,7 @@ export async function makePinnedRepoDelta(input: {
           tags: count("refs/tags/"),
           remotes: count("refs/remotes/"),
           omittedRefs,
-          ...(!sameRawRefs ? { excludedPathsInNewObjects: addedExcluded } : {}),
+          ...(!reuseRefs ? { excludedPathsInNewObjects: addedExcluded } : {}),
           gaps: [
             ...new Set([
               ...gaps,
@@ -1030,7 +1039,7 @@ export async function makePinnedRepoDelta(input: {
         }
         const { sha256 } = await fileDigest(input.output)
         await saveHistoryProjection(input.source, verified, {
-          raw: { digest: record.refsDigest },
+          raw: { digest: record.refsDigest, cutoff },
           commits: mappings,
           refs,
           head,

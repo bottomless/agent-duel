@@ -8,8 +8,11 @@ export const ARENA_SIGN_IN_WAIT_MESSAGE = "Waiting for sign-in";
 /** The engine's retry status while a contestant waits for the network. */
 export const ARENA_NETWORK_WAIT_MESSAGE = "Waiting for network";
 
+const ARENA_TERMS_WAIT_MESSAGE = "Waiting for terms acceptance";
+
 const RETRY_MESSAGES: Record<string, string> = {
   [ARENA_NETWORK_WAIT_MESSAGE]: "arena.waitingNetwork",
+  [ARENA_TERMS_WAIT_MESSAGE]: "arena.waitingTerms",
   [ARENA_SIGN_IN_WAIT_MESSAGE]: "arena.waitingSignIn",
   "Continuing after response limit": "arena.continuingLimit",
   "Continuing after model timeout": "arena.continuingTimeout",
@@ -113,6 +116,22 @@ export function arenaSuspendGapMs(wallDeltaMs: number, monotonicDeltaMs: number)
   return gapMs >= ARENA_SUSPEND_MIN_MS ? gapMs : 0;
 }
 
+function overlapsAny(sleep: ArenaSleepInterval, others: readonly ArenaSleepInterval[]): boolean {
+  return others.some((other) => sleep.startMs < other.endMs && other.startMs < sleep.endMs);
+}
+
+/**
+ * The sleeps a running clock leaves out: every one the system reported, and every one the clock
+ * check detected that no reported sleep overlaps, so a sleep both saw counts once, as reported.
+ */
+export function mergeArenaSleeps(
+  reported: readonly ArenaSleepInterval[],
+  detected: readonly ArenaSleepInterval[],
+): readonly ArenaSleepInterval[] {
+  const unreported = detected.filter((sleep) => !overlapsAny(sleep, reported));
+  return [...reported, ...unreported];
+}
+
 /**
  * The time of the sleeps that the run's clock still counts: the part of each
  * sleep inside the run, up to `to`, that is not already covered by a wait for
@@ -179,7 +198,7 @@ export function arenaRunFilesLabel(diff: ArenaRun["diff"]): string | null {
 /** The wait of a contestant whose session the app should recheck, if any. */
 export function arenaRunAccountWait(
   run: Pick<ArenaRun, "runState" | "status">,
-): "sign-in" | "network" | null {
+): "sign-in" | "network" | "terms" | null {
   if (
     run.runState !== "pending" ||
     typeof run.status !== "object" ||
@@ -190,6 +209,7 @@ export function arenaRunAccountWait(
   ) {
     return null;
   }
+  if (run.status.message === ARENA_TERMS_WAIT_MESSAGE) return "terms";
   if (run.status.message === ARENA_SIGN_IN_WAIT_MESSAGE) return "sign-in";
   if (run.status.message === ARENA_NETWORK_WAIT_MESSAGE) return "network";
   return null;

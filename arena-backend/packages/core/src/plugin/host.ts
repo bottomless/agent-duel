@@ -12,6 +12,7 @@ import { Artifact } from "../artifact.js"
 import { AISDK } from "../aisdk.js"
 import { Automation } from "../automation.js"
 import { Command } from "../command.js"
+import { CommandCapture } from "../command-capture.js"
 import { Credential } from "../credential.js"
 import { Environment } from "../environment/index.js"
 import { Form } from "../form.js"
@@ -302,6 +303,7 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         text: generateText,
         image: generate.image,
         decisions: generate.decisions,
+        transcription: generate.transcription,
       },
       artifact: {
         reload: artifacts.reload,
@@ -626,9 +628,21 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         }),
       get: (input) => sessions.get(input.sessionID),
       remove: (input) => sessions.remove(input.sessionID),
-      switchAgent: sessions.switchAgent,
-      switchModel: sessions.switchModel,
-      prompt: sessions.prompt,
+      // Agent Duel vendor patch: a captured command sends nothing and leaves the model alone (`command-capture.ts`).
+      switchAgent: (input) =>
+        CommandCapture.forSession(input.sessionID).pipe(
+          Effect.flatMap((capture) =>
+            capture ? Effect.sync(() => void (capture.agent = input.agent)) : sessions.switchAgent(input),
+          ),
+        ),
+      switchModel: (input) =>
+        CommandCapture.forSession(input.sessionID).pipe(
+          Effect.flatMap((capture) => (capture ? Effect.void : sessions.switchModel(input))),
+        ),
+      prompt: (input) =>
+        CommandCapture.forSession(input.sessionID).pipe(
+          Effect.flatMap((capture) => (capture ? CommandCapture.prompt(capture, input) : sessions.prompt(input))),
+        ),
       generate: sessions.generate,
       command: (input) => sessions.command({ ...input, command: input.name }),
       compact: sessions.compact,
@@ -643,7 +657,10 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
           yield* (input.archived ? sessions.archive : sessions.unarchive)(input.sessionID)
       }),
       move: sessions.move,
-      synthetic: sessions.synthetic,
+      synthetic: (input) =>
+        CommandCapture.forSession(input.sessionID).pipe(
+          Effect.flatMap((capture) => (capture ? CommandCapture.synthetic(capture, input) : sessions.synthetic(input))),
+        ),
       interrupt: (input) =>
         sessions
           .interrupt(input.sessionID, { resume: input.resume })

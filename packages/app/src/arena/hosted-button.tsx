@@ -4,73 +4,127 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
-  useMemo,
+  useLayoutEffect,
   useRef,
   useState,
+  useSyncExternalStore,
   type CSSProperties,
   type ReactNode,
   type Ref,
-  type RefObject,
 } from "react";
 import { View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import { z } from "zod";
-import { ArenaVoteTokenSchema } from "@getpaseo/protocol/arena/rpc-schemas";
 import { isWeb } from "@/constants/platform";
 import { useFetchQuery } from "@/data/query";
-import { getDesktopHost } from "@/desktop/host";
 import { useSessionStore } from "@/stores/session-store";
+import {
+  HostedFrames,
+  type HostedButtonChoice,
+  type HostedButtonPage,
+  type HostedButtonStatus,
+} from "./hosted-frames";
 
-export type HostedButtonChoice = "a" | "b" | "tie" | "up" | "down";
+export type { HostedButtonChoice, HostedButtonPage, HostedFrames } from "./hosted-frames";
 
-const channel = "agent-duel-hosted-button";
-const opaque = z.string().max(16_384);
+const NO_PAGE: HostedButtonPage = { status: "none" };
+const PENDING_PAGE: HostedButtonPage = { status: "pending" };
 
-// The control plane's page takes the click on top of the app's own button. The app relays the
-// page's requests to the desktop host and hands its token to the vote; it reads neither.
-const HostedButtonMessageSchema = z.discriminatedUnion("type", [
-  z.object({ channel: z.literal(channel), type: z.literal("ready") }),
-  z.object({ channel: z.literal(channel), type: z.literal("focus"), focused: z.boolean() }),
-  z.object({ channel: z.literal(channel), type: z.literal("hover"), hovered: z.boolean() }),
-  z.object({
-    channel: z.literal(channel),
-    type: z.literal("call"),
-    requestId: z.string().min(1).max(64),
-    request: opaque,
-  }),
-  z.object({ channel: z.literal(channel), type: z.literal("submit"), token: ArenaVoteTokenSchema }),
-]);
+/** How often the daemon is asked again for a page it could not get. */
+const PAGE_RETRY_MS = 20_000;
 
-async function callHost(request: string): Promise<string | null> {
-  const extension = getDesktopHost()?.extension;
-  if (!extension) return null;
-  try {
-    return await extension.call(request);
-  } catch {
-    return null;
-  }
-}
+/** A button held for its page looks no different for this long: most pages are there sooner. */
+export const HOSTED_BUTTON_LOADING_AFTER_MS = 150;
 
-/** The hosted page for a battle turn's or rating's buttons, or null when the daemon has none. */
-export function useHostedButtonUrl(
+/**
+ * The control plane's page for a battle turn's or rating's buttons, for `useHostedButtonFrames`.
+ * Ask as soon as the turn or rating exists, not when its buttons show: the page then loads while
+ * the agents work.
+ */
+export function useHostedButtonPage(
   serverId: string,
   kind: "battle" | "single",
   scopeId: string | undefined,
-): string | null {
+): HostedButtonPage {
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const query = useFetchQuery({
     queryKey: ["arena", "hosted-button", serverId, kind, scopeId],
     queryFn: async () => {
-      if (!client || !scopeId) return null;
-      return client.arenaHostedButtonUrl(kind, scopeId);
+      if (!client || !scopeId) return NO_PAGE;
+      return client.arenaHostedButtonPage(kind, scopeId);
     },
     enabled: isWeb && client !== null && scopeId !== undefined,
     dataShape: "value",
     // The URL stays the same until the vote, so a refetch leaves the page in place.
     staleTimeMs: 60 * 60_000,
-    retry: false,
+    retry: 1,
+    // No page is not an answer to keep: the control plane may have been out of reach for a moment.
+    refetchInterval: (current) =>
+      current.state.status === "error" || current.state.data?.status === "unavailable"
+        ? PAGE_RETRY_MS
+        : false,
   });
-  return query.data ?? null;
+  if (!isWeb || scopeId === undefined) return NO_PAGE;
+  if (query.data) return query.data;
+  return query.isError ? { status: "unavailable", detail: "daemon" } : PENDING_PAGE;
+}
+
+const HostedFramesContext = createContext<HostedFrames | null>(null);
+
+const noSubscription = () => () => {};
+
+/**
+ * Loads the control plane's pages for one battle turn's or rating's buttons, one per choice, as soon
+ * as the page's URL is known. Call it from a component that is there for as long as the vote can
+ * come, not from one that mounts with the buttons, and hand the result to `HostedButtonFrames`: a
+ * page loaded while the agents work is ready when its button shows.
+ */
+export function useHostedButtonFrames(
+  /** The battle turn or rating the pages are for; another one starts over. */
+  scopeId: string | undefined,
+  page: HostedButtonPage,
+  /** Every choice a button can show for. Keep the array's identity stable. */
+  choices: readonly HostedButtonChoice[],
+): HostedFrames {
+  const [frames] = useState(() => new HostedFrames());
+  const url = page.status === "ready" ? page.url : null;
+  const detail = page.status === "unavailable" ? page.detail : null;
+  useEffect(() => {
+    if (url !== null) frames.setPage(scopeId, { status: "ready", url }, choices);
+    else if (detail !== null) frames.setPage(scopeId, { status: "unavailable", detail }, choices);
+    else frames.setPage(scopeId, { status: page.status === "none" ? "none" : "pending" }, choices);
+  }, [frames, scopeId, page.status, url, detail, choices]);
+  useEffect(() => {
+    const receive = (event: MessageEvent) => frames.receive(event);
+    const check = () => frames.check();
+    window.addEventListener("message", receive);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.removeEventListener("message", receive);
+      document.removeEventListener("visibilitychange", check);
+      frames.dispose();
+    };
+  }, [frames]);
+  // A chat in the background is suspended. Its layout effects run again when it returns, which is
+  // when to ask its pages whether they are still there.
+  useLayoutEffect(() => {
+    frames.wake();
+    return () => frames.sleep();
+  }, [frames]);
+  return frames;
+}
+
+/**
+ * Gives the `HostedButton`s inside it their pages. The pages outlast the buttons: one stays while
+ * its button changes its label, or leaves and returns. A `HostedButton` outside one has no page.
+ */
+export function HostedButtonFrames({
+  frames,
+  children,
+}: {
+  frames: HostedFrames;
+  children: ReactNode;
+}) {
+  return <HostedFramesContext.Provider value={frames}>{children}</HostedFramesContext.Provider>;
 }
 
 const HostedButtonHoverContext = createContext(false);
@@ -80,14 +134,39 @@ export function useHostedButtonHovered(): boolean {
   return useContext(HostedButtonHoverContext);
 }
 
+/** True once `value` has stayed true for `delayMs`. */
+function useLasting(value: boolean, delayMs: number): boolean {
+  const [lasting, setLasting] = useState(false);
+  useEffect(() => {
+    if (!value) return;
+    const timer = setTimeout(() => setLasting(true), delayMs);
+    return () => {
+      clearTimeout(timer);
+      setLasting(false);
+    };
+  }, [value, delayMs]);
+  return value && lasting;
+}
+
+/** What `HostedButton` hands the button underneath. */
+export interface HostedButtonOwn {
+  /**
+   * The button's press. Use it, not the vote's own callback: it sends with the vote why the page
+   * did not take the click, where there should have been one.
+   */
+  onPress: () => void;
+  /** The button is held for a page that is taking long enough to say so. */
+  loading: boolean;
+}
+
 interface HostedButtonProps {
-  url: string | null;
   choice: HostedButtonChoice;
   label: string;
   /** What a screen reader says after the label, as a Pressable's `accessibilityHint`. */
   hint?: string;
   disabled?: boolean;
-  onVote: (token: string) => void;
+  /** The vote: with the page's token, or from the button underneath with what `onPress` sends. */
+  onVote: (token?: string) => void;
   // The page takes the pointer and the focus from the button underneath, so the button's own
   // hover and focus handlers never fire. These fire instead, wherever the pointer or focus lands,
   // and match a Pressable's names, so a HostedButton can be a TooltipTrigger's `asChild` child.
@@ -96,21 +175,24 @@ interface HostedButtonProps {
   onHoverOut?: () => void;
   onFocus?: () => void;
   onBlur?: () => void;
-  children: ReactNode;
+  children: (own: HostedButtonOwn) => ReactNode;
 }
 
 /**
- * Lays the control plane's page over a button. Until the page reports ready, and wherever there is
- * none, the button underneath takes the click. Once the page takes it, the button underneath is
- * inert, so the keyboard and screen readers find one button, not two with the same name. Content
+ * A button the control plane's page takes the click for, from the enclosing `HostedButtonFrames`.
+ *
+ * Where a page is expected, the button underneath never takes the click in its place while it
+ * loads: it is held, and shows that once the wait is long enough to notice. Under a ready page it
+ * is inert, so the keyboard and screen readers find one button, not two with the same name. Only
+ * when the page could not be loaded, after another try, does the button underneath work again, and
+ * its vote then says so. Without a control plane the button is the app's own throughout. Content
  * that reacts to hover reads `useHostedButtonHovered()`.
  */
 export function HostedButton({
-  url,
   choice,
   label,
   hint,
-  disabled,
+  disabled = false,
   onVote,
   ref,
   onHoverIn,
@@ -119,16 +201,22 @@ export function HostedButton({
   onBlur,
   children,
 }: HostedButtonProps) {
+  const frames = useContext(HostedFramesContext);
+  const status = useSyncExternalStore<HostedButtonStatus>(
+    frames?.subscribe ?? noSubscription,
+    () => frames?.status(choice) ?? "none",
+    () => "none",
+  );
   const [focused, setFocused] = useState(false);
   const [hovered, setHovered] = useState(false);
-  const [ready, setReady] = useState(false);
   const ownButtonRef = useRef<HTMLDivElement>(null);
-  const overlayUrl = isWeb ? url : null;
-  const content = (
-    <HostedButtonHoverContext.Provider value={hovered}>
-      {children}
-    </HostedButtonHoverContext.Provider>
-  );
+  const slotRef = useRef<HTMLDivElement>(null);
+  const hosted = isWeb && status !== "none";
+  // The page takes the click; the button underneath shows through it.
+  const taken = hosted && status === "ready" && !disabled;
+  const held = hosted && status === "waiting" && !disabled;
+  const loading = useLasting(held, HOSTED_BUTTON_LOADING_AFTER_MS);
+
   const handleHoverChange = useCallback(
     (next: boolean) => {
       setHovered(next);
@@ -145,161 +233,104 @@ export function HostedButton({
   );
   const handlePointerEnter = useCallback(() => handleHoverChange(true), [handleHoverChange]);
   const handlePointerLeave = useCallback(() => handleHoverChange(false), [handleHoverChange]);
+
+  // Effect events, so the page's reports reach the latest handlers without the button letting go
+  // of its page: a TooltipTrigger parent passes new handlers on every render.
+  const vote = useEffectEvent((token: string) => onVote(token));
+  const reportFocus = useEffectEvent(handleFocusChange);
+  const reportHover = useEffectEvent(handleHoverChange);
+  const reportTaking = useEffectEvent(() => {
+    // The button underneath turns inert and would drop its focus; the page takes it over.
+    if (ownButtonRef.current?.contains(document.activeElement)) frames?.focus(choice);
+  });
+  const firstLabel = useRef(label);
+  // A passive effect: it outlives a chat's time in the background, so a click made just before the
+  // chat was left still finds its button.
+  useEffect(() => {
+    if (!frames) return;
+    const release = frames.hold(
+      choice,
+      {
+        vote: (token) => vote(token),
+        focus: (next) => reportFocus(next),
+        hover: (next) => reportHover(next),
+        taking: () => reportTaking(),
+      },
+      firstLabel.current,
+    );
+    return () => {
+      release();
+      reportFocus(false);
+      reportHover(false);
+    };
+  }, [frames, choice]);
+  useEffect(() => {
+    frames?.describe(choice, { label, hint, disabled });
+  }, [frames, choice, label, hint, disabled]);
+  // Before paint, so a page that is ready shows over its button in the button's first frame.
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    if (!frames || !slot) return;
+    return frames.place(choice, slot);
+  }, [frames, choice, hosted]);
+
+  // The frame gets no pointer leave when the pointer moves back onto this page, and this page
+  // gets no pointer moves while the pointer is over the frame. So the first move this page sees
+  // ends the hover, and the frame is told, so that it reports the next entry.
+  useEffect(() => {
+    if (!hovered || !taken || !frames) return;
+    function leave(event: PointerEvent) {
+      if (frames?.owns(choice, event.target)) return;
+      reportHover(false);
+      frames?.unhover(choice);
+    }
+    document.addEventListener("pointermove", leave, true);
+    return () => document.removeEventListener("pointermove", leave, true);
+  }, [hovered, taken, frames, choice]);
+
+  const handlePress = useCallback(
+    () => onVote(frames?.pressToken(choice)),
+    [onVote, frames, choice],
+  );
+  // The page covers the button, and a click on it never reaches this document. One that does found
+  // no page there, whatever the page reported.
+  const handleUncovered = useCallback(() => {
+    if (frames) onVote(frames.uncoveredToken(choice));
+  }, [onVote, frames, choice]);
+
+  const content = (
+    <HostedButtonHoverContext.Provider value={hovered}>
+      {children({ onPress: handlePress, loading })}
+    </HostedButtonHoverContext.Provider>
+  );
   return (
     <View
       ref={ref}
-      style={[styles.host, overlayUrl && focused && !disabled ? styles.focused : null]}
+      style={[styles.host, taken && focused ? styles.focused : null]}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
       {isWeb ? (
-        <div ref={ownButtonRef} style={ownButtonStyle} inert={ready && !disabled}>
+        <div ref={ownButtonRef} style={ownButtonStyle} inert={taken || held}>
           {content}
         </div>
       ) : (
         content
       )}
-      {overlayUrl ? (
-        <HostedButtonOverlay
-          // A new page starts over: the button underneath works until that page is ready.
-          key={`${overlayUrl} ${choice} ${label}`}
-          url={overlayUrl}
-          choice={choice}
-          label={label}
-          hint={hint}
-          disabled={disabled === true}
-          ready={ready}
-          onReadyChange={setReady}
-          ownButtonRef={ownButtonRef}
-          onVote={onVote}
-          onFocusChange={handleFocusChange}
-          onHoverChange={handleHoverChange}
+      {hosted ? (
+        <div
+          ref={slotRef}
+          style={taken ? takingSlotStyle : idleSlotStyle}
+          onClick={taken ? handleUncovered : undefined}
         />
       ) : null}
     </View>
   );
 }
 
-interface HostedButtonOverlayProps {
-  url: string;
-  choice: HostedButtonChoice;
-  label: string;
-  hint?: string;
-  disabled: boolean;
-  ready: boolean;
-  onReadyChange: (ready: boolean) => void;
-  ownButtonRef: RefObject<HTMLDivElement | null>;
-  onVote: (token: string) => void;
-  onFocusChange: (focused: boolean) => void;
-  onHoverChange: (hovered: boolean) => void;
-}
-
-// Stays mounted while its button is disabled: a remount reloads the page, which costs the control
-// plane a new one and leaves the button underneath taking the click until it is ready.
-function HostedButtonOverlay({
-  url,
-  choice,
-  label,
-  hint,
-  disabled,
-  ready,
-  onReadyChange,
-  ownButtonRef,
-  onVote,
-  onFocusChange,
-  onHoverChange,
-}: HostedButtonOverlayProps) {
-  const iframeRef = useRef<HTMLIFrameElement>(null);
-  const src = useMemo(() => {
-    const page = new URL(url);
-    page.searchParams.set("choice", choice);
-    page.searchParams.set("label", label);
-    if (hint) page.searchParams.set("hint", hint);
-    return page.toString();
-  }, [choice, url, label, hint]);
-
-  const [hovered, setHovered] = useState(false);
-  const reportHover = useEffectEvent((next: boolean) => {
-    setHovered(next);
-    onHoverChange(next);
-  });
-
-  // The sandbox gives the frame an opaque origin, so the frame is known by its window: only this
-  // iframe's own document can post from it. An effect event, so the listener outlives re-renders:
-  // a TooltipTrigger parent passes new handlers on every render.
-  const receive = useEffectEvent(async (event: MessageEvent) => {
-    const frame = iframeRef.current?.contentWindow;
-    if (!frame || event.source !== frame) return;
-    const parsed = HostedButtonMessageSchema.safeParse(event.data);
-    if (!parsed.success) return;
-    const message = parsed.data;
-    if (message.type === "ready") {
-      // The button underneath turns inert and would drop its focus; the page takes it over.
-      if (ownButtonRef.current?.contains(document.activeElement)) iframeRef.current?.focus();
-      onReadyChange(true);
-    } else if (message.type === "focus") {
-      onFocusChange(message.focused);
-    } else if (message.type === "hover") {
-      reportHover(message.hovered);
-    } else if (message.type === "call") {
-      const reply = await callHost(message.request);
-      frame.postMessage({ channel, type: "reply", requestId: message.requestId, reply }, "*");
-    } else if (!disabled) {
-      onVote(message.token);
-    }
-  });
-  const reportGone = useEffectEvent(() => {
-    onReadyChange(false);
-    onFocusChange(false);
-    onHoverChange(false);
-  });
-  useEffect(() => {
-    const listener = (event: MessageEvent) => void receive(event);
-    window.addEventListener("message", listener);
-    return () => {
-      window.removeEventListener("message", listener);
-      reportGone();
-    };
-  }, []);
-
-  // The frame gets no pointer leave when the pointer moves back onto this page, and this page
-  // gets no pointer moves while the pointer is over the frame. So the first move this page sees
-  // ends the hover, and the frame is told, so that it reports the next entry.
-  useEffect(() => {
-    if (!hovered) return;
-    function leave(event: PointerEvent) {
-      if (event.target === iframeRef.current) return;
-      reportHover(false);
-      iframeRef.current?.contentWindow?.postMessage({ channel, type: "unhovered" }, "*");
-    }
-    document.addEventListener("pointermove", leave, true);
-    return () => document.removeEventListener("pointermove", leave, true);
-  }, [hovered]);
-
-  return (
-    <iframe
-      ref={iframeRef}
-      title={label}
-      src={src}
-      sandbox="allow-scripts"
-      tabIndex={disabled ? -1 : 0}
-      style={ready && !disabled ? readyFrameStyle : inertFrameStyle}
-    />
-  );
-}
-
-// Invisible but hit-testable: the button underneath stays what the voter sees. Not opacity 0:
-// Chromium then drops clicks on the cross-origin frame inside an ancestor that clips to rounded
-// corners (`overflow: hidden` with a border radius, as the rating card's). The page is transparent.
-const readyFrameStyle: CSSProperties = {
-  position: "absolute",
-  inset: 0,
-  width: "100%",
-  height: "100%",
-  border: 0,
-  opacity: 0.01,
-};
-const inertFrameStyle: CSSProperties = { ...readyFrameStyle, pointerEvents: "none" };
+// Where a button's page sits: over the whole button, taking the pointer only once it is ready.
+const takingSlotStyle: CSSProperties = { position: "absolute", inset: 0 };
+const idleSlotStyle: CSSProperties = { ...takingSlotStyle, pointerEvents: "none" };
 // Only carries `inert`; the button keeps the layout it has without it.
 const ownButtonStyle: CSSProperties = { display: "contents" };
 

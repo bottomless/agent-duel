@@ -47,7 +47,7 @@ async function expectTurnCompletesNormally(
 }
 
 test.describe("Agent message rewind", () => {
-  test("rewinds a submitted prompt without replaying history and preserves a human draft", async ({
+  test("refuses to rewind over a human draft, then rewinds without replaying history", async ({
     page,
   }) => {
     test.setTimeout(90_000);
@@ -71,8 +71,17 @@ test.describe("Agent message rewind", () => {
         minDistanceFromBottom: 300,
       });
       await fillComposerDraft(page, preservedDraft);
-      rewindCompletion.clearTimelineStreamCount();
 
+      // The draft would keep the rewound message out, and a rewind cannot be undone.
+      await rewindConversation(page, userMessage, rewoundPrompt);
+      await expect(page.getByTestId("app-toast-message")).toHaveText(
+        "Send or clear the message in the composer first, then rewind.",
+      );
+      await expect(userMessage).toBeVisible();
+      await expectComposerDraft(page, preservedDraft);
+
+      await fillComposerDraft(page, "");
+      rewindCompletion.clearTimelineStreamCount();
       const rewind = rewindConversation(page, userMessage, rewoundPrompt);
       await rewindCompletion.waitForDelayedResponse();
       await expect(page.getByTestId("rewind-menu-conversation")).toBeDisabled();
@@ -83,7 +92,7 @@ test.describe("Agent message rewind", () => {
       await expect(page.getByTestId("user-message").filter({ hasText: rewoundPrompt })).toHaveCount(
         0,
       );
-      await expectComposerDraft(page, preservedDraft);
+      await expectComposerDraft(page, rewoundPrompt);
       await expectNearBottom(page);
     } finally {
       await agent.cleanup();

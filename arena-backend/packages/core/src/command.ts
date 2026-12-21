@@ -7,6 +7,7 @@ import type { SessionInbox } from "@opencode/schema/session-inbox"
 import { makeLocationNode } from "@opencode/util/effect/app-node"
 import { Context, Effect, Layer, Schema } from "effect"
 import { Bus } from "./bus.js"
+import { CommandCapture } from "./command-capture.js"
 import { State } from "./state.js"
 
 export const Info = Command.Info
@@ -23,6 +24,17 @@ export interface Definition {
   readonly name: string
   readonly description?: string
   readonly execute: (input: Invocation) => Effect.Effect<void, unknown>
+  /** Agent Duel vendor patch: see `CommandDefinition` in `@opencode/plugin`. */
+  readonly portable?: boolean
+  readonly detached?: boolean
+}
+
+/** Agent Duel vendor patch: what a command would send, with the state change it makes (`command-capture.ts`). */
+export interface Expansion {
+  /** Absent for a command that sends nothing, such as `/goal pause`. */
+  readonly message?: CommandCapture.Message
+  readonly agent?: string
+  readonly commit: Effect.Effect<void, unknown>
 }
 
 export type Editor = {
@@ -46,6 +58,16 @@ export interface Interface extends State.Transformable<Editor> {
     readonly name: string
     readonly invocation: Invocation
   }) => Effect.Effect<void, NotFoundError | ExecutionError>
+  /** Agent Duel vendor patch: run a command without sending its prompt, and return the prompt instead. */
+  readonly expand: (input: {
+    readonly name: string
+    readonly invocation: Invocation
+    readonly goalRounds?: number
+  }) => Effect.Effect<Expansion, NotFoundError | ExecutionError>
+  /** Agent Duel vendor patch: how `expand` can run the command. */
+  readonly inspect: (
+    name: string,
+  ) => Effect.Effect<{ readonly portable: boolean; readonly detached: boolean } | undefined>
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Command") {}
@@ -71,7 +93,7 @@ export const layer = Layer.effect(
       ),
     })
 
-    return Service.of({
+    const service: Interface = Service.of({
       reload: state.reload,
       transform: state.transform,
       get: Effect.fn("Command.get")((name) =>
@@ -90,7 +112,21 @@ export const layer = Layer.effect(
           Effect.mapError((error) => new ExecutionError({ command: input.name, message: errorMessage(error) })),
         )
       }),
+      expand: Effect.fn("Command.expand")(function* (input) {
+        const capture: CommandCapture.Capture = {
+          sessionID: input.invocation.sessionID,
+          goalRounds: input.goalRounds,
+        }
+        yield* service.execute(input).pipe(CommandCapture.provide(capture))
+        return { message: capture.message, agent: capture.agent, commit: capture.commit ?? Effect.void }
+      }),
+      inspect: (name) =>
+        Effect.sync(() => {
+          const definition = state.get().get(name)
+          return definition && { portable: definition.portable === true, detached: definition.detached === true }
+        }),
     })
+    return service
   }),
 )
 

@@ -1,5 +1,11 @@
 import { randomUUID } from "crypto"
-import { battleLimitMessage, responseBattleLimit, type BattleLimit } from "./spending-limit"
+import {
+  battleLimitMessage,
+  followUpTarget,
+  responseBattleLimit,
+  type BattleLimit,
+  type FollowUpTarget,
+} from "./spending-limit"
 import { contestant } from "./model-profile"
 import type { GenerationFailureKind, GenerationFailurePhase, GenerationMetrics } from "./records"
 import {
@@ -7,11 +13,13 @@ import {
   contentFilterError,
   contentFilterFinish,
   contentFilterMessage,
+  providerUnavailableMessage,
   conversationBlockedError,
   readConversationBlocked,
   contentFilterRefusal,
   filteredStreamChunk,
   networkUnavailableError,
+  normalizeToolCutoff,
   paymentError,
   readCompactionOverflow,
   readCompactionRequired,
@@ -19,6 +27,8 @@ import {
   readNetworkUnavailable,
   readPaymentError,
   readSessionRejected,
+  readTermsRequired,
+  termsRequiredError,
   readSingleAgentAllowance,
   refusalUsage,
   retryableStreamError,
@@ -26,6 +36,7 @@ import {
   singleAgentAllowanceError,
 } from "@agent-duel/arena-service/request-error"
 import { COMPACTION_HEADER, COMPACTION_OFFER } from "@agent-duel/arena-service/request-budget"
+import { DEFAULT_MODEL_OUTPUT_LIMIT } from "@agent-duel/arena-service/pool"
 import { HEARTBEAT_HEADER, REPLAY_PATH, REPLAY_UNAVAILABLE_LINE } from "@agent-duel/arena-service/stream-recovery"
 import { KEEP_ALIVE_HEADER } from "@agent-duel/arena-service/keep-alive"
 import { mediaUnavailableError, readMediaMissing, readMediaUnavailable } from "@agent-duel/arena-service/media"
@@ -81,8 +92,14 @@ export type RequestMetadata = {
  */
 export class ArenaWaitError extends Error {
   override readonly name = "ArenaWaitError"
-  constructor(readonly wait: "network" | "sign-in") {
-    super(wait === "network" ? "Arena network is unavailable" : "Arena session was rejected")
+  constructor(readonly wait: "network" | "sign-in" | "terms") {
+    super(
+      {
+        network: "Arena network is unavailable",
+        "sign-in": "Arena session was rejected",
+        terms: "Arena terms must be accepted",
+      }[wait],
+    )
   }
 }
 
@@ -141,7 +158,12 @@ export type ProxyOptions = {
    * Runs when a content filter refuses a session's main request, before the model call sees the
    * refusal. Core starts the steps a refused run must not take as soon as that call fails.
    */
-  readonly spendingRefusal?: (assignment: Assignment, limit: BattleLimit, endsRun: boolean) => Promise<void>
+  readonly spendingRefusal?: (
+    assignment: Assignment,
+    limit: BattleLimit,
+    endsRun: boolean,
+    target: FollowUpTarget,
+  ) => Promise<void>
   readonly contentFilter?: (sessionID: string) => Promise<void> | void
 }
 
@@ -394,54 +416,6 @@ function filteredResponseRecord(raw: unknown, generationID: string) {
   }
 }
 
-// Some routes report tool_calls for truncated JSON even in native_finish_reason. Usage can
-// arrive after that finish chunk. Correct the final reason before the SDK flushes pending calls
-// as {}, while continuing to forward complete tools and partial output immediately.
-function normalizeToolCutoff(limit: unknown) {
-  const choices = new Map<number, { finish?: string; arguments: Map<number, string> }>()
-  let tokens = 0
-  return (value: unknown): unknown => {
-    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return value
-    if (!record(value) || !Array.isArray(value.choices)) return value
-    if (record(value.usage) && typeof value.usage.completion_tokens === "number") {
-      tokens = value.usage.completion_tokens
-    }
-    for (const choice of value.choices) {
-      if (!record(choice)) continue
-      const index = typeof choice.index === "number" ? choice.index : 0
-      const state = choices.get(index) ?? { arguments: new Map<number, string>() }
-      choices.set(index, state)
-      if (typeof choice.finish_reason === "string") state.finish = choice.finish_reason
-      const delta = choice.delta
-      if (!record(delta) || !Array.isArray(delta.tool_calls)) continue
-      for (const call of delta.tool_calls) {
-        if (!record(call) || typeof call.index !== "number") continue
-        const args = record(call.function) && typeof call.function.arguments === "string" ? call.function.arguments : ""
-        state.arguments.set(call.index, (state.arguments.get(call.index) ?? "") + args)
-      }
-    }
-    if (!Number.isFinite(tokens) || tokens < limit) return value
-    const normalized = [...value.choices]
-    for (const [index, state] of choices) {
-      if (state.finish !== "tool_calls") continue
-      const incomplete = [...state.arguments.values()].some((args) => {
-        try {
-          JSON.parse(args)
-          return false
-        } catch {
-          return true
-        }
-      })
-      if (!incomplete) continue
-      state.finish = "length"
-      const position = normalized.findIndex((choice) => record(choice) && (choice.index ?? 0) === index)
-      if (position === -1) normalized.push({ index, delta: {}, finish_reason: "length" })
-      else normalized[position] = { ...normalized[position], finish_reason: "length" }
-    }
-    return { ...value, choices: normalized }
-  }
-}
-
 function responseHeaders(source: Headers) {
   const headers = new Headers()
   for (const name of ["content-type", "cache-control", "retry-after"]) {
@@ -553,7 +527,9 @@ function sanitizeStream(
   onEnd?: (complete: boolean) => void,
   onBlocked?: () => Promise<void>,
 ) {
-  const normalize = normalizeToolCutoff(maxTokens)
+  // A control plane still on the fixed budget can end a partial tool at exactly 32k without
+  // reporting length. A larger desktop request would otherwise let the SDK emit an empty call.
+  const normalize = normalizeToolCutoff(maxTokens, DEFAULT_MODEL_OUTPUT_LIMIT)
   let reader = stream.getReader()
   let decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -841,6 +817,7 @@ async function keepAlivePing(
   url: string,
   assignment: Assignment,
   body: Readonly<Record<string, unknown>>,
+  followUp: Readonly<Record<string, string>>,
 ): Promise<PingResult> {
   try {
     const response = await execute(url, {
@@ -848,6 +825,8 @@ async function keepAlivePing(
       headers: {
         "X-Arena-Assignment-ID": assignment.assignmentID,
         "X-Arena-Scope-ID": assignment.scopeID,
+        // A ping during a follow-up is charged to that follow-up's allowance.
+        ...followUp,
         [KEEP_ALIVE_HEADER]: "1",
         "Content-Type": "application/json",
         Accept: "text/event-stream, application/json",
@@ -902,8 +881,17 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
     const classification = request.headers.get("x-arena-generation-classification")
     // What goes to the control plane: the body itself, or the body naming its uploaded media.
     let outgoing: Readonly<Record<string, unknown>> = rewritten
+    const followUpHeaders: Record<string, string> =
+      assignment.telemetry && request.headers.get("x-arena-follow-up") === "1"
+        ? {
+            "x-arena-follow-up": "1",
+            "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+          }
+        : {}
     const ping: Ping | undefined =
-      classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing) : undefined
+      classification === "generation"
+        ? () => keepAlivePing(execute, url, assignment, outgoing, followUpHeaders)
+        : undefined
     // A compaction ends the wait with no ping: the next call continues its summary, not this prompt.
     if (classification === "generation" || classification === "compaction") {
       endWait = options.keepAlive?.begin(sessionID, ping)
@@ -912,7 +900,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
-      ...(assignment.telemetry && request.headers.get("x-arena-follow-up") === "1" ? { "x-arena-follow-up": "1" } : {}),
+      ...followUpHeaders,
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.
@@ -1044,11 +1032,19 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       const knownStatus = [400, 401, 402, 403, 413, 503].includes(response.status)
       const body = knownStatus ? await response.text() : undefined
       let payload = { error: { message: "Arena contestant request failed", type: "arena_upstream_error" } }
+      if (response.status === 429 || response.status === 503) payload.error.message = providerUnavailableMessage
       const limit = response.status === 403 && assignment.telemetry ? responseBattleLimit(body) : undefined
       if (limit) {
         payload = { error: { message: battleLimitMessage(limit), type: limit } }
-        await options.spendingRefusal?.(assignment, limit, sessionID === assignment.rootSessionID && kind !== "utility")
+        await options.spendingRefusal?.(
+          assignment,
+          limit,
+          sessionID === assignment.rootSessionID && kind !== "utility",
+          followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
+        )
       }
+      const termsWait = response.status === 403 && readTermsRequired(body)
+      if (termsWait) payload = termsRequiredError()
       const filtered = response.status === 400 && readContentFilter(body)
       if (filtered) payload = contentFilterError()
       if (response.status === 400 && readConversationBlocked(body)) payload = conversationBlockedError()
@@ -1068,26 +1064,20 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       )
       // A refused attempt is a failed generation, not a completed one. A wait for the user's network
       // or sign-in is not the provider failing, and telemetry keeps the two apart.
-      const networkWait = readNetworkUnavailable(body)
-      const signInWait = response.status === 401 && readSessionRejected(body)
+      const wait =
+        response.status === 503 && readNetworkUnavailable(body)
+          ? "network"
+          : response.status === 401 && readSessionRejected(body)
+            ? "sign-in"
+            : termsWait
+              ? "terms"
+              : undefined
+      const waitKinds = { network: "network_wait", "sign-in": "sign_in_wait", terms: "terms_wait" } as const
       await telemetry?.error?.(
         metadata,
-        networkWait
-          ? new ArenaWaitError("network")
-          : signInWait
-            ? new ArenaWaitError("sign-in")
-            : new Error(`Arena upstream status ${response.status}`),
+        wait ? new ArenaWaitError(wait) : new Error(`Arena upstream status ${response.status}`),
         new Date(),
-        {
-          phase: "http",
-          kind: networkWait
-            ? "network_wait"
-            : signInWait
-              ? "sign_in_wait"
-              : filtered
-                ? "content_filter"
-                : "http_status",
-        },
+        { phase: "http", kind: wait ? waitKinds[wait] : filtered ? "content_filter" : "http_status" },
       )
       headers.set("content-type", "application/json")
       return Response.json(payload, { status: response.status, headers })
@@ -1114,7 +1104,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
         response.body,
         generationID,
         metadata,
-        rewritten.max_tokens,
+        rewritten.max_tokens ?? rewritten.max_completion_tokens,
         telemetry,
         request.signal,
         recovery,

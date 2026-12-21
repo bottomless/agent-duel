@@ -56,6 +56,8 @@ function researchDocument(collection: ResearchCollection, document: Readonly<Rec
   // about which account may write a server-side record.
   delete result.userId
   delete result.accountId
+  // A copy of the message for Retry, with the bytes and local paths of its attachments.
+  if (collection === "runs") delete result.unsentPrompt
   if (collection === "generations" || collection === "comparisons") {
     const omitted = [result.requestArtifactID, result.responseArtifactID]
     delete result.requestArtifactID

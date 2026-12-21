@@ -21,8 +21,8 @@ import {
   feedbackLogLineMaximumLength,
   feedbackLogTailMaximumLines,
   type CrashReport,
-} from "@getpaseo/protocol/feedback/schemas";
-import { describeSystemState } from "./system-state.js";
+} from "@getpaseo/protocol/feedback/crash-report";
+import { describeSystemState, isDiskNearlyFull } from "./system-state.js";
 
 // Crash reports are written synchronously where the crash happens, often in a process about to
 // exit, and the daemon sends them as feedback once it has a signed-in session. Every write and
@@ -222,7 +222,11 @@ export function recordCrashReport(input: {
   readonly appVersion: string | null;
   readonly logPaths?: readonly string[];
   readonly sections?: readonly CrashReportSection[];
+  readonly isDiskNearlyFull?: (home: string) => boolean;
 }): StoredCrashReport | null {
+  // A process that dies on a nearly full disk died of the disk, and the app restarts it once the
+  // user frees space, so it is not reported.
+  if ((input.isDiskNearlyFull ?? isDiskNearlyFull)(input.home)) return null;
   try {
     const report = storedCrashReportSchema.parse({
       id: randomUUID(),
@@ -505,30 +509,64 @@ export function recordMarkerStopping(home: string, name: string): void {
 }
 
 /**
- * Records that the computer is ending the user's session (shut down, restart, sign out), so no run
- * it takes down reports a crash, whichever process it belongs to. Windows tells only the app's
- * windows, then ends every process without a signal, the daemon included, and a shut down with
- * Fast Startup keeps the uptime that `claimRunningMarker` checks. Synchronous: the system may end
- * the process as soon as the app has handled the notice.
+ * Records that every running process is about to be ended on purpose, so no run it takes down
+ * reports a crash, whichever process it belongs to. Two callers: the computer ending the user's
+ * session (shut down, restart, sign out), and an app update about to install. Windows tells only
+ * the app's windows of a session end, then ends every process without a signal, the daemon
+ * included, and a shut down with Fast Startup keeps the uptime that `claimRunningMarker` checks.
+ * The installer likewise ends a daemon the app could not stop. Synchronous: the system may end the
+ * process as soon as the app has handled the notice.
  */
-export function recordSessionEnding(home: string): void {
-  const directory = crashReportsDirectory(home);
-  let names: string[];
-  try {
-    names = readdirSync(directory).filter((name) => name.endsWith(".running"));
-  } catch {
-    return;
-  }
+export function recordSessionEnding(home: string): SessionEndingMarks {
   const stoppingAt = new Date().toISOString();
-  for (const name of names) {
-    const file = path.join(directory, name);
+  const marked: { file: string; pid: number }[] = [];
+  for (const file of runningMarkerFiles(home)) {
     try {
       const marker = runningMarkerSchema.parse(JSON.parse(readFileSync(file, "utf8")));
       if (marker.stoppingAt) continue;
       writeFileSync(file, JSON.stringify({ ...marker, stoppingAt }));
+      marked.push({ file, pid: marker.pid });
     } catch {
       // Unreadable: the next start reads it as no marker, so it reports nothing either.
     }
+  }
+  return { stoppingAt, marked };
+}
+
+/** The markers `recordSessionEnding` marked, to take back with `withdrawSessionEnding`. */
+export interface SessionEndingMarks {
+  readonly stoppingAt: string;
+  readonly marked: readonly { readonly file: string; readonly pid: number }[];
+}
+
+/**
+ * Takes back what `recordSessionEnding` wrote when the end did not come: an update install that
+ * failed or was cancelled leaves the app and its daemon running, and a crash of theirs later must
+ * still be reported. Only the markers it marked change, so a stop already under way keeps its own.
+ */
+export function withdrawSessionEnding(marks: SessionEndingMarks): void {
+  for (const { file, pid } of marks.marked) {
+    try {
+      const { stoppingAt, ...marker } = runningMarkerSchema.parse(
+        JSON.parse(readFileSync(file, "utf8")),
+      );
+      // A new run's marker, or a stop of its own written since, is not ours to take back.
+      if (marker.pid !== pid || stoppingAt !== marks.stoppingAt) continue;
+      writeFileSync(file, JSON.stringify(marker));
+    } catch {
+      // Unreadable or gone: nothing of ours to take back.
+    }
+  }
+}
+
+function runningMarkerFiles(home: string): string[] {
+  const directory = crashReportsDirectory(home);
+  try {
+    return readdirSync(directory)
+      .filter((name) => name.endsWith(".running"))
+      .map((name) => path.join(directory, name));
+  } catch {
+    return [];
   }
 }
 

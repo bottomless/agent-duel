@@ -20,6 +20,7 @@ import {
   finalize,
   OperationError,
   preparePromotion,
+  PublicEditsAtRiskError,
   prepareSideBranch,
   readComparisonFile,
   recoverFailedPromotion,
@@ -5861,6 +5862,380 @@ describe("ArenaGit contestant worktree sync", () => {
       )
       expect(check.stderr.toString()).toBe("")
       expect(check.exitCode).toBe(0)
+    }),
+  )
+})
+
+/**
+ * The apply records what it is about to write, so a restore after a quit puts back only that. The
+ * apply here is the real one, left as a quit leaves it by keeping its safety refs as the service does.
+ */
+describe("ArenaGit restore of a cut-off apply by its record", () => {
+  const safetyRef = "refs/battles/record/public-safety"
+  const sh = (cwd: string, command: string) =>
+    Effect.promise(() => $`sh -c ${command}`.cwd(cwd).quiet().nothrow().text()).pipe(Effect.map((text) => text.trim()))
+  const write = (file: string, content: string) => Effect.promise(() => fs.writeFile(file, content, "utf8"))
+  const read = (file: string) => Effect.promise(() => fs.readFile(file, "utf8"))
+  const exists = (file: string) => Effect.promise(() => fs.exists(file))
+  const refs = (root: string) => sh(root, `git for-each-ref --format='%(refname)' '${safetyRef}*'`)
+
+  /**
+   * A winner that rewrites `shared.txt` and adds `winner.txt`, applied over the developer's `notes.txt`.
+   * On a branch of its own it also deletes `gone.txt` and `sub/gone.txt` and adds `new/winner.txt`, and
+   * the apply switches the checkout to that branch.
+   */
+  const apply = (winnerCommits = false, winnerBranch?: string) =>
+    Effect.gen(function* () {
+      const canonical = yield* scopedTmpdir({ git: true })
+      const candidate = yield* scopedTmpdir()
+      const root = canonical.path
+      yield* write(`${root}/shared.txt`, "shared\n")
+      yield* write(`${root}/gone.txt`, "gone\n")
+      yield* sh(
+        root,
+        "mkdir sub && echo gone > sub/gone.txt && git add shared.txt gone.txt sub && git commit -q -m base",
+      )
+      const frozenHead = yield* sh(root, "git rev-parse HEAD")
+      const branch = yield* sh(root, "git branch --show-current")
+      yield* sh(root, `git worktree add --detach '${candidate.path}' ${frozenHead}`)
+      yield* Effect.addFinalizer(() => sh(root, `git worktree remove --force '${candidate.path}'`).pipe(Effect.ignore))
+      yield* write(`${candidate.path}/shared.txt`, "shared, winner\n")
+      yield* write(`${candidate.path}/winner.txt`, "winner\n")
+      if (winnerBranch) {
+        yield* sh(
+          candidate.path,
+          `git switch -q -c ${winnerBranch} && git rm -q gone.txt sub/gone.txt && mkdir new && echo winner > new/winner.txt`,
+        )
+      }
+      if (winnerCommits) yield* sh(candidate.path, "git add -A && git commit -q -m winner")
+      const result = yield* finalize({
+        worktree: candidate.path,
+        baseSHA: frozenHead,
+        permanentRef: "refs/battles/record/a",
+      })
+      if (winnerBranch) yield* sh(candidate.path, `git switch -q --detach && git branch -q -D ${winnerBranch}`)
+      yield* write(`${root}/notes.txt`, "notes\n")
+      const promote = promoteWinnerState({
+        canonical: root,
+        expectedBranch: branch,
+        frozenHead,
+        baseWorkingTree: frozenHead,
+        baseIndexTree: frozenHead,
+        resultCommit: result.finalCommit,
+        finalIndexTree: result.finalIndexTree,
+        safetyRef,
+        retainSafetyRef: true,
+        ...(winnerBranch ? { targetBranch: winnerBranch } : {}),
+        ...(winnerCommits ? { checkoutAction: { action: "agent" as const, agent: result.agentCommit! } } : {}),
+      })
+      const restore = recoverFailedPromotion({
+        canonical: root,
+        safetyRef,
+        expectedBranch: branch,
+        ...(winnerBranch ? { targetBranch: winnerBranch } : {}),
+      })
+      return { root, branch, frozenHead, promote, restore }
+    })
+
+  it.live("records what the apply writes, and a finished apply leaves no record", () =>
+    Effect.gen(function* () {
+      const { root, promote } = yield* apply()
+      yield* promote
+      expect(yield* sh(root, `git rev-parse ${safetyRef}-applied^ HEAD`)).toMatch(/^(\w+)\n\1$/)
+      expect(yield* sh(root, `git show ${safetyRef}-applied:winner.txt`)).toBe("winner")
+      expect(yield* sh(root, `git show ${safetyRef}-applied:notes.txt`)).toBe("notes")
+      expect(yield* sh(root, `git rev-parse ${safetyRef}-applied-index^{tree}`)).toBe(yield* sh(root, "git write-tree"))
+      yield* finishWinnerPromotion({ canonical: root, safetyRef })
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // Its merges are computed after the snapshot is taken, so a quit can come before anything is written.
+  // The record then still holds the snapshot: nothing to put back, and nothing done since is touched.
+  it.live("a quit before the apply wrote anything leaves what was done since alone", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* apply()
+      // Refuses the second write of the record, the one just before the checkout is written.
+      const hook = `${root}/.git/hooks/reference-transaction`
+      yield* write(
+        hook,
+        `#!/bin/sh\n[ "$1" = prepared ] || exit 0\ngrep -q -- '-applied$' || exit 0\n[ -e "$0.seen" ] && exit 1\ntouch "$0.seen"\n`,
+      )
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      expect(Exit.isFailure(yield* promote.pipe(Effect.exit))).toBe(true)
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      yield* write(`${root}/notes.txt`, "notes, more since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect(yield* restore).toBe(true)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // The apply moved the branch to the winner's commit. Moving it back is the apply's own undo only while
+  // nothing is on top; a commit made since stays where it is, and so does everything else.
+  it.live("puts back a branch the apply moved, and nothing at all once a commit is on top of it", () =>
+    Effect.gen(function* () {
+      const { root, branch, frozenHead, promote, restore } = yield* apply(true)
+      yield* promote
+      expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(frozenHead)
+      yield* sh(root, "echo later > later.txt && git add later.txt && git commit -q -m later")
+      const later = yield* sh(root, "git rev-parse HEAD")
+      const status = yield* sh(root, "git status --short")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain(`the branch ${branch}`)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(later)
+      expect(yield* sh(root, "git status --short")).toBe(status)
+      expect(yield* exists(`${root}/winner.txt`)).toBe(true)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+
+      // Without the commit on top, the branch goes back to where the apply found it.
+      yield* sh(root, "git reset -q --soft HEAD^ && git rm -q --cached later.txt")
+      expect(yield* restore).toBe(true)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(frozenHead)
+      expect(yield* sh(root, "git branch --show-current")).toBe(branch)
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* read(`${root}/later.txt`)).toBe("later\n")
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes\n")
+      expect(yield* sh(root, "git status --short")).toBe("?? later.txt\n?? notes.txt")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // A quit can cut off the restore too. Here it stops once the files and the index are back, where it
+  // moves the branch back, and the next start runs it again from the top.
+  it.live("a restore stopped between its steps finishes when it runs again", () =>
+    Effect.gen(function* () {
+      const { root, branch, frozenHead, promote, restore } = yield* apply(true)
+      yield* promote
+      yield* write(`${root}/notes.txt`, "notes, more since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      // Refuses the restore's move of the branch, the step after the files and the index.
+      const hook = `${root}/.git/hooks/reference-transaction`
+      yield* write(hook, `#!/bin/sh\n[ "$1" = prepared ] || exit 0\n! grep -q ' refs/heads/'\n`)
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      const stopped = yield* restore.pipe(Effect.flip)
+      expect((stopped as OperationError).operation).toBe("restore_applied_ref")
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* sh(root, "git rev-parse HEAD")).not.toBe(frozenHead)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+
+      expect(yield* restore).toBe(true)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(frozenHead)
+      expect(yield* sh(root, "git branch --show-current")).toBe(branch)
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* sh(root, "git status --short")).toBe("?? later.txt\n?? notes.txt")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // The apply created the winner's branch, switched to it, and deleted a file there. The restore
+  // switches back, deletes the branch, brings the file back in both layers, and keeps the rest.
+  it.live("switches back from a branch the apply created and keeps what was done since", () =>
+    Effect.gen(function* () {
+      const { root, branch, frozenHead, promote, restore } = yield* apply(true, "arena-feature")
+      yield* promote
+      expect(yield* sh(root, "git branch --show-current")).toBe("arena-feature")
+      expect(yield* exists(`${root}/gone.txt`)).toBe(false)
+      yield* write(`${root}/notes.txt`, "notes, more since\n")
+      yield* write(`${root}/later.txt`, "new since\n")
+      expect(yield* restore).toBe(true)
+      expect(yield* sh(root, "git branch --show-current")).toBe(branch)
+      expect(yield* sh(root, "git rev-parse HEAD")).toBe(frozenHead)
+      expect(yield* sh(root, "git branch --list arena-feature")).toBe("")
+      expect(yield* read(`${root}/gone.txt`)).toBe("gone\n")
+      expect(yield* read(`${root}/sub/gone.txt`)).toBe("gone\n")
+      expect(yield* read(`${root}/shared.txt`)).toBe("shared\n")
+      expect(yield* exists(`${root}/winner.txt`)).toBe(false)
+      expect(yield* exists(`${root}/new/winner.txt`)).toBe(false)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes, more since\n")
+      expect(yield* read(`${root}/later.txt`)).toBe("new since\n")
+      expect(yield* sh(root, "git status --short")).toBe("?? later.txt\n?? notes.txt")
+      expect(yield* refs(root)).toBe("")
+    }),
+  )
+
+  // Since the quit the developer switched back by hand and checked the winner's branch out in another
+  // worktree. Deleting the branch would leave that worktree on a branch that is gone, so nothing is written.
+  it.live("leaves a branch the apply created alone while another worktree has it checked out", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply(true, "arena-feature")
+      const elsewhere = yield* scopedTmpdir()
+      yield* promote
+      yield* sh(root, `git switch -q ${branch} && git worktree add -q '${elsewhere.path}/look' arena-feature`)
+      yield* Effect.addFinalizer(() =>
+        sh(root, `git worktree remove --force '${elsewhere.path}/look'`).pipe(Effect.ignore),
+      )
+      const head = yield* sh(root, "git rev-parse HEAD arena-feature")
+      const status = yield* sh(root, "git status --short --untracked-files=all")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain("arena-feature is checked out in another worktree")
+      expect(yield* sh(root, "git rev-parse HEAD arena-feature")).toBe(head)
+      expect(yield* sh(root, "git status --short --untracked-files=all")).toBe(status)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+    }),
+  )
+
+  // The apply switched to the winner's branch, and since then the branch it started on was checked out
+  // in another worktree. Switching back would put two worktrees on one branch, so nothing is written.
+  it.live("stays on the winner's branch while another worktree has the original one checked out", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply(true, "arena-feature")
+      const elsewhere = yield* scopedTmpdir()
+      yield* promote
+      yield* sh(root, `git worktree add -q '${elsewhere.path}/look' ${branch}`)
+      yield* Effect.addFinalizer(() =>
+        sh(root, `git worktree remove --force '${elsewhere.path}/look'`).pipe(Effect.ignore),
+      )
+      const head = yield* sh(root, `git symbolic-ref HEAD && git rev-parse HEAD ${branch} arena-feature`)
+      const status = yield* sh(root, "git status --short --untracked-files=all")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain(`${branch} is checked out in another worktree`)
+      expect(yield* sh(root, `git symbolic-ref HEAD && git rev-parse HEAD ${branch} arena-feature`)).toBe(head)
+      expect(yield* sh(root, "git status --short --untracked-files=all")).toBe(status)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+    }),
+  )
+
+  // The winner deleted `gone.txt` and `sub/gone.txt` and added `new/winner.txt`. Since then a directory
+  // was made where the first was, a file where the second's directory was, and a link to a folder
+  // elsewhere where the third's directory was. Putting the three back would write over the first two
+  // and delete through the link, so nothing is written.
+  it.live("keeps what was made since where the apply's own paths were", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* apply(true, "arena-feature")
+      const elsewhere = yield* scopedTmpdir()
+      yield* promote
+      yield* Effect.promise(() => fs.mkdir(`${root}/gone.txt`))
+      yield* write(`${root}/gone.txt/later.txt`, "new since\n")
+      yield* Effect.promise(() => fs.rm(`${root}/sub`, { recursive: true, force: true }))
+      yield* write(`${root}/sub`, "a file since\n")
+      yield* write(`${elsewhere.path}/winner.txt`, "not the winner's\n")
+      yield* Effect.promise(() => fs.rm(`${root}/new`, { recursive: true, force: true }))
+      yield* Effect.promise(() => fs.symlink(elsewhere.path, `${root}/new`))
+      const status = yield* sh(root, "git status --short --untracked-files=all")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain("gone.txt/later.txt, new, sub changed after that")
+      expect(yield* read(`${root}/gone.txt/later.txt`)).toBe("new since\n")
+      expect(yield* read(`${root}/sub`)).toBe("a file since\n")
+      expect(yield* read(`${elsewhere.path}/winner.txt`)).toBe("not the winner's\n")
+      expect(yield* sh(root, "git status --short --untracked-files=all")).toBe(status)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+    }),
+  )
+
+  for (const scenario of ["index only", "ignored", "different case"]) {
+    it.live(`leaves a path in the way of a restored file alone (${scenario})`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* apply(true, "arena-feature")
+        yield* promote
+        if (scenario === "different case") {
+          if ((yield* sh(root, "git config --bool core.ignoreCase")) !== "true") return
+          yield* write(`${root}/Gone.txt`, "later\n")
+        } else {
+          yield* Effect.promise(() => fs.mkdir(`${root}/gone.txt`))
+          yield* write(`${root}/gone.txt/local.txt`, "later\n")
+          if (scenario === "index only") {
+            yield* sh(root, "git add gone.txt/local.txt")
+            yield* Effect.promise(() => fs.unlink(`${root}/gone.txt/local.txt`))
+            expect(yield* sh(root, "git show :gone.txt/local.txt")).toBe("later")
+          } else {
+            yield* Effect.promise(() => fs.appendFile(`${root}/.git/info/exclude`, "\nlocal.txt\n"))
+            expect(yield* sh(root, "git check-ignore gone.txt/local.txt")).toBe("gone.txt/local.txt")
+          }
+        }
+        const before = yield* sh(root, "git symbolic-ref HEAD && git show-ref && git ls-files --stage")
+        const refused = yield* restore.pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+        expect(refused.message.toLowerCase()).toContain("gone.txt")
+        expect(yield* sh(root, "git symbolic-ref HEAD && git show-ref && git ls-files --stage")).toBe(before)
+        expect(yield* read(`${root}/winner.txt`)).toBe("winner\n")
+        if (scenario === "different case") expect(yield* read(`${root}/Gone.txt`)).toBe("later\n")
+        if (scenario === "ignored") expect(yield* read(`${root}/gone.txt/local.txt`)).toBe("later\n")
+      }),
+    )
+  }
+
+  it.live("a refused initial record leaves no half-written safety snapshot", () =>
+    Effect.gen(function* () {
+      const { root, promote, restore } = yield* apply()
+      const hook = `${root}/.git/hooks/reference-transaction`
+      yield* write(hook, "#!/bin/sh\n[ \"$1\" = prepared ] || exit 0\n! grep -q -- '-applied-index$'\n")
+      yield* Effect.promise(() => fs.chmod(hook, 0o755))
+      expect(Exit.isFailure(yield* promote.pipe(Effect.exit))).toBe(true)
+      yield* Effect.promise(() => fs.rm(hook))
+      expect(yield* refs(root)).toBe("")
+      expect(yield* restore).toBe(false)
+      expect(yield* read(`${root}/notes.txt`)).toBe("notes\n")
+    }),
+  )
+
+  for (const suffix of ["-applied-index", "-applied", "-index", ""]) {
+    it.live(`refuses an incomplete apply record without ${safetyRef}${suffix}`, () =>
+      Effect.gen(function* () {
+        const { root, promote, restore } = yield* apply(true)
+        yield* promote
+        yield* sh(root, `git update-ref -d ${safetyRef}${suffix}`)
+        yield* sh(
+          root,
+          "echo staged > notes.txt && git add notes.txt && echo later > notes.txt && echo new > later.txt",
+        )
+        const before = yield* sh(root, "git show-ref && git ls-files --stage")
+        const refused = yield* restore.pipe(Effect.flip)
+        expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+        expect(refused.message).toContain(`${safetyRef}${suffix}`)
+        expect(yield* sh(root, "git show-ref && git ls-files --stage")).toBe(before)
+        expect(yield* sh(root, "cat notes.txt later.txt winner.txt")).toBe("later\nnew\nwinner")
+      }),
+    )
+  }
+
+  // A merge since the quit stopped on a conflict. Its index cannot be read as a tree, and the merge is
+  // the developer's, so nothing is written and the restore names the file instead of failing.
+  it.live("leaves a merge stopped on a conflict since as it is", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply()
+      yield* promote
+      yield* sh(
+        root,
+        `git switch -q -c side && echo side > gone.txt && git commit -q -m side -- gone.txt && git switch -q ${branch} && echo mine > gone.txt && git commit -q -m mine -- gone.txt && git merge -q side`,
+      )
+      expect(yield* sh(root, "git diff --name-only --diff-filter=U")).toBe("gone.txt")
+      const status = yield* sh(root, "git status --short")
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain("a merge left conflicts in gone.txt")
+      expect(yield* sh(root, "git status --short")).toBe(status)
+      expect(yield* exists(`${root}/winner.txt`)).toBe(true)
+      expect(yield* refs(root)).toContain(`${safetyRef}-applied`)
+    }),
+  )
+
+  // The refusal reaches the developer as a toast and on the battle card, so a long list is cut short.
+  it.live("names the first five files and counts the rest", () =>
+    Effect.gen(function* () {
+      const { root, branch, promote, restore } = yield* apply()
+      yield* promote
+      const files = ["c1", "c2", "c3", "c4", "c5", "c6"]
+      yield* sh(
+        root,
+        `git switch -q -c side && for f in ${files.join(" ")}; do echo side > $f; done && git add ${files.join(" ")} && git commit -q -m side && git switch -q ${branch} && for f in ${files.join(" ")}; do echo mine > $f; done && git add ${files.join(" ")} && git commit -q -m mine && git merge -q side`,
+      )
+      const refused = yield* restore.pipe(Effect.flip)
+      expect(refused).toBeInstanceOf(PublicEditsAtRiskError)
+      expect(refused.message).toContain("a merge left conflicts in c1, c2, c3, c4, c5, and 1 more after that")
+      expect((refused as PublicEditsAtRiskError).paths).toEqual(files)
     }),
   )
 })

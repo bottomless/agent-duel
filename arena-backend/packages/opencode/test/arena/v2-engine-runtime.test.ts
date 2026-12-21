@@ -454,6 +454,29 @@ describe("Arena v2 engine runtime", () => {
         persistent: true,
         message: "Waiting for sign-in",
       })
+      const termsWait = {
+        ...sessionRejected,
+        error: {
+          type: "provider.auth",
+          status: 403,
+          response: { body: JSON.stringify({ error: { type: "terms_acceptance_required" } }) },
+        },
+        decision: { retry: false },
+      }
+      yield * retry!(termsWait)
+      expect(termsWait.decision).toEqual({
+        retry: true,
+        delay: 2_000,
+        persistent: true,
+        message: "Waiting for terms acceptance",
+      })
+      const unrelatedForbidden = {
+        ...termsWait,
+        error: { ...termsWait.error, response: { body: JSON.stringify({ error: { type: "arena_upstream_error" } }) } },
+        decision: { retry: false },
+      }
+      yield * retry!(unrelatedForbidden)
+      expect(unrelatedForbidden.decision).toEqual({ retry: false })
       const modelUnauthorized = {
         sessionID: "ses_probe",
         model: { providerID: PROVIDER_ID },
@@ -502,7 +525,11 @@ describe("Arena v2 engine runtime", () => {
         model,
         system: contextEvent.system,
         messages: [...contextEvent.messages, Message.user("hello")],
-        http: { headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }) },
+        http: {
+          headers: requestHeaders({ sessionID: "ses_probe", parentSessionID: "ses_root", kind: "primary" }),
+          // Core's model resolver gives a session request the transport Arena registers for its provider.
+          fetch: AISDK.requestFetch({}, String(PROVIDER_ID)),
+        },
       })
       yield* request.pipe(Stream.runDrain, Effect.provide(clientLayer))
     }).pipe(Effect.provide(aisdkLayer), Effect.scoped)
@@ -630,7 +657,11 @@ describe("Arena v2 engine runtime", () => {
             .stream({
               model,
               prompt: "hello",
-              http: { headers: requestHeaders({ sessionID, kind }) },
+              // Core's model resolver gives a session request the transport Arena registers for its provider.
+              http: {
+                headers: requestHeaders({ sessionID, kind }),
+                fetch: AISDK.requestFetch({}, String(PROVIDER_ID)),
+              },
             })
             .pipe(Stream.runCollect, Effect.provide(clientLayer), Effect.result)
         })
@@ -647,7 +678,11 @@ describe("Arena v2 engine runtime", () => {
 
       // 1st timeout: heartbeats alone do not move the deadline.
       const stalled = yield* failure("heartbeat")
-      expect(stalled.reason).toMatchObject({ _tag: "Transport", operation: "read", message: "SSE read timed out" })
+      expect(stalled.reason).toMatchObject({
+        _tag: "Network",
+        operation: "read",
+        message: "Connection lost while reading the response: SSE read timed out",
+      })
       expect(idleRecovery(sessionID)).toBe(1)
       // The pane names the idle retry with the neutral recovery label, never the transport text.
       expect(yield* retryDecision({ type: "provider.transport", message: "SSE read timed out" })).toEqual({
@@ -675,7 +710,7 @@ describe("Arena v2 engine runtime", () => {
       // note, and retry with "Waiting for network" (bounded, not persistent).
       const headless = yield* failure("no-headers")
       expect(headless.reason).toMatchObject({
-        _tag: "Transport",
+        _tag: "Network",
         operation: "request",
         message: "Response headers timed out",
       })
@@ -743,7 +778,6 @@ describe("Arena v2 engine runtime", () => {
     const finish = (reason: string) => ({ id: "r", choices: [{ index: 0, delta: {}, finish_reason: reason }] })
     let answer: () => Promise<Response> = () => Promise.reject(new Error("SSE read timed out"))
     const fetch = ArenaEngineIdle.idleBudgetFetch(() => answer(), {
-      headerTimeoutMs: 1_000,
       mainSession: (headers) => {
         const sessionID = headers.get("x-session")
         return sessionID ? { sessionID, rootSessionID: headers.get("x-root") ?? sessionID } : undefined
@@ -871,6 +905,8 @@ describe("Arena v2 engine runtime", () => {
     let idleMode = false
     let idleRequests = 0
     let providerRuns = 0
+    let refuseUntilAccepted = false
+    const termsRefused = Promise.withResolvers<void>()
     let refusals = 0
     let executionEnvironment: ReturnType<typeof gateToolExecution> | undefined
     let server: ReturnType<typeof Bun.serve> | undefined
@@ -885,6 +921,13 @@ describe("Arena v2 engine runtime", () => {
               headers: new Headers(request.headers),
               body: (await request.clone().json()) as Record<string, unknown>,
             })
+            if (refuseUntilAccepted && request.headers.get("x-arena-generation-classification") === "generation") {
+              termsRefused.resolve()
+              return Response.json(
+                { code: "terms_acceptance_required", error: "Accept the current terms." },
+                { status: 403 },
+              )
+            }
             if (refusals > 0) {
               refusals--
               return Response.json({ error: { message: "upstream failed", code: 500 } }, { status: 500 })
@@ -1022,8 +1065,8 @@ describe("Arena v2 engine runtime", () => {
       expect(request.headers.get("x-arena-root-session-id")).toBe(info.id)
       expect(request.headers.get("x-session-id")).toBe(info.id)
       expect(request.headers.get("authorization")).toBeNull()
-      // Every Arena request asks for the 1.x output cap.
-      expect(request.body.max_tokens).toBe(32_000)
+      // The assignment service applies the actual catalog limit without identifying the contestant.
+      expect(request.body.max_tokens).toBe(256_000)
 
       delegateMode = true
       await Effect.runPromise(sessions.prompt({ sessionID: info.id, text: "delegate once", resume: true }))
@@ -1037,7 +1080,7 @@ describe("Arena v2 engine runtime", () => {
       const childRequest = delegated.find((entry) => entry.headers.get("x-arena-parent-session-id") === info.id)
       expect(childRequest).toBeDefined()
       expect(childRequest?.headers.get("x-arena-root-session-id")).toBe(info.id)
-      expect(childRequest?.body.max_tokens).toBe(32_000)
+      expect(childRequest?.body.max_tokens).toBe(256_000)
       expect(providerRuns).toBeGreaterThan(0)
 
       const deniedPath = `${import.meta.dir}/.agent-duel/arena-v2-${info.id}.txt`
@@ -1092,6 +1135,30 @@ describe("Arena v2 engine runtime", () => {
       const next = requests.at(-1)?.headers.get("x-arena-request-id")
       expect(next).toMatch(/^[0-9a-f-]{36}$/)
       expect(next).not.toBe(attempts[0])
+
+      const beforeTerms = requests.length
+      const priorMessages = await Effect.runPromise(sessions.messages({ sessionID: info.id, order: "asc" }))
+      refuseUntilAccepted = true
+      await Effect.runPromise(
+        sessions.prompt({ sessionID: info.id, text: "continue after accepting terms", resume: true }),
+      )
+      await termsRefused.promise
+      refuseUntilAccepted = false
+      await Effect.runPromise(sessions.wait(info.id).pipe(Effect.timeout("15 seconds")))
+      const afterTerms = requests
+        .slice(beforeTerms)
+        .filter((entry) => entry.headers.get("x-arena-generation-classification") === "generation")
+      expect(afterTerms).toHaveLength(2)
+      expect(afterTerms[1]!.headers.get("x-arena-request-id")).toBe(afterTerms[0]!.headers.get("x-arena-request-id"))
+      const resumedMessages = await Effect.runPromise(sessions.messages({ sessionID: info.id, order: "asc" }))
+      expect(
+        resumedMessages.some(
+          (message) =>
+            message.type === "assistant" &&
+            !priorMessages.some((prior) => prior.id === message.id) &&
+            message.content.some((part) => part.type === "text" && part.text === "Arena core reply"),
+        ),
+      ).toBe(true)
     } finally {
       if (infoForTest !== "pending") clearArenaAutoAccept(infoForTest)
       if (infoForTest !== "pending") clearToolExecutionEnvironment(SessionID.make(infoForTest))

@@ -41,7 +41,8 @@ export const ptBR: TranslationResources = {
     stoppedCommand: "parado",
     failedCommand: "falhou",
     modelSizesHelp: "Sobre tamanhos de modelo e avaliações obrigatórias",
-    mediumHelp: "O nível médio usa {{model}} e pode ser usado sem limites e sem avaliação.",
+    mediumHelp:
+      "O nível médio usa {{model}} e não exige avaliação. Ele conta para o seu saldo semanal de agente único, que aumenta quando você revisa e vota em batalhas.",
     frontierHelp:
       "No nível de ponta, o modelo fica oculto até sua avaliação. Após o agente terminar, dê gostei ou não gostei para continuar. Os controles ficam desativados até a avaliação ser salva.",
     modelSizeLabel: "Tamanho do modelo: {{size}}",
@@ -49,7 +50,7 @@ export const ptBR: TranslationResources = {
     frontier: "De ponta",
     mediumValue: "médio",
     frontierValue: "de ponta",
-    unlimitedModel: "{{model}} · Uso ilimitado",
+    noRatingModel: "{{model}} · Sem avaliação",
     lastRatedModel: "Último modelo avaliado: {{model}}",
     battle: "Batalha",
     battleMode: "Modo batalha",
@@ -113,6 +114,11 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    checkingTerms: "Verificando os termos atualizados...",
+    termsAutoSend:
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente. Enviaremos sua mensagem assim que você os aceitar.",
+    termsManualSend:
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente, aceite os termos e envie sua mensagem.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
@@ -132,6 +138,10 @@ export const ptBR: TranslationResources = {
     battleSpendLimit: "Esta batalha atingiu o limite de gastos. Vote para continuar a conversa.",
     battleFollowUpLimit:
       "Você usou todo o saldo para perguntas adicionais em batalhas. Você ainda pode votar e continuar esta conversa.",
+    followUpOneLimit:
+      "Você usou todo o saldo para perguntas adicionais a um só agente. Você ainda pode enviar para Ambos, ou votar e continuar esta conversa.",
+    followUpBothLimit:
+      "Você usou todo o saldo para perguntas adicionais a Ambos. Você ainda pode enviar para o Agente A ou o Agente B, ou votar e continuar esta conversa.",
     actionFailed: "Falha na ação da batalha",
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:
@@ -211,6 +221,7 @@ export const ptBR: TranslationResources = {
     diskFullDetail:
       "O Agent Duel não consegue salvar esta batalha até que o disco tenha espaço. Libere algum espaço, por exemplo com Liberar em Configurações, e ela termina sozinha.",
     lowDisk: "Pouco espaço em disco",
+    lowMemory: "Pouca memória",
     lowDiskDetail:
       "Esta batalha precisa de cerca de {{needed}} livres e o disco tem {{free}}. Se o disco encher, a batalha espera por espaço em vez de falhar.",
     mergeConflicts: "Alguns arquivos têm conflitos de mesclagem",
@@ -229,6 +240,7 @@ export const ptBR: TranslationResources = {
     noChanges: "Sem alterações",
     retrying: "Tentando novamente…",
     retry: "Tentar novamente",
+    waitingTerms: "Aguardando a aceitação dos termos",
     waitingSignIn: "Aguardando login",
     waitingNetwork: "Aguardando rede",
     continuingLimit: "Continuando após o limite de resposta",
@@ -493,9 +505,14 @@ export const ptBR: TranslationResources = {
     discardWinningTitle: "Descartar alterações vencedoras?",
     discardWinningHelp:
       "Isso descarta o trabalho do agente vencedor desta batalha. Seu espaço de trabalho fica como está.",
+    discardWinningPartialHelp:
+      "Isso devolve seu espaço de trabalho ao estado de antes da aplicação e depois descarta o trabalho do agente vencedor desta batalha.",
     discardBattleTitle: "Descartar esta batalha?",
     discardBattleHelp:
-      "O trabalho dos dois agentes neste turno será descartado. Seu histórico anterior e projeto ficam inalterados.",
+      "Descarte o trabalho dos dois agentes neste turno. Se uma escolha já foi aceita, o resultado será aplicado ao projeto.",
+    retryDiscard: "Batalha descartada. Tente novamente para concluir a limpeza.",
+    retryChoice: "Tente novamente para verificar se sua escolha foi salva.",
+    earlierChoice: "Uma escolha anterior já foi aceita. O resultado de {{side}} será mantido.",
     discardBattle: "Descartar batalha",
     acceptSide: "Aceitar {{side}}",
     acceptedFailedNote: "(falhou, aceito)",
@@ -509,6 +526,7 @@ export const ptBR: TranslationResources = {
     discardReasonBothWrong: "Ambos errados",
     discardReasonChangedMind: "Mudei de ideia",
     discardReasonOther: "Outro",
+    discardReasonOtherPlaceholder: "Conte mais (opcional)",
     chatTooLarge:
       "Esta batalha é grande demais para exibir. Inicie outro chat para continuar. Suas alterações de código já estão no projeto.",
     comparisonTooLarge: "Esta comparação é grande demais para exibir.",
@@ -700,6 +718,8 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       error: "Erro",
+      termsAcceptanceFailed:
+        "Não foi possível salvar seu aceite. Verifique sua conexão e tente novamente.",
       firstSendDiskFull: "Sua mensagem está salva. Libere espaço em disco e envie-a novamente.",
       firstSendRetry: "Sua mensagem está salva. Resolva o erro acima e envie-a novamente.",
       unableToSave: "Não foi possível salvar",
@@ -1644,6 +1664,7 @@ export const ptBR: TranslationResources = {
           title: "Commits",
           countLabel: "{{count}} commits do espaço de trabalho",
           noneAhead: "Ainda não há commits à frente de {{baseRef}}",
+          noneThisTurn: "Ainda não há commits neste turno",
           fileDiffEmpty: "Nenhuma alteração para exibir",
           fileDiffError: "Falha ao carregar diff do arquivo",
           loading: "Carregando commits…",
@@ -2575,6 +2596,9 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       failed: "Falha ao reverter agente",
+      composerHasDraft: "Envie ou apague primeiro a mensagem no compositor e depois reverta.",
+      composerTookDraft:
+        "Revertido, mas o compositor agora tem um rascunho, então a mensagem não foi devolvida.",
     },
   },
   diffViewer: {

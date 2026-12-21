@@ -19,7 +19,9 @@ import {
   sameServices,
   sharedProcessTable,
   SHARED_PROCESS_TABLE_MS,
+  parseConnections,
   serviceOwnerID,
+  servicesInUse,
   stopOwnedServices,
   terminalOpenUnder,
   type ProcessSnapshot,
@@ -662,4 +664,35 @@ test("periodic discovery shares one process table snapshot within its window", (
   const shared = sharedProcessTable(now)
   expect(sharedProcessTable(now + SHARED_PROCESS_TABLE_MS - 1)).toBe(shared)
   expect(sharedProcessTable(now + SHARED_PROCESS_TABLE_MS)).not.toBe(shared)
+})
+
+test("a service counts as in use only while something besides the services is connected", async () => {
+  const at = new Date("2026-12-11T12:00:00.000Z")
+  const service = (processGroupID: number, port: number): CapturedService => ({
+    kind: "owned_process",
+    command: "node",
+    args: [],
+    env: {},
+    relativeCwd: ".",
+    processGroupID,
+    listeners: [{ port, verifiedAt: at }],
+    proxyRoutes: [],
+    capturedAt: at,
+    verifiedAt: at,
+  })
+  const services = [service(10, 3000), service(20, 4000)]
+  const inUse = (output: string) =>
+    servicesInUse(services, { connectionsToPort: (port) => (port === 4000 ? parseConnections(output) : []) })
+
+  expect(await inUse("")).toBe(false)
+  // The frontend calling its own API: both ends belong to the services.
+  expect(
+    await inUse("p1\ng20\nf5\nn127.0.0.1:4000->127.0.0.1:60000\np2\ng10\nf6\nn127.0.0.1:60000->127.0.0.1:4000\n"),
+  ).toBe(false)
+  // A browser on this machine.
+  expect(
+    await inUse("p1\ng20\nf5\nn[::1]:4000->[::1]:60001\np9\ng99\nf7\nn[::1]:60001->[::1]:4000\n"),
+  ).toBe(true)
+  // A phone on the network: only the server's end is visible here.
+  expect(await inUse("p1\ng20\nf5\nn192.168.1.5:4000->192.168.1.9:51000\n")).toBe(true)
 })

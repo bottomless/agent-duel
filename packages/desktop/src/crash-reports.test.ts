@@ -15,7 +15,7 @@ vi.mock("electron-log/main", () => ({
     warn: mocks.warn,
   },
 }));
-vi.mock("@getpaseo/server", () => ({
+vi.mock("@getpaseo/server/crash-reports", () => ({
   resolvePaseoHome: () => "/tmp/arena-merge-desktop",
   claimRunningMarker: () => null,
   describeError: (error: Error) => error.message,
@@ -31,7 +31,7 @@ vi.mock("./crash-report-electron.js", () => ({
 }));
 
 import { startCrashReporting } from "./crash-reports.js";
-import { noteGpuRestart } from "./window/compositor-watchdog/gpu-restart.js";
+import { noteGpuRestart, noteGpuRestartsFailed } from "./window/compositor-watchdog/gpu-restart.js";
 
 const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
 
@@ -279,4 +279,18 @@ test("on macOS a child process's exit reads as the signal or the code in Electro
   } finally {
     on.mockRestore();
   }
+});
+
+test("a window the GPU restarts did not bring back is reported", () => {
+  startCrashReporting();
+  noteGpuRestartsFailed(3);
+  expect(mocks.record).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      crash: expect.objectContaining({
+        process: "window",
+        message:
+          "A window stopped drawing, and restarting the GPU process 3 times did not bring it back",
+      }),
+    }),
+  );
 });

@@ -1,4 +1,5 @@
-import { AssistantMessage, ToolMessage, type Message, type ToolResultPart } from "@opencode/ai"
+import type { Message, ToolResultPart } from "@opencode/ai"
+import { AssistantMessage, ToolMessage } from "@opencode/ai/effect"
 import { hashCallID } from "../tool-call-id"
 
 /** Keep native IDs for provider replay unless a previous call already owns that ID. Older histories

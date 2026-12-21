@@ -95,8 +95,13 @@ export function refsDigest(refs: readonly FrozenRef[], head: string | null) {
   return createHash("sha256").update(all.map((ref) => `${ref.oid} ${ref.name}\n`).join("")).digest("hex")
 }
 
-export function historyCutoff(frozenAt: string) {
-  const date = new Date(frozenAt)
+export async function historyCutoff(source: IsolatedRepository, frozenAt: string) {
+  const newest = await gitText(source.repository, "newest_frozen_commit", [
+    "log", "--all", "--no-walk=sorted", "-1", "--format=%ct",
+  ], { env: source.env })
+  // With only tree or blob refs there is no commit clock. Keep dating tree tags from capture.
+  const frozen = Date.parse(frozenAt)
+  const date = new Date(newest ? Math.min(frozen, Number(newest) * 1000) : frozen)
   const month = date.getUTCMonth()
   date.setUTCFullYear(date.getUTCFullYear() - 1)
   if (date.getUTCMonth() !== month) date.setUTCDate(0)
@@ -400,6 +405,7 @@ export async function projectHistory(
   output: IsolatedRepository,
   record: RepoRecord,
   limits: EffectiveLimits,
+  cutoff: string,
   prior?: { commits: ReadonlyMap<string, string>; boundaries: string[] },
 ) {
   const reader = new ObjectReader(source.repository, source.env)
@@ -421,7 +427,6 @@ export async function projectHistory(
       },
     })
     const shallow = new Set<string>()
-    const cutoff = historyCutoff(record.frozenAt)
     const commits = new Map<string, string>(prior?.commits)
     for await (const line of gitLines(
       source.repository,
@@ -498,7 +503,7 @@ export async function projectHistory(
       await installRefs(output, boundaries, { ref: null, oid: null })
     }
     await installRefs(output, refs, head)
-    return { refs, head, commits, shallow, cutoff, excludedPaths: projector.dropped, submodules, attributes }
+    return { refs, head, commits, shallow, excludedPaths: projector.dropped, submodules, attributes }
   } finally {
     await reader.close()
   }
@@ -573,7 +578,8 @@ export async function verifyRepoBundle(input: {
     directory: path.join(input.scratch, "retained.git"), objectFormat: record.objectFormat,
     alternates: [path.join(frozen.repository.gitDir, "objects")],
   })
-  const result = await projectHistory(frozen, retained, record, input.limits)
+  const cutoff = await historyCutoff(frozen, record.frozenAt)
+  const result = await projectHistory(frozen, retained, record, input.limits, cutoff)
   const digest = refsDigest(result.refs, result.head.oid)
   const destination = input.destination ?? path.join(input.source, "retained.bundle")
   const stage = await mkdtemp(path.join(path.dirname(destination), "repo-upload-"))
@@ -590,7 +596,7 @@ export async function verifyRepoBundle(input: {
     const staged = {
       path: destination, ...packed,
       diagnostics: {
-        historyCutoff: result.cutoff, shallowCount: result.shallow.size,
+        historyCutoff: cutoff, shallowCount: result.shallow.size,
         boundaryDigest: createHash("sha256").update([...result.shallow].sort().join("\n")).digest("hex"),
         frozenAt: record.frozenAt, refsDigest: digest, head: result.head, refs: result.refs.length,
         branches: count("refs/heads/"), tags: count("refs/tags/"), remotes: count("refs/remotes/"),
@@ -607,7 +613,7 @@ export async function verifyRepoBundle(input: {
     }
     if (input.rememberProjection && !result.shallow.size && result.commits.size <= 70_000) {
       await saveHistoryProjection(input.source, verified, {
-        raw: { digest: record.refsDigest },
+        raw: { digest: record.refsDigest, cutoff },
         commits: [...result.commits],
         refs: result.refs,
         head: result.head,

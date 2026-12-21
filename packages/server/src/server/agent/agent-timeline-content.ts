@@ -8,6 +8,9 @@ export const PLUGIN_TIMELINE_DATA_MAX_BYTES = 64 * 1024;
 // long strings and long arrays, not wide objects (every entry is kept) or multi-byte text.
 const TOOL_CALL_BUDGET = 64 * 1024;
 const ITEM_BUDGET = 256 * 1024;
+// Base64 units, as the engine's own image limit counts them.
+const REF_IMAGE_BUDGET = 5 * 1024 * 1024;
+const REF_MESSAGE_IMAGES_BUDGET = 20 * 1024 * 1024;
 const NODE_COST = 8;
 const MARKER_COST = 32;
 // Ids, names, paths and queries stay whole, so an item keeps its identity across passes.
@@ -125,8 +128,32 @@ function cut(value: unknown, depth: number, state: CutState): unknown {
   return value;
 }
 
-/** Returns the item itself when it fits its budget; otherwise a copy with its largest strings cut. */
+/**
+ * A message with an id goes to windows with its images named, each fetched in its own response
+ * (`withHistoryImageRefs`), so its images skip the item budget for caps of their own. From the
+ * first image over a cap on, the images are left out whole, so those kept keep their index.
+ */
 export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
+  if (item.type !== "user_message" || !item.messageId || !item.images?.length) {
+    return limitInlineAgentTimelineItemContent(item);
+  }
+  const { images, ...rest } = item;
+  const limited = limitInlineAgentTimelineItemContent(rest);
+  let total = 0;
+  let count = 0;
+  for (const image of images) {
+    total += image.data.length;
+    if (image.data.length > REF_IMAGE_BUDGET || total > REF_MESSAGE_IMAGES_BUDGET) break;
+    count += 1;
+  }
+  if (limited === rest && count === images.length) return item;
+  if (count === 0 || limited.type !== "user_message") return limited;
+  return { ...limited, images: images.slice(0, count) };
+}
+
+/** For rows sent with their images inline: returns the item itself when it fits its budget;
+ * otherwise a copy with its largest strings cut. */
+export function limitInlineAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
   const budget = item.type === "tool_call" ? TOOL_CALL_BUDGET : ITEM_BUDGET;
   const size: ItemSize = { nodeCost: 0, stringLengths: [], tooDeep: false };
   measure(item, 0, size);
@@ -141,5 +168,17 @@ export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTim
     MARKER_COST * size.stringLengths.filter((length) => length > SHORT_STRING).length;
   const available = (budget * 15) / 16 - Math.min(size.nodeCost, budget / 2) - markerCost;
   const stringCap = Math.max(SHORT_STRING, findStringCap(size.stringLengths, available));
-  return cut(item, 0, { stringCap, remaining: budget }) as AgentTimelineItem;
+  const limited = cut(item, 0, { stringCap, remaining: budget }) as AgentTimelineItem;
+  // A cut image cannot be decoded, and a rewind would put it back to fail on send. Leave a
+  // message's images out whole, last first, so those kept keep the index history names them by.
+  if (
+    item.type === "user_message" &&
+    limited.type === "user_message" &&
+    limited.images !== item.images
+  ) {
+    const { images = [], ...rest } = item;
+    const kept = images.slice(0, -1);
+    return limitInlineAgentTimelineItemContent(kept.length > 0 ? { ...rest, images: kept } : rest);
+  }
+  return limited;
 }

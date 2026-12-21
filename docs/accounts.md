@@ -51,6 +51,17 @@ returns the updated account. Pending saves disable duplicate actions; failures s
 retry. Account JSON includes `legalAcceptance: {termsVersion, privacyPolicyVersion, acceptedAt}`;
 missing records are never treated as acceptance. Both free and paid hosted accounts use this flow.
 
+When the terms block a first send, New chat restores the draft after the host confirms the empty
+workspace was archived. The terms screen can close before the archive finishes. Only the New chat
+opened for that draft can retry it, once, in the original session and with the same project and
+checkout. The terms screen replaces New chat, so keep the latest branch selection with the
+draft. Changing the branch or mode, editing the draft or signing out leaves sending to the user.
+
+If the account refresh succeeds but the document request fails, the cached versions may still
+match the account. The error stays visible because the battle cannot start until the user
+accepts the terms. **Try again** reloads the account and documents. Only accepting on the
+terms screen resumes a pending send.
+
 `GET /api/auth/session` refreshes account metadata from the control plane because acceptance may
 change while the same 30-day signed token remains valid. WebSocket signature checks remain local.
 During an outage, a previously accepted, persisted account can continue local work; a user without
@@ -164,15 +175,28 @@ The daemon password and account session are separate credentials; a remote clien
   The code is in `packages/server/src/server/crash-reports/`.
 - A report carries what it found in the feedback context's `log` lines, since the crash schema is
   strict: the machine as the crash was recorded (`system-state.ts`), the caller's sections such as
-  the engine's last stderr or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
+  the engine's last stderr and memory or Electron's memory and GPU (`packages/desktop/src/crash-report-electron.ts`),
   then the log tails. A full disk is the usual cause of `STATUS_COMMITMENT_LIMIT`: Windows cannot
-  grow its page file, and every process that asks for memory then fails at once. A healthy Mac keeps
+  grow its page file, and every process that asks for memory then fails at once. So no report is
+  recorded while a disk the app depends on has less than 512 MiB free (`isDiskNearlyFull`): the
+  machine failed, and the app restarts what died once the user frees space. A healthy Mac keeps
   a few hundred MB free, so its free memory says nothing and the report reads its memory pressure
   and swap instead (`describeMacMemory`). The desktop log is
   in local time and the daemon's in UTC, so the report records the UTC offset. Entries a process
   logs on a timer would fill a tail in a quiet hour, so a tail keeps only the newest of each
   (`store.ts`). Name a disk by what the app keeps on it, never by its path. A report recorded on the
   next start, such as an unclean shutdown, describes that start.
+- On Windows, native code that calls `abort()` ends the engine with `0xC0000409` and prints
+  nothing. Bun's crash handler never runs, and JavaScriptCore's own assertions end the same way.
+  Bun also starts with an error mode that keeps Windows Error Reporting from recording the crash,
+  so the engine turns reporting back on and prints its memory to stdout every 30 seconds
+  (`arena-backend/packages/opencode/src/arena/crash-diagnostics.ts`). Windows holds a crashed
+  process while it writes the record, about 3 seconds by default, so the engine asks for a queued
+  report without a window: 1-2 seconds, and no "stopped working" dialog on any machine. For an engine exit with a
+  Windows crash status, the daemon waits up to 15 seconds for Windows to file its record and adds
+  the faulting module, offset and fast-fail code from the Application log
+  (`windows-error-report.ts`) beside the engine's newest memory sample. Together they tell a machine
+  out of commit from a bug in Bun or a native module.
 - The daemon reports the same crash once a day and counts the repeats into the next report
   (`reporter.ts`). The last report's time is kept in `crash-reports/repeats.state`, so a
   restarted app does not report it again. An engine that cannot start fails on every try, and the activity poll asks for
@@ -190,7 +214,8 @@ The daemon password and account session are separate credentials; a remote clien
   message before a release sends it; an older one drops it without an error. Electron's `killed`
   reason also covers a process the app ends itself, so a caller that does must say so: the macOS
   compositor watchdog announces its GPU restart before it kills (`noteGpuRestart`), and that end
-  is not reported.
+  is not reported. Every later report lists those restarts (`describeGpuRestarts`), and a window that
+  three of them did not bring back is reported once.
 - Chromium starts a new GPU process when one ends, and the app carries on. The first GPU exit after
   the app's first minute goes only to the desktop log; one sooner, a second, or one after which no
   new GPU process starts (`launch-failed`) is reported (`GPU_EXIT_STARTUP_MS`). Its message has no
@@ -363,7 +388,8 @@ clears the daemon's rejection and is forwarded again. Drafts live in the persist
 Other control-plane answers to an Arena request get their own RPC codes
 (`accounts/control-plane-outcomes.ts`). A 403 `terms_acceptance_required` becomes
 `account_terms_required` by the same counting, because terms hold for the whole account: the app
-reloads the account in place, and the terms show. A 403 `app_update_required` (this build is no
+reloads the account in place, and the terms show. During generation the contestant waits while
+the app opens the same terms dialog. Accepting lets the pending model request resume. A 403 `app_update_required` (this build is no
 longer supported) becomes `app_update_required`, counted the same way, with the control plane's
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries

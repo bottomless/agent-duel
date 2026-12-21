@@ -602,6 +602,32 @@ describe("ArenaMetrics outcome", () => {
     expect([battle.sides.a?.won, battle.sides.b?.won]).toEqual([false, false])
   })
 
+  test("a discard with 'other' as the reason carries its free-text explanation", () => {
+    const { vote: _vote, appliedSide: _applied, ...voted } = turnFor("a")
+    const turn = {
+      ...voted,
+      resolution: { kind: "stopped", resolution: "discard" },
+      discardStage: "vote",
+      discardReason: "other",
+      discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
+    } as TurnDocument
+    const battle = computeBattleMetrics({
+      chat: { _id: "chat" } as ChatDocument,
+      turn,
+      runs: [runFor("a"), runFor("b")],
+      generations: [],
+      reviewEvents: [],
+      transcripts: {},
+      computedAt: new Date(0),
+    })
+    expect(battle).toMatchObject({
+      resolutionKind: "stopped",
+      discardStage: "vote",
+      discardReason: "other",
+      discardReasonText: "Both sides ignored the explicit constraint in the prompt.",
+    })
+  })
+
   test("a side kept after Stop while the other side failed does not count as a win", () => {
     const { vote: _vote, ...voted } = turnFor("a")
     const turn = { ...voted, resolution: { kind: "stopped", resolution: "apply_a", appliedSide: "a" } } as TurnDocument

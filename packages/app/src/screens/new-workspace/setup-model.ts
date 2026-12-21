@@ -12,7 +12,7 @@ import {
 type Isolation = "local" | "worktree";
 
 /** What the user has chosen on the New workspace screen, apart from project and host. */
-interface SetupState {
+export interface SetupState {
   pickerSelection: PickerSelectionState;
   manualIsolation: Isolation | null;
   /** The name for a new worktree branch; null lets Paseo pick one. */
@@ -91,8 +91,9 @@ const LOCKED_MESSAGE = "The New workspace screen is locked while the workspace i
 export function createNewWorkspaceSetup(
   initial: SetupInputs,
   effects: SetupEffects,
+  restored?: SetupState,
 ): NewWorkspaceSetup {
-  let state: SetupState = {
+  let state: SetupState = restored ?? {
     pickerSelection: initialPickerSelectionState,
     manualIsolation: null,
     branch: null,

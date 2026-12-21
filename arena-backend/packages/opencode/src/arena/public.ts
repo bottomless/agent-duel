@@ -21,6 +21,7 @@ import { ArenaSchema } from "./schema"
 import { ArenaResponseRecovery } from "./response-recovery"
 import {
   contentFilterMessage,
+  providerUnavailableMessage,
   conversationBlockedMessage,
   requestTooLargeMessage,
   runAuthMessage,
@@ -304,6 +305,7 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
     ArenaResponseRecovery.EXHAUSTED,
     ArenaResponseRecovery.IDLE_EXHAUSTED,
     ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
+    providerUnavailableMessage,
     requestTooLargeMessage,
     ArenaResponseRecovery.COMPACTION_EMPTY,
   ]) {
@@ -316,9 +318,12 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   )
 }
 
-export function project(snapshot: BattleSnapshot) {
+export function project(snapshot: BattleSnapshot, decision?: "submitting" | "retry_discard") {
+  const submitting = decision === "submitting"
   const turn = snapshot.turn
+  const deciding = submitting || !!turn?.pendingChoice
   const spendingLimit = turn && confirmedBattleLimit(turn)
+  const followUpTargetLimit = !spendingLimit ? turn?.followUpTargetLimit : undefined
   const revealed = identitiesRevealed(turn?.resolution)
   const byok = arenaCredentials()?.mode === "byok"
   // Progress is stored on the turn, so it can hold a step name from an older or newer build. The
@@ -404,12 +409,13 @@ export function project(snapshot: BattleSnapshot) {
               ? { attachments: turn.userAttachments.map(({ kind, label }) => ({ kind, label })) }
               : {}),
             baseSHA: turn.frozenBaseSHA,
-            state: turn.state,
+            state: submitting ? ("finalizing" as const) : turn.state,
             comparisonState: turn.comparisonState,
             ...(turn.state === "complete" && turn.unansweredReplies
               ? { unansweredReplies: turn.unansweredReplies }
               : {}),
             ...(spendingLimit ? { spendingLimit } : {}),
+            ...(followUpTargetLimit ? { followUpTargetLimit } : {}),
             ...(operationProgress?.length ? { operationProgress } : {}),
             ...(showActiveOperations && turn.activeOperations?.length
               ? {
@@ -428,12 +434,17 @@ export function project(snapshot: BattleSnapshot) {
             ...(turn.gitApplication ? { gitApplication: turn.gitApplication } : {}),
             ...(turn.transitionEvent ? { transition: transition(turn.transitionEvent) } : {}),
             ...(revealed ? { identities: { a: identity(turn.placement.a), b: identity(turn.placement.b) } } : {}),
-            canVote: canVote(turn, snapshot.runs, "a") || canVote(turn, snapshot.runs, "b"),
-            canTie: canTie(turn, snapshot.runs),
-            canDiscardBattle: canDiscardBattle(turn, snapshot.runs),
-            canResumeBattle: canResumeBattle(turn, snapshot.runs),
-            canRetry: canRetryBattle(turn, snapshot.runs),
+            decisionRevision: turn.decisionRevision ?? 0,
+            canVote: !deciding && (canVote(turn, snapshot.runs, "a") || canVote(turn, snapshot.runs, "b")),
+            canTie: !deciding && canTie(turn, snapshot.runs),
+            canDiscardBattle: !deciding && canDiscardBattle(turn, snapshot.runs),
+            canResumeBattle: !deciding && canResumeBattle(turn, snapshot.runs),
+            canRetry: !deciding && canRetryBattle(turn, snapshot.runs),
             canRetryResolution:
+              decision === "retry_discard" ||
+              (!!turn.pendingChoice &&
+                !submitting &&
+                !(turn.pendingChoice.waitingForResults && turn.state === "finalizing")) ||
               turn.state === "canonicalization_failed" ||
               (turn.state === "application_failed" &&
                 !!selected?.finalCommit &&

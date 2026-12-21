@@ -496,21 +496,16 @@ export function stoppedPrompt(reason: string | undefined): string {
   return `The winning changes from the last battle were not applied to this workspace.${why} Apply them by hand, and keep my own changes.`;
 }
 
-export const DISCARD_WINNER_CONFIRMATION: ConfirmDialogInput = {
-  get title() {
-    return i18n.t("arena.discardWinningTitle");
-  },
-  get message() {
-    return i18n.t("arena.discardWinningHelp");
-  },
-  get confirmLabel() {
-    return i18n.t("arena.discardWinning");
-  },
-  get cancelLabel() {
-    return i18n.t("arena.cancel");
-  },
-  destructive: true,
-};
+/** After a partial apply the daemon puts the workspace back before it discards the winner. */
+export function discardWinnerConfirmation(partlyApplied: boolean): ConfirmDialogInput {
+  return {
+    title: i18n.t("arena.discardWinningTitle"),
+    message: i18n.t(partlyApplied ? "arena.discardWinningPartialHelp" : "arena.discardWinningHelp"),
+    confirmLabel: i18n.t("arena.discardWinning"),
+    cancelLabel: i18n.t("arena.cancel"),
+    destructive: true,
+  };
+}
 
 /**
  * "Let an agent resolve" sends its prompt once the apply its answers started has settled. The

@@ -6,6 +6,11 @@ import { app, autoUpdater as electronAutoUpdater } from "electron";
 import { UUID } from "builder-util-runtime";
 import log from "electron-log/main";
 import { autoUpdater } from "electron-updater";
+import {
+  recordSessionEnding,
+  resolvePaseoHome,
+  withdrawSessionEnding,
+} from "@getpaseo/server/crash-reports";
 import { readPackagedDeploymentConfig } from "../deployment-config.js";
 import {
   createAppUpdateService,
@@ -38,6 +43,9 @@ export {
 let cachedStagingUserIdPromise: Promise<string> | null = null;
 
 const UPDATE_CHANNEL_NOT_PUBLISHED_CODE = "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND";
+// Longer than the app's quit can take (stopping the daemon allows about 50 seconds): an app still
+// running after it did not install.
+const INSTALL_QUIT_GRACE_MS = 5 * 60_000;
 
 function arePackagedUpdatesEnabled(): boolean {
   if (!app.isPackaged) return false;
@@ -247,6 +255,12 @@ class ElectronAppUpdateRuntime implements AppUpdateRuntime {
       isSilent,
       isForceRunAfter,
     });
+    // The installer ends whatever is still running, the daemon included when the app could not
+    // stop it first. Those ends are the update, not crashes, so their next runs report nothing.
+    // An install that fails or is cancelled leaves the app running past the time its quit takes,
+    // so the marks are taken back and a later crash is reported again.
+    const marks = recordSessionEnding(resolvePaseoHome(process.env));
+    setTimeout(() => withdrawSessionEnding(marks), INSTALL_QUIT_GRACE_MS).unref();
     const launcher = isForceRunAfter
       ? linuxPackageLauncher({
           platform: process.platform,

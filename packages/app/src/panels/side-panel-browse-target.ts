@@ -15,18 +15,22 @@ export interface SidePanelBrowseTarget {
   workspaceRoot: string;
   onOpenFile: ((filePath: string) => void) | undefined;
   readOnly: boolean;
+  /** The commit changes are measured from, when the checkout's base branch is the wrong one. */
+  comparisonBase: string | undefined;
 }
 
 /**
  * The Changes and Files tabs browse the checkout until someone picks a contestant
- * worktree from the branch dropdown. Those live on a detached HEAD, so they
+ * worktree from the branch dropdown. Those live in their own repositories, so they
  * cannot be a branch entry: they ride along as pinned options and retarget the
  * tab instead.
  *
  * A contestant worktree is not the workspace, so it drops the workspace identity
  * with it: pane caches key on the path, files cannot open into a workspace tab
  * that would resolve them against the checkout, and nothing writes to a directory
- * a running battle owns.
+ * a running battle owns. It is on the developer's branch name, which moves with
+ * every commit the contestant makes, so its changes are measured from the commit
+ * the turn started from.
  */
 export function useSidePanelBrowseTarget({
   serverId,
@@ -71,8 +75,9 @@ export function useSidePanelBrowseTarget({
             workspaceRoot: selected.worktree,
             onOpenFile: undefined,
             readOnly: true,
+            comparisonBase: selected.baseCommit,
           }
-        : { workspaceId, workspaceRoot, onOpenFile, readOnly: false },
+        : { workspaceId, workspaceRoot, onOpenFile, readOnly: false, comparisonBase: undefined },
     [onOpenFile, selected, workspaceId, workspaceRoot],
   );
   return { branchTargets, pane };

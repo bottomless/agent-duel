@@ -94,6 +94,47 @@ function service(
 }
 
 describe("Arena assignment control plane", () => {
+  test("invalidation and an in-flight resolve race on the same assignment epoch", async () => {
+    const start = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const api = service({
+      extendResolve: async () => {
+        start.resolve()
+        await release.promise
+        return { extra: "late" }
+      },
+    })
+    const turn = { kind: "battle", scopeID: "late" }
+    const cancel = { ...turn, action: "invalidate", decisionEpoch: 0, pair: ["assignment-a", "assignment-b"] }
+    await api.assignments(request({ ...turn, action: "create" }))
+    const late = api.assignments(request({ ...turn, action: "resolve", decision: "select:a", token: "voter" }))
+    await start.promise
+    try {
+      const wrong = await api.assignments(request({ ...cancel, pair: ["other-a", "other-b"] }))
+      expect(wrong.status).toBe(404)
+      const answer = await api.assignments(request(cancel))
+      expect(await answer.json()).toEqual({
+        assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
+        decided: false,
+        decisionEpoch: 1,
+      })
+      expect(await (await api.assignments(request(cancel))).json()).toMatchObject({ decisionEpoch: 1 })
+    } finally {
+      release.resolve()
+    }
+    const refused = await late
+    expect(refused.status).toBe(409)
+    expect(await refused.json()).not.toHaveProperty("assignments")
+    const accepted = await api.assignments(
+      request({ ...turn, action: "resolve", decision: "select:b", decisionEpoch: 1 }),
+    )
+    expect(await accepted.json()).toMatchObject({ decision: "select:b" })
+    const check = await api.assignments(request({ ...cancel, decisionEpoch: 1 }))
+    expect(await check.json()).toMatchObject({ decided: true, decisionEpoch: 1 })
+    const saved = await mongo.db.collection("arenaAssignmentSets").findOne({ scopeID: turn.scopeID })
+    expect(saved).not.toHaveProperty("extra")
+  })
+
   test("keeps the model mapping private until an immutable decision is committed", async () => {
     const create = await service().assignments(request({ action: "create", kind: "battle", scopeID: "turn-1" }))
     const publicPayload = (await create.json()) as Record<string, unknown>

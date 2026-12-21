@@ -111,7 +111,7 @@ function sideAction(
   };
 }
 
-function deriveReplyActions(runs: ArenaSnapshot["runs"], t = i18n.t): readonly ArenaReplyAction[] {
+function deriveReplyActions(runs: ArenaSnapshot["runs"], t = i18n.t): ArenaReplyAction[] {
   const a = runs.find((run) => run.side === "a");
   const b = runs.find((run) => run.side === "b");
   const replyableRunState = (runState: ArenaSnapshot["runs"][number]["runState"]) =>
@@ -158,7 +158,11 @@ export function deriveArenaReplyState(
       turn.state === "canonicalizing" ||
       turn.state === "cleanup_pending");
   const replyableBattleTurn =
-    battleIsActive && (turn?.state === "running" || turn?.state === "awaiting_vote") ? turn : null;
+    battleIsActive &&
+    !turn?.canRetryResolution &&
+    (turn?.state === "running" || turn?.state === "awaiting_vote")
+      ? turn
+      : null;
 
   if (!replyableBattleTurn) {
     return {
@@ -173,6 +177,27 @@ export function deriveArenaReplyState(
     battleIsActive,
     canQueueNextTurn,
     replyableBattleTurn,
-    replyActions: deriveReplyActions(snapshot?.runs ?? [], t),
+    replyActions: withoutRefusedTargets(
+      deriveReplyActions(snapshot?.runs ?? [], t),
+      replyableBattleTurn.followUpTargetLimit,
+    ),
   };
+}
+
+/**
+ * Replies to one agent and replies to both have separate follow-up allowances. While one is used
+ * up its targets leave the actions, so their segments show disabled, and the other target stays.
+ */
+function withoutRefusedTargets(
+  actions: ArenaReplyAction[],
+  refused: NonNullable<ArenaSnapshot["turn"]>["followUpTargetLimit"],
+): readonly ArenaReplyAction[] {
+  if (!refused) return actions;
+  const kept = actions.filter((action) => (action.target === "both") === (refused === "one"));
+  if (kept.length === 1) kept[0] = { ...kept[0], isDefault: true };
+  else if (kept.length > 1 && !kept.some((action) => action.isDefault)) {
+    const steering = kept.find((action) => action.steering);
+    if (steering) kept[kept.indexOf(steering)] = { ...steering, isDefault: true };
+  }
+  return kept;
 }

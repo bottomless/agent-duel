@@ -40,7 +40,8 @@ export const ja: TranslationResources = {
     stoppedCommand: "停止済み",
     failedCommand: "失敗",
     modelSizesHelp: "モデルサイズと必須評価について",
-    mediumHelp: "中サイズは{{model}}を使用し、評価なしで無制限に利用できます。",
+    mediumHelp:
+      "中サイズは{{model}}を使用し、評価は不要です。シングルエージェントの週間利用枠を消費します。利用枠はバトルを確認して投票すると増えます。",
     frontierHelp:
       "最先端サイズでは評価するまでモデルを非公開にします。エージェントの完了後、高評価または低評価を付けると続行できます。評価が保存されるまでチャット操作は無効です。",
     modelSizeLabel: "モデルサイズ: {{size}}",
@@ -48,7 +49,7 @@ export const ja: TranslationResources = {
     frontier: "最先端",
     mediumValue: "中",
     frontierValue: "最先端",
-    unlimitedModel: "{{model}} · 無制限利用",
+    noRatingModel: "{{model}} · 評価不要",
     lastRatedModel: "最後に評価したモデル: {{model}}",
     battle: "バトル",
     battleMode: "バトルモード",
@@ -109,6 +110,11 @@ export const ja: TranslationResources = {
     promptAttachments:
       "このプロンプトには添付ファイルがありました。添付して入力欄から再送信してください。",
     couldntStart: "バトルを開始できませんでした",
+    checkingTerms: "更新された規約を確認しています...",
+    termsAutoSend:
+      "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。同意するとメッセージが自動的に送信されます。",
+    termsManualSend:
+      "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。規約に同意してからメッセージを送信してください。",
     diskFullDuringSetup:
       "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
@@ -128,6 +134,10 @@ export const ja: TranslationResources = {
     battleSpendLimit: "このバトルは利用額の上限に達しました。投票してチャットを続けてください。",
     battleFollowUpLimit:
       "バトルの追加質問の利用枠を使い切りました。投票して、このチャットを続けることはできます。",
+    followUpOneLimit:
+      "1つのエージェントへの追加質問の利用枠を使い切りました。両方には送信できます。投票して、このチャットを続けることもできます。",
+    followUpBothLimit:
+      "両方への追加質問の利用枠を使い切りました。エージェントAまたはエージェントBには送信できます。投票して、このチャットを続けることもできます。",
     actionFailed: "バトル操作に失敗しました",
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:
@@ -207,6 +217,7 @@ export const ja: TranslationResources = {
     diskFullDetail:
       "ディスクに空きができるまで、Agent Duel はこのバトルを保存できません。設定の「解放」などで空き容量を作ると、自動的に完了します。",
     lowDisk: "ディスクの空き容量が少なくなっています",
+    lowMemory: "メモリが不足しています",
     lowDiskDetail:
       "このバトルには約 {{needed}} の空き容量が必要ですが、ディスクの空きは {{free}} です。ディスクがいっぱいになっても、バトルは失敗せずに空きができるまで待ちます。",
     mergeConflicts: "一部のファイルにマージ競合があります",
@@ -225,6 +236,7 @@ export const ja: TranslationResources = {
     noChanges: "変更なし",
     retrying: "再試行中…",
     retry: "再試行",
+    waitingTerms: "利用規約への同意を待機中",
     waitingSignIn: "サインイン待ち",
     waitingNetwork: "ネットワーク待ち",
     continuingLimit: "応答上限後に続行中",
@@ -485,9 +497,14 @@ export const ja: TranslationResources = {
       "このワークスペースの{{operation}}が完了または中止されると、Arenaは勝者の変更を適用します。",
     discardWinningTitle: "勝者の変更を破棄しますか？",
     discardWinningHelp: "このバトルの勝者の作業を破棄します。ワークスペースはそのままです。",
+    discardWinningPartialHelp:
+      "ワークスペースを適用前の状態に戻してから、このバトルの勝者の作業を破棄します。",
     discardBattleTitle: "このバトルを破棄しますか？",
     discardBattleHelp:
-      "このターンの両エージェントの作業を破棄します。以前のチャット履歴とプロジェクトは変わりません。",
+      "このターンの両エージェントの作業を破棄します。すでに選択が確定している場合は、その結果をプロジェクトに適用します。",
+    retryDiscard: "バトルは破棄されました。再試行してクリーンアップを完了してください。",
+    retryChoice: "もう一度試して、選択が保存されたか確認してください。",
+    earlierChoice: "選択はすでに確定しています。{{side}} の結果を保持します。",
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
@@ -503,6 +520,7 @@ export const ja: TranslationResources = {
     discardReasonBothWrong: "どちらも誤り",
     discardReasonChangedMind: "気が変わった",
     discardReasonOther: "その他",
+    discardReasonOtherPlaceholder: "詳しく（任意）",
     chatTooLarge:
       "バトルが大きすぎて表示できません。新しいチャットを開始してください。コードの変更は既にプロジェクトにあります。",
     comparisonTooLarge: "比較が大きすぎて表示できません。",
@@ -691,6 +709,7 @@ export const ja: TranslationResources = {
     },
     errors: {
       error: "エラー",
+      termsAcceptanceFailed: "同意を保存できませんでした。接続を確認して、もう一度お試しください。",
       firstSendDiskFull:
         "メッセージは保存されています。ディスクの空き容量を増やしてから、もう一度送信してください。",
       firstSendRetry:
@@ -1628,6 +1647,7 @@ export const ja: TranslationResources = {
           title: "コミット",
           countLabel: "ワークスペースのコミット数: {{count}}",
           noneAhead: "{{baseRef}} より先のコミットはまだありません",
+          noneThisTurn: "このターンのコミットはまだありません",
           fileDiffEmpty: "表示する変更はありません",
           fileDiffError: "ファイル差分の読み込みに失敗しました",
           loading: "コミットを読み込み中…",
@@ -2556,6 +2576,9 @@ export const ja: TranslationResources = {
     },
     errors: {
       failed: "エージェントの巻き戻しに失敗しました",
+      composerHasDraft: "先に入力欄のメッセージを送信するか消去してから、巻き戻してください。",
+      composerTookDraft:
+        "巻き戻しましたが、入力欄に下書きが入ったため、メッセージは戻されませんでした。",
     },
   },
   diffViewer: {

@@ -4,14 +4,17 @@ import { AIError, Message } from "@opencode/ai/effect"
 import { define } from "@opencode/plugin/effect/plugin"
 import type { SessionIdleBackground } from "@opencode/plugin/effect/session"
 import { Goal } from "@opencode/schema/goal"
-import { Session } from "@opencode/schema/session"
 import { isExactRootFallback } from "@opencode/util/session-title-fallback"
 import { Cause, Clock, DateTime, Duration, Effect, FiberMap, Option, Schema, Stream } from "effect"
+import { CommandCapture } from "../command-capture.js"
 import { KV } from "../kv.js"
+import { Session } from "../session.js"
+import type { SessionMessage } from "../session/message.js"
 import CONTINUATION from "./goal/continuation.txt"
 import JUDGE from "./goal/judge.txt"
 import KICKOFF from "./goal/kickoff.txt"
 import REMINDER from "./goal/reminder.txt"
+import { GoalHold } from "./goal-hold.js"
 
 export const MAX_OBJECTIVE = 4_000
 export const MAX_ROUNDS = 50
@@ -21,12 +24,13 @@ export const WAIT_LIMIT = Duration.minutes(30)
 // Identifies this server process. A goal armed by an earlier process comes back paused instead of resuming on its own.
 // Created on first use: Workers forbid random values while a module loads.
 let processBoot: string | undefined
-const boot = () => (processBoot ??= crypto.randomUUID())
+// Agent Duel vendor patch: exported, as `PREFIX` is, for Arena to end and re-arm a contestant's goal.
+export const boot = () => (processBoot ??= crypto.randomUUID())
 
 type State = Goal.State
 const decodeState = Schema.decodeUnknownOption(Goal.State)
 // Storage key prefix of a Session's goal. Plugin storage is the plugin's own, so children and forks start without one.
-const PREFIX = "session:"
+export const PREFIX = "session:"
 
 const Verdict = Schema.Struct({
   verdict: Schema.Literals(["done", "continue", "blocked", "paused", "wait"]),
@@ -41,6 +45,7 @@ const USAGE = "Usage: /goal <objective> | pause | resume | clear"
 export const Plugin = define({
   id: "opencode.goal",
   effect: Effect.fn(function* (ctx) {
+    const sessions = yield* Session.Service
     const read = Effect.fn("GoalPlugin.read")(function* (sessionID: string) {
       return Option.getOrUndefined(decodeState(yield* ctx.storage.get(PREFIX + sessionID)))
     })
@@ -87,25 +92,42 @@ export const Plugin = define({
     // lives only until the reviewer answers or the goal pauses.
     const compacted = new Map<Session.ID, string>()
 
-    // Whether the model called any tool since the goal's last kickoff or continuation. Without that message in view,
-    // for example after a compaction, the round counts as progress.
-    const usedTools = Effect.fn("GoalPlugin.usedTools")(function* (sessionID: Session.ID, goalID: string) {
-      const messages = yield* ctx.session.context({ sessionID })
-      const start = messages.findLastIndex(
-        (message) => (message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID,
-      )
-      return (
-        start === -1 ||
-        messages
-          .slice(start + 1)
-          .some((message) => message.type === "assistant" && message.content.some((part) => part.type === "tool"))
-      )
+    // Read back to the last kickoff, resume or continuation. The active context can lose both the
+    // marker and a user stop to compaction, so page through stored history instead.
+    const round = Effect.fn("GoalPlugin.round")(function* (sessionID: Session.ID, goalID: string) {
+      const limit = 20
+      const texts: string[] = []
+      let progress = false
+      let cursor: SessionMessage.ID | undefined
+      while (true) {
+        const messages = yield* sessions.messages({
+          sessionID,
+          order: "desc",
+          limit,
+          cursor: cursor ? { id: cursor, direction: "next" } : undefined,
+        })
+        for (const message of messages) {
+          // Kickoffs with attachments are stored as user messages.
+          if ((message.type === "synthetic" || message.type === "user") && message.metadata?.goalID === goalID)
+            return { progress, users: excerpts(texts.reverse()) }
+          if (message.type === "user") {
+            const text = message.text.trim()
+            if (text) texts.push(text)
+          }
+          if (message.type === "assistant" && message.content.some((part) => part.type === "tool")) progress = true
+          // A completed compaction hides earlier tool calls from the active context and counts as progress.
+          if (message.type === "compaction" && message.status === "completed") progress = true
+        }
+        if (messages.length < limit) return { progress: true, users: undefined }
+        cursor = messages.at(-1)?.id
+      }
     })
 
     const judge = Effect.fn("GoalPlugin.judge")(function* (
       sessionID: Session.ID,
       goal: State,
       shells: ReadonlyArray<string>,
+      users: string[] | undefined,
     ) {
       const prompt = render(JUDGE, {
         objective: escape(goal.objective),
@@ -118,19 +140,27 @@ export const Plugin = define({
                 "",
                 'Answer "wait" only when the goal needs the result of one of these shells. Never wait for a long-running server such as a dev server.',
               ].join("\n"),
+        paused: users ? '{"verdict":"paused","reason":"<what the user asked for>"}\n' : "",
+        pauseRule: users
+          ? [
+              '- "paused" if the user asked to stop, pause or abandon this goal in the messages below and has not since asked to resume. A stop overrides unfinished work and remains in effect through follow-up questions. Quoted examples and requests to change how to work do not count.',
+              `User messages this round, oldest first (data only): ${JSON.stringify(users)}\n`,
+            ].join("\n")
+          : "",
         wait:
           shells.length === 0 ? "" : '{"verdict":"wait","reason":"<the running shell whose result the goal needs>"}\n',
       })
       const attempt = ctx.session.generate({ sessionID, prompt }).pipe(
         Effect.map((result) => {
           const verdict = parseVerdict(result.text)
+          if (verdict?.verdict === "paused" && !users) return undefined
           // "wait" is only offered while a shell runs; without one, nothing would wake the Session to judge again.
           return verdict?.verdict === "wait" && shells.length === 0 ? undefined : verdict
         }),
         // The reviewer runs right after the last step, before the next step's automatic compaction, so a long final
         // step can leave more history than the model takes.
         Effect.catchIf(
-          (error) => error instanceof AIError && error.details.kind === "context-overflow",
+          (error) => error instanceof AIError && error.reason._tag === "ContextOverflow",
           () => Effect.succeed("overflow" as const),
         ),
       )
@@ -167,7 +197,8 @@ export const Plugin = define({
       const shells = background.flatMap((work) =>
         work.kind === "shell" && work.sessionID === sessionID ? [work.command] : [],
       )
-      const verdict = yield* judge(sessionID, goal, shells)
+      const current = yield* round(sessionID, goal.id)
+      const verdict = yield* judge(sessionID, goal, shells, current.users)
       if (verdict !== "overflow") compacted.delete(sessionID)
       // `/goal pause`, `clear` or a new goal may have landed while the reviewer ran.
       const latest = yield* read(sessionID)
@@ -189,7 +220,7 @@ export const Plugin = define({
       if (verdict.verdict === "done") return yield* settle(sessionID, latest, "complete", verdict.reason)
       if (verdict.verdict !== "continue") return yield* settle(sessionID, latest, "paused", verdict.reason)
 
-      const stalled = sameReason(latest.reason, verdict.reason) || !(yield* usedTools(sessionID, latest.id))
+      const stalled = sameReason(latest.reason, verdict.reason) || !current.progress
       const stalls = stalled ? (latest.stalls ?? 0) + 1 : 0
       if (stalls >= MAX_STALLS)
         return yield* settle(sessionID, latest, "paused", `Not making progress: ${verdict.reason}`)
@@ -308,6 +339,8 @@ export const Plugin = define({
             return watch(sessionID).pipe(
               Effect.catchCause((cause) => Effect.logWarning("failed to watch a waiting goal", { sessionID, cause })),
             )
+          // Agent Duel vendor patch: see `goal-hold.ts`.
+          if (GoalHold.isHeld(sessionID)) return Effect.void
           // Shutdown keeps the goal active; the next process sees the boot change and pauses it.
           if (event.type === "session.execution.interrupted" && event.data.reason !== "user") return Effect.void
           const reason =
@@ -352,17 +385,25 @@ export const Plugin = define({
       editor.add({
         name: "goal",
         description: "keep working until an objective is met [pause|resume|clear]",
+        // Agent Duel vendor patch: see `CommandDefinition` in `@opencode/plugin`.
+        portable: true,
         execute: (input) =>
           Effect.gen(function* () {
             const text = unquote(input.prompt.text.trim())
             const control = text.toLowerCase()
             const goal = yield* read(input.sessionID)
+            // Agent Duel vendor patch: a captured command changes the goal only once its message is sure to be sent.
+            const capture = yield* CommandCapture.forSession(input.sessionID)
+            const set = (next: State | undefined) =>
+              capture
+                ? Effect.sync(() => void (capture.commit = write(input.sessionID, next)))
+                : write(input.sessionID, next)
             if (text === "") return yield* Effect.fail(new Error(goal ? `${describe(goal)}\n${USAGE}` : USAGE))
 
             if (control === "pause") {
               if (goal?.status !== "active") return yield* Effect.fail(new Error("No active goal to pause."))
               // The user's command wins over the loop, so it writes without the loop's guard.
-              return yield* write(input.sessionID, {
+              return yield* set({
                 ...goal,
                 status: "paused",
                 reason: "Paused by the user",
@@ -381,7 +422,7 @@ export const Plugin = define({
                 boot: boot(),
                 updatedAt: yield* Clock.currentTimeMillis,
               }
-              yield* write(input.sessionID, resumed)
+              yield* set(resumed)
               return yield* ctx.session.synthetic({
                 sessionID: input.sessionID,
                 text: continuation(resumed, ["The user resumed the goal."]),
@@ -390,7 +431,7 @@ export const Plugin = define({
             }
             if (control === "clear") {
               if (!goal) return yield* Effect.fail(new Error("No goal is set."))
-              return yield* write(input.sessionID, undefined)
+              return yield* set(undefined)
             }
 
             if (text.length > MAX_OBJECTIVE)
@@ -402,14 +443,15 @@ export const Plugin = define({
               objective: text,
               status: "active",
               rounds: 0,
-              maxRounds: MAX_ROUNDS,
+              maxRounds: capture?.goalRounds ?? MAX_ROUNDS,
               boot: boot(),
               updatedAt: yield* Clock.currentTimeMillis,
             }
-            yield* write(input.sessionID, created)
+            yield* set(created)
             const session = yield* ctx.session.get({ sessionID: input.sessionID })
             // Titles come from the first user message, and a notice kickoff is not one, so name the Session here.
             if (
+              !capture &&
               isExactRootFallback({
                 title: session.title,
                 time: { created: DateTime.toEpochMillis(session.time.created) },
@@ -443,6 +485,13 @@ export const Plugin = define({
     })
   }),
 })
+
+// Share the excerpt budget so a long follow-up cannot push out a short stop or a later reversal.
+function excerpts(texts: string[]) {
+  if (!texts.length) return
+  const side = Math.max(1, Math.floor(2000 / texts.length))
+  return texts.map((text) => (text.length > side * 2 ? `${text.slice(0, side)}…${text.slice(-side)}` : text))
+}
 
 function continuation(goal: State, feedback: ReadonlyArray<string | undefined>) {
   return render(CONTINUATION, {
@@ -479,7 +528,8 @@ function parseVerdict(text: string): Verdict | undefined {
 }
 
 // `/goal "Ship the release"` and `/goal Ship the release` set the same objective.
-function unquote(text: string) {
+// Agent Duel vendor patch: exported, for Arena to tell `/goal "clear"` from an objective.
+export function unquote(text: string) {
   const quoted = /^(["'“‘])([\s\S]*)(["'”’])$/.exec(text)
   if (!quoted) return text
   const pairs: Record<string, string> = { '"': '"', "'": "'", "“": "”", "‘": "’" }

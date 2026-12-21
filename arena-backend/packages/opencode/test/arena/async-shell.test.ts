@@ -28,7 +28,9 @@ import {
   closeShellTurn,
   contestantShellInput,
   knownShells,
+  BACKGROUND_WAIT_LIMIT_MS,
   MAX_FOREGROUND_TIMEOUT_MS,
+  RESULT_DELIVERY_GRACE_MS,
   openShellTurn,
   pendingShellsOf,
   shellNotification,
@@ -373,7 +375,7 @@ test("open contestants receive completed output; ordinary sessions keep Core's d
   })
 }, 30_000)
 
-test("a side waits for its running commands and undelivered results, not for a server or a command past the limit", async () => {
+test("a side waits up to an hour for its running commands and briefly for undelivered results, not for a server", async () => {
   const now = 1_000_000_000
   const servers = new Set([3])
   const checked: number[] = []
@@ -391,12 +393,21 @@ test("a side waits for its running commands and undelivered results, not for a s
   expect(await awaited([{ shellID: "sh_done", running: false, started: now - 200_000, pid: 2 }])).toBe(1)
   // A server is kept for Preview, and a command still running after the limit would hold the side forever.
   expect(await awaited([{ shellID: "sh_server", running: true, started: now - 130_000, pid: 3 }])).toBe(0)
-  const hung = { shellID: "sh_hung", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
-  expect(await awaited([hung])).toBe(0)
-  // A result that never arrives stops holding the side at the same limit.
-  expect(await awaited([{ ...hung, shellID: "sh_lost", running: false }])).toBe(0)
+  // A test suite still running past the foreground limit holds the side, up to the background wait limit.
+  const slow = { shellID: "sh_slow", running: true, started: now - MAX_FOREGROUND_TIMEOUT_MS, pid: 4 }
+  expect(await awaited([slow])).toBe(1)
+  expect(await awaited([{ ...slow, started: now - BACKGROUND_WAIT_LIMIT_MS + 1 }])).toBe(1)
+  expect(await awaited([{ ...slow, shellID: "sh_hung", started: now - BACKGROUND_WAIT_LIMIT_MS }])).toBe(0)
+  // A command that ran past the foreground limit and just exited holds the side while Core delivers its
+  // result, and a result that never arrives stops holding it a minute after the exit.
+  const exited = { shellID: "sh_exited", running: false, started: now - 30 * 60_000 }
+  expect(await awaited([{ ...exited, completed: now - 1 }])).toBe(1)
+  expect(await awaited([{ ...exited, completed: now - RESULT_DELIVERY_GRACE_MS + 1 }])).toBe(1)
+  expect(await awaited([{ ...exited, completed: now - RESULT_DELIVERY_GRACE_MS }])).toBe(0)
+  // A job stored without its exit time keeps the foreground limit from its start.
+  expect(await awaited([{ shellID: "sh_lost", running: false, started: now - MAX_FOREGROUND_TIMEOUT_MS }])).toBe(0)
   expect(await awaited([{ shellID: "sh_unknown", running: true, started: now - 1_000 }])).toBe(1)
-  expect(checked).toEqual([1, 3])
+  expect(checked).toEqual([1, 3, 4, 4])
 })
 
 test("a job whose shell this engine does not have ran under an engine that died, so no side waits for it", () => {
@@ -413,14 +424,14 @@ test("a job whose shell this engine does not have ran under an engine that died,
   const jobs = [
     job("sh_live", "running"),
     job("sh_dead", "running"),
-    job("sh_done", "completed"),
+    { ...job("sh_done", "completed"), time: { started: 1_000, completed: 2_000 } } as JobInfo.Info,
     // Finished before its engine died, with a result nothing will deliver now.
     job("sh_lost", "completed"),
   ]
   const pending = pendingShellsOf(jobs, [{ id: "sh_live", pid: 42 }], "ses_side", new Set(["sh_live", "sh_done"]))
   expect(pending).toEqual([
     { shellID: "sh_live", running: true, started: 1_000, pid: 42 },
-    { shellID: "sh_done", running: false, started: 1_000 },
+    { shellID: "sh_done", running: false, started: 1_000, completed: 2_000 },
   ])
   // A command that just exited has left the running list but is still known: its result is on its way.
   expect(pendingShellsOf([job("sh_exited", "running")], [], "ses_side", new Set(["sh_exited"]))).toEqual([
@@ -499,37 +510,43 @@ test("a background command stays pending until its result is delivered, and a se
 
 // Git Bash runs npm as a shell script through `env`, which exits once it started it: the server it
 // starts must still count as the command's, or the side waits for it until the time limit.
-test.skipIf(process.platform !== "win32")("a background `npm start` reads as a server from its shell", async () => {
-  await fixture(async ({ execute, root, jobs, shell, directory }) => {
-    await writeFile(
-      path.join(directory, "package.json"),
-      JSON.stringify({ name: "server", private: true, scripts: { start: "node server.js" } }),
-    )
-    await writeFile(
-      path.join(directory, "server.js"),
-      "require('http').createServer((q, r) => r.end('ok')).listen(0, '127.0.0.1')",
-    )
-    const server = await execute(root.id, { command: "npm start", background: true })
-    const serverID = server.metadata?.shellID
-    if (typeof serverID !== "string") throw new Error("shell ID missing")
-    try {
-      const items = await Effect.runPromise(jobs.backgroundJobs)
-      const known = await Effect.runPromise(knownShells(items, root.id).pipe(Effect.provideService(Shell.Service, shell)))
-      const pending = pendingShellsOf(items, await Effect.runPromise(shell.list()), root.id, known)
-      const command = pending.find((item) => item.shellID === serverID)
-      if (command?.pid === undefined) throw new Error("server pid missing")
-      const isServer = (pid: number) =>
-        Effect.promise(async () => ((await defaultServiceAdapter.listenersForCommand?.(pid)) ?? []).length > 0)
-      const deadline = Date.now() + 20_000
-      while ((await Effect.runPromise(awaitedShells([command], Date.now(), isServer))) > 0) {
-        if (Date.now() > deadline) throw new Error("the side still waits for its server")
-        await new Promise((resolve) => setTimeout(resolve, 250))
+test.skipIf(process.platform !== "win32")(
+  "a background `npm start` reads as a server from its shell",
+  async () => {
+    await fixture(async ({ execute, root, jobs, shell, directory }) => {
+      await writeFile(
+        path.join(directory, "package.json"),
+        JSON.stringify({ name: "server", private: true, scripts: { start: "node server.js" } }),
+      )
+      await writeFile(
+        path.join(directory, "server.js"),
+        "require('http').createServer((q, r) => r.end('ok')).listen(0, '127.0.0.1')",
+      )
+      const server = await execute(root.id, { command: "npm start", background: true })
+      const serverID = server.metadata?.shellID
+      if (typeof serverID !== "string") throw new Error("shell ID missing")
+      try {
+        const items = await Effect.runPromise(jobs.backgroundJobs)
+        const known = await Effect.runPromise(
+          knownShells(items, root.id).pipe(Effect.provideService(Shell.Service, shell)),
+        )
+        const pending = pendingShellsOf(items, await Effect.runPromise(shell.list()), root.id, known)
+        const command = pending.find((item) => item.shellID === serverID)
+        if (command?.pid === undefined) throw new Error("server pid missing")
+        const isServer = (pid: number) =>
+          Effect.promise(async () => ((await defaultServiceAdapter.listenersForCommand?.(pid)) ?? []).length > 0)
+        const deadline = Date.now() + 20_000
+        while ((await Effect.runPromise(awaitedShells([command], Date.now(), isServer))) > 0) {
+          if (Date.now() > deadline) throw new Error("the side still waits for its server")
+          await new Promise((resolve) => setTimeout(resolve, 250))
+        }
+      } finally {
+        await Effect.runPromise(shell.stop(serverID, "killed").pipe(Effect.ignore))
       }
-    } finally {
-      await Effect.runPromise(shell.stop(serverID, "killed").pipe(Effect.ignore))
-    }
-  })
-}, 40_000)
+    })
+  },
+  40_000,
+)
 
 test("background acknowledgement finishes while the process stays alive; late output never enters history", async () => {
   await fixture(async ({ execute, root, child, shell, sessions, jobs, directory }) => {
@@ -623,6 +640,24 @@ test("disposing a directory while keeping its shells leaves a background command
     process.kill(-running.pid!, "SIGKILL")
   })
 }, 30_000)
+
+// The process daemon holds a thread for every finished command it remembers.
+for (const keepShells of [true, false])
+  test(`disposing a directory forgets its finished commands (keepShells: ${keepShells})`, async () => {
+    await fixture(async ({ execute, root, shell, dispose }) => {
+      await execute(root.id, { command: "sleep 60", background: true })
+      const [running] = await Effect.runPromise(shell.list())
+      await execute(root.id, { command: "sleep 0.5; echo finished", background: true })
+      const finished = (await Effect.runPromise(shell.list())).find((info) => info.id !== running.id)!
+      await Effect.runPromise(shell.wait(finished.id))
+      await Effect.runPromise(closeShellTurn(root.id, Effect.succeed(false)))
+      await dispose({ keepShells })
+      expect(Exit.isFailure(await Effect.runPromiseExit(shell.get(finished.id)))).toBe(true)
+      expect(await Bun.file(finished.file).text()).toBe("finished\n")
+      expect((await Effect.runPromiseExit(shell.get(running.id)))._tag).toBe(keepShells ? "Success" : "Failure")
+      if (keepShells) process.kill(-running.pid!, "SIGKILL")
+    })
+  }, 30_000)
 
 test("existing environment disposal ends a retained background shell, including one with no listener", async () => {
   await fixture(async ({ execute, root, shell, dispose }) => {

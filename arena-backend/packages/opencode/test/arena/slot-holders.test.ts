@@ -3,6 +3,8 @@ import { spawn } from "child_process"
 import { mkdirSync, mkdtempSync, renameSync, rmSync } from "fs"
 import os from "os"
 import path from "path"
+import { Cause, Effect, Exit } from "effect"
+import { causeMessage } from "@/arena/cause-message"
 import {
   busySlotError,
   heldFolderFailure,
@@ -121,6 +123,22 @@ describe("busySlotError", () => {
     expect(named.message).toContain("Code.exe is working in this folder")
     expect(named.cause).toBe(failure)
     expect(busySlotError(failure, [])).toBe(failure)
+  })
+
+  test("a battle it fails shows the sentence naming the program, without the stack", async () => {
+    const failure = new Worktree.RemoveFailedError({ message: "EBUSY: resource busy or locked, rm 'slot'" })
+    const claim = Effect.fn("Arena.claimSlot")(function* () {
+      return yield* Effect.fail(busySlotError(failure, ["powershell.exe"]))
+    })
+
+    const exit = await Effect.runPromiseExit(claim())
+    if (Exit.isSuccess(exit)) throw new Error("the claim did not fail")
+
+    // What Windows beta.33 stored for the card: the stack and a `[cause]` block below the sentence.
+    expect(Cause.pretty(exit.cause)).toMatch(/^\s+at busySlotError/m)
+    expect(causeMessage(exit.cause)).toBe(
+      "EBUSY: resource busy or locked, rm 'slot'. powershell.exe is working in this folder, and Windows does not let a folder a program works in be removed. Close it and start the battle again.",
+    )
   })
 })
 

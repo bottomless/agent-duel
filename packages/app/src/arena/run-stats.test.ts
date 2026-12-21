@@ -10,6 +10,7 @@ import {
   arenaSuspendGapMs,
   ARENA_SUSPEND_MIN_MS,
   arenaRunWaitsForSignIn,
+  mergeArenaSleeps,
 } from "./run-stats";
 
 const NOW = Date.parse("2026-09-03T10:05:00.000Z");
@@ -188,6 +189,7 @@ describe("arenaRunStatusLabel", () => {
     const waiting = (message: string) =>
       run({ status: { type: "retry", message, next: NOW }, startedAt: STARTED_AT });
     expect(arenaRunAccountWait(waiting("Waiting for sign-in"))).toBe("sign-in");
+    expect(arenaRunAccountWait(waiting("Waiting for terms acceptance"))).toBe("terms");
     expect(arenaRunAccountWait(waiting("Waiting for network"))).toBe("network");
     expect(arenaRunAccountWait(waiting("Arena contestant is retrying"))).toBeNull();
     expect(
@@ -246,6 +248,30 @@ describe("arenaSuspendGapMs", () => {
 
   it("ignores a clock that went backwards", () => {
     expect(arenaSuspendGapMs(-3_600_000, 10_000)).toBe(0);
+  });
+});
+
+describe("mergeArenaSleeps", () => {
+  const HOUR = 3_600_000;
+  const T0 = Date.parse("2026-09-03T10:00:00.000Z");
+  const sleep = (fromMs: number, toMs: number) => ({ startMs: T0 + fromMs, endMs: T0 + toMs });
+
+  it("keeps every sleep the system reported and every detected one it did not", () => {
+    expect(mergeArenaSleeps([sleep(HOUR, 2 * HOUR)], [sleep(4 * HOUR, 5 * HOUR)])).toEqual([
+      sleep(HOUR, 2 * HOUR),
+      sleep(4 * HOUR, 5 * HOUR),
+    ]);
+  });
+
+  it("counts a sleep that both the system and the clock check saw once", () => {
+    // The clock check sees a sleep on its first tick after waking, so its stretch ends a little later.
+    const reported = sleep(HOUR, 3 * HOUR);
+    expect(mergeArenaSleeps([reported], [sleep(HOUR + 800, 3 * HOUR + 800)])).toEqual([reported]);
+  });
+
+  it("counts one detected stretch that covers two reported sleeps once", () => {
+    const reported = [sleep(HOUR, 2 * HOUR), sleep(2 * HOUR + 10_000, 3 * HOUR)];
+    expect(mergeArenaSleeps(reported, [sleep(HOUR + 10_000, 3 * HOUR + 500)])).toEqual(reported);
   });
 });
 

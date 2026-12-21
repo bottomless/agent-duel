@@ -12,7 +12,9 @@ import { CommitRow } from "./commit-row";
 interface CommitsSectionProps {
   serverId: string;
   cwd: string;
-  onCommitPress: (sha: string) => void;
+  /** Count commits from this commit, the start of a battle turn, instead of the base branch. */
+  baseRef?: string;
+  onCommitPress?: (sha: string) => void;
   collapsed?: boolean;
   onCollapsedChange?: (collapsed: boolean) => void;
 }
@@ -39,10 +41,12 @@ function CommitsSectionSkeleton() {
 
 function CommitsSectionContent({
   query,
+  sinceTurnStart,
   onCommitPress,
 }: {
   query: Exclude<CheckoutCommitsQueryResult, { status: "unsupported" }>;
-  onCommitPress: (sha: string) => void;
+  sinceTurnStart: boolean;
+  onCommitPress?: (sha: string) => void;
 }) {
   const { t } = useTranslation();
   if (query.status === "error") {
@@ -61,7 +65,9 @@ function CommitsSectionContent({
     return (
       <View style={styles.noWorkspaceCommitsRow} testID="commits-section-no-workspace-commits">
         <Text style={styles.noWorkspaceCommitsText}>
-          {t("workspace.git.diff.commits.noneAhead", { baseRef })}
+          {sinceTurnStart
+            ? t("workspace.git.diff.commits.noneThisTurn")
+            : t("workspace.git.diff.commits.noneAhead", { baseRef })}
         </Text>
       </View>
     );
@@ -84,6 +90,7 @@ function CommitsSectionContent({
 export function CommitsSection({
   serverId,
   cwd,
+  baseRef,
   onCommitPress,
   collapsed = true,
   onCollapsedChange,
@@ -93,6 +100,7 @@ export function CommitsSection({
   const query = useCheckoutCommitsQuery({
     serverId,
     cwd,
+    baseRef,
     enabled: !collapsed,
   });
 
@@ -142,7 +150,13 @@ export function CommitsSection({
           </Text>
         )}
       </Pressable>
-      {collapsed ? null : <CommitsSectionContent query={query} onCommitPress={onCommitPress} />}
+      {collapsed ? null : (
+        <CommitsSectionContent
+          query={query}
+          sinceTurnStart={baseRef !== undefined}
+          onCommitPress={onCommitPress}
+        />
+      )}
     </View>
   );
 }

@@ -97,6 +97,7 @@ export default defineConfig({
           include: [
             "src/**/*.{test,spec}.{ts,tsx}",
             "modules/**/*.{test,spec}.{ts,tsx}",
+            "babel/**/*.test.ts",
             "vitest-environment.test.ts",
           ],
           setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
@@ -328,6 +329,10 @@ export default defineConfig({
       {
         find: /^lucide-react-native$/,
         replacement: path.resolve(__dirname, "test-stubs/lucide-react-native.ts"),
+      },
+      {
+        find: /^\.\/all-lucide-icons$/,
+        replacement: path.resolve(__dirname, "test-stubs/all-lucide-icons.ts"),
       },
     ],
   },

@@ -17,6 +17,8 @@ function json(value: string): unknown {
   }
 }
 
+export const providerUnavailableMessage = "The model service is temporarily unavailable. Try again shortly."
+
 export const conversationBlockedMessage = "The provider declined to continue this conversation."
 const conversationBlockedType = "arena_conversation_blocked"
 
@@ -72,11 +74,54 @@ export function providerContentRefusal(status: number, body: string) {
   return isPolicyViolation(error) || (status === 400 && isInspectionFailedError(error))
 }
 
+// Provider codes for a hold the provider lifts on its own, such as Anthropic suspending a model for
+// the account OpenRouter calls it with. Every user's calls to that model fail until it lifts.
+const temporaryProviderCodes = new Set(["model_access_suspended"])
+// A provider refusing OpenRouter's own account, which OpenRouter answers 502 with the provider's
+// status as the code: on 2026-12-15 Google answered Gemini calls for ten minutes with 403
+// "Access requires an eligible paid billing account in a supported region".
+const refusedAccountCodes = new Set(["401", "403"])
+
+/** A provider refusal that only waiting fixes, not this request or this user. */
+export function providerTemporarilyUnavailable(status: number, body: string) {
+  if (status !== 403 && status !== 502) return false
+  const payload = json(body)
+  if (!isRecord(payload) || !isRecord(payload.error) || !isRecord(payload.error.metadata)) return false
+  const code = payload.error.metadata.provider_error_code
+  if (typeof code !== "string") return false
+  return status === 403 ? temporaryProviderCodes.has(code) : refusedAccountCodes.has(code)
+}
+
 /** Structured provider policy error inside an HTTP 200 payload or SSE chunk. */
 export function providerContentError(value: unknown) {
   if (!isRecord(value)) return false
   const nested = isRecord(value.response) ? value.response.error : undefined
   return [value.error, nested].some((error) => isPolicyViolation(error) || isInspectionFailedError(error))
+}
+
+const CONTENT_REFUSALS = new Set<unknown>(["content_filter", "content_policy_violation", "refusal"])
+const ROUTING_REFUSALS = {
+  file: /^No endpoints found that support file input\.?$/,
+  parameters:
+    /^No endpoints found that can handle the requested parameters\.?(?: To learn more about provider routing, visit: https:\/\/openrouter\.ai\/docs\/\S+)?$/,
+}
+
+/** Only OpenRouter's own pre-generation routing refusals can change a request. */
+export async function routingRefusal(response: Response, reason: keyof typeof ROUTING_REFUSALS) {
+  if (response.status !== 404 || response.headers.get("content-type")?.includes("text/event-stream")) return undefined
+  const refusal = await response
+    .clone()
+    .text()
+    .catch(() => undefined)
+  if (refusal === undefined) return undefined
+  const payload = json(refusal)
+  if (!isRecord(payload) || !isRecord(payload.error) || payload.error.code !== 404) return undefined
+  const { message } = payload.error
+  if (typeof message !== "string" || !ROUTING_REFUSALS[reason].test(message)) return undefined
+  const errorTypes = [payload.error.type, payload.error.error_type, payload.error_type]
+  if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || providerContentError(payload)) return undefined
+  if ("choices" in payload || "output" in payload || "response" in payload) return undefined
+  return refusal
 }
 
 export function readContentFilter(body: string | undefined) {
@@ -104,6 +149,55 @@ export function filteredStreamChunk(value: Record<string, unknown>, generationID
       id: generationID,
       choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }],
     }
+  }
+}
+
+// Some routes report tool_calls for truncated JSON even in native_finish_reason. Usage can
+// arrive after that finish chunk. Correct the final reason before the SDK flushes pending calls
+// as {}, while continuing to forward complete tools and partial output immediately.
+export function normalizeToolCutoff(limit: unknown, previousLimit?: number) {
+  const choices = new Map<number, { finish?: string; arguments: Map<number, string> }>()
+  let tokens = 0
+  return (value: unknown): unknown => {
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return value
+    if (!isRecord(value) || !Array.isArray(value.choices)) return value
+    if (isRecord(value.usage) && typeof value.usage.completion_tokens === "number") {
+      tokens = value.usage.completion_tokens
+    }
+    for (const choice of value.choices) {
+      if (!isRecord(choice)) continue
+      const index = typeof choice.index === "number" ? choice.index : 0
+      const state = choices.get(index) ?? { arguments: new Map<number, string>() }
+      choices.set(index, state)
+      if (typeof choice.finish_reason === "string") state.finish = choice.finish_reason
+      const delta = choice.delta
+      if (!isRecord(delta) || !Array.isArray(delta.tool_calls)) continue
+      for (const call of delta.tool_calls) {
+        if (!isRecord(call) || typeof call.index !== "number") continue
+        const args =
+          isRecord(call.function) && typeof call.function.arguments === "string" ? call.function.arguments : ""
+        state.arguments.set(call.index, (state.arguments.get(call.index) ?? "") + args)
+      }
+    }
+    if (!Number.isFinite(tokens) || (tokens < limit && tokens !== previousLimit)) return value
+    const normalized = [...value.choices]
+    for (const [index, state] of choices) {
+      if (state.finish !== "tool_calls") continue
+      const incomplete = [...state.arguments.values()].some((args) => {
+        try {
+          JSON.parse(args)
+          return false
+        } catch {
+          return true
+        }
+      })
+      if (!incomplete) continue
+      state.finish = "length"
+      const position = normalized.findIndex((choice) => isRecord(choice) && (choice.index ?? 0) === index)
+      if (position === -1) normalized.push({ index, delta: {}, finish_reason: "length" })
+      else normalized[position] = { ...normalized[position], finish_reason: "length" }
+    }
+    return { ...value, choices: normalized }
   }
 }
 
@@ -302,6 +396,22 @@ export function readNetworkUnavailable(body: string | undefined) {
     return false
   }
   return isRecord(payload) && isRecord(payload.error) && payload.error.type === networkUnavailableType
+}
+
+// The cloud returns its top-level code to the local proxy. Model clients receive the fixed error below.
+const termsRequiredCode = "terms_acceptance_required"
+export const TERMS_WAIT_MESSAGE = "Waiting for terms acceptance"
+
+export function termsRequiredError() {
+  return { error: { type: termsRequiredCode, message: TERMS_WAIT_MESSAGE } }
+}
+
+export function readTermsRequired(body: string | undefined) {
+  const payload = body && json(body)
+  return (
+    isRecord(payload) &&
+    (payload.code === termsRequiredCode || (isRecord(payload.error) && payload.error.type === termsRequiredCode))
+  )
 }
 
 // A contestant request answers 401 with this when the control plane refused the user's session,

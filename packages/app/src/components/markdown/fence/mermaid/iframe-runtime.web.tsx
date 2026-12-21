@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { DiagramColorScheme, MermaidRenderRequest } from "./render-model";
-import { mermaidRuntimeHtml } from "./runtime/html.gen";
 import { parseMermaidRuntimeMessage, type MermaidRuntimeRenderMessage } from "./runtime/messages";
 import { MermaidRuntimeRequestDriver } from "./runtime/request-driver";
+
+// The runtime page is 3.6 MB, so it loads with the first diagram instead of with the app.
+let loadedRuntimeHtml: string | null = null;
+
+async function loadRuntimeHtml(): Promise<string> {
+  loadedRuntimeHtml ??= (await import("./runtime/html.gen")).mermaidRuntimeHtml;
+  return loadedRuntimeHtml;
+}
 
 export interface MermaidRenderedMessage {
   revision: number;
@@ -27,6 +34,25 @@ export function MermaidIframeRuntime({
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
+  const [runtimeHtml, setRuntimeHtml] = useState(loadedRuntimeHtml);
+
+  useEffect(() => {
+    if (runtimeHtml) return;
+    let mounted = true;
+    async function load(): Promise<void> {
+      try {
+        const html = await loadRuntimeHtml();
+        if (mounted) setRuntimeHtml(html);
+      } catch (error) {
+        // The host keeps showing the diagram's source, as it does until the first render.
+        console.warn("[Mermaid] Could not load the renderer", error);
+      }
+    }
+    void load();
+    return () => {
+      mounted = false;
+    };
+  }, [runtimeHtml]);
 
   const sendRequest = useCallback((current: MermaidRenderRequest | null) => {
     const target = iframeRef.current?.contentWindow;
@@ -66,6 +92,8 @@ export function MermaidIframeRuntime({
     return () => window.removeEventListener("message", receiveMessage);
   }, [onRenderFailed, onRendered, sendRequest]);
 
+  if (!runtimeHtml) return null;
+
   // `inert` (not just tabIndex) because the Modal focus trap focuses descendants
   // programmatically; a focused iframe swallows every keystroke, including Escape.
   return (
@@ -75,7 +103,7 @@ export function MermaidIframeRuntime({
       aria-hidden
       inert
       sandbox="allow-scripts"
-      srcDoc={mermaidRuntimeHtml}
+      srcDoc={runtimeHtml}
       tabIndex={-1}
       style={iframeStyle}
     />

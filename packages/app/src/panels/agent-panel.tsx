@@ -7,7 +7,11 @@ import {
   singleAgentTurnsByPrompt,
 } from "@/arena/single-agent";
 import { AgentPluginsBanner } from "@/agent-plugins/project-plugins";
-import { SingleAgentRatingDialog, SingleAgentComposerTooltip } from "@/arena/single-agent-rating";
+import {
+  SingleAgentRatingDialog,
+  SingleAgentComposerTooltip,
+  useSingleAgentRatingFrames,
+} from "@/arena/single-agent-rating";
 import { usePendingArenaPrompt } from "@/arena/use-pending-arena-prompt";
 import { ArenaStreamStatus } from "@/arena/stream-status";
 import { useArenaLoopbackHidesHistoryError } from "@/arena/use-loopback-history";
@@ -161,7 +165,11 @@ import {
 import { announceArenaReplySent } from "@/arena/reply-sent";
 import { useDraftStore } from "@/stores/draft-store";
 import { recoverBattleReplyDrafts, rememberReplyAttachments } from "@/arena/unanswered-follow-up";
-import { BattleReplyLimitError } from "@/arena/limit-refusal";
+import {
+  BattleReplyLimitError,
+  battleLimitMessageKey,
+  turnLimitMessageKey,
+} from "@/arena/limit-refusal";
 import {
   ArenaDecisionBar,
   LiveBattleLimitDialog,
@@ -185,6 +193,7 @@ import {
   canDrainArenaFollowUp,
   deriveArenaReplyState,
 } from "@/arena/reply-state";
+import { isArenaSessionCommand } from "@/arena/session-command";
 import { useArenaReplyComposerControls } from "@/arena/reply-target-control";
 import {
   arenaTurnStartRowIds,
@@ -1493,6 +1502,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     <RewindComposerRestoreProvider
       textSource={agentInputDraft.textSource}
       setText={agentInputDraft.replaceText}
+      flushText={agentInputDraft.flushText}
+      attachments={agentInputDraft.attachments}
+      setAttachments={agentInputDraft.setAttachments}
       onRewindComplete={handleRewindComplete}
     >
       <View style={styles.root}>
@@ -2321,6 +2333,14 @@ function DraftComposerSection({
   );
 }
 
+/** A battle that still takes replies shows its limit notice above the composer, not in its place. */
+function limitNoticeSnapshot(
+  snapshot: ArenaSnapshot | undefined,
+  replyAvailable: boolean,
+): ArenaSnapshot | undefined {
+  return replyAvailable && turnLimitMessageKey(snapshot?.turn) ? snapshot : undefined;
+}
+
 const AgentComposerSection = memo(function AgentComposerSection({
   agentId,
   serverId,
@@ -2422,6 +2442,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
         onMessageSent={onMessageSent}
       />
     );
+  const limitNotice = limitNoticeSnapshot(arenaSession.data, battleReplyAvailable);
   return (
     <View style={styles.composerSlot}>
       {arenaSession.data ? (
@@ -2432,11 +2453,11 @@ const AgentComposerSection = memo(function AgentComposerSection({
           onHeightChange={onDecisionPillHeightChange}
         />
       ) : null}
-      {battleReplyAvailable && arenaSession.data?.turn?.spendingLimit ? (
+      {limitNotice ? (
         <ArenaDecisionBar
           serverId={serverId}
           agentId={agentId}
-          snapshot={arenaSession.data}
+          snapshot={limitNotice}
           onHeightChange={onComposerHeightChange}
         />
       ) : null}
@@ -2572,6 +2593,14 @@ function useSingleAgentRatingDialog({
     singleAgent?.completed === true &&
     (singleAgentRatingRequired(singleAgent) ||
       (singleAgentRatingOptional(singleAgent) && skippedRatingId !== singleAgent.id));
+  // Only a frontier turn is rated. Its buttons' pages load while the agent still works, and stay
+  // through a stop, which is when a required rating turns into an offered one.
+  const awaited =
+    offered ||
+    (singleAgent?.modelSize === "frontier" &&
+      singleAgent.vote === undefined &&
+      skippedRatingId !== singleAgent.id);
+  const hostedFrames = useSingleAgentRatingFrames(serverId, awaited ? singleAgent?.id : undefined);
   return useMemo(
     () =>
       singleAgent && offered ? (
@@ -2580,10 +2609,11 @@ function useSingleAgentRatingDialog({
           serverId={serverId}
           agentId={agentId}
           ratingId={singleAgent.id}
+          hostedFrames={hostedFrames}
           onSkip={singleAgent.ratingRequired ? undefined : skip}
         />
       ) : null,
-    [singleAgent, offered, serverId, agentId, skip],
+    [singleAgent, offered, serverId, agentId, hostedFrames, skip],
   );
 }
 
@@ -2996,9 +3026,7 @@ function ActiveAgentComposer({
         onReplyAttempt({ ...attempt, refusal: limit });
         throw new BattleReplyLimitError(
           limit,
-          t(
-            limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
-          ),
+          t(battleLimitMessageKey(limit, replyableBattleTurn)),
         );
       }
       const release = retainArenaPromptImages(payload.attachments);
@@ -3028,7 +3056,9 @@ function ActiveAgentComposer({
       }
       onReplyAttempt(attempt);
       announceArenaReplySent(replyableBattleTurn.id, action.target);
-      const queuedMessage = arenaSteeringQueuedMessage(action);
+      const queuedMessage = isArenaSessionCommand(prompt)
+        ? null
+        : arenaSteeringQueuedMessage(action);
       if (queuedMessage) {
         toast.show(queuedMessage, {
           variant: "success",

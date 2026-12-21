@@ -49,6 +49,7 @@ import { createRunningWork, registerRunningWork } from "./window/running-work.js
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { showWindowWhenReady } from "./window/show-when-ready.js";
 import { resolveDesktopWindowChromeMode, windowChromeModeArgument } from "./window/chrome.js";
+import { recordSystemSleeps } from "./system/sleeps.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
 import { registerNotificationHandlers } from "./features/notifications.js";
 import { createExternalUrlOpener } from "./features/opener.js";
@@ -1001,6 +1002,7 @@ async function bootstrap(): Promise<void> {
     },
   });
   registerDaemonManager();
+  recordSystemSleeps();
   registerWindowManager({ mode: DESKTOP_WINDOW_CHROME_MODE });
   registerRunningWork(runningWork);
   registerDialogHandlers();

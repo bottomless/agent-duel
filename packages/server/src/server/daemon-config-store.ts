@@ -81,6 +81,10 @@ type ConfigApplyListener = (
   previous: MutableDaemonConfig,
   details: DaemonConfigChangeDetails,
 ) => ConfigApplyRollback;
+type ConfigPrepareListener = (
+  config: MutableDaemonConfig,
+  previous: MutableDaemonConfig,
+) => Promise<void>;
 type FieldChangeHandler = (value: unknown) => void;
 
 interface AppliedFieldChange {
@@ -428,6 +432,7 @@ export class DaemonConfigStore {
   readonly paseoHome: string;
   private readonly logger: LoggerLike | undefined;
   private readonly changeListeners = new Set<ConfigListener>();
+  private readonly prepareListeners = new Set<ConfigPrepareListener>();
   private readonly applyListeners = new Set<ConfigApplyListener>();
   private readonly fieldChangeHandlers = new Map<string, Set<FieldChangeHandler>>();
   private readonly relayEnabledMutable: boolean;
@@ -538,6 +543,7 @@ export class DaemonConfigStore {
       return this.current;
     }
 
+    if (configChanged) await this.prepare(next);
     const { previous: persistedBeforePatch, knownNext } = await this.persistConfig(
       patch,
       removedProviders,
@@ -635,6 +641,7 @@ export class DaemonConfigStore {
       (provider) => !(provider in desired.providers),
     );
     const speechChanged = this.speechPersistedChanged(this.lastKnownPersisted, persisted);
+    await this.prepare(desired);
     this.applyReplacement(desired, { removedProviders });
     this.lastKnownPersisted = persisted;
     if (speechChanged && this.speechOwner) {
@@ -741,6 +748,18 @@ export class DaemonConfigStore {
     return () => {
       this.changeListeners.delete(listener);
     };
+  }
+
+  /** Runs before a change is saved or applied, for work that cannot wait until `onApply`. */
+  public onPrepare(listener: ConfigPrepareListener): () => void {
+    this.prepareListeners.add(listener);
+    return () => {
+      this.prepareListeners.delete(listener);
+    };
+  }
+
+  private async prepare(next: MutableDaemonConfig): Promise<void> {
+    for (const listener of this.prepareListeners) await listener(next, this.current);
   }
 
   public onApply(listener: ConfigApplyListener): () => void {

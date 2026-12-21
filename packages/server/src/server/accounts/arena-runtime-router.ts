@@ -13,8 +13,8 @@ import {
   resolveArenaRuntimeCredentials,
 } from "./credentials.js";
 import {
+  contestantWaitsForNetwork,
   controlPlaneGaveNoAnswer,
-  requestNeverReachedControlPlane,
   networkUnavailableBody,
 } from "./network-unavailable.js";
 import {
@@ -103,7 +103,11 @@ async function settleErrorAnswer(
   if (path !== assignmentsRoute) {
     return new Response(body, { status: answered.status, headers: answered.headers });
   }
-  if (code === "battle_spend_limit" || code === "battle_follow_up_limit") {
+  if (
+    code === "battle_spend_limit" ||
+    code === "battle_follow_up_limit" ||
+    code === "battle_follow_up_both_limit"
+  ) {
     return Response.json({ code }, { status: answered.status });
   }
   if (code === SINGLE_AGENT_ALLOWANCE_CODE) {
@@ -127,11 +131,11 @@ function readCode(body: string): unknown {
   }
 }
 
-// A contestant waits out an offline machine, or a control plane its request never reached; every
-// other failure answers 502 and spends the contestant's retry budget. An assignment that got no
-// answer fails the user's battle start, which then says to check the network.
+// A contestant waits out a network that gave its request no answer; every other failure answers
+// 502 and spends the contestant's retry budget. An assignment that got no answer fails the user's
+// battle start, which then says to check the network.
 function sendFailure(res: express.Response, path: string, error: unknown): void {
-  if (path.startsWith("/api/openrouter/") && requestNeverReachedControlPlane(error)) {
+  if (path.startsWith("/api/openrouter/") && contestantWaitsForNetwork(error)) {
     res.status(503).json(networkUnavailableBody);
     return;
   }
@@ -150,6 +154,7 @@ const forwardedRequestHeaders = [
   "x-arena-generation-id",
   "x-arena-keep-alive",
   "x-arena-follow-up",
+  "x-arena-follow-up-target",
   "x-arena-compaction",
   "x-arena-media-type",
 ];

@@ -63,6 +63,16 @@ describe("Arena canonical path", () => {
     },
   )
 
+  test.each(["\n", "\r\n", " ", " \t\nNext step"])("relocates the root at a command output line ending %j", (end) => {
+    const paths = { canonical: CANONICAL, worktree: WORKTREE_B }
+    expect(localizeEmbeddedPaths(`Check in ${CANONICAL}${end}`, paths)).toBe(`Check in ${WORKTREE_B}${end}`)
+  })
+
+  test("keeps sibling paths in command output", () => {
+    const text = `Check in ${CANONICAL} backup/src and ${CANONICAL}-backup\n`
+    expect(localizeEmbeddedPaths(text, { canonical: CANONICAL, worktree: WORKTREE_B })).toBe(text)
+  })
+
   test("prefers the longest root and keeps replacements literal", () => {
     expect(
       canonicalizeWorktreePaths("/x/a/nested/file", {

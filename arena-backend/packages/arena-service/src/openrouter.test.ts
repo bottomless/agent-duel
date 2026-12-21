@@ -1,5 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test"
 import type { ArenaDb } from "./collection"
+import type { Fetch } from "./context"
 import { defaultPool, mediumModel } from "./default-pool"
 import { probeRouting } from "./openrouter"
 import type { ModelPool } from "./pool"
@@ -113,21 +114,41 @@ function fakeDb(input: {
 const pdfData = "data:application/pdf;base64,JVBERi0xLjQ="
 const fileRoutingRefusal = { code: 404, message: "No endpoints found that support file input." }
 
-function fileRoutingProxy(fetch: ArenaServiceOptions["fetch"]) {
+function endpointCatalog(limits: Record<string, number>) {
+  const endpoints = Object.entries(limits).map(([tag, max_completion_tokens]) => ({
+    tag,
+    quantization: "fp8",
+    pricing: { prompt: "0.000001", completion: "0.000002" },
+    supported_parameters: ["tools", "max_tokens", "reasoning", "reasoning_effort"],
+    max_completion_tokens,
+  }))
+  return Response.json({ data: { endpoints } })
+}
+
+function routingProxy(fetch: Fetch, model = pool[0]!, endpoints: Record<string, number> = { host: 256_000 }) {
   const db = fakeDb({
     assignmentSets: () => [
-      { userId: "user-1", scopeID: "pdf", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      { userId: "user-1", scopeID: "routing", assignments: [{ assignmentID: "opaque-id", model }] },
     ],
   })
-  const proxy = openrouter({ db: async () => db, fetch })
-  return (route: string, body: Record<string, unknown>) =>
+  const proxy = openrouter({
+    db: async () => db,
+    fetch: (url, init) => {
+      if (String(url) === `https://openrouter.ai/api/v1/models/${model.slug}/endpoints`) {
+        return Promise.resolve(endpointCatalog(endpoints))
+      }
+      return fetch(url, init)
+    },
+  })
+  return (route: string, body: Record<string, unknown>, headers: Record<string, string> = {}) =>
     proxy(
       new Request(`https://control.test/api/openrouter/api/v1/${route}`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
           "X-Arena-Assignment-ID": "opaque-id",
-          "X-Arena-Scope-ID": "pdf",
+          "X-Arena-Scope-ID": "routing",
+          ...headers,
         },
         body: JSON.stringify({ model: "contestant", ...body }),
       }),
@@ -150,7 +171,7 @@ describe("OpenRouter proxy", () => {
     },
   ])("retries a $route PDF routing refusal with OCR on the same assignment", async ({ route, body, output }) => {
     const sent: Record<string, unknown>[] = []
-    const send = fileRoutingProxy(async (url, init) => {
+    const send = routingProxy(async (url, init) => {
       expect(new Request(url).url).toBe(`https://openrouter.ai/api/v1/${route}`)
       sent.push(JSON.parse(await new Response(init?.body).text()))
       return sent.length === 1
@@ -209,7 +230,7 @@ describe("OpenRouter proxy", () => {
     },
   ])("does not start OCR on $name", async ({ body, status, error }) => {
     let calls = 0
-    const send = fileRoutingProxy(async () => {
+    const send = routingProxy(async () => {
       calls++
       return Response.json({ error }, { status })
     })
@@ -223,7 +244,7 @@ describe("OpenRouter proxy", () => {
 
   test("does not retry a file routing message received in a stream after output", async () => {
     let calls = 0
-    const send = fileRoutingProxy(async () => {
+    const send = routingProxy(async () => {
       calls++
       return new Response(
         `data: {"choices":[{"delta":{"content":"First answer"}}]}\n\ndata: ${JSON.stringify({ error: fileRoutingRefusal })}\n\n`,
@@ -346,6 +367,106 @@ describe("OpenRouter proxy", () => {
       error: { message: "Arena request needs compaction", type: "arena_compaction_required", overflow: true },
     })
     expect(contacted).toBe(false)
+  })
+
+  test.each([
+    { route: "chat/completions", key: "max_tokens", result: 200 },
+    { route: "chat/completions", key: "max_completion_tokens", result: 404 },
+    { route: "responses", key: "max_output_tokens", result: 200 },
+  ])("tries a smaller $key once when no endpoint accepts the parameters", async ({ route, key, result }) => {
+    const sent: Record<string, unknown>[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        sent.push(await new Request(url, init).json())
+        if (sent.length > 1 && result === 200) return Response.json({ choices: [] })
+        const message = "No endpoints found that can handle the requested parameters."
+        return Response.json({ error: { code: 404, message } }, { status: 404 })
+      },
+      { ...pool[0]!, maxCompletionTokens: 131_072 },
+    )
+    const response = await send(route, { [route === "responses" ? "input" : "messages"]: [], [key]: 256_000 })
+    expect(response.status).toBe(result)
+    expect(sent.map((body) => body[key])).toEqual([131_072, 32_000])
+    expect(sent[1]).toEqual({ ...sent[0], [key]: 32_000 })
+    expect(await response.text()).not.toContain("No endpoints")
+  })
+
+  test.each([
+    { name: "missing model", message: "No endpoints found for private model.", max_tokens: 256_000 },
+    {
+      name: "provider data policy",
+      message: "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+      max_tokens: 256_000,
+    },
+    {
+      name: "existing small budget",
+      message: "No endpoints found that can handle the requested parameters.",
+      max_tokens: 32_000,
+    },
+  ])("does not resend a 404 for $name", async ({ message, max_tokens }) => {
+    let attempts = 0
+    const send = routingProxy(
+      async () => {
+        attempts++
+        return Response.json({ error: { code: 404, message } }, { status: 404 })
+      },
+      { ...pool[0]!, maxCompletionTokens: 131_072 },
+    )
+    const response = await send("chat/completions", { messages: [], max_tokens })
+    expect(response.status).toBe(404)
+    expect(attempts).toBe(1)
+  })
+
+  test("fits a large catalog output to the remaining window before asking for compaction", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        const body = await new Request(url, init).json()
+        outputs.push(body.max_tokens)
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, contextWindow: 100_000, maxCompletionTokens: 90_000 },
+    )
+    const invoke = (chars: number, max_tokens: number) =>
+      send(
+        "chat/completions",
+        { messages: [{ role: "user", content: "x".repeat(chars) }], max_tokens },
+        { "X-Arena-Compaction": "auto" },
+      )
+
+    expect((await invoke(1_000, 256_000)).status).toBe(200)
+    expect((await invoke(200_000, 256_000)).status).toBe(200)
+    expect((await invoke(200_000, 4_096)).status).toBe(200)
+    expect(outputs[0]).toBe(90_000)
+    // Without a measured sample, allow Core's 15% margin on the estimated input.
+    expect(outputs[1]).toBeGreaterThan(41_000)
+    expect(outputs[1]).toBeLessThan(41_500)
+    expect(outputs[2]).toBe(4_096)
+    const compact = await invoke(280_000, 256_000)
+    expect(compact.status).toBe(413)
+    expect(await compact.json()).toEqual({
+      error: { type: "arena_compaction_required", message: "Arena request needs compaction" },
+    })
+    expect(outputs).toHaveLength(3)
+  })
+
+  test("shrinks an uncompacted reply to the Core minimum, then signals a hard overflow", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        outputs.push((await new Request(url, init).json()).max_tokens)
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, contextWindow: 100_000, maxCompletionTokens: 100_000 },
+    )
+    const invoke = (chars: number) =>
+      send("chat/completions", { messages: [{ role: "user", content: "x".repeat(chars) }], max_tokens: 256_000 })
+    expect((await invoke(392_000)).status).toBe(200)
+    expect(outputs).toEqual([1_024])
+    const past = await invoke(396_000)
+    expect(past.status).toBe(413)
+    expect(await past.json()).toMatchObject({ error: { type: "arena_compaction_required", overflow: true } })
+    expect(outputs).toHaveLength(1)
   })
 
   test("compacts only a request the engine can compact at the model's level", async () => {
@@ -516,52 +637,49 @@ describe("OpenRouter proxy", () => {
     ],
     [{ code: 400, message: "Invalid tool argument: conversation_blocked" }, false],
     [{ code: 400, message: "Invalid tool argument: data_inspection_failed", metadata: { raw: "not JSON" } }, false],
-  ] as const)(
-    "returns a blinded terminal error only for a structured policy refusal: %j",
-    async (error, blocked) => {
-      const db = fakeDb({
-        assignmentSets: () => [
-          {
-            userId: "user-1",
-            scopeID: "turn",
-            assignments: [{ assignmentID: "opaque-id", model: { ...pool[0], slug: "google/gemini-4-carbon" } }],
-          },
-        ],
-      })
-      let calls = 0
-      const proxy = openrouter({
-        db: async () => db,
-        fetch: async () => {
-          calls++
-          return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
+  ] as const)("returns a blinded terminal error only for a structured policy refusal: %j", async (error, blocked) => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        {
+          userId: "user-1",
+          scopeID: "turn",
+          assignments: [{ assignmentID: "opaque-id", model: { ...pool[0], slug: "google/gemini-4-carbon" } }],
         },
-      })
-      const response = await proxy(
-        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
-          method: "POST",
-          headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "turn" },
-          body: JSON.stringify({
-            model: "contestant",
-            messages: [{ role: "tool", tool_call_id: "call-1", content: "Plain text" }],
-          }),
+      ],
+    })
+    let calls = 0
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async () => {
+        calls++
+        return Response.json({ error }, { status: error.code === 403 ? 403 : 400 })
+      },
+    })
+    const response = await proxy(
+      new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "turn" },
+        body: JSON.stringify({
+          model: "contestant",
+          messages: [{ role: "tool", tool_call_id: "call-1", content: "Plain text" }],
         }),
-      )
-      expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
-      if (blocked === "conversation_blocked") {
-        expect(await response.json()).toEqual({
-          error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
-        })
-        expect(calls).toBe(1)
-        return
-      }
+      }),
+    )
+    expect(response.status).toBe(!blocked && error.code === 403 ? 403 : 400)
+    if (blocked === "conversation_blocked") {
       expect(await response.json()).toEqual({
-        error: blocked
-          ? { type: "content_filter", message: "A content filter blocked this response." }
-          : { type: "arena_upstream_error", message: "Arena contestant request failed" },
+        error: { type: "arena_conversation_blocked", message: "The provider declined to continue this conversation." },
       })
       expect(calls).toBe(1)
-    },
-  )
+      return
+    }
+    expect(await response.json()).toEqual({
+      error: blocked
+        ? { type: "content_filter", message: "A content filter blocked this response." }
+        : { type: "arena_upstream_error", message: "Arena contestant request failed" },
+    })
+    expect(calls).toBe(1)
+  })
 
   test.each([
     [
@@ -572,10 +690,7 @@ describe("OpenRouter proxy", () => {
       },
       true,
     ],
-    [
-      { code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } },
-      false,
-    ],
+    [{ code: 403, message: "Gemini blocked the request: SAFETY.", metadata: { error_type: "access_denied" } }, false],
     [
       {
         code: 400,
@@ -980,6 +1095,103 @@ describe("OpenRouter proxy", () => {
     })
   })
 
+  test("answers a provider's temporary model suspension as a busy provider, with none of its text", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "suspended", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    // OpenRouter's answer while Anthropic suspended claude-opus-5-5 for its account on 2026-12-15.
+    const raw = {
+      type: "error",
+      error: {
+        type: "permission_error",
+        message: 'model: "claude-opus-5-5" is suspended for this account until 2026-12-15T07:17:34Z.',
+        details: { error_code: "model_access_suspended" },
+      },
+    }
+    const proxy = openrouter({
+      db: async () => db,
+      fetch: async () =>
+        Response.json(
+          {
+            error: {
+              message: "Provider returned error",
+              code: 403,
+              metadata: {
+                raw: JSON.stringify(raw),
+                provider_name: "Anthropic",
+                is_byok: false,
+                provider_error_code: "model_access_suspended",
+              },
+            },
+          },
+          { status: 403 },
+        ),
+    })
+    const response = await proxy(
+      new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+        method: "POST",
+        headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "suspended" },
+        body: JSON.stringify({ model: "contestant", messages: [] }),
+      }),
+    )
+    expect(response.status).toBe(503)
+    expect(await response.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+  })
+
+  test("answers a provider refusing OpenRouter's account as a busy provider, and passes other provider errors", async () => {
+    const db = fakeDb({
+      assignmentSets: () => [
+        { userId: "user-1", scopeID: "refused", assignments: [{ assignmentID: "opaque-id", model: pool[0] }] },
+      ],
+    })
+    // OpenRouter's answer while Google refused its Gemini calls on 2026-12-15.
+    const providerError = (code: string) =>
+      Response.json(
+        {
+          error: {
+            message: "Provider returned error",
+            code: 502,
+            metadata: {
+              raw: JSON.stringify({
+                error: {
+                  code: Number(code),
+                  message:
+                    "Access requires an eligible paid billing account in a supported region, subject to our terms and policies.",
+                  status: "PERMISSION_DENIED",
+                },
+              }),
+              provider_name: "Google",
+              is_byok: false,
+              provider_error_code: code,
+            },
+          },
+        },
+        { status: 502 },
+      )
+    const send = async (code: string) => {
+      const proxy = openrouter({ db: async () => db, fetch: async () => providerError(code) })
+      return proxy(
+        new Request("https://control.test/api/openrouter/api/v1/chat/completions", {
+          method: "POST",
+          headers: { "X-Arena-Assignment-ID": "opaque-id", "X-Arena-Scope-ID": "refused" },
+          body: JSON.stringify({ model: "contestant", messages: [] }),
+        }),
+      )
+    }
+    const refused = await send("403")
+    expect(refused.status).toBe(503)
+    expect(await refused.json()).toEqual({
+      error: { message: "Arena contestant request failed", type: "arena_upstream_error" },
+    })
+    expect((await send("401")).status).toBe(503)
+    // Any other provider failure keeps its status.
+    expect((await send("500")).status).toBe(502)
+  })
+
   test.each(["done", "eof", "unterminated-eof"])(
     "flushes buffered reasoning at %s without a finish event",
     async (ending) => {
@@ -1340,6 +1552,48 @@ describe("OpenRouter proxy", () => {
       { status },
     )
 
+  test.each([
+    { route: "chat/completions", key: "max_tokens", requested: 256_000 },
+    { route: "chat/completions", key: "max_completion_tokens", requested: 150_000 },
+    { route: "responses", key: "max_output_tokens", requested: 256_000 },
+  ])("recomputes $key from the original request after excluding a busy host", async ({ route, key, requested }) => {
+    const sent: Record<string, unknown>[] = []
+    const routing = { ...pool[0]!.routing, only: ["first", "second/fp8"] }
+    const send = routingProxy(
+      async (url, init) => {
+        sent.push(await new Request(url, init).json())
+        return sent.length === 1 ? busy(429, "First") : Response.json({ choices: [] })
+      },
+      { ...pool[0]!, routing, maxCompletionTokens: 450_000 },
+      { "first/fp8": 131_072, "second/fp8": 262_144 },
+    )
+    const body = { [route === "responses" ? "input" : "messages"]: [], [key]: requested }
+    expect((await send(route, body)).status).toBe(200)
+    expect(sent.map((request) => request[key])).toEqual([131_072, requested])
+    expect(sent[1]?.provider).toEqual({ ...routing, ignore: ["first"] })
+    expect((await send(route, body)).status).toBe(200)
+    expect(sent[2]?.[key]).toBe(131_072)
+  })
+
+  test("keeps an explicit parameter fallback when a later retry excludes a busy host", async () => {
+    const outputs: number[] = []
+    const send = routingProxy(
+      async (url, init) => {
+        outputs.push((await new Request(url, init).json()).max_tokens)
+        if (outputs.length === 1) {
+          const message = "No endpoints found that can handle the requested parameters."
+          return Response.json({ error: { code: 404, message } }, { status: 404 })
+        }
+        if (outputs.length === 2) return busy(503, "First")
+        return Response.json({ choices: [] })
+      },
+      { ...pool[0]!, maxCompletionTokens: 256_000 },
+      { first: 131_072, second: 256_000 },
+    )
+    expect((await send("chat/completions", { messages: [], max_tokens: 256_000 })).status).toBe(200)
+    expect(outputs).toEqual([131_072, 32_000, 32_000])
+  })
+
   test("retries a call a busy provider refused once without that provider", async () => {
     const sol = {
       ...pool[0]!,
@@ -1389,6 +1643,38 @@ describe("OpenRouter proxy", () => {
     expect((await invoke()).status).toBe(429)
     expect(sent).toHaveLength(2)
 
+    // A fallback excluded by the account's data policy leaves the original route busy.
+    const noEligibleFallback = () =>
+      Response.json(
+        {
+          error: {
+            code: 404,
+            message:
+              "0 endpoints out of 1 requested are available matching your guardrail restrictions and data policy.",
+          },
+        },
+        { status: 404 },
+      )
+    const limited = busy(429, "Amazon Bedrock")
+    limited.headers.set("retry-after", "3")
+    sent.length = 0
+    answers = [limited, noEligibleFallback()]
+    const transient = await invoke()
+    expect(transient.status).toBe(429)
+    expect(transient.headers.get("retry-after")).toBe("3")
+    expect(sent).toHaveLength(2)
+    expect(sent[1]!.provider).toEqual({ ...sol.routing, ignore: ["amazon-bedrock"] })
+    // The engine's next attempt starts with the original approved routing.
+    expect((await invoke()).status).toBe(200)
+    expect(sent[2]!.provider).toEqual(sol.routing)
+    answers = [noEligibleFallback()]
+    expect((await invoke()).status).toBe(404)
+    answers = [
+      busy(429, "Amazon Bedrock"),
+      Response.json({ error: { code: 404, message: "Model not found" } }, { status: 404 }),
+    ]
+    expect((await invoke()).status).toBe(404)
+
     // Other refusals are about the request, not the provider.
     sent.length = 0
     answers = [busy(400, "Amazon Bedrock")]
@@ -1432,8 +1718,9 @@ describe("OpenRouter proxy", () => {
   test("moves a Gemini side off its busy signer without the signatures, then pins it to the new signer", async () => {
     const gemini = {
       ...pool[0]!,
-      slug: "google/gemini-4-neon",
-      canonicalSlug: "google/gemini-4-neon",
+      slug: "google/gemini-4-carbon",
+      canonicalSlug: "google/gemini-4-carbon",
+      maxCompletionTokens: 450_000,
       routing: { sort: "throughput", require_parameters: true, only: ["google-vertex", "google-ai-studio"] },
     }
     const db = fakeDb({
@@ -1442,19 +1729,25 @@ describe("OpenRouter proxy", () => {
       ],
     })
     const sent: Record<string, unknown>[] = []
-    let refuse = false
+    let refuse: string | undefined
+    let catalogReads = 0
     const proxy = openrouter({
       db: async () => db,
-      fetch: async (_input, init) => {
+      fetch: async (url, init) => {
+        if (String(url).endsWith("/endpoints")) {
+          catalogReads++
+          return endpointCatalog({ "google-ai-studio": 32_768, "google-vertex/global": 450_000 })
+        }
         const body = JSON.parse(new TextDecoder().decode(init?.body as ArrayBuffer)) as Record<string, unknown>
         sent.push(body)
         if (refuse) {
-          refuse = false
-          return busy(503, "Google AI Studio")
+          const response = busy(503, refuse)
+          refuse = undefined
+          return response
         }
-        // The provider OpenRouter would pick: the pinned one, or Vertex once AI Studio is left out.
+        // Start on AI Studio, respecting the signer's pin and any busy host on subsequent calls.
         const routing = body.provider as { only?: string[]; ignore?: string[] }
-        const studio = routing.only?.[0] === "google-ai-studio" || (sent.length === 1 && !routing.ignore)
+        const studio = routing.only?.includes("google-ai-studio") && !routing.ignore?.includes("google-ai-studio")
         const provider = studio ? "Google AI Studio" : "Google"
         return Response.json({
           provider,
@@ -1492,10 +1785,12 @@ describe("OpenRouter proxy", () => {
     }
 
     const studio = await answer([{ role: "user", content: "hi" }])
+    expect(sent[0]!.max_tokens).toBe(32_768)
     sent.length = 0
-    refuse = true
+    refuse = "Google AI Studio"
     const vertex = await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }])
     expect(sent).toHaveLength(2)
+    expect(sent.map((request) => request.max_tokens)).toEqual([32_768, 256_000])
     expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-ai-studio"] })
     expect(sent[1]!.provider).toEqual({ ...gemini.routing, ignore: ["google-ai-studio"] })
     expect(JSON.stringify(sent[1]!.messages)).not.toContain("sig-")
@@ -1504,8 +1799,16 @@ describe("OpenRouter proxy", () => {
     await answer([{ role: "user", content: "hi" }, studio, { role: "user", content: "go on" }, vertex])
     expect(sent).toHaveLength(1)
     expect(sent[0]!.provider).toEqual({ ...gemini.routing, only: ["google-vertex"] })
+    expect(sent[0]!.max_tokens).toBe(256_000)
     expect(JSON.stringify(sent[0]!.messages)).toContain('sig-Google"')
     expect(JSON.stringify(sent[0]!.messages)).not.toContain("sig-Google AI Studio")
+
+    sent.length = 0
+    refuse = "Google"
+    await answer([{ role: "user", content: "hi" }, vertex, { role: "user", content: "continue" }])
+    expect(sent.map((request) => request.max_tokens)).toEqual([256_000, 32_768])
+    expect(sent[1]!.provider).toEqual({ ...gemini.routing, ignore: ["google-vertex"] })
+    expect(catalogReads).toBe(1)
   })
 
   test("sends a refused Claude file request to OCR with its reasoning, and starts there next time", async () => {
@@ -1566,7 +1869,7 @@ describe("OpenRouter proxy", () => {
   test("remembers no step when the retry that would prove it fails", async () => {
     let ocrStatus = 503
     const sent: Record<string, unknown>[] = []
-    const send = fileRoutingProxy(async (_url, init) => {
+    const send = routingProxy(async (_url, init) => {
       const body = JSON.parse(await new Response(init?.body).text()) as Record<string, unknown>
       sent.push(body)
       if (!body.plugins) return Response.json({ error: fileRoutingRefusal }, { status: 404 })
@@ -1662,7 +1965,7 @@ describe("OpenRouter proxy", () => {
     const fileNote = { type: "file", file: { hash: "parsed-hash", name: "paper.pdf", content: [{ type: "text" }] } }
     const citation = { type: "url_citation", url_citation: { url: "https://example.test" } }
     let stream = false
-    const send = fileRoutingProxy(async () =>
+    const send = routingProxy(async () =>
       stream
         ? new Response(
             `data: ${JSON.stringify({ choices: [{ delta: { content: "PDF", annotations: [fileNote] } }] })}\n\ndata: [DONE]\n\n`,
@@ -3028,6 +3331,31 @@ describe("OpenRouter proxy", () => {
     }
     expect(contacted).toBe(false)
   })
+
+  test.each([
+    { args: '{"text":"cut', tokens: 128_000, cut: true },
+    { args: '{"text":"cut', tokens: 32_000, cut: false },
+    { args: '{"text":"ok"}', tokens: 128_000, cut: false },
+  ])(
+    "checks incomplete tools against the private output limit with late usage ($tokens, $args)",
+    async ({ args, tokens, cut }) => {
+      const parts = [
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: args } }] } }] },
+        { choices: [{ index: 0, delta: {}, finish_reason: "tool_calls" }] },
+        { choices: [], usage: { completion_tokens: tokens } },
+      ]
+      const stream = parts.map((part) => `data: ${JSON.stringify(part)}\n\n`).join("") + "data: [DONE]\n\n"
+      const send = routingProxy(
+        async () => new Response(stream, { headers: { "content-type": "text/event-stream" } }),
+        { ...pool[0]!, maxCompletionTokens: 128_000 },
+      )
+      const response = await send("chat/completions", { messages: [], stream: true, max_tokens: 256_000 })
+      expect(response.status).toBe(200)
+      const body = await response.text()
+      expect(body.includes('"finish_reason":"length"')).toBe(cut)
+      expect(body).not.toContain("max_tokens")
+    },
+  )
 
   test("scrubs identity metadata from assigned event streams", async () => {
     let recordedMetrics: Record<string, unknown> | undefined

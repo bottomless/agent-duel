@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getStreamItemMessageId, type StreamItem } from "@/types/stream";
 import { findMountedWindowStart, getMountedRecentStreamItems } from "./history-window";
 
@@ -32,6 +32,30 @@ interface HistoryWindowBoundary {
   initialized: boolean;
 }
 
+// The boundary item only moves when history is revealed or older items are
+// prepended, so its index is stable across streamed deltas, which only replace
+// the head. Searching from a hinted index keeps per-tick work O(1) in the common
+// case; a scan from the hint still finds the item after appends shift nothing at
+// or before the hint, and falls back to a full scan when the hint misses.
+function findBoundaryIndex(items: StreamItem[], boundaryItemId: string, hint: number): number {
+  if (hint >= 0 && hint < items.length && items[hint]?.id === boundaryItemId) {
+    return hint;
+  }
+  for (let index = Math.max(hint, 0); index < items.length; index += 1) {
+    if (items[index]?.id === boundaryItemId) {
+      return index;
+    }
+  }
+  if (hint > 0) {
+    for (let index = Math.min(hint - 1, items.length - 1); index >= 0; index -= 1) {
+      if (items[index]?.id === boundaryItemId) {
+        return index;
+      }
+    }
+  }
+  return -1;
+}
+
 function reconcileHistoryWindow(input: {
   current: HistoryWindowBoundary;
   boundaryIndex: number;
@@ -63,10 +87,15 @@ export function useStreamHistoryWindow(input: {
     initialized: items.length > 0,
   }));
   const boundaryItemId = window.boundaryItemId;
-  const boundaryIndex = useMemo(
-    () => (boundaryItemId === null ? -1 : items.findIndex((item) => item.id === boundaryItemId)),
-    [boundaryItemId, items],
-  );
+  const boundaryIndexHintRef = useRef(-1);
+  const boundaryIndex = useMemo(() => {
+    if (boundaryItemId === null) {
+      return -1;
+    }
+    const index = findBoundaryIndex(items, boundaryItemId, boundaryIndexHintRef.current);
+    boundaryIndexHintRef.current = index;
+    return index;
+  }, [boundaryItemId, items]);
   let start = initialStart;
   if (window.initialized) {
     if (window.boundaryItemId === null) {
