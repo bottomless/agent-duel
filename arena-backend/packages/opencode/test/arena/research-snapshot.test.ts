@@ -1,4 +1,3 @@
-import { transcriptDelta } from "../../src/arena/research-snapshot/transcript-delta"
 import { describe, expect, test } from "bun:test"
 import { createHash, randomBytes } from "node:crypto"
 import { mkdir, readFile, readdir, writeFile } from "node:fs/promises"
@@ -172,23 +171,6 @@ async function fixtureRepository() {
   ])
   return { dir, root, tree, files, binary, nested, submodule }
 }
-
-test("large transcript edits yield to the event loop and preserve bytes across literal chunk boundaries", async () => {
-  const parent = randomBytes(512 * 1024), insert = randomBytes(256 * 1024)
-  const current = Buffer.concat([insert, parent.subarray(1000), insert])
-  const previous = gzipSync(parent), changed = gzipSync(current)
-  let ticks = 0
-  const timer = setInterval(() => ticks++, 0)
-  try {
-    const delta = await transcriptDelta(previous, changed)
-    const operations = JSON.parse(gunzipSync(delta.data).toString()) as (string | [number, number])[]
-    const restored = Buffer.concat(operations.map(op =>
-      typeof op === "string" ? Buffer.from(op, "base64") : parent.subarray(op[0], op[0] + op[1])))
-    expect(restored).toEqual(current)
-    expect(delta.data.length).toBeLessThan(changed.length)
-    expect(ticks).toBeGreaterThan(0)
-  } finally { clearInterval(timer) }
-})
 
 describe("research snapshot archive", () => {
   test("stores the frozen tree verbatim and rebuilds its ID from the archive alone", async () => {
@@ -537,7 +519,9 @@ describe("research snapshot jobs", () => {
       await first.local.close()
     }
 
-    const scope = { partition: "partition-b", accountID: "account-b", destination: "http://127.0.0.1:8790", exportDelayMs: 0 }
+    let skew = 0
+    const clock = () => Date.now() + skew
+    const scope = { partition: "partition-b", accountID: "account-b", destination: "http://127.0.0.1:8790", exportDelayMs: 0, now: clock }
     const reopen = () => connectLocalStore({ directory: path.join(home.path, "arena"), researchPartition: scope.partition, researchSnapshots: scope })
     const second = await reopen()
     const jobs = second.snapshotJobs!
@@ -547,7 +531,7 @@ describe("research snapshot jobs", () => {
       return Response.json({ enabled: true, inventoryVersion: 1, incrementalVersion: 1, battleLinkVersion: 1, limits, deniedPaths: [] })
     } })
     const directory = path.join(home.path, "snapshots")
-    const collector = new SnapshotCollector({ jobs, sourceID: second.sourceID, directory, transfer, warn() {} })
+    const collector = new SnapshotCollector({ jobs, sourceID: second.sourceID, directory, transfer, now: clock, warn() {} })
     try {
       await second.turns.insertOne({ _id: "turn-2", accountId: scope.accountID, chatID: "chat-1", turnIndex: 1,
         state: "creating", frozenBaseSHA: commit, baseSnapshot: { tree: next, permanentRef: ref } } as never)
@@ -562,6 +546,10 @@ describe("research snapshot jobs", () => {
       expect(base.stagedBytes).toBeLessThan(1024)
       expect(await applyInIsolation({ repository: { root }, baseTree: previous, patchFile: base.stagedPath!, empty: false })).toBe(next)
       expect(await second.turns.findOne({ _id: "turn-1" })).toMatchObject({ chatID: "chat-1", appliedSide: "a" })
+      // The previous round can still finish: the recheck after five idle minutes keeps waiting for it.
+      skew = 6 * 60_000
+      await collector.flush()
+      expect(jobs.get(baseJobID("turn-2"))).toMatchObject({ state: "waiting_for_round_link", linkedRound: 1, stagedPath: base.stagedPath })
     } finally {
       await collector.close()
       await second.close()
@@ -581,16 +569,14 @@ describe("research snapshot jobs", () => {
     }
   })
 
-  test.each(["linked", "no-winner", "missing-transcript", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "unacknowledged-turn", "unacknowledged-transcript", "unacknowledged-image", "no-link", "stuck-parent", "oversized-transcript"])(
-    "collects a switched battle and journals its transcript (%s)", async scenario => {
+  test.each(["linked", "no-winner", "checkpoint", "replaced-attempt", "skipped-parent", "return-to-owner", "pending-side", "no-link", "stuck-parent"])(
+    "collects a switched battle and uploads its whole transcript (%s)", async scenario => {
     const first = await store({ hosted: true })
     await using home = first.home
     const project = await fixtureRepository()
     await using _repo = project.dir
     const content = randomBytes(64 * 1024)
-    // Past the 64 MiB limit of the transcript delta once decompressed.
-    const oversized = scenario === "oversized-transcript" ? Buffer.alloc(65 * 1024 * 1024, 32).toString() : ""
-    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt", oversized] : [])]))
+    const messages = (round: number) => Buffer.from(JSON.stringify([content.toString("base64"), ...(round ? ["next prompt"] : [])]))
     let skew = 0
     const clock = () => Date.now() + skew
     const tree = (text: string) => mktree(project.root, [
@@ -638,15 +624,8 @@ describe("research snapshot jobs", () => {
       await putTurn(first.local, previous)
       await run(first.local)
       if (scenario === "no-winner") await first.local.turns.updateOne({ _id: "round-0" }, { $unset: { appliedSide: "" } } as never)
-      if (scenario === "missing-transcript") await first.local.artifacts.deleteOne({ _id: "winner-0|transcript" })
       const queue = first.local.researchQueue!
-      const batch = await queue.peek(100)
-      queue.acknowledge(batch.filter(row => {
-        const record = JSON.parse(row.json)
-        return !(scenario === "unacknowledged-turn" && record.collection === "turns" ||
-          scenario === "unacknowledged-transcript" && record.id === "winner-0|transcript" ||
-          scenario === "unacknowledged-image" && record.collection === "images")
-      }))
+      queue.acknowledge(queue.peek(100))
       first.local.snapshotJobs!.update(baseJobID("round-0"), 1, { state: (scenario === "skipped-parent" || scenario === "return-to-owner") ? "skipped" : "uploading", captureID: attempt, roundReceipt: null })
     } finally { await first.local.close() }
     round++
@@ -654,9 +633,11 @@ describe("research snapshot jobs", () => {
       researchSnapshots: { accountID: "account-b", partition: "b", destination: url, exportDelayMs: 0, now: clock } })
     try {
       await putTurn(second, current)
-      const pending = await second.researchQueue!.peek(100)
-      expect(pending.map(row => JSON.parse(row.json).id)).not.toContain("winner-1|transcript")
-      second.researchQueue!.acknowledge(pending)
+      // Research records never wait for the repository link, and transcripts and images go whole.
+      const pending = second.researchQueue!.peek(100).map(row => JSON.parse(row.json))
+      expect(pending.find(row => row.id === "winner-1|transcript")?.document.compression).toBe("gzip")
+      expect(pending.some(row => row.collection === "images")).toBe(true)
+      second.researchQueue!.acknowledge(second.researchQueue!.peek(100))
       // The previous upload is still open on the cloud when the link deadline passes.
       if (scenario === "stuck-parent") skew = ROUND_LINK_WAIT_MS
       if (scenario === "replaced-attempt") {
@@ -688,19 +669,7 @@ describe("research snapshot jobs", () => {
         expect(declarations[1]).toMatchObject({ roundParentID: scenario === "replaced-attempt" ? "3".repeat(64) : attempt, kind: "base", turnID: "round-1" })
         expect(Number(declarations[1]!.bytes)).toBeLessThan(2048)
       }
-      const wireRecords = (await second.researchQueue!.peek(100)).map(row => JSON.parse(row.json))
-      const wire = wireRecords.find(row => row.id === "winner-1|transcript")
-      const fullTranscript = checkpoint || ["no-winner", "missing-transcript", "unacknowledged-turn", "unacknowledged-transcript", "oversized-transcript"].includes(scenario)
-      // The oversized transcript still links its base, so the previous round already holds the image.
-      expect(wireRecords.some(row => row.collection === "images"))
-        .toBe((fullTranscript && scenario !== "oversized-transcript") || scenario === "unacknowledged-image")
       expect(second.researchQueue!.rejected()).toEqual([])
-      if (fullTranscript) {
-        expect(wire.document.compression).toBe("gzip")
-      } else {
-        expect(wire.document.compression).toBe("round-delta-v1")
-        expect(wire.document.storedSize).toBeLessThan(512)
-      }
       const original = await second.artifacts.findOne({ _id: "winner-1|transcript" })
       expect(gunzipSync(original!.data!)).toEqual(messages(1))
     } finally { await second.close() }

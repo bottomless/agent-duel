@@ -101,16 +101,15 @@ attempt's renewal key with its part plan in an owner-only file under
 `arena/research-snapshots/detached-uploads`, so a restart, also with no account signed in, finishes
 the upload. The key renews URLs only for those parts and stops at the cloud's renewal deadline. The
 daemon cannot reach the Keychain; the Electron app owns it.
-The desktop sends the starting-tree changes and encodes the archived transcript against the
-previous winner when its winning turn and transcript have been acknowledged. Images are reused
-only after their bytes are available to research. A winning patch that is still on the signed-out
+The desktop sends the starting-tree changes against the previous winner. Transcripts and images
+always upload whole: research rows never expire, and a diff would stop being readable when the
+captures it depends on expire. A winning patch that is still on the signed-out
 account can be bypassed by diffing against that battle’s uploaded base. Your local chat and
 transcript stay complete. While the previous upload finishes, the next battle waits, for at most
 an hour from admission. If its donor was skipped, expired, reached the restore depth limit, or
 is still uploading after that hour, or the control plane advertises no `battleLinkVersion`, the
 desktop uploads the current battle as an independent checkpoint. Its next round can use diffs
-again. The transcript waits on the same deadline, and uploads whole when it passes or when the
-transcript is too large for a delta (64 MiB uncompressed). Older battles without a recorded
+again. Older battles without a recorded
 account use the chat owner for admission.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
