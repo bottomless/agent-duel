@@ -43,6 +43,7 @@ export type SkipReason =
   | "base_skipped"
   | "inputs_not_frozen"
   | "environment_not_captured"
+  | "services_not_captured"
   | "repo_not_frozen"
   | "repo_shallow"
   | "repo_changed"
