@@ -72,6 +72,14 @@ export function DesktopNotificationsSection() {
     },
     [updateSettings],
   );
+  const handleNeedsInputChange = useCallback(
+    (needsInput: boolean) => {
+      void updateSettings({ notifications: { needsInput } }).catch(() => {
+        // useDesktopSettings owns the user-visible IPC error.
+      });
+    },
+    [updateSettings],
+  );
   const settingsDisabled = isLoading || isSaving || error !== null;
 
   const handleSendTestNotification = useCallback(() => {
@@ -187,6 +195,19 @@ export function DesktopNotificationsSection() {
             disabled={settingsDisabled}
             accessibilityLabel={t("settings.notifications.battleReady")}
             testID="desktop-notifications-battle-ready-switch"
+          />
+        </View>
+        <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+          <View style={settingsStyles.rowContent}>
+            <Text style={settingsStyles.rowTitle}>{t("settings.notifications.needsInput")}</Text>
+            <Text style={settingsStyles.rowHint}>{t("settings.notifications.needsInputHint")}</Text>
+          </View>
+          <Switch
+            value={settings.notifications.needsInput}
+            onValueChange={handleNeedsInputChange}
+            disabled={settingsDisabled}
+            accessibilityLabel={t("settings.notifications.needsInput")}
+            testID="desktop-notifications-needs-input-switch"
           />
         </View>
         <View style={[settingsStyles.row, settingsStyles.rowBorder]}>

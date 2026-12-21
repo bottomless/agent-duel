@@ -1,5 +1,6 @@
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import { tint } from "@/styles/tint";
 import { useState, useCallback, useMemo, useRef, type RefObject } from "react";
 import {
   View,
@@ -37,6 +38,8 @@ interface QuestionFormCardProps {
   onRespond: (response: AgentPermissionResponse) => void;
   isResponding: boolean;
   responseError: string | null;
+  /** The battle is blocked on this card, so it stands apart in the sidebar's needs_input amber. */
+  accent?: boolean;
 }
 
 const IS_WEB = isWeb;
@@ -359,6 +362,7 @@ export function QuestionFormCard({
   onRespond,
   isResponding,
   responseError,
+  accent = false,
 }: QuestionFormCardProps) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -530,12 +534,17 @@ export function QuestionFormCard({
   const containerStyle = useMemo(
     () => [
       styles.container,
-      {
-        backgroundColor: theme.colors.surface1,
-        borderColor: theme.colors.border,
-      },
+      accent
+        ? {
+            backgroundColor: tint(theme.colors.statusDotWarning, 10),
+            borderColor: tint(theme.colors.statusDotWarning, 20),
+          }
+        : {
+            backgroundColor: theme.colors.surface1,
+            borderColor: theme.colors.border,
+          },
     ],
-    [theme.colors.surface1, theme.colors.border],
+    [accent, theme.colors.surface1, theme.colors.border, theme.colors.statusDotWarning],
   );
   // Single-select radios need a group; checkboxes are valid standalone.
   const optionsGroupAccessibility = useMemo(

@@ -158,6 +158,24 @@ export function completionNotifications(
       ),
     );
   }
+  const needsInput = current.runs.filter(
+    (run) =>
+      run.needsInput &&
+      !sent.has(`${run.id}:${run.startedAt}:needs_input`) &&
+      !previous.runs.some(
+        (old) => old.id === run.id && old.startedAt === run.startedAt && old.needsInput,
+      ),
+  );
+  for (const run of needsInput) {
+    notifications.push(
+      notification(
+        `${run.id}:${run.startedAt}:needs_input`,
+        "needs_input",
+        `Agent ${run.side.toUpperCase()} needs your input`,
+        "Open the battle to answer.",
+      ),
+    );
+  }
   const finished = current.runs.filter((run) => run.runState === "complete");
   finished.sort((left, right) => left.side.localeCompare(right.side));
   for (const run of finished) {
@@ -364,6 +382,7 @@ export class ArenaActivityService {
         if (run.runState === "error") ledger.sent.add(`${run.id}:${run.startedAt}:error`);
         if (run.runState === "complete")
           ledger.sent.add(`${activity.turnID}:${run.id}:${run.startedAt}:finished`);
+        if (run.needsInput) ledger.sent.add(`${run.id}:${run.startedAt}:needs_input`);
       }
       if (activity.runs.length === 2 && activity.runs.every((run) => run.runState !== "pending"))
         ledger.sent.add(`${cycle}:both`);
@@ -373,6 +392,7 @@ export class ArenaActivityService {
     for (const notification of notifications) ledger.sent.add(notification.id);
     for (const run of activity.runs) {
       if (run.runState === "error") ledger.sent.add(`${run.id}:${run.startedAt}:error`);
+      if (run.needsInput) ledger.sent.add(`${run.id}:${run.startedAt}:needs_input`);
     }
     return notifications;
   }

@@ -35,6 +35,7 @@ const DEFAULT_DESKTOP: DesktopSettings = {
   notifications: {
     agentFinished: true,
     battleReady: true,
+    needsInput: true,
     playSound: true,
   },
   daemon: {

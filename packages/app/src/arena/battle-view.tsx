@@ -67,6 +67,7 @@ import { ArenaPaneActions, ArenaPanePreview } from "./pane-actions";
 import { BATTLE_GUTTER, BATTLE_RAIL, STACKED_PANES_BREAKPOINT } from "./battle-layout";
 import { isArenaBattleOnScreen } from "./summary-anchor";
 import { arenaReplyAnswered, arenaReplyReaches, subscribeArenaReplySent } from "./reply-sent";
+import { subscribeArenaJumpToPane } from "./jump-to-pane";
 import { useRevealInStream } from "@/agent-stream/reveal-position";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { arenaPromptAttachmentPills } from "./prompt-attachment-pills";
@@ -517,6 +518,12 @@ const BattlePane = memo(function BattlePane({
     return subscribeArenaReplySent(turnId, (target) => {
       if (arenaReplyReaches(target, side)) jumpToLatest();
     });
+  }, [jumpToLatest, side, turnId]);
+  // Pressing the decision row's "waiting for your answer" status brings this side's question or
+  // permission card, its latest content while it waits, into view.
+  useEffect(() => {
+    if (!turnId) return;
+    return subscribeArenaJumpToPane(turnId, side, jumpToLatest);
   }, [jumpToLatest, side, turnId]);
   // Scrolls the thread so the message sits just below its top, and stops following the latest
   // output. A null message is the turn's prompt, which shows above both panes rather than in the

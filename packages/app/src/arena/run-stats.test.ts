@@ -7,6 +7,7 @@ import {
   arenaRunFilesLabel,
   arenaRunStatusLabel,
   arenaRunSleptMs,
+  arenaRunWaitingReason,
   arenaSuspendGapMs,
   ARENA_SUSPEND_MIN_MS,
   arenaRunWaitsForSignIn,
@@ -105,6 +106,18 @@ describe("arenaRunStatusLabel", () => {
     expect(
       arenaRunStatusLabel(run({ ...quiet, questions: [{ id: "q1" }], runState: "complete" }), NOW),
     ).toBe("Finished");
+  });
+
+  it("names the question or permission blocking a pending run, and neither once it is answered or settled", () => {
+    const quiet = { startedAt: STARTED_AT, lastEventAt: STARTED_AT };
+    expect(arenaRunWaitingReason(run({ ...quiet, questions: [{ id: "q1" }] }))).toBe("question");
+    expect(arenaRunWaitingReason(run({ ...quiet, permissions: [{ id: "p1" }] }))).toBe(
+      "permission",
+    );
+    expect(arenaRunWaitingReason(run(quiet))).toBe(null);
+    expect(
+      arenaRunWaitingReason(run({ ...quiet, questions: [{ id: "q1" }], runState: "complete" })),
+    ).toBe(null);
   });
 
   it("describes silence without claiming the agent is stalled", () => {

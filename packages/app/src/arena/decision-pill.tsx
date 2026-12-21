@@ -3,7 +3,10 @@ import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Text, View, type LayoutChangeEvent } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
-import type { ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { ArenaRun, ArenaSide, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
+import { PressHighlight } from "@/components/ui/press-highlight";
+import { announceArenaJumpToPane } from "./jump-to-pane";
+import { arenaRunWaitingReason } from "./run-stats";
 import {
   ArenaRunningPillButton,
   ArenaSideChoiceButton,
@@ -429,16 +432,55 @@ function DecisionChoices({
   );
 }
 
-/** A side still working, named in its own place in the row with its colour. */
-function WorkingStatus({ side }: { side: ArenaSide }) {
+/** A side's question or permission, or neither, named so the pill reads the same as the pane. */
+function workingStatusLabel(waiting: "question" | "permission" | null, side: string): string {
+  if (waiting === "question") return i18n.t("arena.agentWaitingAnswer", { side });
+  if (waiting === "permission") return i18n.t("arena.agentWaitingPermission", { side });
+  return i18n.t("arena.agentWaiting", { side });
+}
+
+/**
+ * A side still working, named in its own place in the row with its colour. A side blocked on a
+ * question or permission stands out in the sidebar's amber instead, and presses bring its pane's
+ * question or permission card into view.
+ */
+function WorkingStatus({
+  side,
+  run,
+  turnId,
+}: {
+  side: ArenaSide;
+  run: ArenaRun | undefined;
+  turnId: string | undefined;
+}) {
   const { t } = useTranslation();
+  const waiting = run ? arenaRunWaitingReason(run) : null;
+  const sideLabel = side.toUpperCase();
+  const handlePress = useCallback(() => {
+    if (turnId) announceArenaJumpToPane(turnId, side);
+  }, [side, turnId]);
+  if (!waiting) {
+    return (
+      <View style={styles.working} testID={`arena-working-${side}`}>
+        <View style={[styles.workingDot, side === "a" ? styles.workingDotA : styles.workingDotB]} />
+        <Text style={styles.workingText}>{workingStatusLabel(null, sideLabel)}</Text>
+      </View>
+    );
+  }
   return (
-    <View style={styles.working} testID={`arena-working-${side}`}>
-      <View style={[styles.workingDot, side === "a" ? styles.workingDotA : styles.workingDotB]} />
-      <Text style={styles.workingText}>
-        {t("arena.agentWaiting", { side: side.toUpperCase() })}
-      </Text>
-    </View>
+    <PressHighlight
+      style={styles.working}
+      onPress={handlePress}
+      testID={`arena-working-${side}`}
+      accessibilityRole="button"
+      accessibilityLabel={t(
+        waiting === "question" ? "arena.agentWaitingAnswer" : "arena.agentWaitingPermission",
+        { side: sideLabel },
+      )}
+    >
+      <View style={[styles.workingDot, styles.workingDotWaiting]} />
+      <Text style={styles.workingTextWaiting}>{workingStatusLabel(waiting, sideLabel)}</Text>
+    </PressHighlight>
   );
 }
 
@@ -452,15 +494,18 @@ function WorkingStatus({ side }: { side: ArenaSide }) {
 function RunningSides({
   phase,
   actions,
+  turnId,
 }: {
   phase: Extract<ArenaDecisionPhase, { kind: "running" }>;
   actions: ArenaBattleActions;
+  turnId: string | undefined;
 }) {
   const waiting = arenaRunningWaitingSide(phase);
   const slot = (side: ArenaSide) => {
     const canPick = side === "a" ? phase.canPickA : phase.canPickB;
     if (canPick) return <BattlePaneDecision side={side} phase={phase} actions={actions} />;
-    return waiting === side ? <WorkingStatus side={side} /> : null;
+    const run = side === "a" ? phase.a.run : phase.b.run;
+    return waiting === side ? <WorkingStatus side={side} run={run} turnId={turnId} /> : null;
   };
   // The sides share a width, so Stop sits at the exact centre, where Tie will be at the vote.
   return (
@@ -476,12 +521,14 @@ function RunningSides({
 function DecisionRow({
   phase,
   actions,
+  turnId,
 }: {
   phase: ArenaDecisionPhase;
   actions: ArenaBattleActions;
+  turnId: string | undefined;
 }) {
   if (phase.kind === "running" && (phase.canPickA || phase.canPickB)) {
-    return <RunningSides phase={phase} actions={actions} />;
+    return <RunningSides phase={phase} actions={actions} turnId={turnId} />;
   }
   if (!pillHasChoice(phase)) return null;
   return <DecisionChoices phase={phase} actions={actions} />;
@@ -543,6 +590,7 @@ export function ArenaDecisionPill({
             key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
             phase={phase}
             actions={actions}
+            turnId={snapshot.turn?.id}
           />
         </HostedButtonFrames>
       )}
@@ -604,6 +652,14 @@ const styles = StyleSheet.create((theme) => ({
   },
   workingText: {
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  // A side blocked on a question or permission, same amber as the sidebar's needs_input.
+  workingDotWaiting: {
+    backgroundColor: theme.colors.statusDotWarning,
+  },
+  workingTextWaiting: {
+    color: theme.colors.statusDotWarning,
     fontSize: theme.fontSize.base,
   },
 }));

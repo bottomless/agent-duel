@@ -61,7 +61,7 @@ export const ArenaNotificationSchema = z.object({
   type: z.literal("arena.notification"),
   payload: z.object({
     id: z.string(),
-    kind: z.enum(["agent_finished", "battle_ready", "agent_error"]),
+    kind: z.enum(["agent_finished", "battle_ready", "agent_error", "needs_input"]),
     agentId: z.string(),
     workspaceId: z.string(),
     title: z.string(),

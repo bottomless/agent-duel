@@ -153,11 +153,20 @@ export function arenaRunSleptMs(
   return sleptMs;
 }
 
+/** What the run is blocked on and needs the voter for, if anything. */
+export function arenaRunWaitingReason(run: ArenaRun): "question" | "permission" | null {
+  if (run.runState !== "pending") return null;
+  if (run.questions?.length) return "question";
+  if (run.permissions?.length) return "permission";
+  return null;
+}
+
 export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
   switch (run.runState) {
-    case "pending":
-      if (run.questions?.length) return i18n.t("arena.waitingAnswer");
-      if (run.permissions?.length) return i18n.t("arena.permissionWait");
+    case "pending": {
+      const waiting = arenaRunWaitingReason(run);
+      if (waiting === "question") return i18n.t("arena.waitingAnswer");
+      if (waiting === "permission") return i18n.t("arena.permissionWait");
       if (
         typeof run.status === "object" &&
         run.status !== null &&
@@ -179,6 +188,7 @@ export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
       return isArenaRunPossiblyStalled(run, now)
         ? i18n.t("arena.noRecentActivity")
         : i18n.t("arena.workingStatus");
+    }
     case "complete":
       return i18n.t("arena.finished");
     case "stopped":

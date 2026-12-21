@@ -356,6 +356,8 @@ export const fr: TranslationResources = {
     agentChanges: "Afficher les modifications de l’agent {{side}}",
     agentWinner: "Agent {{side}} gagnant",
     agentWaiting: "L’agent {{side}} travaille encore",
+    agentWaitingAnswer: "L’agent {{side}} attend votre réponse",
+    agentWaitingPermission: "L’agent {{side}} attend une autorisation",
     agentUnavailable: "L’agent {{side}} ne peut pas recevoir de message actuellement",
     currentAgent: "Agent actuel {{side}}",
     agentWorktree: "Arbre de travail de l’agent {{side}}",
@@ -3156,6 +3158,9 @@ export const fr: TranslationResources = {
       agentFinishedHint: "Notifier lorsque l’un des deux agents termine son travail",
       battleReady: "Duel prêt",
       battleReadyHint: "Notifier lorsque les deux résultats sont prêts à être examinés",
+      needsInput: "L’agent attend votre intervention",
+      needsInputHint:
+        "Notifier lorsqu’un agent du duel pose une question ou demande une autorisation",
       playSound: "Émettre un son",
       playSoundHint: "Émet un son à l’arrivée d’une notification de bureau",
       test: "Tester la notification",
