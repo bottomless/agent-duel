@@ -112,7 +112,8 @@ describe("Arena runtime proxy", () => {
       const storage: Buffer[] = [];
       const calls: string[] = [];
       let next!: HostedArenaCredentials;
-      function storePart(url: string, init?: RequestInit) {
+      let duplicateStatus: number | undefined;
+      async function storePart(url: string, init?: RequestInit) {
         expect(new Headers(init?.headers).has("authorization")).toBe(false);
         const part = Buffer.from(init?.body as Uint8Array);
         expect(new Headers(init?.headers).get("x-amz-checksum-sha256")).toBe(
@@ -134,6 +135,25 @@ describe("Arena runtime proxy", () => {
             clearArenaCredentials();
             login("b");
             next = issueRuntimeCapability();
+            if (knownExpiry) {
+              // B's engine sees A's keyed job while A's committed part is still in flight.
+              const duplicate = await fetch(address + "/api/research/snapshots", {
+                method: "POST",
+                headers: {
+                  Authorization: "Bearer " + next.token,
+                  "Content-Type": "application/json",
+                  "x-research-battle": "fixture",
+                  "x-research-battle-signature": "fixture",
+                },
+                body: JSON.stringify({
+                  action: "begin",
+                  bytes: data.length,
+                  sha256: createHash("sha256").update(data).digest("hex"),
+                }),
+              });
+              duplicateStatus = duplicate.status;
+              await duplicate.body?.cancel();
+            }
           }
         }
         return new Response(null, { headers: { etag: "stored-" + storage.length } });
@@ -166,8 +186,11 @@ describe("Arena runtime proxy", () => {
       }
       const execute = vi.fn<typeof fetch>(async (url, init) => {
         if (String(url).startsWith(endpoint)) return storePart(String(url), init);
-        if (new Headers(init?.headers).has("x-research-renewal")) return renewPart(init);
-        expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-a");
+        const headers = new Headers(init?.headers);
+        if (headers.has("x-research-renewal")) return renewPart(init);
+        if (headers.has("x-research-battle"))
+          return Response.json({ status: "uploading", captureID, partBytes: 5, parts: [] });
+        expect(headers.get("authorization")).toBe("Bearer fixture-a");
         const body = JSON.parse(
           init?.body instanceof ArrayBuffer
             ? Buffer.from(init.body).toString()
@@ -263,6 +286,7 @@ describe("Arena runtime proxy", () => {
           "renewPart",
           "renewPart",
         ]);
+        if (knownExpiry) expect(duplicateStatus).toBe(503);
         expect(stalePuts).toBe(knownExpiry ? 0 : 1);
         expect(renewedPuts).toBe(fast ? 6 : 3);
         expect((await send(owner, "/snapshot-storage-transfer", plan)).status).toBe(401);
@@ -396,7 +420,17 @@ describe("Arena runtime proxy", () => {
       return Response.json({ urls: [{ partNumber: 2, bytes: 4, url: endpoint + "/renewed/2" }] });
     });
     try {
-      daemon(second);
+      // A direct upload already owns the desktop's storage slot when the daemon resumes.
+      const { DatabaseSync } = await import("node:sqlite");
+      const lock = new DatabaseSync(join(dir, "storage-lock.sqlite"));
+      try {
+        lock.exec("BEGIN IMMEDIATE");
+        daemon(second);
+        await vi.waitFor(() => expect(cloud).toEqual(["renewPart"]));
+        expect(stored).toEqual(["1:first"]);
+      } finally {
+        lock.close();
+      }
       await vi.waitFor(async () => expect(await readdir(records)).toEqual([]));
       expect(stored).toEqual(["1:first", "2:last"]);
       expect(cloud).toEqual(["renewPart"]);

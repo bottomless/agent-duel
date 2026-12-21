@@ -407,7 +407,12 @@ async function observeSnapshot(
   response: Response,
 ) {
   if (transfers && req.path === "/api/research/snapshots" && response.ok)
-    await transfers.observeBegin(token, JSON.parse(req.body.toString()), response);
+    return transfers.observeBegin(
+      token,
+      JSON.parse(req.body.toString()),
+      response,
+      battleSigned(req),
+    );
 }
 
 function logProxyFailure(
@@ -540,7 +545,13 @@ export function createArenaRuntimeRouter(options: {
             options.appVersion,
           );
       if (!upstream) return;
-      if (!signedByBattle) await observeSnapshot(transfers || undefined, req, token, upstream);
+      if ((await observeSnapshot(transfers || undefined, req, token, upstream)) === "busy") {
+        await upstream.body?.cancel();
+        res
+          .status(503)
+          .json({ code: "transfer_in_progress", error: "The desktop is finishing this upload" });
+        return;
+      }
       res.status(upstream.status);
       // x-arena-heartbeat-ms tells the engine the stream carries heartbeats it can time out on.
       // x-arena-keep-alive tells it the control plane took a ping; without it the engine stops pinging.

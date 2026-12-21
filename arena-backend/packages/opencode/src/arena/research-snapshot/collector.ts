@@ -51,6 +51,7 @@ export interface CollectorWarning {
 }
 
 export interface CollectorOptions {
+  readonly records?: Pick<import("../research").ResearchUploader, "nextAttemptAt" | "flush">
   readonly detector?: import("./regenerable").KondoDetector
   readonly historicalProgress?: () => void
   readonly migrationWorkers?: MigrationWorkers
@@ -126,13 +127,12 @@ function stagedMetadata(job: SnapshotJob) {
   return parse<Record<string, unknown> & { forceFull?: boolean; contentIndex?: ContentIndexProgress; transport?: StagedTransport }>(job.stagedMeta, {})
 }
 
-/**
- * One bounded background worker per hosted engine. It works only on its own partition (verified
- * account and control plane), so another account's jobs wait, untouched, until that account signs
- * in again. Nothing here runs on the battle-start path: admission only records a row.
- */
+type SnapshotSource = Pick<CollectorOptions, "jobs" | "transfer">
+
+/** One scheduler owns the desktop staging directory, the upload lock and all due work. */
 export class SnapshotCollector {
-  private readonly frameCache = new ProjectFrameCache()
+  private readonly primary: SnapshotProcessor
+  private readonly sources = new Map<SnapshotJobs, SnapshotProcessor>()
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Infinity
   private nextLockAttempt = 0
@@ -142,23 +142,60 @@ export class SnapshotCollector {
   private closed = false
   private reconciled = false
   private sourcesSweptAt = -Infinity
-  private policy: { readonly value: CollectionPolicy; readonly at: number } | undefined
   private readonly now: () => number
   private readonly staging: string
-  private readonly cacheDirectory: string
 
   constructor(private readonly options: CollectorOptions) {
     this.now = options.now ?? Date.now
     this.staging = path.join(options.directory, "staging")
-    const partition = createHash("sha256").update(JSON.stringify([options.jobs.partition, options.sourceID])).digest("hex")
-    this.cacheDirectory = path.join(options.directory, "incremental", partition)
+    this.primary = new SnapshotProcessor(options, this.shutdown, (job) => this.shouldYieldUpload(job))
+    this.sources.set(options.jobs, this.primary)
     this.wake()
+  }
+
+  /** Each source carries its own authorization and cache. None has its own timer or drain loop. */
+  setBattleSources(sources: SnapshotSource[]) {
+    const keep = new Set(sources.map(source => source.jobs))
+    for (const jobs of this.sources.keys()) {
+      if (jobs !== this.options.jobs && !keep.has(jobs)) this.sources.delete(jobs)
+    }
+    for (const source of sources) {
+      if (this.sources.has(source.jobs)) continue
+      const options = { ...this.options, ...source, recorded: undefined, historicalProgress: undefined }
+      this.sources.set(source.jobs, new SnapshotProcessor(options, this.shutdown, job => this.shouldYieldUpload(job)))
+    }
+    this.wake()
+  }
+
+  private nextRank(now: number) {
+    let best = Infinity
+    for (const jobs of this.sources.keys()) {
+      best = Math.min(best, jobs.nextRank(now, Boolean(this.options.migrationWorkers)) ?? Infinity)
+    }
+    return best === Infinity ? undefined : best
+  }
+
+  private next(now: number) {
+    let best: { job: SnapshotJob; processor: SnapshotProcessor } | undefined
+    for (const [jobs, processor] of this.sources) {
+      const job = jobs.next(now, this.options.migrationWorkers ? "live" : undefined)
+      if (!job) continue
+      if (!best || uploadRank(job) < uploadRank(best.job) ||
+          (uploadRank(job) === uploadRank(best.job) && job.admittedAt < best.job.admittedAt)) {
+        best = { job, processor }
+      }
+    }
+    return best
   }
 
   wake() {
     if (this.closed || this.inFlight) return
     const now = this.now()
-    const at = Math.max(now, this.nextLockAttempt, Math.min(this.options.jobs.nextAttemptAt(Boolean(this.options.migrationWorkers)) ?? Infinity, now + IDLE_CHECK_MS))
+    let next = Math.min(now + IDLE_CHECK_MS, this.options.records?.nextAttemptAt ?? Infinity)
+    for (const jobs of this.sources.keys()) {
+      next = Math.min(next, jobs.nextAttemptAt(Boolean(this.options.migrationWorkers)) ?? Infinity)
+    }
+    const at = Math.max(now, this.nextLockAttempt, next)
     if (this.timer && this.timerAt <= at) return
     if (this.timer) clearTimeout(this.timer)
     this.timerAt = at
@@ -192,7 +229,7 @@ export class SnapshotCollector {
    */
   private async drainShared(workers: MigrationWorkers) {
     const jobs = this.options.jobs
-    const rank = jobs.nextRank(this.now(), true)
+    const rank = this.nextRank(this.now())
     if (rank !== undefined && jobs.demandAhead(rank, this.now())) {
       jobs.demandUpload(rank, this.now())
       this.nextLockAttempt = this.now() + LOCK_RETRY_MS
@@ -208,7 +245,7 @@ export class SnapshotCollector {
       this.nextLockAttempt = this.steppedAside ? this.now() + LOCK_YIELD_MS : 0
       return
     }
-    jobs.demandUpload(jobs.nextRank(this.now(), true), this.now())
+    jobs.demandUpload(this.nextRank(this.now()), this.now())
     this.nextLockAttempt = this.now() + LOCK_RETRY_MS
   }
 
@@ -221,13 +258,17 @@ export class SnapshotCollector {
     } else await maintain()
     for (;;) {
       if (this.closed) return
-      const job = this.options.jobs.next(this.now(), this.options.migrationWorkers ? "live" : undefined)
-      if (!job) return
+      const records = this.options.records
+      if (records && records.nextAttemptAt <= this.now()) await records.flush()
+      if (this.closed) return
+      const next = this.next(this.now())
+      if (!next) return
+      const { job, processor } = next
       if (this.options.migrationWorkers && this.options.jobs.demandAhead(uploadRank(job), this.now(), true)) {
         this.steppedAside = true
         return
       }
-      await this.process(job, settings)
+      await processor.process(job, settings)
     }
   }
 
@@ -237,30 +278,20 @@ export class SnapshotCollector {
     while (!this.closed && !signal.aborted) {
       const job = this.options.jobs.next(this.now(), { historicalTurn: turnID })
       if (!job) return
-      await this.process(job, settings)
+      await this.primary.process(job, settings)
       this.wake()
-    }
-  }
-
-  private async removeStaged(file: string | null) {
-    if (!file) return
-    await rm(file, { force: true }).catch(() => undefined)
-    if (path.dirname(file) === this.staging && file.endsWith(".project")) {
-      const full = file.slice(0, -".project".length)
-      await Promise.all([rm(full, { force: true }), rm(full + ".units", { recursive: true, force: true })])
-    }
-    if (file.endsWith(".delta") && path.dirname(file) === this.staging) {
-      await rm(file.slice(0, -".delta".length), { force: true }).catch(() => undefined)
     }
   }
 
   private async housekeeping(localExpiryMs: number) {
     await mkdir(this.staging, { recursive: true })
-    for (const expired of this.options.jobs.expire(this.now(), localExpiryMs)) {
-      await this.removeStaged(expired.stagedPath)
-      this.options.warn({ jobID: expired.jobID, state: "expired", reason: "local_expiry" })
+    for (const [jobs, processor] of this.sources) {
+      for (const expired of jobs.expire(this.now(), localExpiryMs)) {
+        await processor.removeStaged(expired.stagedPath)
+        this.options.warn({ jobID: expired.jobID, state: "expired", reason: "local_expiry" })
+      }
+      jobs.reactivateLinkedBases(this.now())
     }
-    this.options.jobs.reactivateLinkedBases(this.now())
     await this.sweepSources(localExpiryMs).catch(() => undefined)
     if (this.reconciled) return
     // Staged files survive restarts for the jobs that need them. Anything else, including a file
@@ -313,6 +344,68 @@ export class SnapshotCollector {
       }
       // Fails while anything is left in it.
       await rmdir(directory).catch(() => undefined)
+    }
+  }
+
+  private shouldYieldUpload(job: SnapshotJob) {
+    const now = this.now()
+    if (this.options.records && this.options.records.nextAttemptAt <= now) return true
+    const rank = uploadRank(job)
+    const ahead = this.nextRank(now)
+    return (ahead !== undefined && ahead < rank) ||
+      (Boolean(this.options.migrationWorkers) && this.options.jobs.demandAhead(rank, now))
+  }
+
+  async close() {
+    this.closed = true
+    this.shutdown.abort()
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = undefined
+    await this.inFlight
+    if (this.options.migrationWorkers) {
+      try {
+        this.options.jobs.demandUpload(undefined, this.now())
+      } catch {}
+    }
+  }
+}
+
+/** Executes a selected job with its original partition's credentials, receipts and cache. */
+class SnapshotProcessor {
+  private readonly frameCache = new ProjectFrameCache()
+  private readonly now: () => number
+  private readonly staging: string
+  private readonly cacheDirectory: string
+  private policy: { readonly value: CollectionPolicy; readonly at: number } | undefined
+
+  constructor(
+    private readonly options: CollectorOptions,
+    private readonly shutdown: AbortController,
+    private readonly higherPriorityWork: (job: SnapshotJob) => boolean,
+  ) {
+    this.now = options.now ?? Date.now
+    this.staging = path.join(options.directory, "staging")
+    const partition = createHash("sha256").update(JSON.stringify([options.jobs.partition, options.sourceID])).digest("hex")
+    this.cacheDirectory = path.join(options.directory, "incremental", partition)
+  }
+
+  private get closed() {
+    return this.shutdown.signal.aborted
+  }
+
+  private shouldYieldUpload(job: SnapshotJob) {
+    return !this.uploadActive(job) || this.higherPriorityWork(job)
+  }
+
+  async removeStaged(file: string | null) {
+    if (!file) return
+    await rm(file, { force: true }).catch(() => undefined)
+    if (path.dirname(file) === this.staging && file.endsWith(".project")) {
+      const full = file.slice(0, -".project".length)
+      await Promise.all([rm(full, { force: true }), rm(full + ".units", { recursive: true, force: true })])
+    }
+    if (file.endsWith(".delta") && path.dirname(file) === this.staging) {
+      await rm(file.slice(0, -".delta".length), { force: true }).catch(() => undefined)
     }
   }
 
@@ -391,7 +484,7 @@ export class SnapshotCollector {
     return this.removeStaged(job.stagedPath)
   }
 
-  private async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
+  async process(job: SnapshotJob, settings: ReturnType<typeof readSnapshotSettings>) {
     let sendingInventory = false
     try {
       if (job.state === "cancelling") return await this.finishCancel(job)
@@ -1128,17 +1221,6 @@ export class SnapshotCollector {
     return this.markDone(job)
   }
 
-  private shouldYieldUpload(job: SnapshotJob) {
-    if (!this.uploadActive(job)) return true
-    const rank = uploadRank(job)
-    const now = this.now()
-    const ahead = this.options.jobs.nextRank(now, Boolean(this.options.migrationWorkers))
-    return (
-      (ahead !== undefined && ahead < rank) ||
-      (Boolean(this.options.migrationWorkers) && this.options.jobs.demandAhead(rank, now))
-    )
-  }
-
   private uploadActive(job: SnapshotJob) {
     const current = this.options.jobs.get(job.jobID)
     return current?.epoch === job.epoch && (current.state === "staged" || current.state === "uploading")
@@ -1266,18 +1348,6 @@ export class SnapshotCollector {
     return this.retry(job, error)
   }
 
-  async close() {
-    this.closed = true
-    this.shutdown.abort()
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = undefined
-    await this.inFlight
-    if (this.options.migrationWorkers) {
-      try {
-        this.options.jobs.demandUpload(undefined, this.now())
-      } catch {}
-    }
-  }
 }
 
 export * as SnapshotCollection from "./collector"

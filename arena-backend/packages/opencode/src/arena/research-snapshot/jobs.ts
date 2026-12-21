@@ -628,16 +628,15 @@ export class SnapshotJobs {
   }
 
   /**
-   * The local source directory of every `inputs`, `environment`, `repo` and `reads` job of this
-   * partition, as `<turn key>/<inputs|environment|repo|reads-a|reads-b>`, with whether the job still needs it.
+   * The shared staging sweep needs source directories across all partitions, as `<turn key>/<inputs|environment|repo|reads-a|reads-b>`, with whether the job still needs it.
    */
   sources() {
     const rows = this.database
-      .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, [string]>(
+      .query<{ turnID: string; kind: string; side: string | null; state: JobState; updatedAt: number }, []>(
         `SELECT turn_id AS turnID, kind, side, state, updated_at AS updatedAt FROM arena_snapshot_jobs
-        WHERE partition = ? AND (kind IN ('inputs', 'environment', 'repo', 'reads') OR (kind = 'side' AND recovery IS NOT NULL))`,
+        WHERE kind IN ('inputs', 'environment', 'repo', 'reads') OR (kind = 'side' AND recovery IS NOT NULL)`,
       )
-      .all(this.scope.partition)
+      .all()
     return new Map(
       rows.map((row) => [
         `${turnKey(row.turnID)}/${row.kind === "side" ? `patch-${row.side}` : row.kind === "reads" ? `reads-${row.side}` : row.kind}`,

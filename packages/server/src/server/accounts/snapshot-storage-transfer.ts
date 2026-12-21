@@ -18,6 +18,7 @@ import {
   type FileHandle,
 } from "node:fs/promises";
 import path from "node:path";
+import { createRequire } from "node:module";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 
@@ -255,6 +256,39 @@ export class SnapshotStorageTransfers {
     private readonly onInterrupted?: (captureID: string) => void,
   ) {}
 
+  // The desktop scheduler can restart while this daemon is finishing a committed part.
+  // Share the same crash-released slot as MigrationWorkers.exclusive(..., "storage").
+  private async storePart(
+    handle: FileHandle,
+    request: PartRequest & { url: string },
+    rate: number,
+    lease: ReturnType<typeof completionLease>,
+    signal?: AbortSignal,
+  ) {
+    // The daemon runs on Node 22, while the server workspace still targets Node 20 types.
+    const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
+      DatabaseSync: new (file: string) => { exec(sql: string): void; close(): void };
+    };
+    const lock = new DatabaseSync(path.join(this.directory, "storage-lock.sqlite"));
+    try {
+      lock.exec("PRAGMA busy_timeout = 0");
+      for (;;) {
+        signal?.throwIfAborted();
+        if (lease.now() >= lease.deadline) throw new Error("Upload renewal lease expired");
+        try {
+          lock.exec("BEGIN IMMEDIATE");
+          break;
+        } catch (error) {
+          if (!(error instanceof Error && "errcode" in error && error.errcode === 5)) throw error;
+          await delay(100, undefined, { signal });
+        }
+      }
+      return await putPart(this.execute, handle, request, rate);
+    } finally {
+      lock.close();
+    }
+  }
+
   private get resumeDirectory() {
     return path.join(this.directory, "detached-uploads");
   }
@@ -336,7 +370,7 @@ export class SnapshotStorageTransfers {
         if (signal.aborted) return;
         await uploadWithRetries(
           { url: "", expires: 0 },
-          (url) => putPart(this.execute, handle, { ...request, url }, record.rate),
+          (url) => this.storePart(handle, { ...request, url }, record.rate, lease, signal),
           () =>
             this.renewPartUrl(
               record.origin,
@@ -401,7 +435,7 @@ export class SnapshotStorageTransfers {
     return { count, checksums, requests, composite: composite.digest("base64") + "-" + count };
   }
 
-  async observeBegin(runtime: string, body: unknown, response: Response) {
+  async observeBegin(runtime: string, body: unknown, response: Response, signedByBattle: boolean) {
     const input = declaration.safeParse(body);
     if (!input.success || !response.ok) return;
     const result = reply.safeParse(
@@ -414,7 +448,15 @@ export class SnapshotStorageTransfers {
     const now = Date.now();
     for (const [id, grant] of this.grants)
       if (!grant.worker && grant.expires < now) this.grants.delete(id);
-    if (this.grants.get(result.data.captureID)?.worker) return;
+    const current = this.grants.get(result.data.captureID);
+    // A newly signed-in engine can rediscover the same attempt through its battle key.
+    // Let the in-flight transfer finish, then begin will return its stored parts or ready receipt.
+    if (
+      this.resumed.has(result.data.captureID) ||
+      (current?.worker && (signedByBattle || current.runtime !== runtime))
+    )
+      return "busy";
+    if (signedByBattle || current?.worker) return;
     this.grants.set(result.data.captureID, {
       ...input.data,
       ...result.data,
@@ -619,7 +661,7 @@ export class SnapshotStorageTransfers {
       for (const request of requests) {
         const uploaded = await uploadWithRetries(
           request,
-          (url) => putPart(this.execute, handle, { ...request, url }, grant.rate ?? plan.rate),
+          (url) => this.storePart(handle, { ...request, url }, grant.rate ?? plan.rate, lease),
           () =>
             this.renewPartUrl(
               origin,

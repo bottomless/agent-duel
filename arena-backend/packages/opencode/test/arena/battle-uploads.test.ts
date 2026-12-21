@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test"
 import { Database } from "bun:sqlite"
-import { createPublicKey, verify } from "node:crypto"
+import { tmpdir } from "../fixture/fixture"
+import { MigrationWorkers } from "../../src/arena/research-snapshot/migration-workers"
+import { effectiveLimits } from "../../src/arena/research-snapshot/policy"
+import { createHash, createPublicKey, verify } from "node:crypto"
 import { decodeResearchBatch, type ResearchMutation } from "@agent-duel/arena-service/research-protocol"
 import { battleMessage, BattleKeys } from "../../src/arena/battle-keys"
 import { BattleUploads } from "../../src/arena/battle-uploads"
@@ -35,7 +38,8 @@ function signedBy(keys: Map<string, string>, path: string, init: RequestInit) {
 describe("battle uploads", () => {
   test("a battle's records go on with its key after another account signs in, and the rest wait for the owner", async () => {
     const database = documents()
-    new SnapshotJobs(database, { partition: "partition-a", accountID: "account-a", destination: "cloud" })
+    await using home = await tmpdir()
+    const jobs = new SnapshotJobs(database, { partition: "partition-a", accountID: "account-a", destination: "cloud" })
     const queue = new ResearchQueue(database, "partition-a")
     const mutations: ResearchMutation[] = [
       { collection: "turns", id: "turn-1", revision: 1, document: { chatID: "chat-1", runIDs: { a: "run-a", b: "run-b" } } },
@@ -52,14 +56,14 @@ describe("battle uploads", () => {
     const registered = new Map<string, string>()
     const signIn = new BattleUploads({
       database, sourceID, url: daemon, token: "runtime-a",
-      active: { partition: "partition-a", accountID: "account-a" },
+      jobs, queue,
       transfer: new SnapshotTransfer({ url: daemon, token: "runtime-a", fetch: async (_url, init) => {
         const body = JSON.parse(String(init.body))
         expect(body).toMatchObject({ action: "registerBattleKey", sourceID, turnID: "turn-1", chatID: "chat-1" })
         registered.set(body.turnID, body.key)
         return Response.json({ registered: true, expiresAt: new Date(Date.now() + 14 * 86_400_000).toISOString() })
       } }),
-      snapshotDirectory: "/nonexistent", warnResearch: () => {}, warnSnapshot: () => {},
+      snapshotDirectory: home.path, warnResearch: () => {}, warnSnapshot: () => {},
     })
     await signIn.register()
     await signIn.close()
@@ -70,9 +74,10 @@ describe("battle uploads", () => {
     const sent: { collection: string; id: string }[] = []
     const switched = new BattleUploads({
       database, sourceID, url: daemon, token: "runtime-b",
-      active: { partition: "partition-b", accountID: "account-b" },
+      jobs: new SnapshotJobs(database, { partition: "partition-b", accountID: "account-b", destination: "cloud" }),
+      queue: new ResearchQueue(database, "partition-b"),
       transfer: new SnapshotTransfer({ url: daemon, token: "runtime-b", fetch: async () => Response.json({}, { status: 500 }) }),
-      snapshotDirectory: "/nonexistent", warnResearch: () => {}, warnSnapshot: () => {}, intervalMs: 1,
+      snapshotDirectory: home.path, warnResearch: () => {}, warnSnapshot: () => {}, intervalMs: 1,
       fetch: async (url, init) => {
         expect(url).toBe(`${daemon}/api/research`)
         expect(new Headers(init.headers).get("authorization")).toBe("Bearer runtime-b")
@@ -95,6 +100,95 @@ describe("battle uploads", () => {
       { record: "event-1", turn: "turn-elsewhere" },
       { record: "run-b", turn: null },
     ])
+  })
+
+  test("one desktop worker serializes records and snapshot parts across accounts under the shared lock", async () => {
+    await using home = await tmpdir()
+    const database = documents()
+    const now = Date.now()
+    let clock = now
+    const migrationWorkers = new MigrationWorkers(home.path)
+    const jobs = new SnapshotJobs(database, { partition: "b", accountID: "account-b", destination: "cloud" })
+    const queue = new ResearchQueue(database, "b")
+    const prior = new ResearchQueue(database, "a")
+    const policy = { enabled: true, limits: { maxArchiveBytes: 512, maxPatchBytes: 512, maxFiles: 20 } }
+    const digest = createHash("sha256").update(JSON.stringify(["projected-kondo-year-v2", ...effectiveLimits(policy, [])!.deniedPaths.slice().sort()])).digest("hex")
+    const data = Buffer.from("file")
+    for (const [partition, turn, kind] of [["a", "turn-1", "base"], ["b", "turn-2", "environment"], ["a", "unkeyed", "base"]] as const) {
+      const file = home.path + "/staging/" + turn
+      await Bun.write(file, data)
+      database.query(`INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
+        project_id, project_root, base_tree, anchor_ref, anchor_commit, format_version, engine, state, next_attempt,
+        admitted_at, updated_at, staged_path, staged_meta, staged_bytes, staged_sha256)
+        VALUES (?, ?, ?, ?, 'cloud', ?, 'chat-1', 'project', '/repo', 'tree', 'ref', 'commit', 1, '{}', 'staged', 0, ?, ?, ?, ?, 4, ?)`)
+        .run(turn, kind, partition, "account-" + partition, turn, now, now, file, JSON.stringify({ policyDigest: digest }), createHash("sha256").update(data).digest("hex"))
+    }
+    prior.enqueue({ collection: "turns", id: "turn-1", document: { chatID: "chat-1" }, revision: 1 })
+    queue.enqueue({ collection: "turns", id: "turn-2", document: { chatID: "chat-1" }, revision: 2 })
+    const keys = new BattleKeys(database, { sourceID })
+    const [key] = keys.toRegister("a", "account-a")
+    keys.registered("a", "turn-1", now + 60_000)
+    const registered = new Map([["turn-1", key!.publicKey]])
+    const calls: string[] = []
+    const auth: string[] = []
+    const entered = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const execute = async (url: string, init: RequestInit) => {
+      if (init.method === "PUT") {
+        calls.push(new URL(url).pathname)
+        if (calls.at(-1) === "/turn-1/1") {
+          entered.resolve()
+          await release.promise
+        }
+        return new Response(null, { headers: { etag: "stored" } })
+      }
+      const route = url.slice(daemon.length)
+      const signed = new Headers(init.headers).has("x-research-battle")
+      const account = signed ? signedBy(registered, route, init)?.accountID : "account-b"
+      const body = JSON.parse(String(init.body))
+      if (body.records) {
+        calls.push("row:" + body.records[0].id)
+        auth.push(String(account))
+        return Response.json({ received: 1, stored: 1 })
+      }
+      if (body.action === "policy") return Response.json(policy)
+      if (body.action === "begin") {
+        calls.push("begin:" + body.turnID)
+        auth.push(String(account))
+        return Response.json({ status: "uploading", captureID: body.turnID, partBytes: 2, parts: [] })
+      }
+      if (body.action === "sign") return Response.json({ urls: [1, 2].map(partNumber => ({
+        partNumber, bytes: 2, url: "https://fixture.s3.us-east-1.amazonaws.com/" + body.captureID + "/" + partNumber + "?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=fixture",
+      })) })
+      return Response.json({ status: "ready" })
+    }
+    const uploads = new BattleUploads({
+      database, jobs, queue, sourceID, migrationWorkers, snapshotDirectory: home.path,
+      url: daemon, token: "runtime-b", fetch: execute, now: () => clock, intervalMs: 1,
+      transfer: new SnapshotTransfer({ url: daemon, token: "runtime-b", fetch: execute }),
+      warnResearch: () => {}, warnSnapshot: () => {},
+    })
+    try {
+      clock++
+      const run = uploads.collector.flush()
+      await Promise.race([entered.promise, run.then(() => { throw new Error("Expected the first signed part") })])
+      expect(uploads.collector.flush()).toBe(run)
+      expect(await migrationWorkers.exclusive(async () => true, "upload")).toBeUndefined()
+      expect(await migrationWorkers.exclusive(async () => true, "storage")).toBeUndefined()
+      expect(calls).toEqual(["row:turn-2", "begin:turn-1", "/turn-1/1"])
+      release.resolve()
+      await run
+      clock++
+      await uploads.collector.flush()
+      expect(calls).toEqual(["row:turn-2", "begin:turn-1", "/turn-1/1", "/turn-1/2", "begin:turn-2", "/turn-2/1", "/turn-2/2", "row:turn-1"])
+      expect(auth).toEqual(["account-b", "account-a", "account-b", "account-a"])
+      expect(database.query("SELECT job_id FROM arena_snapshot_jobs WHERE state <> 'done'").all()).toEqual([{ job_id: "unkeyed" }])
+      expect(queue.count + prior.count).toBe(0)
+    } finally {
+      release.resolve()
+      await uploads.close()
+      database.close()
+    }
   })
 
   test("a write to another account's battle goes to that account's queue, not the signed-in one", () => {

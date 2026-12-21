@@ -29,6 +29,8 @@ export interface ResearchUploadOptions {
   now?: () => number
   random?: () => number
   fetch?: (url: string, init: RequestInit) => Promise<Response>
+  /** When hosted, one desktop scheduler drives both record batches and snapshot jobs. */
+  schedule?: () => void
   /**
    * Signs a batch with a battle key, for a queue that holds one battle of a signed-out account.
    * Returns undefined while no key is live. The daemon then sends the batch without a session.
@@ -39,7 +41,11 @@ export interface ResearchUploadOptions {
   }
 }
 
+export type ResearchSource = Pick<ResearchUploadOptions, "queue" | "battle">
+
 export class ResearchUploader {
+  private sources: ResearchSource[]
+  private cursor = 0
   private timer: ReturnType<typeof setTimeout> | undefined
   private timerAt = Infinity
   private inFlight: Promise<void> | undefined
@@ -49,23 +55,38 @@ export class ResearchUploader {
   private readonly now: () => number
 
   constructor(private readonly options: ResearchUploadOptions) {
+    this.sources = [options]
     this.prefix = `{"version":1,"sourceID":${JSON.stringify(options.sourceID)},"records":[`
     this.now = options.now ?? Date.now
     this.wake()
+  }
+
+  setBattles(battles: ResearchSource[]) {
+    this.sources = [this.options, ...battles]
+    this.wake()
+  }
+
+  get nextAttemptAt() {
+    return this.timerAt
+  }
+
+  private due(queue: ResearchQueue, now: number) {
+    const recovery = queue.recoveryAt(now, this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)
+    const work = Math.min(queue.count ? now : Infinity, recovery ?? Infinity)
+    return work === Infinity ? Infinity : Math.max(work, queue.retry().nextAttempt)
   }
 
   /** New writes only wake the uploader. They are already durable in the local write transaction. */
   wake() {
     if (this.closed || this.inFlight) return
     const now = this.now()
-    const recovery = this.options.queue.recoveryAt(now, this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)
-    const workAt = Math.min(this.options.queue.count ? now : Infinity, recovery ?? Infinity)
-    if (workAt === Infinity) return
-    const retry = this.options.queue.retry()
-    const at = Math.max(now + (this.options.intervalMs ?? FLUSH_INTERVAL_MS), retry.nextAttempt, workAt)
-    if (this.timer && this.timerAt <= at) return
+    let due = Infinity
+    for (const { queue } of this.sources) due = Math.min(due, this.due(queue, now))
+    const at = Math.max(now + (this.options.intervalMs ?? FLUSH_INTERVAL_MS), due)
+    if (this.timerAt <= at) return
     if (this.timer) clearTimeout(this.timer)
     this.timerAt = at
+    if (this.options.schedule) return this.options.schedule()
     this.timer = setTimeout(() => {
       this.timer = undefined
       void this.flush()
@@ -76,22 +97,34 @@ export class ResearchUploader {
   flush(): Promise<void> {
     if (this.inFlight) return this.inFlight
     if (this.closed) return Promise.resolve()
-    if (this.options.queue.retry().nextAttempt > this.now()) {
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = undefined
+    this.timerAt = Infinity
+    // Rotate after one batch. A busy battle or a backed-off request cannot block another queue.
+    const now = this.now()
+    let source: ResearchSource | undefined
+    for (let i = 0; i < this.sources.length; i++) {
+      this.cursor %= this.sources.length
+      const candidate = this.sources[this.cursor++]!
+      if (this.due(candidate.queue, now) <= now) {
+        source = candidate
+        break
+      }
+    }
+    if (!source) {
       this.wake()
       return Promise.resolve()
     }
-    if (this.timer) clearTimeout(this.timer)
-    this.timer = undefined
+    const { queue } = source
     const records: QueuedResearchRecord[] = []
     let bytes = Buffer.byteLength(this.prefix) + 2
     let pending: QueuedResearchRecord[]
     try {
-      const now = this.now()
-      const recovery = this.options.queue.recoveryAt(now, this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)
-      if (recovery !== undefined && recovery <= now) this.options.queue.retryRejected()
-      pending = this.options.queue.peek(MAX_RESEARCH_BATCH_RECORDS, MAX_RESEARCH_BATCH_BYTES - bytes)
+      const recovery = queue.recoveryAt(now, this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)
+      if (recovery !== undefined && recovery <= now) queue.retryRejected()
+      pending = queue.peek(MAX_RESEARCH_BATCH_RECORDS, MAX_RESEARCH_BATCH_BYTES - bytes)
     } catch {
-      this.defer(0, 0)
+      this.defer(queue, 0, 0)
       this.wake()
       return Promise.resolve()
     }
@@ -108,7 +141,7 @@ export class ResearchUploader {
     const body = `${this.prefix}${records.map((record) => record.json).join(",")}]}`
     const controller = new AbortController()
     this.controller = controller
-    this.inFlight = this.upload(body, records, controller).finally(() => {
+    this.inFlight = this.upload(source, body, records, controller).finally(() => {
       this.inFlight = undefined
       this.controller = undefined
       this.wake()
@@ -116,16 +149,15 @@ export class ResearchUploader {
     return this.inFlight
   }
 
-  private async upload(body: string, records: QueuedResearchRecord[], controller: AbortController) {
+  private async upload({ queue, battle }: ResearchSource, body: string, records: QueuedResearchRecord[], controller: AbortController) {
     const timeout = setTimeout(() => controller.abort(), this.options.timeoutMs ?? UPLOAD_TIMEOUT_MS)
     timeout.unref()
     let status: number | undefined
     try {
       const send = async (pending: QueuedResearchRecord[]): Promise<void> => {
-        const current = this.options.queue.pending(pending)
+        const current = queue.pending(pending)
         if (this.closed || current.length === 0) return
         const payload = `${this.prefix}${current.map((record) => record.json).join(",")}]}`
-        const battle = this.options.battle
         const signature = battle?.sign(payload)
         if (battle && !signature) throw new Error("No live battle key")
         const response = await (this.options.fetch ?? fetch)(`${this.options.url.replace(/\/$/, "")}/api/research`, {
@@ -148,7 +180,7 @@ export class ResearchUploader {
               await send(current.slice(middle))
               return
             }
-            this.options.queue.release(current)
+            queue.release(current)
             return
           }
           if ([400, 413, 422].includes(status)) {
@@ -158,13 +190,13 @@ export class ResearchUploader {
               await send(current.slice(middle))
               return
             }
-            this.options.queue.reject(current, `http_${status}`)
+            queue.reject(current, `http_${status}`)
             this.options.warn({
               reason: "upload_rejected",
               records: 1,
               bytes: Buffer.byteLength(payload),
               status,
-              retryAt: this.options.queue.recoveryAt(this.now(), this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)!,
+              retryAt: queue.recoveryAt(this.now(), this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)!,
             })
             return
           }
@@ -173,26 +205,26 @@ export class ResearchUploader {
         const receipt = receiptSchema.parse(await response.json())
         if (receipt.received !== current.length || receipt.stored > receipt.received)
           throw new Error("Research upload acknowledgement is incomplete")
-        if (!this.closed) this.options.queue.acknowledge(current)
+        if (!this.closed) queue.acknowledge(current)
       }
       await send(records)
     } catch {
       if (this.closed) return
-      this.defer(records.length, Buffer.byteLength(body), status)
+      this.defer(queue, records.length, Buffer.byteLength(body), status)
     } finally {
       clearTimeout(timeout)
     }
   }
 
-  private defer(records: number, bytes: number, status?: number) {
-    const failures = this.options.queue.retry().failures + 1
+  private defer(queue: ResearchQueue, records: number, bytes: number, status?: number) {
+    const failures = queue.retry().failures + 1
     const cap = this.options.maxRetryMs ?? MAX_RETRY_MS
     const base = this.options.retryBaseMs ?? 1000
     const exponential = Math.min(cap, base * 2 ** Math.min(failures - 1, 20))
     const random = this.options.random ?? Math.random
     const delay = Math.ceil(exponential * (0.5 + random() * 0.5))
     const retryAt = this.now() + delay
-    this.options.queue.defer({ failures, nextAttempt: retryAt })
+    queue.defer({ failures, nextAttempt: retryAt })
     this.options.warn({
       reason: "upload_failed",
       records,

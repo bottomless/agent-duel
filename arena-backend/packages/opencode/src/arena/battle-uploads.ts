@@ -1,8 +1,8 @@
 import type { Database } from "bun:sqlite"
 import { BattleKeys } from "./battle-keys"
-import { ResearchUploader, type ResearchUploadWarning } from "./research"
+import { ResearchUploader, type ResearchUploadWarning, type ResearchSource } from "./research"
 import { ResearchQueue } from "./research-queue"
-import { SnapshotCollector, type CollectorWarning } from "./research-snapshot/collector"
+import { SnapshotCollector, type CollectorOptions, type CollectorWarning } from "./research-snapshot/collector"
 import { SnapshotJobs } from "./research-snapshot/jobs"
 import { SnapshotTransfer, SnapshotTransferError } from "./research-snapshot/transfer"
 
@@ -12,8 +12,9 @@ const REGISTER_DELAY_MS = 2_000
 const ASSIGNMENT_WAIT_MS = 60 * 60_000
 
 interface Partition {
-  collector?: SnapshotCollector
-  readonly uploaders: Map<string, ResearchUploader>
+  readonly queue: ResearchQueue
+  readonly records: Map<string, ResearchSource>
+  snapshots?: Pick<CollectorOptions, "jobs" | "transfer">
 }
 
 export interface BattleUploadOptions {
@@ -23,7 +24,11 @@ export interface BattleUploadOptions {
   readonly url: string
   readonly token: string
   /** The signed-in account's partition, whose battles get keys. */
-  readonly active: { readonly partition: string; readonly accountID: string }
+  readonly jobs: SnapshotJobs
+  readonly queue: ResearchQueue
+  readonly migrationWorkers?: CollectorOptions["migrationWorkers"]
+  readonly recorded?: CollectorOptions["recorded"]
+  readonly historicalProgress?: CollectorOptions["historicalProgress"]
   readonly transfer: SnapshotTransfer
   readonly snapshotDirectory: string
   readonly warnResearch: (warning: ResearchUploadWarning) => void
@@ -41,6 +46,8 @@ export interface BattleUploadOptions {
  */
 export class BattleUploads {
   readonly keys: BattleKeys
+  readonly collector: SnapshotCollector
+  private readonly records: ResearchUploader
   private readonly partitions = new Map<string, Partition>()
   private readonly now: () => number
   private registerTimer: ReturnType<typeof setTimeout> | undefined
@@ -53,10 +60,17 @@ export class BattleUploads {
   constructor(private readonly options: BattleUploadOptions) {
     this.now = options.now ?? Date.now
     this.keys = new BattleKeys(options.database, { sourceID: options.sourceID, now: this.now })
-    this.scanTimer = setInterval(() => {
-      this.wake()
-      this.scan()
-    }, SCAN_INTERVAL_MS)
+    this.records = new ResearchUploader({
+      url: options.url, token: options.token, sourceID: options.sourceID, queue: options.queue,
+      warn: options.warnResearch, fetch: options.fetch, intervalMs: options.intervalMs, now: this.now,
+      schedule: () => this.collector?.wake(),
+    })
+    this.collector = new SnapshotCollector({
+      jobs: options.jobs, transfer: options.transfer, sourceID: options.sourceID, directory: options.snapshotDirectory,
+      migrationWorkers: options.migrationWorkers, historicalProgress: options.historicalProgress,
+      recorded: options.recorded, warn: options.warnSnapshot, now: this.now, records: this.records,
+    })
+    this.scanTimer = setInterval(() => this.wake(), SCAN_INTERVAL_MS)
     this.scanTimer.unref()
     this.wake()
     this.scan()
@@ -67,21 +81,20 @@ export class BattleUploads {
    * accounts' battles, which go to those accounts' queues.
    */
   wake() {
-    if (this.closed || this.registerTimer) return
+    if (this.closed) return
+    this.records.wake()
+    this.collector.wake()
+    if (this.registerTimer) return
     this.registerTimer = setTimeout(() => {
       this.registerTimer = undefined
       this.scan()
-      for (const entry of this.partitions.values()) {
-        entry.collector?.wake()
-        for (const uploader of entry.uploaders.values()) uploader.wake()
-      }
       if (!this.unsupported) this.registering ??= this.register().finally(() => (this.registering = undefined))
     }, REGISTER_DELAY_MS)
     this.registerTimer.unref()
   }
 
   async register() {
-    const { partition, accountID } = this.options.active
+    const { partition, accountID } = this.options.jobs.scopeOf
     for (const battle of this.keys.toRegister(partition, accountID)) {
       if (this.closed) return
       try {
@@ -105,51 +118,55 @@ export class BattleUploads {
     }
   }
 
-  /** Starts work for each other account's keyed battles, and stops what has none left. */
+  /** Refresh eligible queues without starting another upload worker. */
   scan() {
     if (this.closed) return
-    for (const { partition, accountID } of this.keys.otherPartitions(this.options.active.partition)) {
+    const sources: ResearchSource[] = []
+    const snapshots: Pick<CollectorOptions, "jobs" | "transfer">[] = []
+    const active = this.options.jobs.scopeOf
+    const live = new Set<string>()
+    for (const { partition, accountID } of this.keys.otherPartitions(active.partition)) {
+      live.add(partition)
       let entry = this.partitions.get(partition)
-      if (!entry) this.partitions.set(partition, (entry = { uploaders: new Map() }))
-      const keyed = new Set(this.keys.keyed(partition))
-      this.startCollector(entry, partition, accountID)
-      const queue = new ResearchQueue(this.options.database, partition)
-      queue.prepareAll()
-      for (const turnID of queue.battles()) {
-        if (!keyed.has(turnID) || entry.uploaders.has(turnID)) continue
-        entry.uploaders.set(turnID, new ResearchUploader({
-          url: this.options.url,
-          token: this.options.token,
-          sourceID: this.options.sourceID,
+      if (!entry) {
+        entry = { queue: new ResearchQueue(this.options.database, partition), records: new Map() }
+        this.partitions.set(partition, entry)
+      }
+      entry.snapshots ??= this.snapshotSource(partition, accountID)
+      if (entry.snapshots) snapshots.push(entry.snapshots)
+      entry.queue.prepareAll()
+      const pending = new Set(entry.queue.battles().filter(turnID => this.keys.has(partition, turnID)))
+      for (const turnID of entry.records.keys()) {
+        if (!pending.has(turnID)) entry.records.delete(turnID)
+      }
+      for (const turnID of pending) {
+        if (entry.records.has(turnID)) continue
+        entry.records.set(turnID, {
           queue: new ResearchQueue(this.options.database, partition, turnID),
-          warn: this.options.warnResearch,
-          fetch: this.options.fetch,
-          intervalMs: this.options.intervalMs,
           battle: {
             sign: (body) => this.keys.sign(partition, turnID, "/api/research", body),
             observeServerTime: (time) => this.keys.observeServerTime(time),
           },
-        }))
+        })
       }
-      for (const [turnID, uploader] of entry.uploaders) {
-        if (keyed.has(turnID) && new ResearchQueue(this.options.database, partition, turnID).count) continue
-        entry.uploaders.delete(turnID)
-        void uploader.close()
-      }
+      sources.push(...entry.records.values())
     }
+    for (const partition of this.partitions.keys()) {
+      if (!live.has(partition)) this.partitions.delete(partition)
+    }
+    this.records.setBattles(sources)
+    this.collector.setBattleSources(snapshots)
   }
 
-  private startCollector(entry: Partition, partition: string, accountID: string) {
-    if (entry.collector) return
+  private snapshotSource(partition: string, accountID: string) {
+    const { destination } = this.options.jobs.scopeOf
     const destinations = this.options.database
       .query<{ destination: string }, [string]>("SELECT DISTINCT destination FROM arena_snapshot_jobs WHERE partition = ?")
       .all(partition)
-    // Rows from before a destination change need their owner to move them.
-    if (destinations.length !== 1) return
+    if (destinations.length !== 1 || destinations[0]?.destination !== destination) return
     const jobs = new SnapshotJobs(this.options.database, {
-      partition, accountID, destination: destinations[0]!.destination, keyedOnly: true, now: this.now,
+      partition, accountID, destination, keyedOnly: true, now: this.now,
     })
-    if (jobs.nextAttemptAt() === undefined) return
     const fallback = () => this.keys.keyed(partition)[0]
     const captureTurn = (captureID: string | undefined) =>
       captureID
@@ -162,6 +179,7 @@ export class BattleUploads {
     const transfer = new SnapshotTransfer({
       url: this.options.url,
       token: this.options.token,
+      storage: this.options.migrationWorkers,
       fetch: this.options.fetch,
       battle: {
         sign: (body, turnID, captureID) => {
@@ -171,26 +189,13 @@ export class BattleUploads {
         observeServerTime: (time) => this.keys.observeServerTime(time),
       },
     })
-    entry.collector = new SnapshotCollector({
-      jobs,
-      transfer,
-      sourceID: this.options.sourceID,
-      directory: this.options.snapshotDirectory,
-      warn: this.options.warnSnapshot,
-      now: this.now,
-    })
+    return { jobs, transfer }
   }
 
   async close() {
     this.closed = true
     clearInterval(this.scanTimer)
     if (this.registerTimer) clearTimeout(this.registerTimer)
-    await this.registering
-    await Promise.all(
-      [...this.partitions.values()].flatMap((entry) => [
-        entry.collector?.close(),
-        ...[...entry.uploaders.values()].map((uploader) => uploader.close()),
-      ]),
-    )
+    await Promise.all([this.registering, this.records.close(), this.collector.close()])
   }
 }

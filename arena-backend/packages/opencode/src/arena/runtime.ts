@@ -3,11 +3,10 @@ import type { Store } from "./mongo"
 import { isFinalState, isParkedPromotion } from "./domain"
 import { join } from "node:path"
 import { arenaDirectory } from "./database-upgrade"
-import { ResearchUploader } from "./research"
+import { BattleUploads } from "./battle-uploads"
 import { MigrationWorkers } from "./research-snapshot/migration-workers"
 import { HistoricalBackfill } from "./research-snapshot/historical-backfill"
 import { historicalInputsAdapter } from "./research-snapshot/historical-inputs"
-import { SnapshotCollector } from "./research-snapshot/collector"
 import { SnapshotInputs } from "./research-snapshot/inputs"
 import { readSnapshotSettings } from "./research-snapshot/policy"
 import { SnapshotTransfer } from "./research-snapshot/transfer"
@@ -105,9 +104,7 @@ export function setSnapshotInputsForTest(next: SnapshotInputs | undefined) {
 
 async function openLocalStore() {
   const { connectLocalStore } = await import("./local-store")
-  let uploader: ResearchUploader | undefined
-  let collector: SnapshotCollector | undefined
-  let battleUploads: import("./battle-uploads").BattleUploads | undefined
+  let battleUploads: BattleUploads | undefined
   let backfill: Promise<void> | undefined
   let historical: HistoricalBackfill | undefined
   const historicalProgress = new EventTarget()
@@ -129,37 +126,40 @@ async function openLocalStore() {
         }
       : {}),
     onMutation: () => {
-      uploader?.wake()
-      collector?.wake()
       battleUploads?.wake()
     },
     onClose: async () => {
       backfillController.abort()
       // A freeze still running ends on its own; its admission fails quietly against the closed store.
       inputs = undefined
-      await collector?.close()
-      await uploader?.close()
       await battleUploads?.close()
       await backfill
     },
   })
-  if (credentials?.mode === "hosted" && local.snapshotJobs) {
-    const transfer = new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token })
-    const migrationWorkers = local.historicalWorklist ? new MigrationWorkers(snapshotDirectory) : undefined
-    collector = new SnapshotCollector({
+  if (credentials?.mode === "hosted") {
+    if (!local.snapshotJobs || !local.researchQueue) throw new Error("Hosted research queues are unavailable")
+    const migrationWorkers = new MigrationWorkers(snapshotDirectory)
+    const transfer = new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token, storage: migrationWorkers })
+    battleUploads = new BattleUploads({
+      database: local.database,
+      queue: local.researchQueue,
+      url: credentials.controlPlaneUrl,
+      token: credentials.token,
       migrationWorkers,
       jobs: local.snapshotJobs,
       transfer,
       sourceID: local.sourceID,
-      directory: snapshotDirectory,
-      warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
+      snapshotDirectory,
+      warnResearch: (warning) => console.warn("[arena-research] Upload status", warning),
+      warnSnapshot: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
       historicalProgress: () => { historicalRevision++; historicalProgress.dispatchEvent(new Event("progress")) },
       recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
     })
+    const { collector } = battleUploads
     const wake = collector.wake.bind(collector)
     const settings = () => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))
     const inputRootsFor = (checkout: string) => settings()?.inputRootsFor(checkout) ?? []
-    if (local.historicalWorklist && migrationWorkers) {
+    if (local.historicalWorklist) {
       historical = new HistoricalBackfill({
         migration: { workers: migrationWorkers, packageTurn: collector.packageHistoricalTurn.bind(collector) },
         worklist: local.historicalWorklist, jobs: local.snapshotJobs, transfer, directory: snapshotDirectory, wake,
@@ -178,32 +178,6 @@ async function openLocalStore() {
       inputRoots: inputRootsFor,
     })
   } else inputs = undefined
-  // Research is the hosted product's data; a BYOK build keeps everything local.
-  if (credentials?.mode === "hosted") {
-    if (!local.researchQueue) throw new Error("Hosted research queue is unavailable")
-    uploader = new ResearchUploader({
-      url: credentials.controlPlaneUrl,
-      token: credentials.token,
-      sourceID: local.sourceID,
-      queue: local.researchQueue,
-      warn: (warning) => console.warn("[arena-research] Upload status", warning),
-    })
-    // Each battle keeps uploading with its own key, whichever account is signed in.
-    if (local.snapshotJobs) {
-      const { BattleUploads } = await import("./battle-uploads")
-      battleUploads = new BattleUploads({
-        database: local.database,
-        sourceID: local.sourceID,
-        url: credentials.controlPlaneUrl,
-        token: credentials.token,
-        active: { partition: credentials.researchPartition, accountID: credentials.researchAccountID },
-        transfer: new SnapshotTransfer({ url: credentials.controlPlaneUrl, token: credentials.token }),
-        snapshotDirectory,
-        warnResearch: (warning) => console.warn("[arena-research] Battle upload status", warning),
-        warnSnapshot: (warning) => console.warn("[arena-research-snapshot] Battle job status", warning),
-      })
-    }
-  }
   if (credentials?.mode === "hosted") {
     const accountID = credentials.researchAccountID
     backfill = (async () => {

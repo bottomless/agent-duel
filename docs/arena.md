@@ -167,14 +167,15 @@ a contestant. Its events carry `input-<n>/…`, never the path on the machine. `
 
 The desktop uploads a compressed file inventory before the starting archive. As each contestant
 finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
-inventory. The upload queue prioritizes ready Git captures and the `environment` record across
-battles, followed by observed reads and then other ignored inputs.
+inventory. One desktop worker schedules uploads across accounts. It rotates through due research batches
+and gives ready Git captures and the `environment` record priority over observed reads and other
+ignored inputs. A single cleanup pass checks staging files against jobs from every account.
 An ignored workspace file opened by the read tool also travels with that side's reads. The
 last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
 measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
 the cap falls back to the lower of the last estimate's share and the starting rate. A
-multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
-other accounts or control planes share one upload lock: a waiting engine renews a short lease with
+multipart upload yields after an acknowledged part for a due research batch or higher-priority
+capture. Engines sharing a desktop store use one upload lock: a waiting engine renews a short lease with
 its best due job's rank, and the holder steps aside for it between jobs (level or ahead) or after a
 part (ahead). A signed-out engine renews nothing, so its queued jobs block no one. A live base waits
 at most two minutes for its staged inputs to freeze, without polling; after that its inventory
@@ -207,7 +208,7 @@ The control plane holds each battle to one byte budget across all of its capture
 capture that does not fit with `battle_budget_exceeded`. The worker records that as the capture's
 skip; it never removes a stored capture to make room.
 
-The local queue belongs to the signed-in account and destination. When the control plane reports
+The desktop keeps each battle’s records in its original account and destination partition. When the control plane reports
 collection off, the desktop pauses each job, releases any open upload attempt, and checks again
 every five minutes. It does not cancel them: one bad deploy can report collection off, and a
 cancelled base is never collected again, not even by the backfill. Local expiry ends jobs whose
@@ -228,7 +229,9 @@ signed-in account. Each request
 carries a signed claim, and the daemon forwards it without a session. The control plane accepts
 it as the original account, on that battle's captures and records only. It refuses backfill,
 deletions and any record outside the battle, and those wait for the owner's session. A battle-key
-transfer sends its parts itself, because the daemon's detached upload needs a session. Keys last 14
+transfer sends its parts directly. It shares a storage lock with the daemon so a transfer that
+survived an account switch can finish its current part. The engine defers a capture the daemon
+is already sending. Keys last 14
 days. With nobody signed in the engine does not run, so the work waits for any sign-in.
 
 The desktop sends the bytes directly

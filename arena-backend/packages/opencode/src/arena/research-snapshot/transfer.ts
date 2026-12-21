@@ -133,6 +133,8 @@ export interface TransferOptions {
   readonly fetch?: (url: string, init: RequestInit) => Promise<Response>
   /** LocalStack origin for a loopback dev control plane; defaults to `RESEARCH_SNAPSHOT_S3_ENDPOINT`. */
   readonly uploadOrigin?: string
+  /** Direct PUTs share the storage slot with daemon transfers that survive an engine restart. */
+  readonly storage?: import("./migration-workers").MigrationWorkers
   readonly timeoutMs?: number
   /** The pacer's clock, for tests; defaults to `performance.now`. */
   readonly now?: () => number
@@ -492,7 +494,7 @@ export class SnapshotTransfer {
           const rate = input.background ? this.pacer.rate() : 0
           const started = performance.now()
           const signal = AbortSignal.any([AbortSignal.timeout(Math.min(2147483647, (this.options.timeoutMs ?? 120_000) + (rate ? Math.ceil(length / rate) : 0))), ...(input.signal ? [input.signal] : [])])
-          const response = await (this.options.fetch ?? fetch)(url, {
+          const put = () => (this.options.fetch ?? fetch)(url, {
             method: "PUT",
             redirect: "error",
             body: rate ? pacedBody(buffer, rate, signal) : buffer,
@@ -501,6 +503,8 @@ export class SnapshotTransfer {
             headers: { "Content-Length": String(length), "x-amz-checksum-sha256": checksumSHA256 },
             signal,
           } as RequestInit)
+          const response = this.options.storage ? await this.options.storage.exclusive(put, "storage") : await put()
+          if (!response) throw new SnapshotTransferError(0, "storage_busy", "Another desktop transfer is finishing a part")
           await response.body?.cancel()
           const etag = response.headers.get("etag")
           const echoed = response.headers.get("x-amz-checksum-sha256")
