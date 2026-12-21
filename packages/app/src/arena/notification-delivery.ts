@@ -3,7 +3,7 @@ import type { DesktopSettings } from "@/desktop/settings/desktop-settings";
 
 type NotificationPreferences = Pick<
   DesktopSettings["notifications"],
-  "agentFinished" | "battleReady"
+  "agentFinished" | "battleReady" | "needsInput"
 >;
 
 interface NotificationPayload {
@@ -22,15 +22,22 @@ interface NotificationDeliveryInput {
   serverId: string;
 }
 
+function preferenceFor(
+  kind: ArenaNotification["kind"],
+  preferences: NotificationPreferences,
+): boolean {
+  if (kind === "agent_finished") return preferences.agentFinished;
+  if (kind === "needs_input") return preferences.needsInput;
+  return preferences.battleReady;
+}
+
 export async function deliverArenaNotification(
   { notification, serverId }: NotificationDeliveryInput,
   ports: NotificationDeliveryPorts,
 ): Promise<"delivered" | "suppressed" | "undelivered"> {
   if (ports.loadPreferences && notification.kind !== "agent_error") {
     const preferences = await ports.loadPreferences();
-    const enabled =
-      notification.kind === "agent_finished" ? preferences.agentFinished : preferences.battleReady;
-    if (!enabled) return "suppressed";
+    if (!preferenceFor(notification.kind, preferences)) return "suppressed";
   }
   const sent = await ports.send({
     title: notification.title,

@@ -100,6 +100,21 @@ describe("battle completion notifications", () => {
       "Battle ready",
     ]);
   });
+  it("announces a side starting to wait on a question or permission, once per cycle", () => {
+    const running = activity();
+    const waitingB = {
+      ...running,
+      runs: running.runs.map((run) => (run.side === "b" ? { ...run, needsInput: true } : run)),
+    };
+    const notifications = completionNotifications(running, waitingB);
+    expect(notifications.map((event) => event.title)).toEqual(["Agent B needs your input"]);
+    // Already waiting: no repeat while nothing else changes.
+    expect(completionNotifications(waitingB, waitingB)).toEqual([]);
+    // Answered, then asked again in the same cycle: the ledger already has the id, so no repeat —
+    // the activity schema has no per-question id to tell two separate waits apart.
+    const sent = new Set(notifications.map((event) => event.id));
+    expect(completionNotifications(running, waitingB, sent)).toEqual([]);
+  });
   it("recognizes another completion after a follow-up reuses run IDs", () => {
     const old = ready(activity());
     const resumed = {
