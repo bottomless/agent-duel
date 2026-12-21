@@ -135,6 +135,8 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
     const tools = new Map<string, Map<string, ContentPart>>()
     const allocations = new Map<string, Map<string, number>>()
     const toolTimes = new Map<string, number>()
+    // The message info last sent for each message in a running step, so a tool's end sends it again only when it changed.
+    const sentInfo = new Map<string, string>()
     // Every message the inbox delivered to a session since its execution started. A turn's own
     // prompt is not always the last: a background shell or subagent result, a changed-instructions
     // notice or a steer can arrive mid-turn, and the turn's rating belongs to the prompt.
@@ -148,13 +150,14 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
       reasoning.delete(key)
       tools.delete(key)
       allocations.delete(key)
+      sentInfo.delete(key)
       for (const id of [...toolTimes.keys()]) if (id.startsWith(`${key}\u0000`)) toolTimes.delete(id)
     }
 
     const deleteSession = (session: string) => {
       const prefix = `${session}\u0000`
       const keys = new Set<string>()
-      for (const source of [text, reasoning, tools, allocations])
+      for (const source of [text, reasoning, tools, allocations, sentInfo])
         for (const key of source.keys()) if (key.startsWith(prefix)) keys.add(key)
       for (const key of keys) deleteMessage(session, key.slice(session.length + 1))
       contexts.delete(session)
@@ -213,6 +216,8 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
       const entry = entries[0]
       if (!entry) return
       emit(event, "message.updated", { info: entry.info }, context)
+      const key = keyFor(context.id, message.id)
+      if (event.type === "session.step.started" || sentInfo.has(key)) sentInfo.set(key, JSON.stringify(entry.info))
       for (const part of entry.parts) emit(event, "message.part.updated", { part }, context)
     }
 
@@ -419,8 +424,15 @@ const layer: Layer.Layer<Service, never, Bus.Service | CoreSession.Service> = La
               // Only this call's part changed. Every other part has its own live events, and the
               // step's end republishes the whole message once; republishing it here sent the
               // step's every part, images included, through every open stream per completion.
+              // The message goes again only when it changed, since each unchanged copy was archived as a new event.
               const entry = project([fresh], context.id as Session.ID)[0]
-              if (entry) emit(event, "message.updated", { info: entry.info }, context)
+              if (entry) {
+                const info = JSON.stringify(entry.info)
+                if (info !== sentInfo.get(messageKey)) {
+                  sentInfo.set(messageKey, info)
+                  emit(event, "message.updated", { info: entry.info }, context)
+                }
+              }
               const projected = entry?.parts.find(
                 (candidate): candidate is SessionV1.ToolPart => candidate.type === "tool" && candidate.callID === idKey,
               )
