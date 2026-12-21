@@ -351,7 +351,8 @@ async function dispatchStorage(
         }
         return response.json();
       },
-      () => Boolean(resolveArenaRuntimeCredentials(token)),
+      // A session the control plane refused keeps its token, but the engine can no longer send.
+      () => Boolean(resolveArenaRuntimeCredentials(token)) && !isArenaSessionRejected(),
     );
     if (!res.destroyed) res.json(parts);
   } catch (error) {

@@ -23,6 +23,7 @@ import {
   installArenaCredentials,
   isArenaSessionRejected,
   issueArenaLaunchCredentials,
+  rejectArenaSession,
   replaceArenaCredentialsToken,
   setArenaSessionVerifier,
   type ArenaSessionVerdict,
@@ -75,10 +76,12 @@ function issueRuntimeCapability(): HostedArenaCredentials {
 }
 
 describe("Arena runtime proxy", () => {
-  it.each(["advertised", "unexpected", "fast-clock-outage", "suspended-clock"])(
+  it.each(["advertised", "unexpected", "fast-clock-outage", "suspended-clock", "revoked-session"])(
     "finishes after switching accounts despite storage and renewal failures (%s)",
     async (scenario) => {
       const fast = scenario === "fast-clock-outage";
+      // The control plane revokes A's session while its token stays installed, as after a remote sign-out.
+      const revoked = scenario === "revoked-session";
       const sleep = scenario === "suspended-clock";
       const sleepMs = 15 * 60_000;
       const knownExpiry = scenario === "advertised";
@@ -126,9 +129,12 @@ describe("Arena runtime proxy", () => {
         storage.push(part);
         if (storage.length === 1) {
           if (!fast) clock.mockReturnValue(started + (sleep ? sleepMs : 120_000));
-          clearArenaCredentials();
-          login("b");
-          next = issueRuntimeCapability();
+          if (revoked) rejectArenaSession("fixture-a");
+          else {
+            clearArenaCredentials();
+            login("b");
+            next = issueRuntimeCapability();
+          }
         }
         return new Response(null, { headers: { etag: "stored-" + storage.length } });
       }
@@ -260,7 +266,7 @@ describe("Arena runtime proxy", () => {
         expect(stalePuts).toBe(knownExpiry ? 0 : 1);
         expect(renewedPuts).toBe(fast ? 6 : 3);
         expect((await send(owner, "/snapshot-storage-transfer", plan)).status).toBe(401);
-        expect((await send(next, "/snapshot-storage-transfer", plan)).ok).toBe(false);
+        if (!revoked) expect((await send(next, "/snapshot-storage-transfer", plan)).ok).toBe(false);
       } finally {
         clock.mockRestore();
         await new Promise<void>((resolve) => daemon.close(() => resolve()));
