@@ -14979,6 +14979,8 @@ export const layer: Layer.Layer<
           if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
           return yield* finishDiscard(store, turn, chat)
         }
+        // Before the archives below, which would upload under this account.
+        if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
         if (isStoppingBattle(turn)) {
           // Interrupt recovery before taking its lock, otherwise Discard waits behind the same Git work.
           yield* cancelStopWatchdog(turn._id)

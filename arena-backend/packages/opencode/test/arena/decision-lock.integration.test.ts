@@ -1055,6 +1055,9 @@ for (const inFlight of [false, true]) {
     {
       using other = signInAs("other-account")
       await b.reopen()
+      // A transcript archive written now would be uploaded under this account.
+      const [run] = await b.store.runsForTurn(b.id)
+      await b.store.sessionArchives.deleteOne({ runID: run._id })
       // An open ballot has no saved choice to retry, so only a pending one offers that.
       const actions: ReadonlyArray<readonly [string, object]> = [
         ["vote", { vote: "b" }],
@@ -1073,6 +1076,7 @@ for (const inFlight of [false, true]) {
       }
       expect(await refusal(await b.archive())).toEqual(refused)
       expect(other.requests).toEqual([])
+      expect(await b.store.sessionArchive(run._id)).toBeNull()
       expect(decision(await b.store.turn(b.id))).toEqual(before)
     }
     await b.reopen()
