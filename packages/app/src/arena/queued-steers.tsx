@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { Text, View } from "react-native";
-import { Clock, X } from "lucide-react-native";
+import { Clock, Pencil, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
@@ -32,16 +32,21 @@ export function ArenaQueuedSteers({
   run,
   serverId,
   agentId,
+  onEdit,
 }: {
   run: ArenaRun;
   serverId: string;
   agentId: string;
+  /** Takes a queued steer out of the queue so its text and attachments can return to the composer. */
+  onEdit: (message: QueuedArenaSteer) => void;
 }) {
   const { t } = useTranslation();
   const queued = useMemo(() => arenaQueuedSteering(run), [run]);
   const mutation = useArenaTurnMutation(serverId, agentId);
   const pending = useArenaTurnPending(serverId, agentId);
   const latestId = queued.at(-1)?.id;
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editFailedId, setEditFailedId] = useState<string | null>(null);
   // Delivery can beat a delete or Send now by a moment. The steer then moves into the thread on the
   // next snapshot, which is what the user wanted, so it is not reported as a failure.
   const failed = mutation.isError && !isSteerDelivered(mutation.error);
@@ -68,6 +73,21 @@ export function ArenaQueuedSteers({
     },
     [mutation, run.id],
   );
+  const edit = useCallback(
+    (message: QueuedArenaSteer) => {
+      setEditFailedId(null);
+      setEditingId(message.id);
+      mutation.mutate(
+        { kind: "discard_steer", runId: run.id, messageIds: [message.id] },
+        {
+          onSuccess: () => onEdit(message),
+          onError: () => setEditFailedId(message.id),
+          onSettled: () => setEditingId((current) => (current === message.id ? null : current)),
+        },
+      );
+    },
+    [mutation, onEdit, run.id],
+  );
   if (queued.length === 0) return null;
   return (
     <View style={styles.queue} testID={`arena-steering-queue-${run.side}`}>
@@ -76,8 +96,10 @@ export function ArenaQueuedSteers({
           key={message.id}
           message={message}
           deleting={deletingIds.includes(message.id)}
+          editing={editingId === message.id}
           disabled={pending}
           onDelete={discard}
+          onEdit={edit}
         />
       ))}
       <View style={styles.status}>
@@ -113,6 +135,11 @@ export function ArenaQueuedSteers({
           {t("arena.deleteQueuedFailed")}
         </Text>
       ) : null}
+      {editFailedId ? (
+        <Text style={styles.error} role="alert">
+          {t("arena.editQueuedFailed")}
+        </Text>
+      ) : null}
     </View>
   );
 }
@@ -120,20 +147,35 @@ export function ArenaQueuedSteers({
 function QueuedSteer({
   message,
   deleting,
+  editing,
   disabled,
   onDelete,
+  onEdit,
 }: {
   message: QueuedArenaSteer;
   deleting: boolean;
+  editing: boolean;
   disabled: boolean;
   onDelete: (messageId: string) => void;
+  onEdit: (message: QueuedArenaSteer) => void;
 }) {
   const { t } = useTranslation();
   const handleDelete = useCallback(() => onDelete(message.id), [message.id, onDelete]);
+  const handleEdit = useCallback(() => onEdit(message), [message, onEdit]);
   const attached = arenaQueuedSteerAttachments(message);
   // Always visible: a delete that appears only on hover reads as no delete at all.
   return (
     <View style={styles.entry} testID="arena-queued-steer">
+      <Button
+        size="sm"
+        variant="ghost"
+        leftIcon={Pencil}
+        accessibilityLabel={t("arena.editQueued")}
+        onPress={handleEdit}
+        disabled={disabled}
+        loading={editing}
+        testID="arena-queued-steer-edit"
+      />
       <Button
         size="sm"
         variant="ghost"

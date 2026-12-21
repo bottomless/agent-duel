@@ -10,6 +10,8 @@ import { applyArenaChanges } from "@getpaseo/protocol/arena/stream";
 
 vi.stubGlobal("React", React);
 
+const noop = () => {};
+
 // Each pane's text rows, counted per run: a pane that renders again draws its answer again.
 const textRenders = vi.hoisted(() => new Map<string, number>());
 // Each pane's own renders, counted per run: a pane draws the follow provider around its thread
@@ -229,6 +231,7 @@ describe("a finished pane while the other side streams", () => {
         workspaceId="workspace"
         agentId="agent"
         snapshot={snapshot}
+        onEditQueuedSteer={noop}
       />,
       { wrapper: TestQueryProvider },
     );
@@ -249,6 +252,7 @@ describe("a finished pane while the other side streams", () => {
           workspaceId="workspace"
           agentId="agent"
           snapshot={snapshot}
+          onEditQueuedSteer={noop}
         />,
       );
     }

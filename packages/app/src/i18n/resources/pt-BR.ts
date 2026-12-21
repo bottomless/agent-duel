@@ -205,6 +205,12 @@ export const ptBR: TranslationResources = {
       "Não foi possível enviar agora. Sua mensagem continua na fila. Tente novamente ou espere o trabalho atual terminar.",
     deleteQueuedFailed: "Não foi possível excluir a mensagem na fila. Tente novamente.",
     deleteQueued: "Excluir mensagem na fila",
+    editQueuedFailed: "Não foi possível editar a mensagem na fila. Tente novamente.",
+    editQueued: "Editar mensagem na fila",
+    editQueuedDroppedFiles_one:
+      "O arquivo anexado não está no compositor. Anexe-o novamente se ainda quiser enviá-lo.",
+    editQueuedDroppedFiles_other:
+      "Os arquivos anexados não estão no compositor. Anexe-os novamente se ainda quiser enviá-los.",
     checkout: "Sua cópia de trabalho",
     branch: "Branch",
     worktree: "Árvore de trabalho",

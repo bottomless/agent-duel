@@ -1,11 +1,27 @@
 import { i18n } from "@/i18n/i18next";
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
+import type { UserComposerAttachment } from "@/attachments/types";
 import { arenaUserMessageContent, type ArenaUserMessageContent } from "./prompt-images";
 import { arenaRunningTool } from "./run-liveness";
 import { arenaThreadMessages } from "./run-thread-selection";
 
 export interface QueuedArenaSteer extends ArenaUserMessageContent {
   id: string;
+}
+
+/**
+ * A restored steer's images carry the metadata a composer attachment needs; its files and text
+ * attachments only carry a label the engine tagged them with, with nothing left to resend, so
+ * editing drops them rather than attaching an empty placeholder.
+ */
+export function queuedArenaSteerDraftAttachments(message: QueuedArenaSteer): {
+  attachments: UserComposerAttachment[];
+  droppedCount: number;
+} {
+  return {
+    attachments: message.images.map((metadata) => ({ kind: "image" as const, metadata })),
+    droppedCount: message.attachments.length,
+  };
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

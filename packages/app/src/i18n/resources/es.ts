@@ -205,6 +205,12 @@ export const es: TranslationResources = {
       "No se pudo enviar ahora. Tu mensaje sigue en cola. Reintenta o espera a que termine el trabajo actual.",
     deleteQueuedFailed: "No se pudo eliminar el mensaje en cola. Reintenta.",
     deleteQueued: "Eliminar mensaje en cola",
+    editQueuedFailed: "No se pudo editar el mensaje en cola. Reintenta.",
+    editQueued: "Editar mensaje en cola",
+    editQueuedDroppedFiles_one:
+      "El archivo adjunto no está en el editor. Adjúntalo de nuevo si aún quieres enviarlo.",
+    editQueuedDroppedFiles_other:
+      "Los archivos adjuntos no están en el editor. Adjúntalos de nuevo si aún quieres enviarlos.",
     checkout: "Tu copia de trabajo",
     branch: "Rama",
     worktree: "Árbol de trabajo",

@@ -59,6 +59,8 @@ import { Button } from "@/components/ui/button";
 import { useContainerWidth } from "@/hooks/use-container-width";
 import { Alert } from "@/components/ui/alert";
 import { ArenaQueuedSteers } from "./queued-steers";
+import { useArenaReplyTargetStore } from "./reply-target-store";
+import type { QueuedArenaSteer } from "./steering";
 import { ArenaTransitionRow, arenaTransitionRowVisible } from "./transition-row";
 import { ArenaTransitionTimeline } from "./transition-timeline";
 import { arenaResolutionStatus, arenaSetupStatus } from "./transition-progress";
@@ -337,6 +339,7 @@ const BattlePane = memo(function BattlePane({
   inlineHeader,
   jumpRef,
   showWorkingIn,
+  onEditQueuedSteer,
 }: {
   serverId: string;
   workspaceId: string;
@@ -345,6 +348,8 @@ const BattlePane = memo(function BattlePane({
   turnId: string;
   side: ArenaSide;
   run: ArenaRun | undefined;
+  /** Takes a queued steer out of its side's queue so its text and attachments can return to the composer. */
+  onEditQueuedSteer: (message: QueuedArenaSteer) => void;
   /** The thread opens with the side's folder until the vote, which removes or moves it. */
   showWorkingIn: boolean;
   /** Stacked panes head themselves; side by side, the sticky row above both heads them. */
@@ -586,12 +591,27 @@ const BattlePane = memo(function BattlePane({
   // conversation it inherited. `startedAt` is written with the prompt boundary, so it means
   // dispatched rather than merely existing.
   const dispatched = run?.startedAt ? run : undefined;
+  const selectReplyTarget = useArenaReplyTargetStore((state) => state.select);
+  const handleEditQueuedSteer = useCallback(
+    (message: QueuedArenaSteer) => {
+      // The restored draft must go back to the side it came from, not wherever the shared
+      // composer's reply target last pointed.
+      selectReplyTarget(turnId, side);
+      onEditQueuedSteer(message);
+    },
+    [onEditQueuedSteer, selectReplyTarget, side, turnId],
+  );
   const queuedSteers = useMemo(
     () =>
       dispatched ? (
-        <ArenaQueuedSteers run={dispatched} serverId={serverId} agentId={agentId} />
+        <ArenaQueuedSteers
+          run={dispatched}
+          serverId={serverId}
+          agentId={agentId}
+          onEdit={handleEditQueuedSteer}
+        />
       ) : null,
-    [dispatched, serverId, agentId],
+    [dispatched, serverId, agentId, handleEditQueuedSteer],
   );
   const worktree = dispatched?.worktree;
   const workingIn = useMemo(
@@ -752,6 +772,7 @@ function BattlePanes({
   paneView,
   onPaneViewChange,
   onHeadersHeight,
+  onEditQueuedSteer,
 }: {
   serverId: string;
   workspaceId: string;
@@ -763,6 +784,8 @@ function BattlePanes({
   maxHeight: number;
   respondingA: RespondingIds;
   respondingB: RespondingIds;
+  /** Takes a queued steer out of its side's queue so its text and attachments can return to the composer. */
+  onEditQueuedSteer: (message: QueuedArenaSteer) => void;
   onQuestionResponse: (
     run: ArenaRun,
     question: ArenaPendingQuestion,
@@ -908,6 +931,7 @@ function BattlePanes({
           paneView={paneView}
           onPaneViewChange={onPaneViewChange}
           showWorkingIn={!turn?.resolution}
+          onEditQueuedSteer={onEditQueuedSteer}
         />
         <BattlePane
           serverId={serverId}
@@ -930,6 +954,7 @@ function BattlePanes({
           inlineHeader={stacked}
           jumpRef={jumpRefB}
           showWorkingIn={!turn?.resolution}
+          onEditQueuedSteer={onEditQueuedSteer}
         />
       </View>
     </>
@@ -993,6 +1018,7 @@ export function ArenaBattleView({
   snapshot,
   startingPrompt,
   ruled = false,
+  onEditQueuedSteer,
 }: {
   serverId: string;
   workspaceId: string;
@@ -1002,6 +1028,8 @@ export function ArenaBattleView({
   startingPrompt?: StartingArenaBattle;
   /** The chat has turns above, so the battle starts a new one under a rule, as the chat's do. */
   ruled?: boolean;
+  /** Takes a queued steer out of its side's queue so its text and attachments can return to the composer. */
+  onEditQueuedSteer: (message: QueuedArenaSteer) => void;
 }) {
   const { t } = useTranslation();
   // Only the battle this view owns. A ready chat still carries the last resolved turn; while
@@ -1125,6 +1153,7 @@ export function ArenaBattleView({
             paneView={paneView}
             onPaneViewChange={setPaneView}
             onHeadersHeight={setPaneHeadersHeight}
+            onEditQueuedSteer={onEditQueuedSteer}
           />
           {snapshot.chat.blockedReason ? (
             <View style={styles.rootSection}>

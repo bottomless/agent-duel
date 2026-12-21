@@ -6,6 +6,7 @@ import {
   arenaQueuedSteering,
   arenaSendNowHint,
   arenaToolOutput,
+  queuedArenaSteerDraftAttachments,
 } from "./steering";
 
 function running(): ArenaRun {
@@ -166,5 +167,33 @@ describe("queued Arena steering", () => {
   it("prefers final output over running tool output", () => {
     expect(arenaToolOutput({ output: "done", metadata: { output: "working" } })).toBe("done");
     expect(arenaToolOutput({ status: "running", metadata: { output: "working" } })).toBe("working");
+  });
+
+  it("restores a queued steer's images to the composer and drops files it has no bytes for", () => {
+    const run = running();
+    run.messages?.push({ id: "image-only", role: "user" }, { id: "with-file", role: "user" });
+    run.queuedMessageIDs = ["steer", "image-only", "with-file"];
+    run.parts = {
+      ...run.parts,
+      "image-only": [{ type: "file", mime: "image/png", url: "data:image/png;base64,AAAA" }],
+      "with-file": [
+        { type: "text", text: "Use this config." },
+        {
+          type: "text",
+          text: "SECRET_FILE_CONTENTS",
+          metadata: { arenaAttachment: { label: "notes.md", kind: "file" } },
+        },
+      ],
+    };
+    const [steer, imageOnly, withFile] = arenaQueuedSteering(run);
+    expect(queuedArenaSteerDraftAttachments(steer!)).toEqual({ attachments: [], droppedCount: 0 });
+    expect(queuedArenaSteerDraftAttachments(imageOnly!)).toEqual({
+      attachments: [{ kind: "image", metadata: imageOnly!.images[0] }],
+      droppedCount: 0,
+    });
+    expect(queuedArenaSteerDraftAttachments(withFile!)).toEqual({
+      attachments: [],
+      droppedCount: 1,
+    });
   });
 });

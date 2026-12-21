@@ -196,6 +196,12 @@ export const en = {
       "Couldn’t send it now. Your message is still queued. Try again, or wait for the current work to finish.",
     deleteQueuedFailed: "Couldn’t delete the queued message. Try again.",
     deleteQueued: "Delete queued message",
+    editQueuedFailed: "Couldn’t edit the queued message. Try again.",
+    editQueued: "Edit queued message",
+    editQueuedDroppedFiles_one:
+      "The attached file isn’t in the composer. Attach it again if you still want it sent.",
+    editQueuedDroppedFiles_other:
+      "The attached files aren’t in the composer. Attach them again if you still want them sent.",
     checkout: "Your checkout",
     branch: "Branch",
     worktree: "Worktree",

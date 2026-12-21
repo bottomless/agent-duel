@@ -201,6 +201,12 @@ export const ja: TranslationResources = {
       "今すぐ送信できませんでした。メッセージは待機中です。再試行するか、現在の作業が終わるまでお待ちください。",
     deleteQueuedFailed: "待機中のメッセージを削除できませんでした。再試行してください。",
     deleteQueued: "待機中のメッセージを削除",
+    editQueuedFailed: "待機中のメッセージを編集できませんでした。再試行してください。",
+    editQueued: "待機中のメッセージを編集",
+    editQueuedDroppedFiles_one:
+      "添付ファイルは入力欄に戻っていません。送信したい場合は再度添付してください。",
+    editQueuedDroppedFiles_other:
+      "添付ファイルは入力欄に戻っていません。送信したい場合は再度添付してください。",
     checkout: "作業用チェックアウト",
     branch: "ブランチ",
     worktree: "ワークツリー",

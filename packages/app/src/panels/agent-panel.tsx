@@ -138,6 +138,7 @@ import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
 import { ArenaQueuedBattleView } from "@/arena/battle-view";
 import { ArenaLiveBattle } from "@/arena/live-battle";
+import { queuedArenaSteerDraftAttachments, type QueuedArenaSteer } from "@/arena/steering";
 import {
   activeTrunkConflicts,
   arenaParkedPromotion,
@@ -1444,6 +1445,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           revealInitialHistory={hasCachedHistory || showHistorySyncError}
           hasActiveComposer={hasActiveComposer}
           toast={toastApi}
+          agentInputDraft={agentInputDraft}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
         />
       </RenderProfile>
@@ -1796,6 +1798,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   revealInitialHistory,
   hasActiveComposer,
   toast,
+  agentInputDraft,
   onOpenWorkspaceFile,
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
@@ -1812,6 +1815,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   revealInitialHistory: boolean;
   hasActiveComposer: boolean;
   toast: ReturnType<typeof useToastHost>["api"];
+  agentInputDraft: AgentInputDraft;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1869,6 +1873,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       isInitialHistoryLoading={isInitialHistoryLoading}
       revealInitialHistory={revealInitialHistory}
       toast={toast}
+      agentInputDraft={agentInputDraft}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
   );
@@ -1893,6 +1898,7 @@ function ArenaAgentStream({
   isInitialHistoryLoading,
   revealInitialHistory,
   toast,
+  agentInputDraft,
   onOpenWorkspaceFile,
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
@@ -1909,8 +1915,23 @@ function ArenaAgentStream({
   isInitialHistoryLoading: boolean;
   revealInitialHistory: boolean;
   toast: ReturnType<typeof useToastHost>["api"];
+  agentInputDraft: AgentInputDraft;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
+  const { t } = useTranslation();
+  const handleEditQueuedSteer = useCallback(
+    (message: QueuedArenaSteer) => {
+      agentInputDraft.replaceText(message.text);
+      const { attachments, droppedCount } = queuedArenaSteerDraftAttachments(message);
+      agentInputDraft.setAttachments(attachments);
+      if (droppedCount > 0) {
+        toast.show(t("arena.editQueuedDroppedFiles", { count: droppedCount }), {
+          variant: "info",
+        });
+      }
+    },
+    [agentInputDraft, t, toast],
+  );
   const streamItemsRaw = useAgentStreamTail(serverId, agentId);
   const pendingMessageSubmissions = useSessionStore(
     useShallow((state) =>
@@ -2117,6 +2138,7 @@ function ArenaAgentStream({
         agentId={agent.id}
         {...(startingBattle ? { startingPrompt: startingBattle } : {})}
         ruled={chatHasRows && !forkBoundaryEndsChat}
+        onEditQueuedSteer={handleEditQueuedSteer}
       />
     );
   }, [
@@ -2125,6 +2147,7 @@ function ArenaAgentStream({
     arenaLoaded,
     chatHasRows,
     forkBoundaryEndsChat,
+    handleEditQueuedSteer,
     serverId,
     startingBattle,
     workspaceId,

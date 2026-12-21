@@ -208,6 +208,12 @@ export const fr: TranslationResources = {
       "Impossible d’envoyer maintenant. Votre message est toujours en attente. Réessayez ou attendez la fin du travail en cours.",
     deleteQueuedFailed: "Impossible de supprimer le message en attente. Réessayez.",
     deleteQueued: "Supprimer le message en attente",
+    editQueuedFailed: "Impossible de modifier le message en attente. Réessayez.",
+    editQueued: "Modifier le message en attente",
+    editQueuedDroppedFiles_one:
+      "Le fichier joint n’est pas dans le compositeur. Joignez-le à nouveau si vous voulez toujours l’envoyer.",
+    editQueuedDroppedFiles_other:
+      "Les fichiers joints ne sont pas dans le compositeur. Joignez-les à nouveau si vous voulez toujours les envoyer.",
     checkout: "Votre copie de travail",
     branch: "Branche",
     worktree: "Arbre de travail",

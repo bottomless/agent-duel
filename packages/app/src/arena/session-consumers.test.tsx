@@ -10,6 +10,8 @@ import { applyArenaChanges } from "@getpaseo/protocol/arena/stream";
 
 vi.stubGlobal("React", React);
 
+const noop = () => {};
+
 const battleViews = vi.hoisted(() => [] as ArenaSnapshot[]);
 // The stream the loopback check reads its refusal and answer time from, driven by the test.
 const subscription = vi.hoisted(() => {
@@ -198,7 +200,15 @@ function ChatHost() {
   const loaded = useArenaSessionControl(SERVER, AGENT).data !== undefined;
   const live = useMemo(
     () =>
-      loaded ? <ArenaLiveBattle serverId={SERVER} workspaceId="ws" agentId={AGENT} ruled /> : null,
+      loaded ? (
+        <ArenaLiveBattle
+          serverId={SERVER}
+          workspaceId="ws"
+          agentId={AGENT}
+          ruled
+          onEditQueuedSteer={noop}
+        />
+      ) : null,
     [loaded],
   );
   return <StreamProbe live={live} />;

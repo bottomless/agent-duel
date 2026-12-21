@@ -8,6 +8,8 @@ import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schem
 // Uneven heights, so a position kept by counting rows rather than by what is drawn would drift.
 const heights = vi.hoisted(() => [24, 37, 50, 63, 76].map((height) => ({ height })));
 
+const noop = () => {};
+
 vi.mock("./assistant-message", () => ({
   ArenaAssistantMessage: ({ text }: { text: string }) => (
     <div data-step={text} style={heights[Number(text.split(" ")[1]) % heights.length]}>
@@ -198,7 +200,13 @@ function battle(runB: ArenaRun): ArenaSnapshot {
 function draw(runB: ArenaRun) {
   root.render(
     <QueryClientProvider client={client}>
-      <ArenaBattleView serverId="s" workspaceId="w" agentId="agent" snapshot={battle(runB)} />
+      <ArenaBattleView
+        serverId="s"
+        workspaceId="w"
+        agentId="agent"
+        snapshot={battle(runB)}
+        onEditQueuedSteer={noop}
+      />
     </QueryClientProvider>,
   );
 }
