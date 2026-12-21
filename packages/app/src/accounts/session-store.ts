@@ -17,11 +17,21 @@ interface AccountSessionState {
   expired: boolean;
   /** Bumped to make the account gate recheck the stored session with the control plane. */
   checkRequest: number;
+  /** In-memory result of the last requested check, including the current document versions. */
+  checkStatus: "idle" | "checking" | "failed" | "current";
+  /**
+   * Terms accepted from the terms screen since launch. A send the terms refused records it, so it
+   * can go out again once the user accepts. Not persisted.
+   */
+  termsAcceptances: number;
+  /** Bumped on every sign-in, sign-out and expiry, so a mark from one session is not read in another. */
+  sessionChanges: number;
   setSession: (session: AccountSession) => void;
   updateUser: (user: AccountUser) => void;
   clearSession: () => void;
   expireSession: () => void;
   requestCheck: () => void;
+  noteTermsAccepted: () => void;
 }
 
 const accountSessionStorage = {
@@ -70,12 +80,35 @@ export const useAccountSessionStore = create<AccountSessionState>()(
       session: null,
       expired: false,
       checkRequest: 0,
-      setSession: (session) => set({ session, expired: false }),
+      checkStatus: "idle",
+      termsAcceptances: 0,
+      sessionChanges: 0,
+      setSession: (session) =>
+        set((state) => ({
+          session,
+          expired: false,
+          checkStatus: "idle",
+          sessionChanges: state.sessionChanges + 1,
+        })),
       updateUser: (user) =>
         set((state) => (state.session ? { session: { ...state.session, user } } : state)),
-      clearSession: () => set({ session: null, expired: false }),
-      expireSession: () => set({ session: null, expired: true }),
-      requestCheck: () => set((state) => ({ checkRequest: state.checkRequest + 1 })),
+      clearSession: () =>
+        set((state) => ({
+          session: null,
+          checkStatus: "idle",
+          expired: false,
+          sessionChanges: state.sessionChanges + 1,
+        })),
+      expireSession: () =>
+        set((state) => ({
+          session: null,
+          checkStatus: "idle",
+          expired: true,
+          sessionChanges: state.sessionChanges + 1,
+        })),
+      requestCheck: () =>
+        set((state) => ({ checkRequest: state.checkRequest + 1, checkStatus: "checking" })),
+      noteTermsAccepted: () => set((state) => ({ termsAcceptances: state.termsAcceptances + 1 })),
     }),
     {
       name: "agent-duel-account-session",

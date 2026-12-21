@@ -114,6 +114,11 @@ export const ptBR: TranslationResources = {
     promptUnavailable: "O prompt desta batalha não está mais disponível.",
     promptAttachments: "Este prompt tinha anexos. Envie-o novamente pelo compositor com eles.",
     couldntStart: "Não foi possível iniciar a batalha",
+    checkingTerms: "Verificando os termos atualizados...",
+    termsAutoSend:
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente. Enviaremos sua mensagem assim que você os aceitar.",
+    termsManualSend:
+      "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente, aceite os termos e envie sua mensagem.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
@@ -719,6 +724,8 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       error: "Erro",
+      termsAcceptanceFailed:
+        "Não foi possível salvar seu aceite. Verifique sua conexão e tente novamente.",
       firstSendDiskFull: "Sua mensagem está salva. Libere espaço em disco e envie-a novamente.",
       firstSendRetry: "Sua mensagem está salva. Resolva o erro acima e envie-a novamente.",
       unableToSave: "Não foi possível salvar",

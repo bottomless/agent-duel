@@ -115,6 +115,11 @@ export const es: TranslationResources = {
     promptAttachments:
       "Este mensaje tenía adjuntos. Vuelve a enviarlo desde el compositor con ellos.",
     couldntStart: "No se pudo iniciar la batalla",
+    checkingTerms: "Comprobando los términos actualizados...",
+    termsAutoSend:
+      "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo. Enviaremos tu mensaje en cuanto los aceptes.",
+    termsManualSend:
+      "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo, acéptalos y luego envía tu mensaje.",
     diskFullDuringSetup:
       "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",
@@ -718,6 +723,8 @@ export const es: TranslationResources = {
     },
     errors: {
       error: "Error",
+      termsAcceptanceFailed:
+        "No se ha podido guardar tu aceptación. Comprueba tu conexión e inténtalo de nuevo.",
       firstSendDiskFull: "Tu mensaje está guardado. Libera espacio en disco y vuelve a enviarlo.",
       firstSendRetry: "Tu mensaje está guardado. Resuelve el error anterior y vuelve a enviarlo.",
       unableToSave: "No se puede guardar",

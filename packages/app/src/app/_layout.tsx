@@ -14,7 +14,13 @@ import "@/styles/unistyles";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
 import { LucideProvider } from "lucide-react-native";
-import { Stack, useNavigationContainerRef, usePathname } from "expo-router";
+import {
+  router,
+  Stack,
+  useGlobalSearchParams,
+  useNavigationContainerRef,
+  usePathname,
+} from "expo-router";
 import {
   createContext,
   type ReactNode,
@@ -23,6 +29,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -37,6 +44,9 @@ import { CommandCenterProvider } from "@/command-center/provider";
 import { CommandCenterWorkspaceActions } from "@/command-center/workspace-registration";
 import { GitCreateBranchDialogHost } from "@/git/create-branch-dialog";
 import { AccountGate } from "@/accounts/account-gate";
+import { acceptedTermsSince } from "@/accounts/session-rejected";
+import { useAccountSessionStore } from "@/accounts/session-store";
+import { useFailedFirstSendNotice } from "@/composer/draft/failed-first-send";
 import { PluginCommandCenterActions } from "@/plugins/command-center/registration";
 import { AddProjectFlowHost } from "@/components/add-project-flow-host";
 import { AppearanceStyleBoundary } from "@/components/appearance-style-boundary";
@@ -823,6 +833,7 @@ function RootStack() {
 }
 
 function WorkspaceRouteNavigationBridge() {
+  useFirstSendReturn();
   const navigationRef = useNavigationContainerRef();
 
   useEffect(() => {
@@ -830,6 +841,36 @@ function WorkspaceRouteNavigationBridge() {
   }, [navigationRef]);
 
   return null;
+}
+
+/** The terms screen replaces the navigator. Restoring its original URL can reopen an old chat. */
+function useFirstSendReturn() {
+  const pathname = usePathname();
+  const previous = useRef(pathname);
+  const { dir, serverId } = useGlobalSearchParams();
+  const checkStatus = useAccountSessionStore((state) => state.checkStatus);
+  const sessionChanges = useAccountSessionStore((state) => state.sessionChanges);
+  const terms = useFailedFirstSendNotice(
+    (state) => state.notice?.terms ?? state.sendAgain?.refusal,
+  );
+  useEffect(() => {
+    const leftNewChat = previous.current === "/new" && pathname !== "/new";
+    previous.current = pathname;
+    if (!terms) return;
+    const { dismiss, sendAgain } = useFailedFirstSendNotice.getState();
+    if (leftNewChat || sessionChanges !== terms.sessionChanges || checkStatus === "current") {
+      dismiss();
+      return;
+    }
+    if (!acceptedTermsSince(terms)) return;
+    if (!sendAgain) {
+      dismiss();
+      return;
+    }
+    const atTarget =
+      pathname === "/new" && dir === sendAgain.sourceDirectory && serverId === sendAgain.serverId;
+    if (!atTarget) router.replace(sendAgain.route);
+  }, [pathname, dir, serverId, terms, checkStatus, sessionChanges]);
 }
 
 function AppShell() {

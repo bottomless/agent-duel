@@ -110,6 +110,11 @@ export const ko: TranslationResources = {
     promptAttachments:
       "첨부 파일이 있던 프롬프트입니다. 작성창에서 첨부 파일과 함께 다시 보내세요.",
     couldntStart: "배틀을 시작하지 못했습니다",
+    checkingTerms: "업데이트된 약관을 확인하는 중...",
+    termsAutoSend:
+      "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도해 주세요. 약관에 동의하면 메시지가 자동으로 전송됩니다.",
+    termsManualSend:
+      "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도하고 약관에 동의한 후 메시지를 보내 주세요.",
     diskFullDuringSetup:
       "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
@@ -701,6 +706,7 @@ export const ko: TranslationResources = {
     },
     errors: {
       error: "오류",
+      termsAcceptanceFailed: "동의 내용을 저장하지 못했습니다. 연결을 확인하고 다시 시도해 주세요.",
       firstSendDiskFull: "메시지가 저장되었습니다. 디스크 공간을 확보한 후 다시 보내세요.",
       firstSendRetry: "메시지가 저장되었습니다. 위 오류를 해결한 후 다시 보내세요.",
       unableToSave: "저장할 수 없습니다",

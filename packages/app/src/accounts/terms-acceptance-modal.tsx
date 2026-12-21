@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
@@ -19,9 +20,11 @@ const keepOpen = () => {};
 const header = { title: "Review our terms" };
 
 export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcceptanceModalProps) {
+  const { t } = useTranslation();
   const [checked, setChecked] = useState(false);
   const queryClient = useQueryClient();
   const updateUser = useAccountSessionStore((store) => store.updateUser);
+  const noteTermsAccepted = useAccountSessionStore((store) => store.noteTermsAccepted);
   const clearSession = useAccountSessionStore((store) => store.clearSession);
   const acceptance = useMutation({
     mutationFn: () =>
@@ -33,6 +36,9 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
     onSuccess: (result) => {
       if (useAccountSessionStore.getState().session?.token !== session.token) return;
       queryClient.setQueryData(["accounts", "session", endpoint.baseUrl, session.token], result);
+      // Counted before the account changes, which brings the app back: a send the terms refused
+      // goes out again once the app is back.
+      noteTermsAccepted();
       updateUser(result.user);
     },
     onError: (error) => {
@@ -50,7 +56,13 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
   const saveAcceptance = useCallback(() => acceptance.mutate(), [acceptance]);
   const submitSignOut = useCallback(() => logout.mutate(), [logout]);
   const busy = acceptance.isPending || logout.isPending;
-  const error = acceptance.error ?? logout.error;
+  const connectionFailed =
+    acceptance.error instanceof TypeError ||
+    (acceptance.error instanceof AccountsRequestError &&
+      acceptance.error.controlPlaneFailure === "control_plane_unreachable");
+  const error = connectionFailed
+    ? t("common.errors.termsAcceptanceFailed")
+    : (acceptance.error ?? logout.error)?.message;
   return (
     <View style={styles.root}>
       <AdaptiveModalSheet
@@ -74,7 +86,7 @@ export function TermsAcceptanceModal({ endpoint, session, documents }: TermsAcce
           />
           {error ? (
             <Text accessibilityRole="alert" style={styles.error}>
-              {error.message}
+              {error}
             </Text>
           ) : null}
           <Button

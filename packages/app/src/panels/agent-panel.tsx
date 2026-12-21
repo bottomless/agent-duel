@@ -7,7 +7,11 @@ import {
   singleAgentTurnsByPrompt,
 } from "@/arena/single-agent";
 import { AgentPluginsBanner } from "@/agent-plugins/project-plugins";
-import { SingleAgentRatingDialog, SingleAgentComposerTooltip } from "@/arena/single-agent-rating";
+import {
+  SingleAgentRatingDialog,
+  SingleAgentComposerTooltip,
+  useSingleAgentRatingFrames,
+} from "@/arena/single-agent-rating";
 import { usePendingArenaPrompt } from "@/arena/use-pending-arena-prompt";
 import { ArenaStreamStatus } from "@/arena/stream-status";
 import { useArenaLoopbackHidesHistoryError } from "@/arena/use-loopback-history";
@@ -2612,6 +2616,14 @@ function useSingleAgentRatingDialog({
     singleAgent?.completed === true &&
     (singleAgentRatingRequired(singleAgent) ||
       (singleAgentRatingOptional(singleAgent) && skippedRatingId !== singleAgent.id));
+  // Only a frontier turn is rated. Its buttons' pages load while the agent still works, and stay
+  // through a stop, which is when a required rating turns into an offered one.
+  const awaited =
+    offered ||
+    (singleAgent?.modelSize === "frontier" &&
+      singleAgent.vote === undefined &&
+      skippedRatingId !== singleAgent.id);
+  const hostedFrames = useSingleAgentRatingFrames(serverId, awaited ? singleAgent?.id : undefined);
   return useMemo(
     () =>
       singleAgent && offered ? (
@@ -2620,10 +2632,11 @@ function useSingleAgentRatingDialog({
           serverId={serverId}
           agentId={agentId}
           ratingId={singleAgent.id}
+          hostedFrames={hostedFrames}
           onSkip={singleAgent.ratingRequired ? undefined : skip}
         />
       ) : null,
-    [singleAgent, offered, serverId, agentId, skip],
+    [singleAgent, offered, serverId, agentId, hostedFrames, skip],
   );
 }
 
