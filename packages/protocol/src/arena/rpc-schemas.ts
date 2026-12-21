@@ -738,9 +738,17 @@ export const ArenaByokStatusGetResponseSchema = z.object({
   }),
 });
 /**
- * The page the control plane serves over a vote button for one battle turn or single-agent rating. A
- * daemon without a control plane, or one that could not reach it, answers null.
+ * The page the control plane serves over a vote button for one battle turn or single-agent rating.
+ * A daemon without a control plane answers `none`, and the app's own buttons take the click. One
+ * that has a control plane and got no page from it answers `unavailable` with why, so the app can
+ * ask again instead of taking that for an answer.
  */
+export const ArenaHostedButtonPageSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ready"), url: z.string().url() }),
+  z.object({ status: z.literal("none") }),
+  z.object({ status: z.literal("unavailable"), detail: z.string().max(64) }),
+]);
+export type ArenaHostedButtonPage = z.infer<typeof ArenaHostedButtonPageSchema>;
 export const ArenaHostedButtonGetRequestSchema = z.object({
   type: z.literal("arena.hosted_button.get.request"),
   requestId: z.string(),
@@ -751,7 +759,7 @@ export const ArenaHostedButtonGetResponseSchema = z.object({
   type: z.literal("arena.hosted_button.get.response"),
   payload: z.object({
     requestId: z.string(),
-    url: z.string().url().nullable(),
+    page: ArenaHostedButtonPageSchema,
   }),
 });
 export const ArenaByokKeySetResultSchema = z.object({ configured: z.boolean() });
