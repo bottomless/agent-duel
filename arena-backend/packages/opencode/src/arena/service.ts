@@ -92,6 +92,7 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
+import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaMemorySpace } from "./memory-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
@@ -452,6 +453,12 @@ export class ArenaSideClosingError extends Error {
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
 
 const LOW_DISK_CODE = "arena_low_disk_space"
+
+function setupFailureReason(detail: string | undefined) {
+  if (ArenaDiskSpace.isDiskFull(detail)) return LOW_DISK_CODE
+  if (ArenaGitCorruption.corruptObject(detail)) return ArenaGitCorruption.code
+  return "Arena battle failed before resolution"
+}
 
 class ArenaLowDiskSpaceError extends Error {
   readonly code = LOW_DISK_CODE
@@ -1983,6 +1990,7 @@ export const layer: Layer.Layer<
     // worktree without an entry has unknown history, so its roots are cloned again, which is
     // always exact. Moved with the worktree when it is adopted into a new path.
     const slotStates = new Map<string, SlotState>()
+    const gitCorruption = new ArenaGitCorruption.Guard()
     // The journal position taken before a warm pair's first clone, by `warmPairKey`.
     const warmMarks = new Map<string, JournalMark>()
     // Open streams per chat, and when each chat last stopped being watched. Process-local: a
@@ -4208,7 +4216,10 @@ export const layer: Layer.Layer<
         ? { rewrite: true, distrusted: 0 }
         : yield* distrustChangedFiles(input.directory, previous?.files)
       const rewrite = rulesChanged || trust.rewrite
-      yield* withGit(syncContestantState({ ...expected, forceCheckout: rewrite })).pipe(Effect.mapError(error))
+      yield* withGit(syncContestantState({ ...expected, forceCheckout: rewrite })).pipe(
+        Effect.tapError((failure) => Effect.sync(() => gitCorruption.remember(input.chat.repository.root, failure))),
+        Effect.mapError(error),
+      )
       // A fresh host leaves Arena's private refs out by filtering loose and packed refs, which a
       // reftable host does not have: its copy carries every battle ref the checkout has, and
       // verification refuses them.
@@ -5528,7 +5539,10 @@ export const layer: Layer.Layer<
                   ),
                 ],
               }),
-            ).pipe(Effect.mapError(error))
+            ).pipe(
+              Effect.tapError((failure) => Effect.sync(() => gitCorruption.remember(chat.repository.root, failure))),
+              Effect.mapError(error),
+            )
             return { refChanges, refChangesPrefix }
           }).pipe(gitDeadline("importing result refs")),
         ).pipe(Effect.mapError(error))
@@ -8243,6 +8257,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error(trunkConflictReason(conflicts)))
       }
       yield* withGit(requireBattleGit(available.repository.root)).pipe(Effect.mapError(error))
+      yield* gitCorruption.check(git, available.repository.root)
       const chat = yield* skipClaimedTurnIndexes(store, available)
       const turnID = makeTurnID(chat._id, chat.turnCount)
       // Unreachable after the skip above unless another admission raced this one.
@@ -8585,8 +8600,8 @@ export const layer: Layer.Layer<
               failed,
               failed.state,
               activeChat,
-              failed.state === "creation_failed" && ArenaDiskSpace.isDiskFull(Cause.pretty(cause))
-                ? LOW_DISK_CODE
+              failed.state === "creation_failed"
+                ? setupFailureReason(Cause.pretty(cause))
                 : "Arena battle failed before resolution",
             )
             if (!aborted) return
@@ -11776,7 +11791,9 @@ export const layer: Layer.Layer<
           "error",
           reason === LOW_DISK_CODE
             ? "The disk filled up while preparing the battle. Free some space and try again."
-            : "Arena battle could not start",
+            : reason === ArenaGitCorruption.code
+              ? ArenaGitCorruption.message
+              : "Arena battle could not start",
         )
       }
       yield* promise(() => store.transitionTurn(turn._id, "discarding"))
@@ -12695,7 +12712,7 @@ export const layer: Layer.Layer<
                 turn,
                 "creation_failed",
                 currentChat,
-                ArenaDiskSpace.isDiskFull(turn.failureReason) ? LOW_DISK_CODE : "Arena battle failed before resolution",
+                setupFailureReason(turn.failureReason),
               )
               return
             }

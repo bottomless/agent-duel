@@ -111,6 +111,9 @@ export const zhCN: TranslationResources = {
     termsAutoSend:
       "你需要先同意我们更新后的条款，但条款加载失败。请重试。同意条款后，系统会自动发送你的消息。",
     termsManualSend: "你需要先同意我们更新后的条款，但条款加载失败。请重试，同意条款后再发送消息。",
+    gitCorruption: "Git 仓库损坏",
+    gitCorruptionDuringSetup:
+      "准备对战时，Git 检测到数据损坏。请备份更改并使用 git fsck 检查仓库，然后重试。",
     diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",

@@ -120,6 +120,9 @@ export const es: TranslationResources = {
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo. Enviaremos tu mensaje en cuanto los aceptes.",
     termsManualSend:
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo, acéptalos y luego envía tu mensaje.",
+    gitCorruption: "Repositorio de Git dañado",
+    gitCorruptionDuringSetup:
+      "Git detectó datos dañados al preparar la batalla. Haz una copia de seguridad de tus cambios y revisa el repositorio con git fsck antes de volver a intentarlo.",
     diskFullDuringSetup:
       "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",

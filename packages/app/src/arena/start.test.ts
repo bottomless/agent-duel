@@ -83,6 +83,7 @@ describe("resolveAndStartArenaTurn", () => {
 });
 
 it.each([
+  ["arena_git_corruption", "Damaged Git repository"],
   ["arena_low_disk_space", "Low disk space"],
   ["arena_low_memory", "Low memory"],
 ])(

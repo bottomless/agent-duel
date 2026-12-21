@@ -1,8 +1,8 @@
-// Battles that meet a full disk, through the real routes and a stubbed OpenRouter. It builds its
+// Battles that meet a full disk or damaged objects, through the real routes and a stubbed OpenRouter. It builds its
 // own checkout instead of using the shared fixtures.
 import { $ } from "bun"
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { ArenaDiskSpace } from "@/arena/disk-space"
@@ -93,6 +93,58 @@ function failWrites<T extends object, K extends keyof T>(
   }
   return state
 }
+
+async function objectLocation(root: string, oid: string, packed: boolean) {
+  const objects = path.join(root, ".git/objects")
+  if (!packed) return { file: path.join(objects, oid.slice(0, 2), oid.slice(2)), offset: -1 }
+  await $`git repack -ad`.cwd(root).quiet()
+  const name = (await readdir(path.join(objects, "pack"))).find((name) => name.endsWith(".idx"))!
+  const index = path.join(objects, "pack", name)
+  const listing = (await $`git verify-pack -v ${index}`.cwd(root).quiet()).text()
+  const row = listing
+    .split("\n")
+    .find((line) => line.startsWith(oid))!
+    .split(/\s+/)
+  return { file: index.replace(/\.idx$/, ".pack"), offset: Number(row[4]) + Number(row[3]) - 1 }
+}
+
+test.each(["loose", "packed"])(
+  "a corrupt %s project blob stops repeated starts until repaired",
+  async (kind) => {
+    const { root, store, router, chatID, sessionID } = await setup()
+    try {
+      const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
+      const { file, offset } = await objectLocation(root, oid, kind === "packed")
+      const bytes = await readFile(file)
+      const damaged = Buffer.from(bytes)
+      damaged[offset < 0 ? damaged.length - 1 : offset] ^= 1
+      await chmod(file, 0o600)
+      await writeFile(file, damaged)
+      const turnID = await start(store, root, chatID)
+      const turn = await waitForTurn(store, turnID, "discarded")
+      expect(turn.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
+      for (const run of await store.runsForTurn(turnID)) expect(run.error).toContain("git fsck")
+      const count = (await store.chat(chatID))?.turnCount
+      const retry = await arenaRequest(`/arena/chats/${chatID}/turns`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify({ prompt: "task" }),
+      })
+      expect(await retry.json()).toMatchObject({ data: { code: "arena_git_corruption" } })
+      expect((await store.chat(chatID))?.turnCount).toBe(count)
+      expect(await readFile(file)).toEqual(damaged)
+      await writeFile(file, bytes)
+      const repaired = await start(store, root, chatID)
+      await waitForTurn(store, repaired, "awaiting_vote")
+    } finally {
+      router.restore()
+      await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
+        () => undefined,
+      )
+    }
+  },
+  180_000,
+)
 
 test("a disk that fills during worktree preparation records an actionable start failure", async () => {
   const { root, store, router, chatID } = await setup()

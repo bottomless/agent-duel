@@ -110,6 +110,9 @@ export const en = {
       "You need to accept our updated terms first, but they didn’t load. Try again. We’ll send your message once you accept them.",
     termsManualSend:
       "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
+    gitCorruption: "Damaged Git repository",
+    gitCorruptionDuringSetup:
+      "Git found damaged data while preparing the battle. Back up your changes and check the repository with git fsck before retrying.",
     diskFullDuringSetup:
       "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",

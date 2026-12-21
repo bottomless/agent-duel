@@ -121,6 +121,9 @@ export const fr: TranslationResources = {
       "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez. Nous enverrons votre message dès que vous les aurez acceptées.",
     termsManualSend:
       "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez, acceptez-les, puis envoyez votre message.",
+    gitCorruption: "Dépôt Git endommagé",
+    gitCorruptionDuringSetup:
+      "Git a détecté des données endommagées pendant la préparation du duel. Sauvegardez vos modifications et vérifiez le dépôt avec git fsck avant de réessayer.",
     diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",

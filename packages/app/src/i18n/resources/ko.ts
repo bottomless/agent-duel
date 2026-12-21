@@ -115,6 +115,9 @@ export const ko: TranslationResources = {
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도해 주세요. 약관에 동의하면 메시지가 자동으로 전송됩니다.",
     termsManualSend:
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도하고 약관에 동의한 후 메시지를 보내 주세요.",
+    gitCorruption: "손상된 Git 저장소",
+    gitCorruptionDuringSetup:
+      "대결을 준비하는 동안 Git이 손상된 데이터를 발견했습니다. 변경 사항을 백업하고 git fsck로 저장소를 확인한 후 다시 시도하세요.",
     diskFullDuringSetup:
       "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
