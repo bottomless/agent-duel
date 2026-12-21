@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
 import { deriveCheckoutDiffResult } from "./diff-snapshot";
+import { normalizeCheckoutDiffCompare } from "./use-diff-query";
 
 function createParsedDiffFile(path: string): ParsedDiffFile {
   return {
@@ -92,4 +93,21 @@ it("settles a comparison without a base and leaves Uncommitted available", async
   expect(checkoutDiffComparisonError({ mode: "all" })).toMatchObject({ code: "INVALID_COMPARE" });
   expect(checkoutDiffComparisonError({ mode: "base" })).toMatchObject({ code: "INVALID_COMPARE" });
   expect(checkoutDiffComparisonError({ mode: "uncommitted" })).toBeNull();
+});
+
+describe("normalizeCheckoutDiffCompare", () => {
+  it("measures the developer's own Uncommitted from HEAD, dropping its base", () => {
+    expect(normalizeCheckoutDiffCompare({ mode: "uncommitted", baseRef: "main" })).toEqual({
+      mode: "uncommitted",
+      ignoreWhitespace: false,
+    });
+  });
+
+  it("keeps a battle side's snapshot base for Uncommitted and All changes", () => {
+    for (const mode of ["uncommitted", "all"] as const) {
+      expect(
+        normalizeCheckoutDiffCompare({ mode, baseRef: " snap ", baseIsSnapshot: true }),
+      ).toEqual({ mode, baseRef: "snap", baseIsSnapshot: true, ignoreWhitespace: false });
+    }
+  });
 });

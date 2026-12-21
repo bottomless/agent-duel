@@ -296,7 +296,7 @@ function providerUpdate(generatedAt: string): ProvidersSnapshotUpdateMessage {
 }
 
 describe("server data push router", () => {
-  it("marks only All changes on a snapshot base for the daemon, keeping every merge base", () => {
+  it("marks All changes and Uncommitted on a snapshot base for the daemon, keeping every merge base", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();
     const serverId = "server-1";
@@ -305,7 +305,9 @@ describe("server data push router", () => {
       mode: "uncommitted" | "base" | "all",
       baseIsSnapshot: boolean,
     ) => {
-      const queryKey = checkoutDiffQueryKey(serverId, cwd, mode, "start");
+      // The developer's own Uncommitted has no base ref, as `useCheckoutDiffQuery` drops it.
+      const baseRef = mode === "uncommitted" && !baseIsSnapshot ? undefined : "start";
+      const queryKey = checkoutDiffQueryKey(serverId, cwd, mode, baseRef);
       return new QueryObserver(queryClient, {
         queryKey,
         queryFn: skipToken as typeof skipToken,
@@ -315,7 +317,11 @@ describe("server data push router", () => {
           serverId,
           cwd,
           subscriptionId: `checkoutDiff:${JSON.stringify(queryKey)}`,
-          compare: { mode, baseRef: "start", ...(baseIsSnapshot ? { baseIsSnapshot } : {}) },
+          compare: {
+            mode,
+            ...(baseRef ? { baseRef } : {}),
+            ...(baseIsSnapshot ? { baseIsSnapshot } : {}),
+          },
         }),
       }).subscribe(() => {});
     };
@@ -326,21 +332,34 @@ describe("server data push router", () => {
       observe("/dirty", "uncommitted", true),
       observe("/clean", "all", false),
       observe("/clean", "base", false),
+      observe("/clean", "uncommitted", false),
     ];
     const unmount = mountServerDataPushRouter({ queryClient, client: fake.client, serverId });
     try {
       const sent = fake.observeDiffInputs.map((input) => {
         const base = input.base.kind === "rev" ? input.base.rev : input.base.kind;
         const snapshot = input.baseIsSnapshot === true ? " snapshot" : "";
-        return `${input.cwd} ${base}..${input.head.kind} mergeBase=${input.mergeBase}${snapshot}`;
+        const beside = input.snapshot ? ` snapshot=${input.snapshot}` : "";
+        return `${input.cwd} ${base}..${input.head.kind} mergeBase=${input.mergeBase}${snapshot}${beside}`;
       });
       expect(sent.sort()).toEqual([
+        "/clean HEAD..worktree mergeBase=false",
         "/clean start..rev mergeBase=true",
         "/clean start..worktree mergeBase=true",
-        "/dirty HEAD..worktree mergeBase=false",
+        "/dirty HEAD..worktree mergeBase=false snapshot=start",
         "/dirty start..rev mergeBase=true",
         "/dirty start..worktree mergeBase=true snapshot",
       ]);
+      // Without the flag, Uncommitted goes out exactly as before.
+      expect(
+        fake.observeDiffInputs.find((input) => input.cwd === "/clean" && !input.mergeBase),
+      ).toEqual({
+        cwd: "/clean",
+        base: { kind: "rev", rev: "HEAD" },
+        head: { kind: "worktree" },
+        mergeBase: false,
+        ignoreWhitespace: undefined,
+      });
     } finally {
       unsubscribes.forEach((unsubscribe) => unsubscribe());
       unmount();

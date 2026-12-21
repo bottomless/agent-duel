@@ -34,19 +34,30 @@ export type DiffHunk = ParsedDiffFile["hunks"][number];
 export type DiffLine = DiffHunk["lines"][number];
 export type HighlightToken = NonNullable<DiffLine["tokens"]>[number];
 
-function normalizeCheckoutDiffCompare(compare: {
+export function normalizeCheckoutDiffCompare(compare: {
   mode: "uncommitted" | "base" | "all";
   baseRef?: string;
+  baseIsSnapshot?: boolean;
   ignoreWhitespace?: boolean;
-}): { mode: "uncommitted" | "base" | "all"; baseRef?: string; ignoreWhitespace?: boolean } {
+}): {
+  mode: "uncommitted" | "base" | "all";
+  baseRef?: string;
+  baseIsSnapshot?: boolean;
+  ignoreWhitespace?: boolean;
+} {
   const ignoreWhitespace = compare.ignoreWhitespace === true;
-  if (compare.mode === "uncommitted") {
+  const trimmedBaseRef = compare.baseRef?.trim();
+  // Uncommitted is measured from HEAD, so it keeps a base only when that base is a snapshot.
+  const snapshot = compare.baseIsSnapshot === true && Boolean(trimmedBaseRef);
+  if (compare.mode === "uncommitted" && !snapshot) {
     return { mode: "uncommitted", ignoreWhitespace };
   }
-  const trimmedBaseRef = compare.baseRef?.trim();
-  return trimmedBaseRef
-    ? { mode: compare.mode, baseRef: trimmedBaseRef, ignoreWhitespace }
-    : { mode: compare.mode, ignoreWhitespace };
+  return {
+    mode: compare.mode,
+    ...(trimmedBaseRef ? { baseRef: trimmedBaseRef } : {}),
+    ...(snapshot ? { baseIsSnapshot: true } : {}),
+    ignoreWhitespace,
+  };
 }
 
 export function useCheckoutDiffQuery({
@@ -68,8 +79,8 @@ export function useCheckoutDiffQuery({
   const queryEnabled = enabled && retainedPanelActive;
   const isConnected = useHostRuntimeIsConnected(serverId);
   const normalizedCompare = useMemo(
-    () => normalizeCheckoutDiffCompare({ mode, baseRef, ignoreWhitespace }),
-    [mode, baseRef, ignoreWhitespace],
+    () => normalizeCheckoutDiffCompare({ mode, baseRef, baseIsSnapshot, ignoreWhitespace }),
+    [mode, baseRef, baseIsSnapshot, ignoreWhitespace],
   );
   const compareMode = normalizedCompare.mode;
   const compareBaseRef = normalizedCompare.baseRef;
@@ -102,12 +113,7 @@ export function useCheckoutDiffQuery({
       serverId,
       subscriptionId,
       cwd,
-      compare: {
-        mode: compareMode,
-        ...(compareBaseRef ? { baseRef: compareBaseRef } : {}),
-        ...(compareMode !== "uncommitted" && baseIsSnapshot ? { baseIsSnapshot: true } : {}),
-        ignoreWhitespace: compareIgnoreWhitespace,
-      },
+      compare: normalizedCompare,
     }),
   });
 

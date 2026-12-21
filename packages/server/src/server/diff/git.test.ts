@@ -262,6 +262,17 @@ async function snapshotRepo(prefix: string) {
     await comparison.close();
     return comparison.files.map((file) => file.entry.path);
   };
+  // Uncommitted measures from HEAD, so the snapshot goes beside it.
+  const uncommitted = async (snapshot?: string) => {
+    const comparison = await listComparison({
+      cwd,
+      base: { kind: "rev", rev: "HEAD" },
+      head: { kind: "worktree" },
+      ...(snapshot ? { snapshot } : {}),
+    });
+    await comparison.close();
+    return comparison.files.map((file) => file.entry.path);
+  };
   // The developer's uncommitted work, an edit and a new file, committed as the snapshot.
   const snapshot = async () => {
     await writeFile(join(cwd, "x.txt"), "x, edited\n");
@@ -273,7 +284,7 @@ async function snapshotRepo(prefix: string) {
     indexed("add", "-A");
     return git("commit-tree", indexed("write-tree"), "-p", "HEAD", "-m", "Arena base snapshot");
   };
-  return { cwd, git, paths, snapshot };
+  return { cwd, git, paths, uncommitted, snapshot };
 }
 
 test("All changes from a snapshot base counts only a side's own changes", async () => {
@@ -391,6 +402,58 @@ test("All changes keeps the merge base for a side that left the base's line", as
     git("checkout", "--", "x.txt");
     await rm(join(cwd, "u.txt"));
     expect(await paths(clean, false)).toEqual(["o.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// A side that hasn't committed starts at the snapshot for Uncommitted too, as All changes does.
+test("Uncommitted from a snapshot base leaves out the developer's work the side never touched", async () => {
+  const { cwd, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-uncommitted-");
+  try {
+    const base = await snapshot();
+    await writeFile(join(cwd, "y.txt"), "new\n");
+    expect(await uncommitted(base)).toEqual(["y.txt"]);
+    // From HEAD the developer's edit and new file read as the side's.
+    expect(await uncommitted()).toEqual(["u.txt", "x.txt", "y.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("Uncommitted from a snapshot base shows a side that undid the developer's edit", async () => {
+  const { cwd, git, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-uncommitted-undo-");
+  try {
+    const base = await snapshot();
+    git("checkout", "--", "x.txt");
+    expect(await uncommitted(base)).toEqual(["x.txt"]);
+    // From HEAD the undo is invisible.
+    expect(await uncommitted()).toEqual(["u.txt"]);
+    // The snapshot's new file the side then ignores doesn't read as removed.
+    await writeFile(join(cwd, ".gitignore"), "u.txt\n");
+    expect(await uncommitted(base)).toEqual([".gitignore", "x.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// What Uncommitted shows once a side moves HEAD is still open, so it stays measured from HEAD.
+test("Uncommitted keeps HEAD once a side commits or leaves the commit under the snapshot", async () => {
+  const { cwd, git, uncommitted, snapshot } = await snapshotRepo(
+    "diff-snapshot-uncommitted-moved-",
+  );
+  try {
+    const base = await snapshot();
+    await writeFile(join(cwd, "y.txt"), "new\n");
+    git("add", "y.txt");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "the side's own file");
+    expect(await uncommitted(base)).toEqual(["u.txt", "x.txt"]);
+    git("add", "-A");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "the developer's work");
+    expect(await uncommitted(base)).toEqual([]);
+    // Rewound below the commit under the snapshot, keeping every file.
+    git("reset", "HEAD~3");
+    expect(await uncommitted(base)).toEqual(["m.txt", "u.txt", "x.txt", "y.txt"]);
   } finally {
     await rm(cwd, { recursive: true, force: true });
   }
