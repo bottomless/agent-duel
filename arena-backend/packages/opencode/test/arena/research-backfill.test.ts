@@ -22,8 +22,8 @@ async function seed(local: LocalStore, owner: string, suffix = owner) {
     .insertOne({ _id: `run-${suffix}|archive`, runID: `run-${suffix}`, turnID: `turn-${suffix}`, truncated: false })
   return archived
 }
-async function records(local: LocalStore) {
-  return (await local.researchQueue!.peek(100)).map((row) => JSON.parse(row.json) as ResearchRecord)
+function records(local: LocalStore) {
+  return local.researchQueue!.peek(100).map((row) => JSON.parse(row.json) as ResearchRecord)
 }
 
 describe("historical research backfill", () => {
@@ -45,7 +45,7 @@ describe("historical research backfill", () => {
     try {
       expect(local.researchQueue!.count).toBe(0)
       expect(await local.backfillResearch("owner-a", new AbortController().signal)).toBe(true)
-      const uploaded = (await records(local))
+      const uploaded = records(local)
       expect(uploaded.map((record) => record.collection).sort()).toEqual([
         "artifacts",
         "chats",
@@ -63,7 +63,7 @@ describe("historical research backfill", () => {
       } as Parameters<typeof ArenaTranscriptArtifact.decode>[0])
       expect(decoded.text).toBe(original.text)
       expect(uploaded.find((record) => record.collection === "images")!.document!.data).toBe(original.url.split(",")[1])
-      local.researchQueue!.acknowledge((await local.researchQueue!.peek(100)))
+      local.researchQueue!.acknowledge(local.researchQueue!.peek(100))
       expect(await local.backfillResearch("owner-a", new AbortController().signal)).toBe(true)
       expect(local.researchQueue!.count).toBe(0)
     } finally {
@@ -73,7 +73,7 @@ describe("historical research backfill", () => {
     try {
       expect(await other.backfillResearch("owner-b", new AbortController().signal)).toBe(true)
       expect(
-        (await records(other))
+        records(other)
           .filter((record) => record.collection === "chats")
           .map((record) => record.id),
       ).toEqual(["chat-owner-b"])
@@ -95,13 +95,13 @@ describe("historical research backfill", () => {
     })
     expect(await interrupted.backfillResearch("owner-a", controller.signal)).toBe(false)
     expect(interrupted.researchQueue!.count).toBe(1)
-    const firstRevision = (await records(interrupted))[0].revision
+    const firstRevision = records(interrupted)[0].revision
     await interrupted.close()
     const resumed = await connectLocalStore({ directory: dir.path, researchPartition: "owner-a" })
     try {
       await resumed.db.collection("runs").updateOne({ _id: "run-owner-a" }, { $set: { state: "latest" } })
       expect(await resumed.backfillResearch("owner-a", new AbortController().signal)).toBe(true)
-      const uploaded = (await records(resumed))
+      const uploaded = records(resumed)
       expect(uploaded.filter((record) => record.collection === "chats")).toHaveLength(1)
       expect(
         uploaded
@@ -132,8 +132,8 @@ describe("historical research backfill", () => {
     const local = await connectLocalStore({ directory: dir.path, researchPartition: "owner-a" })
     try {
       expect(await local.backfillResearch("owner-a", new AbortController().signal)).toBe(false)
-      expect((await records(local)).some((record) => record.id === "run-second|transcript")).toBe(true)
-      expect((await records(local)).some((record) => record.id === "run-first|transcript")).toBe(false)
+      expect(records(local).some((record) => record.id === "run-second|transcript")).toBe(true)
+      expect(records(local).some((record) => record.id === "run-first|transcript")).toBe(false)
       expect(sqlite.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM arena_research_backfill").get()!.n).toBe(1)
       expect(await local.backfillResearch("owner-a", new AbortController().signal)).toBe(false)
       expect(await local.backfillResearch("owner-a", new AbortController().signal)).toBe(true)
@@ -147,7 +147,7 @@ describe("historical research backfill", () => {
       expect(await local.backfillResearch("owner-a", new AbortController().signal, { retryUnavailable: true })).toBe(
         true,
       )
-      expect((await records(local)).filter((record) => record.id === "run-first|transcript")).toHaveLength(1)
+      expect(records(local).filter((record) => record.id === "run-first|transcript")).toHaveLength(1)
       expect(sqlite.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM arena_research_backfill").get()!.n).toBe(0)
       expect(
         sqlite.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM arena_research_backfill_unavailable").get()!.n,

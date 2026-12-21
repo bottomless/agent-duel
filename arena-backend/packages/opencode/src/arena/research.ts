@@ -74,15 +74,6 @@ export class ResearchUploader {
     }
     if (this.timer) clearTimeout(this.timer)
     this.timer = undefined
-    this.inFlight = this.flushBatch().finally(() => {
-      this.inFlight = undefined
-      this.controller = undefined
-      this.wake()
-    })
-    return this.inFlight
-  }
-
-  private async flushBatch() {
     const records: QueuedResearchRecord[] = []
     let bytes = Buffer.byteLength(this.prefix) + 2
     let pending: QueuedResearchRecord[]
@@ -90,7 +81,7 @@ export class ResearchUploader {
       const now = this.now()
       const recovery = this.options.queue.recoveryAt(now, this.options.rejectedRetryMs ?? REJECTED_RETRY_MS)
       if (recovery !== undefined && recovery <= now) this.options.queue.retryRejected()
-      pending = await this.options.queue.peek(MAX_RESEARCH_BATCH_RECORDS, MAX_RESEARCH_BATCH_BYTES - bytes)
+      pending = this.options.queue.peek(MAX_RESEARCH_BATCH_RECORDS, MAX_RESEARCH_BATCH_BYTES - bytes)
     } catch {
       this.defer(0, 0)
       this.wake()
@@ -102,14 +93,19 @@ export class ResearchUploader {
       records.push(record)
       bytes = nextBytes
     }
-    if (this.closed || records.length === 0) {
+    if (records.length === 0) {
       this.wake()
       return Promise.resolve()
     }
     const body = `${this.prefix}${records.map((record) => record.json).join(",")}]}`
     const controller = new AbortController()
     this.controller = controller
-    await this.upload(body, records, controller)
+    this.inFlight = this.upload(body, records, controller).finally(() => {
+      this.inFlight = undefined
+      this.controller = undefined
+      this.wake()
+    })
+    return this.inFlight
   }
 
   private async upload(body: string, records: QueuedResearchRecord[], controller: AbortController) {

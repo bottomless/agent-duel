@@ -416,7 +416,8 @@ export class SnapshotCollector {
           return
         }
         const parent = this.options.jobs.previousJob(job)
-        if (!parent || ["done", "skipped", "failed", "expired", "cancelled"].includes(parent.state) || this.now() - job.admittedAt >= POLICY_TTL_MS) {
+        // A previous round still on its way can become a donor until the link deadline.
+        if (!parent || ["done", "skipped", "failed", "expired", "cancelled"].includes(parent.state) || job.admittedAt <= this.options.jobs.roundLinkCutoff()) {
           return await this.restageRound(job, true)
         }
         return await this.prepareRoundDiff(job, limits, policyDigest)
