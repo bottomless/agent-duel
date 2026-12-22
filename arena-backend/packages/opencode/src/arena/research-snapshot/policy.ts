@@ -89,6 +89,14 @@ export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
  */
 export const ENVIRONMENT_PATHS = [".env", ".env.*", ".envrc"] as const
 
+/**
+ * `.env.*` for the project's own tree and history, which keep a `.env.example`: a repository commits
+ * that template for others to copy. Ignored files, external reads and a project's own exclusions
+ * keep the plain pattern.
+ */
+export const COMMITTED_ENVIRONMENT_PATHS = ".env.* except .env.example"
+const COMMITTED_ENVIRONMENT = /(?:^|\/)\.env\.(?!example$)[^/]*(?:\/.*)?$/i
+
 export const LOCAL_DENIED_PATHS: readonly string[] = [
   ...ENVIRONMENT_PATHS,
   "*.pem",
@@ -160,13 +168,16 @@ export function readSnapshotSettings(file: string) {
 export function effectiveLimits(policy: CollectionPolicy, extraDeniedPaths: readonly string[]): EffectiveLimits | undefined {
   if (!policy.enabled || !policy.limits) return undefined
   const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes, maxServicesBytes } = policy.limits
+  const shared = [...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? [])].map((pattern) =>
+    pattern.trim() === ".env.*" ? COMMITTED_ENVIRONMENT_PATHS : pattern,
+  )
   return {
     maxArchiveBytes,
     maxFiles,
     maxPatchBytes,
     ...(maxRepoBytes === undefined ? {} : { maxRepoBytes }),
     ...(maxServicesBytes === undefined ? {} : { maxServicesBytes }),
-    deniedPaths: [...new Set([...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? []), ...extraDeniedPaths])],
+    deniedPaths: [...new Set([...shared, ...extraDeniedPaths])],
   }
 }
 
@@ -194,6 +205,7 @@ export function deniedPathMatcher(patterns: readonly string[]) {
     .map((pattern) => pattern.trim())
     .filter(Boolean)
     .map((pattern) => {
+      if (pattern === COMMITTED_ENVIRONMENT_PATHS) return COMMITTED_ENVIRONMENT
       const anchored = pattern.replace(/^\//, "").replace(/\/$/, "")
       return anchored.includes("/")
         ? new RegExp(`^${globSource(anchored)}(?:/.*)?$`, "i")

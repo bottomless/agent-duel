@@ -92,7 +92,10 @@ files. Every hosted project is eligible under the configured storage policy. BYO
 snapshot jobs or uploads.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
-files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+files stay out even if a project overrides its exclusions, except a `.env.example` in the tree or
+history: a repository commits that template for others to copy. The base capture names the paths the
+standard rules left out, because the history is rewritten without them and a restore could not tell.
+It only counts the ones a project excluded itself. The recorded tree IDs identify the
 battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
