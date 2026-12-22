@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from "bun:test"
 import type { MongoClient } from "mongodb"
 import type { Caller } from "./context"
 import type { EndpointCatalog } from "./endpoint-label"
@@ -215,6 +215,63 @@ describe("Arena service", () => {
     expect(openrouter.status).toBe(400)
     expect(await openrouter.json()).toEqual({ error: { message: "Arena assignment scope is invalid" } })
     expect(resolved).toBe(3)
+  })
+
+  test("answers 400 for a bad assignment request and 500 for its own failure, and logs which it was", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    const logged = () => errors.mock.calls.splice(0).map(([, details]) => JSON.parse(String(details)))
+    try {
+      const { service } = createService()
+      const invalid = { action: "resolve", kind: "battle", scopeID: "turn-1", decision: "select:c" }
+      const refused = await send(service, assignmentsRequest(invalid))
+      expect(refused.status).toBe(400)
+      expect(logged()).toEqual([
+        {
+          status: 400,
+          action: "resolve",
+          kind: "battle",
+          scopeID: "turn-1",
+          error: "Arena assignment decision is invalid",
+        },
+      ])
+
+      const withBody = (body: BodyInit) =>
+        new Request("https://control.test/api/arena/assignments", {
+          method: "POST",
+          headers: { Authorization: "Bearer user-1" },
+          body,
+        })
+      expect((await send(service, withBody('{"action":"cre'))).status).toBe(400)
+      expect(logged()).toEqual([{ status: 400, error: "Arena assignment request is not valid JSON" }])
+
+      const lost = new ReadableStream({ pull: (controller) => controller.error(new Error("socket closed")) })
+      expect((await send(service, withBody(lost))).status).toBe(500)
+      expect(logged()).toEqual([{ status: 500, error: "socket closed" }])
+
+      const { service: withoutDatabase } = createService({
+        db: async () => {
+          throw new Error("connection pool closed", { cause: new Error("socket hang up") })
+        },
+      })
+      // As long as a real battle ID, which has to stay whole for a log search to find it.
+      const scopeID = `turn|${"x".repeat(128)}`
+      const create = { action: "create", kind: "battle", scopeID }
+      const failed = await send(withoutDatabase, assignmentsRequest(create))
+      expect(failed.status).toBe(500)
+      expect(await failed.json()).toEqual({ error: "connection pool closed" })
+      expect(logged()).toEqual([
+        {
+          status: 500,
+          action: "create",
+          kind: "battle",
+          scopeID,
+          error: "connection pool closed",
+          cause: "Error: socket hang up",
+        },
+      ])
+    } finally {
+      errors.mockRestore()
+    }
   })
 
   test("runs a battle from assignment to resolution for one caller", async () => {
