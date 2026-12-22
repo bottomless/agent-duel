@@ -2523,6 +2523,76 @@ const x = 1;
     expect(originContrib.status).toBe(1);
   });
 
+  it("pushes to the pull request shown in the chat, not origin, when the branch has no tracking at all", async () => {
+    // Simulates a branch an agent checked out with its own git commands during a battle,
+    // bypassing worktree creation (and the tracking config it would normally set up): the
+    // branch has no branch.<name>.remote, .merge, or .pushRemote at all. "origin" here is
+    // this user's own fork; the pull request shown in the chat lives in a different repo.
+    const originDir = join(tempDir, "origin.git");
+    const headRepoDir = join(tempDir, "head.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", originDir]);
+    execFileSync("git", ["clone", "--bare", repoDir, headRepoDir]);
+
+    const originUrl = "https://github.com/AadiSharma49/agent-duel.git";
+    const headUrl = "https://github.com/bottomless/agent-duel.git";
+    execFileSync("git", ["remote", "add", "origin", originUrl], { cwd: repoDir });
+    execFileSync("git", ["config", `url.${originDir}.insteadOf`, originUrl], { cwd: repoDir });
+    execFileSync("git", ["config", `url.${headRepoDir}.insteadOf`, headUrl], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
+
+    execFileSync("git", ["checkout", "-b", "fix/push-target"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "fix.txt"), "fix\n");
+    execFileSync("git", ["add", "fix.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "fix"], { cwd: repoDir });
+    const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
+      .toString()
+      .trim();
+    expect(getBranchUpstream(repoDir)).toBeNull();
+
+    const forgeService: ForgeService = {
+      listPullRequests: async () => [],
+      listIssues: async () => [],
+      searchIssuesAndPrs: async () => ({ items: [], githubFeaturesEnabled: true }),
+      getPullRequest: async () => {
+        throw new Error("not used by this test");
+      },
+      getPullRequestHeadRef: async () => "fix/push-target",
+      getPullRequestCheckoutTarget: async ({ number }) => ({
+        number,
+        baseRefName: "main",
+        headRefName: "fix/push-target",
+        headOwnerLogin: "bottomless",
+        headRepositorySshUrl: null,
+        headRepositoryUrl: headUrl,
+        isCrossRepository: false,
+      }),
+      getCurrentPullRequestStatus: async () =>
+        createPullRequestStatus({ number: 528, state: "open", headRefName: "fix/push-target" }),
+      createPullRequest: async () => ({ url: `${headUrl}/pull/528`, number: 528 }),
+      mergePullRequest: async () => ({ success: true }),
+      isAuthenticated: async () => true,
+      invalidate: () => {},
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    const headBranch = execFileSync("git", [
+      "--git-dir",
+      headRepoDir,
+      "rev-parse",
+      "refs/heads/fix/push-target",
+    ])
+      .toString()
+      .trim();
+    const originBranch = spawnSync(
+      "git",
+      ["--git-dir", originDir, "show-ref", "--verify", "--quiet", "refs/heads/fix/push-target"],
+      { encoding: "utf8" },
+    );
+    expect(headBranch).toBe(localHead);
+    expect(originBranch.status).toBe(1);
+  });
+
   it("lists merged local and remote branch suggestions with provenance", async () => {
     const remoteDir = join(tempDir, "remote.git");
     execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);

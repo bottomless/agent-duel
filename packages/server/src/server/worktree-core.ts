@@ -23,7 +23,6 @@ import type { ChangeRequestCheckoutSource, FirstAgentContext } from "@getpaseo/p
 import type { WorkspaceGitService } from "./workspace-git-service.js";
 import { runGitCommand, runWithGitCommandPriority } from "../utils/run-git-command.js";
 import { getOriginRemoteUrl } from "../utils/checkout-git.js";
-import { parseGitHubRepoFromRemote } from "./workspace-git-metadata.js";
 
 export interface CreateWorktreeCoreInput {
   cwd: string;
@@ -114,10 +113,7 @@ async function createWorktreeCoreWithPriority(
     forge: forge.forge,
     forgeService: forge.service,
     resolveDefaultBranch: (root) => resolveDefaultBranch(root, deps),
-    getOriginRepositoryIdentity: async (root) => {
-      const url = await getOriginRemoteUrl(root);
-      return url ? parseGitHubRepoFromRemote(url) : null;
-    },
+    getOriginRemoteUrl: (root) => getOriginRemoteUrl(root),
   });
   // The directory is named by id whatever the worktree checks out. A name derived from
   // the branch would go stale as soon as the branch is renamed, created, or switched.

@@ -1,6 +1,7 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
 import type { WorktreeSource } from "../utils/worktree.js";
 import { parseGitHubRepoFromRemote } from "./workspace-git-metadata.js";
+import { isForeignRepositoryOwner, pickPushUrlMatchingProtocol } from "../utils/checkout-git.js";
 
 export type WorktreeCreationIntent = Exclude<
   WorktreeSource,
@@ -31,13 +32,14 @@ export interface ResolveWorktreeCreationIntentDeps {
   forgeService: ForgeService;
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
   /**
-   * The owner/repo this clone's own "origin" remote points at, if resolvable. A PR's
-   * head and base can share a repo (isCrossRepository: false) while that repo is still
-   * someone else's: "origin" here may be this user's own fork. Without this, the intent
-   * assumes the PR's own non-cross-repo branch lives on "origin" and silently pushes a
-   * later update to a new branch there instead of the PR's real branch.
+   * This clone's own "origin" remote URL, if resolvable. A PR's head and base can share a
+   * repo (isCrossRepository: false) while that repo is still not this clone's "origin" —
+   * origin may be the user's own fork. Without this, the intent assumes the PR's own
+   * non-cross-repo branch lives on "origin" and silently pushes a later update to a new
+   * branch there instead of the PR's real branch. It also picks which protocol (ssh vs
+   * https) to push a cross-repository branch over, matching whatever origin itself uses.
    */
-  getOriginRepositoryIdentity?: (repoRoot: string) => Promise<string | null>;
+  getOriginRemoteUrl?: (repoRoot: string) => Promise<string | null>;
 }
 
 export class MissingCheckoutTargetError extends Error {
@@ -202,14 +204,17 @@ async function resolvePrCheckoutIntent(
   // The PR can be "same-repo" from the forge's own point of view (its head and base share
   // one repo) while that repo is still not this clone's "origin" — "origin" here may be the
   // user's own fork of the repo that hosts the PR. Treat that case as cross-repository too,
-  // or the branch gets tracked against an "origin" that never has it.
-  const originRepositoryIdentity = await deps.getOriginRepositoryIdentity?.(params.repoRoot);
+  // or the branch gets tracked against an "origin" that never has it. Compare owners only,
+  // not the full repo path: a rename or move keeps the same owner, and a plain push to
+  // origin already reaches it there, while a genuinely different owner (such as a fork)
+  // does not.
+  const originUrl = (await deps.getOriginRemoteUrl?.(params.repoRoot)) ?? null;
+  const originRepositoryIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
   const headRepositoryIdentity = resolveHeadRepositoryIdentity(checkoutTarget);
-  const isForeignToOrigin =
-    originRepositoryIdentity !== null &&
-    originRepositoryIdentity !== undefined &&
-    headRepositoryIdentity !== null &&
-    originRepositoryIdentity.toLowerCase() !== headRepositoryIdentity.toLowerCase();
+  const isForeignToOrigin = isForeignRepositoryOwner(
+    originRepositoryIdentity,
+    headRepositoryIdentity,
+  );
   const treatAsCrossRepository = checkoutTarget.isCrossRepository || isForeignToOrigin;
 
   const baseRefName =
@@ -219,7 +224,11 @@ async function resolvePrCheckoutIntent(
     headRef,
   }) ?? [{ remoteName: "origin", remoteRef: `refs/heads/${headRef}` }];
   const localBranchName = service.buildPrLocalBranchName?.({ headRef, checkoutTarget });
-  const crossRepository = resolveCrossRepositoryFields(checkoutTarget, treatAsCrossRepository);
+  const crossRepository = resolveCrossRepositoryFields(
+    checkoutTarget,
+    treatAsCrossRepository,
+    originUrl,
+  );
   const trackOriginHead = !treatAsCrossRepository && checkoutTarget.headRefKind !== "pull-ref";
 
   return {
@@ -238,6 +247,7 @@ async function resolvePrCheckoutIntent(
 function resolveCrossRepositoryFields(
   target: PullRequestCheckoutTarget,
   treatAsCrossRepository: boolean,
+  originUrl: string | null,
 ): {
   headRepositoryOwner?: string;
   headRepository?: string;
@@ -246,7 +256,9 @@ function resolveCrossRepositoryFields(
   if (!treatAsCrossRepository) return {};
   const headRepositoryOwner = target.headOwnerLogin?.trim() || undefined;
   const headRepository = resolveHeadRepository(target);
-  const pushRemoteUrl = target.headRepositorySshUrl || target.headRepositoryUrl || undefined;
+  const pushRemoteUrl =
+    pickPushUrlMatchingProtocol(originUrl, target.headRepositorySshUrl, target.headRepositoryUrl) ||
+    undefined;
   return {
     ...(headRepositoryOwner ? { headRepositoryOwner } : {}),
     ...(headRepository ? { headRepository } : {}),

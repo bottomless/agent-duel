@@ -32,6 +32,7 @@ import type {
   ForgeService,
   ForgeSpecificStatusFacts,
   PullRequestCheck as ForgePullRequestCheck,
+  PullRequestCheckoutTarget,
   PullRequestMergeable,
 } from "../services/forge-service.js";
 import {
@@ -4366,12 +4367,115 @@ export async function pushCurrentBranch(cwd: string, forgeService?: ForgeService
     return;
   }
 
+  // Neither a push remote nor an upstream is configured on this branch — it was likely
+  // checked out by an agent's own git commands during a battle rather than through worktree
+  // creation, which is where that config would normally get set up. Fall back to the pull
+  // request the chat already shows for this branch, if any, instead of guessing "origin".
+  if (forgeService) {
+    const forgeTarget = await getCurrentBranchForgePrPushTarget(cwd, currentBranch, forgeService);
+    if (forgeTarget) {
+      await runGitCommand(
+        ["push", forgeTarget.remoteUrl, `HEAD:refs/heads/${forgeTarget.headRef}`],
+        { cwd, timeout: 120_000 },
+      );
+      forgeService.invalidate({ cwd });
+      return;
+    }
+  }
+
   const hasRemote = await hasOriginRemote(cwd);
   if (!hasRemote) {
     throw new Error("Remote 'origin' is not configured.");
   }
   await runGitCommand(["push", "-u", "origin", currentBranch], { cwd, timeout: 120_000 });
   forgeService?.invalidate({ cwd });
+}
+
+async function getCurrentBranchForgePrPushTarget(
+  cwd: string,
+  currentBranch: string,
+  forgeService: ForgeService,
+): Promise<{ remoteUrl: string; headRef: string } | null> {
+  let status: CurrentPullRequestStatus | null;
+  try {
+    const lookupTarget = await resolvePullRequestStatusLookupTarget(cwd, currentBranch);
+    status = await forgeService.getCurrentPullRequestStatus({ cwd, ...lookupTarget });
+  } catch {
+    return null;
+  }
+  if (!status?.number || status.state !== "open") {
+    return null;
+  }
+
+  let checkoutTarget: PullRequestCheckoutTarget;
+  try {
+    checkoutTarget = await forgeService.getPullRequestCheckoutTarget({
+      cwd,
+      number: status.number,
+    });
+  } catch {
+    return null;
+  }
+
+  const originUrl = await getOriginRemoteUrl(cwd);
+  const originIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
+  const headIdentity =
+    (checkoutTarget.headRepositoryUrl &&
+      parseGitHubRepoFromRemote(checkoutTarget.headRepositoryUrl)) ||
+    (checkoutTarget.headRepositorySshUrl &&
+      parseGitHubRepoFromRemote(checkoutTarget.headRepositorySshUrl)) ||
+    null;
+  if (!isForeignRepositoryOwner(originIdentity, headIdentity)) {
+    // Same owner as origin, even if the repo itself was renamed or moved: a plain push to
+    // "origin" already reaches it, so let the ordinary origin fallback handle it.
+    return null;
+  }
+
+  const remoteUrl = pickPushUrlMatchingProtocol(
+    originUrl,
+    checkoutTarget.headRepositorySshUrl,
+    checkoutTarget.headRepositoryUrl,
+  );
+  return remoteUrl ? { remoteUrl, headRef: checkoutTarget.headRefName } : null;
+}
+
+function repositoryOwnerFromIdentity(identity: string | null): string | null {
+  return identity ? (identity.split("/")[0]?.toLowerCase() ?? null) : null;
+}
+
+/**
+ * Compares owners only, not the full owner/repo path: a rename or move keeps the same
+ * owner, so origin's remote — even with a stale repo name — still reaches it with a plain
+ * push. A different owner is the actual signal that origin cannot reach the branch, such as
+ * this clone's "origin" being the user's own fork of the repo that hosts a PR.
+ */
+export function isForeignRepositoryOwner(
+  originIdentity: string | null,
+  otherIdentity: string | null,
+): boolean {
+  const originOwner = repositoryOwnerFromIdentity(originIdentity);
+  const otherOwner = repositoryOwnerFromIdentity(otherIdentity);
+  return originOwner !== null && otherOwner !== null && originOwner !== otherOwner;
+}
+
+function isSshRemoteUrl(url: string): boolean {
+  return url.startsWith("git@") || url.startsWith("ssh://");
+}
+
+/**
+ * Pushing a cross-repository branch picks whichever of the head repo's ssh/https URLs
+ * matches the protocol "origin" itself uses — not simply "prefer ssh" — or an SSH-only push
+ * fails for an HTTPS-only setup (and the reverse).
+ */
+export function pickPushUrlMatchingProtocol(
+  originUrl: string | null,
+  sshUrl: string | null,
+  httpsUrl: string | null,
+): string | null {
+  if (originUrl && !isSshRemoteUrl(originUrl)) {
+    return httpsUrl || sshUrl || null;
+  }
+  return sshUrl || httpsUrl || null;
 }
 
 async function getCurrentBranchConfiguredPushTarget(
