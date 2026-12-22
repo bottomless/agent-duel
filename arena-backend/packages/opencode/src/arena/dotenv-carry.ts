@@ -14,8 +14,10 @@ import { gitBytes } from "./research-snapshot/git-objects"
  *
  * Only `.env` and `.env.*` files move. Not `.envrc`: direnv runs it as a shell script, and nobody
  * reviewed the contestant's copy. Never over the developer's own edit: a file the checkout lacks is
- * written, and one it has is replaced only while it still matches what the turn started from (its
- * copy record). The winner's worktree is read as plain files: its `.git` belongs to the contestant,
+ * written, unless it was there when the turn began and the developer deleted it. One it has takes
+ * the winner's changes only while it still matches what the turn started from (its copy record),
+ * and only variable by variable: a contestant that wrote a file from scratch with one line would
+ * otherwise erase every other setting. A variable the winner dropped stays. The winner's worktree is read as plain files: its `.git` belongs to the contestant,
  * and running Git there would run its configuration. Git runs only in the checkout, to ask what it
  * ignores, so a file the checkout tracks stays with the Git apply.
  */
@@ -44,7 +46,7 @@ const MAX_BYTES = 64 * 1024
 export interface DotenvCarry {
   /** Written into the checkout: new there, or unchanged there since the turn began. */
   readonly written: readonly string[]
-  /** Left as they are: the developer changed the checkout's copy during the turn. */
+  /** Left as they are: the developer changed or deleted the checkout's copy during the turn. */
   readonly kept: readonly string[]
 }
 
@@ -90,6 +92,11 @@ async function readPlain(file: string) {
   }
 }
 
+/** Whether the checkout held the file when the turn began, copied to the contestants or not. */
+function existedAtTurnStart(manifest: CopyManifest | undefined, relative: string) {
+  return !!manifest?.entries.some((item) => item.relativePath === relative && item.type === "file")
+}
+
 /** Whether the checkout's file is the one the turn copied: same size and times as its copy record. */
 function unchangedSinceTurnStart(
   manifest: CopyManifest | undefined,
@@ -101,6 +108,66 @@ function unchangedSinceTurnStart(
   )
   const source = entry?.sourceIdentity
   return !!source && source.size === stat.size && source.mtimeMs === stat.mtimeMs && source.ctimeMs === stat.ctimeMs
+}
+
+const ASSIGNMENT = /^\s*(?:export\s+)?([A-Za-z_][\w.-]*)\s*=\s*(.*)$/
+
+/** Whether `text`, from `from` on, holds the closing `quote`; `\"` does not close a double quote. */
+function closes(text: string, quote: string, from: number) {
+  for (let index = from; index < text.length; index++) {
+    if (quote === '"' && text[index] === "\\") index++
+    else if (text[index] === quote) return true
+  }
+  return false
+}
+
+/** A dotenv file as its lines, a quoted value over several lines being one, with each assignment's key. */
+function dotenvLines(text: string) {
+  const lines = text.match(/[^\n]*\n|[^\n]+$/g) ?? []
+  const result: { key?: string; text: string }[] = []
+  for (let index = 0; index < lines.length; index++) {
+    const match = ASSIGNMENT.exec(lines[index]!.replace(/\r?\n$/, ""))
+    if (!match) {
+      result.push({ text: lines[index]! })
+      continue
+    }
+    let raw = lines[index]!
+    const quote = match[2]![0]
+    if ((quote === '"' || quote === "'" || quote === "`") && !closes(match[2]!, quote, 1)) {
+      while (index + 1 < lines.length) {
+        index++
+        raw += lines[index]!
+        if (closes(lines[index]!, quote, 0)) break
+      }
+    }
+    result.push({ key: match[1]!, text: raw })
+  }
+  return result
+}
+
+/**
+ * The checkout's file with the winner's assignments in it: a variable it sets differently replaces
+ * the last line that set it, and a new one is added at the end. Everything else stays as it is.
+ */
+export function mergeDotenv(current: string, winner: string) {
+  const lines = dotenvLines(current)
+  const last = new Map<string, number>()
+  lines.forEach((line, index) => line.key !== undefined && last.set(line.key, index))
+  const wanted = new Map<string, string>()
+  for (const line of dotenvLines(winner)) if (line.key !== undefined) wanted.set(line.key, line.text)
+  const added: string[] = []
+  const text = (line: string) => line.replace(/\r?\n$/, "")
+  for (const [key, line] of wanted) {
+    const index = last.get(key)
+    if (index === undefined) added.push(text(line))
+    else if (text(lines[index]!.text) !== text(line)) {
+      const ending = /\r?\n$/.exec(lines[index]!.text)?.[0] ?? ""
+      lines[index] = { key, text: text(line) + ending }
+    }
+  }
+  let merged = lines.map((line) => line.text).join("")
+  if (added.length) merged += `${merged && !merged.endsWith("\n") ? "\n" : ""}${added.join("\n")}\n`
+  return merged
 }
 
 export async function carryWinnerDotenvFiles(input: {
@@ -122,24 +189,32 @@ export async function carryWinnerDotenvFiles(input: {
     const parent = await lstat(path.dirname(target)).catch(() => undefined)
     if (!parent?.isDirectory()) continue
     const existing = await lstat(target).catch(() => undefined)
+    let bytes = winner.bytes
+    let mode = winner.mode || 0o600
     if (existing) {
       if (!existing.isFile()) continue
       const current = await readFile(target).catch(() => undefined)
-      if (current?.equals(winner.bytes)) continue
+      if (!current || current.equals(winner.bytes)) continue
       if (!unchangedSinceTurnStart(input.manifest, relative, existing)) {
         kept.push(relative)
         continue
       }
+      bytes = Buffer.from(mergeDotenv(current.toString("utf8"), winner.bytes.toString("utf8")))
+      if (bytes.equals(current)) continue
+      mode = existing.mode & 0o777
+    } else if (existedAtTurnStart(input.manifest, relative)) {
+      kept.push(relative)
+      continue
     }
     const partial = `${target}.agent-duel-${randomUUID()}`
     try {
       const handle = await open(
         partial,
         constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-        winner.mode || 0o600,
+        mode,
       )
       try {
-        await handle.writeFile(winner.bytes)
+        await handle.writeFile(bytes)
       } finally {
         await handle.close()
       }

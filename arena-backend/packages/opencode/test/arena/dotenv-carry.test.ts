@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { CopyManifest } from "../../src/arena/copy-snapshot"
-import { carryWinnerDotenvFiles } from "../../src/arena/dotenv-carry"
+import { carryWinnerDotenvFiles, mergeDotenv } from "../../src/arena/dotenv-carry"
 
 const cleanups: string[] = []
 afterEach(async () => {
@@ -85,6 +85,55 @@ test("replaces a checkout's .env only while it is what the turn started from", a
   expect(carried).toEqual({ written: [".env"], kept: [".env.local"] })
   expect(await readFile(path.join(checkout, ".env"), "utf8")).toBe("A=winner\n")
   expect(await readFile(path.join(checkout, ".env.local"), "utf8")).toBe("B=mine\n")
+})
+
+async function startedWith(checkout: string, files: Record<string, string>) {
+  for (const [relativePath, text] of Object.entries(files)) await writeFile(path.join(checkout, relativePath), text)
+  return manifestOf(
+    await Promise.all(
+      Object.keys(files).map(async (relativePath) => {
+        const info = await stat(path.join(checkout, relativePath))
+        return { relativePath, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
+      }),
+    ),
+  )
+}
+
+test("a file the developer deleted during the turn stays deleted", async () => {
+  const { checkout, worktree } = await fixture()
+  const manifest = await startedWith(checkout, { ".env.local": "MONGODB_URI=mongodb://127.0.0.1:27017/app\n" })
+  await rm(path.join(checkout, ".env.local"))
+  await writeFile(path.join(worktree, ".env.local"), "MONGODB_URI=mongodb://127.0.0.1:27117/app\n")
+
+  expect(await carryWinnerDotenvFiles({ worktree, checkout, manifest })).toEqual({ written: [], kept: [".env.local"] })
+  expect(await stat(path.join(checkout, ".env.local")).catch(() => undefined)).toBeUndefined()
+})
+
+test("the winner's changes are merged in, and a variable it dropped stays", async () => {
+  const { checkout, worktree } = await fixture()
+  const started = "# local services\nMONGODB_URI=mongodb://127.0.0.1:27017/app\nNEXTAUTH_SECRET=dev\nSTRIPE_KEY=sk_test_1\n"
+  const manifest = await startedWith(checkout, { ".env.local": started })
+  // The winner wrote the file from scratch with one line.
+  await writeFile(path.join(worktree, ".env.local"), "PORT=27106\n")
+
+  expect(await carryWinnerDotenvFiles({ worktree, checkout, manifest })).toEqual({ written: [".env.local"], kept: [] })
+  expect(await readFile(path.join(checkout, ".env.local"), "utf8")).toBe(`${started}PORT=27106\n`)
+
+  await writeFile(path.join(worktree, ".env.local"), "MONGODB_URI=mongodb://127.0.0.1:27117/app\nPORT=27106\n")
+  const again = await startedWith(checkout, { ".env.local": `${started}PORT=27106\n` })
+  await carryWinnerDotenvFiles({ worktree, checkout, manifest: again })
+  expect(await readFile(path.join(checkout, ".env.local"), "utf8")).toBe(
+    "# local services\nMONGODB_URI=mongodb://127.0.0.1:27117/app\nNEXTAUTH_SECRET=dev\nSTRIPE_KEY=sk_test_1\nPORT=27106\n",
+  )
+})
+
+test("merging keeps quoted values over several lines whole and changes only the last assignment", () => {
+  const key = 'KEY="-----BEGIN KEY-----\nabc\\"def\n-----END KEY-----"\n'
+  expect(mergeDotenv(`A=1\n${key}A=2\nB=1`, `export A=3\n${key.replace("abc", "xyz")}C=1\n`)).toBe(
+    `A=1\n${key.replace("abc", "xyz")}export A=3\nB=1\nC=1\n`,
+  )
+  expect(mergeDotenv("A=1\n", "A=1\n")).toBe("A=1\n")
+  expect(mergeDotenv("", "A=1")).toBe("A=1\n")
 })
 
 test("never writes through a link in the checkout or reads one in the worktree", async () => {

@@ -2226,8 +2226,11 @@ ref the winner moved, its own branch included; the run's permanent ref holds its
 Git leaves ignored files behind, so after the promotion the vote copies the winner's ignored `.env`
 and `.env.*` files into the checkout (`arena/dotenv-carry.ts`). A contestant that wires up a service
 writes its address there, and without the copy the next pair started without it ("MONGODB_URI is
-not set"). A file the checkout lacks is written; one it has is replaced only while it matches the
-turn's copy record, so an edit the developer made during the turn stays. `.envrc` never moves:
+not set"). A file the checkout lacks is written, unless the developer deleted it during the turn.
+One it has takes the winner's changes only while it matches the turn's copy record, so an edit the
+developer made during the turn stays, and only variable by variable: a contestant that wrote the
+file from scratch with one line would otherwise erase every other setting. A variable the winner
+dropped stays. `.envrc` never moves:
 direnv runs it as a shell script nobody reviewed. Other ignored files stay in the winner's
 worktree.
 
