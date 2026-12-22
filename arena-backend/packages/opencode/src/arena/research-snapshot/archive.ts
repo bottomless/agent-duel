@@ -15,7 +15,7 @@ import {
   type ObjectFormat,
   type SnapshotRepository,
 } from "./git-objects"
-import { deniedBytesMatcher, deniedPathMatcher, unsafeName, type EffectiveLimits } from "./policy"
+import { deniedBytesMatcher, deniedPathMatcher, LOCAL_DENIED_PATHS, unsafeName, type EffectiveLimits } from "./policy"
 
 /**
  * Archive format 1: a POSIX pax tar, zstd compressed. The first entry is
@@ -68,10 +68,15 @@ interface ListedEntry {
   readonly kind: EntryKind
 }
 
+/** The most left-out paths a capture names; `omittedByPolicy` counts them all. */
+const MAX_OMITTED_PATHS = 50
+
 /** What the tree holds beyond plain files, so a restore can name what it cannot rebuild. */
 export interface TreeDiagnostics {
   readonly retainedBaseTree?: string
   readonly omittedByPolicy?: number
+  /** The first of those paths. One only the user's or the control plane's own rules name is counted, not named. */
+  readonly omittedPaths?: readonly string[]
   readonly files: number
   readonly directories: number
   readonly symlinks: number
@@ -352,10 +357,18 @@ export async function exportTreeArchive(input: {
   readonly engine: Record<string, unknown>
 }): Promise<StagedArchive> {
   const started = performance.now()
+  const denied = deniedBytesMatcher(input.limits.deniedPaths)
+  const nameable = deniedPathMatcher(LOCAL_DENIED_PATHS)
+  const omittedPaths: string[] = []
   const projection = await projectTrees({
     repository: input.repository,
     trees: [input.tree],
-    drop: deniedBytesMatcher(input.limits.deniedPaths),
+    drop: (file) => {
+      if (!denied(file)) return false
+      const name = file.toString("utf8")
+      if (omittedPaths.length < MAX_OMITTED_PATHS && nameable(name)) omittedPaths.push(name)
+      return true
+    },
   })
   const retained = projection.trees[0]!
   const reader = new ObjectReader(projection.repository)
@@ -395,7 +408,8 @@ export async function exportTreeArchive(input: {
       bytes: meter.bytes,
       sha256: meter.hash.digest("hex"),
       objectFormat,
-      diagnostics: { ...diagnostics, lfsPointers, retainedBaseTree: retained.oid, omittedByPolicy: retained.removed },
+      diagnostics: { ...diagnostics, lfsPointers, retainedBaseTree: retained.oid, omittedByPolicy: retained.removed,
+        ...(omittedPaths.length ? { omittedPaths } : {}) },
       exportMs: Math.round(performance.now() - started),
     }
   } catch (error) {

@@ -11,7 +11,7 @@ import { withoutArenaCredentials } from "../credentials"
 import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
-import { deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
+import { COMMITTED_ENVIRONMENT_PATHS, deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 import { captureServices, checkoutOf, type Services } from "./services"
 
 const exec = promisify(execFile)
@@ -461,9 +461,8 @@ export async function exportEnvironment(input: {
   const text = await readFile(path.join(input.source, ENVIRONMENT_RECORD_NAME), "utf8").catch(() => undefined)
   if (text === undefined) throw new SnapshotSkip("environment_not_captured", "no machine record was written at the freeze")
   const record = JSON.parse(text) as Partial<BattleEnvironment> & Pick<BattleEnvironment, "os" | "processor" | "tools" | "envFiles"> & { readonly capturedAt: string }
-  const denied = deniedPathMatcher(
-    withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !ENVIRONMENT_PATHS.includes(pattern as (typeof ENVIRONMENT_PATHS)[number])),
-  )
+  const dotenv: readonly string[] = [...ENVIRONMENT_PATHS, COMMITTED_ENVIRONMENT_PATHS]
+  const denied = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !dotenv.includes(pattern)))
   const document = {
     format: "agent-duel-environment",
     formatVersion: ENVIRONMENT_FORMAT_VERSION,
