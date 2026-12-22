@@ -294,7 +294,159 @@ const vanishingFileGit = (input: { readonly worktree: string; readonly file: str
     return { layer, state }
   })
 
+/** What Git prints when another program ends it after its warnings: no `error:` or `fatal:` line. */
+const LINE_ENDING_WARNING =
+  "warning: in the working copy of 'build.txt', LF will be replaced by CRLF the next time Git touches it"
+
+/** Real Git, except that a save's own runs of `command` end with only `stderr` when `fails` says so. */
+const failingSnapshotGit = (input: {
+  readonly worktree: string
+  readonly command: "add" | "write-tree" | "check-ignore"
+  readonly stderr: string
+  readonly unfinished?: true
+  readonly fails: (attempt: number) => boolean
+}) =>
+  Effect.gen(function* () {
+    const real = yield* Git.Service
+    const state = { attempts: 0 }
+    const git: Git.Interface = {
+      ...real,
+      run: (args, opts) => {
+        // The contestant's own index is not the save's.
+        const saving = args[0] === "check-ignore" || opts.env?.GIT_INDEX_FILE !== undefined
+        if (args[0] !== input.command || opts.cwd !== input.worktree || !saving) return real.run(args, opts)
+        if (!input.fails(++state.attempts)) return real.run(args, opts)
+        const stderr = Buffer.from(`${input.stderr}\n`)
+        const { unfinished } = input
+        return Effect.succeed({
+          exitCode: 1,
+          stdout: Buffer.alloc(0),
+          stderr,
+          text: () => "",
+          truncated: false,
+          unfinished,
+        })
+      },
+    }
+    return { git, state }
+  })
+
 describe("ArenaGit", () => {
+  // A save writes two trees, the staged changes and all of them. Each one fails once here.
+  for (const [command, attempts] of [
+    ["add", 2],
+    ["write-tree", 4],
+  ] as const)
+    it.live(`saves a result again when git ${command} stopped without giving a reason`, () =>
+      Effect.gen(function* () {
+        const { path: cwd } = yield* scopedTmpdir({ git: true })
+        const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+        yield* Effect.promise(() => fs.writeFile(path.join(cwd, "answer.txt"), "contestant answer"))
+        const { git, state } = yield* failingSnapshotGit({
+          worktree: cwd,
+          command,
+          stderr: LINE_ENDING_WARNING,
+          fails: (attempt) => attempt % 2 === 1,
+        })
+        const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/no-reason/a" }).pipe(
+          Effect.provideService(Git.Service, git),
+        )
+        expect(state.attempts).toBe(attempts)
+        const answer = yield* Effect.promise(() =>
+          $`git show ${result.finalCommit + ":answer.txt"}`.cwd(cwd).quiet().text(),
+        )
+        expect(answer).toBe("contestant answer")
+      }),
+    )
+
+  // `kill -9` has no Windows equivalent the filter could run.
+  ;(process.platform === "win32" ? it.live.skip : it.live)("saves a result again when Git is ended partway", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+      const kills = path.join(cwd, ".git", "kills")
+      const filter = path.join(cwd, ".git", "kill-git.sh")
+      // Git runs this on answer.txt, and it ends that Git as often as `kills` says.
+      const script = `#!/bin/sh\nleft=$(cat "${kills}")\n[ "$left" = 0 ] && exec cat\necho $((left - 1)) > "${kills}"\nkill -9 $PPID\n`
+      yield* Effect.promise(async () => {
+        await fs.writeFile(filter, script, { mode: 0o755 })
+        await $`git config filter.kill.clean .git/kill-git.sh`.cwd(cwd).quiet()
+        await fs.writeFile(path.join(cwd, ".git", "info", "attributes"), "answer.txt filter=kill\n")
+        await fs.writeFile(path.join(cwd, "answer.txt"), "contestant answer")
+      })
+      const save = (times: number) =>
+        Effect.promise(() => fs.writeFile(kills, `${times}`)).pipe(
+          Effect.andThen(finalize({ worktree: cwd, baseSHA, permanentRef: `refs/battles/killed/${times}` })),
+        )
+      const exit = yield* save(3).pipe(Effect.exit)
+      if (Exit.isSuccess(exit)) throw new Error("The save should have failed")
+      expect((Cause.squash(exit.cause) as Error).message).toEndWith("\ngit add did not finish (stage_snapshot)")
+      const result = yield* save(1)
+      const answer = yield* Effect.promise(() =>
+        $`git show ${result.finalCommit + ":answer.txt"}`.cwd(cwd).quiet().text(),
+      )
+      expect(answer).toBe("contestant answer")
+    }),
+  )
+
+  it.live("leaves out an embedded repository's ignored files when Git is ended while it checks them", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+      const nested = path.join(cwd, "nested")
+      yield* Effect.promise(async () => {
+        await fs.writeFile(path.join(cwd, ".gitignore"), "*.log\n")
+        await $`git init -q ${nested}`.quiet()
+        await fs.writeFile(path.join(nested, "kept.txt"), "kept")
+        await fs.writeFile(path.join(nested, "ignored.log"), "ignored")
+      })
+      const { git, state } = yield* failingSnapshotGit({
+        worktree: cwd,
+        command: "check-ignore",
+        stderr: "",
+        unfinished: true,
+        fails: (attempt) => attempt === 1,
+      })
+      const result = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/embedded-ended/a" }).pipe(
+        Effect.provideService(Git.Service, git),
+      )
+      const saved = yield* Effect.promise(() =>
+        $`git ls-tree -r --name-only ${result.finalCommit} nested`.cwd(cwd).quiet().text(),
+      )
+      expect(saved.trim()).toBe("nested/kept.txt")
+      expect(state.attempts).toBe(2)
+    }),
+  )
+
+  it.live("names the Git command and its exit code when Git gave no reason", () =>
+    Effect.gen(function* () {
+      const { path: cwd } = yield* scopedTmpdir({ git: true })
+      const baseSHA = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(cwd).quiet().text())).trim()
+      const failed = (stderr: string) =>
+        Effect.gen(function* () {
+          const { git, state } = yield* failingSnapshotGit({
+            worktree: cwd,
+            command: "add",
+            stderr,
+            fails: () => true,
+          })
+          const exit = yield* finalize({ worktree: cwd, baseSHA, permanentRef: "refs/battles/named/a" }).pipe(
+            Effect.provideService(Git.Service, git),
+            Effect.exit,
+          )
+          if (Exit.isSuccess(exit)) throw new Error("The save should have failed")
+          return { attempts: state.attempts, message: (Cause.squash(exit.cause) as Error).message }
+        })
+      expect(yield* failed(LINE_ENDING_WARNING)).toEqual({
+        attempts: 3,
+        message: `${LINE_ENDING_WARNING}\ngit add failed with exit code 1 (stage_snapshot)`,
+      })
+      // Git's own reason stands as it is, and trying again would only fail the same way.
+      const reason = `${LINE_ENDING_WARNING}\nerror: insufficient permission for adding an object to repository database`
+      expect(yield* failed(reason)).toEqual({ attempts: 1, message: reason })
+    }),
+  )
+
   const permissionTest = process.platform === "win32" || process.getuid?.() === 0 ? it.live.skip : it.live
   permissionTest("can inspect a checkout whose Git exclude file is read-only", () =>
     Effect.gen(function* () {
@@ -527,6 +679,32 @@ describe("ArenaGit", () => {
       expect((yield* Effect.promise(() => $`git status --short`.cwd(canonical.path).quiet().text())).trim()).toBe(
         "?? .gitignore\n?? winner.txt",
       )
+    }),
+  )
+
+  // Exit code 1 is `check-ignore` saying no, and also what stands in for a Git that was ended.
+  it.live("keeps base files a winner newly ignores when Git is ended while it checks them", () =>
+    Effect.gen(function* () {
+      const { canonical, candidate, base } = yield* newlyIgnoredBattle
+      const { git, state } = yield* failingSnapshotGit({
+        worktree: candidate.path,
+        command: "check-ignore",
+        stderr: "",
+        unfinished: true,
+        fails: (attempt) => attempt === 1,
+      })
+      const winner = yield* finalize({
+        worktree: candidate.path,
+        baseSHA: base.baseCommit,
+        frozenHead: base.frozenHead,
+        permanentRef: "refs/battles/base-ignore-ended/a",
+      }).pipe(Effect.provideService(Git.Service, git))
+      expect(state.attempts).toBe(2)
+      expect(
+        (yield* Effect.promise(() =>
+          $`git diff --name-status ${base.baseCommit} ${winner.finalCommit}`.cwd(canonical.path).quiet().text(),
+        )).trim(),
+      ).toBe("A\t.gitignore\nD\told.log\nA\twinner.txt")
     }),
   )
 
@@ -2257,13 +2435,26 @@ describe("ArenaGit", () => {
       yield* write("report 2.pdf", "report\n")
       yield* write("notes 2.txt", "notes\n")
 
-      const base = yield* snapshotBase({ canonical: canonical.path })
-      const listed = yield* Effect.promise(() =>
-        $`git ls-tree -r -z --name-only ${base.baseTree}`.cwd(canonical.path).quiet().text(),
-      )
-      expect(listed.split("\0").filter(Boolean).sort()).toEqual(
-        [".env 3", ".gitignore", "notes 2.txt", "report 2.pdf", "report.pdf"].sort(),
-      )
+      // Also when Git is ended while it checks which originals are ignored.
+      const { git, state } = yield* failingSnapshotGit({
+        worktree: canonical.path,
+        command: "check-ignore",
+        stderr: "",
+        unfinished: true,
+        fails: (attempt) => attempt === 1,
+      })
+      for (const service of [yield* Git.Service, git]) {
+        const base = yield* snapshotBase({ canonical: canonical.path }).pipe(
+          Effect.provideService(Git.Service, service),
+        )
+        const listed = yield* Effect.promise(() =>
+          $`git ls-tree -r -z --name-only ${base.baseTree}`.cwd(canonical.path).quiet().text(),
+        )
+        expect(listed.split("\0").filter(Boolean).sort()).toEqual(
+          [".env 3", ".gitignore", "notes 2.txt", "report 2.pdf", "report.pdf"].sort(),
+        )
+      }
+      expect(state.attempts).toBeGreaterThan(1)
     }),
   )
 

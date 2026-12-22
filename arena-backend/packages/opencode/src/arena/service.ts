@@ -6462,6 +6462,8 @@ export const layer: Layer.Layer<
         return outcome
       }
       const detail = finalizationErrorDetail(outcome.cause)
+      // The side's own failure was recorded before Git ran. The save's is recorded without it, too.
+      const recorded = yield* promise(() => store.run(run.runID)).pipe(Effect.orElseSucceed(() => undefined))
       const failedRunState = stopped ? "stopped" : "error"
       yield* promise(() =>
         store.updateRun(run.runID, {
@@ -6469,6 +6471,7 @@ export const layer: Layer.Layer<
           durationMs: null,
           selectable: false,
           error: `${RESULT_NOT_SAVED_MESSAGE}\n${detail}`,
+          ...(recorded?.failure && recorded.error ? { errorBeforeSave: recorded.error } : {}),
           completedAt: new Date(),
         }),
       )

@@ -655,6 +655,8 @@ export type RunDocument = {
    */
   unsentPrompt?: UnsentPrompt | null
   error?: string
+  /** What `error` said before a save failure replaced it: why the model's run had failed. */
+  errorBeforeSave?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
    * failure replaces `error` afterwards, so a run whose model had finished has none.
