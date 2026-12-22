@@ -19,7 +19,7 @@
 <p align="center">
   Free to use. Inference included.
   <br>
-  <sub>v0.4.0-beta.33 · <a href="https://github.com/bottomless/agent-duel/releases/tag/v0.4.0-beta.33">Release notes</a></sub>
+  <sub>v0.4.0-beta.34 · <a href="https://github.com/bottomless/agent-duel/releases/tag/v0.4.0-beta.34">Release notes</a></sub>
 </p>
 
 ## How a battle works
