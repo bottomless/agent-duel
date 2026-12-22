@@ -2755,7 +2755,10 @@ A request OpenRouter refuses reaches the contestant as the same neutral error, a
 sees why. It logs `[arena-service] OpenRouter refused a contestant request` with the battle ID
 (`scopeID`), assignment, generation, model, status and OpenRouter's answer. For a hosted build that
 line is in the control plane's Vercel runtime logs, which keep about a day:
-`vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the engine log.
+`vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the daemon log.
+An assignment request that answers 400 or 500 logs `[arena-service] Arena assignment request failed` in
+the same place, with the battle ID, action, kind, status and error. A 400 is a request the caller got
+wrong, a 500 is the service's own failure. The 404, 409 and 503 answers don't write this line.
 
 `No recent activity` means the run has had no event and no part of its model stream for 90 seconds;
 it is not proof of a stalled process. Count every stream part, as the engine's idle deadline does
