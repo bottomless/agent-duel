@@ -19,6 +19,7 @@ interface ResolverHarness {
   forgeService: ForgeService;
   headRefLookups: GitHubHeadRefLookup[];
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  getOriginRepositoryIdentity?: (repoRoot: string) => Promise<string | null>;
 }
 
 function createResolverHarness(overrides?: {
@@ -198,6 +199,34 @@ describe("resolveWorktreeCreationIntent", () => {
       trackOriginHead: true,
     });
     expect(deps.headRefLookups).toEqual([]);
+  });
+
+  test("configures a push remote instead of tracking origin when origin is this user's own fork of the PR's repo", async () => {
+    const deps = createResolverHarness();
+    deps.getOriginRepositoryIdentity = async () => "AadiSharma49/agent-duel";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 491,
+      baseRefName: "main",
+      headRefName: "feat/discard-reason-text",
+      headOwnerLogin: "bottomless",
+      headRepositorySshUrl: "git@github.com:bottomless/agent-duel.git",
+      headRepositoryUrl: "https://github.com/bottomless/agent-duel",
+      isCrossRepository: false,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 491 }, repoRoot, deps),
+    ).resolves.toEqual({
+      kind: "checkout-change-request",
+      forge: "github",
+      changeRequestNumber: 491,
+      headRef: "feat/discard-reason-text",
+      baseRefName: "main",
+      checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/491/head" }],
+      headRepositoryOwner: "bottomless",
+      headRepository: "bottomless/agent-duel",
+      pushRemoteUrl: "git@github.com:bottomless/agent-duel.git",
+    });
   });
 
   test("does not track origin for a same-repo head with no origin branch", async () => {

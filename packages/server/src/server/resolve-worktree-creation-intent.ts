@@ -1,5 +1,6 @@
 import type { ForgeService, PullRequestCheckoutTarget } from "../services/forge-service.js";
 import type { WorktreeSource } from "../utils/worktree.js";
+import { parseGitHubRepoFromRemote } from "./workspace-git-metadata.js";
 
 export type WorktreeCreationIntent = Exclude<
   WorktreeSource,
@@ -29,6 +30,14 @@ export interface ResolveWorktreeCreationIntentDeps {
   forge: string;
   forgeService: ForgeService;
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  /**
+   * The owner/repo this clone's own "origin" remote points at, if resolvable. A PR's
+   * head and base can share a repo (isCrossRepository: false) while that repo is still
+   * someone else's: "origin" here may be this user's own fork. Without this, the intent
+   * assumes the PR's own non-cross-repo branch lives on "origin" and silently pushes a
+   * later update to a new branch there instead of the PR's real branch.
+   */
+  getOriginRepositoryIdentity?: (repoRoot: string) => Promise<string | null>;
 }
 
 export class MissingCheckoutTargetError extends Error {
@@ -190,6 +199,19 @@ async function resolvePrCheckoutIntent(
     throw new UnsupportedForgeCheckoutTargetError(deps.forge);
   }
 
+  // The PR can be "same-repo" from the forge's own point of view (its head and base share
+  // one repo) while that repo is still not this clone's "origin" — "origin" here may be the
+  // user's own fork of the repo that hosts the PR. Treat that case as cross-repository too,
+  // or the branch gets tracked against an "origin" that never has it.
+  const originRepositoryIdentity = await deps.getOriginRepositoryIdentity?.(params.repoRoot);
+  const headRepositoryIdentity = resolveHeadRepositoryIdentity(checkoutTarget);
+  const isForeignToOrigin =
+    originRepositoryIdentity !== null &&
+    originRepositoryIdentity !== undefined &&
+    headRepositoryIdentity !== null &&
+    originRepositoryIdentity.toLowerCase() !== headRepositoryIdentity.toLowerCase();
+  const treatAsCrossRepository = checkoutTarget.isCrossRepository || isForeignToOrigin;
+
   const baseRefName =
     checkoutTarget.baseRefName.trim() || (await resolveDefaultBranch(params.repoRoot, deps));
   const defaultRefs = service.defaultCheckoutRefs?.({
@@ -197,9 +219,8 @@ async function resolvePrCheckoutIntent(
     headRef,
   }) ?? [{ remoteName: "origin", remoteRef: `refs/heads/${headRef}` }];
   const localBranchName = service.buildPrLocalBranchName?.({ headRef, checkoutTarget });
-  const crossRepository = resolveCrossRepositoryFields(checkoutTarget);
-  const trackOriginHead =
-    !checkoutTarget.isCrossRepository && checkoutTarget.headRefKind !== "pull-ref";
+  const crossRepository = resolveCrossRepositoryFields(checkoutTarget, treatAsCrossRepository);
+  const trackOriginHead = !treatAsCrossRepository && checkoutTarget.headRefKind !== "pull-ref";
 
   return {
     kind: "checkout-change-request",
@@ -214,12 +235,15 @@ async function resolvePrCheckoutIntent(
   };
 }
 
-function resolveCrossRepositoryFields(target: PullRequestCheckoutTarget): {
+function resolveCrossRepositoryFields(
+  target: PullRequestCheckoutTarget,
+  treatAsCrossRepository: boolean,
+): {
   headRepositoryOwner?: string;
   headRepository?: string;
   pushRemoteUrl?: string;
 } {
-  if (!target.isCrossRepository) return {};
+  if (!treatAsCrossRepository) return {};
   const headRepositoryOwner = target.headOwnerLogin?.trim() || undefined;
   const headRepository = resolveHeadRepository(target);
   const pushRemoteUrl = target.headRepositorySshUrl || target.headRepositoryUrl || undefined;
@@ -228,6 +252,11 @@ function resolveCrossRepositoryFields(target: PullRequestCheckoutTarget): {
     ...(headRepository ? { headRepository } : {}),
     ...(pushRemoteUrl ? { pushRemoteUrl } : {}),
   };
+}
+
+function resolveHeadRepositoryIdentity(target: PullRequestCheckoutTarget): string | null {
+  const url = target.headRepositoryUrl ?? target.headRepositorySshUrl;
+  return url ? parseGitHubRepoFromRemote(url) : null;
 }
 
 function resolveHeadRepository(target: PullRequestCheckoutTarget): string | undefined {
