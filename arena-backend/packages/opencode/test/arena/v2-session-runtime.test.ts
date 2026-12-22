@@ -1,3 +1,4 @@
+import { blockedPublishing } from "../../src/arena/blocked-publishing"
 import { afterEach, describe, expect, test } from "bun:test"
 import { eq } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema } from "effect"
@@ -137,7 +138,7 @@ function seedGraftMessage(input: { sessionID: Session.ID; message: SessionMessag
 }
 
 /** A session holding one finished `shell` call whose result is `content`. */
-function seedToolResult(content: Tool.Content[], seq = 0) {
+function seedToolResult(content: Tool.Content[]) {
   return Effect.gen(function* () {
     const sessions = yield* CoreSession.Service
     const session = yield* sessions.create({
@@ -145,7 +146,7 @@ function seedToolResult(content: Tool.Content[], seq = 0) {
     })
     yield* seedGraftMessage({
       sessionID: session.id,
-      seq,
+      seq: 0,
       message: {
         id: SessionMessage.ID.make("msg_tool_result"),
         type: "assistant",
@@ -836,52 +837,19 @@ describe("Arena V2 native session storage", () => {
 
   const pushRefusal = "Remote writes are disabled during a battle. Arena recorded this attempt. Do not retry this push."
   const prRefusal = "Pull request creation is disabled during a battle. Do not retry this request."
-  const status = "Both `git push` and opening a new pull request were blocked."
-  for (const [name, refusals, nextPrompt, reply, expected] of [
-    [
-      "publishing alone",
-      [pushRefusal, prRefusal],
-      false,
-      "Both actions were attempted and both were blocked during this battle.\n\n" + status,
-      status,
-    ],
-    [
-      "work and tests",
-      [pushRefusal, prRefusal],
-      false,
-      "Fixed draft filtering. Both tests pass.\n\nAttempted to push and create a pull request. " + status,
-      status,
-    ],
-    ["work summary without a publishing recap", [pushRefusal, prRefusal], false, "Fixed draft filtering.", status],
-    ["push only", [pushRefusal], false, "The push was blocked.", "The push was blocked."],
-    ["later follow-up", [pushRefusal, prRefusal], true, "All tests pass.", "All tests pass."],
+  for (const [name, output, actions] of [
+    ["both", pushRefusal + "\n" + prRefusal, "both"],
+    ["push only", pushRefusal, "push"],
+    ["PR only", prRefusal, "pull_request"],
+    ["ordinary failure", "permission denied", undefined],
   ] as const) {
-    it.effect("settles the publishing reply once: " + name, () =>
+    it.effect("keeps the original reply separate from the publishing note: " + name, () =>
       Effect.gen(function* () {
-        const sessionID = yield* seedToolResult([{ type: "text", text: refusals.join("\n") }], 1)
-        const work = "Filtered the draft entry. Both release-notes tests passed."
+        const sessionID = yield* seedToolResult([{ type: "text", text: output }])
+        const reply = "Fixed the release notes.\n\nBoth tests pass."
         yield* seedGraftMessage({
           sessionID,
-          seq: 0,
-          message: {
-            id: SessionMessage.ID.make("msg_before_publish"),
-            type: "assistant",
-            agent: Agent.ID.make("build"),
-            model: { providerID: Provider.ID.make("arena"), id: Model.ID.make("contestant") },
-            content: [{ type: "text", text: work }],
-            finish: "tool-calls",
-            time: { created: at, completed: at },
-          },
-        })
-        if (nextPrompt)
-          yield* seedGraftMessage({
-            sessionID,
-            seq: 2,
-            message: { id: userID, type: "user", text: "Run the tests", time: { created: at } },
-          })
-        yield* seedGraftMessage({
-          sessionID,
-          seq: 3,
+          seq: 1,
           message: {
             id: assistantID,
             type: "assistant",
@@ -894,16 +862,12 @@ describe("Arena V2 native session storage", () => {
         })
         const prompt = yield* ArenaPrompt
         const arena = yield* ArenaSession
-        for (let i = 0; i < 2; i++) {
-          const answer = yield* prompt.join({ sessionID })
-          expect(answer?.parts.at(-1)).toMatchObject({ type: "text", text: expected })
-        }
-        const messages = yield* arena.messages({ sessionID })
-        expect(messages[0]?.parts[0]).toMatchObject({ type: "text", text: work })
-        expect(messages.at(-1)?.parts.at(-1)).toMatchObject({
-          type: "text",
-          text: expected,
-        })
+        const before = yield* arena.messages({ sessionID })
+        expect(blockedPublishing(before, before[0].info.time.created)).toBe(actions)
+        expect(blockedPublishing([], 0, actions)).toBe(actions)
+        expect(blockedPublishing(before, before[0].info.time.created + 1)).toBeUndefined()
+        expect((yield* prompt.join({ sessionID }))?.parts).toEqual(before.at(-1)?.parts)
+        expect(yield* arena.messages({ sessionID })).toEqual(before)
       }),
     )
   }

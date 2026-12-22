@@ -934,7 +934,7 @@ it("declines pull request creation tools while allowing read-only forge requests
   for (const name of ["github_push_files", "github_create_branch", "github_create_or_update_file", "github_delete_file"]) {
     await expect(input(name, {})).rejects.toThrow("Remote writes are disabled")
   }
-  await expect(input("github_create_pull_request", {})).rejects.toThrow(/Pull request creation is disabled.*one-sentence publishing status/)
+  await expect(input("github_create_pull_request", {})).rejects.toThrow(/Pull request creation is disabled.*Do not retry this request/)
   await expect(
     input("shell", { command: "curl -X POST https://api.github.com/repos/example/notes/pulls" }),
   ).rejects.toThrow("Pull request creation is disabled")

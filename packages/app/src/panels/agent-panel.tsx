@@ -1,3 +1,4 @@
+import { BlockedPublishingNote } from "@/arena/blocked-publishing-note";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   SINGLE_AGENT_MODELS,
@@ -2076,6 +2077,7 @@ function ArenaAgentStream({
     for (const [anchor, item] of publishedRows) {
       groups.set(anchor, [
         <ArenaRow answer key={item.id + "-publication"}>
+          <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} />
           <WinnerPushResult item={item} />
         </ArenaRow>,
       ]);
@@ -2560,7 +2562,8 @@ function useTurnHeads(
     const publications = new Map<string, ArenaSnapshot["history"][number]>();
     for (const [row, turnId] of pairs.ends) {
       const item = byTurn.get(turnId);
-      if (item?.gitApplication?.push) publications.set(row, item);
+      if (item?.gitApplication?.push || item?.gitApplication?.blockedPublishing)
+        publications.set(row, item);
       if (item) ends.set(row, <ArenaBattleResult agentId={agentId} item={item} />);
     }
     return {

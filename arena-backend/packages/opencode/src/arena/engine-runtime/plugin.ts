@@ -21,7 +21,6 @@ import { reasoningContext } from "../reasoning"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
-import { blockedPushAndPr } from "../publishing-reply"
 import { contestantGitEnvironment } from "../winner-push"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
@@ -112,14 +111,8 @@ const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/Che
   defaultValue: () => undefined,
 })
 
-const blockedPublishingReply = [
-  "Apply this rule only after an attempted push or PR creation returns an Arena refusal. Reading remote configuration does not count as an attempt. Mention blocked publishing only for attempts in the current turn, in one status sentence shared by all blocked attempts.",
-  `Choose the matching sentence: 'The push was blocked.' / 'The pull request was blocked.' / '${blockedPushAndPr}'`,
-  "When publishing follows local work, briefly report your changes and test results before attempting to publish. If both attempts are refused, your final reply is the combined sentence alone.",
-  "If the user requested both but only the push ran, use 'The push was blocked, so the PR was not opened.'",
-  "For a PR-only refusal use the pull request sentence even if a push was also requested but never ran. For publishing alone, return only the status. For a single refused operation, include any outstanding work summary with the status.",
-  "Skip progress commentary about the block, commands, explanations, and next steps unless the user explicitly requests diagnostics. Handle other errors normally.",
-].join(" ")
+const blockedPublishingReply =
+  "Arena displays its own notice for blocked pushes and pull requests. Give the user your normal final answer, including the changes, test results, and any other requested information. Omit the publishing refusal from your commentary and answer unless the user asks for diagnostics."
 
 const defaultOptions: Required<Pick<ArenaEngineRuntimeOptions, "assignments" | "contestantFetch" | "mediaCarriage">> = {
   assignments: ArenaRuntime.registry,

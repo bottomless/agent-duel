@@ -106,6 +106,7 @@ export type PublicRun = {
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   readonly finalCommit?: string
+  readonly blockedPublishing?: NonNullable<RunDocument["blockedPublishing"]>
   readonly pushChoice?: { actions?: { args: string[]; branches: string[] }[]; branch: string; branches?: string[]; id: string; pullRequest?: { head: string; base?: string; draft?: boolean } }
   readonly finalTree?: string
   readonly permanentRef?: string
@@ -534,6 +535,7 @@ export function project(snapshot: BattleSnapshot) {
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
+        ...(run.blockedPublishing && run.runState !== "pending" ? { blockedPublishing: run.blockedPublishing } : {}),
         ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))
           ? {
               pushChoice: {

@@ -1,3 +1,4 @@
+import type { BlockedPublishing } from "./blocked-publishing"
 import type { PushProposal, PushOutcome, PublishOffer } from "./winner-push"
 import type { BattleLimit } from "./spending-limit"
 import type {
@@ -502,6 +503,7 @@ export type TurnDocument = {
   rewoundAt?: Date
   pushClaimedAt?: Date
   gitApplication?: {
+    readonly blockedPublishing?: BlockedPublishing
     readonly publishOffer?: PublishOffer
     readonly push?: PushOutcome
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
@@ -643,6 +645,7 @@ export type RunDocument = {
   questionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
   toolCount: number
   testCommands: string[]
+  blockedPublishing?: BlockedPublishing | null
   pushProposal?: PushProposal | null
   rawHead?: string
   finalBranch?: string

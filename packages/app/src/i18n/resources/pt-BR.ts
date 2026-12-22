@@ -506,6 +506,10 @@ export const ptBR: TranslationResources = {
     pushUnconfirmed: "Envio não confirmado",
     pushedCommitAction: "Commit enviado",
     pushFailedAction: "Falha no envio",
+    blockedPushNote: "A Arena bloqueou o git push durante esta batalha.",
+    blockedPrNote: "A Arena bloqueou a criação de um pull request durante esta batalha.",
+    blockedPushAndPrNote:
+      "A Arena bloqueou o git push e a criação de um pull request durante esta batalha.",
     requestedActions: "Ações solicitadas pelo agente {{side}}",
     runActions: "Executar ações",
     createDraftWinnerPr: "Criar pull request em rascunho",

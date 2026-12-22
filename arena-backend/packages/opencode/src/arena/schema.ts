@@ -172,7 +172,10 @@ export const ReviewAnswer = Schema.Struct({
   choice: Schema.Literals([...BranchAction, "take", "stay", "move"]),
 })
 
+const BlockedPublishing = Schema.Literals(["push", "pull_request", "both"])
+
 const GitApplication = Schema.Struct({
+  blockedPublishing: Schema.optional(BlockedPublishing),
   publishOffer: Schema.optional(Schema.Struct({
     id: Schema.String, commit: Schema.String, branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)),
     pullRequest: Schema.optional(Schema.Struct({head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean), title: Schema.optional(Schema.String), body: Schema.optional(Schema.String)})),
@@ -312,6 +315,7 @@ const PublicRun = Schema.Struct({
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),
+  blockedPublishing: Schema.optional(BlockedPublishing),
   pushChoice: Schema.optional(
     Schema.Struct({ actions: Schema.optional(Schema.Array(Schema.Struct({ args: Schema.Array(Schema.String), branches: Schema.Array(Schema.String) }))), branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)), id: Schema.String, pullRequest: Schema.optional(Schema.Struct({ head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean) })) }),
   ),

@@ -514,6 +514,10 @@ export const fr: TranslationResources = {
     pushUnconfirmed: "Push non confirmé",
     pushedCommitAction: "Commit poussé",
     pushFailedAction: "Échec du push",
+    blockedPushNote: "Arena a bloqué git push pendant ce duel.",
+    blockedPrNote: "Arena a bloqué la création d’une pull request pendant ce duel.",
+    blockedPushAndPrNote:
+      "Arena a bloqué git push et la création d’une pull request pendant ce duel.",
     requestedActions: "Actions demandées par l’agent {{side}}",
     runActions: "Exécuter les actions",
     createDraftWinnerPr: "Créer une pull request en brouillon",

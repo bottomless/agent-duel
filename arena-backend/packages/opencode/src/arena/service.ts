@@ -68,6 +68,7 @@ import {
   winnerPublishOffer,
   type PushOutcome,
 } from "./winner-push"
+import { blockedPublishing, type BlockedPublishing } from "./blocked-publishing"
 import { Image } from "@/image/image"
 import { ARENA_OFFLINE_MESSAGE, SessionRetry } from "@/session/retry"
 import { ArenaResponseRecovery } from "./response-recovery"
@@ -4658,6 +4659,9 @@ export const layer: Layer.Layer<
         : undefined
       const pendingPermissions = pending?.[0] ?? []
       const pendingQuestions = pending?.[1] ?? []
+      const promptID = (yield* promise(() => store.run(run.runID)))?.promptMessageID
+      let promptTime: number | undefined
+      let blocked: BlockedPublishing | undefined
       const archived: ArchivedSessionPayload[] = []
       for (const id of ids) {
         const [info, messages] = yield* Effect.all([
@@ -4668,6 +4672,16 @@ export const layer: Layer.Layer<
             Effect.mapError(error),
           ),
         ])
+        // A fork includes earlier turns. Count only results from this battle, including child sessions.
+        if (id === run.sessionID) {
+          const start = messages.findIndex(({ info }) => info.id === promptID)
+          if (start >= 0) {
+            promptTime = messages[start].info.time.created
+            blocked = blockedPublishing(messages.slice(start + 1), promptTime)
+          }
+        } else if (promptTime !== undefined) {
+          blocked = blockedPublishing(messages, promptTime, blocked)
+        }
         const blindedMessages = ArenaPrivacy.messages(messages)
         archived.push({
           sessionID: id,
@@ -4717,6 +4731,7 @@ export const layer: Layer.Layer<
       yield* promise(() => store.saveSessionArchive(document))
       yield* promise(() =>
         store.updateRun(run.runID, {
+          blockedPublishing: blocked ?? null,
           descendantSessionIDs: ids.slice(1),
           transcriptArchiveID: document._id,
           archiveComplete: true,
@@ -13108,6 +13123,7 @@ export const layer: Layer.Layer<
           // winner carried and the discard's recovery ref are both repeated here -- otherwise
           // canonicalization silently drops the only pointer to the discarded work.
           gitApplication: {
+            ...(winner.blockedPublishing ? { blockedPublishing: winner.blockedPublishing } : {}),
             ...(publishOffer ? { publishOffer } : {}),
             state: "applied",
             resultCommit,

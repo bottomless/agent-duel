@@ -418,8 +418,7 @@ describe("Arena v2 engine runtime", () => {
       const battleContext = { ...contextEvent, sessionID: "ses_battle", system: [...contextEvent.system] }
       yield* runSessionHooks("context", battleContext)
       yield* runSessionHooks("context", battleContext)
-      expect(battleContext.system.filter(part => part.text.includes("one status sentence"))).toHaveLength(1)
-      expect(battleContext.system.some(part => part.text.includes("Both `git push` and opening a new pull request were blocked."))).toBe(true)
+      expect(battleContext.system.filter(part => part.text.includes("Give the user your normal final answer"))).toHaveLength(1)
 
       const retry = sessionCallbacks.get("retry")?.at(0)
       expect(retry).toBeDefined()

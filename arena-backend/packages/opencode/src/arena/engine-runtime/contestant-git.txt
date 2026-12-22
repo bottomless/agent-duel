@@ -84,5 +84,5 @@ if [ "$1" = push ] &&
       if proposal "$@"; then recorded=" Arena recorded this attempt."; fi ;;
   esac
 fi
-echo "Remote writes are disabled during a battle.${recorded} Do not retry this push. Use only the matching one-sentence publishing status in your final answer." >&2
+echo "Remote writes are disabled during a battle.${recorded} Do not retry this push." >&2
 exit 1

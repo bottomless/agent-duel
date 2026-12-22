@@ -93,7 +93,7 @@ interface BattleToolInput {
 // A path that starts with the side's temp directory as its shell spells it.
 const TEMP_VARIABLE = /^\$(?:\{(?:TMPDIR|TMP|TEMP)\}|(?:TMPDIR|TMP|TEMP)(?![\w]))(?=$|[/\\])/
 
-const prDenial = "Pull request creation is disabled during a battle. Do not retry this request. Use only the matching one-sentence publishing status in your final answer."
+const prDenial = "Pull request creation is disabled during a battle. Do not retry this request."
 
 function inspectForgeCommand(words: readonly string[]) {
   const [executable = "", ...args] = words
@@ -135,7 +135,7 @@ export function battleToolInput({ tool, args, directory, rules, tmp }: BattleToo
       return yield* new Tool.Error({ message: prDenial })
     }
     if (/(?:^|[./:_-])(?:push_files|create_or_update_file|delete_file|create_branch)$/i.test(tool)) {
-      return yield* new Tool.Error({ message: "Remote writes are disabled during a battle. Do not retry. Report the blocked write in one short sentence." })
+      return yield* new Tool.Error({ message: "Remote writes are disabled during a battle. Do not retry." })
     }
     if (typeof args !== "object" || args === null) return args
     const params = args as Record<string, unknown>

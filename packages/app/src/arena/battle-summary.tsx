@@ -1,3 +1,4 @@
+import { BlockedPublishingNote } from "./blocked-publishing-note";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
@@ -945,6 +946,7 @@ function DecidedBattleSummary({
     <View style={styles.keptNotice} testID={`arena-summary-${item.id}`}>
       {keptModel(item) ? null : <ArenaUnkeptLine agentId={agentId} item={item} />}
       {keptModel(item) && !answered ? <ArenaEmptyKeptLine agentId={agentId} item={item} /> : null}
+      {!answered && <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} />}
       {!answered && <WinnerPushResult item={item} />}
       <CollapsedGitConflicts serverId={serverId} workspaceId={workspaceId} item={item} />
     </View>

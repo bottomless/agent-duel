@@ -494,6 +494,10 @@ export const en = {
     pushUnconfirmed: "Push unconfirmed",
     pushedCommitAction: "Pushed commit",
     pushFailedAction: "Push failed",
+    blockedPushNote: "Arena blocked git push during this battle.",
+    blockedPrNote: "Arena blocked opening a new pull request during this battle.",
+    blockedPushAndPrNote:
+      "Arena blocked both git push and opening a new pull request during this battle.",
     requestedActions: "Actions requested by Agent {{side}}",
     runActions: "Run actions",
     createDraftWinnerPr: "Create draft pull request",

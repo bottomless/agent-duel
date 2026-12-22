@@ -267,8 +267,11 @@ export const ArenaReviewAnswerSchema = z.object({
 });
 export type ArenaReviewAnswer = z.infer<typeof ArenaReviewAnswerSchema>;
 
+const ArenaBlockedPublishingSchema = z.enum(["push", "pull_request", "both"]);
+
 const ArenaGitApplicationSchema = z
   .object({
+    blockedPublishing: ArenaBlockedPublishingSchema.optional(),
     publishOffer: z
       .object({
         id: z.string(),
@@ -428,6 +431,7 @@ export const ArenaRunSchema = z
       .passthrough()
       .optional(),
     finalCommit: z.string().optional(),
+    blockedPublishing: ArenaBlockedPublishingSchema.optional(),
     pushChoice: z
       .object({
         actions: z

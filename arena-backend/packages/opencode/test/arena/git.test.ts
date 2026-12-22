@@ -3148,7 +3148,7 @@ describe("ArenaGit", () => {
         )
         expect(refused.exitCode).toBe(1)
         expect(refused.stderr.toString()).toContain("Pull request creation is disabled during a battle")
-        expect(refused.stderr.toString()).toContain("one-sentence publishing status")
+        expect(refused.stderr.toString()).toContain("Do not retry this request.")
       }
       const push = (args: string[]) =>
         Effect.promise(() =>
@@ -3188,7 +3188,7 @@ describe("ArenaGit", () => {
       expect(yield* readPushProposal(tmp, worktree, tip)).toBeNull()
       const blocked = yield* push(["origin", "HEAD:fixture"])
       expect(blocked.stderr.toString()).toContain("Remote writes are disabled")
-      expect(blocked.stderr.toString()).toContain("one-sentence publishing status")
+      expect(blocked.stderr.toString()).toContain("Do not retry this push.")
       expect(blocked.exitCode).not.toBe(0)
       if (process.platform === "win32") {
         // A native caller can pass quoting and shell metacharacters as ordinary data.

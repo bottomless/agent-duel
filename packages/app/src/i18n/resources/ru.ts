@@ -498,6 +498,10 @@ export const ru: TranslationResources = {
     pushUnconfirmed: "Отправка не подтверждена",
     pushedCommitAction: "Коммит отправлен",
     pushFailedAction: "Не удалось отправить",
+    blockedPushNote: "Arena заблокировала git push во время этой битвы.",
+    blockedPrNote: "Arena заблокировала создание пул-реквеста во время этой битвы.",
+    blockedPushAndPrNote:
+      "Arena заблокировала git push и создание пул-реквеста во время этой битвы.",
     requestedActions: "Действия, запрошенные агентом {{side}}",
     runActions: "Выполнить действия",
     createDraftWinnerPr: "Создать черновик pull request",

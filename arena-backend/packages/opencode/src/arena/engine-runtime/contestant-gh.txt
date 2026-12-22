@@ -1,7 +1,7 @@
 #!/bin/sh
 # Executed only in contestant shells. Keep the original argv intact for read commands.
 deny() {
-  echo 'Pull request creation is disabled during a battle. Do not retry this request. Use only the matching one-sentence publishing status in your final answer.' >&2
+  echo 'Pull request creation is disabled during a battle. Do not retry this request.' >&2
   exit 1
 }
 record_pr() {

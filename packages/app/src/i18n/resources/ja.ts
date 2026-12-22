@@ -498,6 +498,10 @@ export const ja: TranslationResources = {
     pushUnconfirmed: "プッシュ未確認",
     pushedCommitAction: "コミットをプッシュしました",
     pushFailedAction: "プッシュに失敗しました",
+    blockedPushNote: "このバトルでは Arena が git push をブロックしました。",
+    blockedPrNote: "このバトルでは Arena がプルリクエストの作成をブロックしました。",
+    blockedPushAndPrNote:
+      "このバトルでは Arena が git push とプルリクエストの作成をブロックしました。",
     requestedActions: "エージェント {{side}} が要求した操作",
     runActions: "操作を実行",
     createDraftWinnerPr: "ドラフトのプルリクエストを作成",
