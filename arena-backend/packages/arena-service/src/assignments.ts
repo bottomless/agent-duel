@@ -328,9 +328,12 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
     throw new InvalidRequestError("Arena assignment action is invalid")
   } catch (error) {
     const status = error instanceof InvalidRequestError ? 400 : 500
-    const message = error instanceof Error ? error.message : "Arena assignment request failed"
+    // Node's fetch quotes a header it refuses, and one of them carries the OpenRouter key.
+    const key = context.openRouterApiKey
+    const withoutKey = (text: string) => (key ? text.replaceAll(key, "[OpenRouter key]") : text)
+    const message = withoutKey(error instanceof Error ? error.message : "Arena assignment request failed")
     // Node's fetch says only "fetch failed" and keeps the reason in its cause.
-    const cause = error instanceof Error && error.cause ? String(error.cause) : undefined
+    const cause = error instanceof Error && error.cause ? withoutKey(String(error.cause)) : undefined
     console.error(
       "[arena-service] Arena assignment request failed",
       JSON.stringify({

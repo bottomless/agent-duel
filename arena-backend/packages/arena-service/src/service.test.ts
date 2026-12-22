@@ -274,6 +274,29 @@ describe("Arena service", () => {
     }
   })
 
+  test("keeps the OpenRouter key out of a failed assignment request's answer and log", async () => {
+    const errors = spyOn(console, "error").mockImplementation(() => {})
+    try {
+      // What Node's fetch throws for a key with a line break in it.
+      const refused = 'Headers.append: "Bearer server\nsecret" is an invalid header value.'
+      const { service } = createService({
+        openRouterApiKey: "server\nsecret",
+        validateModels: async () => {
+          throw new Error(refused, { cause: new Error(refused) })
+        },
+      })
+      const failed = await send(service, assignmentsRequest({ action: "create", kind: "battle", scopeID: "turn-1" }))
+      const error = 'Headers.append: "Bearer [OpenRouter key]" is an invalid header value.'
+      expect(failed.status).toBe(500)
+      expect(await failed.json()).toEqual({ error })
+      expect(errors.mock.calls.map(([, details]) => JSON.parse(String(details)))).toEqual([
+        { status: 500, action: "create", kind: "battle", scopeID: "turn-1", error, cause: `Error: ${error}` },
+      ])
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
   test("a deployment can read an assignment request again while it opens the database", async () => {
     const create = { action: "create", kind: "battle", scopeID: "turn-1" }
     const request = assignmentsRequest(create)
