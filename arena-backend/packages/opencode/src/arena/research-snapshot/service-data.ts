@@ -194,6 +194,7 @@ export function publishedPorts(item: Pick<InspectedContainer, "NetworkSettings">
 }
 
 interface PlannedMount {
+  /** One per volume or folder: containers that mount the same one share it, and its single copy. */
   readonly index: number
   readonly type: "volume" | "bind"
   readonly destination: string
@@ -282,6 +283,9 @@ export async function planServiceData(
   const bare: PlannedContainer[] = []
   const needs = new Map<PlannedContainer, readonly string[]>()
   let index = 0
+  // Two services that share a volume or folder must share it again after a restore, not each get a copy.
+  const sources = new Map<string, number>()
+  const indexOf = (from: string) => sources.get(from) ?? (sources.set(from, index), index++)
   for (const item of inspected) {
     const labels = item.Config?.Labels ?? {}
     const folder = labels["com.docker.compose.project.working_dir"]
@@ -320,7 +324,7 @@ export async function planServiceData(
         continue
       }
       if (mount.Type === "volume" && mount.Name) {
-        mounts.push({ index: index++, type: "volume", destination, from: mount.Name })
+        mounts.push({ index: indexOf(`volume:${mount.Name}`), type: "volume", destination, from: mount.Name })
         continue
       }
       if (mount.Type !== "bind" || !mount.Source) continue
@@ -347,7 +351,7 @@ export async function planServiceData(
         omitted.push({ type: "bind", destination, path: relative, omitted: "tracked_by_git" })
         continue
       }
-      mounts.push({ index: index++, type: "bind", destination, from: source, path: relative })
+      mounts.push({ index: indexOf(`bind:${source}`), type: "bind", destination, from: source, path: relative })
     }
     const container: PlannedContainer = {
       id: item.Id,
@@ -595,6 +599,14 @@ export async function freezeServiceVolumes(
   const chosen: { container: PlannedContainer; mounts: PlannedMount[] }[] = []
   let remaining = budget.bytes
   const measured = new Map<PlannedMount, number>()
+  // A volume or folder several containers mount is measured, copied and left out once, for all of them.
+  const sharing = new Map<number, PlannedMount[]>()
+  for (const container of plan)
+    for (const mount of container.mounts) sharing.set(mount.index, [...(sharing.get(mount.index) ?? []), mount])
+  const omit = (mount: PlannedMount, reason: MountOmission) => {
+    for (const each of sharing.get(mount.index) ?? [mount]) omitted.set(each, reason)
+  }
+  const within = new Map<number, boolean>()
   // Sized while the services still run: an estimate is enough to keep a turn within its budget.
   for (const container of plan) {
     if (!container.mounts.length) continue
@@ -613,9 +625,15 @@ export async function freezeServiceVolumes(
     const found = sizes(output)
     const mounts: PlannedMount[] = []
     for (const mount of container.mounts) {
+      const decided = within.get(mount.index)
+      if (decided !== undefined) {
+        if (decided) mounts.push(mount)
+        continue
+      }
       const bytes = found.get(mount.index)
-      if (bytes === undefined) omitted.set(mount, "size_unknown")
-      else if (bytes > remaining) omitted.set(mount, "too_large")
+      within.set(mount.index, bytes !== undefined && bytes <= remaining)
+      if (bytes === undefined) omit(mount, "size_unknown")
+      else if (bytes > remaining) omit(mount, "too_large")
       else {
         remaining -= bytes
         measured.set(mount, bytes)
@@ -625,9 +643,12 @@ export async function freezeServiceVolumes(
     if (mounts.length) chosen.push({ container, mounts })
   }
   if (!chosen.length) return { pausedMs: 0, copied: [], omitted }
-  const targets = new Map<PlannedMount, string>()
+  const targets = new Map<number, string>()
+  const tried = new Set<number>()
   for (const { mounts } of chosen) {
     for (const mount of mounts) {
+      if (tried.has(mount.index)) continue
+      tried.add(mount.index)
       const volume = `agent-duel-snapshot-${randomUUID()}`
       const created = await docker
         .run(["volume", "create", "--label", `${SNAPSHOT_LABEL}=${now}`, volume], 10_000)
@@ -635,11 +656,13 @@ export async function freezeServiceVolumes(
           () => true,
           () => false,
         )
-      if (created) targets.set(mount, volume)
-      else omitted.set(mount, "copy_failed")
+      if (created) targets.set(mount.index, volume)
+      else omit(mount, "copy_failed")
     }
   }
-  const planned = chosen.filter(({ mounts }) => mounts.some((mount) => targets.has(mount))).map(({ container }) => container)
+  // Every container that mounts a copied one is paused, also one whose copy another container makes.
+  const planned = chosen.filter(({ mounts }) => mounts.some((mount) => targets.has(mount.index))).map(({ container }) => container)
+  const handled = new Set<number>()
   /** What this has to resume: noted before the pause is sent, since one that fails can still happen. */
   const touched: string[] = []
   const unsure = new Set<string>()
@@ -675,11 +698,12 @@ export async function freezeServiceVolumes(
       }
     }
     for (const { container, mounts } of chosen) {
-      const copying = mounts.filter((mount) => targets.has(mount))
+      const copying = mounts.filter((mount) => targets.has(mount.index) && !handled.has(mount.index))
       if (!copying.length) continue
+      for (const mount of copying) handled.add(mount.index)
       const left = deadline - performance.now()
       if (left <= 0) {
-        for (const mount of copying) omitted.set(mount, "too_slow")
+        for (const mount of copying) omit(mount, "too_slow")
         continue
       }
       const name = `agent-duel-snapshot-${randomUUID()}`
@@ -690,7 +714,7 @@ export async function freezeServiceVolumes(
             name,
             copying.flatMap((mount) => [
               `${mount.from}:/agent-duel-source/${mount.index}:ro`,
-              `${targets.get(mount)}:/agent-duel-copy/${mount.index}`,
+              `${targets.get(mount.index)}:/agent-duel-copy/${mount.index}`,
             ]),
             copying
               .map((mount) => `cp -a /agent-duel-source/${mount.index}/. /agent-duel-copy/${mount.index}/`)
@@ -705,11 +729,11 @@ export async function freezeServiceVolumes(
       if (!ok) {
         // A copy cut off by its deadline leaves its helper running against the paused volume.
         await removeQuietly(docker, "container", [name])
-        for (const mount of copying) omitted.set(mount, performance.now() >= deadline ? "too_slow" : "copy_failed")
+        for (const mount of copying) omit(mount, performance.now() >= deadline ? "too_slow" : "copy_failed")
         continue
       }
       for (const mount of copying)
-        copied.push({ container, mount, volume: targets.get(mount)!, bytes: measured.get(mount) ?? 0 })
+        copied.push({ container, mount, volume: targets.get(mount.index)!, bytes: measured.get(mount) ?? 0 })
     }
   } catch {
     // Copies of services that were not all paused could disagree with each other, so none is kept.
@@ -764,7 +788,9 @@ export async function exportServiceVolumes(input: {
   readonly capturedAt: string
 }) {
   const partial = `${input.target}.partial-${randomUUID()}`
-  const archives = new Map<PlannedMount, { archive: string; bytes: number }>()
+  // By index: the containers that share a volume or folder name its one tar.
+  const archives = new Map<number, { archive: string; bytes: number }>()
+  const failed = new Map<number, MountOmission>()
   const omitted = new Map(input.frozen.omitted)
   try {
     await mkdir(path.join(partial, VOLUMES_DIRNAME), { recursive: true, mode: 0o700 })
@@ -783,9 +809,9 @@ export async function exportServiceVolumes(input: {
         )
         .catch(() => undefined)
       if (bytes === undefined) {
-        omitted.set(entry.mount, "export_failed")
+        failed.set(entry.mount.index, "export_failed")
         await rm(path.join(partial, ...archive.split("/")), { force: true })
-      } else archives.set(entry.mount, { archive, bytes })
+      } else archives.set(entry.mount.index, { archive, bytes })
     }
     const digests = await digestsOf(input.docker, input.plan)
     const record: ServicesRecord = {
@@ -800,12 +826,12 @@ export async function exportServiceVolumes(input: {
           ...(digest ? { digest } : {}),
           mounts: [
             ...container.mounts.map((mount) => {
-              const stored = archives.get(mount)
+              const stored = archives.get(mount.index)
               return {
                 type: mount.type,
                 destination: mount.destination,
                 ...(mount.path ? { path: mount.path } : {}),
-                ...(stored ? stored : { omitted: omitted.get(mount) ?? "copy_failed" }),
+                ...(stored ? stored : { omitted: omitted.get(mount) ?? failed.get(mount.index) ?? "copy_failed" }),
               }
             }),
             ...container.omitted,
@@ -949,6 +975,8 @@ export async function exportServices(input: {
     await rm(partial, { force: true })
     let used = 0
     const containers: CapturedContainer[] = []
+    // A tar several containers share goes in once; each of them gets what became of it.
+    const packed = new Map<string, Partial<CapturedMount>>()
     for (const container of record.containers) {
       const kept: CapturedMount[] = []
       for (const mount of container.mounts) {
@@ -958,9 +986,18 @@ export async function exportServices(input: {
           continue
         }
         const { archive: _archive, bytes: _bytes, ...rest } = mount
-        if (mount.path && denied(mount.path)) {
+        const earlier = packed.get(mount.archive)
+        if (earlier) {
+          kept.push(earlier.omitted ? { ...rest, omitted: earlier.omitted } : { ...mount, ...earlier })
+          continue
+        }
+        const leave = (reason: MountOmission) => {
           omitted++
-          kept.push({ ...rest, omitted: "denied_path" })
+          packed.set(mount.archive!, { omitted: reason })
+          kept.push({ ...rest, omitted: reason })
+        }
+        if (mount.path && denied(mount.path)) {
+          leave("denied_path")
           continue
         }
         const file = path.join(input.source, ...mount.archive.split("/"))
@@ -971,8 +1008,7 @@ export async function exportServices(input: {
                 .catch(() => ({ ranges: undefined, size: 0, excluded: 0 }))
             : await stat(file).then(({ size }) => ({ ranges: [{ start: 0, end: size }], size, excluded: 0 }))
         if (!ranges) {
-          omitted++
-          kept.push({ ...rest, omitted: "export_failed" })
+          leave("export_failed")
           continue
         }
         const frame = `${partial}.${frames.length}`
@@ -988,13 +1024,13 @@ export async function exportServices(input: {
               )
             : undefined
         if (bytes === undefined) {
-          omitted++
-          kept.push({ ...rest, omitted: "too_large" })
+          leave("too_large")
           continue
         }
         used += bytes
         frames.push(frame)
         mounts++
+        packed.set(mount.archive, excluded ? { bytes: size, excluded } : {})
         kept.push(excluded ? { ...mount, bytes: size, excluded } : mount)
       }
       containers.push({

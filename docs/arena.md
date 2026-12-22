@@ -130,7 +130,8 @@ for the base and is skipped with it, and a control plane that does not name its 
   both sides reach the same services, so neither may write to a database before its starting state
   is copied. The containers are paused only while each writable volume
   and each Git-ignored writable bind mount inside the project is copied into a fresh Docker volume,
-  then resume; the copies leave Docker in the background. A container the person had paused stays
+  then resume. A volume or folder several containers mount is copied once, and every one of them
+  names that copy, so services that shared a file share it again after a restore; the copies leave Docker in the background. A container the person had paused stays
   paused. Each pause is noted in `research-snapshots/paused-services` before it is sent, and the
   next copy or engine start resumes whatever a crash left there. The copy runs in a container of the
   service's own image with no network, so nothing is pulled. Dependency mounts such as

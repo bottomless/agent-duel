@@ -365,6 +365,68 @@ test.skipIf(!hasImage)(
   120_000,
 )
 
+test.skipIf(!hasImage)(
+  "two services that share a volume and a folder get one copy of each, so they share it again after a restore",
+  async () => {
+    const checkout = await directory()
+    await $`git init -q ${checkout}`.quiet()
+    await writeFile(path.join(checkout, ".gitignore"), "shared/\n")
+    await mkdir(path.join(checkout, "shared"), { recursive: true })
+    await writeFile(path.join(checkout, "shared", "state.txt"), "v1\n")
+    const id = randomUUID().slice(0, 8)
+    const volume = `agent-duel-test-shared-${id}`
+    const names = [`agent-duel-test-writer-${id}`, `agent-duel-test-reader-${id}`]
+    cleanups.push(() => $`docker volume rm -f ${volume}`.quiet().nothrow())
+    cleanups.push(() => $`docker rm -f ${names}`.quiet().nothrow())
+    await $`docker volume create ${volume}`.quiet()
+    for (const [index, name] of names.entries()) {
+      const labels = [
+        `com.docker.compose.project.working_dir=${checkout}`,
+        `com.docker.compose.service=${index ? "reader" : "writer"}`,
+        `com.docker.compose.project.config_files=${path.join(checkout, "compose.yml")}`,
+      ].flatMap((label) => ["--label", label])
+      await $`docker run -d --name ${name} ${labels} -v ${volume}:/queue -v ${path.join(checkout, "shared")}:/shared --entrypoint sleep ${image} infinity`.quiet()
+    }
+
+    const target = path.join(await directory(), "services")
+    const freeze = await freezeServiceData({ root: checkout, search: process.env.PATH ?? "", target, capturedAt: () => "2026-12-22T10:00:00.000Z" })
+    const record = await freeze.finish()
+    expect(record.containers).toHaveLength(2)
+    const archives = record.containers.map((captured) =>
+      Object.fromEntries(captured.mounts.map((mount) => [mount.destination, mount.archive])),
+    )
+    expect(archives[0]!["/queue"]).toMatch(/^volumes\/\d+\.tar$/)
+    expect(archives[0]!["/shared"]).toMatch(/^volumes\/\d+\.tar$/)
+    expect(archives[1]!["/queue"]).toBe(archives[0]!["/queue"])
+    expect(archives[1]!["/shared"]).toBe(archives[0]!["/shared"])
+    // The image's own `/data` is an anonymous volume per container, so each keeps its own.
+    expect(archives[1]!["/data"]).not.toBe(archives[0]!["/data"])
+    expect((await $`ls ${path.join(target, "volumes")}`.quiet()).stdout.toString().trim().split("\n")).toHaveLength(4)
+
+    // The upload holds each tar once, and both containers still name it.
+    const staged = path.join(await directory(), "services.tar.zst")
+    const exported = await exportServices({
+      source: target,
+      baseTree: "0".repeat(40),
+      limits: { maxArchiveBytes: 1024 * 1024 * 1024, maxFiles: 100_000, maxPatchBytes: 1024 * 1024, deniedPaths: [] },
+      destination: staged,
+      engine: { agentDuelVersion: "test" },
+    })
+    expect(exported.diagnostics).toMatchObject({ containers: 2, mounts: 4, omitted: 0 })
+    const chunks: Buffer[] = []
+    for await (const chunk of zstdChunks(staged)) chunks.push(chunk)
+    const unpacked = path.join(await directory(), "archive")
+    await untar(Buffer.concat(chunks), unpacked)
+    const listed = (await $`tar -tf ${unpacked}.tar`.quiet()).stdout.toString().trim().split("\n")
+    expect(listed.filter((name) => name.startsWith("volumes/")).sort()).toEqual(
+      [...new Set(archives.flatMap((mounts) => Object.values(mounts)))].sort(),
+    )
+    const packaged = JSON.parse(await readFile(path.join(unpacked, SERVICES_RECORD_NAME), "utf8")) as ServicesRecord
+    expect(packaged.containers.map((captured) => Object.fromEntries(captured.mounts.map((mount) => [mount.destination, mount.archive])))).toEqual(archives)
+  },
+  120_000,
+)
+
 test("limits the services archive by its compressed size and leaves out only the volumes past it", async () => {
   const source = await directory()
   await mkdir(path.join(source, "volumes"))
