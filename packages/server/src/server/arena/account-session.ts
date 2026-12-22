@@ -116,16 +116,17 @@ const MODEL_WORK_REQUESTS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Runs an Arena mutation. Once the control plane has refused the forwarded session, model work
- * is refused before it starts. A failure is reported as that refusal only when the daemon refused
- * one of its control-plane requests while it ran: the engine words the refusal as its own error,
- * which the app cannot tell from any other. The counter is shared, so a parallel request's refusal
- * can label this failure; both happened on a refused session.
+ * Runs an Arena mutation, or sends a single-agent prompt (`opencode/v2/turns.ts`). Once the
+ * control plane has refused the forwarded session, model work is refused before it starts. A
+ * failure is reported as that refusal only when the daemon refused one of its control-plane
+ * requests while it ran: the engine words the refusal as its own error, which the app cannot tell
+ * from any other. The counter is shared, so a parallel request's refusal can label this failure;
+ * both happened on a refused session.
  */
-export async function runWithArenaAccountSession(
+export async function runWithArenaAccountSession<T>(
   requestType: string,
-  run: () => Promise<void>,
-): Promise<void> {
+  run: () => Promise<T>,
+): Promise<T> {
   if (isArenaSessionRejected() && MODEL_WORK_REQUESTS.has(requestType)) {
     throw new ArenaSessionRejectedError();
   }
@@ -133,7 +134,7 @@ export async function runWithArenaAccountSession(
   const termsBefore = arenaTermsRefusals();
   const updatesBefore = arenaUpdateRefusals();
   try {
-    await run();
+    return await run();
   } catch (error) {
     // Not the flag: after a refusal the daemon can fall back to another session of the account,
     // and the request it refused still failed on the session.

@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
+import { noteArenaTermsRefusal } from "../../../../accounts/control-plane-outcomes.js";
 import type { AgentStreamEvent } from "../../../agent-sdk-types.js";
 import { V2Harness } from "../test-utils/v2-harness.js";
 import type { V2Api } from "./api.js";
@@ -67,7 +68,7 @@ function start(arena: boolean) {
     return calls.splice(0);
   };
   const eventTypes = () => events.map((event) => event.type);
-  return { turns, calls, eventTypes, steer, harness };
+  return { turns, calls, events, eventTypes, steer, harness };
 }
 
 describe("slash commands in a steer", () => {
@@ -154,4 +155,33 @@ describe("a goal change that starts nothing", () => {
       }
     });
   }
+});
+
+describe("a prompt the Arena engine refuses", () => {
+  async function refusedTurn(arena: boolean, beforeRefusal: () => void) {
+    const { turns, events, harness } = start(arena);
+    harness.api.session.prompt = async () => {
+      beforeRefusal();
+      throw new Error("Arena refused this turn");
+    };
+    await turns.startTurn("Work");
+    await expect.poll(() => events.at(-1)?.type).toBe("turn_failed");
+    return events.at(-1);
+  }
+
+  test("names the terms when the control plane refused the assignment for them", async () => {
+    expect(await refusedTurn(true, noteArenaTermsRefusal)).toMatchObject({
+      error: "Accept the current Terms of Service and Privacy Policy to continue.",
+    });
+  });
+
+  test("keeps the engine's words for any other refusal", async () => {
+    noteArenaTermsRefusal();
+    expect(await refusedTurn(true, () => undefined)).toMatchObject({
+      error: "Arena refused this turn",
+    });
+    expect(await refusedTurn(false, noteArenaTermsRefusal)).toMatchObject({
+      error: "Arena refused this turn",
+    });
+  });
 });

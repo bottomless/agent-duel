@@ -133,6 +133,7 @@ export class DiffSubscriptions {
       endpointKey(compare.head),
       compare.mergeBase,
       compare.baseIsSnapshot,
+      compare.snapshot ?? null,
       compare.ignoreWhitespace,
       compare.highlight,
     ]);
