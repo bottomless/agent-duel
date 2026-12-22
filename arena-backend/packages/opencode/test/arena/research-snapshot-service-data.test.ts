@@ -35,6 +35,7 @@ function container(input: {
   readonly mounts: InspectedContainer["Mounts"]
   readonly service?: string
   readonly running?: boolean
+  readonly paused?: boolean
   readonly name?: string
   readonly project?: string
   readonly dependsOn?: string
@@ -43,7 +44,7 @@ function container(input: {
     Id: randomUUID().replaceAll("-", "").padEnd(64, "0"),
     Name: `/${input.name ?? `app-${input.service ?? "db"}-1`}`,
     Image: IMAGE_ID,
-    State: { Running: input.running ?? true, Paused: false },
+    State: { Running: input.running ?? true, Paused: input.paused ?? false },
     Config: {
       Image: "mongo:7",
       Labels: {
@@ -132,7 +133,7 @@ test("plans the writable data of the project's compose services and names what i
   expect(agent!.mounts.map((mount) => mount.path)).toEqual(["data"])
 })
 
-test("keeps the services a captured one depends on, also those without data, and no others", async () => {
+test("keeps every running service of a captured one's compose project, also those without data, and no others", async () => {
   const checkout = await directory()
   const data = (name: string) => [{ Type: "volume", Name: name, Destination: "/data", RW: true }]
   const plan = await planServiceData(
@@ -140,8 +141,11 @@ test("keeps the services a captured one depends on, also those without data, and
       container({ workingDir: checkout, service: "worker", mounts: data("jobs"), dependsOn: "db:service_healthy:false,queue:service_started:true" }),
       container({ workingDir: checkout, service: "queue", mounts: [], dependsOn: "broker:service_started:false" }),
       container({ workingDir: checkout, service: "broker", mounts: [] }),
-      container({ workingDir: checkout, service: "db", mounts: data("db") }),
+      // The person paused it: a restore starts it paused too.
+      container({ workingDir: checkout, service: "db", mounts: data("db"), paused: true }),
+      // A background worker holds no data and nothing depends on it, but it ran.
       container({ workingDir: checkout, service: "web", mounts: [], dependsOn: "db:service_started:false" }),
+      container({ workingDir: checkout, service: "stopped", mounts: [], running: false }),
       // The same service names in another compose project are other containers.
       container({ workingDir: checkout, project: "other", service: "broker", mounts: [] }),
     ],
@@ -149,8 +153,9 @@ test("keeps the services a captured one depends on, also those without data, and
     () => false,
     async () => true,
   )
-  expect(plan.map(({ record }) => `${record.compose.project}/${record.compose.service}`)).toEqual(["app/worker", "app/db", "app/queue", "app/broker"])
+  expect(plan.map(({ record }) => `${record.compose.project}/${record.compose.service}`)).toEqual(["app/worker", "app/db", "app/queue", "app/broker", "app/web"])
   expect(plan.slice(2).every(({ mounts, omitted }) => !mounts.length && !omitted.length)).toBe(true)
+  expect(plan.map(({ record }) => record.paused ?? false)).toEqual([false, true, false, false, false])
 })
 
 const docker = (await $`docker version --format {{.Server.Version}}`.quiet().nothrow()).exitCode === 0
