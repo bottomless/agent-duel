@@ -148,7 +148,7 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
     if (compare.base.kind === "index" || compare.head.kind === "index")
       privateIndex = await snapshotComparisonIndex(cwd);
     const indexFile = privateIndex ? privateIndex.indexFile : null;
-    const baseSha = await resolveEndpoint(cwd, compare.base, indexFile);
+    let baseSha = await resolveEndpoint(cwd, compare.base, indexFile);
     const headSha = await resolveEndpoint(cwd, compare.head, indexFile);
     let mergeBaseSha = "";
     let comparisonBaseSha = baseSha;
@@ -173,6 +173,7 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
       snapshotSha = await resolveEndpoint(cwd, { kind: "rev", rev: compare.snapshot }, indexFile);
     const snapshotFiles = await snapshotOnStart(cwd, snapshotSha, comparisonBaseSha);
     if (snapshotFiles) {
+      baseSha = snapshotSha;
       comparisonBaseSha = snapshotSha;
       mergeBaseSha = "";
     }

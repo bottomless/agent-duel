@@ -3760,20 +3760,23 @@ export async function resolveCheckoutDiffBase(
   return resolveBestComparisonBaseRef(cwd, baseRef);
 }
 
-// The given paths that git ignores and doesn't track, null-separated. check-ignore reads them all in
-// one call. It refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic.
-// It gives up (128) on a path behind a symlink or in a submodule. ls-files skips those, but takes its
-// paths as arguments, so it's only asked then.
-async function listIgnoredPaths(cwd: string, paths: string[]): Promise<string> {
-  if (paths.length === 0) return "";
+// The given paths that git ignores and doesn't track. check-ignore reads them all in one call. It
+// refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic. It gives up
+// (128) on a path behind a symlink or in a submodule. ls-files skips those, but takes its paths as
+// arguments, so it's only asked then. It names a nested repository ("dir/") instead of its files, and
+// dies (128) when a whole batch sits deeper than one, which then puts none of that batch back.
+async function listIgnoredPaths(cwd: string, paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
   const checked = await runGitCommand(["check-ignore", "-z", "--stdin"], {
     cwd,
     input: paths.map((path) => `./${path}\0`).join(""),
     envOverlay: READ_ONLY_GIT_ENV,
     acceptExitCodes: [0, 1, 128],
   });
-  if (checked.exitCode !== 128) return checked.stdout;
-  let ignored = "";
+  if (checked.exitCode !== 128) {
+    return checked.stdout.split("\0").flatMap((path) => (path ? [path.slice(2)] : []));
+  }
+  const ignored = new Set<string>();
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
     const listed = await runGitCommand(
       [
@@ -3785,11 +3788,14 @@ async function listIgnoredPaths(cwd: string, paths: string[]): Promise<string> {
         "--",
         ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
       ],
-      { cwd, envOverlay: READ_ONLY_GIT_ENV },
+      { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 128] },
     );
-    ignored += listed.stdout;
+    for (const path of listed.stdout.split("\0")) ignored.add(path);
   }
-  return ignored;
+  const repositories = [...ignored].filter((path) => path.endsWith("/"));
+  return paths.filter(
+    (path) => ignored.has(path) || repositories.some((directory) => path.startsWith(directory)),
+  );
 }
 
 // Git's working-tree diff ignores files absent from the index, even when they
@@ -3806,9 +3812,8 @@ export async function prepareAllChangesIndex(
   // Put back only the extra paths the side has since ignored and still has as files. Paths in the
   // index are never listed as ignored, so a change the side staged still shows.
   const restore: string[] = [];
-  for (const output of (await listIgnoredPaths(cwd, alsoPaths)).split("\0")) {
-    const path = output.replace(/^\.\//, "");
-    const entry = path ? await lstatFile(resolve(cwd, path)).catch(() => null) : null;
+  for (const path of await listIgnoredPaths(cwd, alsoPaths)) {
+    const entry = await lstatFile(resolve(cwd, path)).catch(() => null);
     if (entry?.isFile() || entry?.isSymbolicLink()) restore.push(path);
   }
   const paths = [...new Set([...untracked.stdout.split("\0").filter(Boolean), ...restore])];

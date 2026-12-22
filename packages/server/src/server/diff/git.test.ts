@@ -388,38 +388,68 @@ test.skipIf(process.platform === "win32")(
 );
 
 // A side that moves to a branch forked before the base is measured from the fork point (#324).
-// check-ignore refuses the whole list for one such path, and u.txt then read as removed.
-test.skipIf(process.platform === "win32")(
-  "a snapshot base keeps an ignored new file when a new folder is now a symlink or a submodule",
-  async () => {
-    const { mkdir, symlink } = await import("node:fs/promises");
-    for (const kind of ["symlink", "submodule"]) {
-      const { cwd, git, paths, uncommitted, snapshot } =
-        await snapshotRepo("diff-snapshot-refused-");
-      try {
-        await mkdir(join(cwd, "d"));
-        await writeFile(join(cwd, "d", "new.txt"), "new\n");
-        const base = await snapshot();
-        await writeFile(join(cwd, ".gitignore"), "u.txt\n");
-        if (kind === "symlink") {
-          await rm(join(cwd, "d"), { recursive: true });
-          await symlink("elsewhere", join(cwd, "d"));
-        } else {
-          git("-C", "d", "init", "-b", "main");
-          git("-C", "d", "add", ".");
-          const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
-          git("-C", "d", ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "sub");
-          git("add", "d");
-        }
-        const own = [".gitignore", "d", "d/new.txt"];
-        expect(await paths(base, true), kind).toEqual(own);
-        expect(await uncommitted(base), kind).toEqual(own);
-      } finally {
-        await rm(cwd, { recursive: true, force: true });
+// check-ignore refuses the whole list for one path in a submodule or behind a symlink, and the
+// other ignored files then read as removed.
+test("a snapshot base keeps ignored new files when a new folder is now a submodule or a symlink", async () => {
+  const { mkdir, symlink } = await import("node:fs/promises");
+  for (const kind of process.platform === "win32" ? ["submodule"] : ["submodule", "symlink"]) {
+    const { cwd, git, paths, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-refused-");
+    const outside = await mkdtemp(join(tmpdir(), "diff-snapshot-outside-"));
+    const newRepository = (directory: string) => {
+      git("-C", directory, "init", "-b", "main");
+      git("-C", directory, "add", ".");
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      git("-C", directory, ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "nested");
+    };
+    try {
+      for (const directory of ["d", "build"]) {
+        await mkdir(join(cwd, directory));
+        await writeFile(join(cwd, directory, "new.txt"), "new\n");
       }
+      const base = await snapshot();
+      await writeFile(join(cwd, ".gitignore"), "u.txt\nbuild/\n");
+      newRepository("build");
+      if (kind === "submodule") {
+        newRepository("d");
+        git("add", "d");
+      } else {
+        await rm(join(cwd, "d"), { recursive: true });
+        await writeFile(join(outside, "new.txt"), "new\n");
+        await symlink(outside, join(cwd, "d"));
+      }
+      const own = [".gitignore", "d", "d/new.txt"];
+      expect(await paths(base, true), kind).toEqual(own);
+      expect(await uncommitted(base), kind).toEqual(own);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
     }
-  },
-);
+  }
+});
+
+// Both git commands refuse this one, which must not cost the side its whole list.
+test("a snapshot base still lists a side that ignored a submodule made from a new folder", async () => {
+  const { cwd, git, paths, uncommitted } = await snapshotRepo("diff-snapshot-ignored-submodule-");
+  const { mkdir } = await import("node:fs/promises");
+  try {
+    await mkdir(join(cwd, "d", "src"), { recursive: true });
+    await writeFile(join(cwd, "d", "src", "new.txt"), "new\n");
+    git("add", ".");
+    const base = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "Arena base snapshot");
+    git("reset");
+    git("-C", "d", "init", "-b", "main");
+    git("-C", "d", "add", ".");
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    git("-C", "d", ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "nested");
+    git("add", "d");
+    await writeFile(join(cwd, ".gitignore"), "d\n");
+    const own = [".gitignore", "d", "d/src/new.txt"];
+    expect(await paths(base, true)).toEqual(own);
+    expect(await uncommitted(base)).toEqual(own);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 test("All changes keeps the merge base for a side that left the base's line", async () => {
   const { cwd, git, paths, snapshot } = await snapshotRepo("diff-left-base-line-");
@@ -462,6 +492,16 @@ test("Uncommitted from a snapshot base shows a side that undid the developer's e
     expect(await uncommitted(base)).toEqual(["x.txt"]);
     // From HEAD the undo is invisible.
     expect(await uncommitted()).toEqual(["u.txt"]);
+    // The reported base is the one the hunks start from.
+    const head = { kind: "worktree" } as const;
+    const comparison = await listComparison({
+      cwd,
+      base: { kind: "rev", rev: "HEAD" },
+      head,
+      snapshot: base,
+    });
+    await comparison.close();
+    expect(comparison.baseSha).toBe(base);
     // The snapshot's new file the side then ignores doesn't read as removed.
     await writeFile(join(cwd, ".gitignore"), "u.txt\n");
     expect(await uncommitted(base)).toEqual([".gitignore", "x.txt"]);

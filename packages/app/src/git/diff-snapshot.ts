@@ -72,3 +72,29 @@ export function checkoutDiffComparisonError(
     message: "Comparison base is unavailable. Select Uncommitted to view pending changes.",
   };
 }
+
+export function normalizeCheckoutDiffCompare(compare: {
+  mode: "uncommitted" | "base" | "all";
+  baseRef?: string;
+  baseIsSnapshot?: boolean;
+  ignoreWhitespace?: boolean;
+}): {
+  mode: "uncommitted" | "base" | "all";
+  baseRef?: string;
+  baseIsSnapshot?: boolean;
+  ignoreWhitespace?: boolean;
+} {
+  const ignoreWhitespace = compare.ignoreWhitespace === true;
+  const trimmedBaseRef = compare.baseRef?.trim();
+  // Uncommitted is measured from HEAD, so it keeps a base only when that base is a snapshot.
+  const snapshot = compare.baseIsSnapshot === true && Boolean(trimmedBaseRef);
+  if (compare.mode === "uncommitted" && !snapshot) {
+    return { mode: "uncommitted", ignoreWhitespace };
+  }
+  return {
+    mode: compare.mode,
+    ...(trimmedBaseRef ? { baseRef: trimmedBaseRef } : {}),
+    ...(snapshot ? { baseIsSnapshot: true } : {}),
+    ignoreWhitespace,
+  };
+}

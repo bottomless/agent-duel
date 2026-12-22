@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
-import { deriveCheckoutDiffResult } from "./diff-snapshot";
-import { normalizeCheckoutDiffCompare } from "./use-diff-query";
+import { deriveCheckoutDiffResult, normalizeCheckoutDiffCompare } from "./diff-snapshot";
 
 function createParsedDiffFile(path: string): ParsedDiffFile {
   return {
