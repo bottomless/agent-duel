@@ -2175,11 +2175,11 @@ export const fr: TranslationResources = {
   battleRepository: {
     title: "Agent Duel a besoin d'un commit",
     notGitMessage:
-      "Chaque agent travaille dans sa propre copie de ce dossier, et Git a besoin d’un commit pour créer ces copies. Agent Duel va ajouter ici un dépôt Git (un dossier .git) avec un commit vide. Vos fichiers restent tels quels et ne sont pas commités.",
+      "Agent Duel va ajouter ici un dépôt Git (un dossier .git) avec un commit vide. Vos fichiers restent tels quels et ne sont pas commités.",
     noCommitMessage:
-      "Chaque agent travaille dans sa propre copie de ce dossier, et Git a besoin d’un commit pour créer ces copies. Ce dépôt n’a encore aucun commit, donc Agent Duel va ajouter un commit vide. Vos fichiers restent tels quels et ne sont pas commités.",
+      "Ce dépôt n’a encore aucun commit, donc Agent Duel va ajouter un commit vide. Vos fichiers restent tels quels et ne sont pas commités.",
     confirm: "Créer le commit",
-    declined: "Un duel a besoin d'un commit Git.",
+    declined: "Agent Duel a besoin d’un commit Git.",
     failed: "Impossible de créer le premier commit : {{error}}",
     inspectFailed: "Impossible de vérifier l'état Git du dossier : {{error}}",
     untrustedTitle: "Git ne fait pas confiance à ce dépôt",

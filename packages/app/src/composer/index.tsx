@@ -899,6 +899,7 @@ interface ComposerProps {
   workspaceId?: string | null;
   isPaneFocused: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  beforeSendAgentMessage?: () => Promise<void>;
   /** A battle keeps its send error while the decision bar takes the composer's place. */
   sendErrorStore?: ComposerSendErrorStore;
   submitActions?: readonly ComposerSubmitAction[];
@@ -1173,6 +1174,7 @@ function ComposerContentImpl({
   serverId,
   workspaceId,
   onSubmitMessage,
+  beforeSendAgentMessage,
   sendErrorStore,
   submitActions,
   onSubmitAction,
@@ -1642,6 +1644,7 @@ function ComposerContentImpl({
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
+      await beforeSendAgentMessage?.();
       await dispatchComposerAgentMessage({
         client,
         agentId: targetAgentId,
@@ -1663,7 +1666,7 @@ function ComposerContentImpl({
       });
       onAttentionPromptSend?.();
     };
-  }, [client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
+  }, [beforeSendAgentMessage, client, onAttentionPromptSend, serverId, supportsForgeSearch, t]);
 
   useEffect(() => {
     onSubmitMessageRef.current = onSubmitMessage;

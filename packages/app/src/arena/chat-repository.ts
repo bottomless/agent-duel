@@ -1,6 +1,9 @@
 import type { ProjectGitState } from "@getpaseo/protocol/messages";
+import { RefusalShownElsewhereError } from "@/composer/submit";
 import { i18n } from "@/i18n/i18next";
 import { confirmDialog, type ConfirmDialogInput } from "@/utils/confirm-dialog";
+import { singleAgentRatingRequired } from "./single-agent";
+import type { ArenaSubscription } from "./stream-subscription";
 
 interface ProjectGitInspection {
   state: ProjectGitState | null;
@@ -8,20 +11,18 @@ interface ProjectGitInspection {
   untrustedRepository?: string;
 }
 
-export interface BattleRepositoryClient {
+export interface ChatRepositoryClient {
   inspectProjectGit(cwd: string): Promise<ProjectGitInspection>;
   initializeProjectGit(cwd: string): Promise<{ error: string | null }>;
   trustProjectGit(cwd: string): Promise<{ error: string | null }>;
 }
 
 /**
- * A battle freezes HEAD and cuts contestant worktrees from it, so a folder without a first
- * commit cannot host one. Ask before creating it: the commit lands in the user's history.
- * Resolves once the folder can host a battle and throws when it cannot, which keeps the
- * prompt in the composer.
+ * Ask before creating the first commit in the user's history.
+ * Battle worktrees and single-agent ratings both need a Git-backed Arena chat.
  */
-export async function ensureBattleRepository(input: {
-  client: BattleRepositoryClient;
+export async function ensureChatRepository(input: {
+  client: ChatRepositoryClient;
   cwd: string;
   confirm?: (dialog: ConfirmDialogInput) => Promise<boolean>;
 }): Promise<void> {
@@ -52,6 +53,21 @@ export async function ensureBattleRepository(input: {
   }
 }
 
+export async function prepareSingleAgentChat(
+  input: Parameters<typeof ensureChatRepository>[0] & {
+    refresh: ArenaSubscription["refresh"];
+  },
+): Promise<void> {
+  await ensureChatRepository(input);
+  // A watch that saw a folder without Git disconnected. Reopen it before sending so an
+  // existing Frontier rating can be shown and the user's draft stays in the composer.
+  const { data, isError } = await input.refresh();
+  if (isError || !data) throw new Error(i18n.t("arena.snapshotTimeout"));
+  if (singleAgentRatingRequired(data.singleAgent)) {
+    throw new RefusalShownElsewhereError(i18n.t("arena.rateToContinue"));
+  }
+}
+
 /**
  * The folder is inside a repository Git refuses: another user owns it, or its drive records no
  * owner (FAT32, exFAT). The daemon already trusts a repository at the folder itself, so this
@@ -59,7 +75,7 @@ export async function ensureBattleRepository(input: {
  * Declining keeps Git's own message.
  */
 async function trustRepository(
-  input: { client: BattleRepositoryClient; cwd: string },
+  input: { client: ChatRepositoryClient; cwd: string },
   confirm: (dialog: ConfirmDialogInput) => Promise<boolean>,
   inspected: ProjectGitInspection,
 ): Promise<ProjectGitInspection> {

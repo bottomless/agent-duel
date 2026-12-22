@@ -70,7 +70,7 @@ import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { ArenaDraftBattleView } from "@/arena/battle-view";
 import { arenaSessionQueryKey } from "@/arena/use-arena-session";
 import { ArenaContentColumn } from "@/arena/content-column";
-import { ensureBattleRepository } from "@/arena/battle-repository";
+import { ensureChatRepository } from "@/arena/chat-repository";
 import { arenaByokKey } from "@/byok/key";
 import { router } from "expo-router";
 import { useDraftStore } from "@/stores/draft-store";
@@ -166,11 +166,11 @@ async function submitDraftCreateRequest(input: {
 
   let imagesData: Awaited<ReturnType<typeof encodeImages>>;
   try {
-    // Before createAgent, so a folder that cannot battle leaves no agent behind.
+    // Before createAgent, which can immediately send a single-agent prompt.
     if (arenaPreferences.battleMode) {
       await arenaByokKey.ensure(client);
-      await ensureBattleRepository({ client, cwd });
     }
+    await ensureChatRepository({ client, cwd });
     imagesData = await encodeImages(images);
   } catch (error) {
     if (error instanceof DaemonConnectionError) throw error;
