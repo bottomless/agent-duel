@@ -637,6 +637,61 @@ describe("ArenaEvents", () => {
     expect(events[0]).toMatchObject({ coalesced: true, snapshotKey: expect.any(String) })
   })
 
+  test("writes the waiting part updates as soon as a tool ends, completed or failed", async () => {
+    const events: Array<{ type: string; payload: Readonly<Record<string, unknown>> }> = []
+    const arena = store({
+      events: { find: () => ({ sort: () => ({ limit: () => ({ next: async () => null }) }) }) },
+      saveEvent: async (event: (typeof events)[number]) => {
+        events.push(event)
+        return event
+      },
+      runs: { updateOne: async () => ({ acknowledged: true }) },
+    })
+    const recorder = new Recorder(arena)
+    const binding = {
+      turnID: "turn-tool-end",
+      runID: "run-tool-end",
+      rootSessionID: "session-tool-end",
+      directory: "/worktree-tool-end",
+      assignment: {
+        runID: "run-tool-end",
+        rootSessionID: "session-tool-end",
+        scopeID: "turn-tool-end",
+        assignmentID: "assignment-tool-end",
+        telemetry: true,
+      },
+    }
+    await recorder.register(binding)
+    const part = (value: Record<string, unknown>) =>
+      GlobalBus.emit("event", {
+        directory: binding.directory,
+        payload: {
+          type: "message.part.updated",
+          properties: { sessionID: binding.rootSessionID, part: { messageID: "message", ...value } },
+        },
+      })
+    const tool = (id: string, state: Record<string, unknown>) =>
+      part({ id, type: "tool", callID: id, tool: "read", state: { input: {}, ...state } })
+    // Nothing else may arrive for minutes while a step's other tools run, so no later event is sent.
+    const written = async (count: number) => {
+      for (let tries = 0; tries < 100 && events.length < count; tries++) await Bun.sleep(10)
+      return events.map((event) => {
+        const saved = (event.payload.properties as { part: { id: string; state?: { status: string } } }).part
+        return `${saved.id} ${saved.state?.status ?? "text"}`
+      })
+    }
+    part({ id: "text", type: "text", text: "Reading both files." })
+    tool("tool-a", { status: "running" })
+    tool("tool-b", { status: "running" })
+    tool("tool-a", { status: "completed", output: "a" })
+    expect(await written(3)).toEqual(["text text", "tool-a completed", "tool-b running"])
+    tool("tool-b", { status: "error", error: "missing" })
+    expect(await written(4)).toEqual(["text text", "tool-a completed", "tool-b running", "tool-b error"])
+    await recorder.flush(binding.turnID)
+    recorder.unregister(binding.runID)
+    recorder.close()
+  })
+
   test("persists a terminal gap marker before flush reports an unrecovered write", async () => {
     const saved: Array<{
       sequence: number

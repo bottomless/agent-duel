@@ -409,6 +409,10 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
               ? { attachments: turn.userAttachments.map(({ kind, label }) => ({ kind, label })) }
               : {}),
             baseSHA: turn.frozenBaseSHA,
+            // `baseSHA` is then a snapshot commit on top of the checkout's HEAD, not that HEAD.
+            ...(turn.baseSnapshot && turn.baseSnapshot.canonicalHead !== turn.frozenBaseSHA
+              ? { startedWithUncommittedWork: true }
+              : {}),
             state: submitting ? ("finalizing" as const) : turn.state,
             comparisonState: turn.comparisonState,
             ...(turn.state === "complete" && turn.unansweredReplies

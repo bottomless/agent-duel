@@ -33,6 +33,8 @@ type ListTerminalsPayload = ListTerminalsResponse["payload"];
 interface CheckoutDiffCompare {
   mode: "uncommitted" | "base" | "all";
   baseRef?: string;
+  /** `baseRef` is a snapshot commit on top of HEAD rather than a commit on its history. */
+  baseIsSnapshot?: boolean;
   ignoreWhitespace?: boolean;
 }
 
@@ -352,6 +354,10 @@ function reconcileCheckoutDiffSubscriptions(input: {
       base: { kind: "rev", rev: revision },
       head: mode === "base" ? { kind: "rev", rev: "HEAD" } : { kind: "worktree" },
       mergeBase: mode !== "uncommitted",
+      // Committed keeps the merge base: from the snapshot itself, HEAD would undo its edits.
+      ...(mode === "all" && desired.compare.baseIsSnapshot === true
+        ? { baseIsSnapshot: true }
+        : {}),
       ignoreWhitespace,
     });
     const registration = { ...desired, subscription };
@@ -661,11 +667,15 @@ function readCheckoutDiffCompare(value: unknown): CheckoutDiffCompare | null {
   }
   const mode = value.mode;
   const baseRef = value.baseRef;
+  const baseIsSnapshot = value.baseIsSnapshot;
   const ignoreWhitespace = value.ignoreWhitespace;
   if (mode !== "uncommitted" && mode !== "base" && mode !== "all") {
     return null;
   }
   if (baseRef !== undefined && typeof baseRef !== "string") {
+    return null;
+  }
+  if (baseIsSnapshot !== undefined && typeof baseIsSnapshot !== "boolean") {
     return null;
   }
   if (ignoreWhitespace !== undefined && typeof ignoreWhitespace !== "boolean") {
@@ -674,6 +684,7 @@ function readCheckoutDiffCompare(value: unknown): CheckoutDiffCompare | null {
   return {
     mode,
     ...(baseRef ? { baseRef } : {}),
+    ...(baseIsSnapshot !== undefined ? { baseIsSnapshot } : {}),
     ...(ignoreWhitespace !== undefined ? { ignoreWhitespace } : {}),
   };
 }
@@ -688,6 +699,7 @@ function areCheckoutDiffRoutesEqual(
     left.cwd === right.cwd &&
     left.compare.mode === right.compare.mode &&
     left.compare.baseRef === right.compare.baseRef &&
+    left.compare.baseIsSnapshot === right.compare.baseIsSnapshot &&
     left.compare.ignoreWhitespace === right.compare.ignoreWhitespace
   );
 }

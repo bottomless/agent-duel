@@ -60,6 +60,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     subscriptionId: string;
   }>;
   unsubscribeCheckoutDiffCalls: string[];
+  observeDiffInputs: Array<Parameters<RouterClient["observeDiff"]>[0]>;
   subscribeTerminalCalls: Array<{ cwd?: string; workspaceId?: string }>;
   unsubscribeTerminalCalls: Array<{ cwd?: string; workspaceId?: string }>;
 } {
@@ -76,6 +77,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     subscriptionId: string;
   }> = [];
   const unsubscribeCheckoutDiffCalls: string[] = [];
+  const observeDiffInputs: Array<Parameters<RouterClient["observeDiff"]>[0]> = [];
   const subscribeTerminalCalls: Array<{ cwd?: string; workspaceId?: string }> = [];
   const unsubscribeTerminalCalls: Array<{ cwd?: string; workspaceId?: string }> = [];
 
@@ -150,6 +152,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
           () => {},
         ),
       observeDiff(input) {
+        observeDiffInputs.push(input);
         const cwd = input.cwd;
         let mode: "uncommitted" | "base" | "all" = "uncommitted";
         if (input.head.kind === "rev") mode = "base";
@@ -233,6 +236,7 @@ function createFakeClient(config: { rejectCheckoutDiffSubscribe?: boolean } = {}
     emit,
     subscribeCheckoutDiffCalls,
     unsubscribeCheckoutDiffCalls,
+    observeDiffInputs,
     subscribeTerminalCalls,
     unsubscribeTerminalCalls,
   };
@@ -292,6 +296,58 @@ function providerUpdate(generatedAt: string): ProvidersSnapshotUpdateMessage {
 }
 
 describe("server data push router", () => {
+  it("marks only All changes on a snapshot base for the daemon, keeping every merge base", () => {
+    const queryClient = new QueryClient();
+    const fake = createFakeClient();
+    const serverId = "server-1";
+    const observe = (
+      cwd: string,
+      mode: "uncommitted" | "base" | "all",
+      baseIsSnapshot: boolean,
+    ) => {
+      const queryKey = checkoutDiffQueryKey(serverId, cwd, mode, "start");
+      return new QueryObserver(queryClient, {
+        queryKey,
+        queryFn: skipToken as typeof skipToken,
+        gcTime: Infinity,
+        meta: checkoutDiffPushRoute({
+          enabled: true,
+          serverId,
+          cwd,
+          subscriptionId: `checkoutDiff:${JSON.stringify(queryKey)}`,
+          compare: { mode, baseRef: "start", ...(baseIsSnapshot ? { baseIsSnapshot } : {}) },
+        }),
+      }).subscribe(() => {});
+    };
+    // A contestant on a battle started with uncommitted work, and one started from a clean HEAD.
+    const unsubscribes = [
+      observe("/dirty", "all", true),
+      observe("/dirty", "base", true),
+      observe("/dirty", "uncommitted", true),
+      observe("/clean", "all", false),
+      observe("/clean", "base", false),
+    ];
+    const unmount = mountServerDataPushRouter({ queryClient, client: fake.client, serverId });
+    try {
+      const sent = fake.observeDiffInputs.map((input) => {
+        const base = input.base.kind === "rev" ? input.base.rev : input.base.kind;
+        const snapshot = input.baseIsSnapshot === true ? " snapshot" : "";
+        return `${input.cwd} ${base}..${input.head.kind} mergeBase=${input.mergeBase}${snapshot}`;
+      });
+      expect(sent.sort()).toEqual([
+        "/clean start..rev mergeBase=true",
+        "/clean start..worktree mergeBase=true",
+        "/dirty HEAD..worktree mergeBase=false",
+        "/dirty start..rev mergeBase=true",
+        "/dirty start..worktree mergeBase=true snapshot",
+      ]);
+    } finally {
+      unsubscribes.forEach((unsubscribe) => unsubscribe());
+      unmount();
+      queryClient.clear();
+    }
+  });
+
   it("keeps a visible diff subscribed when a hidden panel switches to the same comparison", () => {
     const queryClient = new QueryClient();
     const fake = createFakeClient();

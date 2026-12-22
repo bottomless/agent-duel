@@ -218,6 +218,8 @@ interface ChangesSurfaceProps {
   defaultComparison?: "uncommitted" | "base" | "all";
   /** Measure changes and commits from this commit instead of the checkout's base branch. */
   comparisonBase?: string;
+  /** `comparisonBase` is a snapshot commit on top of HEAD, so All changes starts at it. */
+  comparisonBaseIsSnapshot?: boolean;
 }
 
 type PressableStyleFn = (
@@ -1545,6 +1547,7 @@ export function ChangesSurface({
   readOnly: readOnlyProp,
   defaultComparison,
   comparisonBase,
+  comparisonBaseIsSnapshot,
 }: ChangesSurfaceProps) {
   const readOnly = readOnlyProp === true;
   const { settings: appSettings } = useAppSettings();
@@ -1655,6 +1658,7 @@ export function ChangesSurface({
     cwd,
     defaultComparison,
     comparisonBase,
+    comparisonBaseIsSnapshot,
     ignoreWhitespace: preferences.hideWhitespace,
     enabled: enabled !== false,
   });

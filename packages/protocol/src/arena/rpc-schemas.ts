@@ -518,6 +518,8 @@ export const ArenaSnapshotSchema = z
         .array(z.object({ kind: z.enum(["image", "text", "file"]), label: z.string() }))
         .optional(),
       baseSHA: z.string(),
+      // The checkout had uncommitted work, so `baseSHA` is a snapshot commit of it on top of HEAD.
+      startedWithUncommittedWork: z.boolean().optional(),
       comparisonState: z.enum(["pending", "running", "complete", "skipped", "failed"]),
       activeOperations: z.array(ArenaActiveOperationSchema).optional(),
       operationProgress: z.array(ArenaOperationProgressSchema).optional(),

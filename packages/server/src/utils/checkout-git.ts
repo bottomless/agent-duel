@@ -2,6 +2,7 @@ import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-
 import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
+  lstat as lstatFile,
   readFile,
   stat as statFile,
   mkdtemp,
@@ -3761,12 +3762,36 @@ export async function resolveCheckoutDiffBase(
 
 // Git's working-tree diff ignores files absent from the index, even when they
 // exist in the comparison tree. Restore those entries only in a private index.
-export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
+export async function prepareAllChangesIndex(
+  cwd: string,
+  baseRef: string,
+  alsoPaths: string[] = [],
+) {
   const untracked = await runGitCommand(["ls-files", "-z", "--others", "--exclude-standard"], {
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
   });
-  const paths = untracked.stdout.split("\0").filter(Boolean);
+  // Put back only the extra paths the side has since ignored and still has as files, in one
+  // git call. check-ignore skips paths in the index, so a change the side staged still shows.
+  // It refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic.
+  // It gives up (128) on a path now behind a symlink or in a submodule, so then put none back.
+  const ignored =
+    alsoPaths.length === 0
+      ? null
+      : await runGitCommand(["check-ignore", "-z", "--stdin"], {
+          cwd,
+          input: alsoPaths.map((path) => `./${path}\0`).join(""),
+          envOverlay: READ_ONLY_GIT_ENV,
+          acceptExitCodes: [0, 1, 128],
+        });
+  const restore: string[] = [];
+  const restorable = ignored && ignored.exitCode !== 128 ? ignored.stdout : "";
+  for (const output of restorable.split("\0")) {
+    const path = output.replace(/^\.\//, "");
+    const entry = path ? await lstatFile(resolve(cwd, path)).catch(() => null) : null;
+    if (entry?.isFile() || entry?.isSymbolicLink()) restore.push(path);
+  }
+  const paths = [...new Set([...untracked.stdout.split("\0").filter(Boolean), ...restore])];
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
