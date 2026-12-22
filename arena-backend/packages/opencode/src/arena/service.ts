@@ -1680,9 +1680,6 @@ function settledFailure(
   promptExit: Exit.Exit<SessionV1.WithParts | void, unknown>,
   error: AssistantError | undefined,
 ): RunFailure {
-  if (Exit.isFailure(promptExit) && Cause.squash(promptExit.cause) instanceof ChildWaitLimitError) {
-    return "background_wait"
-  }
   if (!error) return "external"
   if (error.name === "ContentFilterError") return "content_filter"
   if (SessionRetry.retryable(error, "arena") !== undefined) return "external"
@@ -1693,6 +1690,11 @@ function settledFailure(
     return "external"
   }
   return "model"
+}
+
+/** Whether the background wait limit ended this prompt (`withChildWaitLimit`). */
+function reachedChildWaitLimit(promptExit: Exit.Exit<SessionV1.WithParts | void, unknown>) {
+  return Exit.isFailure(promptExit) && Cause.squash(promptExit.cause) instanceof ChildWaitLimitError
 }
 
 /** Whether a contestant prompt ended in a failure of its own: an error or defect, or an errored answer. */
@@ -5337,7 +5339,11 @@ export const layer: Layer.Layer<
         // A declined run ended on the user's answer rather than on its own state, so the checks
         // that a stopped run skips are skipped for it too — including the interrupt Core ends the
         // prompt with, which lands in the failure check below and would otherwise be the error.
-        const settled = stopped || declined || stored?.spendingEnded === true
+        // The wait limit cancels the run's background work, and its main agent if that was working, so
+        // the side has no clean end either. What it did until then is a result the voter can choose.
+        const backgroundStopped =
+          !stopped && (reachedChildWaitLimit(promptExit) || stored?.backgroundStopped === true)
+        const settled = stopped || declined || stored?.spendingEnded === true || backgroundStopped
         const unsettled: string[] = []
         if (!settled && !assistant) unsettled.push("Contestant prompt did not return a terminal assistant message")
         if (!settled && assistant && (!assistant.time.completed || (!assistant.finish && !assistant.error))) {
@@ -5402,6 +5408,7 @@ export const layer: Layer.Layer<
             ...(assistant ? { terminalAssistantMessageID: assistant.id } : {}),
             ...(runError ? { error: runError } : {}),
             ...(failure ? { failure } : {}),
+            ...(backgroundStopped ? { backgroundStopped } : {}),
             completedAt,
           }),
         )
@@ -6404,8 +6411,9 @@ export const layer: Layer.Layer<
       // history in step. A step that failed without a retry delivered its queue when it failed
       // (`keepFailedSteers`). A failure that never reached the retry decision keeps its queue for
       // Retry, unless the battle halted: it then has no Retry, also when it failed before the stop.
-      // A declined run finishes like a successful run, so its queue goes with its history too.
-      if (stopped || halted || declined || Exit.isSuccess(promptExit)) {
+      // A declined run finishes like a successful run, so its queue goes with its history too, and so
+      // does one the background wait limit ended.
+      if (stopped || halted || declined || reachedChildWaitLimit(promptExit) || Exit.isSuccess(promptExit)) {
         yield* inDirectory(run.worktree.directory, sessions.deliverPending(run.sessionID)).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Arena could not keep a contestant's queued steers", {
@@ -9315,6 +9323,8 @@ export const layer: Layer.Layer<
         store.updateRun(run._id, {
           manualRetries: (run.manualRetries ?? 0) + 1,
           ...(modelRetry ? { modelRetries: (run.modelRetries ?? 0) + 1 } : {}),
+          // Saving again runs no model, so the result is still the one the wait limit cut off.
+          ...(action === "save" && run.backgroundStopped ? { backgroundStopped: true } : {}),
         }),
       )
     })

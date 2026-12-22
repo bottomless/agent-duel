@@ -285,6 +285,7 @@ const PublicRun = Schema.Struct({
   services: Schema.optional(Schema.Array(Service)),
   retention: Schema.optional(Schema.Literals(["none", "retained_until_next_send", "cleanup_failed"])),
   spendingEnded: Schema.optional(Schema.Literal(true)),
+  backgroundStopped: Schema.optional(Schema.Literal(true)),
   runState: Schema.Literals(["pending", "complete", "stopped", "error", "interrupted"]),
   error: Schema.optional(Schema.String),
   startedAt: Schema.optional(Schema.String),

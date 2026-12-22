@@ -1109,6 +1109,11 @@ export const ArenaRunThread = memo(function ArenaRunThread({
           {stoppedByEarlyPickNote()}
         </Text>
       ) : null}
+      {run.backgroundStopped && run.runState === "complete" ? (
+        <Text style={styles.muted} testID="arena-run-background-stopped">
+          {t("arena.backgroundStopped")}
+        </Text>
+      ) : null}
       {errorToShow ? <Text style={styles.error}>{errorToShow}</Text> : null}
     </View>
   );

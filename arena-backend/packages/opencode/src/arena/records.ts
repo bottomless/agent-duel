@@ -587,6 +587,8 @@ export type UnsentPrompt = {
 
 export type RunDocument = {
   spendingEnded?: boolean
+  /** The background wait limit stopped this run's subagents and commands; its work until then is its result. */
+  backgroundStopped?: boolean
   readonly _id: Identifier
   readonly turnID: Identifier
   readonly side: Side

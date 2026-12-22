@@ -247,6 +247,7 @@ export const ko: TranslationResources = {
     runningTool: "도구 실행 중",
     noRecentActivity: "최근 활동 없음",
     finished: "완료",
+    timeLimitReached: "시간 제한 도달",
     compactionFailed: "컨텍스트 압축 실패",
     compacted: "컨텍스트 압축됨",
     compactionInterrupted: "컨텍스트 압축 중단됨",
@@ -576,6 +577,8 @@ export const ko: TranslationResources = {
     steeringBothQueued: "두 참가자에 대한 조정 대기 중입니다.",
     steeringSideQueued: "참가자 {{side}}에 대한 조정 대기 중입니다.",
     stoppedEarly: "다른 에이전트의 결과를 선택하여 중지되었습니다.",
+    backgroundStopped:
+      "이 에이전트의 하위 에이전트와 백그라운드 명령이 5시간 제한에 도달하여 중지되었습니다. 그때까지의 작업은 유지됩니다.",
     unresolvedRemain: "해결되지 않은 병합 충돌이 남아 있습니다.",
     oneUnresolved: "파일 1개에 해결되지 않은 병합 충돌이 있습니다.",
     manyUnresolved: "파일 {{total}}개에 해결되지 않은 병합 충돌이 있습니다.",

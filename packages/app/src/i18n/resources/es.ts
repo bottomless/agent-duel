@@ -252,6 +252,7 @@ export const es: TranslationResources = {
     runningTool: "Ejecutando una herramienta",
     noRecentActivity: "Sin actividad reciente",
     finished: "Finalizado",
+    timeLimitReached: "Límite de tiempo alcanzado",
     compactionFailed: "Falló la compactación del contexto",
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactación del contexto interrumpida",
@@ -589,6 +590,8 @@ export const es: TranslationResources = {
     steeringBothQueued: "Dirección en cola para ambos concursantes.",
     steeringSideQueued: "Dirección en cola para el concursante {{side}}.",
     stoppedEarly: "Se detuvo cuando elegiste el resultado del otro agente.",
+    backgroundStopped:
+      "Los subagentes y los comandos en segundo plano de este agente alcanzaron el límite de 5 horas, así que se detuvieron. Se conserva su trabajo hasta ese momento.",
     unresolvedRemain: "Quedan conflictos de fusión sin resolver.",
     oneUnresolved: "1 archivo tiene conflictos de fusión sin resolver.",
     manyUnresolved: "{{total}} archivos tienen conflictos de fusión sin resolver.",

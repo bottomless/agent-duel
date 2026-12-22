@@ -1732,8 +1732,11 @@ The side's prompt fiber therefore follows those runs (`awaitChildren`) until the
 no child works, and every result has reached the parent. Join with `prompts.join`: `prompts.loop`
 on an idle session pays to answer the last message again.
 
-Allow five hours before cancelling a hung child and failing the side. Store the reason in its error
-and the engine log, and let the battle reach a decision. Do not show a countdown. Leave out the time
+Allow five hours before cancelling a side's background work. The side then settles as `complete` with
+`backgroundStopped`, so it can be chosen or tied and the vote counts, also when both sides reach the
+limit. Failing it left voters with no Choose button for hours of work that was still going. The pane
+says the limit stopped its subagents. It has no Retry; a reply before the vote continues it and clears
+the mark. Do not show a countdown. Leave out the time
 any session of the side shows **Waiting for network**, or waits for a sign-in or the terms: that is
 the user's machine or account, which a side's main agent waits out with no limit. Counting it failed
 a side after a child's four hours offline as "background work timed out". A session shows that wait
@@ -2620,8 +2623,8 @@ Retry adds no visible message, so the battle stays blind. The pane and the appli
 **Worked for** footer show the winner's active time across attempts, excluding the wait before
 Retry. Retry first removes the run's half answers and the notes after them (`abandonedAttempts`),
 because the new answer starts over and none of them is part of it. A half answer that ran a tool
-stays, because the tool's work is in the worktree. A side the background wait limit stopped gets
-one hidden note that its background work was stopped (`backgroundWaitInput`). The other side keeps
+stays, because the tool's work is in the worktree. A side an older engine failed at the background
+wait limit gets one hidden note that its background work was stopped (`backgroundWaitInput`). The other side keeps
 working, and the turn finalizes again once both have settled, as after a reply. A save failure
 parks the battle in `awaiting_stop_resolution`, so Retry claims it from there too, unless the voter
 stopped the battle.

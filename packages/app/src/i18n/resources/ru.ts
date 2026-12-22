@@ -247,6 +247,7 @@ export const ru: TranslationResources = {
     runningTool: "Выполнение инструмента",
     noRecentActivity: "Нет недавней активности",
     finished: "Завершено",
+    timeLimitReached: "Достигнут лимит времени",
     compactionFailed: "Ошибка сжатия контекста",
     compacted: "Контекст сжат",
     compactionInterrupted: "Сжатие контекста прервано",
@@ -580,6 +581,8 @@ export const ru: TranslationResources = {
     steeringBothQueued: "Указание обоим участникам в очереди.",
     steeringSideQueued: "Указание участнику {{side}} в очереди.",
     stoppedEarly: "Остановлен после выбора результата другого агента.",
+    backgroundStopped:
+      "Субагенты и фоновые команды этого агента достигли лимита в 5 часов и были остановлены. Его работа до этого момента сохранена.",
     unresolvedRemain: "Остались неразрешённые конфликты слияния.",
     oneUnresolved: "В 1 файле не разрешены конфликты слияния.",
     manyUnresolved: "В {{total}} файлах не разрешены конфликты слияния.",

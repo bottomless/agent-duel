@@ -324,6 +324,20 @@ describe("local Arena store", () => {
     }
   })
 
+  test("a reply clears the run the background wait limit stopped", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      const runs = store.db.collection<Pick<RunDocument, "_id" | "turnID" | "runState" | "backgroundStopped">>("runs")
+      await runs.insertOne({ _id: "run", turnID: "turn", runState: "complete", backgroundStopped: true })
+      const reset = await store.resetRunForReply("run", now)
+      expect(reset.backgroundStopped).toBeUndefined()
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test("keeps both follow-up refusals when they are recorded at once", async () => {
     const directory = await temporaryDirectory()
     try {

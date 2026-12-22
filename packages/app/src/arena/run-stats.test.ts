@@ -89,6 +89,9 @@ describe("arenaRunStatusLabel", () => {
       arenaRunStatusLabel(run({ runState: "pending", startedAt: STARTED_AT }), NOW - 299_000),
     ).toBe("Working");
     expect(arenaRunStatusLabel(run({ runState: "complete" }), NOW)).toBe("Finished");
+    expect(arenaRunStatusLabel(run({ runState: "complete", backgroundStopped: true }), NOW)).toBe(
+      "Time limit reached",
+    );
     expect(arenaRunStatusLabel(run({ runState: "stopped" }), NOW)).toBe("Stopped");
     expect(arenaRunStatusLabel(run({ runState: "interrupted" }), NOW)).toBe("Interrupted");
     expect(arenaRunStatusLabel(run({ runState: "error" }), NOW)).toBe("Failed");
