@@ -1,4 +1,4 @@
-import { Effect } from "effect"
+import { Duration, Effect } from "effect"
 import type { Git } from "@/git"
 
 export const code = "arena_git_corruption"
@@ -20,7 +20,18 @@ export function isCorruption(detail: string | undefined) {
 
 export function corruptObject(detail: string | undefined) {
   if (!detail || allocationFailed(detail)) return
-  return /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64})(?: \(.*\))? is corrupt/.exec(detail)?.[1]
+  const named = /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64})(?: \(.*\))? is corrupt/.exec(detail)
+  if (named) return named[1]
+  const loose = /error: corrupt loose object '([0-9a-f]{40}|[0-9a-f]{64})'/.exec(detail)
+  if (loose) return loose[1]
+  // index-pack reports this pair when it cannot compare an incoming result with a local blob.
+  if (detail.includes("inflate: data stream error")) {
+    const existing = /fatal: cannot read existing object info ([0-9a-f]{40}|[0-9a-f]{64})\b/.exec(detail)
+    if (existing) return existing[1]
+  }
+  // For an empty loose file Git reports only its path, split after the first two hex digits.
+  const empty = /error: object file .*objects[/\\]([0-9a-f]{2})[/\\]([0-9a-f]{38}|[0-9a-f]{62}) is empty/.exec(detail)
+  if (empty) return empty[1] + empty[2]
 }
 
 class DamagedRepositoryError extends Error {
@@ -32,19 +43,26 @@ class DamagedRepositoryError extends Error {
   }
 }
 
+class CheckFailedError extends Error {
+  readonly code = "arena_git_check_failed"
+  constructor() {
+    super("Git could not finish checking this project. Try again when the drive is available.")
+  }
+}
+
 /** Contestants have private copies. Only a failed read in the checkout itself may block a new draw. */
 export class Guard {
   private readonly suspects = new Map<string, Set<string>>()
 
-  remember(root: string, failure: Error) {
-    const oid = corruptObject(failure.message)
+  remember(root: string, detail: string | undefined) {
+    const oid = corruptObject(detail)
     if (!oid) return
     const objects = this.suspects.get(root) ?? new Set<string>()
     objects.add(oid)
     this.suspects.set(root, objects)
   }
 
-  check(git: Git.Interface, root: string) {
+  check(git: Git.Interface, root: string, timeoutMs = 45_000) {
     const objects = this.suspects.get(root)
     if (!objects) return Effect.void
     const suspects = this.suspects
@@ -56,15 +74,24 @@ export class Guard {
           env: { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" },
           maxOutputBytes: 4096,
         })
-        const detail = result.stderr.toString("utf8")
-        if (result.exitCode !== 0 && isCorruption(detail)) {
+        const detail = result.stderr.toString("utf8").trim()
+        // A truncated blob can fail while streaming, after Git has already read its header.
+        if (isCorruption(detail) || detail === `fatal: unable to stream ${oid} to stdout`) {
           return yield* Effect.fail(new DamagedRepositoryError())
         }
-        // The object may have existed only in the contestant's copy or been pruned since.
+        // A private-only or pruned object is absent. A failed probe proves nothing about a repair.
+        if (result.exitCode !== 0 && detail !== `fatal: Not a valid object name ${oid}`) {
+          return yield* Effect.fail(new CheckFailedError())
+        }
         objects.delete(oid)
       }
       if (suspects.get(root) === objects) suspects.delete(root)
-    })
+    }).pipe(
+      Effect.timeoutOrElse({
+        duration: Duration.millis(timeoutMs),
+        orElse: () => Effect.fail(new CheckFailedError()),
+      }),
+    )
   }
 }
 

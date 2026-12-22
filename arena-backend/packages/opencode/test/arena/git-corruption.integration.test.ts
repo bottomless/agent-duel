@@ -1,0 +1,147 @@
+import { $ } from "bun"
+import { afterEach, expect, test } from "bun:test"
+import { chmod, readFile, readdir, rename, writeFile } from "node:fs/promises"
+import path from "node:path"
+import { hostRepoPath } from "@/worktree"
+import { arenaRequest, waitForTurn } from "./harness"
+import { cleanup, headers, setup, start } from "./storage-harness"
+
+afterEach(cleanup)
+
+async function expectBlocked(root: string, chatID: string) {
+  const retry = await arenaRequest(`/arena/chats/${chatID}/turns`, {
+    method: "POST",
+    headers: headers(root),
+    body: JSON.stringify({ prompt: "task" }),
+  })
+  expect(await retry.json()).toMatchObject({ data: { code: "arena_git_corruption" } })
+}
+
+async function objectLocation(root: string, oid: string, packed: boolean) {
+  const objects = path.join(root, ".git/objects")
+  if (!packed) return { file: path.join(objects, oid.slice(0, 2), oid.slice(2)), offset: -1 }
+  await $`git repack -ad`.cwd(root).quiet()
+  const name = (await readdir(path.join(objects, "pack"))).find((name) => name.endsWith(".idx"))!
+  const index = path.join(objects, "pack", name)
+  const listing = (await $`git verify-pack -v ${index}`.cwd(root).quiet()).text()
+  const row = listing
+    .split("\n")
+    .find((line) => line.startsWith(oid))!
+    .split(/\s+/)
+  return { file: index.replace(/\.idx$/, ".pack"), offset: Number(row[4]) + Number(row[3]) - 1 }
+}
+
+test.each(["loose", "packed"])(
+  "a corrupt %s project blob stops repeated starts until repaired",
+  async (kind) => {
+    const { root, store, router, chatID, sessionID } = await setup()
+    try {
+      const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
+      const { file, offset } = await objectLocation(root, oid, kind === "packed")
+      const bytes = await readFile(file)
+      const damaged = Buffer.from(bytes)
+      damaged[offset < 0 ? damaged.length - 1 : offset] ^= 1
+      await chmod(file, 0o600)
+      await writeFile(file, damaged)
+      const turnID = await start(store, root, chatID)
+      const turn = await waitForTurn(store, turnID, "discarded")
+      expect(turn.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
+      for (const run of await store.runsForTurn(turnID)) expect(run.error).toContain("git fsck")
+      const count = (await store.chat(chatID))?.turnCount
+      await expectBlocked(root, chatID)
+      expect((await store.chat(chatID))?.turnCount).toBe(count)
+      expect(await readFile(file)).toEqual(damaged)
+      await writeFile(file, bytes)
+      const repaired = await start(store, root, chatID)
+      await waitForTurn(store, repaired, "awaiting_vote")
+    } finally {
+      router.restore()
+      await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
+        () => undefined,
+      )
+    }
+  },
+  180_000,
+)
+
+test("corruption first encountered importing a result blocks the next draw", async () => {
+  const { root, store, router, chatID } = await setup()
+  try {
+    // The stub writes "work" in each contestant. Force index-pack to compare the incoming
+    // blob with an existing, damaged copy in the checkout during the result fetch.
+    await $`git config fetch.unpackLimit 1`.cwd(root).quiet()
+    const oid = (await $`echo work | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
+    const { file } = await objectLocation(root, oid, false)
+    const bytes = await readFile(file)
+    const transition = store.transitionTurn.bind(store)
+    store.transitionTurn = async (id, state, at) => {
+      if (state === "worktrees_ready") {
+        const damaged = Buffer.from(bytes)
+        damaged[damaged.length - 1] ^= 1
+        await chmod(file, 0o600)
+        await writeFile(file, damaged)
+      }
+      return transition(id, state, at)
+    }
+    const turnID = await start(store, root, chatID)
+    await waitForTurn(store, turnID, "awaiting_stop_resolution")
+    const runs = await store.runsForTurn(turnID)
+    expect(runs.map((run) => run.error)).toEqual([expect.stringContaining(oid), expect.stringContaining(oid)])
+    const discard = await arenaRequest(`/arena/turns/${turnID}/stop-resolution`, {
+      method: "POST",
+      headers: headers(root),
+      body: JSON.stringify({ revision: 0, resolution: "discard" }),
+    })
+    expect(discard.ok).toBe(true)
+    await expectBlocked(root, chatID)
+  } finally {
+    router.restore()
+  }
+}, 180_000)
+
+test.each(["checkout", "private"])(
+  "a late setup failure handles damage to the %s copy",
+  async (location) => {
+    const { root, store, router, chatID, sessionID } = await setup()
+    try {
+      const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
+      const { file } = await objectLocation(root, oid, false)
+      const bytes = await readFile(file)
+      const update = store.updateRun.bind(store)
+      let injected = false
+      store.updateRun = async (id, patch) => {
+        if (patch.readyAt && !injected) {
+          injected = true
+          const worktree = (await store.run(id))!.worktree
+          const source = location === "checkout" ? root : worktree
+          const target =
+            location === "checkout" ? file : path.join(hostRepoPath(worktree), "objects", oid.slice(0, 2), oid.slice(2))
+          // Replace the file so even a hard-linked private copy cannot damage the checkout.
+          await writeFile(target + ".empty", "")
+          await rename(target + ".empty", target)
+          const probe = await $`git cat-file -p ${oid}`
+            .cwd(source)
+            .env({ ...process.env, LC_ALL: "C" })
+            .quiet()
+            .nothrow()
+          throw new Error(probe.stderr.toString())
+        }
+        return update(id, patch)
+      }
+      const failed = await waitForTurn(store, await start(store, root, chatID), "discarded")
+      expect(failed.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
+      if (location === "checkout") {
+        await expectBlocked(root, chatID)
+        await writeFile(file, bytes)
+      }
+      expect(await readFile(file)).toEqual(bytes)
+      await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+    } finally {
+      router.restore()
+      await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
+        () => undefined,
+      )
+    }
+  },
+  180_000,
+)

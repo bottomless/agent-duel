@@ -2412,6 +2412,11 @@ that the turn already ran sends no switch.
 `arena/domain.ts` holds the legal-transition table and `requireTransition` for compare-and-set
 call sites. Read it before adding a state.
 
+A damaged Git object can belong to a contestant's private copy. The engine remembers the object ID
+for this checkout until restart and checks it in the checkout before drawing another pair. A readable
+or absent object lets setup build a fresh copy. A damaged object blocks the draw until repaired.
+If the check times out, retrying checks again. Arena never repairs the user's repository.
+
 Failure has first-class states — `creation_failed`, `finalization_failed`, `application_failed`,
 `canonicalization_failed`. The last two come after the decision and transition back into the step
 they failed, so a resolution can be retried instead of losing the battle. A turn-level failure

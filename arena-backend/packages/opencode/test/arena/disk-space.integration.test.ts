@@ -1,79 +1,12 @@
-// Battles that meet a full disk or damaged objects, through the real routes and a stubbed OpenRouter. It builds its
-// own checkout instead of using the shared fixtures.
-import { $ } from "bun"
+// Battles that meet a full disk, through the real routes and a stubbed OpenRouter.
 import { afterEach, expect, spyOn, test } from "bun:test"
-import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises"
-import os from "node:os"
-import path from "node:path"
 import { ArenaDiskSpace } from "@/arena/disk-space"
-import { setStoreForTest } from "@/arena/runtime"
-import type { Store } from "@/arena/mongo"
-import { arenaRequest, installOpenRouterStub, json, memoryStore, type PublicSnapshot, waitForTurn } from "./harness"
+import { arenaRequest, json, type PublicSnapshot, waitForTurn } from "./harness"
+import { cleanup, headers, setup, start } from "./storage-harness"
 
-const headers = (directory: string) => ({ "content-type": "application/json", "x-opencode-directory": directory })
-const ENV = [
-  "OPENCODE_ARENA",
-  "OPENROUTER_API_KEY",
-  "OPENCODE_ARENA_PROJECT_SPARES",
-  "OPENCODE_ARENA_DISK_RETRY_MS",
-  "OPENCODE_ARENA_DISK_HEADROOM_BYTES",
-]
-const roots: string[] = []
-
-afterEach(async () => {
-  setStoreForTest(undefined)
-  for (const name of ENV) delete process.env[name]
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true })
-})
+afterEach(cleanup)
 
 const diskFull = () => Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
-
-async function setup() {
-  const root = await mkdtemp(path.join(os.tmpdir(), "arena-disk-e2e-"))
-  roots.push(root)
-  await $`git init -q && git config core.fsmonitor false && git config commit.gpgsign false && git config user.email t@t.test && git config user.name T && git commit -q --allow-empty -m root`
-    .cwd(root)
-    .quiet()
-  await writeFile(
-    path.join(root, "opencode.json"),
-    JSON.stringify({ formatter: false, lsp: false, watcher: { ignore: [".git"] } }),
-  )
-  await writeFile(path.join(root, "README.md"), "readme\n")
-  await $`git add opencode.json README.md && git commit -q -m base`.cwd(root).quiet()
-  await writeFile(path.join(root, ".git/info/exclude"), "\ndeps/\n", { flag: "a" })
-  await mkdir(path.join(root, "deps/pkg"), { recursive: true })
-  await writeFile(path.join(root, "deps/pkg/index.js"), "module.exports = 1\n")
-  const memory = memoryStore()
-  process.env.OPENCODE_ARENA = "1"
-  process.env.OPENROUTER_API_KEY = "test-openrouter-key"
-  process.env.OPENCODE_ARENA_PROJECT_SPARES = "0"
-  process.env.OPENCODE_ARENA_DISK_RETRY_MS = "50"
-  setStoreForTest(memory.store)
-  const router = installOpenRouterStub({
-    promptCommands: (text) => (text.includes("task") ? `printf 'work\\n' > "work-$(basename "$PWD").txt"` : undefined),
-  })
-  const created = await arenaRequest("/api/session", {
-    method: "POST",
-    headers: headers(root),
-    body: JSON.stringify({ location: { directory: root }, model: { providerID: "arena", id: "medium" } }),
-  })
-  const source = (await json<{ data: { id: string } }>(created)).data
-  const attached = await json<PublicSnapshot>(
-    await arenaRequest(`/arena/sessions/${source.id}`, { headers: headers(root) }),
-  )
-  return { root, store: memory.store, router, chatID: attached.chat.id, sessionID: source.id }
-}
-
-async function start(store: Store, root: string, chatID: string) {
-  const admitted = await json<PublicSnapshot>(
-    await arenaRequest(`/arena/chats/${chatID}/turns`, {
-      method: "POST",
-      headers: headers(root),
-      body: JSON.stringify({ prompt: "task" }),
-    }),
-  )
-  return admitted.turn!.id
-}
 
 /** Fail a store write with a full disk for `count` calls once `armed` is set, then let it through. */
 function failWrites<T extends object, K extends keyof T>(
@@ -93,58 +26,6 @@ function failWrites<T extends object, K extends keyof T>(
   }
   return state
 }
-
-async function objectLocation(root: string, oid: string, packed: boolean) {
-  const objects = path.join(root, ".git/objects")
-  if (!packed) return { file: path.join(objects, oid.slice(0, 2), oid.slice(2)), offset: -1 }
-  await $`git repack -ad`.cwd(root).quiet()
-  const name = (await readdir(path.join(objects, "pack"))).find((name) => name.endsWith(".idx"))!
-  const index = path.join(objects, "pack", name)
-  const listing = (await $`git verify-pack -v ${index}`.cwd(root).quiet()).text()
-  const row = listing
-    .split("\n")
-    .find((line) => line.startsWith(oid))!
-    .split(/\s+/)
-  return { file: index.replace(/\.idx$/, ".pack"), offset: Number(row[4]) + Number(row[3]) - 1 }
-}
-
-test.each(["loose", "packed"])(
-  "a corrupt %s project blob stops repeated starts until repaired",
-  async (kind) => {
-    const { root, store, router, chatID, sessionID } = await setup()
-    try {
-      const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
-      const { file, offset } = await objectLocation(root, oid, kind === "packed")
-      const bytes = await readFile(file)
-      const damaged = Buffer.from(bytes)
-      damaged[offset < 0 ? damaged.length - 1 : offset] ^= 1
-      await chmod(file, 0o600)
-      await writeFile(file, damaged)
-      const turnID = await start(store, root, chatID)
-      const turn = await waitForTurn(store, turnID, "discarded")
-      expect(turn.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
-      for (const run of await store.runsForTurn(turnID)) expect(run.error).toContain("git fsck")
-      const count = (await store.chat(chatID))?.turnCount
-      const retry = await arenaRequest(`/arena/chats/${chatID}/turns`, {
-        method: "POST",
-        headers: headers(root),
-        body: JSON.stringify({ prompt: "task" }),
-      })
-      expect(await retry.json()).toMatchObject({ data: { code: "arena_git_corruption" } })
-      expect((await store.chat(chatID))?.turnCount).toBe(count)
-      expect(await readFile(file)).toEqual(damaged)
-      await writeFile(file, bytes)
-      const repaired = await start(store, root, chatID)
-      await waitForTurn(store, repaired, "awaiting_vote")
-    } finally {
-      router.restore()
-      await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
-        () => undefined,
-      )
-    }
-  },
-  180_000,
-)
 
 test("a disk that fills during worktree preparation records an actionable start failure", async () => {
   const { root, store, router, chatID } = await setup()

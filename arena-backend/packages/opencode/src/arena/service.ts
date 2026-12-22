@@ -1764,7 +1764,13 @@ export const layer: Layer.Layer<
   Service,
   Effect.gen(function* () {
     const config = yield* Config.Service
-    const git = yield* Git.Service
+    const underlyingGit = yield* Git.Service
+    // Parse stable diagnostics for Arena without bypassing the layout cache for path-only queries.
+    const git: Git.Interface = {
+      ...underlyingGit,
+      run: (args, options) =>
+        underlyingGit.run(args, Git.layoutQuery(args) ? options : { ...options, env: { ...options.env, LC_ALL: "C" } }),
+    }
     const instances = yield* InstanceStore.Service
     const sessions = yield* Session
     const prompts = yield* SessionPrompt
@@ -4217,7 +4223,9 @@ export const layer: Layer.Layer<
         : yield* distrustChangedFiles(input.directory, previous?.files)
       const rewrite = rulesChanged || trust.rewrite
       yield* withGit(syncContestantState({ ...expected, forceCheckout: rewrite })).pipe(
-        Effect.tapError((failure) => Effect.sync(() => gitCorruption.remember(input.chat.repository.root, failure))),
+        Effect.tapError((failure) =>
+          Effect.sync(() => gitCorruption.remember(input.chat.repository.root, failure.message)),
+        ),
         Effect.mapError(error),
       )
       // A fresh host leaves Arena's private refs out by filtering loose and packed refs, which a
@@ -5303,6 +5311,7 @@ export const layer: Layer.Layer<
       const finalizeStarted = performance.now()
       const timings = { pauseMs: 0, gitFinalizeMs: 0, resumeMs: 0, importRefsMs: 0, archiveMs: 0 }
       let failedStep: ArenaActiveOperation | undefined
+      let resultRoot: string | undefined
       const step = <A, E, R>(
         operation: ArenaActiveOperation,
         timing: keyof typeof timings,
@@ -5418,6 +5427,7 @@ export const layer: Layer.Layer<
         )
         const chat = yield* promise(() => store.chat(turn.chatID))
         if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+        resultRoot = chat.repository.root
         const permanentRef = stored?.permanentRef ?? `${refRoot(turn)}/${run.side}`
         // Canonical holds the authoritative admitted refs; a previous attempt may have imported them
         // without recording the result, while the contestant's host copy can be rewritten or pruned.
@@ -5539,10 +5549,7 @@ export const layer: Layer.Layer<
                   ),
                 ],
               }),
-            ).pipe(
-              Effect.tapError((failure) => Effect.sync(() => gitCorruption.remember(chat.repository.root, failure))),
-              Effect.mapError(error),
-            )
+            ).pipe(Effect.mapError(error))
             return { refChanges, refChangesPrefix }
           }).pipe(gitDeadline("importing result refs")),
         ).pipe(Effect.mapError(error))
@@ -5588,6 +5595,7 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.onExit((exit) =>
           Effect.gen(function* () {
+            if (resultRoot && Exit.isFailure(exit)) gitCorruption.remember(resultRoot, Cause.pretty(exit.cause))
             const finalizationTimings: RunFinalizationTimings = {
               ...timings,
               totalMs: Math.round(performance.now() - finalizeStarted),
@@ -7559,39 +7567,44 @@ export const layer: Layer.Layer<
       })
 
       const repositoryLock = chat.canonicalCheckout?.commonGitDir ?? chat.repository.root
-      const discardSetup = Effect.all(
-        [
-          Effect.sync(() => {
-            for (const gate of executionGates.values()) gate.fail(new Error("Arena side setup did not complete"))
-          }),
-          Effect.forEach(
-            Array.from(previewWorktrees),
-            (directory) => promise(() => endOwnership(directory)).pipe(Effect.ignore),
-            { concurrency: 2, discard: true },
-          ),
-          Effect.forEach(
-            Array.from(setupWorktrees.values()),
-            (info) =>
-              forgetSlot(info.directory).pipe(
-                Effect.andThen(
-                  inDirectory(chat.repository.root, worktrees.remove({ directory: info.directory, keepBranch: false })),
+      // Read the worktree lists after both setup fibers have settled, not before they start.
+      const discardSetup = () =>
+        Effect.all(
+          [
+            Effect.sync(() => {
+              for (const gate of executionGates.values()) gate.fail(new Error("Arena side setup did not complete"))
+            }),
+            Effect.forEach(
+              Array.from(previewWorktrees),
+              (directory) => promise(() => endOwnership(directory)).pipe(Effect.ignore),
+              { concurrency: 2, discard: true },
+            ),
+            Effect.forEach(
+              Array.from(setupWorktrees.values()),
+              (info) =>
+                forgetSlot(info.directory).pipe(
+                  Effect.andThen(
+                    inDirectory(
+                      chat.repository.root,
+                      worktrees.remove({ directory: info.directory, keepBranch: false }),
+                    ),
+                  ),
+                  Effect.catchCause((cause) =>
+                    Effect.logWarning("Arena setup worktree cleanup failed", {
+                      turnID: turn._id,
+                      directory: info.directory,
+                      cause,
+                    }),
+                  ),
                 ),
-                Effect.catchCause((cause) =>
-                  Effect.logWarning("Arena setup worktree cleanup failed", {
-                    turnID: turn._id,
-                    directory: info.directory,
-                    cause,
-                  }),
-                ),
-              ),
-            { concurrency: 2, discard: true },
-          ),
-          Effect.sync(() => {
-            turnCopyManifests.delete(turn._id)
-          }),
-        ],
-        { discard: true },
-      ).pipe(Effect.ignore)
+              { concurrency: 2, discard: true },
+            ),
+            Effect.sync(() => {
+              turnCopyManifests.delete(turn._id)
+            }),
+          ],
+          { discard: true },
+        ).pipe(Effect.ignore)
       // Sides with no warm worktree take a project spare, which may still be building.
       const waitForPrewarm =
         turn.warmPreparation?.state === "ready" || refreshing ? Effect.void : awaitProjectPrewarm(store, chat)
@@ -7620,7 +7633,7 @@ export const layer: Layer.Layer<
                   {
                     concurrency: 2,
                   },
-                ).pipe(Effect.onError(() => discardSetup)),
+                ).pipe(Effect.onError(discardSetup)),
               ),
             ),
           ),
@@ -7633,7 +7646,7 @@ export const layer: Layer.Layer<
         : Exit.void
       if (Exit.isFailure(sides)) return yield* Effect.failCause(sides.cause)
       if (Exit.isFailure(released)) {
-        yield* withRepositoryMutation(repositoryLock, discardSetup)
+        yield* withRepositoryMutation(repositoryLock, discardSetup())
         return yield* Effect.failCause(released.cause)
       }
       const [preparedA, preparedB] = sides.value
@@ -8257,7 +8270,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error(trunkConflictReason(conflicts)))
       }
       yield* withGit(requireBattleGit(available.repository.root)).pipe(Effect.mapError(error))
-      yield* gitCorruption.check(git, available.repository.root)
+      yield* gitCorruption.check(git, available.repository.root, gitTimeoutMs())
       const chat = yield* skipClaimedTurnIndexes(store, available)
       const turnID = makeTurnID(chat._id, chat.turnCount)
       // Unreachable after the skip above unless another admission raced this one.
@@ -8311,7 +8324,9 @@ export const layer: Layer.Layer<
           yield* recordTrunkState(store, chat._id, { conflicts: raced })
           return yield* Effect.fail(new Error(trunkConflictReason(raced)))
         }
-        const blocked = yield* blockCanonicalCheckout(store, chat, Cause.pretty(baseExit.cause))
+        const detail = Cause.pretty(baseExit.cause)
+        gitCorruption.remember(chat.repository.root, detail)
+        const blocked = yield* blockCanonicalCheckout(store, chat, detail)
         return yield* Effect.fail(new Error(blocked.blockedReason ?? canonicalUnavailableReason))
       }
       const base = baseExit.value
@@ -8559,6 +8574,7 @@ export const layer: Layer.Layer<
             // An interrupt comes from the stop watchdog, a stuck-stopping discard, or process
             // shutdown; the caller owns the turn's transition instead of aborting it here.
             if (Cause.hasInterruptsOnly(cause)) return
+            const detail = Cause.pretty(cause)
             const current = yield* promise(() => store.turn(activeTurn._id))
             if (current?.warmPreparation?.state === "pending") {
               yield* promise(() =>
@@ -8582,7 +8598,7 @@ export const layer: Layer.Layer<
               yield* promise(() =>
                 store.updateTurn(activeTurn._id, {
                   comparisonState: "failed",
-                  failureReason: Cause.pretty(cause),
+                  failureReason: detail,
                 }),
               ).pipe(Effect.ignore)
             }
@@ -8595,14 +8611,13 @@ export const layer: Layer.Layer<
               failed.state !== "interrupted_recovery"
             )
               return
+            if (failed.state === "creation_failed") gitCorruption.remember(activeChat.repository.root, detail)
             const aborted = yield* abortUnresolved(
               store,
               failed,
               failed.state,
               activeChat,
-              failed.state === "creation_failed"
-                ? setupFailureReason(Cause.pretty(cause))
-                : "Arena battle failed before resolution",
+              failed.state === "creation_failed" ? setupFailureReason(detail) : "Arena battle failed before resolution",
             )
             if (!aborted) return
             yield* Effect.logError("Arena battle failed", { turnID: activeTurn._id, cause })
@@ -12707,6 +12722,7 @@ export const layer: Layer.Layer<
             // The previous process stopped while ending a battle that never started. Recovery would
             // park it for Keep or Discard, which names the pair; it ends as it would have.
             if (turn.state === "creation_failed") {
+              gitCorruption.remember(currentChat.repository.root, turn.failureReason)
               yield* abortUnresolved(
                 store,
                 turn,

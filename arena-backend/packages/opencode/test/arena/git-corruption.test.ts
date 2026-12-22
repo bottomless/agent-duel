@@ -1,5 +1,7 @@
 import { $ } from "bun"
 import { expect, test } from "bun:test"
+import { chmod, readFile, writeFile } from "node:fs/promises"
+import path from "node:path"
 import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { ArenaGitCorruption } from "@/arena/git-corruption"
@@ -15,6 +17,12 @@ test("a failed allocation or a generic Git error is not evidence of a damaged ob
   expect(ArenaGitCorruption.corruptObject("error: inflate: data stream error")).toBeUndefined()
   expect(ArenaGitCorruption.corruptObject("fatal: unable to write file")).toBeUndefined()
   expect(ArenaGitCorruption.corruptObject(pack)).toBe(oid)
+  expect(ArenaGitCorruption.corruptObject(`fatal: cannot read existing object info ${oid}`)).toBeUndefined()
+  expect(ArenaGitCorruption.corruptObject(`error: corrupt loose object '${oid}'`)).toBe(oid)
+  const sha256 = "a".repeat(64)
+  expect(ArenaGitCorruption.corruptObject(`error: object file .git\\objects\\aa\\${sha256.slice(2)} is empty`)).toBe(
+    sha256,
+  )
   expect(ArenaGitCorruption.isCorruption("fatal: fetch-pack: invalid index-pack output")).toBe(false)
   expect(ArenaGitCorruption.isCorruption("fatal: SHA1 COLLISION FOUND WITH object")).toBe(true)
   expect(ArenaGitCorruption.isCorruption(`error: malloc failed\n${pack}`)).toBe(false)
@@ -25,7 +33,7 @@ test("an error confined to the contestant copy does not block or keep probing th
   const head = (await $`git rev-parse HEAD`.cwd(repo.path).quiet()).text().trim()
   const guard = new ArenaGitCorruption.Guard()
   for (const oid of [head, "a".repeat(40)]) {
-    guard.remember(repo.path, new Error(`fatal: loose object ${oid} (stored in private-copy) is corrupt`))
+    guard.remember(repo.path, `fatal: loose object ${oid} (stored in private-copy) is corrupt`)
   }
   const reads: string[] = []
   await Effect.runPromise(
@@ -44,4 +52,54 @@ test("an error confined to the contestant copy does not block or keep probing th
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
   expect(reads).toEqual([repo.path, repo.path])
+})
+
+test("a truncated blob still blocks on a streaming failure until repaired", async () => {
+  await using repo = await tmpdir({ git: true })
+  const payload = "abc".repeat(10000)
+  const oid = (await $`printf %s ${payload} | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+  const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+  const bytes = await readFile(file)
+  await chmod(file, 0o600)
+  await writeFile(file, bytes.subarray(0, bytes.length / 2))
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, `fatal: loose object ${oid} (stored in private-copy) is corrupt`)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      for (let i = 0; i < 2; i++) {
+        const failure = yield* Effect.flip(guard.check(git, repo.path))
+        expect(failure.code).toBe("arena_git_corruption")
+      }
+      yield* Effect.promise(() => writeFile(file, bytes))
+      yield* guard.check(git, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("timeouts and temporary Git failures keep the suspect for the next attempt", async () => {
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const real = yield* Git.Service
+      const guard = new ArenaGitCorruption.Guard()
+      const oid = "b".repeat(40)
+      const detail = "fatal: packed object " + oid + " is corrupt"
+      guard.remember("project", detail)
+      const stalled = { ...real, run: () => Effect.never }
+      const failed = (stderr: string) => ({
+        ...real,
+        run: () =>
+          Effect.succeed({
+            exitCode: 128,
+            stderr: Buffer.from(stderr),
+            stdout: Buffer.alloc(0),
+            text: () => "",
+            truncated: false,
+          }),
+      })
+      expect((yield* Effect.flip(guard.check(stalled, "project", 25))).code).toBe("arena_git_check_failed")
+      expect((yield* Effect.flip(guard.check(failed("ENOMEM"), "project"))).code).toBe("arena_git_check_failed")
+      expect((yield* Effect.flip(guard.check(failed(detail), "project"))).code).toBe("arena_git_corruption")
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
 })

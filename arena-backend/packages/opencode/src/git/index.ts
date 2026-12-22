@@ -37,7 +37,7 @@ const LAYOUT_FLAGS = new Set([
  * and the directory asked from, and each ask is a process start: tens of milliseconds on Windows,
  * for questions the engine repeats for every worktree at every turn.
  */
-function layoutQuery(args: readonly string[]) {
+export function layoutQuery(args: readonly string[]) {
   if (args[0] !== "rev-parse" || args.length < 2) return false
   for (let index = 1; index < args.length; index++) {
     if (LAYOUT_FLAGS.has(args[index]!)) continue
