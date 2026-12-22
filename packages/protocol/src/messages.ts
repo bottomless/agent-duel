@@ -2681,6 +2681,12 @@ export const DiffSubscribeRequestSchema = z.object({
   // `base` is a snapshot commit on top of another commit. With `mergeBase`, a head that builds on
   // that commit is compared with the snapshot itself.
   baseIsSnapshot: z.boolean().optional(),
+  // A snapshot commit on top of `base`. While `base` is still the commit under it, the comparison
+  // starts at the snapshot instead.
+  snapshot: z
+    .string()
+    .regex(/^[0-9a-f]{40,64}$/)
+    .optional(),
   ignoreWhitespace: z.boolean().optional(),
   highlight: z.boolean().optional(),
 });

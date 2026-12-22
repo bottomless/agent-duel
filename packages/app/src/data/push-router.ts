@@ -346,7 +346,7 @@ function reconcileCheckoutDiffSubscriptions(input: {
   }
   for (const [key, desired] of input.desired) {
     if (input.active.has(key)) continue;
-    const { mode, baseRef, ignoreWhitespace } = desired.compare;
+    const { mode, baseRef, baseIsSnapshot, ignoreWhitespace } = desired.compare;
     const revision = mode === "uncommitted" ? "HEAD" : baseRef;
     if (!revision) continue;
     const subscription = input.client.observeDiff({
@@ -355,8 +355,10 @@ function reconcileCheckoutDiffSubscriptions(input: {
       head: mode === "base" ? { kind: "rev", rev: "HEAD" } : { kind: "worktree" },
       mergeBase: mode !== "uncommitted",
       // Committed keeps the merge base: from the snapshot itself, HEAD would undo its edits.
-      ...(mode === "all" && desired.compare.baseIsSnapshot === true
-        ? { baseIsSnapshot: true }
+      ...(mode === "all" && baseIsSnapshot === true ? { baseIsSnapshot: true } : {}),
+      // Uncommitted stays on HEAD, and starts at the snapshot while HEAD is the commit under it.
+      ...(mode === "uncommitted" && baseIsSnapshot === true && baseRef
+        ? { snapshot: baseRef }
         : {}),
       ignoreWhitespace,
     });

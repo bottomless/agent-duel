@@ -218,7 +218,7 @@ interface ChangesSurfaceProps {
   defaultComparison?: "uncommitted" | "base" | "all";
   /** Measure changes and commits from this commit instead of the checkout's base branch. */
   comparisonBase?: string;
-  /** `comparisonBase` is a snapshot commit on top of HEAD, so All changes starts at it. */
+  /** `comparisonBase` is a snapshot commit on top of HEAD, so All changes and Uncommitted start at it. */
   comparisonBaseIsSnapshot?: boolean;
 }
 

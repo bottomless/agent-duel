@@ -15,6 +15,10 @@ test("accepts explicit endpoints without changing legacy schemas", () => {
   expect(
     DiffSubscribeRequestSchema.safeParse({ ...request, base: { kind: "unknown" } }).success,
   ).toBe(false);
+  // Only `base` and `head` are watched for moving refs, so a snapshot has to be a commit.
+  const accepts = (snapshot: string) =>
+    DiffSubscribeRequestSchema.safeParse({ ...request, snapshot }).success;
+  expect([accepts("a".repeat(40)), accepts("main"), accepts("")]).toEqual([true, false, false]);
   expect(
     DiffSubscribeResponseSchema.safeParse({
       type: "diff.subscribe.response",
