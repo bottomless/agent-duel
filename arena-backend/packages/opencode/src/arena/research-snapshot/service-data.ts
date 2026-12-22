@@ -109,6 +109,8 @@ export interface CapturedContainer {
     readonly files: readonly string[]
   }
   readonly mounts: readonly CapturedMount[]
+  /** The person had paused it; a restore pauses it again once it has started. */
+  readonly paused?: true
   /**
    * The host ports the container published, as Docker bound them. A restore publishes exactly these:
    * the compose file's own ports can come out differently, since they may read a contestant
@@ -245,12 +247,6 @@ async function canonical(file: string) {
   return realpath(file).catch(() => path.resolve(file))
 }
 
-/** The services a container's compose file says it needs: `db:service_healthy:false,cache:…`. */
-function dependencies(item: InspectedContainer) {
-  const label = item.Config?.Labels?.["com.docker.compose.depends_on"] ?? ""
-  return label.split(",").flatMap((entry) => entry.split(":")[0]!.trim() || [])
-}
-
 function composeProject(item: InspectedContainer) {
   const project = item.Config?.Labels?.["com.docker.compose.project"]
   return project && /^[a-z0-9][a-z0-9_-]{0,127}$/.test(project) ? { project } : {}
@@ -281,7 +277,6 @@ export async function planServiceData(
   const agents = await canonical(isolatedRoot(checkout))
   const planned: PlannedContainer[] = []
   const bare: PlannedContainer[] = []
-  const needs = new Map<PlannedContainer, readonly string[]>()
   let index = 0
   // Two services that share a volume or folder must share it again after a restore, not each get a copy.
   const sources = new Map<string, number>()
@@ -363,22 +358,21 @@ export async function planServiceData(
         ...containerName(item),
         compose: { origin, ...composeProject(item), service, directory: relativeWithin(root, directory) ?? "", files: relativeFiles },
         ports: publishedPorts(item),
+        ...(item.State.Paused === true ? { paused: true as const } : {}),
       },
       mounts,
       omitted,
     }
-    needs.set(container, dependencies(item))
     ;(mounts.length || omitted.length ? planned : bare).push(container)
   }
-  // Grows while it is read, so what a dependency needs is found too.
-  for (const container of planned) {
-    const { compose } = container.record
-    const wanted = needs.get(container)!
-    for (const other of bare) {
-      const theirs = other.record.compose
-      if (!planned.includes(other) && compose.project && theirs.project === compose.project && theirs.origin === compose.origin && wanted.includes(theirs.service))
-        planned.push(other)
-    }
+  // Every running service of a compose project that holds captured data, also one with no data that
+  // nothing depends on, such as a background worker: a restore starts together what ran together.
+  const projects = new Set(
+    planned.flatMap(({ record: { compose } }) => (compose.project ? [`${compose.origin}:${compose.project}`] : [])),
+  )
+  for (const other of bare) {
+    const { compose } = other.record
+    if (compose.project && projects.has(`${compose.origin}:${compose.project}`)) planned.push(other)
   }
   return planned
 }
