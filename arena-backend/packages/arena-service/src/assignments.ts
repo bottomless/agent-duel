@@ -318,8 +318,9 @@ export async function handleAssignmentsRequest(request: Request, context: ArenaC
   if (caller instanceof Response) return caller
   let input: Record<string, unknown> | undefined
   try {
-    // Read apart from parsing, so a body that never arrived isn't logged as bad JSON.
-    input = record(parsed(await request.text()))
+    // Read apart from parsing, so a body that never arrived isn't logged as bad JSON, and from a copy, as a
+    // deployment may read the request again in `db`.
+    input = record(parsed(await request.clone().text()))
     const db = await context.db()
     if (input.action === "create") return await createSet(db, context, caller.id, input)
     if (input.action === "invalidate") return await invalidateDecision(db, caller.id, input)

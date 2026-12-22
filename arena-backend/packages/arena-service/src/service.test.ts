@@ -274,6 +274,25 @@ describe("Arena service", () => {
     }
   })
 
+  test("a deployment can read an assignment request again while it opens the database", async () => {
+    const create = { action: "create", kind: "battle", scopeID: "turn-1" }
+    const request = assignmentsRequest(create)
+    const seen: unknown[] = []
+    const { service } = createService({
+      db: async () => {
+        seen.push(await request.clone().json())
+        return db
+      },
+    })
+    const created = await send(service, request)
+    expect(await created.json()).toEqual({
+      assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
+      decided: false,
+    })
+    expect(created.status).toBe(200)
+    expect(seen).toEqual([create])
+  })
+
   test("runs a battle from assignment to resolution for one caller", async () => {
     const { service, upstream, validated } = createService()
 
