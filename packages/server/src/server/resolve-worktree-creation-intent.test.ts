@@ -224,7 +224,9 @@ describe("resolveWorktreeCreationIntent", () => {
       baseRefName: "main",
       checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/491/head" }],
       headRepositoryOwner: "bottomless",
-      headRepository: "bottomless/agent-duel",
+      // No headRepository: the forge itself reports this PR as same-repo (isCrossRepository:
+      // false), so setup scripts stay allowed even though origin happens to be this user's
+      // fork — only the push target changes, not how much the PR's code is trusted.
       pushRemoteUrl: "git@github.com:bottomless/agent-duel.git",
     });
   });

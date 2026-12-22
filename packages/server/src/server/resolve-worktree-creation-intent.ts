@@ -255,10 +255,16 @@ function resolveCrossRepositoryFields(
 } {
   if (!treatAsCrossRepository) return {};
   const headRepositoryOwner = target.headOwnerLogin?.trim() || undefined;
-  const headRepository = resolveHeadRepository(target);
   const pushRemoteUrl =
     pickPushUrlMatchingProtocol(originUrl, target.headRepositorySshUrl, target.headRepositoryUrl) ||
     undefined;
+  // headRepository drives the untrusted-source gate that blocks a change request's setup
+  // scripts, to protect against a fork contributor's own scripts. That risk comes from the
+  // forge's own isCrossRepository flag, not from this clone's "origin" happening to be the
+  // user's personal fork of the PR's repo — so only set it when the forge itself reports the
+  // PR as cross-repository, or an ordinary same-repo PR blocks setup scripts that run fine on
+  // main just because origin is a fork.
+  const headRepository = target.isCrossRepository ? resolveHeadRepository(target) : undefined;
   return {
     ...(headRepositoryOwner ? { headRepositoryOwner } : {}),
     ...(headRepository ? { headRepository } : {}),

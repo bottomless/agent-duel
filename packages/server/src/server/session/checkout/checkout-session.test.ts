@@ -1,5 +1,5 @@
 import { SessionDelivery } from "../owned-subscriptions/index.js";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -2051,6 +2051,99 @@ it("creates a PR from a restored exact base using the host metadata and a forge 
     expect(git(remote, "rev-parse", `refs/heads/${created.branchName}`)).toBe(
       git(restored.worktreePath, "rev-parse", "HEAD"),
     );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it("pushes a checkout_push_request to the pull request shown in the chat when the branch has no tracking", async () => {
+  // An agent can check out a pull request's branch with its own git commands during a
+  // battle, bypassing worktree creation (and the tracking config it would normally set
+  // up). Exercises the real handleCheckoutPushRequest wiring — not pushCurrentBranch
+  // called directly with a hand-picked forge service — so a regression where the forge
+  // service never reaches pushCurrentBranch shows up here.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "paseo-push-request-")));
+  const repoDir = join(root, "repo");
+  const originDir = join(root, "origin.git");
+  const headRepoDir = join(root, "head.git");
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" }).trim();
+  try {
+    git(root, "init", "-b", "main", repoDir);
+    git(repoDir, "config", "user.name", "Test");
+    git(repoDir, "config", "user.email", "test@example.com");
+    git(repoDir, "commit", "--allow-empty", "-m", "base");
+    execFileSync("git", ["init", "--bare", "-b", "main", originDir]);
+    execFileSync("git", ["clone", "--bare", repoDir, headRepoDir]);
+
+    const originUrl = "https://github.com/AadiSharma49/agent-duel.git";
+    const headUrl = "https://github.com/bottomless/agent-duel.git";
+    git(repoDir, "remote", "add", "origin", originUrl);
+    git(repoDir, "config", `url.${originDir}.insteadOf`, originUrl);
+    git(repoDir, "config", `url.${headRepoDir}.insteadOf`, headUrl);
+    git(repoDir, "push", "-u", "origin", "main");
+
+    git(repoDir, "checkout", "-b", "fix/push-target");
+    writeFileSync(join(repoDir, "fix.txt"), "fix\n");
+    git(repoDir, "add", "fix.txt");
+    git(repoDir, "-c", "commit.gpgsign=false", "commit", "-m", "fix");
+    const localHead = git(repoDir, "rev-parse", "HEAD");
+
+    const service: ForgeService = {
+      ...createGitHubService(),
+      getCurrentPullRequestStatus: async () => ({
+        url: `${headUrl}/pull/528`,
+        title: "Ship feature",
+        state: "open",
+        baseRefName: "main",
+        headRefName: "fix/push-target",
+        isMerged: false,
+        mergeable: "unknown",
+        checks: [],
+        checksStatus: "none",
+        reviewDecision: null,
+        number: 528,
+      }),
+      getPullRequestCheckoutTarget: async ({ number }) => ({
+        number,
+        baseRefName: "main",
+        headRefName: "fix/push-target",
+        headOwnerLogin: "bottomless",
+        headRepositorySshUrl: null,
+        headRepositoryUrl: headUrl,
+        isCrossRepository: false,
+      }),
+    };
+    const { checkout, emitted } = makeCheckoutSession({
+      paseoHome: join(root, "home"),
+      git: { resolveForge: async () => ({ forge: "github", host: "github.com", service }) },
+    });
+
+    await checkout.handleCheckoutPushRequest({
+      type: "checkout_push_request",
+      cwd: repoDir,
+      requestId: "push-1",
+    });
+
+    expect(emitted.at(-1)).toMatchObject({
+      type: "checkout_push_response",
+      payload: { success: true, error: null, requestId: "push-1" },
+    });
+    const headBranch = execFileSync("git", [
+      "--git-dir",
+      headRepoDir,
+      "rev-parse",
+      "refs/heads/fix/push-target",
+    ])
+      .toString()
+      .trim();
+    expect(headBranch).toBe(localHead);
+    const originHasBranch = spawnSync(
+      "git",
+      ["--git-dir", originDir, "show-ref", "--verify", "--quiet", "refs/heads/fix/push-target"],
+      { encoding: "utf8" },
+    );
+    expect(originHasBranch.status).toBe(1);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
