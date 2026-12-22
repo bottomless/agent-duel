@@ -32,12 +32,13 @@ export interface ResolveWorktreeCreationIntentDeps {
   forgeService: ForgeService;
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
   /**
-   * This clone's own "origin" remote URL, if resolvable. A PR's head and base can share a
-   * repo (isCrossRepository: false) while that repo is still not this clone's "origin" —
-   * origin may be the user's own fork. Without this, the intent assumes the PR's own
-   * non-cross-repo branch lives on "origin" and silently pushes a later update to a new
-   * branch there instead of the PR's real branch. It also picks which protocol (ssh vs
-   * https) to push a cross-repository branch over, matching whatever origin itself uses.
+   * The URL this clone's own "origin" remote actually pushes to (its pushurl, if set, else
+   * its url), if resolvable. A PR's head and base can share a repo (isCrossRepository: false)
+   * while that repo is still not this clone's "origin" — origin may be the user's own fork.
+   * Without this, the intent assumes the PR's own non-cross-repo branch lives on "origin" and
+   * silently pushes a later update to a new branch there instead of the PR's real branch. It
+   * also picks which protocol (ssh vs https) to push a cross-repository branch over, matching
+   * whatever origin itself pushes with.
    */
   getOriginRemoteUrl?: (repoRoot: string) => Promise<string | null>;
 }

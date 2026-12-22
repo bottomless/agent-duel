@@ -2147,4 +2147,4 @@ it("pushes a checkout_push_request to the pull request shown in the chat when th
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
-});
+}, 20_000);

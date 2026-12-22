@@ -1504,6 +1504,22 @@ export async function getOriginRemoteUrl(
   }
 }
 
+/**
+ * The URL git itself pushes to for "origin" — `remote.origin.pushurl` when set, else
+ * `remote.origin.url`. Deciding which protocol (ssh vs https) to push a cross-repository
+ * branch over has to match this, not the fetch URL: a setup that fetches over https but
+ * pushes over ssh (or the reverse) would otherwise get the wrong protocol. Reads the config
+ * keys directly rather than `git remote get-url --push`, which also resolves `insteadOf`
+ * rewrites — useful for the push itself, but not for identifying which repository this is.
+ */
+export async function getOriginRemotePushUrl(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  const pushUrl = await getGitConfigValue(cwd, "remote.origin.pushurl", context);
+  return pushUrl ?? getOriginRemoteUrl(cwd, context);
+}
+
 export async function hasOriginRemote(cwd: string): Promise<boolean> {
   const url = await getOriginRemoteUrl(cwd);
   return url !== null;
@@ -4392,17 +4408,21 @@ export async function pushCurrentBranch(cwd: string, forgeService?: ForgeService
     return;
   }
 
-  // Neither a push remote nor an upstream is configured on this branch — it was likely
-  // checked out by an agent's own git commands during a battle rather than through worktree
-  // creation, which is where that config would normally get set up. Fall back to the pull
-  // request the chat already shows for this branch, if any, instead of guessing "origin".
-  if (forgeService) {
+  // No tracking config of any kind on this branch — not even an unusual one, such as a
+  // local-only "--track" of another local branch — means it was likely checked out by an
+  // agent's own git commands during a battle rather than through worktree creation, which is
+  // where that config would normally get set up. Fall back to the pull request the chat
+  // already shows for this branch, if any, instead of guessing "origin". A branch with any
+  // tracking config, even one that doesn't resolve to a pushable remote, keeps the old
+  // default-to-origin behavior instead — the config was set up on purpose.
+  if (forgeService && !(await branchHasAnyTrackingConfig(cwd, currentBranch))) {
     const forgeTarget = await getCurrentBranchForgePrPushTarget(cwd, currentBranch, forgeService);
     if (forgeTarget) {
       await runGitCommand(
         ["push", forgeTarget.remoteUrl, `HEAD:refs/heads/${forgeTarget.headRef}`],
         { cwd, timeout: 120_000 },
       );
+      await configurePushedForgeTargetTracking(cwd, currentBranch, forgeTarget);
       forgeService.invalidate({ cwd });
       return;
     }
@@ -4416,17 +4436,33 @@ export async function pushCurrentBranch(cwd: string, forgeService?: ForgeService
   forgeService?.invalidate({ cwd });
 }
 
+async function branchHasAnyTrackingConfig(cwd: string, currentBranch: string): Promise<boolean> {
+  const [remote, merge, pushRemote] = await Promise.all([
+    getGitConfigValue(cwd, `branch.${currentBranch}.remote`),
+    getGitConfigValue(cwd, `branch.${currentBranch}.merge`),
+    getGitConfigValue(cwd, `branch.${currentBranch}.pushRemote`),
+  ]);
+  return Boolean(remote || merge || pushRemote);
+}
+
 async function getCurrentBranchForgePrPushTarget(
   cwd: string,
   currentBranch: string,
   forgeService: ForgeService,
-): Promise<{ remoteUrl: string; headRef: string } | null> {
+): Promise<{ remoteName: string; remoteUrl: string; headRef: string } | null> {
   let status: CurrentPullRequestStatus | null;
   try {
     const lookupTarget = await resolvePullRequestStatusLookupTarget(cwd, currentBranch);
     status = await forgeService.getCurrentPullRequestStatus({ cwd, ...lookupTarget });
-  } catch {
-    return null;
+  } catch (error) {
+    // A missing CLI or a signed-out forge means Push can't look up a pull request at all —
+    // fall through to the ordinary origin push rather than fail outright. Anything else (a
+    // network error, an unexpected API failure) is a real problem: surface it instead of
+    // silently pushing to the wrong place and reporting success.
+    if (isForgeAuthError(error)) {
+      return null;
+    }
+    throw error;
   }
   if (!status?.number || status.state !== "open") {
     return null;
@@ -4438,11 +4474,14 @@ async function getCurrentBranchForgePrPushTarget(
       cwd,
       number: status.number,
     });
-  } catch {
-    return null;
+  } catch (error) {
+    if (isForgeAuthError(error)) {
+      return null;
+    }
+    throw error;
   }
 
-  const originUrl = await getOriginRemoteUrl(cwd);
+  const originUrl = await getOriginRemotePushUrl(cwd);
   const originIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
   const headIdentity =
     (checkoutTarget.headRepositoryUrl &&
@@ -4461,7 +4500,48 @@ async function getCurrentBranchForgePrPushTarget(
     checkoutTarget.headRepositorySshUrl,
     checkoutTarget.headRepositoryUrl,
   );
-  return remoteUrl ? { remoteUrl, headRef: checkoutTarget.headRefName } : null;
+  return remoteUrl
+    ? { remoteName: `paseo-pr-${status.number}`, remoteUrl, headRef: checkoutTarget.headRefName }
+    : null;
+}
+
+/**
+ * Sets up a named remote for the URL Push just used, the same way worktree creation would
+ * have, so the app sees this branch as no longer ahead of anything and doesn't keep offering
+ * Push: without this, the branch still has no tracking config even after a successful push.
+ */
+async function configurePushedForgeTargetTracking(
+  cwd: string,
+  currentBranch: string,
+  target: { remoteName: string; remoteUrl: string; headRef: string },
+): Promise<void> {
+  await runGitCommand(["config", `remote.${target.remoteName}.url`, target.remoteUrl], { cwd });
+  await runGitCommand(
+    ["config", `remote.${target.remoteName}.push`, `HEAD:refs/heads/${target.headRef}`],
+    { cwd },
+  );
+  await runGitCommand(["config", `branch.${currentBranch}.pushRemote`, target.remoteName], {
+    cwd,
+  });
+  // A remote-tracking ref alone isn't enough for "@{u}" to resolve — git maps a branch's
+  // merge ref to a remote-tracking ref through the remote's own fetch refspec, and fails
+  // without one even if the tracking ref already exists.
+  await runGitCommand(
+    [
+      "config",
+      `remote.${target.remoteName}.fetch`,
+      `+refs/heads/${target.headRef}:refs/remotes/${target.remoteName}/${target.headRef}`,
+    ],
+    { cwd },
+  );
+  const updated = await updateRemoteTrackingRef(cwd, target.remoteName, target.headRef);
+  if (!updated) {
+    return;
+  }
+  await runGitCommand(["config", `branch.${currentBranch}.remote`, target.remoteName], { cwd });
+  await runGitCommand(["config", `branch.${currentBranch}.merge`, `refs/heads/${target.headRef}`], {
+    cwd,
+  });
 }
 
 function repositoryOwnerFromIdentity(identity: string | null): string | null {
@@ -4483,8 +4563,13 @@ export function isForeignRepositoryOwner(
   return originOwner !== null && otherOwner !== null && originOwner !== otherOwner;
 }
 
+/**
+ * Covers `ssh://` as well as scp-like syntax (`user@host:path`), which isn't only
+ * `git@github.com:...` — an SSH certificate-authenticated GitHub org uses a per-org
+ * username instead, such as `org-12345@github.com:owner/repo.git`.
+ */
 function isSshRemoteUrl(url: string): boolean {
-  return url.startsWith("git@") || url.startsWith("ssh://");
+  return url.startsWith("ssh://") || /^[^@\s/]+@[^:/\s]+:/.test(url);
 }
 
 /**

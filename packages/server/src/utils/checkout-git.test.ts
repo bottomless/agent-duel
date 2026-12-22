@@ -47,6 +47,8 @@ import {
   renameCurrentBranch,
   isPaseoWorktreePath,
   isDescendantPath,
+  isForeignRepositoryOwner,
+  pickPushUrlMatchingProtocol,
   warmCheckoutShortstatInBackground,
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
@@ -2591,6 +2593,132 @@ const x = 1;
     );
     expect(headBranch).toBe(localHead);
     expect(originBranch.status).toBe(1);
+    // The branch now has tracking configured, so the app stops offering Push for it again
+    // until there's something new to send.
+    expect(getBranchUpstream(repoDir)).toBe("paseo-pr-528/fix/push-target");
+  }, 20_000);
+
+  it("pushes an ordinary local --track branch to origin, not into the PR its upstream tracks", async () => {
+    // `git checkout -b my-work --track feat/x`, where feat/x is a local branch, sets
+    // branch.my-work.remote to "." (git's convention for "this repo") and branch.my-work.merge
+    // to refs/heads/feat/x. That doesn't resolve to a pushable remote (there's no "." remote
+    // with a url), but it's still tracking config the user set up on purpose, even if feat/x
+    // itself tracks a pull request in a different repo (such as a fork's origin) — Push on
+    // my-work must not reinterpret that as "push my-work's history into that PR".
+    const originDir = join(tempDir, "origin.git");
+    const headRepoDir = join(tempDir, "head.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", originDir]);
+    execFileSync("git", ["clone", "--bare", repoDir, headRepoDir]);
+
+    const originUrl = "https://github.com/AadiSharma49/agent-duel.git";
+    const headUrl = "https://github.com/bottomless/agent-duel.git";
+    execFileSync("git", ["remote", "add", "origin", originUrl], { cwd: repoDir });
+    execFileSync("git", ["config", `url.${originDir}.insteadOf`, originUrl], { cwd: repoDir });
+    execFileSync("git", ["config", `url.${headRepoDir}.insteadOf`, headUrl], { cwd: repoDir });
+    execFileSync("git", ["push", "-u", "origin", "main"], { cwd: repoDir });
+
+    execFileSync("git", ["checkout", "-b", "feat/x"], { cwd: repoDir });
+    execFileSync("git", ["checkout", "-b", "my-work", "--track", "feat/x"], { cwd: repoDir });
+    writeFileSync(join(repoDir, "work.txt"), "work\n");
+    execFileSync("git", ["add", "work.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "work"], { cwd: repoDir });
+    const localHead = execFileSync("git", ["rev-parse", "HEAD"], { cwd: repoDir })
+      .toString()
+      .trim();
+    // branch.my-work.remote is "." (git's own convention for a local-branch --track), not a
+    // url-bearing named remote — exactly the deliberate-but-unusual tracking config this test
+    // exists to protect, distinct from the "no tracking config at all" case above.
+    expect(getBranchUpstream(repoDir)).toBe("feat/x");
+
+    const forgeService: ForgeService = {
+      listPullRequests: async () => [],
+      listIssues: async () => [],
+      searchIssuesAndPrs: async () => ({ items: [], githubFeaturesEnabled: true }),
+      getPullRequest: async () => {
+        throw new Error("not used by this test");
+      },
+      getPullRequestHeadRef: async () => "feat/x",
+      getPullRequestCheckoutTarget: async ({ number }) => ({
+        number,
+        baseRefName: "main",
+        headRefName: "feat/x",
+        headOwnerLogin: "bottomless",
+        headRepositorySshUrl: null,
+        headRepositoryUrl: headUrl,
+        isCrossRepository: false,
+      }),
+      getCurrentPullRequestStatus: async () =>
+        createPullRequestStatus({ number: 529, state: "open", headRefName: "feat/x" }),
+      createPullRequest: async () => ({ url: `${headUrl}/pull/529`, number: 529 }),
+      mergePullRequest: async () => ({ success: true }),
+      isAuthenticated: async () => true,
+      invalidate: () => {},
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    const originBranch = execFileSync("git", [
+      "--git-dir",
+      originDir,
+      "rev-parse",
+      "refs/heads/my-work",
+    ])
+      .toString()
+      .trim();
+    const headHasForeignPush = spawnSync(
+      "git",
+      ["--git-dir", headRepoDir, "show-ref", "--verify", "--quiet", "refs/heads/feat/x"],
+      { encoding: "utf8" },
+    );
+    expect(originBranch).toBe(localHead);
+    expect(headHasForeignPush.status).toBe(1);
+  }, 20_000);
+
+  it("falls back to origin without erroring when the forge CLI is missing", async () => {
+    execFileSync("git", ["checkout", "-b", "untracked-branch"], { cwd: repoDir });
+    const remoteDir = join(tempDir, "remote.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
+    writeFileSync(join(repoDir, "work.txt"), "work\n");
+    execFileSync("git", ["add", "work.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "work"], { cwd: repoDir });
+
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(null),
+      getCurrentPullRequestStatus: async () => {
+        throw new GitHubCliMissingError();
+      },
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    execFileSync("git", ["--git-dir", remoteDir, "rev-parse", "refs/heads/untracked-branch"]);
+  });
+
+  it("surfaces an unexpected forge lookup failure instead of silently pushing to origin", async () => {
+    execFileSync("git", ["checkout", "-b", "untracked-branch"], { cwd: repoDir });
+    const remoteDir = join(tempDir, "remote.git");
+    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
+    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
+    writeFileSync(join(repoDir, "work.txt"), "work\n");
+    execFileSync("git", ["add", "work.txt"], { cwd: repoDir });
+    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "work"], { cwd: repoDir });
+
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(null),
+      getCurrentPullRequestStatus: async () => {
+        throw new Error("network unavailable");
+      },
+    };
+
+    await expect(pushCurrentBranch(repoDir, forgeService)).rejects.toThrow("network unavailable");
+
+    const pushed = spawnSync(
+      "git",
+      ["--git-dir", remoteDir, "show-ref", "--verify", "--quiet", "refs/heads/untracked-branch"],
+      { encoding: "utf8" },
+    );
+    expect(pushed.status).toBe(1);
   });
 
   it("lists merged local and remote branch suggestions with provenance", async () => {
@@ -4231,6 +4359,64 @@ const x = 1;
 
     it("is case insensitive on Windows paths", () => {
       expect(isDescendantPath("c:\\repo\\child", "C:\\repo")).toBe(true);
+    });
+  });
+
+  describe("pickPushUrlMatchingProtocol", () => {
+    const sshUrl = "git@github.com:bottomless/agent-duel.git";
+    const httpsUrl = "https://github.com/bottomless/agent-duel";
+
+    it("picks https when origin is https", () => {
+      expect(
+        pickPushUrlMatchingProtocol(
+          "https://github.com/AadiSharma49/agent-duel.git",
+          sshUrl,
+          httpsUrl,
+        ),
+      ).toBe(httpsUrl);
+    });
+
+    it("picks ssh when origin uses git@ scp-like syntax", () => {
+      expect(
+        pickPushUrlMatchingProtocol("git@github.com:AadiSharma49/agent-duel.git", sshUrl, httpsUrl),
+      ).toBe(sshUrl);
+    });
+
+    it("picks ssh when origin uses an org-scoped SSH username, not just git@", () => {
+      // GitHub's SSH certificate authentication for an organization uses a per-org username
+      // (org-12345@github.com) instead of the usual git@github.com — still scp-like syntax,
+      // still ssh, even though it doesn't start with "git@" or "ssh://".
+      expect(
+        pickPushUrlMatchingProtocol(
+          "org-12345@github.com:AadiSharma49/agent-duel.git",
+          sshUrl,
+          httpsUrl,
+        ),
+      ).toBe(sshUrl);
+    });
+
+    it("picks ssh when origin uses an explicit ssh:// url", () => {
+      expect(
+        pickPushUrlMatchingProtocol(
+          "ssh://git@github.com/AadiSharma49/agent-duel.git",
+          sshUrl,
+          httpsUrl,
+        ),
+      ).toBe(sshUrl);
+    });
+  });
+
+  describe("isForeignRepositoryOwner", () => {
+    it("treats a different owner as foreign", () => {
+      expect(isForeignRepositoryOwner("AadiSharma49/agent-duel", "bottomless/agent-duel")).toBe(
+        true,
+      );
+    });
+
+    it("treats the same owner as not foreign even with a different repo name", () => {
+      expect(isForeignRepositoryOwner("getpaseo/agent-duel-old-name", "getpaseo/paseo")).toBe(
+        false,
+      );
     });
   });
 });
