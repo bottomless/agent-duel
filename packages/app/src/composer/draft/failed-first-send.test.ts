@@ -7,6 +7,7 @@ import {
 import type { DraftInput } from "@/stores/draft-store";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
+  createFirstSendReturnTracker,
   firstAgentCreationFailed,
   shouldSendAgainAfterTerms,
   type SendAgainAfterTerms,
@@ -460,6 +461,43 @@ describe("sending a first message again after the terms", () => {
     ["on another host", { serverId: "other" }],
   ])("waits %s", (_label, change) => {
     expect(shouldSendAgainAfterTerms({ ...ready, ...change })).toBe(false);
+  });
+
+  const newChat = { pathname: "/new", serverId: "srv", dir: "/repo" };
+  const waiting = { sendAgain, termsAccepted: false };
+  const accepted = { sendAgain, termsAccepted: true };
+
+  it("keeps returning while the app restarts after the terms screen", () => {
+    const track = createFirstSendReturnTracker();
+    // The routes the desktop app reports, in order. The first one is left from before the restart.
+    const restart = ["/new", "/", "/h/srv", "/open-project", "/new"];
+    expect(restart.map((pathname) => track({ ...accepted, route: { pathname } }))).toEqual(
+      restart.map(() => "return"),
+    );
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+  });
+
+  it("returns from another New chat when the archive finishes after acceptance", () => {
+    const track = createFirstSendReturnTracker();
+    const other = { ...newChat, dir: "/other" };
+    expect(track({ sendAgain: null, termsAccepted: false, route: other })).toBe("wait");
+    expect(track({ ...accepted, route: other })).toBe("return");
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+  });
+
+  it.each([
+    ["before accepting", waiting, "/h/srv/workspace/other"],
+    ["after accepting, before the send goes out", accepted, "/h/srv/workspace/other"],
+  ])("drops the send when the user leaves New chat %s", (_label, state, pathname) => {
+    const track = createFirstSendReturnTracker();
+    expect(track({ ...state, route: newChat })).toBe("wait");
+    expect(track({ ...state, route: { pathname } })).toBe("drop");
+  });
+
+  it("lets the user pick another project after returning", () => {
+    const track = createFirstSendReturnTracker();
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+    expect(track({ ...accepted, route: { ...newChat, dir: "/other" } })).toBe("drop");
   });
 
   it("lets only one send claim the held message", () => {
