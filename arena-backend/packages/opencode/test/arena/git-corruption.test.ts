@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { expect, test } from "bun:test"
-import { chmod, readFile, writeFile } from "node:fs/promises"
+import { chmod, readFile, readdir, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -56,7 +56,7 @@ test("an error confined to the contestant copy does not block or keep probing th
 
 test("a truncated blob still blocks on a streaming failure until repaired", async () => {
   await using repo = await tmpdir({ git: true })
-  const payload = "abc".repeat(10000)
+  const payload = "abc".repeat(30000)
   const oid = (await $`printf %s ${payload} | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
   const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
   const bytes = await readFile(file)
@@ -99,7 +99,34 @@ test("timeouts and temporary Git failures keep the suspect for the next attempt"
       })
       expect((yield* Effect.flip(guard.check(stalled, "project", 25))).code).toBe("arena_git_check_failed")
       expect((yield* Effect.flip(guard.check(failed("ENOMEM"), "project"))).code).toBe("arena_git_check_failed")
+      const inconclusive = failed(`error: Permission denied\nfatal: Not a valid object name ${oid}`)
+      expect((yield* Effect.flip(guard.check(inconclusive, "project"))).code).toBe("arena_git_check_failed")
       expect((yield* Effect.flip(guard.check(failed(detail), "project"))).code).toBe("arena_git_corruption")
+      const promisor = failed(`warning: lazy fetching disabled\nfatal: could not fetch ${oid} from promisor remote`)
+      yield* guard.check(promisor, "project")
+      yield* guard.check(failed(detail), "project")
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
+})
+
+test("a missing object and an alternate warning in a partial clone do not block or fetch", async () => {
+  await using repo = await tmpdir({ git: true })
+  await writeFile(path.join(repo.path, "data"), "absent from the clone")
+  await $`git config uploadpack.allowFilter true && git add data && git commit -qm data`.cwd(repo.path).quiet()
+  const oid = (await $`git rev-parse HEAD:data`.cwd(repo.path).quiet()).text().trim()
+  await $`git clone --no-local --filter=blob:none --no-checkout . partial`.cwd(repo.path).quiet()
+  const root = path.join(repo.path, "partial")
+  const objects = path.join(root, ".git", "objects")
+  await writeFile(path.join(objects, "info", "alternates"), path.join(repo.path, "gone") + "\n")
+  const packs = await readdir(path.join(objects, "pack"))
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(root, `error: corrupt loose object '${oid}'`)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      yield* guard.check(git, root)
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, root)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+  expect(await readdir(path.join(objects, "pack"))).toEqual(packs)
 })

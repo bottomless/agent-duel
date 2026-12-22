@@ -34,6 +34,26 @@ export function corruptObject(detail: string | undefined) {
   if (empty) return empty[1] + empty[2]
 }
 
+// A partial clone or a missing alternate can add warnings to Git's usual missing-object reply.
+// Do not clear a suspect if an I/O or allocation failure made the lookup inconclusive.
+function absent(lines: string[], oid: string) {
+  let missing = false
+  for (const line of lines) {
+    if (
+      line === `fatal: Not a valid object name ${oid}` ||
+      line.startsWith(`fatal: could not fetch ${oid} from promisor remote`)
+    ) {
+      missing = true
+      continue
+    }
+    if (line.startsWith("warning: ") || line.startsWith("hint: ")) continue
+    if (/^error: object directory .* does not exist; check .*alternates$/.test(line)) continue
+    if (/^fatal: transport '.*' not allowed$/.test(line)) continue
+    return false
+  }
+  return missing
+}
+
 class DamagedRepositoryError extends Error {
   readonly code = code
   constructor() {
@@ -71,16 +91,18 @@ export class Guard {
         // Existence and size checks can pass on a broken stream. Drain the body without keeping it.
         const result = yield* git.run(["--no-replace-objects", "cat-file", "-p", oid], {
           cwd: root,
-          env: { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1" },
+          // Older supported Git versions can ignore GIT_NO_LAZY_FETCH. Deny remote transports too.
+          env: { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
           maxOutputBytes: 4096,
         })
         const detail = result.stderr.toString("utf8").trim()
+        const lines = detail.split(/\r?\n/)
         // A truncated blob can fail while streaming, after Git has already read its header.
-        if (isCorruption(detail) || detail === `fatal: unable to stream ${oid} to stdout`) {
+        if (isCorruption(detail) || lines.includes(`fatal: unable to stream ${oid} to stdout`)) {
           return yield* Effect.fail(new DamagedRepositoryError())
         }
         // A private-only or pruned object is absent. A failed probe proves nothing about a repair.
-        if (result.exitCode !== 0 && detail !== `fatal: Not a valid object name ${oid}`) {
+        if (result.exitCode !== 0 && !absent(lines, oid)) {
           return yield* Effect.fail(new CheckFailedError())
         }
         objects.delete(oid)
