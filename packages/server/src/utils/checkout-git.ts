@@ -3760,6 +3760,38 @@ export async function resolveCheckoutDiffBase(
   return resolveBestComparisonBaseRef(cwd, baseRef);
 }
 
+// The given paths that git ignores and doesn't track, null-separated. check-ignore reads them all in
+// one call. It refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic.
+// It gives up (128) on a path behind a symlink or in a submodule. ls-files skips those, but takes its
+// paths as arguments, so it's only asked then.
+async function listIgnoredPaths(cwd: string, paths: string[]): Promise<string> {
+  if (paths.length === 0) return "";
+  const checked = await runGitCommand(["check-ignore", "-z", "--stdin"], {
+    cwd,
+    input: paths.map((path) => `./${path}\0`).join(""),
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1, 128],
+  });
+  if (checked.exitCode !== 128) return checked.stdout;
+  let ignored = "";
+  for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
+    const listed = await runGitCommand(
+      [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
+      ],
+      { cwd, envOverlay: READ_ONLY_GIT_ENV },
+    );
+    ignored += listed.stdout;
+  }
+  return ignored;
+}
+
 // Git's working-tree diff ignores files absent from the index, even when they
 // exist in the comparison tree. Restore those entries only in a private index.
 export async function prepareAllChangesIndex(
@@ -3771,22 +3803,10 @@ export async function prepareAllChangesIndex(
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
   });
-  // Put back only the extra paths the side has since ignored and still has as files, in one
-  // git call. check-ignore skips paths in the index, so a change the side staged still shows.
-  // It refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic.
-  // It gives up (128) on a path now behind a symlink or in a submodule, so then put none back.
-  const ignored =
-    alsoPaths.length === 0
-      ? null
-      : await runGitCommand(["check-ignore", "-z", "--stdin"], {
-          cwd,
-          input: alsoPaths.map((path) => `./${path}\0`).join(""),
-          envOverlay: READ_ONLY_GIT_ENV,
-          acceptExitCodes: [0, 1, 128],
-        });
+  // Put back only the extra paths the side has since ignored and still has as files. Paths in the
+  // index are never listed as ignored, so a change the side staged still shows.
   const restore: string[] = [];
-  const restorable = ignored && ignored.exitCode !== 128 ? ignored.stdout : "";
-  for (const output of restorable.split("\0")) {
+  for (const output of (await listIgnoredPaths(cwd, alsoPaths)).split("\0")) {
     const path = output.replace(/^\.\//, "");
     const entry = path ? await lstatFile(resolve(cwd, path)).catch(() => null) : null;
     if (entry?.isFile() || entry?.isSymbolicLink()) restore.push(path);

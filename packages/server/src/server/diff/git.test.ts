@@ -388,6 +388,39 @@ test.skipIf(process.platform === "win32")(
 );
 
 // A side that moves to a branch forked before the base is measured from the fork point (#324).
+// check-ignore refuses the whole list for one such path, and u.txt then read as removed.
+test.skipIf(process.platform === "win32")(
+  "a snapshot base keeps an ignored new file when a new folder is now a symlink or a submodule",
+  async () => {
+    const { mkdir, symlink } = await import("node:fs/promises");
+    for (const kind of ["symlink", "submodule"]) {
+      const { cwd, git, paths, uncommitted, snapshot } =
+        await snapshotRepo("diff-snapshot-refused-");
+      try {
+        await mkdir(join(cwd, "d"));
+        await writeFile(join(cwd, "d", "new.txt"), "new\n");
+        const base = await snapshot();
+        await writeFile(join(cwd, ".gitignore"), "u.txt\n");
+        if (kind === "symlink") {
+          await rm(join(cwd, "d"), { recursive: true });
+          await symlink("elsewhere", join(cwd, "d"));
+        } else {
+          git("-C", "d", "init", "-b", "main");
+          git("-C", "d", "add", ".");
+          const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+          git("-C", "d", ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "sub");
+          git("add", "d");
+        }
+        const own = [".gitignore", "d", "d/new.txt"];
+        expect(await paths(base, true), kind).toEqual(own);
+        expect(await uncommitted(base), kind).toEqual(own);
+      } finally {
+        await rm(cwd, { recursive: true, force: true });
+      }
+    }
+  },
+);
+
 test("All changes keeps the merge base for a side that left the base's line", async () => {
   const { cwd, git, paths, snapshot } = await snapshotRepo("diff-left-base-line-");
   try {
