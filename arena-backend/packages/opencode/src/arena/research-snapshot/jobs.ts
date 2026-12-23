@@ -235,8 +235,8 @@ export class SnapshotJobs {
       partition TEXT PRIMARY KEY, priority INTEGER NOT NULL, expires_at INTEGER NOT NULL)`)
     // Added with the historical backfill; a table from before it has no such column.
     const present = database.query<{ name: string }, []>("PRAGMA table_info(arena_snapshot_jobs)").all()
-    // Older jobs recorded the daemon's loopback URL. The authenticated partition already
-    // includes the upstream service, so only its owner can migrate those rows on startup.
+    // The daemon or BattleKeys has verified the partition against the upstream service.
+    // Replace old loopback URLs even when another account is running the worker.
     database.query("UPDATE arena_snapshot_jobs SET destination = ? WHERE partition = ? AND destination <> ?")
       .run(scope.destination, scope.partition, scope.destination)
     if (!present.some(c => c.name === "battle_receipt")) database.run("ALTER TABLE arena_snapshot_jobs ADD COLUMN battle_receipt TEXT")

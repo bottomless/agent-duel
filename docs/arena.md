@@ -222,8 +222,10 @@ The rest of a switched-out account's queued work goes on with battle keys.
 **Battle keys.** Uploads belong to the battle, not to the signed-in account. While an account is
 signed in, each of its battles with queued snapshot jobs or research rows gets an Ed25519 key
 (`arena/battle-keys.ts`). The desktop registers the public key with `registerBattleKey`, which
-needs the session and the battle's hosted assignment. After a switch, the engine runs the other
-partitions' jobs and rows for battles with a live key (`arena/battle-uploads.ts`). A write to a
+needs the session and the battle's hosted assignment. After a switch, the engine resumes battles
+with a live key on the same control plane. Older jobs saved the daemon's local URL, which can
+serve different backends. The queue partition identifies the original account and control plane,
+so the worker can correct that URL without the owner signing back in. A write to a
 battle another account owns goes into that account's queue, so it never uploads under the
 signed-in account. Each request
 carries a signed claim, and the daemon forwards it without a session. The control plane accepts

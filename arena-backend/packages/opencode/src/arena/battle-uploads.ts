@@ -14,7 +14,7 @@ const ASSIGNMENT_WAIT_MS = 60 * 60_000
 interface Partition {
   readonly queue: ResearchQueue
   readonly records: Map<string, ResearchSource>
-  snapshots?: Pick<CollectorOptions, "jobs" | "transfer">
+  readonly snapshots: Pick<CollectorOptions, "jobs" | "transfer">
 }
 
 export interface BattleUploadOptions {
@@ -125,15 +125,18 @@ export class BattleUploads {
     const snapshots: Pick<CollectorOptions, "jobs" | "transfer">[] = []
     const active = this.options.jobs.scopeOf
     const live = new Set<string>()
-    for (const { partition, accountID } of this.keys.otherPartitions(active.partition)) {
+    for (const { partition, accountID } of this.keys.otherPartitions(active)) {
       live.add(partition)
       let entry = this.partitions.get(partition)
       if (!entry) {
-        entry = { queue: new ResearchQueue(this.options.database, partition), records: new Map() }
+        entry = {
+          queue: new ResearchQueue(this.options.database, partition),
+          records: new Map(),
+          snapshots: this.snapshotSource(partition, accountID),
+        }
         this.partitions.set(partition, entry)
       }
-      entry.snapshots ??= this.snapshotSource(partition, accountID)
-      if (entry.snapshots) snapshots.push(entry.snapshots)
+      snapshots.push(entry.snapshots)
       entry.queue.prepareAll()
       const pending = new Set(entry.queue.battles().filter(turnID => this.keys.has(partition, turnID)))
       for (const turnID of entry.records.keys()) {
@@ -160,10 +163,6 @@ export class BattleUploads {
 
   private snapshotSource(partition: string, accountID: string) {
     const { destination } = this.options.jobs.scopeOf
-    const destinations = this.options.database
-      .query<{ destination: string }, [string]>("SELECT DISTINCT destination FROM arena_snapshot_jobs WHERE partition = ?")
-      .all(partition)
-    if (destinations.length !== 1 || destinations[0]?.destination !== destination) return
     const jobs = new SnapshotJobs(this.options.database, {
       partition, accountID, destination, keyedOnly: true, now: this.now,
     })

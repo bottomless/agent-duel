@@ -111,14 +111,19 @@ export class BattleKeys {
       .map((row) => row.turnID)
   }
 
-  /** Other partitions that hold a live key: their queued work can go on without their account. */
-  otherPartitions(active: string | undefined) {
+  /** Other accounts with live battle keys on this control plane. */
+  otherPartitions(active: { partition: string; destination: string }) {
     return this.database
       .query<{ partition: string; accountID: string }, [number]>(
         "SELECT DISTINCT partition, account_id AS accountID FROM arena_battle_keys WHERE registered_until > ?",
       )
       .all(this.now())
-      .filter((row) => row.partition !== active)
+      .filter(({ partition, accountID }) => {
+        // Match packages/server/src/server/accounts/service.ts. Even when jobs recorded the
+        // daemon's loopback URL, their partition was derived from the real control plane.
+        return partition !== active.partition &&
+          partition === createHash("sha256").update(JSON.stringify([active.destination, accountID])).digest("hex")
+      })
   }
 
   /** The headers that sign `body` for `path` with the battle's key, or undefined without a live key. */
