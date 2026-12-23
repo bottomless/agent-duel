@@ -642,6 +642,32 @@ describe("Arena runtime proxy", () => {
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer account-session-token");
   });
 
+  it("forwards a snapshot's .env review to the control plane's review route", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    upstream.mockResolvedValue(Response.json({ keep: { ".env": ["PORT"] } }));
+
+    const response = await fetch(`${baseUrl}/api/arena-runtime/api/arena/dotenv-review`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${runtime.token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        files: [{ path: ".env", variables: [{ name: "PORT", value: "3000" }] }],
+      }),
+    });
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ keep: { ".env": ["PORT"] } });
+    const [url, init] = upstream.mock.calls[0]!;
+    expect(url).toBe("https://control.agentduel.test/api/arena/dotenv-review");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer account-session-token");
+  });
+
   it("forwards a request for media upload URLs", async () => {
     installArenaCredentials({
       mode: "hosted",

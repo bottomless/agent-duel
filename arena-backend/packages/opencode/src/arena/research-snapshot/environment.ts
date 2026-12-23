@@ -12,7 +12,7 @@ import { SnapshotSkip } from "./archive"
 import { gitBytes } from "./git-objects"
 import { safeRelativePath, sourcesDirectory, turnKey } from "./inputs-archive"
 import { COMMITTED_ENVIRONMENT_PATHS, deniedPathMatcher, ENVIRONMENT_PATHS, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
-import { captureServices, checkoutOf, type Services } from "./services"
+import { captureServices, checkoutOf } from "./services"
 
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
@@ -20,7 +20,7 @@ const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
 // Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
 function readAssignments(text: string) {
   const names = new Set<string>()
-  // Values stay in this process, except the ones `localValues` keeps.
+  // A value leaves this machine only if the `.env` review keeps it (`exportEnvironment`).
   const values = new Map<string, string>()
   let quote = ""
   let variable = ""
@@ -131,79 +131,6 @@ export function connection(variable: string, value: string): Connection | undefi
   }
 }
 
-/** A bare address of this machine, such as `localhost` or `127.0.0.1:5432`. */
-const LOCAL_ADDRESS = /^(?:localhost|127(?:\.\d{1,3}){3}|\[::1\]|::1|0\.0\.0\.0|host\.docker\.internal)(?::\d{1,5})?$/i
-const MAX_LOCAL_VALUE = 2048
-const PORT_NUMBER = /^[1-9]\d{0,4}$/
-
-function isPort(variable: string, value: string) {
-  if (!PORT_NUMBER.test(value) || Number(value) > 65535) return false
-  // Word boundaries need the original case for camelCase names, so test both spellings.
-  return /(?:^|_)PORTS?(?:_|$)/i.test(variable) || /(?:[a-z0-9])Ports?(?:[A-Z_]|$)|^ports?(?:[A-Z_]|$)/.test(variable)
-}
-
-/**
- * A dotenv value kept whole because it points at this machine: a URL whose every host is local, a bare
- * local address, or a port number in a variable named for a port (`MONGO_PORT=27170`). It names a
- * service the capture restores, such as a database in Docker, and the restored project needs it to
- * reach that service. Credentials inside such a URL are kept: they open
- * only a local development service whose data the capture holds anyway. Every other value stays here.
- */
-export function localValue(variable: string, value: string) {
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > MAX_LOCAL_VALUE || /[\r\n]/.test(trimmed)) return undefined
-  if (LOCAL_ADDRESS.test(trimmed)) return trimmed
-  // A port number names where a local service listens, such as compose's host port.
-  if (isPort(variable, trimmed)) return trimmed
-  return connection(variable, trimmed)?.local ? trimmed : undefined
-}
-
-const WEB_SCHEMES = /^(?:https?|wss?)$/
-/** `MONGODB_DB`, `POSTGRES_DB`, `DB_NAME`, `MYSQL_DATABASE`, `PGDATABASE`. */
-const DATABASE_NAME = /(?:^|_|^PG)(?:DB|DATABASE)(?:_?NAME)?$/i
-const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
-
-/** The database a local URL opens: `grocerify` in `mongodb://127.0.0.1:27057/grocerify?w=1`. */
-function urlDatabase(value: string) {
-  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*\/([^/?#]+)/i.exec(value)?.[1]
-}
-
-/**
- * The values of one dotenv file a restore needs to reach the services the capture brings back:
- * every `localValue`, a number that is a host port of the project's own containers (`ports`), and
- * the name of a local database. That name often sits beside a URL without it
- * (`MONGODB_URI=mongodb://localhost:27017`, `MONGODB_DB=shop`), and without it the restored app opens
- * an empty database. A file that also reaches a remote database keeps no name from a variable of its
- * own, since the name could be the remote one's.
- */
-export function localValues(values: ReadonlyMap<string, string>, ports: ReadonlySet<number> = new Set()) {
-  const local = new Map<string, string>()
-  for (const [variable, value] of values) {
-    const found = localValue(variable, value)
-    if (found !== undefined) local.set(variable, found)
-  }
-  const services = connections(values).filter((item) => !WEB_SCHEMES.test(item.scheme))
-  const databases = new Set(
-    services.filter((item) => item.local).map((item) => urlDatabase(values.get(item.variable)!.trim())),
-  )
-  const named = local.size > 0 && services.every((item) => item.local)
-  for (const [variable, value] of values) {
-    const trimmed = value.trim()
-    if (local.has(variable) || SECRET_NAME.test(variable)) continue
-    const port = PORT_NUMBER.test(trimmed) && ports.has(Number(trimmed))
-    const database = DATABASE_NAME.test(variable) && PLAIN_NAME.test(trimmed) && (named || databases.has(trimmed))
-    if (port || database) local.set(variable, trimmed)
-  }
-  if (!local.size) return undefined
-  return Object.fromEntries([...local].sort(([left], [right]) => left.localeCompare(right)))
-}
-
-/** The host ports of the containers the project or a contestant's worktree started. */
-function projectPorts(services: Services) {
-  const own = (services.containers ?? []).filter((item) => item.compose && item.compose.origin !== "other")
-  return new Set(own.flatMap((item) => item.ports.map((port) => port.host)))
-}
-
 function connections(values: ReadonlyMap<string, string> | Iterable<[string, string | undefined]>) {
   const found: Connection[] = []
   for (const [variable, value] of values) {
@@ -252,7 +179,7 @@ function toolVersions(search: string) {
   return versions
 }
 
-const SECRET_NAME = /pass|token|secret|extraheader|cookie|auth|credentials?$|privatekey|apikey/i
+const SECRET_GIT_NAME = /pass|token|secret|extraheader|cookie|auth|credentials?$|privatekey|apikey/i
 const MAX_GIT_ENTRIES = 2000
 
 /**
@@ -301,7 +228,7 @@ export async function gitSettings(search: string, checkout: string) {
     // The middle part of `url.<base>.insteadof` or `includeif.<condition>.path` is free text.
     const key = first === last ? rawKey : `${rawKey.slice(0, first)}.${redactGitText(rawKey.slice(first + 1, last))}.${name}`
     const raw = newline < 0 ? "" : entry.slice(newline + 1)
-    const value = SECRET_NAME.test(name) || /\b(?:authorization|bearer)\b/i.test(raw) ? "[redacted]" : redactGitText(raw)
+    const value = SECRET_GIT_NAME.test(name) || /\b(?:authorization|bearer)\b/i.test(raw) ? "[redacted]" : redactGitText(raw)
     const settings = (scopes[scope] ??= {})
     const held = settings[key]
     settings[key] = held === undefined ? value : Array.isArray(held) ? [...held, value] : [held, value]
@@ -366,11 +293,19 @@ export function environmentSearch(root: string) {
   return toolSearch(root)
 }
 
+/** The `.env` review takes no value longer than this, nor one with a line break. */
+export const MAX_REVIEWED_VALUE = 2_048
+
+function reviewableValues(values: ReadonlyMap<string, string>) {
+  const kept = [...values].filter(([, value]) => value && value.length <= MAX_REVIEWED_VALUE && !/[\r\n]/.test(value))
+  return kept.length ? Object.fromEntries(kept.sort(([left], [right]) => left.localeCompare(right))) : undefined
+}
+
 export async function captureEnvironment(root: string, copied: readonly string[], denied: (p: string) => unknown) {
   const search = toolSearch(root)
   const machine = toolVersions(search)
   const outside = Promise.all([gitSettings(search, checkoutOf(root)).catch(() => undefined), globalPackages(search).catch(() => undefined)])
-  const services = captureServices(root, search).catch((): Services => ({}))
+  const services = captureServices(root, search).catch(() => ({}))
   const macVersion = process.platform === "darwin" ? exec("/usr/bin/sw_vers", ["-productVersion"], {env:{LC_ALL:"C"},timeout:1000})
     .then(({stdout}) => /^\d+(?:\.\d+)+$/.test(stdout.trim()) ? stdout.trim() : undefined, () => undefined) : undefined
   const paths = await gitBytes({ root, gitDir: hostRepoPath(root) }, "list_environment_files", [
@@ -381,11 +316,13 @@ export async function captureEnvironment(root: string, copied: readonly string[]
     path: string
     variables: string[]
     connections?: Connection[]
-    /** The values a restore needs to reach local services (`localValues`), by variable. */
-    local?: Record<string, string>
+    /**
+     * Every value that fits on one line, for the `.env` review at upload. It stays in this machine's
+     * record; only the values the review keeps reach the uploaded one.
+     */
+    values?: Record<string, string>
     partial?: true
   }[] = []
-  const ports = projectPorts(await services)
   const canonical = await realpath(root)
   for (const file of [...new Set([...copied, ...paths.toString("utf8").split("\0")])].sort()) {
     if (!safeRelativePath(file) || file.split("/").includes(".agent-duel") || !isEnvironmentFile(file) || denied(path.posix.join(path.posix.dirname(file), "placeholder"))) continue
@@ -403,8 +340,8 @@ export async function captureEnvironment(root: string, copied: readonly string[]
       if (bytesRead < stat.size) value = value.slice(0, Math.max(0, value.lastIndexOf("\n")))
       const { variables, values, complete } = readAssignments(value)
       const linked = connections(values)
-      const local = localValues(values, ports)
-      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(local ? { local } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
+      const reviewable = reviewableValues(values)
+      envFiles.push({ path: file, variables, ...(linked.length ? { connections: linked } : {}), ...(reviewable ? { values: reviewable } : {}), ...(!complete || bytesRead < stat.size ? {partial: true as const} : {}) })
     } catch { /* An unreadable file contributes no keys. */ }
     finally { await handle.close() }
   }
@@ -450,12 +387,72 @@ export async function writeEnvironmentSource(root: string, turnID: string, envir
  * Packages the machine record as gzip-compressed JSON. Dotenv files under a path the control plane
  * denies lose even their names here, as they did inside the staged-inputs archive.
  */
+/** One `.env` file's values as the review route takes them. */
+export interface DotenvReviewFile {
+  readonly path: string
+  readonly variables: readonly { readonly name: string; readonly value: string }[]
+}
+
+/** Asks which values may be uploaded (`/api/arena/dotenv-review`): the names to keep, by path. */
+export type DotenvReview = (files: readonly DotenvReviewFile[]) => Promise<{ readonly keep: Readonly<Record<string, readonly string[]>> }>
+
+/** A review call that failed; status 0 means it never reached the backend. */
+export class DotenvReviewError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message)
+    this.name = "DotenvReviewError"
+  }
+}
+
+/** A review that keeps failing on the backend's side gives up after this many tries, about four minutes. */
+export const MAX_DOTENV_REVIEW_ATTEMPTS = 8
+
+type RecordedDotenvFile = BattleEnvironment["envFiles"][number]
+
+/**
+ * The files as they are uploaded: each keeps only the values the review kept. Without a review,
+ * or once it gives up, no value is uploaded. A review that cannot reach the backend, or that the
+ * backend may answer later, throws so the job retries: the values can be uploaded only now, while
+ * this machine still holds them.
+ */
+async function reviewedFiles(files: readonly RecordedDotenvFile[], review: DotenvReview | undefined, attempts: number) {
+  const names = (file: RecordedDotenvFile) => {
+    const { values: _values, ...rest } = file
+    return rest
+  }
+  const pending = files.filter((file) => file.values && Object.keys(file.values).length)
+  if (!pending.length) return { files: files.map(names) }
+  if (!review) return { files: files.map(names), dotenvReview: { status: "unavailable" as const } }
+  let keep: Readonly<Record<string, readonly string[]>>
+  try {
+    keep = (await review(pending.map((file) => ({ path: file.path, variables: Object.entries(file.values!).map(([name, value]) => ({ name, value })) })))).keep
+  } catch (error) {
+    const status = error instanceof DotenvReviewError ? error.status : 0
+    const retry = status === 0 || ((status === 401 || status === 408 || status === 429 || status >= 500) && attempts + 1 < MAX_DOTENV_REVIEW_ATTEMPTS)
+    // The status alone: the error never holds a value, but keep it that way.
+    console.warn("[arena-research-snapshot] The .env review failed", { status, retry })
+    if (retry) throw error
+    return { files: files.map(names), dotenvReview: { status: "failed" as const, httpStatus: status } }
+  }
+  return {
+    files: files.map((file) => {
+      const kept = Object.entries(file.values ?? {}).filter(([name]) => Object.hasOwn(keep, file.path) && keep[file.path]!.includes(name))
+      return { ...names(file), ...(kept.length ? { values: Object.fromEntries(kept) } : {}) }
+    }),
+    dotenvReview: { status: "reviewed" as const },
+  }
+}
+
 export async function exportEnvironment(input: {
   readonly source: string
   readonly baseTree: string
   readonly limits: EffectiveLimits
   readonly destination: string
   readonly engine: Record<string, unknown>
+  /** Decides which `.env` values are uploaded; without it none is. */
+  readonly review?: DotenvReview
+  /** Failed tries of this export so far, which bounds a review the backend keeps failing. */
+  readonly attempts?: number
 }) {
   const started = performance.now()
   const text = await readFile(path.join(input.source, ENVIRONMENT_RECORD_NAME), "utf8").catch(() => undefined)
@@ -463,6 +460,7 @@ export async function exportEnvironment(input: {
   const record = JSON.parse(text) as Partial<BattleEnvironment> & Pick<BattleEnvironment, "os" | "processor" | "tools" | "envFiles"> & { readonly capturedAt: string }
   const dotenv: readonly string[] = [...ENVIRONMENT_PATHS, COMMITTED_ENVIRONMENT_PATHS]
   const denied = deniedPathMatcher(withLocalDeniedPaths(input.limits).deniedPaths.filter((pattern) => !dotenv.includes(pattern)))
+  const reviewed = await reviewedFiles(record.envFiles.filter((file) => !denied(file.path)), input.review, input.attempts ?? 0)
   const document = {
     format: "agent-duel-environment",
     formatVersion: ENVIRONMENT_FORMAT_VERSION,
@@ -471,7 +469,8 @@ export async function exportEnvironment(input: {
     os: record.os,
     processor: record.processor,
     tools: record.tools,
-    envFiles: record.envFiles.filter((file) => !denied(file.path)),
+    envFiles: reviewed.files,
+    ...(reviewed.dotenvReview ? { dotenvReview: reviewed.dotenvReview } : {}),
     // Records written before these fields existed carry none of them.
     ...(record.shell ? { shell: record.shell } : {}),
     ...(record.locale ? { locale: record.locale } : {}),

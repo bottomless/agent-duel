@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
-import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, localValue, localValues, redactGitText } from "../../src/arena/research-snapshot/environment"
+import { captureEnvironment, connection, DotenvReviewError, environmentSource, exportEnvironment, gitSettings, MAX_DOTENV_REVIEW_ATTEMPTS, redactGitText, writeEnvironmentSource, type DotenvReviewFile } from "../../src/arena/research-snapshot/environment"
 import { checkoutOf } from "../../src/arena/research-snapshot/services"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
@@ -335,10 +335,13 @@ describe("staged inputs", () => {
         { variable: "DATABASE_URL", scheme: "postgres", local: true, port: 5433 },
         { variable: "REMOTE", scheme: "https", local: false },
       ],
-      // A value that points at this machine is kept whole, so a restore reaches the same service.
-      local: { DATABASE_URL: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable" },
     }
     expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"] }])
+    // No value leaves the machine, also one that points at it: only names and what a URL connects to.
+    const text = gunzipSync(await readFile(machine.path)).toString()
+    expect(text).not.toMatch(/secret-|not_a_key|sslmode/)
+    // Without a review no value is uploaded, and the record says so.
+    expect(environment.dotenvReview).toEqual({ status: "unavailable" })
     expect(environment.locale.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
     expect(environment.shell.variables).toContain("PATH")
     expect(environment.services).toBeDefined()
@@ -346,8 +349,7 @@ describe("staged inputs", () => {
     expect(environment.processor.logicalCores).toBeGreaterThan(0)
     expect(environment.tools.git).toMatch(/^\d+\.\d+/)
     // Nothing else leaves: not the token, the remote URL, or a value in another file.
-    const withoutLocal = JSON.stringify({ ...environment, envFiles: environment.envFiles.map(({ local: _local, ...file }: { local?: unknown }) => file) })
-    expect(withoutLocal).not.toContain("secret-")
+    expect(JSON.stringify(environment)).not.toContain("secret-")
     // A path the control plane denies loses even its dotenv names.
     const denied = await exportEnvironment({
       source: environmentSource(directory, "turn-1"),
@@ -357,6 +359,32 @@ describe("staged inputs", () => {
       engine: {},
     })
     expect(JSON.parse(gunzipSync(await readFile(denied.path)).toString()).envFiles).toEqual([dotenv])
+
+    // The review sees every one-line value of a file the policy allows, and only the kept ones upload.
+    const asked: DotenvReviewFile[][] = []
+    const reviewed = await exportEnvironment({
+      source: environmentSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits: { ...limits, deniedPaths: ["node_modules/"] },
+      destination: path.join(dir.path, "environment-reviewed.json.gz"),
+      engine: {},
+      review: async (files) => {
+        asked.push([...files])
+        return { keep: { ".env": ["DATABASE_URL", "TOKEN", "UNKNOWN"], "node_modules/pkg/.ENV.local": ["INNER"] } }
+      },
+    })
+    expect(asked).toEqual([[{
+      path: ".env",
+      variables: [
+        { name: "API_URL", value: "secret-url" },
+        { name: "DATABASE_URL", value: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable" },
+        { name: "REMOTE", value: "https://secret-host.example.com/secret-path" },
+      ],
+    }]])
+    const kept = JSON.parse(gunzipSync(await readFile(reviewed.path)).toString())
+    expect(kept.dotenvReview).toEqual({ status: "reviewed" })
+    expect(kept.envFiles).toEqual([{ ...dotenv, values: { DATABASE_URL: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable" } }])
+    expect(JSON.stringify(kept)).not.toMatch(/secret-url|secret-host|secret-inner|not_a_key/)
     expect(await readFile(path.join(inputsSource(directory,"turn-1"), "ignored/node_modules/pkg/.ENV.local"), "utf8")).toBe("")
     const reasons = Object.fromEntries(meta.omitted.map((item: { path: string; reason: string }) => [item.path, item.reason]))
     expect(reasons[".env"]).toBe("denied_path")
@@ -772,6 +800,48 @@ describe("external reads", () => {
 })
 
 describe("machine record", () => {
+  test("retries a review that cannot reach the backend, and uploads no value once it gives up", async () => {
+    const dir = await tmpdir()
+    const project = path.join(dir.path, "project")
+    const directory = path.join(dir.path, "snapshots")
+    await mkdir(project, { recursive: true })
+    await writeFile(path.join(project, ".env"), `DATABASE_URL=postgres://shop:secret-pass@localhost:5432/shop\nLONG=${"x".repeat(3_000)}\n`)
+    const record = await captureEnvironment(project, [".env"], () => false)
+    expect(record.envFiles).toEqual([{
+      path: ".env",
+      variables: ["DATABASE_URL", "LONG"],
+      connections: [{ variable: "DATABASE_URL", scheme: "postgres", local: true, port: 5432 }],
+      // A value too long for the review stays out of it.
+      values: { DATABASE_URL: "postgres://shop:secret-pass@localhost:5432/shop" },
+    }])
+    await writeEnvironmentSource(directory, "turn-1", record, new Date(0).toISOString())
+    let destination = 0
+    const upload = (review: Parameters<typeof exportEnvironment>[0]["review"], attempts = 0) => exportEnvironment({
+      source: environmentSource(directory, "turn-1"),
+      baseTree: "0".repeat(40),
+      limits,
+      destination: path.join(dir.path, `environment-${destination++}.json.gz`),
+      engine: {},
+      review,
+      attempts,
+    }).then(async (staged) => JSON.parse(gunzipSync(await readFile(staged.path)).toString()))
+    const failing = (status: number) => async () => { throw new DotenvReviewError(status, `status ${status}`) }
+
+    // Offline, or the backend refused for now: the job retries, since only this machine has the values.
+    await expect(upload(async () => { throw new TypeError("fetch failed") }, 100)).rejects.toThrow("fetch failed")
+    for (const status of [0, 401, 429, 503]) await expect(upload(failing(status))).rejects.toThrow(`status ${status}`)
+    // A backend that keeps failing gives up after a few minutes of tries, and one that refuses the request at once.
+    const gaveUp = await upload(failing(503), MAX_DOTENV_REVIEW_ATTEMPTS - 1)
+    expect(gaveUp.dotenvReview).toEqual({ status: "failed", httpStatus: 503 })
+    expect(gaveUp.envFiles[0].values).toBeUndefined()
+    expect((await upload(failing(413))).dotenvReview).toEqual({ status: "failed", httpStatus: 413 })
+    expect(JSON.stringify(gaveUp)).not.toContain("secret-pass")
+    // A review that keeps nothing uploads names only.
+    const none = await upload(async () => ({ keep: {} }))
+    expect(none.dotenvReview).toEqual({ status: "reviewed" })
+    expect(none.envFiles[0]).toEqual({ path: ".env", variables: ["DATABASE_URL", "LONG"], connections: record.envFiles[0]!.connections })
+  })
+
   test("reads where a URL points without its user, password, host or path", () => {
     expect(connection("A", "mongodb://u:p@127.0.0.1:27018,other.example.com:27019/db")).toEqual({ variable: "A", scheme: "mongodb", local: false, port: 27018 })
     expect(connection("B", "redis://[::1]:6380")).toEqual({ variable: "B", scheme: "redis", local: true, port: 6380 })
@@ -800,31 +870,7 @@ describe("machine record", () => {
     }
   })
 
-  test("keeps a dotenv value only when it points at this machine", () => {
-    // Any service, not one kind: a database, a cache, an HTTP API, a bare host and port.
-    expect(localValue("MONGODB_URI", "mongodb://127.0.0.1:27117/grocerify")).toBe("mongodb://127.0.0.1:27117/grocerify")
-    expect(localValue("REDIS_URL", " redis://localhost:6379 ")).toBe("redis://localhost:6379")
-    expect(localValue("API_URL", "http://host.docker.internal:4000/v1")).toBe("http://host.docker.internal:4000/v1")
-    expect(localValue("DB_HOST", "localhost")).toBe("localhost")
-    expect(localValue("DB_ADDR", "127.0.0.1:5432")).toBe("127.0.0.1:5432")
-    // A port number, when the name says it is one.
-    expect(localValue("MONGO_PORT", "27170")).toBe("27170")
-    expect(localValue("PORT", "3000")).toBe("3000")
-    expect(localValue("PORT_HTTP", "8080")).toBe("8080")
-    expect(localValue("mongoPort", "27017")).toBe("27017")
-    expect(localValue("SUPPORT_PIN", "4321")).toBeUndefined()
-    expect(localValue("REPORT_ID", "1234")).toBeUndefined()
-    expect(localValue("MONGO_PORT", "70000")).toBeUndefined()
-    expect(localValue("MONGO_PORT", "secret-27170")).toBeUndefined()
-    // Anything else stays on the machine.
-    expect(localValue("OPENROUTER_API_KEY", "sk-or-v1-secret")).toBeUndefined()
-    expect(localValue("DATABASE_URL", "postgres://user:pass@db.example.com:5432/app")).toBeUndefined()
-    expect(localValue("CALLBACK", "https://localhost.evil.example.com/")).toBeUndefined()
-    expect(localValue("TIMEOUT", "3000")).toBeUndefined()
-    expect(localValue("EMPTY", "")).toBeUndefined()
-  })
-
-  test("keeps a URL only when every host it can reach is this machine", () => {
+  test("calls a URL local only when every host it can reach is this machine", () => {
     const local = [
       "mongodb://user:dummy@127.0.0.1:27017,localhost:27018/app?replicaSet=rs0&retryWrites=true",
       "postgres://user:dummy@[::1]:5432/app?sslmode=disable&host=/var/run/postgresql",
@@ -832,7 +878,7 @@ describe("machine record", () => {
       "mysql://user:dummy@localhost:3306/app?serverVersion=8.0.32&charset=utf8mb4",
       "http://localhost:3000/api/v1?debug=1",
     ]
-    for (const value of local) expect(localValue("DATABASE_URL", value)).toBe(value)
+    for (const value of local) expect([value, connection("DATABASE_URL", value)?.local]).toEqual([value, true])
     const other = [
       // A remote host anywhere in the list, with or without ports and credentials.
       "mongodb://user:dummy@localhost:27017,db.example.com:27017/app",
@@ -857,32 +903,9 @@ describe("machine record", () => {
       "mongodb://user:dummy@localhost:port/app",
       "postgres://localhost/app?host=%zz",
     ]
-    for (const value of other) expect([value, localValue("DATABASE_URL", value)]).toEqual([value, undefined])
-    // The record itself: no part of the value, and the connection is not called local.
+    for (const value of other) expect([value, connection("DATABASE_URL", value)?.local ?? false]).toEqual([value, false])
     const uri = other[0]!
-    expect(localValues(new Map([["MONGODB_URI", uri], ["MONGODB_DB", "app"]]))).toBeUndefined()
     expect(connection("MONGODB_URI", uri)).toEqual({ variable: "MONGODB_URI", scheme: "mongodb", local: false, port: 27017 })
-  })
-
-  test("keeps the port and database name of a local service, and no other plain value", () => {
-    const kept = (values: Record<string, string>, ports: number[] = []) =>
-      localValues(new Map(Object.entries(values)), new Set(ports))
-    const uri = "mongodb://127.0.0.1:27057/grocerify"
-    expect(kept({ MONGODB_URI: uri, MONGODB_DB: "grocerify", API_KEY: "sk-1", NAME: "grocerify" })).toEqual({
-      MONGODB_DB: "grocerify",
-      MONGODB_URI: uri,
-    })
-    // The name is kept when the URL lacks it, and beside a bare host.
-    expect(kept({ URI: "mongodb://localhost:27017", MONGODB_DB: "shop" })).toEqual({ MONGODB_DB: "shop", URI: "mongodb://localhost:27017" })
-    expect(kept({ DB_HOST: "localhost", DB_NAME: "shop", DB_USER: "me", DB_PASSWORD: "secret" })).toEqual({ DB_HOST: "localhost", DB_NAME: "shop" })
-    // Nothing local, or a remote database in the same file: the name could be the remote one's.
-    expect(kept({ MONGODB_DB: "shop" })).toBeUndefined()
-    const remote = "postgres://db.example.com/crm"
-    expect(kept({ LOCAL: "redis://localhost:6379", REMOTE: remote, PG_DATABASE: "crm" })).toEqual({ LOCAL: "redis://localhost:6379" })
-    expect(kept({ LOCAL: uri, REMOTE: remote, MONGODB_DB: "grocerify", PG_DATABASE: "crm" })).toEqual({ LOCAL: uri, MONGODB_DB: "grocerify" })
-    // A number is kept under any name when one of the project's containers listens on it.
-    expect(kept({ MONGO: "27057", TIMEOUT: "3000", DB_PASSWORD: "27057" }, [27057])).toEqual({ MONGO: "27057" })
-    expect(kept({ URI: "redis://localhost", APP_DB: "not a name!" })).toEqual({ URI: "redis://localhost" })
   })
 
   test("keeps Git setting values without the passwords, tokens and home folder in them", () => {

@@ -114,11 +114,13 @@ for the base and is skipped with it, and a control plane that does not name its 
   candidates when detection fails.
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
   and language; the names of staged dotenv variables and of the variables contestants' shells
-  inherit, with the scheme, locality and port of URL-valued ones; the dotenv
-  values a restore needs to reach the services `services` brings back, and no other value
-  (`localValues`): a URL with a local host, credentials included, a bare `localhost:6379`, a port
-  number in a variable with "port" as a word of its name or equal to a host port of the project's
-  containers, and the name of a local database (`MONGODB_DB=shop`); Git settings
+  inherit, with the scheme, locality and port of URL-valued ones; the dotenv values a review keeps
+  (`dotenv-review.ts` in arena-service): the freeze keeps every one-line value in the local record,
+  and the upload sends them to the backend's utility model, which keeps local addresses, local
+  service credentials and plain settings and drops keys to other services and anything it is
+  unsure of. The review runs at upload because only this machine has the values: the job retries
+  while the backend is unreachable, and after a few minutes of backend failures uploads names only
+  (`dotenvReview.status` says which); Git settings
   from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
   containers and service programs already running (`services.ts`), asking only a Docker that is
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an

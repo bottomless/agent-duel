@@ -8,6 +8,7 @@ import { MigrationWorkers } from "./research-snapshot/migration-workers"
 import { HistoricalBackfill } from "./research-snapshot/historical-backfill"
 import { historicalInputsAdapter } from "./research-snapshot/historical-inputs"
 import { SnapshotCollector } from "./research-snapshot/collector"
+import { dotenvReviewer } from "./dotenv-review"
 import { SnapshotInputs } from "./research-snapshot/inputs"
 import { readSnapshotSettings } from "./research-snapshot/policy"
 import { SnapshotTransfer } from "./research-snapshot/transfer"
@@ -152,6 +153,7 @@ async function openLocalStore() {
       warn: (warning) => console.warn("[arena-research-snapshot] Job status", warning),
       historicalProgress: () => { historicalRevision++; historicalProgress.dispatchEvent(new Event("progress")) },
       recorded: async (turnID, side) => inputs?.flushSide(turnID, side),
+      reviewDotenv: dotenvReviewer(backend),
     })
     const wake = collector.wake.bind(collector)
     const settings = () => readSnapshotSettings(join(snapshotDirectory, "pilot.json"))

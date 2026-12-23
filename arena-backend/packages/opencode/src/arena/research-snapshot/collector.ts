@@ -66,6 +66,8 @@ export interface CollectorOptions {
    * packaged only after it, so the package never races the record's last write.
    */
   readonly recorded?: (turnID: string, side: "a" | "b") => Promise<void>
+  /** Decides which `.env` values the machine record uploads; without it none is. */
+  readonly reviewDotenv?: import("./environment").DotenvReview
   readonly now?: () => number
   readonly random?: () => number
 }
@@ -575,6 +577,8 @@ export class SnapshotCollector {
           limits,
           destination,
           engine,
+          review: this.options.reviewDotenv,
+          attempts: job.attempts,
         })
         const meta = {
           objectFormat: job.baseTree.length === 64 ? "sha256" : "sha1",

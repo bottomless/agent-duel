@@ -5,6 +5,7 @@ import { handleAssignmentsRequest } from "./assignments"
 import { handleComparisonRequest } from "./comparison"
 import type { MediaStore } from "./media-store"
 import { defaultMetadataRateLimit, handleMetadataRequest, type MetadataRateLimit } from "./metadata"
+import { handleDotenvReviewRequest } from "./dotenv-review"
 import { endpointLabelReader } from "./endpoint-label"
 import { endpointOutputReader } from "./endpoint-output"
 import { handleOpenRouterRequest } from "./openrouter"
@@ -76,6 +77,8 @@ export type ArenaService = {
   readonly openrouter: (request: Request) => Promise<Response>
   readonly comparison: (request: Request) => Promise<Response>
   readonly metadata: (request: Request) => Promise<Response>
+  /** Which `.env` values a research snapshot may keep (`dotenv-review.ts`). */
+  readonly dotenvReview: (request: Request) => Promise<Response>
   readonly websearch: (request: Request) => Promise<Response>
   /** Answers any of the routes above by path, or undefined when the path is not one of them. */
   readonly route: (request: Request) => Promise<Response | undefined>
@@ -119,18 +122,21 @@ export function createArenaService(options: ArenaServiceOptions): ArenaService {
   const openrouter = (request: Request) => handleOpenRouterRequest(request, context)
   const comparison = (request: Request) => handleComparisonRequest(request, context)
   const metadata = (request: Request) => handleMetadataRequest(request, context)
+  const dotenvReview = (request: Request) => handleDotenvReviewRequest(request, context)
   const websearch = (request: Request) => handleWebSearchRequest(request, context)
   return {
     assignments,
     openrouter,
     comparison,
     metadata,
+    dotenvReview,
     websearch,
     async route(request) {
       const path = new URL(request.url).pathname
       if (path === "/api/arena/assignments") return assignments(request)
       if (path === "/api/arena/comparison") return comparison(request)
       if (path === "/api/arena/metadata") return metadata(request)
+      if (path === "/api/arena/dotenv-review") return dotenvReview(request)
       if (path === "/api/arena/websearch") return websearch(request)
       if (path.startsWith("/api/openrouter/")) return openrouter(request)
       return undefined

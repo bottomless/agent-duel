@@ -34,6 +34,8 @@ const allowedRoutes = new Set([
   "/api/arena/metadata",
   // A contestant's or a chat's web search (arena-service `websearch.ts`).
   "/api/arena/websearch",
+  // Which .env values a research snapshot's machine record keeps (arena-service `dotenv-review.ts`).
+  "/api/arena/dotenv-review",
   "/api/research",
   "/api/research/snapshots",
   "/api/openrouter/api/v1/chat/completions",

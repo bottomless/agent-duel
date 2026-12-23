@@ -100,7 +100,8 @@ function prompt(input: Input) {
 type LimitDocument = {
   readonly _id: string
   readonly userId: string
-  readonly kind: MetadataKind
+  /** A metadata kind, or another utility route that counts in the same collection (`dotenv_review`). */
+  readonly kind: string
   readonly window: number
   readonly count: number
 }
@@ -114,7 +115,7 @@ function limits(db: ArenaDb): ArenaCollection<LimitDocument> {
  * limit. Each kind counts on its own, so branch names offered every time a dialog opens never use
  * up the commit messages.
  */
-async function admit(db: ArenaDb, userId: string, kind: MetadataKind, limit: MetadataRateLimit, now: Date) {
+export async function admit(db: ArenaDb, userId: string, kind: string, limit: MetadataRateLimit, now: Date) {
   const window = Math.floor(now.getTime() / limit.windowMs)
   const _id = createHash("sha256").update(`${userId.length}:${userId}|${kind}`).digest("hex")
   const counted = await limits(db).findOneAndUpdate(
@@ -129,7 +130,8 @@ async function admit(db: ArenaDb, userId: string, kind: MetadataKind, limit: Met
   return limit.max >= 1
 }
 
-function content(value: unknown) {
+/** A utility model's reply text, without reasoning tags or a code fence around it. */
+export function content(value: unknown) {
   if (!record(value) || !Array.isArray(value.choices) || !record(value.choices[0])) return undefined
   const message = value.choices[0].message
   if (!record(message) || typeof message.content !== "string") return undefined
