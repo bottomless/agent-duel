@@ -12,6 +12,11 @@ import type {
   SteerResult,
 } from "../../../agent-sdk-types.js";
 
+import {
+  isArenaAccountError,
+  runWithArenaAccountSession,
+} from "../../../../arena/account-session.js";
+
 import { toDiagnosticErrorMessage } from "../../diagnostic-utils.js";
 
 import {
@@ -277,7 +282,10 @@ export class SessionTurns {
       } catch {
         // A failed read keeps the cached baseline.
       }
-      const sent = await this.dispatch(input, { ...options, output: turn.output });
+      const dispatch = () => this.dispatch(input, { ...options, output: turn.output });
+      const sent = this.options.arena
+        ? await runWithArenaAccountSession("session.prompt", dispatch)
+        : await dispatch();
       if (this.turn !== turn) return;
       if (sent === "control" && !(await this.sessionActive())) {
         // Nothing runs for it, so no execution will ever end this turn.
@@ -289,7 +297,10 @@ export class SessionTurns {
       // Covers a fast execution whose terminal event preceded the admission response.
       this.requestReconciliation();
     } catch (error) {
-      if (this.turn === turn) this.fail(new Error(toDiagnosticErrorMessage(error)));
+      // The turn's error is all the app gets, and it knows an account refusal by its exact words
+      // (`useAccountRefusalCheck`).
+      const message = isArenaAccountError(error) ? error.message : toDiagnosticErrorMessage(error);
+      if (this.turn === turn) this.fail(new Error(message));
     } finally {
       accept();
     }

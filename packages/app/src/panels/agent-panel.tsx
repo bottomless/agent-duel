@@ -6,6 +6,7 @@ import {
   singleAgentRatingRequired,
   singleAgentTurnsByPrompt,
 } from "@/arena/single-agent";
+import { useAccountRefusalCheck } from "@/accounts/session-rejected";
 import { AgentPluginsBanner } from "@/agent-plugins/project-plugins";
 import {
   SingleAgentRatingDialog,
@@ -702,6 +703,7 @@ function AgentPanelBody({
   const agentState = useSessionStore(
     useShallow((state) => selectChatAgentState(state, serverId, agentId)),
   );
+  useAccountRefusalCheck(agentState.lastError);
   const [lookupState, setLookupState] = useState<AgentLookupState>({
     tag: "idle",
   });

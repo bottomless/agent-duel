@@ -1,3 +1,4 @@
+import { useEffect } from "react";
 import {
   ACCOUNT_SESSION_REJECTED_CODE,
   ACCOUNT_SESSION_REJECTED_MESSAGE,
@@ -74,6 +75,19 @@ export function noticeAccountSessionRejection(error: unknown): unknown {
 /** Asks the account gate to recheck the session with the control plane, in place. */
 export function requestAccountSessionCheck(): void {
   useAccountSessionStore.getState().requestCheck();
+}
+
+/**
+ * With Battle off, the send request answers before the engine asks for a model, so an account
+ * refusal reaches the app only as the chat's last error, in the daemon's fixed words. Asks for the
+ * same check as `noticeAccountSessionRejection`.
+ */
+export function useAccountRefusalCheck(lastError: string | null | undefined): void {
+  const refused =
+    lastError === ACCOUNT_TERMS_REQUIRED_MESSAGE || lastError === ACCOUNT_SESSION_REJECTED_MESSAGE;
+  useEffect(() => {
+    if (refused) requestAccountSessionCheck();
+  }, [refused]);
 }
 
 const FIRST_RECHECK_RETRY_MS = 2_000;

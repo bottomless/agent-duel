@@ -78,6 +78,38 @@ export const useFailedFirstSendNotice = create<FailedFirstSendNoticeState>((set,
 }));
 
 /**
+ * Follows the route while a first send waits for the terms, and says when to go back to its New
+ * chat and when to drop it because the user left. The terms screen restarts the navigator, which
+ * reports `/new` without a project and then `/` before the startup redirects settle. So once the
+ * terms are accepted, only leaving the New chat that holds the send counts as leaving.
+ */
+export function createFirstSendReturnTracker() {
+  let previous = { termsAccepted: false, onNewChat: false };
+  return (input: {
+    sendAgain: SendAgainAfterTerms | null;
+    /** The user accepted the terms after the refusal, in the same session. */
+    termsAccepted: boolean;
+    route: { pathname: string; serverId?: string | string[]; dir?: string | string[] };
+  }): "wait" | "return" | "drop" => {
+    const { sendAgain, termsAccepted, route } = input;
+    const atNewChat = route.pathname === "/new";
+    const atSend =
+      atNewChat &&
+      sendAgain !== null &&
+      route.serverId === sendAgain.serverId &&
+      route.dir === sendAgain.sourceDirectory;
+    const current = { termsAccepted, onNewChat: termsAccepted ? atSend : atNewChat };
+    const left =
+      previous.onNewChat && !current.onNewChat && previous.termsAccepted === termsAccepted;
+    previous = current;
+    if (left) return "drop";
+    if (!termsAccepted) return "wait";
+    if (!sendAgain) return "drop";
+    return atSend ? "wait" : "return";
+  };
+}
+
+/**
  * Whether New chat sends a first message the terms refused: only after the user accepted them,
  * in the project and on the host it came from, once the screen can send.
  */

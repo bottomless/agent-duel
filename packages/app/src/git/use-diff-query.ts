@@ -9,6 +9,7 @@ import {
   checkoutDiffComparisonError,
   deriveCheckoutDiffResult,
   type CheckoutDiffSnapshot,
+  normalizeCheckoutDiffCompare,
 } from "./diff-snapshot";
 export { deriveCheckoutDiffResult } from "./diff-snapshot";
 import type { ParsedDiffFile } from "@getpaseo/protocol/messages";
@@ -34,21 +35,6 @@ export type DiffHunk = ParsedDiffFile["hunks"][number];
 export type DiffLine = DiffHunk["lines"][number];
 export type HighlightToken = NonNullable<DiffLine["tokens"]>[number];
 
-function normalizeCheckoutDiffCompare(compare: {
-  mode: "uncommitted" | "base" | "all";
-  baseRef?: string;
-  ignoreWhitespace?: boolean;
-}): { mode: "uncommitted" | "base" | "all"; baseRef?: string; ignoreWhitespace?: boolean } {
-  const ignoreWhitespace = compare.ignoreWhitespace === true;
-  if (compare.mode === "uncommitted") {
-    return { mode: "uncommitted", ignoreWhitespace };
-  }
-  const trimmedBaseRef = compare.baseRef?.trim();
-  return trimmedBaseRef
-    ? { mode: compare.mode, baseRef: trimmedBaseRef, ignoreWhitespace }
-    : { mode: compare.mode, ignoreWhitespace };
-}
-
 export function useCheckoutDiffQuery({
   serverId,
   cwd,
@@ -68,8 +54,8 @@ export function useCheckoutDiffQuery({
   const queryEnabled = enabled && retainedPanelActive;
   const isConnected = useHostRuntimeIsConnected(serverId);
   const normalizedCompare = useMemo(
-    () => normalizeCheckoutDiffCompare({ mode, baseRef, ignoreWhitespace }),
-    [mode, baseRef, ignoreWhitespace],
+    () => normalizeCheckoutDiffCompare({ mode, baseRef, baseIsSnapshot, ignoreWhitespace }),
+    [mode, baseRef, baseIsSnapshot, ignoreWhitespace],
   );
   const compareMode = normalizedCompare.mode;
   const compareBaseRef = normalizedCompare.baseRef;
@@ -102,12 +88,7 @@ export function useCheckoutDiffQuery({
       serverId,
       subscriptionId,
       cwd,
-      compare: {
-        mode: compareMode,
-        ...(compareBaseRef ? { baseRef: compareBaseRef } : {}),
-        ...(compareMode !== "uncommitted" && baseIsSnapshot ? { baseIsSnapshot: true } : {}),
-        ignoreWhitespace: compareIgnoreWhitespace,
-      },
+      compare: normalizedCompare,
     }),
   });
 
