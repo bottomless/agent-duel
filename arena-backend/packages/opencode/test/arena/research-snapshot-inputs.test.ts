@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto"
 import { chmod, cp, lstat, mkdir, readFile, realpath, symlink, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { gunzipSync, zstdDecompressSync } from "node:zlib"
-import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, localValue, localValues, redactGitText } from "../../src/arena/research-snapshot/environment"
+import { captureEnvironment, connection, environmentSource, exportEnvironment, gitSettings, redactGitText } from "../../src/arena/research-snapshot/environment"
 import { checkoutOf } from "../../src/arena/research-snapshot/services"
 import { ProjectFrameCache } from "../../src/arena/research-snapshot/project-frame-cache"
 import {
@@ -335,20 +335,27 @@ describe("staged inputs", () => {
         { variable: "DATABASE_URL", scheme: "postgres", local: true, port: 5433 },
         { variable: "REMOTE", scheme: "https", local: false },
       ],
-      // A value that points at this machine is kept whole, so a restore reaches the same service.
-      local: { DATABASE_URL: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable" },
+      // Every value read on one line, as written.
+      // The multi-line TOKEN is named but not read.
+      values: {
+        API_URL: "secret-url",
+        DATABASE_URL: "postgres://secret-user:secret-pass@localhost:5433/secret-db?sslmode=disable",
+        REMOTE: "https://secret-host.example.com/secret-path",
+      },
     }
-    expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"] }])
+    expect(environment.envFiles).toEqual([dotenv, { path: "node_modules/pkg/.ENV.local", variables: ["INNER"], values: { INNER: "secret-inner" } }])
+    // The multi-line value is not read, so no part of it is uploaded.
+    const text = gunzipSync(await readFile(machine.path)).toString()
+    expect(text).not.toMatch(/not_a_key/)
     expect(environment.locale.timeZone).toBe(Intl.DateTimeFormat().resolvedOptions().timeZone)
     expect(environment.shell.variables).toContain("PATH")
     expect(environment.services).toBeDefined()
     expect(environment.os.platform).toBe(process.platform)
     expect(environment.processor.logicalCores).toBeGreaterThan(0)
     expect(environment.tools.git).toMatch(/^\d+\.\d+/)
-    // Nothing else leaves: not the token, the remote URL, or a value in another file.
-    const withoutLocal = JSON.stringify({ ...environment, envFiles: environment.envFiles.map(({ local: _local, ...file }: { local?: unknown }) => file) })
-    expect(withoutLocal).not.toContain("secret-")
-    // A path the control plane denies loses even its dotenv names.
+    // The values travel only under envFiles: no other part of the record holds one.
+    expect(JSON.stringify({ ...environment, envFiles: [] })).not.toContain("secret-")
+    // A path the control plane denies loses its dotenv names and values.
     const denied = await exportEnvironment({
       source: environmentSource(directory, "turn-1"),
       baseTree: "0".repeat(40),
@@ -800,31 +807,7 @@ describe("machine record", () => {
     }
   })
 
-  test("keeps a dotenv value only when it points at this machine", () => {
-    // Any service, not one kind: a database, a cache, an HTTP API, a bare host and port.
-    expect(localValue("MONGODB_URI", "mongodb://127.0.0.1:27117/grocerify")).toBe("mongodb://127.0.0.1:27117/grocerify")
-    expect(localValue("REDIS_URL", " redis://localhost:6379 ")).toBe("redis://localhost:6379")
-    expect(localValue("API_URL", "http://host.docker.internal:4000/v1")).toBe("http://host.docker.internal:4000/v1")
-    expect(localValue("DB_HOST", "localhost")).toBe("localhost")
-    expect(localValue("DB_ADDR", "127.0.0.1:5432")).toBe("127.0.0.1:5432")
-    // A port number, when the name says it is one.
-    expect(localValue("MONGO_PORT", "27170")).toBe("27170")
-    expect(localValue("PORT", "3000")).toBe("3000")
-    expect(localValue("PORT_HTTP", "8080")).toBe("8080")
-    expect(localValue("mongoPort", "27017")).toBe("27017")
-    expect(localValue("SUPPORT_PIN", "4321")).toBeUndefined()
-    expect(localValue("REPORT_ID", "1234")).toBeUndefined()
-    expect(localValue("MONGO_PORT", "70000")).toBeUndefined()
-    expect(localValue("MONGO_PORT", "secret-27170")).toBeUndefined()
-    // Anything else stays on the machine.
-    expect(localValue("OPENROUTER_API_KEY", "sk-or-v1-secret")).toBeUndefined()
-    expect(localValue("DATABASE_URL", "postgres://user:pass@db.example.com:5432/app")).toBeUndefined()
-    expect(localValue("CALLBACK", "https://localhost.evil.example.com/")).toBeUndefined()
-    expect(localValue("TIMEOUT", "3000")).toBeUndefined()
-    expect(localValue("EMPTY", "")).toBeUndefined()
-  })
-
-  test("keeps a URL only when every host it can reach is this machine", () => {
+  test("calls a URL local only when every host it can reach is this machine", () => {
     const local = [
       "mongodb://user:dummy@127.0.0.1:27017,localhost:27018/app?replicaSet=rs0&retryWrites=true",
       "postgres://user:dummy@[::1]:5432/app?sslmode=disable&host=/var/run/postgresql",
@@ -832,7 +815,7 @@ describe("machine record", () => {
       "mysql://user:dummy@localhost:3306/app?serverVersion=8.0.32&charset=utf8mb4",
       "http://localhost:3000/api/v1?debug=1",
     ]
-    for (const value of local) expect(localValue("DATABASE_URL", value)).toBe(value)
+    for (const value of local) expect([value, connection("DATABASE_URL", value)?.local]).toEqual([value, true])
     const other = [
       // A remote host anywhere in the list, with or without ports and credentials.
       "mongodb://user:dummy@localhost:27017,db.example.com:27017/app",
@@ -857,32 +840,9 @@ describe("machine record", () => {
       "mongodb://user:dummy@localhost:port/app",
       "postgres://localhost/app?host=%zz",
     ]
-    for (const value of other) expect([value, localValue("DATABASE_URL", value)]).toEqual([value, undefined])
-    // The record itself: no part of the value, and the connection is not called local.
+    for (const value of other) expect([value, connection("DATABASE_URL", value)?.local ?? false]).toEqual([value, false])
     const uri = other[0]!
-    expect(localValues(new Map([["MONGODB_URI", uri], ["MONGODB_DB", "app"]]))).toBeUndefined()
     expect(connection("MONGODB_URI", uri)).toEqual({ variable: "MONGODB_URI", scheme: "mongodb", local: false, port: 27017 })
-  })
-
-  test("keeps the port and database name of a local service, and no other plain value", () => {
-    const kept = (values: Record<string, string>, ports: number[] = []) =>
-      localValues(new Map(Object.entries(values)), new Set(ports))
-    const uri = "mongodb://127.0.0.1:27057/grocerify"
-    expect(kept({ MONGODB_URI: uri, MONGODB_DB: "grocerify", API_KEY: "sk-1", NAME: "grocerify" })).toEqual({
-      MONGODB_DB: "grocerify",
-      MONGODB_URI: uri,
-    })
-    // The name is kept when the URL lacks it, and beside a bare host.
-    expect(kept({ URI: "mongodb://localhost:27017", MONGODB_DB: "shop" })).toEqual({ MONGODB_DB: "shop", URI: "mongodb://localhost:27017" })
-    expect(kept({ DB_HOST: "localhost", DB_NAME: "shop", DB_USER: "me", DB_PASSWORD: "secret" })).toEqual({ DB_HOST: "localhost", DB_NAME: "shop" })
-    // Nothing local, or a remote database in the same file: the name could be the remote one's.
-    expect(kept({ MONGODB_DB: "shop" })).toBeUndefined()
-    const remote = "postgres://db.example.com/crm"
-    expect(kept({ LOCAL: "redis://localhost:6379", REMOTE: remote, PG_DATABASE: "crm" })).toEqual({ LOCAL: "redis://localhost:6379" })
-    expect(kept({ LOCAL: uri, REMOTE: remote, MONGODB_DB: "grocerify", PG_DATABASE: "crm" })).toEqual({ LOCAL: uri, MONGODB_DB: "grocerify" })
-    // A number is kept under any name when one of the project's containers listens on it.
-    expect(kept({ MONGO: "27057", TIMEOUT: "3000", DB_PASSWORD: "27057" }, [27057])).toEqual({ MONGO: "27057" })
-    expect(kept({ URI: "redis://localhost", APP_DB: "not a name!" })).toEqual({ URI: "redis://localhost" })
   })
 
   test("keeps Git setting values without the passwords, tokens and home folder in them", () => {
