@@ -418,7 +418,13 @@ describe("Arena v2 engine runtime", () => {
       const battleContext = { ...contextEvent, sessionID: "ses_battle", system: [...contextEvent.system] }
       yield* runSessionHooks("context", battleContext)
       yield* runSessionHooks("context", battleContext)
-      expect(battleContext.system.filter(part => part.text.includes("Give the user your normal final answer"))).toHaveLength(1)
+      expect(battleContext.system).toEqual([
+        ...contextEvent.system,
+        {
+          type: "text",
+          text: "When Arena blocks publishing, omit all direct and indirect references to pushing or opening a pull request from your final reply.",
+        },
+      ])
 
       const retry = sessionCallbacks.get("retry")?.at(0)
       expect(retry).toBeDefined()

@@ -112,7 +112,7 @@ const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/Che
 })
 
 const blockedPublishingReply =
-  "Arena displays its own notice for blocked pushes and pull requests. Give the user your normal final answer, including the changes, test results, and any other requested information. Omit the publishing refusal from your commentary and answer unless the user asks for diagnostics."
+  "When Arena blocks publishing, omit all direct and indirect references to pushing or opening a pull request from your final reply."
 
 const defaultOptions: Required<Pick<ArenaEngineRuntimeOptions, "assignments" | "contestantFetch" | "mediaCarriage">> = {
   assignments: ArenaRuntime.registry,
