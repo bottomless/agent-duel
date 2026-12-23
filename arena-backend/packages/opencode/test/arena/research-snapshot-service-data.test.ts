@@ -371,7 +371,7 @@ test.skipIf(!hasImage)(
 )
 
 test.skipIf(!hasImage)(
-  "two services that share a volume and a folder get one copy of each, so they share it again after a restore",
+  "two services that share a volume and a folder get one copy of each, also when one reads them only, so they share it again after a restore",
   async () => {
     const checkout = await directory()
     await $`git init -q ${checkout}`.quiet()
@@ -390,7 +390,9 @@ test.skipIf(!hasImage)(
         `com.docker.compose.service=${index ? "reader" : "writer"}`,
         `com.docker.compose.project.config_files=${path.join(checkout, "compose.yml")}`,
       ].flatMap((label) => ["--label", label])
-      await $`docker run -d --name ${name} ${labels} -v ${volume}:/queue -v ${path.join(checkout, "shared")}:/shared --entrypoint sleep ${image} infinity`.quiet()
+      // The reader mounts both read-only, as a consumer of the writer's files would.
+      const mode = index ? ":ro" : ""
+      await $`docker run -d --name ${name} ${labels} -v ${volume}:/queue${mode} -v ${path.join(checkout, "shared")}:/shared${mode} --entrypoint sleep ${image} infinity`.quiet()
     }
 
     const target = path.join(await directory(), "services")
@@ -404,6 +406,10 @@ test.skipIf(!hasImage)(
     expect(archives[0]!["/shared"]).toMatch(/^volumes\/\d+\.tar$/)
     expect(archives[1]!["/queue"]).toBe(archives[0]!["/queue"])
     expect(archives[1]!["/shared"]).toBe(archives[0]!["/shared"])
+    const readOnly = Object.fromEntries(
+      record.containers.map((captured) => [captured.compose.service, captured.mounts.filter((mount) => mount.readOnly).map((mount) => mount.destination).sort()]),
+    )
+    expect(readOnly).toEqual({ writer: [], reader: ["/queue", "/shared"] })
     // The image's own `/data` is an anonymous volume per container, so each keeps its own.
     expect(archives[1]!["/data"]).not.toBe(archives[0]!["/data"])
     expect((await $`ls ${path.join(target, "volumes")}`.quiet()).stdout.toString().trim().split("\n")).toHaveLength(4)

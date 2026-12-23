@@ -128,10 +128,13 @@ for the base and is skipped with it, and a control plane that does not name its 
   the project's compose file started, or a contestant's worktree started in an earlier turn
   (`service-data.ts`). It is taken in the same gated step, on side A, and side B waits for it too:
   both sides reach the same services, so neither may write to a database before its starting state
-  is copied. The containers are paused only while each writable volume
-  and each Git-ignored writable bind mount inside the project is copied into a fresh Docker volume,
-  then resume. A volume or folder several containers mount is copied once, and every one of them
-  names that copy, so services that shared a file share it again after a restore; the copies leave Docker in the background. A container the person had paused stays
+  is copied. The containers are paused only while each volume and each Git-ignored bind mount
+  inside the project is copied into a fresh Docker volume, then resume. A read-only one is copied
+  too, and recorded as read-only: it can be the volume another service writes, or data that lives
+  only in Docker. One the rules leave out is not named, since a read-only mount of a config file or
+  `/etc/localtime` holds nothing a container changed. A volume or folder several containers mount
+  is copied once, and every one of them names that copy, so services that shared a file share it
+  again after a restore, a reader still read-only; the copies leave Docker in the background. A container the person had paused stays
   paused. Each pause is noted in `research-snapshots/paused-services` before it is sent, and the
   next copy or engine start resumes whatever a crash left there. The copy runs in a container of the
   service's own image with no network, so nothing is pulled. Dependency mounts such as
