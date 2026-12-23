@@ -4418,11 +4418,15 @@ export async function pushCurrentBranch(cwd: string, forgeService?: ForgeService
   if (forgeService && !(await branchHasAnyTrackingConfig(cwd, currentBranch))) {
     const forgeTarget = await getCurrentBranchForgePrPushTarget(cwd, currentBranch, forgeService);
     if (forgeTarget) {
+      // The lookup takes long enough for the checkout to change branches underneath it, so
+      // name the branch it was for: HEAD could be another branch's commits by now.
+      const branchRef = `refs/heads/${currentBranch}`;
+      const { stdout } = await runGitCommand(["rev-parse", "--verify", branchRef], { cwd });
       await runGitCommand(
-        ["push", forgeTarget.remoteUrl, `HEAD:refs/heads/${forgeTarget.headRef}`],
+        ["push", forgeTarget.remoteUrl, `${branchRef}:refs/heads/${forgeTarget.headRef}`],
         { cwd, timeout: 120_000 },
       );
-      await configurePushedForgeTargetTracking(cwd, currentBranch, forgeTarget);
+      await configurePushedForgeTargetTracking(cwd, currentBranch, forgeTarget, stdout.trim());
       forgeService.invalidate({ cwd });
       return;
     }
@@ -4450,16 +4454,24 @@ async function getCurrentBranchForgePrPushTarget(
   currentBranch: string,
   forgeService: ForgeService,
 ): Promise<{ remoteName: string; remoteUrl: string; headRef: string } | null> {
+  // Only a GitHub origin can be compared with the pull request's repository, so on any other
+  // forge the lookup could never change where Push goes, only block it by failing.
+  const originUrl = await getOriginRemotePushUrl(cwd);
+  const originIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
+  if (!originIdentity) {
+    return null;
+  }
+
   let status: CurrentPullRequestStatus | null;
   try {
     const lookupTarget = await resolvePullRequestStatusLookupTarget(cwd, currentBranch);
     status = await forgeService.getCurrentPullRequestStatus({ cwd, ...lookupTarget });
   } catch (error) {
-    // A missing CLI or a signed-out forge means Push can't look up a pull request at all —
-    // fall through to the ordinary origin push rather than fail outright. Anything else (a
-    // network error, an unexpected API failure) is a real problem: surface it instead of
-    // silently pushing to the wrong place and reporting success.
-    if (isForgeAuthError(error)) {
+    // A missing CLI, a signed-out forge, or an account that can't see the repository means
+    // there is no pull request to find: fall through to the ordinary origin push. Anything
+    // else (a network error, an unexpected API failure) is a real problem: surface it instead
+    // of silently pushing to the wrong place and reporting success.
+    if (isForgeAuthError(error) || isUnresolvedGitHubObjectError(error)) {
       return null;
     }
     throw error;
@@ -4475,14 +4487,17 @@ async function getCurrentBranchForgePrPushTarget(
       number: status.number,
     });
   } catch (error) {
-    if (isForgeAuthError(error)) {
+    if (isForgeAuthError(error) || isUnresolvedGitHubObjectError(error)) {
       return null;
     }
     throw error;
   }
+  // Without an "upstream" remote, gh resolves the number against the fork, where it can belong
+  // to an unrelated pull request.
+  if (checkoutTarget.headRefName !== status.headRefName) {
+    return null;
+  }
 
-  const originUrl = await getOriginRemotePushUrl(cwd);
-  const originIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
   const headIdentity =
     (checkoutTarget.headRepositoryUrl &&
       parseGitHubRepoFromRemote(checkoutTarget.headRepositoryUrl)) ||
@@ -4514,6 +4529,7 @@ async function configurePushedForgeTargetTracking(
   cwd: string,
   currentBranch: string,
   target: { remoteName: string; remoteUrl: string; headRef: string },
+  pushedCommit: string,
 ): Promise<void> {
   await runGitCommand(["config", `remote.${target.remoteName}.url`, target.remoteUrl], { cwd });
   await runGitCommand(
@@ -4534,7 +4550,12 @@ async function configurePushedForgeTargetTracking(
     ],
     { cwd },
   );
-  const updated = await updateRemoteTrackingRef(cwd, target.remoteName, target.headRef);
+  const updated = await updateRemoteTrackingRef(
+    cwd,
+    target.remoteName,
+    target.headRef,
+    pushedCommit,
+  );
   if (!updated) {
     return;
   }
@@ -4564,25 +4585,16 @@ export function isForeignRepositoryOwner(
 }
 
 /**
- * Covers `ssh://` as well as scp-like syntax (`user@host:path`), which isn't only
- * `git@github.com:...` — an SSH certificate-authenticated GitHub org uses a per-org
- * username instead, such as `org-12345@github.com:owner/repo.git`.
- */
-function isSshRemoteUrl(url: string): boolean {
-  return url.startsWith("ssh://") || /^[^@\s/]+@[^:/\s]+:/.test(url);
-}
-
-/**
- * Pushing a cross-repository branch picks whichever of the head repo's ssh/https URLs
- * matches the protocol "origin" itself uses — not simply "prefer ssh" — or an SSH-only push
- * fails for an HTTPS-only setup (and the reverse).
+ * Pushing a cross-repository branch over ssh fails for an HTTPS-only setup, so an http(s)
+ * origin gets the https URL. Everything else gets ssh: its addresses have too many shapes to
+ * recognize, including org-12345@github.com and a bare host alias such as github-work:o/r.
  */
 export function pickPushUrlMatchingProtocol(
   originUrl: string | null,
   sshUrl: string | null,
   httpsUrl: string | null,
 ): string | null {
-  if (originUrl && !isSshRemoteUrl(originUrl)) {
+  if (originUrl && /^https?:\/\//i.test(originUrl)) {
     return httpsUrl || sshUrl || null;
   }
   return sshUrl || httpsUrl || null;
@@ -4649,6 +4661,7 @@ async function updateRemoteTrackingRef(
   cwd: string,
   remoteName: string,
   headRef: string,
+  commit = "HEAD",
 ): Promise<boolean> {
   const trackingRef = `refs/remotes/${remoteName}/${headRef}`;
   const checkRef = await runGitCommand(["check-ref-format", trackingRef], {
@@ -4658,7 +4671,7 @@ async function updateRemoteTrackingRef(
   if (checkRef.exitCode !== 0) {
     return false;
   }
-  await runGitCommand(["update-ref", trackingRef, "HEAD"], { cwd, timeout: 120_000 });
+  await runGitCommand(["update-ref", trackingRef, commit], { cwd, timeout: 120_000 });
   return true;
 }
 
@@ -4734,6 +4747,14 @@ function buildPullRequestStatusResult(
 /** True for the CLI-missing / authentication errors of any supported forge. */
 export function isForgeAuthError(error: unknown): boolean {
   return error instanceof ForgeCliMissingError || error instanceof ForgeAuthenticationError;
+}
+
+/** GitHub answers this both for a missing object and for one the account can't see. */
+function isUnresolvedGitHubObjectError(error: unknown): boolean {
+  return (
+    error instanceof ForgeCommandError &&
+    /could not resolve to a (repository|pullrequest)\b/i.test(error.stderr)
+  );
 }
 
 /**

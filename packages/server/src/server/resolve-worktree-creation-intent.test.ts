@@ -289,6 +289,24 @@ describe("resolveWorktreeCreationIntent", () => {
     });
   });
 
+  test("pushes a fork PR over ssh when origin is an SSH host alias without a username", async () => {
+    const deps = createResolverHarness();
+    deps.getOriginRemoteUrl = async () => "github-work:getpaseo/paseo.git";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 526,
+      baseRefName: "main",
+      headRefName: "main",
+      headOwnerLogin: "therainisme",
+      headRepositorySshUrl: "git@github.com:therainisme/paseo.git",
+      headRepositoryUrl: "https://github.com/therainisme/paseo",
+      isCrossRepository: true,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 526 }, repoRoot, deps),
+    ).resolves.toMatchObject({ pushRemoteUrl: "git@github.com:therainisme/paseo.git" });
+  });
+
   test("does not track origin for a same-repo head with no origin branch", async () => {
     const deps = createResolverHarness();
     deps.forgeService.getPullRequestCheckoutTarget = async () => ({

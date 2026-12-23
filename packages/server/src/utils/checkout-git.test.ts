@@ -53,7 +53,11 @@ import {
 } from "./checkout-git.js";
 import { startGitCommandMetrics, stopGitCommandMetrics } from "./run-git-command.js";
 import { createForgeResolver } from "../services/forge-resolver.js";
-import { GitHubCommandError, GitHubCliMissingError } from "../services/github-service.js";
+import {
+  createGitHubService,
+  GitHubCommandError,
+  GitHubCliMissingError,
+} from "../services/github-service.js";
 import type { CurrentPullRequestStatus, ForgeService } from "../services/forge-service.js";
 import {
   TeaAuthenticationError,
@@ -239,6 +243,35 @@ function setupRemoteTrackingMain(
   execFileSync("git", ["config", "user.email", "test@test.com"], { cwd: cloneDir });
   execFileSync("git", ["config", "user.name", "Test"], { cwd: cloneDir });
   return { remoteDir, cloneDir };
+}
+
+const FORK_ORIGIN_URL = "https://github.com/AadiSharma49/agent-duel.git";
+const MAIN_REPO_URL = "https://github.com/bottomless/agent-duel.git";
+
+/** An untracked branch in a clone whose GitHub URLs git redirects to local bare repos. */
+function setupUntrackedBranch(
+  repoDir: string,
+  tempDir: string,
+  originUrl = FORK_ORIGIN_URL,
+): { originDir: string; mainRepoDir: string; branchTip: string } {
+  const originDir = join(tempDir, "origin.git");
+  const mainRepoDir = join(tempDir, "main-repo.git");
+  execFileSync("git", ["init", "--bare", "-b", "main", originDir]);
+  execFileSync("git", ["init", "--bare", "-b", "main", mainRepoDir]);
+  execFileSync("git", ["remote", "add", "origin", originUrl], { cwd: repoDir });
+  execFileSync("git", ["config", `url.${originDir}.insteadOf`, originUrl], { cwd: repoDir });
+  execFileSync("git", ["config", `url.${mainRepoDir}.insteadOf`, MAIN_REPO_URL], { cwd: repoDir });
+  execFileSync("git", ["checkout", "-b", "untracked-branch"], { cwd: repoDir });
+  commitFile(repoDir, "work.txt", "work\n", "work");
+  return { originDir, mainRepoDir, branchTip: readRef(repoDir, "HEAD") ?? "" };
+}
+
+function readRef(cwd: string, ref: string): string | null {
+  const result = spawnSync("git", ["rev-parse", "--verify", "--quiet", ref], {
+    cwd,
+    encoding: "utf8",
+  });
+  return result.status === 0 ? result.stdout.trim() : null;
 }
 
 function commitFile(cwd: string, path: string, content: string, message: string): void {
@@ -2675,14 +2708,7 @@ const x = 1;
   }, 20_000);
 
   it("falls back to origin without erroring when the forge CLI is missing", async () => {
-    execFileSync("git", ["checkout", "-b", "untracked-branch"], { cwd: repoDir });
-    const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
-    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
-    writeFileSync(join(repoDir, "work.txt"), "work\n");
-    execFileSync("git", ["add", "work.txt"], { cwd: repoDir });
-    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "work"], { cwd: repoDir });
-
+    const { originDir, branchTip } = setupUntrackedBranch(repoDir, tempDir);
     const forgeService: ForgeService = {
       ...createGitHubServiceForStatus(null),
       getCurrentPullRequestStatus: async () => {
@@ -2692,18 +2718,11 @@ const x = 1;
 
     await pushCurrentBranch(repoDir, forgeService);
 
-    execFileSync("git", ["--git-dir", remoteDir, "rev-parse", "refs/heads/untracked-branch"]);
-  });
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBe(branchTip);
+  }, 20_000);
 
   it("surfaces an unexpected forge lookup failure instead of silently pushing to origin", async () => {
-    execFileSync("git", ["checkout", "-b", "untracked-branch"], { cwd: repoDir });
-    const remoteDir = join(tempDir, "remote.git");
-    execFileSync("git", ["init", "--bare", "-b", "main", remoteDir]);
-    execFileSync("git", ["remote", "add", "origin", remoteDir], { cwd: repoDir });
-    writeFileSync(join(repoDir, "work.txt"), "work\n");
-    execFileSync("git", ["add", "work.txt"], { cwd: repoDir });
-    execFileSync("git", ["-c", "commit.gpgsign=false", "commit", "-m", "work"], { cwd: repoDir });
-
+    const { originDir } = setupUntrackedBranch(repoDir, tempDir);
     const forgeService: ForgeService = {
       ...createGitHubServiceForStatus(null),
       getCurrentPullRequestStatus: async () => {
@@ -2713,13 +2732,121 @@ const x = 1;
 
     await expect(pushCurrentBranch(repoDir, forgeService)).rejects.toThrow("network unavailable");
 
-    const pushed = spawnSync(
-      "git",
-      ["--git-dir", remoteDir, "show-ref", "--verify", "--quiet", "refs/heads/untracked-branch"],
-      { encoding: "utf8" },
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBeNull();
+  }, 20_000);
+
+  it("pushes to origin when the signed-in gh account can't see the repository", async () => {
+    const { originDir, branchTip } = setupUntrackedBranch(repoDir, tempDir);
+    const forgeService = createGitHubService({
+      resolveGhPath: async () => "gh",
+      runner: async (args, { cwd }) => {
+        throw new GitHubCommandError({
+          args,
+          cwd,
+          exitCode: 1,
+          stderr:
+            "GraphQL: Could not resolve to a Repository with the name 'AadiSharma49/agent-duel'. (repository)",
+        });
+      },
+    });
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBe(branchTip);
+  }, 20_000);
+
+  it("pushes to a GitLab origin without looking up a merge request", async () => {
+    const { originDir, branchTip } = setupUntrackedBranch(
+      repoDir,
+      tempDir,
+      "https://gitlab.com/acme/app.git",
     );
-    expect(pushed.status).toBe(1);
-  });
+    let lookups = 0;
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(null),
+      getCurrentPullRequestStatus: async () => {
+        lookups += 1;
+        throw new Error("GitLab unavailable");
+      },
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    expect(lookups).toBe(0);
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBe(branchTip);
+  }, 20_000);
+
+  it("pushes to origin when the pull request number doesn't exist in the fork", async () => {
+    const { originDir, branchTip } = setupUntrackedBranch(repoDir, tempDir);
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(
+        createPullRequestStatus({ number: 532, headRefName: "untracked-branch" }),
+      ),
+      getPullRequestCheckoutTarget: async ({ cwd }) => {
+        throw new GitHubCommandError({
+          args: ["api", "graphql"],
+          cwd,
+          exitCode: 1,
+          stderr: "gh: Could not resolve to a PullRequest with the number of 532.",
+        });
+      },
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBe(branchTip);
+  }, 20_000);
+
+  it("pushes to origin when the number belongs to an unrelated pull request in the fork", async () => {
+    const { originDir, mainRepoDir, branchTip } = setupUntrackedBranch(repoDir, tempDir);
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(
+        createPullRequestStatus({ number: 5, headRefName: "untracked-branch" }),
+      ),
+      getPullRequestCheckoutTarget: async ({ number }) => ({
+        number,
+        baseRefName: "main",
+        headRefName: "someone-elses-branch",
+        headOwnerLogin: "bottomless",
+        headRepositorySshUrl: null,
+        headRepositoryUrl: MAIN_REPO_URL,
+        isCrossRepository: true,
+      }),
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    expect(readRef(originDir, "refs/heads/untracked-branch")).toBe(branchTip);
+    expect(readRef(mainRepoDir, "refs/heads/someone-elses-branch")).toBeNull();
+  }, 20_000);
+
+  it("pushes the branch the lookup was for when the checkout changes during it", async () => {
+    const { mainRepoDir, branchTip } = setupUntrackedBranch(repoDir, tempDir);
+    const forgeService: ForgeService = {
+      ...createGitHubServiceForStatus(
+        createPullRequestStatus({ number: 528, headRefName: "untracked-branch" }),
+      ),
+      getPullRequestCheckoutTarget: async ({ number }) => {
+        execFileSync("git", ["checkout", "-b", "other-branch"], { cwd: repoDir });
+        commitFile(repoDir, "other.txt", "other\n", "other");
+        return {
+          number,
+          baseRefName: "main",
+          headRefName: "untracked-branch",
+          headOwnerLogin: "bottomless",
+          headRepositorySshUrl: null,
+          headRepositoryUrl: MAIN_REPO_URL,
+          isCrossRepository: false,
+        };
+      },
+    };
+
+    await pushCurrentBranch(repoDir, forgeService);
+
+    expect(readRef(repoDir, "HEAD")).not.toBe(branchTip);
+    expect(readRef(mainRepoDir, "refs/heads/untracked-branch")).toBe(branchTip);
+    expect(readRef(repoDir, "untracked-branch@{upstream}")).toBe(branchTip);
+  }, 20_000);
 
   it("lists merged local and remote branch suggestions with provenance", async () => {
     const remoteDir = join(tempDir, "remote.git");
@@ -4392,6 +4519,12 @@ const x = 1;
           sshUrl,
           httpsUrl,
         ),
+      ).toBe(sshUrl);
+    });
+
+    it("picks ssh when origin uses an SSH host alias without a username", () => {
+      expect(
+        pickPushUrlMatchingProtocol("github-work:AadiSharma49/agent-duel.git", sshUrl, httpsUrl),
       ).toBe(sshUrl);
     });
 
