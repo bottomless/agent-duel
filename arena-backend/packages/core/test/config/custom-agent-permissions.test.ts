@@ -4,6 +4,7 @@ import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
 import { Config } from "@opencode/core/config"
 import { ConfigAgentPlugin } from "@opencode/core/config/plugin/agent"
+import { Flag } from "@opencode/core/flag"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Permission } from "@opencode/core/permission"
 import { AgentPlugin } from "@opencode/core/plugin/agent"
@@ -14,7 +15,11 @@ import { LayerNode } from "@opencode/util/effect/layer-node"
 import { testEffect } from "../lib/effect"
 import { agentHost, host } from "../plugin/host"
 
-const it = testEffect(AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node])))
+const it = testEffect(
+  AppNodeBuilder.build(LayerNode.group([Agent.node, Bus.node, FSUtil.node, Global.node, Flag.node]), [
+    Flag.node.replace(Flag.testLayer()),
+  ]),
+)
 
 it.live("config-only agents ask outside the project and keep their configured rules", () =>
   Effect.gen(function* () {

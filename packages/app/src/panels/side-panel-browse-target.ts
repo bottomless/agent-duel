@@ -17,6 +17,8 @@ export interface SidePanelBrowseTarget {
   readOnly: boolean;
   /** The commit changes are measured from, when the checkout's base branch is the wrong one. */
   comparisonBase: string | undefined;
+  /** The base is a snapshot commit off the checkout's history (`ArenaExplorerTarget`). */
+  comparisonBaseIsSnapshot: boolean;
 }
 
 /**
@@ -76,8 +78,16 @@ export function useSidePanelBrowseTarget({
             onOpenFile: undefined,
             readOnly: true,
             comparisonBase: selected.baseCommit,
+            comparisonBaseIsSnapshot: selected.baseIsSnapshot,
           }
-        : { workspaceId, workspaceRoot, onOpenFile, readOnly: false, comparisonBase: undefined },
+        : {
+            workspaceId,
+            workspaceRoot,
+            onOpenFile,
+            readOnly: false,
+            comparisonBase: undefined,
+            comparisonBaseIsSnapshot: false,
+          },
     [onOpenFile, selected, workspaceId, workspaceRoot],
   );
   return { branchTargets, pane };

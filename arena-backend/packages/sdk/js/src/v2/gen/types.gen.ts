@@ -7793,26 +7793,27 @@ export type ArenaSessionResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -7856,6 +7857,8 @@ export type ArenaSessionResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -7916,26 +7919,27 @@ export type ArenaSessionResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -8026,20 +8030,21 @@ export type ArenaSessionResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -8210,26 +8215,27 @@ export type ArenaSingleAgentVoteResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -8273,6 +8279,8 @@ export type ArenaSingleAgentVoteResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -8333,26 +8341,27 @@ export type ArenaSingleAgentVoteResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -8443,20 +8452,21 @@ export type ArenaSingleAgentVoteResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -8623,26 +8633,27 @@ export type ArenaSessionArchiveResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -8686,6 +8697,8 @@ export type ArenaSessionArchiveResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -8746,26 +8759,27 @@ export type ArenaSessionArchiveResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -8856,20 +8870,21 @@ export type ArenaSessionArchiveResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -9036,26 +9051,27 @@ export type ArenaSnapshotResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -9099,6 +9115,8 @@ export type ArenaSnapshotResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -9159,26 +9177,27 @@ export type ArenaSnapshotResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -9269,20 +9288,21 @@ export type ArenaSnapshotResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -9449,26 +9469,27 @@ export type ArenaTurnResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -9512,6 +9533,8 @@ export type ArenaTurnResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -9572,26 +9595,27 @@ export type ArenaTurnResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -9682,20 +9706,21 @@ export type ArenaTurnResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -9972,26 +9997,27 @@ export type ArenaTurnInspectResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -10035,6 +10061,8 @@ export type ArenaTurnInspectResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -10095,26 +10123,27 @@ export type ArenaTurnInspectResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -10205,20 +10234,21 @@ export type ArenaTurnInspectResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -10500,26 +10530,27 @@ export type ArenaRunPermissionReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -10563,6 +10594,8 @@ export type ArenaRunPermissionReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -10623,26 +10656,27 @@ export type ArenaRunPermissionReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -10733,20 +10767,21 @@ export type ArenaRunPermissionReplyResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -10913,26 +10948,27 @@ export type ArenaRunQuestionReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -10976,6 +11012,8 @@ export type ArenaRunQuestionReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11036,26 +11074,27 @@ export type ArenaRunQuestionReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -11146,20 +11185,21 @@ export type ArenaRunQuestionReplyResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -11326,26 +11366,27 @@ export type ArenaRunQuestionRejectResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -11389,6 +11430,8 @@ export type ArenaRunQuestionRejectResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11449,26 +11492,27 @@ export type ArenaRunQuestionRejectResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -11559,20 +11603,21 @@ export type ArenaRunQuestionRejectResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -11741,26 +11786,27 @@ export type ArenaTurnStartResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -11804,6 +11850,8 @@ export type ArenaTurnStartResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -11864,26 +11912,27 @@ export type ArenaTurnStartResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -11974,20 +12023,21 @@ export type ArenaTurnStartResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -12156,26 +12206,27 @@ export type ArenaTurnReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -12219,6 +12270,8 @@ export type ArenaTurnReplyResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -12279,26 +12332,27 @@ export type ArenaTurnReplyResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -12389,20 +12443,21 @@ export type ArenaTurnReplyResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -12449,11 +12504,15 @@ export type ArenaTurnReplyResponse = ArenaTurnReplyResponses[keyof ArenaTurnRepl
 export type ArenaTurnVoteData = {
   body: {
     vote: "a" | "b" | "tie"
-    participantID?: string | null
-    acceptFailed?: boolean | null
-    pushChoiceId?: string | null
-    dismissPush?: boolean | null
-    token?: string | null
+    participantID?: string
+    context?: {
+      revision: number
+      early: boolean
+    }
+    acceptFailed?: boolean
+    pushChoiceId?: string
+    dismissPush?: boolean
+    token?: string
   }
   path: {
     turnID: string
@@ -12575,26 +12634,27 @@ export type ArenaTurnVoteResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -12638,6 +12698,8 @@ export type ArenaTurnVoteResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -12698,26 +12760,27 @@ export type ArenaTurnVoteResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -12808,20 +12871,21 @@ export type ArenaTurnVoteResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -13024,26 +13088,27 @@ export type ArenaTurnResolutionRetryResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -13087,6 +13152,8 @@ export type ArenaTurnResolutionRetryResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -13147,26 +13214,27 @@ export type ArenaTurnResolutionRetryResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -13257,20 +13325,21 @@ export type ArenaTurnResolutionRetryResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -13437,26 +13506,27 @@ export type ArenaTurnComparisonRetryResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -13500,6 +13570,8 @@ export type ArenaTurnComparisonRetryResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -13560,26 +13632,27 @@ export type ArenaTurnComparisonRetryResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -13670,20 +13743,21 @@ export type ArenaTurnComparisonRetryResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -13850,26 +13924,27 @@ export type ArenaTurnStopResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -13913,6 +13988,8 @@ export type ArenaTurnStopResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -13973,26 +14050,27 @@ export type ArenaTurnStopResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -14083,20 +14161,21 @@ export type ArenaTurnStopResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {
@@ -14141,8 +14220,11 @@ export type ArenaTurnStopResponses = {
 export type ArenaTurnStopResponse = ArenaTurnStopResponses[keyof ArenaTurnStopResponses]
 
 export type ArenaTurnStopResolveData = {
-  body?: {
+  body: {
     resolution: "discard" | "apply_a" | "apply_b"
+    revision: number
+    discardReason?: "both_wrong" | "changed_mind" | "other"
+    token?: string
   }
   path: {
     turnID: string
@@ -14264,26 +14346,27 @@ export type ArenaTurnStopResolveResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -14327,6 +14410,8 @@ export type ArenaTurnStopResolveResponses = {
       prompt: string
       baseSHA: string
       comparisonState: "pending" | "running" | "complete" | "skipped" | "failed"
+      followUpTargetLimit?: "one" | "both"
+      decisionRevision?: number
       canVote: boolean
       canRetryResolution: boolean
       revealed: boolean
@@ -14387,26 +14472,27 @@ export type ArenaTurnStopResolveResponses = {
         }
       }
       gitApplication?: {
+        blockedPublishing?: "push" | "pull_request" | "both"
         publishOffer?: {
           id: string
           commit: string
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           pullRequest?: {
             head: string
-            base?: string | null
-            draft?: boolean | null
-            title?: string | null
-            body?: string | null
-          } | null
-        } | null
+            base?: string
+            draft?: boolean
+            title?: string
+            body?: string
+          }
+        }
         push?: {
           branch: string
-          branches?: Array<string> | null
+          branches?: Array<string>
           state: "published" | "failed" | "unknown"
-          reason?: string | null
-          pullRequestUrl?: string | null
-        } | null
+          reason?: string
+          pullRequestUrl?: string
+        }
         state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual"
         reason?: string
         resultCommit?: string
@@ -14497,20 +14583,21 @@ export type ArenaTurnStopResolveResponses = {
       finalCommit?: string
       finalTree?: string
       permanentRef?: string
+      blockedPublishing?: "push" | "pull_request" | "both"
       pushChoice?: {
         actions?: Array<{
           args: Array<string>
           branches: Array<string>
-        }> | null
+        }>
         branch: string
-        branches?: Array<string> | null
+        branches?: Array<string>
         id: string
         pullRequest?: {
           head: string
-          base?: string | null
-          draft?: boolean | null
-        } | null
-      } | null
+          base?: string
+          draft?: boolean
+        }
+      }
       selectable: boolean
       applicable: boolean
       identity?: {

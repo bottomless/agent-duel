@@ -66,6 +66,9 @@ describe("Arena v2 battle integration", () => {
     let failedOpeningAssignment: string | undefined
     let retriedOpening = false
     let limitedCalls = 0
+    // The follow-up target each refused call and each allowance check named.
+    const followUpTargets: (string | null)[] = []
+    const checkedTargets: (string | undefined)[] = []
     let blockNextTurn = false
     originalFetch = globalThis.fetch
     globalThis.fetch = (async (input, init) => {
@@ -77,8 +80,15 @@ describe("Arena v2 battle integration", () => {
           return Response.json({ received: batch.records.length, stored: batch.records.length })
         }
         if (url.pathname === "/api/arena/assignments") {
-          const body = (await request.json()) as { action: string; kind: string; scopeID: string; decision?: string }
+          const body = (await request.json()) as {
+            action: string
+            kind: string
+            scopeID: string
+            decision?: string
+            target?: string
+          }
           if (body.action === "check_follow_up") {
+            checkedTargets.push(body.target)
             return body.scopeID === hardLimitScope
               ? Response.json({ code: "battle_spend_limit" }, { status: 403 })
               : Response.json({ assignments: [] })
@@ -126,6 +136,7 @@ describe("Arena v2 battle integration", () => {
           completionRequests.push({ sessionID, messages: body.messages ?? [], response })
           if (body.tools?.length && completion.headers.get("x-arena-follow-up") === "1") {
             limitedCalls++
+            followUpTargets.push(completion.headers.get("x-arena-follow-up-target"))
             return Response.json({ code: "battle_follow_up_limit" }, { status: 403 })
           }
           if (!answersDecided && !blockNextTurn && body.tools?.length) {
@@ -247,7 +258,13 @@ describe("Arena v2 battle integration", () => {
       return (await response.json()) as {
         chat: { id: string; canonicalSessionID: string; activeTurnID?: string }
         runs?: readonly { side: "a" | "b"; sessionID: string; messages?: readonly unknown[] }[]
-        turn?: { id: string; state: string; spendingLimit?: string; selectableSides?: string[] }
+        turn?: {
+          id: string
+          state: string
+          spendingLimit?: string
+          selectableSides?: string[]
+          decisionRevision?: number
+        }
       }
     }
     let current = await snapshot()
@@ -357,6 +374,10 @@ describe("Arena v2 battle integration", () => {
         await Bun.sleep(50)
       } while (Date.now() < limitDeadline)
       expect(limitedCalls).toBe(2)
+      // A reply to both is charged to the allowance for replies to both, and the reply checks it.
+      expect(followUpTargets).toEqual(["both", "both"])
+      expect(checkedTargets).toContain("both")
+      // This control plane predates the split: its shared refusal of a reply to both refuses every reply.
       expect(current.turn).toMatchObject({ state: "awaiting_vote", spendingLimit: "battle_follow_up_limit" })
       const blocked = await reply()
       expect(blocked.ok).toBe(false)
@@ -365,10 +386,11 @@ describe("Arena v2 battle integration", () => {
         data: { code: "battle_follow_up_limit", message: expect.stringContaining("Vote to continue") },
       })
     }
+    // The reply or Retry above reopened the ballot, so the vote carries the revision the screen shows.
     const voted = await request(`/arena/turns/${turnID}/vote`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },
-      body: JSON.stringify({ vote: "a" }),
+      body: JSON.stringify({ vote: "a", context: { revision: current.turn?.decisionRevision ?? 0, early: false } }),
     })
     expect(voted.status).toBe(200)
     await voted.text()

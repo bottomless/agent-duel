@@ -424,6 +424,9 @@ async function ruleIgnoredEntries(
         resolve(stdout)
       },
     )
+    // Git may already have exited (for example after writing an error), so a late write to
+    // its stdin must not surface as an unhandled EPIPE.
+    child.stdin?.on("error", () => {})
     // Prefixing avoids pathspec magic for directory names beginning with a colon.
     child.stdin?.end(`${directories.map((entry) => `./${entry}`).join("\0")}\0`)
   })

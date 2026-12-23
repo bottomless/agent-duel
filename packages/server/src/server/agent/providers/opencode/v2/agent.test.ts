@@ -1719,6 +1719,9 @@ describe("OpenCode v2 session lifecycle", () => {
       await expect.poll(() => harness.activeReads).toBeGreaterThan(passiveReads);
       expect(terminalEvents(events)).toEqual([]);
 
+      // The reads of the prompt's own admission come first.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
       // Explicit Stop settles in one active read, one outcome read and one final snapshot.
       const activeBeforeStop = harness.activeReads;
       const getsBeforeStop = getCalls;

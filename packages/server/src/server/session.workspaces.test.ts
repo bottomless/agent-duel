@@ -693,6 +693,7 @@ function createSessionForWorkspaceTests(
               })
             : null,
         upsert: async () => {},
+        listByWorkspace: async () => [],
         ...options.agentStorage,
       }),
       projectRegistry: options.projectRegistry ?? {
@@ -6304,6 +6305,62 @@ test.each([
   const archived = !onlyIfEmpty || archives === true;
   expect(order).toEqual(archived ? ["arena", "agent"] : ["arena"]);
   expect(Boolean(workspace.archivedAt)).toBe(archived);
+});
+
+// A chat whose folder is gone never loads, so it has no session here. Archive reached the engine only
+// through a loaded session, so the engine kept trying the chat's cleanup after the workspace was gone.
+test("archive_workspace_request archives a battle chat the daemon never loaded", async () => {
+  const order: string[] = [];
+  const workspace = createPersistedWorkspaceRecord({
+    workspaceId: "ws-arena-unloaded",
+    projectId: "proj-arena-unloaded",
+    cwd: REPO_CWD,
+    kind: "directory",
+    displayName: "arena",
+    createdAt: "2026-03-01T12:00:00.000Z",
+    updatedAt: "2026-03-01T12:00:00.000Z",
+  });
+  const record = {
+    id: "agent-unloaded",
+    provider: "opencode",
+    workspaceId: workspace.workspaceId,
+    archivedAt: null,
+    persistence: { provider: "opencode", sessionId: "ses_unloaded", metadata: { cwd: REPO_CWD } },
+  };
+  const archivedBefore = {
+    ...record,
+    id: "agent-archived-before",
+    archivedAt: "2026-03-01T12:00:00.000Z",
+  };
+  const archiveStoredArenaChat = vi.fn(async () => {
+    order.push("arena");
+  });
+  const session = createSessionForWorkspaceTests({
+    agentManager: {
+      archiveStoredArenaChat,
+      archiveSnapshot: async () => {
+        order.push("agent");
+        return {};
+      },
+    },
+    agentStorage: { listByWorkspace: async () => [record, archivedBefore] },
+  });
+  session.workspaceRegistry.get = async () => workspace;
+  session.workspaceRegistry.listAll = async () => [workspace];
+  session.workspaceRegistry.archive = async (_workspaceId: string, archivedAt: string) => {
+    workspace.archivedAt = archivedAt;
+  };
+  session.projectRegistry.archive = async () => {};
+
+  await session.handleMessage({
+    type: "archive_workspace_request",
+    workspaceId: workspace.workspaceId,
+    requestId: "req-arena-unloaded",
+  });
+
+  expect(archiveStoredArenaChat).toHaveBeenCalledExactlyOnceWith(record);
+  expect(order).toEqual(["arena", "agent"]);
+  expect(Boolean(workspace.archivedAt)).toBe(true);
 });
 
 test.each([

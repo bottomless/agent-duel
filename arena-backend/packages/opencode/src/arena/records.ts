@@ -1,6 +1,7 @@
 import type { BlockedPublishing } from "./blocked-publishing"
 import type { PushProposal, PushOutcome, PublishOffer } from "./winner-push"
-import type { BattleLimit } from "./spending-limit"
+import type { ContestantPrompt } from "./attachments"
+import type { FollowUpTarget, TurnBattleLimit } from "./spending-limit"
 import type {
   BattleState,
   DiscardReason,
@@ -400,6 +401,8 @@ export type TurnDocument = {
   readonly userPrompt: string
   /** What the prompt carried besides its text; the contestants' sessions hold the attachments themselves. */
   readonly userAttachments?: readonly AttachmentSummary[]
+  /** The text a command sent in place of `userPrompt`, which the judge reads beside it. */
+  readonly commandInstructions?: string
   readonly frozenBaseSHA: string
   readonly baseSnapshot?: {
     readonly canonicalHead: string
@@ -427,6 +430,20 @@ export type TurnDocument = {
   readonly runIDs: Record<Side, Identifier>
   state: BattleState
   transitionTimestamps: Partial<Record<BattleState, Date>>
+  // A reply can reopen a finished side without leaving the running state.
+  decisionRevision?: number
+  // The assignment service advances this only when invalidating a submission with an unknown outcome.
+  decisionEpoch?: number
+  pendingChoice?: {
+    // A battle left open by a previous build may have no local evidence of which choice was sent.
+    vote?: Vote | "discard"
+    participantID?: string
+    discardReason?: DiscardReason
+    discardReasonText?: string
+    discardStage?: DiscardStage
+    verify?: boolean
+    waitingForResults?: boolean
+  }
   finalizedSides?: Side[]
   selectableSides?: Side[]
   /**
@@ -457,12 +474,16 @@ export type TurnDocument = {
   discardStage?: DiscardStage
   /** Set when the voter gave a reason for the discard, which is optional. */
   discardReason?: DiscardReason
+  /** Free text that only accompanies `discardReason: "other"`. */
+  discardReasonText?: string
   voteParticipantID?: string
   selectedEarly?: boolean
   unansweredReplies?: { text: string; replyID?: string }[]
-  spendingLimit?: BattleLimit
+  spendingLimit?: TurnBattleLimit
   /** The per-battle refusal was checked against follow-up spend only. */
   followUpLimitChecked?: true
+  /** The follow-up target whose hosted allowance is used up while the other target can still take replies. */
+  followUpTargetLimit?: FollowUpTarget
   /** Replies sent to the contestants while the battle ran. */
   steerCount?: number
   appliedSide?: Side
@@ -502,6 +523,8 @@ export type TurnDocument = {
    */
   rewoundAt?: Date
   pushClaimedAt?: Date
+  /** Saved with the pending apply. The chat and the checkout can both change before recovery. */
+  applyCheckout?: PartialApply
   gitApplication?: {
     readonly blockedPublishing?: BlockedPublishing
     readonly publishOffer?: PublishOffer
@@ -560,6 +583,14 @@ export type LoadedSetup = {
   readonly skills: ReadonlyArray<{ readonly name: string; readonly scope: LoadedSetupScope }>
 }
 
+/** The prompt as it was before its command ran, under the ID the side's session was to store it by. */
+export type UnsentPrompt = {
+  readonly messageID: string
+  /** A reply, rather than the battle's own prompt. */
+  readonly followUp: boolean
+  readonly prompt: Omit<ContestantPrompt, "expansions">
+}
+
 export type RunDocument = {
   spendingEnded?: boolean
   readonly _id: Identifier
@@ -616,6 +647,13 @@ export type RunDocument = {
    */
   userWaits?: Record<string, UserWait>
   runState: "pending" | "complete" | "stopped" | "error" | "interrupted"
+  /** The contestant was given a goal, which a Retry of this run continues. */
+  goal?: boolean
+  /**
+   * A command's message from before its side runs the command until the side ends. A failure or a
+   * restart in between leaves it out of the session, and Retry then sends it from here.
+   */
+  unsentPrompt?: UnsentPrompt | null
   error?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
@@ -1134,6 +1172,8 @@ export type BattleMetricsDocument = {
   /** A discarded battle's stage; `resolutionKind` reads `stopped` for all of them. */
   readonly discardStage?: DiscardStage
   readonly discardReason?: DiscardReason
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string
   readonly resolutionKind?: string
   readonly selectedEarly: boolean
   /** A steer reaches both contestants, so it belongs to the turn, not a side. */

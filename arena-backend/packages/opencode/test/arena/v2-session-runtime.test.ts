@@ -1,8 +1,11 @@
 import { blockedPublishing } from "../../src/arena/blocked-publishing"
 import { afterEach, describe, expect, test } from "bun:test"
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import path from "node:path"
 import { eq } from "drizzle-orm"
 import { DateTime, Effect, Layer, Schema } from "effect"
-import { AIError, HttpContext, InvalidProviderOutputError, ProviderInternalError } from "@opencode/ai"
+import { AIError, HttpContext } from "@opencode/ai/effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Database } from "@opencode/core/database/database"
 import { Bus } from "@opencode/core/bus"
@@ -557,7 +560,9 @@ describe("Arena V2 native session storage", () => {
     Effect.gen(function* () {
       const sessions = yield* CoreSession.Service
       const arena = yield* ArenaSession
-      const location = Location.Ref.make({ directory: AbsolutePath.make("/arena-graft-family-test") })
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(mkdtempSync(path.join(tmpdir(), "arena-graft-family-"))),
+      })
       const canonical = yield* sessions.create({ location })
       const earlier = yield* sessions.create({ parentID: canonical.id, title: "Earlier winner's child" })
       yield* seedGraftMessage({
@@ -606,7 +611,9 @@ describe("Arena V2 native session storage", () => {
       const sessions = yield* CoreSession.Service
       const arena = yield* ArenaSession
       const bus = yield* Bus.Service
-      const location = Location.Ref.make({ directory: AbsolutePath.make("/arena-graft-rewind-test") })
+      const location = Location.Ref.make({
+        directory: AbsolutePath.make(mkdtempSync(path.join(tmpdir(), "arena-graft-rewind-"))),
+      })
       const winner = yield* sessions.create({ location })
       const child = yield* sessions.create({
         parentID: winner.id,
@@ -1278,7 +1285,8 @@ describe("Arena V2 native session storage", () => {
 
 describe("Arena V2 failed contestant run", () => {
   const providerFailure = new AIError({
-    reason: new ProviderInternalError({
+    reason: new AIError.Provider({
+      problem: "internal",
       message: "Internal Server Error",
       body: '{"error":{"message":"Internal Server Error"}}',
       http: new HttpContext({ url: "https://arena.invalid/chat/completions", status: 500, headers: {} }),
@@ -1527,13 +1535,13 @@ describe("Arena V2 failed contestant run", () => {
         })
 
       const unfinished = new AIError({
-        reason: new InvalidProviderOutputError({
+        reason: new AIError.Provider({
           message: "OpenAI Chat stream ended without finish_reason",
-          classification: "incomplete-stream",
+          problem: "incomplete-stream",
         }),
       })
       const malformed = new AIError({
-        reason: new InvalidProviderOutputError({ message: "Provider sent a tool call without an id" }),
+        reason: new AIError.InvalidOutput({ message: "Provider sent a tool call without an id" }),
       })
       expect(toSessionError(unfinished).type).toBe("provider.invalid-output")
       expect(toSessionError(malformed).type).toBe("provider.invalid-output")
@@ -1541,9 +1549,9 @@ describe("Arena V2 failed contestant run", () => {
       const unknownFinish = new StepFailedError({
         error: toSessionError(
           new AIError({
-            reason: new InvalidProviderOutputError({
+            reason: new AIError.Provider({
               message: "The provider response ended with an unknown finish reason.",
-              classification: "incomplete-stream",
+              problem: "incomplete-stream",
             }),
           }),
         ),
@@ -1837,7 +1845,6 @@ describe("Arena V2 session status", () => {
         const sessionID = headers.get("x-session")
         return sessionID ? { sessionID, rootSessionID: sessionID } : undefined
       },
-      headerTimeoutMs: 1_000,
     })
     await timedOut("https://arena.test", { headers: { "x-session": running } }).catch(() => undefined)
     expect(await read(running)).toMatchObject({ type: "retry", attempt: 1, message: "Continuing after model timeout" })

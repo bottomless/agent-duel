@@ -7,7 +7,8 @@ import type { SnapshotJob } from "./jobs"
 import type { IncrementalCandidate } from "./incremental-git"
 
 export interface HistoryProjection {
-  raw: { digest: string }
+  // Older maps have only a diagnostic cutoff, which an incremental export could inherit from its donor.
+  raw: { digest: string; cutoff?: string }
   commits: [string, string][]
   refs: readonly FrozenRef[]
   head: RepoRecord["head"]

@@ -27,7 +27,8 @@ import { Button } from "@/components/ui/button";
 import { ComposerSendError, type ComposerSendErrorStore } from "@/composer/send-error";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { usePaneFocus } from "@/panels/pane-context";
-import type { BattleLimit } from "./limit-refusal";
+import { battleLimitMessageKey, turnLimitMessageKey, type BattleLimit } from "./limit-refusal";
+import { deriveArenaReplyState } from "./reply-state";
 import type { ArenaReplyTarget } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { ArenaTransitionStatus } from "./transition-status";
@@ -437,11 +438,9 @@ export function ArenaRunningPillButton({
 export function VoteDecision({
   actions,
   disabled,
-  hostedUrl,
 }: {
   actions: ArenaBattleActions;
   disabled?: boolean;
-  hostedUrl: string | null;
 }) {
   const { t } = useTranslation();
   const { pending, pendingAction } = actions;
@@ -451,18 +450,17 @@ export function VoteDecision({
     },
     [actions],
   );
-  const handleTie = useCallback(() => tie(), [tie]);
   // A tie keeps Agent A's work, which nothing on the button says; the tooltip says it before the
   // vote. The hosted button's host is the trigger: the page covering the button reports the hover
   // and focus that would otherwise never reach it, and takes the ghost button's hover colour too.
   const [hovered, setHovered] = useState(false);
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
+  const tying = pendingAction?.kind === "vote" && pendingAction.vote === "tie";
   return (
     <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
       <TooltipTrigger asChild>
         <HostedButton
-          url={hostedUrl}
           choice="tie"
           label={t("arena.tieBattle")}
           hint={t("arena.tieHelp")}
@@ -471,23 +469,25 @@ export function VoteDecision({
           onHoverIn={handleHoverIn}
           onHoverOut={handleHoverOut}
         >
-          <Button
-            variant="ghost"
-            size="sm"
-            style={styles.pillChoice}
-            textStyle={[
-              styles.choiceText,
-              hovered && !(pending || disabled) ? styles.choiceTextHovered : null,
-            ]}
-            loading={pendingAction?.kind === "vote" && pendingAction.vote === "tie"}
-            disabled={pending || disabled}
-            onPress={handleTie}
-            accessibilityLabel={t("arena.tieBattle")}
-            accessibilityHint={t("arena.tieHelp")}
-            testID="arena-choose-tie"
-          >
-            {t("arena.tie")}
-          </Button>
+          {(own) => (
+            <Button
+              variant="ghost"
+              size="sm"
+              style={styles.pillChoice}
+              textStyle={[
+                styles.choiceText,
+                hovered && !(pending || disabled) ? styles.choiceTextHovered : null,
+              ]}
+              loading={tying || own.loading}
+              disabled={pending || disabled}
+              onPress={own.onPress}
+              accessibilityLabel={t("arena.tieBattle")}
+              accessibilityHint={t("arena.tieHelp")}
+              testID="arena-choose-tie"
+            >
+              {t("arena.tie")}
+            </Button>
+          )}
         </HostedButton>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8} testID="arena-tie-tooltip">
@@ -834,12 +834,7 @@ export function LiveBattleLimitDialog({
     refusal ?? (witnessed && isLimitVoteReady(turn) && cutOff ? turn.spendingLimit : undefined);
   if (!reason) return null;
   return (
-    <BattleSpendingLimitDialog
-      dismiss={dismiss}
-      message={t(
-        reason === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit",
-      )}
-    />
+    <BattleSpendingLimitDialog dismiss={dismiss} message={t(battleLimitMessageKey(reason, turn))} />
   );
 }
 
@@ -859,10 +854,11 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
 }) {
   const { t } = useTranslation();
   const phase = arenaDecisionPhase(snapshot);
-  const limit = !snapshot.turn?.resolution ? snapshot.turn?.spendingLimit : undefined;
-  const limitMessage =
-    limit &&
-    t(limit === "battle_spend_limit" ? "arena.battleSpendLimit" : "arena.battleFollowUpLimit");
+  const limitKey = turnLimitMessageKey(
+    snapshot.turn,
+    deriveArenaReplyState(snapshot).replyActions.length > 0,
+  );
+  const limitMessage = limitKey && t(limitKey);
   const actions = useArenaBattleActions(serverId, agentId, snapshot.turn);
   const lastHeightRef = useRef<number | null>(null);
   const handleLayout = useCallback(
@@ -875,7 +871,7 @@ export const ArenaDecisionBar = memo(function ArenaDecisionBar({
     [onHeightChange],
   );
   const shown =
-    (Boolean(limit) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
+    (Boolean(limitKey) || decisionBarShowsPhase(phase)) && arenaSetupStatus(snapshot.turn) === null;
   useEffect(() => {
     if (shown) return;
     if (lastHeightRef.current === 0) return;

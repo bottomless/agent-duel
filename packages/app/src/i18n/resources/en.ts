@@ -105,6 +105,11 @@ export const en = {
     promptUnavailable: "This battle's prompt is no longer available.",
     promptAttachments: "This prompt had attachments. Send it again from the composer with them.",
     couldntStart: "Battle couldn't start",
+    checkingTerms: "Checking for updated terms...",
+    termsAutoSend:
+      "You need to accept our updated terms first, but they didn’t load. Try again. We’ll send your message once you accept them.",
+    termsManualSend:
+      "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
     diskFullDuringSetup:
       "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",
@@ -124,6 +129,10 @@ export const en = {
     battleSpendLimit: "This battle reached its spending limit. Vote to continue the chat.",
     battleFollowUpLimit:
       "Your battle follow-up allowance is used up. You can still vote and continue this chat.",
+    followUpOneLimit:
+      "Your follow-up allowance for one agent is used up. You can still send to Both, or vote and continue this chat.",
+    followUpBothLimit:
+      "Your follow-up allowance for Both is used up. You can still send to Agent A or Agent B, or vote and continue this chat.",
     actionFailed: "Battle action failed",
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:
@@ -203,6 +212,7 @@ export const en = {
     diskFullDetail:
       "Agent Duel can't save this battle until the disk has room. Free some space, for example with Free up in Settings, and it finishes by itself.",
     lowDisk: "Low disk space",
+    lowMemory: "Low memory",
     lowDiskDetail:
       "This battle needs about {{needed}} free and the disk has {{free}}. If the disk fills up, the battle waits for space instead of failing.",
     mergeConflicts: "Some files have merge conflicts",
@@ -483,9 +493,14 @@ export const en = {
     discardWinningTitle: "Discard winning changes?",
     discardWinningHelp:
       "This will discard the winning agent’s work from this battle. Your workspace stays as it is.",
+    discardWinningPartialHelp:
+      "This puts your workspace back the way it was before the apply, then discards the winning agent’s work from this battle.",
     discardBattleTitle: "Discard this battle?",
     discardBattleHelp:
-      "Both agents' work from this turn will be discarded. Your previous chat history and project stay unchanged.",
+      "Discard both agents’ work for this turn. If a choice was already accepted, that result will be applied to your project.",
+    retryDiscard: "Battle discarded. Retry to finish cleanup.",
+    retryChoice: "Retry to check whether your choice was saved.",
+    earlierChoice: "An earlier choice was already accepted. Keeping {{side}}.",
     discardBattle: "Discard battle",
     acceptSide: "Accept {{side}}",
     acceptedFailedNote: "(failed, accepted)",
@@ -513,6 +528,7 @@ export const en = {
     discardReasonBothWrong: "Both wrong",
     discardReasonChangedMind: "Changed my mind",
     discardReasonOther: "Other",
+    discardReasonOtherPlaceholder: "Say more (optional)",
     chatTooLarge:
       "This battle is too large to show. Start a new chat to keep going. Your code changes are already in your project.",
     comparisonTooLarge: "This comparison is too large to show.",
@@ -700,6 +716,7 @@ export const en = {
     },
     errors: {
       error: "Error",
+      termsAcceptanceFailed: "Couldn't save your acceptance. Check your connection and try again.",
       firstSendDiskFull: "Your message is saved. Free disk space, then send it again.",
       firstSendRetry: "Your message is saved. Resolve the error above, then send it again.",
       unableToSave: "Unable to save",
@@ -2571,6 +2588,9 @@ export const en = {
     },
     errors: {
       failed: "Failed to rewind agent",
+      composerHasDraft: "Send or clear the message in the composer first, then rewind.",
+      composerTookDraft:
+        "Rewound, but the composer has a draft now, so the message was not put back.",
     },
   },
   diffViewer: {

@@ -148,7 +148,7 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
     if (compare.base.kind === "index" || compare.head.kind === "index")
       privateIndex = await snapshotComparisonIndex(cwd);
     const indexFile = privateIndex ? privateIndex.indexFile : null;
-    const baseSha = await resolveEndpoint(cwd, compare.base, indexFile);
+    let baseSha = await resolveEndpoint(cwd, compare.base, indexFile);
     const headSha = await resolveEndpoint(cwd, compare.head, indexFile);
     let mergeBaseSha = "";
     let comparisonBaseSha = baseSha;
@@ -167,8 +167,18 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
         if (mergeBaseSha) comparisonBaseSha = mergeBaseSha;
       }
     }
+    // All changes names the snapshot as its base, Uncommitted passes it beside HEAD.
+    let snapshotSha = compare.baseIsSnapshot && mergeBaseSha ? baseSha : "";
+    if (compare.snapshot)
+      snapshotSha = await resolveEndpoint(cwd, { kind: "rev", rev: compare.snapshot }, indexFile);
+    const snapshotFiles = await snapshotOnStart(cwd, snapshotSha, comparisonBaseSha);
+    if (snapshotFiles) {
+      baseSha = snapshotSha;
+      comparisonBaseSha = snapshotSha;
+      mergeBaseSha = "";
+    }
     if (compare.head.kind === "worktree" && compare.base.kind !== "index")
-      privateIndex = await prepareAllChangesIndex(cwd, comparisonBaseSha);
+      privateIndex = await prepareAllChangesIndex(cwd, comparisonBaseSha, snapshotFiles ?? []);
     return await readComparisonList(
       compare,
       { baseSha, headSha, mergeBaseSha, comparisonBaseSha },
@@ -178,6 +188,29 @@ export async function listComparison(compare: Compare): Promise<Comparison> {
     await privateIndex?.cleanup();
     throw error;
   }
+}
+
+// Starting at the commit under a snapshot would count the snapshot's own edits as the head's, so a
+// comparison that would start there starts at the snapshot. Returns the snapshot's new files then,
+// which stay counted even once the head ignores them, as the engine does, and null for a head that
+// left that commit.
+async function snapshotOnStart(
+  cwd: string,
+  snapshotSha: string,
+  start: string,
+): Promise<string[] | null> {
+  if (!snapshotSha) return null;
+  const listed = await runGitCommand(["rev-parse", "--verify", "--quiet", `${snapshotSha}^`], {
+    cwd,
+    acceptExitCodes: [0, 1],
+  });
+  const parent = listed.stdout.trim();
+  if (parent !== start) return null;
+  const added = await runGitCommand(
+    ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=A", parent, snapshotSha],
+    { cwd },
+  );
+  return added.stdout.split("\0").filter(Boolean);
 }
 
 async function readComparisonList(

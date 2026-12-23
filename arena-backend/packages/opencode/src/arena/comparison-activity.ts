@@ -1,3 +1,5 @@
+import { METADATA_KEY } from "./attachments"
+
 /**
  * A side's turn as the difference summary reads it: a short log of what it did, its answers, and
  * facts computed from the commands it ran (each kind of check's last result, git actions, commands
@@ -564,7 +566,11 @@ export function activity(
             lines[answer.slot] = `- answered the developer (its answer ${answers.length}, below)`
           }
           lastDeveloperSlot = lines.length
-          lines.push(`- THE DEVELOPER wrote: ${clip(text, 2_000)}`)
+          const tag = record(part.metadata) ? part.metadata[METADATA_KEY] : undefined
+          const command = record(tag) && tag.kind === "command"
+          lines.push(
+            `- ${command ? "THE DEVELOPER's command instructed" : "THE DEVELOPER wrote"}: ${clip(text, 2_000)}`,
+          )
         } else {
           texts.push({ text, slot: lines.length })
           lines.push(`- said: ${clip(text, 400)}`)

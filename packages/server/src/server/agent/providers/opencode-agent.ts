@@ -1424,6 +1424,7 @@ function buildOpenCodeReplayUserMessage(
   const labeledAttachments: LabeledAttachment[] = [];
   for (const part of parts) {
     if (part.type === "text") {
+      if (isArenaCommandText(part.metadata)) continue;
       const attachment = arenaAttachment(part.metadata);
       if (attachment !== undefined) labeledAttachments.push(attachment);
       else if (isUserAuthoredOpenCodeText(part)) text += part.text;
@@ -1447,6 +1448,16 @@ function buildOpenCodeReplayUserMessage(
 interface LabeledAttachment {
   label: string;
   kind?: "file" | "text";
+}
+
+/** The instructions a slash command sent after the user's words, which history does not show. */
+function isArenaCommandText(metadata: Record<string, unknown> | undefined): boolean {
+  const attachment = metadata?.[ARENA_ATTACHMENT_METADATA_KEY];
+  return (
+    typeof attachment === "object" &&
+    attachment !== null &&
+    Reflect.get(attachment, "kind") === "command"
+  );
 }
 
 function arenaAttachment(
@@ -2516,6 +2527,40 @@ export class OpenCodeAgentClient implements AgentClient {
       if (response?.error) {
         throw new Error(
           `Failed to ${archivedAt === 0 ? "unarchive" : "archive"} OpenCode session: ${toDiagnosticErrorMessage(response.error)}`,
+        );
+      }
+    } finally {
+      await acquisition.release();
+    }
+  }
+
+  async archiveArenaChat(handle: AgentPersistenceHandle): Promise<void> {
+    if (!this.arenaMode) return;
+    const metadata = (handle.metadata ?? {}) as Partial<AgentSessionConfig>;
+    if (!metadata.cwd) {
+      throw new Error("Arena chat archive requires the original working directory");
+    }
+    const acquisition = await this.serverManager.acquireCurrent();
+    try {
+      const response = await fetch(
+        new URL(
+          `/arena/sessions/${encodeURIComponent(handle.sessionId)}/archive`,
+          acquisition.server.url,
+        ),
+        {
+          method: "POST",
+          headers: {
+            Accept: "application/json",
+            "x-opencode-directory": openCodeDirectoryHeader(metadata.cwd),
+            "x-paseo-control-token": acquisition.server.controlToken,
+          },
+        },
+      );
+      // 404 is a session the engine has no chat for, as for a live session (`arenaOptionalRequest`).
+      if (!response.ok && response.status !== 404) {
+        const body = await response.text().catch(() => "");
+        throw new Error(
+          `Failed to archive Arena chat (${response.status})${body ? `: ${body}` : ""}`,
         );
       }
     } finally {
@@ -4453,12 +4498,22 @@ class OpenCodeAgentSession implements AgentSession {
             method: "POST",
           },
         ),
-      vote: (turnId, vote, participantId, acceptFailed, token, pushChoiceId, dismissPush) =>
+      vote: (
+        turnId,
+        vote,
+        participantId,
+        acceptFailed,
+        token,
+        context,
+        pushChoiceId,
+        dismissPush,
+      ) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
           method: "POST",
           body: {
             vote,
             participantID: participantId,
+            context,
             ...(acceptFailed ? { acceptFailed } : {}),
             ...(pushChoiceId ? { pushChoiceId } : {}),
             ...(dismissPush ? { dismissPush } : {}),
@@ -4482,10 +4537,16 @@ class OpenCodeAgentSession implements AgentSession {
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop`, {
           method: "POST",
         }),
-      resolveStop: (turnId, resolution, discardReason, token) =>
+      resolveStop: (turnId, resolution, revision, options) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/stop-resolution`, {
           method: "POST",
-          body: { resolution, ...(discardReason ? { discardReason } : {}), token },
+          body: {
+            resolution,
+            revision,
+            ...(options?.discardReason ? { discardReason: options.discardReason } : {}),
+            ...(options?.discardReasonText ? { discardReasonText: options.discardReasonText } : {}),
+            token: options?.token,
+          },
         }),
       retryComparison: (turnId) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/retry-comparison`, {

@@ -175,6 +175,8 @@ describe("MCP Apps", () => {
       expect(yield* refused("chart")).toBe("Charts are off")
       decision.current = Effect.die(new Permission.DeclinedError())
       expect(yield* refused("chart")).toBe("The user declined the request")
+      decision.current = Effect.die(new Permission.CancelledError())
+      expect(yield* refused("chart")).toBe("Permission request cancelled because the location shut down.")
       expect(server.seen.calls).toEqual(["refresh", "result", "refresh"])
     }),
   )
@@ -197,7 +199,7 @@ describe("MCP Apps", () => {
 
   it.live("leave tools and calls as they were while the flag is off", () =>
     Effect.gen(function* () {
-      const { place, initialized, call } = yield* setup("mcp_skills")
+      const { place, initialized, call } = yield* setup("-mcp_apps")
       expect(JSON.stringify(initialized)).not.toContain("io.modelcontextprotocol/ui")
       expect((yield* place.tools.snapshot()).definitions.map((tool) => tool.name)).toContain("charts_refresh")
       expect((yield* call("charts_chart")).metadata).toBeUndefined()

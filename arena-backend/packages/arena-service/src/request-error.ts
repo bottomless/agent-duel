@@ -99,6 +99,31 @@ export function providerContentError(value: unknown) {
   return [value.error, nested].some((error) => isPolicyViolation(error) || isInspectionFailedError(error))
 }
 
+const CONTENT_REFUSALS = new Set<unknown>(["content_filter", "content_policy_violation", "refusal"])
+const ROUTING_REFUSALS = {
+  file: /^No endpoints found that support file input\.?$/,
+  parameters:
+    /^No endpoints found that can handle the requested parameters\.?(?: To learn more about provider routing, visit: https:\/\/openrouter\.ai\/docs\/\S+)?$/,
+}
+
+/** Only OpenRouter's own pre-generation routing refusals can change a request. */
+export async function routingRefusal(response: Response, reason: keyof typeof ROUTING_REFUSALS) {
+  if (response.status !== 404 || response.headers.get("content-type")?.includes("text/event-stream")) return undefined
+  const refusal = await response
+    .clone()
+    .text()
+    .catch(() => undefined)
+  if (refusal === undefined) return undefined
+  const payload = json(refusal)
+  if (!isRecord(payload) || !isRecord(payload.error) || payload.error.code !== 404) return undefined
+  const { message } = payload.error
+  if (typeof message !== "string" || !ROUTING_REFUSALS[reason].test(message)) return undefined
+  const errorTypes = [payload.error.type, payload.error.error_type, payload.error_type]
+  if (errorTypes.some((type) => CONTENT_REFUSALS.has(type)) || providerContentError(payload)) return undefined
+  if ("choices" in payload || "output" in payload || "response" in payload) return undefined
+  return refusal
+}
+
 export function readContentFilter(body: string | undefined) {
   const value = body && json(body)
   return isRecord(value) && isRecord(value.error) && value.error.type === "content_filter"
@@ -124,6 +149,55 @@ export function filteredStreamChunk(value: Record<string, unknown>, generationID
       id: generationID,
       choices: [{ index: 0, delta: {}, finish_reason: "content_filter" }],
     }
+  }
+}
+
+// Some routes report tool_calls for truncated JSON even in native_finish_reason. Usage can
+// arrive after that finish chunk. Correct the final reason before the SDK flushes pending calls
+// as {}, while continuing to forward complete tools and partial output immediately.
+export function normalizeToolCutoff(limit: unknown, previousLimit?: number) {
+  const choices = new Map<number, { finish?: string; arguments: Map<number, string> }>()
+  let tokens = 0
+  return (value: unknown): unknown => {
+    if (typeof limit !== "number" || !Number.isFinite(limit) || limit <= 0) return value
+    if (!isRecord(value) || !Array.isArray(value.choices)) return value
+    if (isRecord(value.usage) && typeof value.usage.completion_tokens === "number") {
+      tokens = value.usage.completion_tokens
+    }
+    for (const choice of value.choices) {
+      if (!isRecord(choice)) continue
+      const index = typeof choice.index === "number" ? choice.index : 0
+      const state = choices.get(index) ?? { arguments: new Map<number, string>() }
+      choices.set(index, state)
+      if (typeof choice.finish_reason === "string") state.finish = choice.finish_reason
+      const delta = choice.delta
+      if (!isRecord(delta) || !Array.isArray(delta.tool_calls)) continue
+      for (const call of delta.tool_calls) {
+        if (!isRecord(call) || typeof call.index !== "number") continue
+        const args =
+          isRecord(call.function) && typeof call.function.arguments === "string" ? call.function.arguments : ""
+        state.arguments.set(call.index, (state.arguments.get(call.index) ?? "") + args)
+      }
+    }
+    if (!Number.isFinite(tokens) || (tokens < limit && tokens !== previousLimit)) return value
+    const normalized = [...value.choices]
+    for (const [index, state] of choices) {
+      if (state.finish !== "tool_calls") continue
+      const incomplete = [...state.arguments.values()].some((args) => {
+        try {
+          JSON.parse(args)
+          return false
+        } catch {
+          return true
+        }
+      })
+      if (!incomplete) continue
+      state.finish = "length"
+      const position = normalized.findIndex((choice) => isRecord(choice) && (choice.index ?? 0) === index)
+      if (position === -1) normalized.push({ index, delta: {}, finish_reason: "length" })
+      else normalized[position] = { ...normalized[position], finish_reason: "length" }
+    }
+    return { ...value, choices: normalized }
   }
 }
 

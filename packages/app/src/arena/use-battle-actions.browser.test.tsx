@@ -54,6 +54,17 @@ function EarlyPick({ turn }: { turn: Turn }) {
   );
 }
 
+function Discard({ turn }: { turn: Turn }) {
+  const actions = useArenaBattleActions("server", "agent", turn);
+  const resolveStop = actions.resolveStop;
+  const discard = useCallback(() => void resolveStop("discard"), [resolveStop]);
+  return (
+    <button type="button" onClick={discard}>
+      Discard
+    </button>
+  );
+}
+
 function runningTurn(): Turn {
   return {
     id: "turn-1",
@@ -294,8 +305,8 @@ describe("battle action banner", () => {
 });
 
 describe("early-pick confirmation lifetime", () => {
-  it.each(["awaiting_vote", "awaiting_stop_resolution", "applying"] as const)(
-    "closes without voting when the turn becomes %s",
+  it.each(["awaiting_vote", "awaiting_stop_resolution", "applying", "running"] as const)(
+    "closes without voting when another action changes the turn to %s",
     async (state) => {
       vi.stubGlobal("React", React);
       await i18n.changeLanguage("en");
@@ -320,7 +331,7 @@ describe("early-pick confirmation lifetime", () => {
         act(() => container.querySelector("button")!.click());
         const request = selectActiveConfirmDialog(useConfirmDialogStore.getState());
         expect(request?.title).toContain("A");
-        render({ ...turn, state });
+        render({ ...turn, state, decisionRevision: state === "running" ? 1 : 0 });
         expect(selectActiveConfirmDialog(useConfirmDialogStore.getState())).toBeNull();
         answerConfirmDialog(request!.id, true);
         await act(async () => {});
@@ -334,4 +345,100 @@ describe("early-pick confirmation lifetime", () => {
       }
     },
   );
+});
+
+it("closes the old discard confirmation even if a retry already returned to voting", async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+  const unregister = registerConfirmDialogHost();
+  const queryClient = new QueryClient();
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const render = (turn: Turn) =>
+    act(() =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <ToastApiProvider api={toast}>
+            <Discard turn={turn} />
+          </ToastApiProvider>
+        </QueryClientProvider>,
+      ),
+    );
+  try {
+    render({ ...runningTurn(), state: "awaiting_vote", decisionRevision: 0 });
+    act(() => container.querySelector("button")!.click());
+    const request = selectActiveConfirmDialog(useConfirmDialogStore.getState());
+    expect(request?.title).toContain("Discard");
+    render({ ...runningTurn(), state: "awaiting_vote", decisionRevision: 1 });
+    expect(selectActiveConfirmDialog(useConfirmDialogStore.getState())).toBeNull();
+    answerConfirmDialog(request!.id, true);
+    await act(async () => {});
+    expect(queryClient.getMutationCache().getAll()).toHaveLength(0);
+  } finally {
+    act(() => root.unmount());
+    container.remove();
+    unregister();
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  }
+});
+
+function DiscardWinner({ turn }: { turn: Turn }) {
+  const { discardWinner } = useArenaBattleActions("server", "agent", turn);
+  const discard = useCallback(() => void discardWinner(), [discardWinner]);
+  return (
+    <button type="button" onClick={discard}>
+      Discard winning changes
+    </button>
+  );
+}
+
+describe("discard winning changes confirmation", () => {
+  // The daemon puts a partly applied workspace back before it discards the winner.
+  it.each([
+    [
+      { state: "manual", partial: {} },
+      "This puts your workspace back the way it was before the apply",
+    ],
+    [{ state: "manual" }, "Your workspace stays as it is."],
+  ] as const)("for %o says %s", async (gitApplication, expected) => {
+    vi.stubGlobal("React", React);
+    await i18n.changeLanguage("en");
+    const unregister = registerConfirmDialogHost();
+    const queryClient = new QueryClient();
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const render = (turn: Turn) =>
+      act(() =>
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <ToastApiProvider api={toast}>
+              <DiscardWinner turn={turn} />
+            </ToastApiProvider>
+          </QueryClientProvider>,
+        ),
+      );
+    try {
+      render({
+        ...runningTurn(),
+        state: "application_failed",
+        appliedSide: "a",
+        gitApplication,
+        canDiscardWinner: true,
+      });
+      act(() => container.querySelector("button")!.click());
+      const request = selectActiveConfirmDialog(useConfirmDialogStore.getState());
+      expect(request?.message).toContain(expected);
+      answerConfirmDialog(request!.id, false);
+      await act(async () => {});
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      unregister();
+      queryClient.clear();
+      vi.unstubAllGlobals();
+    }
+  });
 });

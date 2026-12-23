@@ -16,6 +16,7 @@ import type {
   ArenaRun,
   ArenaSnapshot,
   ArenaVote,
+  ArenaVoteContext,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import { useArenaStream } from "./use-arena-stream";
 import { createArenaControlView } from "./control-view";
@@ -29,6 +30,7 @@ import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
 import { ensureBattleRepository } from "./battle-repository";
 import type { ComposerAttachment } from "@/attachments/types";
+import { isArenaSessionCommand } from "./session-command";
 import { resolveAndStartArenaTurn } from "./start";
 import { ArenaChatTooLargeError, arenaSizeErrorOr } from "./chat-too-large";
 import {
@@ -175,7 +177,8 @@ export function useStartingArenaBattle(
       };
     },
   });
-  return pending.at(-1) ?? null;
+  const latest = pending.at(-1);
+  return latest && !isArenaSessionCommand(latest.prompt) ? latest : null;
 }
 
 export function useArenaStartMutation(serverId: string, agentId: string) {
@@ -240,6 +243,7 @@ export type ArenaTurnAction =
       kind: "vote";
       turnId: string;
       vote: ArenaVote;
+      context?: ArenaVoteContext;
       acceptFailed?: boolean;
       pushChoiceId?: string;
       dismissPush?: boolean;
@@ -250,7 +254,9 @@ export type ArenaTurnAction =
       kind: "resolve_stop";
       turnId: string;
       resolution: "discard" | "apply_a" | "apply_b";
+      revision: number;
       discardReason?: ArenaDiscardReason;
+      discardReasonText?: string;
       token?: string;
     }
   | { kind: "retry_comparison"; turnId: string }
@@ -356,19 +362,18 @@ async function runArenaTurnAction(client: DaemonClient, agentId: string, action:
         action.vote,
         action.acceptFailed,
         action.token,
+        action.context,
         action.pushChoiceId,
         action.dismissPush,
       );
     case "stop":
       return client.arenaStop(agentId, action.turnId);
     case "resolve_stop":
-      return client.arenaResolveStop(
-        agentId,
-        action.turnId,
-        action.resolution,
-        action.discardReason,
-        action.token,
-      );
+      return client.arenaResolveStop(agentId, action.turnId, action.resolution, action.revision, {
+        discardReason: action.discardReason,
+        discardReasonText: action.discardReasonText,
+        token: action.token,
+      });
     case "retry_comparison":
       return client.arenaRetryComparison(agentId, action.turnId);
     case "retry_resolution":

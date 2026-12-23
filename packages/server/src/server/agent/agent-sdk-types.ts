@@ -14,7 +14,7 @@ import type {
 import type { AgentMessage } from "@getpaseo/protocol/agent-message";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type {
-  ArenaDiscardReason,
+  ArenaResolveStopOptions,
   ArenaRetryMode,
   ArenaReviewAnswer,
   ArenaComparisonDiff,
@@ -23,6 +23,7 @@ import type {
   ArenaReviewIngestResult,
   ArenaSnapshot,
   ArenaVote,
+  ArenaVoteContext,
 } from "@getpaseo/protocol/arena/rpc-schemas";
 import type { ArenaPromptAttachment } from "../arena/prompt-attachments.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
@@ -870,6 +871,7 @@ export interface AgentSession {
       participantId: string,
       acceptFailed?: boolean,
       token?: string,
+      context?: ArenaVoteContext,
       pushChoiceId?: string,
       dismissPush?: boolean,
     ): Promise<ArenaSnapshot>;
@@ -888,8 +890,8 @@ export interface AgentSession {
     resolveStop(
       turnId: string,
       resolution: "discard" | "apply_a" | "apply_b",
-      discardReason?: ArenaDiscardReason,
-      token?: string,
+      revision: number,
+      options?: ArenaResolveStopOptions,
     ): Promise<ArenaSnapshot>;
     retryComparison(turnId: string): Promise<ArenaSnapshot>;
     retryResolution(
@@ -1113,6 +1115,11 @@ export interface AgentClient {
    * Called after Paseo clears its archived flag.
    */
   unarchiveArenaChat?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * Archive the session's battle chat in the engine without a live session: one the daemon never
+   * loaded, because its folder is gone, say. Archiving a workspace archives its battle chats first.
+   */
+  archiveArenaChat?(handle: AgentPersistenceHandle): Promise<void>;
   /**
    * Release any provider-owned resources held by this client (background
    * processes, sockets, cached subprocesses, etc.). Called when the daemon

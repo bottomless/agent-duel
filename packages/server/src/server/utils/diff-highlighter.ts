@@ -2,16 +2,14 @@ import { open } from "node:fs/promises";
 import { constants } from "node:fs";
 import { setImmediate } from "node:timers/promises";
 import { resolve } from "node:path";
-import {
-  highlightCode,
-  highlightCodeWithBudget,
-  HIGHLIGHT_MAX_SOURCE_BYTES,
-  isLanguageSupported,
-  type HighlightToken,
-} from "@getpaseo/highlight";
+import type { HighlightToken } from "@getpaseo/highlight";
 import { unquoteGitPath } from "../../utils/git-quoted-path.js";
 
 const MAX_DIFF_HIGHLIGHT_LINE_CHARS = 10_000;
+
+/** Its grammars hold about 15 MB, so the daemon loads them for the first diff it highlights. */
+const loadHighlighter = () => import("@getpaseo/highlight");
+type Highlighter = Awaited<ReturnType<typeof loadHighlighter>>;
 
 export interface DiffLine {
   type: "add" | "remove" | "context" | "header";
@@ -286,11 +284,12 @@ function buildTokenLookup(
 }
 
 async function buildFullFileTokenLookup(
+  highlighter: Highlighter,
   fileContent: string,
   path: string,
   signal?: AbortSignal,
 ): Promise<Map<number, HighlightToken[]> | null> {
-  const highlighted = await highlightCodeWithBudget(fileContent, path, {
+  const highlighted = await highlighter.highlightCodeWithBudget(fileContent, path, {
     yieldToEventLoop: setImmediate,
     signal,
   });
@@ -298,13 +297,13 @@ async function buildFullFileTokenLookup(
   return new Map(highlighted.map((tokens, index) => [index + 1, tokens]));
 }
 
-async function readHighlightSource(path: string): Promise<string | null> {
+async function readHighlightSource(path: string, maxBytes: number): Promise<string | null> {
   let handle;
   try {
     handle = await open(path, constants.O_RDONLY | constants.O_NONBLOCK);
     const stat = await handle.stat();
-    if (!stat.isFile() || stat.size > HIGHLIGHT_MAX_SOURCE_BYTES) return null;
-    const buffer = Buffer.alloc(Math.min(stat.size, HIGHLIGHT_MAX_SOURCE_BYTES) + 1);
+    if (!stat.isFile() || stat.size > maxBytes) return null;
+    const buffer = Buffer.alloc(Math.min(stat.size, maxBytes) + 1);
     let offset = 0;
     while (offset < buffer.length) {
       const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, null);
@@ -320,30 +319,35 @@ async function readHighlightSource(path: string): Promise<string | null> {
   }
 }
 
-function exceedsSourceBudget(content: string): boolean {
-  return (
-    content.length > HIGHLIGHT_MAX_SOURCE_BYTES ||
-    Buffer.byteLength(content) > HIGHLIGHT_MAX_SOURCE_BYTES
-  );
+function exceedsSourceBudget(content: string, maxBytes: number): boolean {
+  return content.length > maxBytes || Buffer.byteLength(content) > maxBytes;
 }
 
-async function buildBudgetedReconstructedTokens(file: ParsedDiffFile, signal?: AbortSignal) {
+async function buildBudgetedReconstructedTokens(
+  highlighter: Highlighter,
+  file: ParsedDiffFile,
+  signal?: AbortSignal,
+) {
+  const maxBytes = highlighter.HIGHLIGHT_MAX_SOURCE_BYTES;
   const newLines = reconstructNewFile(file.hunks);
   const oldLines = reconstructOldFile(file.hunks);
   const build = async (lines: Map<number, string>) => {
     // Sparse hunks can be far apart. Admit the span before filling its gaps.
     const numbers = Array.from(lines.keys());
-    if (numbers.length && numbers[numbers.length - 1] - numbers[0] > HIGHLIGHT_MAX_SOURCE_BYTES)
-      return null;
+    if (numbers.length && numbers[numbers.length - 1] - numbers[0] > maxBytes) return null;
     let bytes = 0;
     for (const line of lines.values()) {
       bytes += Buffer.byteLength(line) + 1;
-      if (bytes > HIGHLIGHT_MAX_SOURCE_BYTES) return null;
+      if (bytes > maxBytes) return null;
     }
-    const highlighted = await highlightCodeWithBudget(buildFileContent(lines), file.path, {
-      yieldToEventLoop: setImmediate,
-      signal,
-    });
+    const highlighted = await highlighter.highlightCodeWithBudget(
+      buildFileContent(lines),
+      file.path,
+      {
+        yieldToEventLoop: setImmediate,
+        signal,
+      },
+    );
     return highlighted ? buildTokenLookup(lines, highlighted) : null;
   };
   const newTokensByLine = await build(newLines);
@@ -352,7 +356,10 @@ async function buildBudgetedReconstructedTokens(file: ParsedDiffFile, signal?: A
   return oldTokensByLine ? { newTokensByLine, oldTokensByLine } : null;
 }
 
-function buildReconstructedTokenLookups(file: ParsedDiffFile): {
+function buildReconstructedTokenLookups(
+  highlighter: Highlighter,
+  file: ParsedDiffFile,
+): {
   newTokensByLine: Map<number, HighlightToken[]>;
   oldTokensByLine: Map<number, HighlightToken[]>;
 } {
@@ -360,8 +367,8 @@ function buildReconstructedTokenLookups(file: ParsedDiffFile): {
   const oldFileLines = reconstructOldFile(file.hunks);
   const newFileContent = buildFileContent(newFileLines);
   const oldFileContent = buildFileContent(oldFileLines);
-  const newHighlighted = highlightCode(newFileContent, file.path);
-  const oldHighlighted = highlightCode(oldFileContent, file.path);
+  const newHighlighted = highlighter.highlightCode(newFileContent, file.path);
+  const oldHighlighted = highlighter.highlightCode(oldFileContent, file.path);
 
   return {
     newTokensByLine: buildTokenLookup(newFileLines, newHighlighted),
@@ -373,12 +380,13 @@ function buildReconstructedTokenLookups(file: ParsedDiffFile): {
  * Apply syntax highlighting to diff hunks using reconstructed file content.
  * This is the fallback when actual file content is not available.
  */
-export function highlightDiffFromHunks(file: ParsedDiffFile): ParsedDiffFile {
-  if (!isLanguageSupported(file.path) || hasOversizedDiffLine(file)) {
+export async function highlightDiffFromHunks(file: ParsedDiffFile): Promise<ParsedDiffFile> {
+  const highlighter = await loadHighlighter();
+  if (!highlighter.isLanguageSupported(file.path) || hasOversizedDiffLine(file)) {
     return file;
   }
 
-  const reconstructedTokens = buildReconstructedTokenLookups(file);
+  const reconstructedTokens = buildReconstructedTokenLookups(highlighter, file);
   return applyTokensToHunks(
     file,
     reconstructedTokens.newTokensByLine,
@@ -395,24 +403,31 @@ export async function highlightDiffWithFileContent(
   cwd: string,
   options: HighlightDiffWithFileContentOptions = {},
 ): Promise<ParsedDiffFile> {
-  if (!isDiffHighlightEligible(file, options)) return file;
+  const highlighter = await loadHighlighter();
+  if (!isDiffHighlightEligible(highlighter, file, options)) return file;
 
   const newContent =
     typeof options.newFileContent === "string"
       ? options.newFileContent
-      : await readHighlightSource(resolve(cwd, file.path));
+      : await readHighlightSource(resolve(cwd, file.path), highlighter.HIGHLIGHT_MAX_SOURCE_BYTES);
   if (options.signal?.aborted) return file;
 
   const oldTokens = await highlightAvailableSource(
+    highlighter,
     options.oldFileContent,
     file.path,
     options.signal,
   );
   if (options.signal?.aborted) return file;
-  const newTokens = await highlightAvailableSource(newContent, file.path, options.signal);
+  const newTokens = await highlightAvailableSource(
+    highlighter,
+    newContent,
+    file.path,
+    options.signal,
+  );
   if (options.signal?.aborted) return file;
   if (oldTokens && newTokens) return applyTokensToHunks(file, newTokens, oldTokens);
-  const reconstructed = await buildBudgetedReconstructedTokens(file, options.signal);
+  const reconstructed = await buildBudgetedReconstructedTokens(highlighter, file, options.signal);
   if (!reconstructed || options.signal?.aborted) return file;
   return applyTokensToHunks(
     file,
@@ -422,21 +437,31 @@ export async function highlightDiffWithFileContent(
 }
 
 function isDiffHighlightEligible(
+  highlighter: Highlighter,
   file: ParsedDiffFile,
   options: HighlightDiffWithFileContentOptions,
 ): boolean {
-  return !options.signal?.aborted && isLanguageSupported(file.path) && !hasOversizedDiffLine(file);
+  return (
+    !options.signal?.aborted &&
+    highlighter.isLanguageSupported(file.path) &&
+    !hasOversizedDiffLine(file)
+  );
 }
 
 async function highlightAvailableSource(
+  highlighter: Highlighter,
   content: string | null | undefined,
   path: string,
   signal?: AbortSignal,
 ): Promise<Map<number, HighlightToken[]> | null> {
   // Preserve the existing hunk-context fallback for oversized individual lines.
-  if (typeof content !== "string" || exceedsSourceBudget(content) || hasOversizedLine(content))
+  if (
+    typeof content !== "string" ||
+    exceedsSourceBudget(content, highlighter.HIGHLIGHT_MAX_SOURCE_BYTES) ||
+    hasOversizedLine(content)
+  )
     return null;
-  return buildFullFileTokenLookup(content, path, signal);
+  return buildFullFileTokenLookup(highlighter, content, path, signal);
 }
 
 function applyTokensToHunks(

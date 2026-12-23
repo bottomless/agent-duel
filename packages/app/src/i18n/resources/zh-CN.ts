@@ -107,6 +107,10 @@ export const zhCN: TranslationResources = {
     promptUnavailable: "此对战的提示词已不可用。",
     promptAttachments: "此提示词包含附件。请从输入框附带附件重新发送。",
     couldntStart: "无法开始对战",
+    checkingTerms: "正在检查更新后的条款...",
+    termsAutoSend:
+      "你需要先同意我们更新后的条款，但条款加载失败。请重试。同意条款后，系统会自动发送你的消息。",
+    termsManualSend: "你需要先同意我们更新后的条款，但条款加载失败。请重试，同意条款后再发送消息。",
     diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",
@@ -123,6 +127,9 @@ export const zhCN: TranslationResources = {
     reviewAnswers: "查看回答",
     battleSpendLimit: "本场对战已达到 费用上限。请投票后继续对话。",
     battleFollowUpLimit: "你的对战追问额度已用完。你仍可以投票并继续此对话。",
+    followUpOneLimit: "你对单个智能体的追问额度已用完。你仍可以发送给双方，或投票并继续此对话。",
+    followUpBothLimit:
+      "你对双方的追问额度已用完。你仍可以发送给智能体 A 或智能体 B，或投票并继续此对话。",
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
@@ -200,6 +207,7 @@ export const zhCN: TranslationResources = {
     diskFullDetail:
       "磁盘有空间之前，Agent Duel 无法保存这场对战。腾出一些空间（例如使用设置中的“释放”），它会自动完成。",
     lowDisk: "磁盘空间不足",
+    lowMemory: "内存不足",
     lowDiskDetail:
       "这场对战需要约 {{needed}} 的可用空间，磁盘目前有 {{free}}。如果磁盘写满，对战会等待空间，而不会失败。",
     mergeConflicts: "部分文件存在合并冲突",
@@ -463,8 +471,13 @@ export const zhCN: TranslationResources = {
     busyHelp: "此工作区中的 {{operation}} 完成或中止后，Arena 将应用获胜更改。",
     discardWinningTitle: "放弃获胜更改？",
     discardWinningHelp: "这将放弃本场对战获胜智能体的工作。你的工作区保持不变。",
+    discardWinningPartialHelp:
+      "这会先将你的工作区恢复到应用前的状态，然后放弃本场对战获胜智能体的工作。",
     discardBattleTitle: "放弃本场对战？",
-    discardBattleHelp: "本轮两个智能体的工作将被放弃。之前的聊天历史和项目保持不变。",
+    discardBattleHelp: "放弃本轮两个智能体的工作。如果之前的选择已被接受，该结果将应用到项目中。",
+    retryDiscard: "对战已放弃。请重试以完成清理。",
+    retryChoice: "请重试以确认你的选择是否已保存。",
+    earlierChoice: "之前的选择已被接受。将保留 {{side}} 的结果。",
     discardBattle: "放弃对战",
     acceptSide: "接受 {{side}}",
     acceptedFailedNote: "（失败，已接受）",
@@ -491,6 +504,7 @@ export const zhCN: TranslationResources = {
     discardReasonBothWrong: "都不对",
     discardReasonChangedMind: "改变主意了",
     discardReasonOther: "其他",
+    discardReasonOtherPlaceholder: "补充说明（可选）",
     chatTooLarge: "此对战过大，无法显示。请开始新聊天以继续。代码更改已保存在项目中。",
     comparisonTooLarge: "此比较过大，无法显示。",
     itemTooLarge: "此项过大，无法显示。",
@@ -671,6 +685,7 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       error: "错误",
+      termsAcceptanceFailed: "无法保存你的同意记录。请检查网络连接后重试。",
       firstSendDiskFull: "消息已保存。请释放磁盘空间，然后重新发送。",
       firstSendRetry: "消息已保存。请解决上述错误，然后重新发送。",
       unableToSave: "无法保存",
@@ -2490,6 +2505,8 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       failed: "回退 agent 失败",
+      composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
+      composerTookDraft: "已回退，但输入框中已有草稿，因此未放回该消息。",
     },
   },
   diffViewer: {

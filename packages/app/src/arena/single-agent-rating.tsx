@@ -8,12 +8,35 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { useArenaTurnMutation } from "./use-arena-session";
-import { useHostedButtonUrl, HostedButton } from "./hosted-button";
+import {
+  HostedButton,
+  HostedButtonFrames,
+  useHostedButtonFrames,
+  useHostedButtonPage,
+  type HostedButtonChoice,
+  type HostedFrames,
+} from "./hosted-button";
+
+const RATING_CHOICES: readonly HostedButtonChoice[] = ["up", "down"];
+
+/**
+ * The pages for a rating's buttons. Call it with the rating's id as soon as a rating is known to
+ * come, while the agent still works, so the pages are there when the dialog shows.
+ */
+export function useSingleAgentRatingFrames(
+  serverId: string,
+  ratingId: string | undefined,
+): HostedFrames {
+  const page = useHostedButtonPage(serverId, "single", ratingId);
+  return useHostedButtonFrames(ratingId, page, RATING_CHOICES);
+}
 
 interface SingleAgentRatingDialogProps {
   serverId: string;
   agentId: string;
   ratingId: string;
+  /** From `useSingleAgentRatingFrames`, for this rating. */
+  hostedFrames: HostedFrames;
   /** Present when the rating is optional (the user stopped the turn); it hides the dialog. */
   onSkip?: () => void;
 }
@@ -22,6 +45,7 @@ export function SingleAgentRatingDialog({
   serverId,
   agentId,
   ratingId,
+  hostedFrames,
   onSkip,
 }: SingleAgentRatingDialogProps) {
   const { t } = useTranslation();
@@ -30,8 +54,6 @@ export function SingleAgentRatingDialog({
   const disabled = !connected || rating.isPending;
   const selectedVote =
     rating.variables?.kind === "single_agent_vote" ? rating.variables.vote : undefined;
-
-  const hostedUrl = useHostedButtonUrl(serverId, "single", ratingId);
 
   const { mutate } = rating;
   const voteUp = useCallback(
@@ -42,8 +64,6 @@ export function SingleAgentRatingDialog({
     (token?: string) => mutate({ kind: "single_agent_vote", ratingId, vote: "down", token }),
     [mutate, ratingId],
   );
-  const handleVoteUp = useCallback(() => voteUp(), [voteUp]);
-  const handleVoteDown = useCallback(() => voteDown(), [voteDown]);
 
   return (
     <View style={styles.column}>
@@ -62,55 +82,59 @@ export function SingleAgentRatingDialog({
           </Text>
         </View>
         <View style={styles.actions}>
-          <HostedButton
-            url={hostedUrl}
-            choice="up"
-            label={t("arena.thumbsUp")}
-            disabled={disabled}
-            onVote={voteUp}
-          >
-            <Button
-              variant="secondary"
-              size="md"
-              leftIcon={ThumbsUp}
+          <HostedButtonFrames frames={hostedFrames}>
+            <HostedButton
+              choice="up"
+              label={t("arena.thumbsUp")}
               disabled={disabled}
-              loading={rating.isPending && selectedVote === "up"}
-              onPress={handleVoteUp}
-              testID="arena-single-agent-thumbs-up"
+              onVote={voteUp}
             >
-              {t("arena.thumbsUp")}
-            </Button>
-          </HostedButton>
-          <HostedButton
-            url={hostedUrl}
-            choice="down"
-            label={t("arena.thumbsDown")}
-            disabled={disabled}
-            onVote={voteDown}
-          >
-            <Button
-              variant="secondary"
-              size="md"
-              leftIcon={ThumbsDown}
+              {(own) => (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  leftIcon={ThumbsUp}
+                  disabled={disabled}
+                  loading={(rating.isPending && selectedVote === "up") || own.loading}
+                  onPress={own.onPress}
+                  testID="arena-single-agent-thumbs-up"
+                >
+                  {t("arena.thumbsUp")}
+                </Button>
+              )}
+            </HostedButton>
+            <HostedButton
+              choice="down"
+              label={t("arena.thumbsDown")}
               disabled={disabled}
-              loading={rating.isPending && selectedVote === "down"}
-              onPress={handleVoteDown}
-              testID="arena-single-agent-thumbs-down"
+              onVote={voteDown}
             >
-              {t("arena.thumbsDown")}
-            </Button>
-          </HostedButton>
-          {onSkip ? (
-            <Button
-              variant="ghost"
-              size="md"
-              disabled={rating.isPending}
-              onPress={onSkip}
-              testID="arena-single-agent-rating-skip"
-            >
-              {t("arena.skip")}
-            </Button>
-          ) : null}
+              {(own) => (
+                <Button
+                  variant="secondary"
+                  size="md"
+                  leftIcon={ThumbsDown}
+                  disabled={disabled}
+                  loading={(rating.isPending && selectedVote === "down") || own.loading}
+                  onPress={own.onPress}
+                  testID="arena-single-agent-thumbs-down"
+                >
+                  {t("arena.thumbsDown")}
+                </Button>
+              )}
+            </HostedButton>
+            {onSkip ? (
+              <Button
+                variant="ghost"
+                size="md"
+                disabled={rating.isPending}
+                onPress={onSkip}
+                testID="arena-single-agent-rating-skip"
+              >
+                {t("arena.skip")}
+              </Button>
+            ) : null}
+          </HostedButtonFrames>
         </View>
         {rating.isPending ? (
           <Text style={styles.description}>{t("arena.savingRating")}</Text>

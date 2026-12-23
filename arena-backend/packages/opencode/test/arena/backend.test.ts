@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, mock, spyOn, test } from "bun:test"
-import { defaultPool } from "@agent-duel/arena-service/default-pool"
+import { defaultPool, mediumModel } from "@agent-duel/arena-service/default-pool"
 import { utilityModels } from "@agent-duel/arena-service/utility-model"
-import { createBattleAssignments, resolveAssignments } from "@/arena/assignment-client"
+import { createBattleAssignments, invalidateBattleDecision, resolveAssignments } from "@/arena/assignment-client"
 import { createArenaBackend } from "@/arena/backend"
 import { hashArenaControlToken, setArenaCredentials } from "@/arena/credentials"
 import { backend, closeStore, contestantFetch, registry, store } from "@/arena/runtime"
@@ -26,7 +26,7 @@ afterEach(async () => {
 })
 
 /** Stands in for the whole network. Only OpenRouter answers; a control-plane call fails the test. */
-function fakeNetwork() {
+function fakeNetwork(catalogAvailable = true) {
   const requests: NetworkRequest[] = []
   const execute = async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
     const request = new Request(input, init)
@@ -37,13 +37,14 @@ function fakeNetwork() {
       body: text ? (JSON.parse(text) as Record<string, unknown>) : undefined,
     })
     if (request.url === "https://openrouter.ai/api/v1/models/user") {
+      if (!catalogAvailable) return new Response(null, { status: 503 })
       return Response.json({
-        data: defaultPool.map((profile) => ({
+        data: [...defaultPool, mediumModel].map((profile) => ({
           canonical_slug: profile.canonicalSlug,
           context_length: profile.contextWindow,
           architecture: { input_modalities: ["text", "image"], output_modalities: ["text"] },
           supported_parameters: ["tools", "tool_choice", "reasoning", "reasoning_effort"],
-          reasoning: { supported_efforts: ["high"] },
+          reasoning: { supported_efforts: ["high", "xhigh"] },
         })),
       })
     }
@@ -63,6 +64,61 @@ function fakeNetwork() {
 }
 
 describe("Arena backend", () => {
+  test("BYOK reopens a saved battle without the catalog but still validates a new draw", async () => {
+    await using directory = await tmpdir()
+    process.env.PASEO_HOME = directory.path
+    const credentials = {
+      mode: "byok" as const,
+      openRouterApiKey: "sk-or-v1-user-key",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    }
+    fakeNetwork()
+    setArenaCredentials(credentials)
+    const saved = await createBattleAssignments("saved")
+    await closeStore()
+
+    // A fresh backend has no cached catalog validation.
+    const requests = fakeNetwork(false)
+    setArenaCredentials({ ...credentials })
+    expect(await createBattleAssignments("saved")).toEqual(saved)
+    expect((await resolveAssignments("battle", "saved", "select:b")).decision).toBe("select:b")
+    expect(await createBattleAssignments("saved")).toEqual({ ...saved, decided: true })
+    expect(requests).toHaveLength(0)
+    expect(await createBattleAssignments("new").catch((cause: unknown) => cause)).toEqual(
+      new Error("OpenRouter model catalog request failed with status 503"),
+    )
+    expect(requests).toHaveLength(1)
+  })
+
+  test("BYOK invalidates a delayed decision exactly once per epoch in SQLite", async () => {
+    await using directory = await tmpdir()
+    process.env.PASEO_HOME = directory.path
+    fakeNetwork()
+    setArenaCredentials({
+      mode: "byok",
+      openRouterApiKey: "sk-or-v1-user-key",
+      controlTokenHash: hashArenaControlToken("local-control-token"),
+    })
+    const id = "turn-invalidate"
+    const { a, b } = await createBattleAssignments(id)
+    const pair = [a.assignmentID, b.assignmentID] as const
+    expect(await invalidateBattleDecision(id, [a.assignmentID, "other"], 0).catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena assignment was not found"),
+    )
+    expect((await invalidateBattleDecision(id, pair, 0)).decisionEpoch).toBe(1)
+    expect((await invalidateBattleDecision(id, pair, 0)).decisionEpoch).toBe(1)
+    expect(await resolveAssignments("battle", id, "discard").catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena decision has expired"),
+    )
+    expect((await invalidateBattleDecision(id, pair, 1)).decisionEpoch).toBe(2)
+    expect(await resolveAssignments("battle", id, "select:a", undefined, 1).catch((cause: unknown) => cause)).toEqual(
+      new Error("Arena decision has expired"),
+    )
+    expect((await resolveAssignments("battle", id, "select:b", undefined, 2)).decision).toBe("select:b")
+    expect((await invalidateBattleDecision(id, pair, 2)).decided).toBe(true)
+    expect((await resolveAssignments("battle", id, "discard")).decision).toBe("select:b")
+  })
+
   test("BYOK credentials answer assignments and contestant calls in process from the local SQLite store", async () => {
     await using directory = await tmpdir()
     process.env.PASEO_HOME = directory.path

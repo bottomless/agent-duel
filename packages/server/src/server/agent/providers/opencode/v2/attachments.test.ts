@@ -55,4 +55,15 @@ describe("OpenCode message attachments", () => {
       }),
     ).toEqual({ text: "Fix it", labeledAttachments: [{ label: "a.txt", kind: "file" }] });
   });
+
+  test("leaves out the instructions a command sent after the user's words", () => {
+    expect(
+      readMessage("/review main\n\nYou are a code reviewer.", {
+        arenaAttachments: {
+          words: { start: 0, end: 12 },
+          items: [{ start: 14, end: 38, tag: { label: "/review", kind: "command" } }],
+        },
+      }),
+    ).toEqual({ text: "/review main" });
+  });
 });

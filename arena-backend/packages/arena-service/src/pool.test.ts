@@ -66,8 +66,25 @@ describe("Arena model pool", () => {
     }
 
     await expect(validateOpenRouter(pool, "server-secret", execute)).rejects.toThrow("Arena contestant is unavailable")
-    await expect(validateOpenRouter(pool, "server-secret", execute)).resolves.toBeUndefined()
+    await expect(validateOpenRouter(pool, "server-secret", execute)).resolves.toEqual(new Map())
     expect(calls).toBe(2)
+  })
+
+  test("keeps only positive integer output limits for the exact catalog models", () => {
+    const first = { ...catalogModel(pool[0]), top_provider: { max_completion_tokens: 16_384 } }
+    for (const invalid of [undefined, null, 0, -1, 2.5, "90000", Number.MAX_SAFE_INTEGER + 1]) {
+      const second = { ...catalogModel(pool[1]), top_provider: { max_completion_tokens: invalid } }
+      const outputs = validateCatalog(pool, { data: [second, catalogModel(pool[2]), first] })
+      expect(outputs).toEqual(new Map([[pool[0].canonicalSlug, 16_384]]))
+    }
+  })
+
+  test("a batch variant sharing the canonical slug cannot supply the chat limit", () => {
+    const chat = { ...catalogModel(pool[0]), id: pool[0].slug, top_provider: { max_completion_tokens: 65_536 } }
+    const batch = { ...chat, id: `${chat.id}:batch`, top_provider: { max_completion_tokens: 943_718 } }
+    const outputs = validateCatalog([pool[0]], { data: [batch, chat] })
+    expect(outputs.get(pool[0].canonicalSlug)).toBe(65_536)
+    expect(() => validateCatalog([pool[0]], { data: [batch] })).toThrow("Arena contestant is unavailable")
   })
 
   test("refuses a contestant that cannot read images", () => {
@@ -122,16 +139,11 @@ describe("Arena model pool", () => {
 
   test("the service retries a failed catalog validation and keeps a successful one", async () => {
     let calls = 0
-    const existingSet = {
-      _id: "set-1",
-      userId: "user-1",
-      kind: "battle",
-      scopeID: "turn-1",
-      assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
-    }
     const arena = createArenaService({
       resolveCaller: async () => ({ id: "user-1" }),
-      db: async () => ({ collection: () => ({ findOne: async () => existingSet }) }) as unknown as ArenaDb,
+      // No saved pair, which would be answered without reading the catalog.
+      db: async () =>
+        ({ collection: () => ({ findOne: async () => null, insertOne: async () => {} }) }) as unknown as ArenaDb,
       pool,
       openRouterApiKey: "server-secret",
       fetch: async (input, init) => {
@@ -152,7 +164,7 @@ describe("Arena model pool", () => {
       )
 
     const failed = await create()
-    expect(failed.status).toBe(400)
+    expect(failed.status).toBe(500)
     expect(await failed.json()).toEqual({ error: "Arena contestant is unavailable: Grok 4.6" })
     expect((await create()).status).toBe(200)
     expect((await create()).status).toBe(200)

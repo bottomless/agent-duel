@@ -3,8 +3,16 @@ import { DEFAULT_COMPACT_AT, DEFAULT_MODEL_OUTPUT_LIMIT, modelLimits } from "./p
 import { estimateRequest, prepareRequest } from "./request-budget"
 
 describe("Arena request budget", () => {
-  test("defaults output to the private runtime cap and keeps it below a small context", () => {
+  test("uses the smaller of the catalog output, endpoint policy and Core ceiling", () => {
+    const model = { contextWindow: 500_000, maxCompletionTokens: 450_000 }
+    expect(modelLimits(model)).toEqual({ context: 500_000, output: 256_000, compactAt: DEFAULT_COMPACT_AT })
+    expect(modelLimits({ ...model, limits: { output: 64_000 } }).output).toBe(64_000)
+    expect(modelLimits({ ...model, maxCompletionTokens: 8_192, limits: { output: 64_000 } }).output).toBe(8_192)
+  })
+
+  test("falls back for saved assignments without an output limit and protects small windows", () => {
     expect(modelLimits({ contextWindow: 200_000 }).output).toBe(DEFAULT_MODEL_OUTPUT_LIMIT)
+    expect(modelLimits({ contextWindow: 200_000, maxCompletionTokens: 0 }).output).toBe(DEFAULT_MODEL_OUTPUT_LIMIT)
     expect(modelLimits({ contextWindow: 1000 }).output).toBe(250)
     expect(modelLimits({ contextWindow: 1_000_000, limits: { context: 65_536 } }).output).toBe(16_384)
     expect(() => modelLimits({ contextWindow: 0 })).toThrow()

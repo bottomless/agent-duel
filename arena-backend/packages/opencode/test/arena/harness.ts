@@ -291,12 +291,15 @@ export function chunks(lines: ReadonlyArray<unknown>) {
   )
 }
 
+/** A shell call the stub makes: a command, or one the shell tool runs in the background. */
+export type StubCommand = string | { readonly command: string; readonly background: true }
+
 export function contestantResponse(
   model: string,
   ordinal: number,
   tool?: "bash" | "question",
   normalFixture: false | "file" | "transcript" = false,
-  commandOverride?: string,
+  commandOverride?: StubCommand,
   generationKey: string = String(ordinal),
 ) {
   const base = { id: `chatcmpl-${generationKey}`, object: "chat.completion.chunk", model }
@@ -337,7 +340,9 @@ export function contestantResponse(
             },
           ],
         }
-      : { command }
+      : typeof command === "string"
+        ? { command }
+        : command
   return chunks([
     { ...base, choices: [{ index: 0, delta: { role: "assistant" } }] },
     {
@@ -379,6 +384,9 @@ export function contestantResponse(
 }
 
 export function installOpenRouterStub(options?: {
+  readonly beforeAssignment?: (action: "create" | "resolve" | "invalidate") => void
+  readonly afterResolve?: () => Promise<void>
+  readonly contestantRequest?: (ordinal: number, signal?: AbortSignal) => Promise<Response | undefined>
   readonly delayedOrdinal?: number
   readonly delayMs?: number
   readonly assignmentError?: string
@@ -392,7 +400,7 @@ export function installOpenRouterStub(options?: {
    * runs it once per distinct prompt, so a multi-turn test can script every turn; a prompt the
    * function returns nothing for falls back to the per-model rules above.
    */
-  readonly promptCommands?: (requestText: string) => string | undefined
+  readonly promptCommands?: (requestText: string) => StubCommand | undefined
 }) {
   const original = globalThis.fetch
   const completedPromptCommands = new Set<string>()
@@ -420,7 +428,10 @@ export function installOpenRouterStub(options?: {
     readonly assignmentID: string
     readonly model: (typeof testProfiles)[number]
   }
-  const assignmentSets = new Map<string, { readonly decision?: string; readonly assignments: TestAssignment[] }>()
+  const assignmentSets = new Map<
+    string,
+    { readonly decision?: string; epoch?: number; readonly assignments: TestAssignment[] }
+  >()
   const assignmentsByScope = new Map<string, TestAssignment>()
   const assignmentsByID = new Map<string, TestAssignment>()
   let assignmentSequence = 0
@@ -433,7 +444,8 @@ export function installOpenRouterStub(options?: {
     }
     if (url.pathname === "/api/arena/assignments") {
       const body = JSON.parse(String(init?.body)) as {
-        action: "create" | "resolve" | "check_follow_up"
+        action: "create" | "resolve" | "invalidate" | "check_follow_up"
+        decisionEpoch?: number
         kind: "battle" | "single"
         scopeID: string
         decision?: string
@@ -441,6 +453,7 @@ export function installOpenRouterStub(options?: {
       }
       if (body.action === "check_follow_up") return Response.json({ assignments: [] })
       const key = `${body.kind}:${body.scopeID}`
+      options?.beforeAssignment?.(body.action)
       let set = assignmentSets.get(key)
       if (body.action === "create") {
         if (options?.assignmentError) return Response.json({ error: options.assignmentError }, { status: 503 })
@@ -461,12 +474,19 @@ export function installOpenRouterStub(options?: {
           set = { assignments: created }
           assignmentSets.set(key, set)
         }
+      }
+      if (!set) return Response.json({ error: "not found" }, { status: 404 })
+      if (body.action === "create" || body.action === "invalidate") {
+        if (body.action === "invalidate" && !set.decision && (set.epoch ?? 0) === body.decisionEpoch)
+          set.epoch = (set.epoch ?? 0) + 1
         return Response.json({
           assignments: set.assignments.map(({ assignmentID }) => ({ assignmentID })),
           decided: set.decision !== undefined,
+          decisionEpoch: set.epoch,
         })
       }
-      if (!set) return Response.json({ error: "not found" }, { status: 404 })
+      if (!set.decision && (set.epoch ?? 0) !== (body.decisionEpoch ?? 0))
+        return Response.json({ error: "Expired decision" }, { status: 409 })
       if (set.decision && set.decision !== body.decision) {
         return Response.json({
           decision: set.decision,
@@ -478,6 +498,7 @@ export function installOpenRouterStub(options?: {
       }
       assignmentSets.set(key, { ...set, decision: body.decision })
       resolvedTokens.push(body.token)
+      await options?.afterResolve?.()
       return Response.json({
         decision: body.decision,
         assignments: set.assignments.map(({ assignmentID, model }) => ({ assignmentID, model: model.displayName })),
@@ -515,6 +536,8 @@ export function installOpenRouterStub(options?: {
     calls.set(body.model, count)
     const number = ordinal.get(body.model) ?? ordinal.size + 1
     ordinal.set(body.model, number)
+    const response = await options?.contestantRequest?.(number, init?.signal ?? undefined)
+    if (response) return response
     if (options?.delayedOrdinal === number) await Bun.sleep(options.delayMs ?? 0)
     // A retry-after past the engine's two-minute retry window ends its own retries at once.
     if (count === 1 && options?.failFirstOrdinals?.includes(number)) {
@@ -624,6 +647,8 @@ export type PublicSnapshot = {
     readonly state: string
     readonly vote?: string
     readonly appliedSide?: string
+    readonly decisionRevision?: number
+    readonly canRetryResolution?: boolean
     readonly canVote: boolean
     readonly canTie: boolean
     readonly canDiscardBattle: boolean
@@ -655,4 +680,13 @@ export async function json<T>(response: Response) {
   const text = await response.text()
   if (!response.ok) throw new Error(`Arena request failed with ${response.status}: ${text}`)
   return JSON.parse(text) as T
+}
+
+/**
+ * The decision revision the app sends with a vote: the one the public turn shows. A reply or
+ * Retry raises it, so a vote after either without it is refused as a stale screen's.
+ */
+export async function shownRevision(turnID: string, headers: Record<string, string>) {
+  const shown = await json<PublicSnapshot>(await arenaRequest(`/arena/turns/${turnID}`, { headers }))
+  return shown.turn?.decisionRevision ?? 0
 }

@@ -4,7 +4,9 @@
 import React from "react";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import { cleanup, fireEvent, render, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { keepHostedPages } from "./hosted-button.test-helpers";
+import type { ArenaTurnAction } from "./use-arena-session";
 import type { ArenaRun, ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 
 vi.stubGlobal("React", React);
@@ -13,7 +15,7 @@ const testMocks = vi.hoisted(() => ({
   hostedUrl: null as string | null,
   actions: {
     pending: false,
-    pendingAction: undefined,
+    pendingAction: undefined as ArenaTurnAction | undefined,
     choose: vi.fn(),
     pickEarly: vi.fn(),
     tie: vi.fn(),
@@ -38,8 +40,10 @@ vi.mock("./use-battle-actions", () => ({
 // As with the real hook, a pill that names no turn gets none.
 vi.mock("./hosted-button", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./hosted-button")>()),
-  useHostedButtonUrl: (_serverId: string, _kind: string, scopeId: string | undefined) =>
-    scopeId === undefined ? null : testMocks.hostedUrl,
+  useHostedButtonPage: (_serverId: string, _kind: string, scopeId: string | undefined) =>
+    scopeId === undefined || testMocks.hostedUrl === null
+      ? { status: "none" }
+      : { status: "ready", url: testMocks.hostedUrl },
 }));
 
 import {
@@ -121,18 +125,20 @@ function choiceRowDiscard(view: ReturnType<typeof render>) {
   return within(view.getByTestId("arena-battle-choice-row")).queryByTestId("arena-stopped-discard");
 }
 
-function submit(view: ReturnType<typeof render>, side: "a" | "b", token: string) {
-  const frames = [...view.container.querySelectorAll("iframe")];
-  const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === side);
-  if (!frame) throw new Error(`Side ${side} has no hosted button`);
-  const data = { channel: "agent-duel-hosted-button", type: "submit", token };
-  fireEvent(window, new MessageEvent("message", { source: frame.contentWindow, data }));
-}
-
 describe("ArenaDecisionPill", () => {
+  const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
+  let restorePages = () => {};
+
+  beforeEach(() => {
+    restorePages = keepHostedPages();
+  });
+
   afterEach(() => {
     cleanup();
+    restorePages();
     testMocks.hostedUrl = null;
+    testMocks.actions.pending = false;
+    testMocks.actions.pendingAction = undefined;
     vi.clearAllMocks();
   });
 
@@ -221,6 +227,35 @@ describe("ArenaDecisionPill", () => {
     expect(view.queryByTestId("arena-retry-battle")).not.toBeNull();
     expect(view.queryByTestId("arena-stopped-discard")).not.toBeNull();
     expect(view.queryByTestId("arena-choose-b")).not.toBeNull();
+  });
+
+  it("allows Stop during a pending reply but prevents a second Stop", () => {
+    testMocks.actions.pending = true;
+    testMocks.actions.pendingAction = {
+      kind: "reply",
+      turnId: "turn-1",
+      prompt: "/check",
+      target: "a",
+    };
+    const pill = () => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(
+          [run({}), run({ id: "run-b", side: "b", runState: "pending", selectable: false })],
+          { canTie: false, canDiscardBattle: false, state: "running" },
+        )}
+        onHeightChange={noop}
+      />
+    );
+    const view = render(pill());
+    fireEvent.click(view.getByTestId("arena-stop-battle"));
+    expect(testMocks.actions.stop).toHaveBeenCalledTimes(1);
+
+    testMocks.actions.pendingAction = { kind: "stop", turnId: "turn-1" };
+    view.rerender(pill());
+    fireEvent.click(view.getByTestId("arena-stop-battle"));
+    expect(testMocks.actions.stop).toHaveBeenCalledTimes(1);
   });
 
   it("offers Retry on the failure line while the other side still works", () => {
@@ -377,12 +412,128 @@ describe("ArenaDecisionPill", () => {
         onHeightChange={noop}
       />,
     );
-    submit(view, "a", "push-token");
+    const page = hostedPage(view, "a");
+    page.click();
+    page.submit("push-token");
     expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith("a", "push-token");
   });
 
+  // The pill's pages: over a button, or waiting out of sight until one shows.
+  function hostedFrames() {
+    return [...document.querySelectorAll<HTMLIFrameElement>("iframe:not([data-backing])")];
+  }
+
+  function hostedPage(_view: ReturnType<typeof render>, choice: "a" | "b" | "tie") {
+    const frames = hostedFrames();
+    const frame = frames.find((item) => new URL(item.src).searchParams.get("choice") === choice);
+    if (!frame?.contentWindow) throw new Error(`No hosted button for ${choice}`);
+    const source = frame.contentWindow;
+    const post = (data: Record<string, unknown>) =>
+      fireEvent(
+        window,
+        new MessageEvent("message", {
+          source,
+          data: { channel: "agent-duel-hosted-button", ...data },
+        }),
+      );
+    return {
+      /** The page takes a click and asks the desktop host about it before it votes. */
+      click: () => post({ type: "call", requestId: "1", request: "{}" }),
+      submit: (token: string) => post({ type: "submit", token }),
+    };
+  }
+
+  function hostedSubmit(view: ReturnType<typeof render>, choice: "a" | "b" | "tie") {
+    return hostedPage(view, choice).submit;
+  }
+
+  it.each(["a", "b", "tie"] as const)(
+    "ignores a delayed hosted %s vote after a follow-up",
+    (choice) => {
+      testMocks.hostedUrl = hostedUrl;
+      const results = (decisionRevision: number) => (
+        <ArenaDecisionPill
+          serverId="server"
+          agentId="agent"
+          snapshot={awaitingVote([run({}), run({ id: "run-b", side: "b" })], {
+            canTie: true,
+            canDiscardBattle: false,
+            decisionRevision,
+          })}
+          onHeightChange={noop}
+        />
+      );
+      const view = render(results(0));
+      const page = hostedPage(view, choice);
+      page.click();
+      // A window that missed the running state can go straight from one ballot to the next. The
+      // page stays through it, so the click is told from one made on the new ballot.
+      view.rerender(results(1));
+      page.submit("old");
+      expect(testMocks.actions.choose).not.toHaveBeenCalled();
+      expect(testMocks.actions.tie).not.toHaveBeenCalled();
+
+      page.click();
+      page.submit("current");
+      if (choice === "tie")
+        expect(testMocks.actions.tie).toHaveBeenCalledExactlyOnceWith("current");
+      else expect(testMocks.actions.choose).toHaveBeenCalledExactlyOnceWith(choice, "current");
+    },
+  );
+
+  // A battle shows no button while it finishes or stops. Pages dropped there would load again just
+  // as the voter reaches for the buttons.
+  it.each([
+    { through: "finalizing", to: "awaiting_vote", button: "arena-choose-a" },
+    { through: "stopping", to: "awaiting_stop_resolution", button: "arena-stopped-choose-a" },
+  ] as const)(
+    "keeps the pages loaded while the agents ran through $through",
+    ({ through, to, button }) => {
+      testMocks.hostedUrl = hostedUrl;
+      const runs = [run({}), run({ id: "run-b", side: "b" })];
+      const at = (state: Turn["state"]) => (
+        <ArenaDecisionPill
+          serverId="server"
+          agentId="agent"
+          snapshot={awaitingVote(runs, { canTie: true, canDiscardBattle: true, state })}
+          onHeightChange={noop}
+        />
+      );
+      const view = render(at("running"));
+      const loaded = hostedFrames();
+      // A page that is loaded again gets a new frame, and the old one leaves the document.
+      const kept = () => hostedFrames().length === 3 && loaded.every((frame) => frame.isConnected);
+      expect(kept()).toBe(true);
+      view.rerender(at(through));
+      expect(kept()).toBe(true);
+      view.rerender(at(to));
+      expect(kept()).toBe(true);
+      expect(view.getByTestId(button).closest("[inert]")).not.toBeNull();
+    },
+  );
+
+  it("loads no page before the agents run, and drops the pages once the battle is decided", () => {
+    testMocks.hostedUrl = hostedUrl;
+    const runs = [run({}), run({ id: "run-b", side: "b" })];
+    const at = (turn: Partial<Turn>) => (
+      <ArenaDecisionPill
+        serverId="server"
+        agentId="agent"
+        snapshot={awaitingVote(runs, { canTie: true, canDiscardBattle: false, ...turn })}
+        onHeightChange={noop}
+      />
+    );
+    const view = render(at({ state: "worktrees_ready" }));
+    expect(hostedFrames()).toEqual([]);
+    view.rerender(at({ state: "awaiting_vote" }));
+    expect(hostedFrames()).toHaveLength(3);
+    view.rerender(
+      at({ state: "applying", resolution: { kind: "vote", vote: "a", appliedSide: "a" } }),
+    );
+    expect(hostedFrames()).toEqual([]);
+  });
+
   describe("after a stop", () => {
-    const hostedUrl = "https://control.test/api/arena/hosted-button/ticket";
     const stopped = (a: ArenaRun) =>
       awaitingVote([a, run({ id: "run-b", side: "b", runState: "stopped" })], {
         state: "awaiting_stop_resolution",
@@ -398,10 +549,11 @@ describe("ArenaDecisionPill", () => {
       />
     );
 
+    /** The choices whose page sits over a button; the other pages wait outside the pill. */
     function framedChoices(view: ReturnType<typeof render>) {
-      return [...view.container.querySelectorAll("iframe")].map((frame) =>
-        new URL(frame.src).searchParams.get("choice"),
-      );
+      return hostedFrames()
+        .filter((frame) => view.container.contains(frame))
+        .map((frame) => new URL(frame.src).searchParams.get("choice"));
     }
 
     it("lays the hosted buttons over both sides' Choose, as at the vote, and none over Discard", () => {
@@ -419,14 +571,14 @@ describe("ArenaDecisionPill", () => {
     it("keeps a side with the hosted button's token, as at the vote", () => {
       testMocks.hostedUrl = hostedUrl;
       const view = render(pill(run({ runState: "stopped" })));
-      submit(view, "b", "token-b");
+      hostedSubmit(view, "b")("token-b");
       expect(testMocks.actions.resolveStop).toHaveBeenCalledExactlyOnceWith("apply_b", "token-b");
     });
 
     it("accepts a failed side with the hosted button's token", () => {
       testMocks.hostedUrl = hostedUrl;
       const view = render(pill({ ...failed("a"), applicable: true }));
-      submit(view, "a", "token-a");
+      hostedSubmit(view, "a")("token-a");
       expect(testMocks.actions.acceptStoppedFailed).toHaveBeenCalledExactlyOnceWith("a", "token-a");
       expect(testMocks.actions.resolveStop).not.toHaveBeenCalled();
     });

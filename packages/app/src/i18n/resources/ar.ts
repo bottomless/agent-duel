@@ -108,6 +108,11 @@ export const ar: TranslationResources = {
     promptUnavailable: "لم يعد طلب هذه المعركة متاحاً.",
     promptAttachments: "كان لهذا الطلب مرفقات. أعد إرساله من محرر الرسالة مع مرفقاته.",
     couldntStart: "تعذر بدء المعركة",
+    checkingTerms: "جارٍ التحقق من الشروط المحدّثة...",
+    termsAutoSend:
+      "عليك أولًا الموافقة على شروطنا المحدّثة، لكن تعذّر تحميلها. حاول مجددًا. سنرسل رسالتك فور موافقتك عليها.",
+    termsManualSend:
+      "عليك أولًا الموافقة على شروطنا المحدّثة، لكن تعذّر تحميلها. حاول مجددًا ووافق عليها، ثم أرسل رسالتك.",
     diskFullDuringSetup: "امتلأ القرص أثناء تجهيز المواجهة. حرّر بعض المساحة وحاول مجددًا.",
     neitherRan: "لم يعمل أي من الوكيلين، لذا تظل هويتاهما مخفيتين. لم يتغير مشروعك.",
     tryAgain: "حاول مجدداً",
@@ -125,6 +130,10 @@ export const ar: TranslationResources = {
     battleSpendLimit: "وصلت هذه المعركة إلى حد الإنفاق. صوّت لمتابعة المحادثة.",
     battleFollowUpLimit:
       "استنفدت رصيد متابعات المعارك. لا يزال بإمكانك التصويت ومتابعة هذه المحادثة.",
+    followUpOneLimit:
+      "استنفدت رصيد المتابعات لوكيل واحد. لا يزال بإمكانك الإرسال إلى كلاهما، أو التصويت ومتابعة هذه المحادثة.",
+    followUpBothLimit:
+      "استنفدت رصيد المتابعات لكليهما. لا يزال بإمكانك الإرسال إلى الوكيل A أو الوكيل B، أو التصويت ومتابعة هذه المحادثة.",
     actionFailed: "فشل إجراء المعركة",
     requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
     serverUnreachable:
@@ -204,6 +213,7 @@ export const ar: TranslationResources = {
     diskFullDetail:
       "لا يستطيع Agent Duel حفظ هذه المعركة حتى تتوفر مساحة على القرص. حرّر بعض المساحة، مثلاً عبر «تحرير» في الإعدادات، وستكتمل من تلقاء نفسها.",
     lowDisk: "مساحة القرص منخفضة",
+    lowMemory: "الذاكرة منخفضة",
     lowDiskDetail:
       "تحتاج هذه المعركة إلى نحو {{needed}} من المساحة الحرة، وفي القرص {{free}}. إذا امتلأ القرص، تنتظر المعركة توفر المساحة بدلاً من أن تفشل.",
     mergeConflicts: "بعض الملفات بها تعارضات دمج",
@@ -478,9 +488,14 @@ export const ar: TranslationResources = {
     discardWinningTitle: "هل تتجاهل التغييرات الفائزة؟",
     discardWinningHelp:
       "سيؤدي هذا إلى تجاهل عمل الوكيل الفائز من هذه المعركة. تبقى مساحة عملك كما هي.",
+    discardWinningPartialHelp:
+      "سيؤدي هذا إلى إعادة مساحة عملك إلى ما كانت عليه قبل التطبيق، ثم تجاهل عمل الوكيل الفائز من هذه المعركة.",
     discardBattleTitle: "هل تتجاهل هذه المعركة؟",
     discardBattleHelp:
-      "سيُهمل عمل كلا الوكيلين من هذه الجولة. يبقى سجل محادثتك السابق ومشروعك دون تغيير.",
+      "سيُهمل عمل كلا الوكيلين في هذه الجولة. إذا سبق قبول اختيار، فستُطبّق نتيجته على مشروعك.",
+    retryDiscard: "تم تجاهل المعركة. أعد المحاولة لإكمال التنظيف.",
+    retryChoice: "حاول مرة أخرى للتحقق مما إذا تم حفظ اختيارك.",
+    earlierChoice: "سبق قبول اختيار. سيتم الاحتفاظ بنتيجة {{side}}.",
     discardBattle: "تجاهل المعركة",
     acceptSide: "قبول {{side}}",
     acceptedFailedNote: "(فشل، مقبول)",
@@ -507,6 +522,7 @@ export const ar: TranslationResources = {
     discardReasonBothWrong: "كلاهما خطأ",
     discardReasonChangedMind: "غيّرت رأيي",
     discardReasonOther: "أخرى",
+    discardReasonOtherPlaceholder: "أخبرنا بالمزيد (اختياري)",
     chatTooLarge:
       "هذه المعركة أكبر من أن تُعرض. ابدأ محادثة جديدة للمتابعة. تغييراتك البرمجية موجودة بالفعل في مشروعك.",
     comparisonTooLarge: "هذه المقارنة أكبر من أن تُعرض.",
@@ -691,6 +707,7 @@ export const ar: TranslationResources = {
     },
     errors: {
       error: "خطأ",
+      termsAcceptanceFailed: "تعذر حفظ موافقتك. تحقق من اتصالك وحاول مرة أخرى.",
       firstSendDiskFull: "تم حفظ رسالتك. وفّر مساحة على القرص، ثم أرسلها مرة أخرى.",
       firstSendRetry: "تم حفظ رسالتك. عالج الخطأ أعلاه، ثم أرسلها مرة أخرى.",
       unableToSave: "غير قادر على الحفظ",
@@ -2530,6 +2547,8 @@ export const ar: TranslationResources = {
     },
     errors: {
       failed: "فشل في إرجاع الوكيل",
+      composerHasDraft: "أرسل الرسالة الموجودة في محرر الرسالة أو امسحها أولاً، ثم أعد الترجيع.",
+      composerTookDraft: "تم الترجيع، لكن محرر الرسالة فيه مسودة الآن، لذا لم تُعَد الرسالة إليه.",
     },
   },
   diffViewer: {

@@ -121,6 +121,7 @@ export class DiffSubscriptions {
       ...compare,
       cwd: await worktreeRoot(expandTilde(compare.cwd)),
       mergeBase: compare.mergeBase === true,
+      baseIsSnapshot: compare.baseIsSnapshot === true,
       ignoreWhitespace: compare.ignoreWhitespace === true,
       highlight: compare.highlight !== false,
     };
@@ -131,6 +132,8 @@ export class DiffSubscriptions {
         : endpointKey(compare.base),
       endpointKey(compare.head),
       compare.mergeBase,
+      compare.baseIsSnapshot,
+      compare.snapshot ?? null,
       compare.ignoreWhitespace,
       compare.highlight,
     ]);

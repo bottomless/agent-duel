@@ -13,6 +13,13 @@ vi.stubGlobal("React", React);
 const liveElapsed = vi.hoisted(() => vi.fn((_props: { startedAt: Date }) => null));
 vi.mock("@/components/message", () => ({ LiveElapsed: liveElapsed }));
 
+// Electron is detected once and then cached, so a test that plays the desktop app says so here.
+const platform = vi.hoisted(() => ({ isElectron: false }));
+vi.mock("@/constants/platform", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/constants/platform")>()),
+  getIsElectron: () => platform.isElectron,
+}));
+
 import { ArenaRunMeta } from "./run-meta";
 
 const FINISHED_RUN = {
@@ -168,6 +175,8 @@ describe("ArenaRunMeta after the machine sleeps", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    platform.isElectron = false;
+    delete window.paseoDesktop;
   });
 
   const HOUR = 3_600_000;
@@ -271,5 +280,31 @@ describe("ArenaRunMeta after the machine sleeps", () => {
     expect(startedAt()).toBe(start.getTime());
     act(() => vi.advanceTimersByTime(1_000));
     expect(startedAt()).toBe(start.getTime() + 6 * HOUR);
+  });
+
+  it("leaves out a sleep the desktop app reports while the monotonic clock kept counting", async () => {
+    vi.useFakeTimers();
+    const start = new Date("2026-10-05T10:00:00Z");
+    vi.setSystemTime(start);
+    let reportSleep: (sleep: unknown) => void = () => {};
+    platform.isElectron = true;
+    window.paseoDesktop = {
+      invoke: async () => [],
+      events: {
+        on: async (event, handler) => {
+          if (event === "system-sleep") reportSleep = handler;
+          return () => {};
+        },
+      },
+    };
+    render(<ArenaRunMeta run={pendingRun(start)} side="a" active />);
+    await act(async () => {});
+    act(() => vi.advanceTimersByTime(2 * 60_000));
+    const suspendedAt = Date.now();
+    // Windows' monotonic clock counts the sleep too, so the clock check sees nothing.
+    act(() => vi.advanceTimersByTime(5 * 60_000));
+    expect(startedAt()).toBe(start.getTime());
+    act(() => reportSleep({ startMs: suspendedAt, endMs: Date.now() }));
+    expect(startedAt()).toBe(start.getTime() + 5 * 60_000);
   });
 });

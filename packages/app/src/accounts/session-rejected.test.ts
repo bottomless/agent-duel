@@ -1,9 +1,14 @@
+// @vitest-environment jsdom
+
+import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AccountSessionRejectedError,
   AccountTermsRequiredError,
   noticeAccountSessionRejection,
   recheckAccountSession,
+  acceptedTermsSince,
+  useAccountRefusalCheck,
 } from "./session-rejected";
 import { useAccountSessionStore } from "./session-store";
 
@@ -47,6 +52,24 @@ describe("noticeAccountSessionRejection", () => {
     expect(useAccountSessionStore.getState().expired).toBe(false);
   });
 
+  it("tells an acceptance after a terms refusal from a new session", () => {
+    const refused = Object.assign(new Error("Request failed"), { code: "account_terms_required" });
+    useAccountSessionStore.setState({ termsAcceptances: 0, sessionChanges: 3 });
+    const accepted = (noticeAccountSessionRejection(refused) as AccountTermsRequiredError).refusal;
+    const signedOut = (noticeAccountSessionRejection(refused) as AccountTermsRequiredError).refusal;
+    const store = useAccountSessionStore.getState();
+
+    expect(accepted).toEqual({ acceptances: 0, sessionChanges: 3 });
+    expect(acceptedTermsSince(accepted)).toBe(false);
+    store.noteTermsAccepted();
+    expect(acceptedTermsSince(accepted)).toBe(true);
+
+    // Signing out from the terms screen and in again never counts as accepting after the refusal.
+    store.clearSession();
+    store.noteTermsAccepted();
+    expect(acceptedTermsSince(signedOut)).toBe(false);
+  });
+
   it("returns any other error unchanged without a recheck", () => {
     const other = rpcError("handler_error");
 
@@ -66,6 +89,29 @@ describe("noticeAccountSessionRejection", () => {
       user: { id: "user-1", email: "dev@example.com", name: null, image: null },
     });
     expect(useAccountSessionStore.getState().expired).toBe(false);
+  });
+});
+
+describe("useAccountRefusalCheck", () => {
+  const terms = "Accept the current Terms of Service and Privacy Policy to continue.";
+
+  it("asks for one check when a chat's message was refused for the account", () => {
+    useAccountSessionStore.setState({ checkRequest: 0 });
+    const checks = () => useAccountSessionStore.getState().checkRequest;
+    const { rerender } = renderHook(({ lastError }) => useAccountRefusalCheck(lastError), {
+      initialProps: { lastError: null as string | null },
+    });
+    rerender({ lastError: "Arena refused this turn" });
+    expect(checks()).toBe(0);
+
+    rerender({ lastError: terms });
+    rerender({ lastError: terms });
+    expect(checks()).toBe(1);
+
+    // The next send clears the error, so its refusal asks again.
+    rerender({ lastError: null });
+    rerender({ lastError: "Your session expired. Sign in again to continue." });
+    expect(checks()).toBe(2);
   });
 });
 

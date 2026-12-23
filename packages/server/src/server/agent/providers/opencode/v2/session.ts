@@ -207,6 +207,7 @@ export class OpenCodeV2Session implements AgentSession {
       client: () => this.client,
       id: info.id,
       cwd: config.cwd,
+      arena: this.arenaEnabled,
       signal: this.abort.signal,
       logger: this.logger,
       sessionIdleTime: () => this.info.time.idle,
@@ -289,13 +290,31 @@ export class OpenCodeV2Session implements AgentSession {
       interruptSteer: (runId, messageId) => api().interruptSteer(runId, messageId),
       discardSteer: (runId, messageIds) => api().discardSteer(runId, messageIds),
       retryBattle: (turnId) => api().retryBattle(turnId),
-      vote: (turnId, vote, participantId, acceptFailed, token, pushChoiceId, dismissPush) =>
-        api().vote(turnId, vote, participantId, acceptFailed, token, pushChoiceId, dismissPush),
+      vote: (
+        turnId,
+        vote,
+        participantId,
+        acceptFailed,
+        token,
+        context,
+        pushChoiceId,
+        dismissPush,
+      ) =>
+        api().vote(
+          turnId,
+          vote,
+          participantId,
+          acceptFailed,
+          token,
+          context,
+          pushChoiceId,
+          dismissPush,
+        ),
       recordReview: (turnId, events, participantId, ipAddress) =>
         api().recordReview(turnId, events, participantId, ipAddress),
       stop: (turnId) => api().stop(turnId),
-      resolveStop: (turnId, resolution, discardReason, token) =>
-        api().resolveStop(turnId, resolution, discardReason, token),
+      resolveStop: (turnId, resolution, revision, options) =>
+        api().resolveStop(turnId, resolution, revision, options),
       retryComparison: (turnId) => api().retryComparison(turnId),
       retryResolution: (turnId, mode, answers) => api().retryResolution(turnId, mode, answers),
       diff: (turnId) => api().diff(turnId),

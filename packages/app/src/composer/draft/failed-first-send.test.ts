@@ -7,7 +7,10 @@ import {
 import type { DraftInput } from "@/stores/draft-store";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
+  createFirstSendReturnTracker,
   firstAgentCreationFailed,
+  shouldSendAgainAfterTerms,
+  type SendAgainAfterTerms,
   readAdmittedFirstBattle,
   resolveFirstBattle,
   returnFailedFirstSendToNewChat,
@@ -20,16 +23,22 @@ import {
 function createDeps(agentIds: string[], archiveConfirmed = true) {
   const calls: string[] = [];
   const savedDrafts: DraftInput[] = [];
+  const shown: (SendAgainAfterTerms | null)[] = [];
   const deps: FailedFirstSendDeps = {
     readWorkspaceAgentIds: () => agentIds,
     resolveNewChatRoute: () => "/new",
+    resolveNewChatSourceDirectory: () => "/repo",
     saveNewChatDraft: (draft) => {
       savedDrafts.push(draft);
       calls.push("save");
+      return 7;
     },
     forgetWorkspace: (_serverId, workspaceId) => calls.push(`forget ${workspaceId}`),
     navigate: (route) => calls.push(`navigate ${String(route)}`),
-    showError: (message) => calls.push(`error ${message}`),
+    showError: (notice, sendAgain) => {
+      shown.push(sendAgain);
+      calls.push(`error ${notice.error}\n\n${notice.nextStep}`);
+    },
     retryMessage: "Your message is saved. Resolve the error above, then send it again.",
     diskFullMessage: "Your message is saved. Free disk space, then send it again.",
     archiveWorkspace: async (_serverId, workspaceId, emptyDraftAgentId) => {
@@ -37,11 +46,36 @@ function createDeps(agentIds: string[], archiveConfirmed = true) {
       return archiveConfirmed;
     },
   };
-  return { deps, calls, savedDrafts };
+  return { deps, calls, savedDrafts, shown };
 }
 
+const firstSend = {
+  choices: {
+    manualIsolation: "worktree",
+    pickerSelection: {
+      selectedItem: {
+        kind: "branch",
+        name: "feature",
+        refName: "refs/heads/feature",
+        accessibilityLabel: "feature",
+      },
+      allowAutoPrSelection: false,
+    },
+    branch: null,
+    metadata: {},
+  },
+  expectedBranch: null,
+  battleMode: true,
+} as const;
+
 const draft: DraftInput = { text: "describe this", attachments: [] };
-const failed = (error: unknown) => ({ serverId: "srv", workspaceId: "wks", error, draft });
+const failed = (error: unknown) => ({
+  serverId: "srv",
+  workspaceId: "wks",
+  error,
+  draft,
+  firstSend,
+});
 
 const emptySnapshot: ArenaSnapshot = {
   chat: {
@@ -142,10 +176,43 @@ describe("returnFailedFirstSendToNewChat", () => {
       failed(new UnadmittedFirstSendError("backup failed", null)),
       deps,
     );
-    expect(useFailedFirstSendNotice.getState().message).toContain("backup failed");
+    expect(useFailedFirstSendNotice.getState().notice?.error).toBe("backup failed");
     useFailedFirstSendNotice.getState().dismiss();
-    expect(useFailedFirstSendNotice.getState().message).toBeNull();
+    expect(useFailedFirstSendNotice.getState().notice).toBeNull();
     expect(savedDrafts).toEqual([draft]);
+  });
+
+  it("holds a terms refusal for New chat to send again, and no other failure", async () => {
+    const { deps, shown } = createDeps([]);
+    const refusal = new UnadmittedFirstSendError("Accept the current terms", "agent-1");
+    const mark = { acceptances: 2, sessionChanges: 1 };
+    await returnFailedFirstSendToNewChat({ ...failed(refusal), termsRefusal: mark }, deps);
+    await returnFailedFirstSendToNewChat(failed(refusal), deps);
+    expect(shown).toEqual([
+      {
+        serverId: "srv",
+        sourceDirectory: "/repo",
+        refusal: mark,
+        draftVersion: 7,
+        draftOnlyChoices: null,
+        route: "/new",
+        firstSend,
+      },
+      null,
+    ]);
+  });
+
+  it("does not hold a terms refusal whose New chat opens no project", async () => {
+    const { deps, shown } = createDeps([]);
+    deps.resolveNewChatSourceDirectory = () => null;
+    await returnFailedFirstSendToNewChat(
+      {
+        ...failed(new UnadmittedFirstSendError("refused", null)),
+        termsRefusal: { acceptances: 0, sessionChanges: 1 },
+      },
+      deps,
+    );
+    expect(shown).toEqual([null]);
   });
 
   it("archives a refused creation with no agent and preserves the disk-full retry instruction", async () => {
@@ -158,8 +225,8 @@ describe("returnFailedFirstSendToNewChat", () => {
       "archive wks null",
       "save",
       "forget wks",
-      "navigate /new",
       "error ENOSPC: backup failed\n\nYour message is saved. Free disk space, then send it again.",
+      "navigate /new",
     ]);
   });
 
@@ -294,8 +361,8 @@ describe("recovering the first battle start", () => {
       "archive wks agent-1",
       "save",
       "forget wks",
-      "navigate /new",
       "error Backup failed\n\nYour message is saved. Resolve the error above, then send it again.",
+      "navigate /new",
     ]);
   });
 
@@ -341,5 +408,147 @@ describe("recovering the first battle start", () => {
     }));
     expect(await recoverFailedSend(start, deps)).toBe(false);
     expect(calls).toEqual([]);
+  });
+});
+
+describe("sending a first message again after the terms", () => {
+  afterEach(() => useFailedFirstSendNotice.getState().dismiss());
+
+  const sendAgain: SendAgainAfterTerms = {
+    serverId: "srv",
+    sourceDirectory: "/repo",
+    refusal: { acceptances: 1, sessionChanges: 1 },
+    firstSend,
+    draftOnlyChoices: null,
+    draftVersion: 7,
+    route: "/new",
+  };
+  const ready: Parameters<typeof shouldSendAgainAfterTerms>[0] = {
+    sendAgain,
+    termsAccepted: true,
+    draftVersion: 7,
+    battleMode: true,
+    choices: firstSend.choices,
+    isolation: "worktree",
+    serverId: "srv",
+    sourceDirectory: "/repo",
+    canSend: true,
+  };
+
+  it("sends once the user accepted the terms after the refusal", () => {
+    expect(shouldSendAgainAfterTerms(ready)).toBe(true);
+  });
+
+  it.each([
+    ["until the terms are accepted", { termsAccepted: false }],
+    ["with nothing held", { sendAgain: null }],
+    ["after clearing the saved draft", { draftVersion: undefined }],
+    ["after editing text or attachments", { draftVersion: 8 }],
+    ["after switching to single agent", { battleMode: false }],
+    ["when the worktree would become Local", { isolation: "local" as const }],
+    [
+      "after changing the selected base",
+      {
+        choices: {
+          ...firstSend.choices,
+          pickerSelection: { selectedItem: null, allowAutoPrSelection: false },
+        },
+      },
+    ],
+    ["while the screen cannot send", { canSend: false }],
+    ["from another project", { sourceDirectory: "/other" }],
+    ["with no project", { sourceDirectory: null }],
+    ["on another host", { serverId: "other" }],
+  ])("waits %s", (_label, change) => {
+    expect(shouldSendAgainAfterTerms({ ...ready, ...change })).toBe(false);
+  });
+
+  const newChat = { pathname: "/new", serverId: "srv", dir: "/repo" };
+  const waiting = { sendAgain, termsAccepted: false };
+  const accepted = { sendAgain, termsAccepted: true };
+
+  it("keeps returning while the app restarts after the terms screen", () => {
+    const track = createFirstSendReturnTracker();
+    // The routes the desktop app reports, in order. The first one is left from before the restart.
+    const restart = ["/new", "/", "/h/srv", "/open-project", "/new"];
+    expect(restart.map((pathname) => track({ ...accepted, route: { pathname } }))).toEqual(
+      restart.map(() => "return"),
+    );
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+  });
+
+  it("returns from another New chat when the archive finishes after acceptance", () => {
+    const track = createFirstSendReturnTracker();
+    const other = { ...newChat, dir: "/other" };
+    expect(track({ sendAgain: null, termsAccepted: false, route: other })).toBe("wait");
+    expect(track({ ...accepted, route: other })).toBe("return");
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+  });
+
+  it.each([
+    ["before accepting", waiting, "/h/srv/workspace/other"],
+    ["after accepting, before the send goes out", accepted, "/h/srv/workspace/other"],
+  ])("drops the send when the user leaves New chat %s", (_label, state, pathname) => {
+    const track = createFirstSendReturnTracker();
+    expect(track({ ...state, route: newChat })).toBe("wait");
+    expect(track({ ...state, route: { pathname } })).toBe("drop");
+  });
+
+  it("lets the user pick another project after returning", () => {
+    const track = createFirstSendReturnTracker();
+    expect(track({ ...accepted, route: newChat })).toBe("wait");
+    expect(track({ ...accepted, route: { ...newChat, dir: "/other" } })).toBe("drop");
+  });
+
+  it("lets only one send claim the held message", () => {
+    const store = useFailedFirstSendNotice.getState();
+    store.show({ error: "Accept the current terms", nextStep: "Saved" }, sendAgain);
+    expect(store.claimSendAgain(sendAgain)).toBe(true);
+    expect(store.claimSendAgain(sendAgain)).toBe(false);
+    expect(useFailedFirstSendNotice.getState().notice?.error).toBe("Accept the current terms");
+  });
+
+  it("restores the last branch after reviewing terms without sending the draft", () => {
+    const store = useFailedFirstSendNotice.getState();
+    store.show({ error: "Terms", nextStep: "Saved", terms: sendAgain.refusal }, sendAgain);
+    const branch = firstSend.choices.pickerSelection.selectedItem;
+    const choices = {
+      ...firstSend.choices,
+      pickerSelection: {
+        selectedItem: { ...branch, name: "release", refName: "refs/heads/release" },
+        allowAutoPrSelection: false,
+      },
+    };
+    store.rememberSetup(sendAgain, { choices: { ...firstSend.choices }, battleMode: true });
+    store.rememberSetup(sendAgain, { choices, battleMode: true });
+    const held = useFailedFirstSendNotice.getState();
+    expect(held.notice?.terms).toBe(sendAgain.refusal);
+    expect(held.sendAgain?.route).toBe("/new");
+    expect(held.sendAgain?.draftOnlyChoices).toBe(choices);
+    expect(shouldSendAgainAfterTerms({ ...ready, sendAgain: held.sendAgain, choices })).toBe(false);
+  });
+
+  it("does not rearm a cancelled send or change a later refusal", () => {
+    const store = useFailedFirstSendNotice.getState();
+    const notice = { error: "Terms", nextStep: "Saved", terms: sendAgain.refusal };
+    store.show(notice, sendAgain);
+    store.rememberSetup(sendAgain, firstSend);
+    expect(useFailedFirstSendNotice.getState().sendAgain).toBe(sendAgain);
+    store.rememberSetup(sendAgain, { ...firstSend, battleMode: false });
+    store.rememberSetup(sendAgain, firstSend);
+    const held = useFailedFirstSendNotice.getState().sendAgain;
+    expect(shouldSendAgainAfterTerms({ ...ready, sendAgain: held })).toBe(false);
+
+    const later = { ...sendAgain, refusal: { ...sendAgain.refusal } };
+    store.show({ ...notice, terms: later.refusal }, later);
+    store.rememberSetup(sendAgain, { ...firstSend, battleMode: false });
+    expect(useFailedFirstSendNotice.getState().sendAgain).toBe(later);
+  });
+
+  it("drops the held message with the notice", () => {
+    const store = useFailedFirstSendNotice.getState();
+    store.show({ error: "Accept the current terms", nextStep: "Saved" }, sendAgain);
+    store.dismiss();
+    expect(useFailedFirstSendNotice.getState()).toMatchObject({ notice: null, sendAgain: null });
   });
 });

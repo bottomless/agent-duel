@@ -1,4 +1,5 @@
-import { AssistantMessage, type Message, type NativeMetadata } from "@opencode/ai"
+import type { Message, NativeMetadata } from "@opencode/ai"
+import { AssistantMessage } from "@opencode/ai/effect"
 import type { SessionMessage } from "@opencode/schema/session-message"
 import { REDACTED_THINKING } from "@agent-duel/arena-service/reasoning"
 
@@ -78,7 +79,7 @@ function expirePart(part: AssistantPart): AssistantPart {
   }
   if ("providerMetadata" in view) {
     const providerMetadata = expireMetadata(view.providerMetadata)
-    if (providerMetadata !== view.providerMetadata) next = { ...next, providerMetadata } as AssistantPart
+    if (providerMetadata !== view.providerMetadata) next = Object.assign({}, next, { providerMetadata })
   }
   return next
 }

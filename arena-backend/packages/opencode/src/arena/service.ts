@@ -17,6 +17,7 @@ import {
 } from "@agent-duel/arena-service/request-error"
 import { ARENA_SENT_AT, unansweredLimitedReply } from "./session-runtime/projection"
 import { copyKeepingReferences } from "./compaction-reference"
+import { messagePieces } from "./session-runtime/message-attachments"
 import { KeyedMutex } from "@opencode/core/effect/keyed-mutex"
 import { awaitedShells, closeShellTurn, openShellTurn, SERVER_CHECK_INTERVAL_MS } from "./engine-runtime/shell"
 import { ArenaActivity } from "./activity"
@@ -75,8 +76,25 @@ import { ArenaResponseRecovery } from "./response-recovery"
 import { withIdleCleanup } from "./engine-runtime/idle"
 import { clearArenaAutoAccept } from "./engine-runtime/auto-accept"
 import { MessageID, PartID, SessionID } from "@/session/schema"
-import { clearToolExecutionEnvironment, gateToolExecution, isToolExecutionGated } from "@/session/tool-execution-gate"
+import {
+  clearToolExecutionEnvironment,
+  gateToolExecution,
+  isToolExecutionGated,
+  waitForToolExecution,
+} from "@/session/tool-execution-gate"
+import {
+  BATTLE_GOAL_ROUNDS,
+  describeForJudge as describeCommandForJudge,
+  expandedPrompt,
+  goalControl,
+  isPortable,
+  parse as parseCommand,
+  type ArenaCommand,
+  type CommandExpansion,
+} from "./command"
+import { ArenaGoal } from "./goal"
 import { Form } from "@opencode/schema/form"
+import type { Goal } from "@opencode/schema/goal"
 const QuestionID = Form.ID
 import { hostRepoPath, isolatedRoot, Worktree } from "@/worktree"
 import { TRASH_DIRNAME } from "@/util/discard-tree"
@@ -84,6 +102,7 @@ import { ArenaOrphanPools } from "./orphan-pools"
 import { ArenaUnvotedRelease } from "./unvoted-release"
 import { arenaDirectory } from "./database-upgrade"
 import { ArenaDiskSpace } from "./disk-space"
+import { ArenaMemorySpace } from "./memory-space"
 import { LOCAL_STATE_DIRNAME, localStatePath, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { ignoreForFileProviderSync } from "@/util/file-provider-ignore"
@@ -106,12 +125,13 @@ import {
   checkBattleReply,
   createBattleAssignments,
   createSingleAssignment,
+  invalidateBattleDecision,
   resolveAssignments,
   submittedVote,
   type CastVote,
 } from "./assignment-client"
 import type { BattleAssignmentDecision } from "@agent-duel/arena-service/assignment-decision"
-import { BattleLimitError, confirmedBattleLimit } from "./spending-limit"
+import { BattleLimitError, confirmedBattleLimit, confirmedLimitFor, followUpTarget } from "./spending-limit"
 import { ArenaAttachments } from "./attachments"
 import { forkSessionInto, type ArenaFork } from "./fork"
 import {
@@ -125,7 +145,6 @@ import {
   canVote,
   completedBeforeHalt,
   discardStage,
-  earlyResolution,
   chatSlug,
   generationName,
   identitiesRevealed,
@@ -146,7 +165,6 @@ import {
   type BattleState,
   type RetryAction,
   type RunFailure,
-  type Resolution,
   type Side,
   type DiscardReason,
   type DiscardStage,
@@ -263,6 +281,7 @@ import {
   store as runtimeStore,
 } from "./runtime"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
+import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
 import { create as createTelemetry } from "./telemetry"
 import { workedMs } from "./user-wait"
@@ -311,6 +330,7 @@ import {
   sameServices,
   sharedProcessTable,
   stopOwnedServices,
+  servicesInUse,
   terminalOpenUnder,
   type ServiceAdapter,
 } from "./services"
@@ -319,6 +339,7 @@ import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
 import { readWindowsProcesses } from "./windows-processes"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
+import { causeMessage } from "./cause-message"
 import type { Store } from "./mongo"
 
 const encoder = new TextEncoder()
@@ -438,6 +459,8 @@ export class ArenaSideClosingError extends Error {
   }
 }
 
+const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
+
 const LOW_DISK_CODE = "arena_low_disk_space"
 
 class ArenaLowDiskSpaceError extends Error {
@@ -486,6 +509,17 @@ const GitLimited = Context.Reference<boolean>("@opencode/Arena/GitLimited", { de
 const limitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, GitLimited, true)
 const unlimitGit = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provideService(effect, GitLimited, false)
 
+/** The chat a call shows or starts work in, by whichever ID the call has. */
+type ChatTarget = { readonly chatID: string } | { readonly turnID: string } | { readonly sessionID: string }
+/**
+ * The chat the app's call is about, for `available` to hold back one recovery could not recover.
+ * Set where the app's calls come in, so the engine's own calls (an archive stopping its battle from
+ * inside the chat's lock) never wait on a try of their chat. Work the call forks keeps it.
+ */
+const CallChat = Context.Reference<ChatTarget | undefined>("@opencode/Arena/CallChat", {
+  defaultValue: () => undefined,
+})
+
 /**
  * Whether this fiber saves a side that ended on its own, finished or failed, before any Stop cut
  * it off. A Stop does not bound that save: on a large or synced repository it can take minutes,
@@ -510,13 +544,17 @@ const TurnWork = Context.Reference<TurnWork | undefined>("@opencode/Arena/TurnWo
 })
 const abandonedWork = new Error("Arena turn work was abandoned")
 
-/** One Discard request's hold on recording its discard. See `resolveStop`. */
-type DiscardRequest = {
-  state: "open" | "recording" | "recorded" | "abandoned"
-  /** Settles once a `recording` write has its answer. */
-  recording?: Promise<void>
-  recorded?: { readonly store: Store; readonly chatID: string }
+type PendingChoice = NonNullable<TurnDocument["pendingChoice"]> & { vote: Vote | "discard" }
+
+// A request can leave while it is queued. Once the durable submission starts, the engine
+// owns both the decision lock and all work needed to finish the accepted choice.
+type DecisionRequest = {
+  abandoned: boolean
+  submitted?: { store: Store; chatID: string }
 }
+const DecisionRequest = Context.Reference<DecisionRequest | undefined>("@opencode/Arena/DecisionRequest", {
+  defaultValue: () => undefined,
+})
 const DISCARD_NOT_STARTED_MESSAGE = "Discard did not start in time, so the battle was not discarded. Try again."
 /** Shorter than the app's two-minute wait for the request (`arenaResolveStop`), so the engine answers first. */
 function discardRequestMs() {
@@ -528,6 +566,11 @@ function failedCleanupRetryMs() {
   return Number.isFinite(configured) && configured > 0 ? configured : 10_000
 }
 const FAILED_CLEANUP_RETRY_MAX_MS = 60_000
+/** How long after a chat's recovery try the next call waits before trying it again (`recovered`). */
+function recoveryRetryMs() {
+  const configured = Number(process.env.OPENCODE_ARENA_RECOVERY_RETRY_MS)
+  return Number.isFinite(configured) && configured >= 0 ? configured : 5_000
+}
 const interruptAbandoned = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.flatMap(Effect.service(TurnWork), (work) => (work?.abandoned ? Effect.interrupt : effect))
 
@@ -701,20 +744,10 @@ function assignment(
   }
 }
 
-function assignmentDecision(
-  resolution:
-    | ReturnType<typeof voteResolution>
-    | ReturnType<typeof stoppedResolution>
-    | ReturnType<typeof earlyResolution>,
-): BattleAssignmentDecision {
-  if (resolution.kind === "vote") return resolution.vote === "tie" ? "tie" : `select:${resolution.vote}`
-  if (resolution.kind === "early") return `select:${resolution.vote}`
-  if (resolution.appliedSide) return `select:${resolution.appliedSide}`
-  return "discard"
-}
+type VoteContext = { readonly revision: number; readonly early: boolean }
 
 async function resolvedPlacement(turn: TurnDocument, decision: BattleAssignmentDecision, vote?: CastVote) {
-  const resolved = await resolveAssignments("battle", turn._id, decision, vote)
+  const resolved = await resolveAssignments("battle", turn._id, decision, vote, turn.decisionEpoch)
   const models = new Map(resolved.assignments.map((value) => [value.assignmentID, value.model]))
   const a = models.get(turn.placement.a.assignmentID)
   const b = models.get(turn.placement.b.assignmentID)
@@ -740,22 +773,6 @@ function selectedSide(decision: BattleAssignmentDecision): Side | undefined {
   return undefined
 }
 
-function committedResolution(
-  requested: Exclude<Resolution, { readonly kind: "aborted" }>,
-  decision: BattleAssignmentDecision,
-): Exclude<Resolution, { readonly kind: "aborted" }> {
-  // A discard holds whatever this request asked for: the battle ends without applying either side.
-  if (decision === "discard") return stoppedResolution("discard")
-  const side = selectedSide(decision)
-  if (requested.kind === "vote") {
-    if (side) return voteResolution(side)
-    if (decision === "tie") return voteResolution("tie")
-  }
-  if (requested.kind === "early" && side) return earlyResolution(side)
-  if (requested.kind === "stopped" && side) return stoppedResolution(side === "a" ? "apply_a" : "apply_b")
-  throw new Error(`Arena battle was already resolved as ${decision}`)
-}
-
 /**
  * States a committed discard is recorded in. The failed ones are a battle the engine lost after a
  * Retry claimed it back, which no request could otherwise end; `stopping` lets the voter discard a
@@ -775,6 +792,14 @@ function isDiscardable(state: BattleState): state is DiscardableState {
     state === "stopping" ||
     state === "finalization_failed" ||
     state === "interrupted_recovery"
+  )
+}
+
+function needsDiscardCleanup(turn: TurnDocument) {
+  return (
+    (isDiscardable(turn.state) || turn.state === "discarding" || turn.state === "discarded") &&
+    turn.resolution?.kind === "stopped" &&
+    turn.resolution.resolution === "discard"
   )
 }
 
@@ -950,6 +975,9 @@ const RESTART_REWARM_DELAY_MS = 1_500
  * commit takes a second or two; a reply still unclaimed after this fails rather than hanging.
  */
 const REPLY_SETTLE_TIMEOUT_MS = 30_000
+// The app waits 120 s for a message it sent (`arena.turn.start.request`). A compaction still running
+// then goes on, and the chat refuses a battle until it ends.
+const COMPACTION_RESPONSE_TIMEOUT = "100 seconds"
 
 /**
  * Preparing a chat's first pair on open is opt-in (`OPENCODE_ARENA_INITIAL_WARM=1`). The engine
@@ -969,6 +997,13 @@ const initialWarmEnabled = () => process.env.OPENCODE_ARENA_INITIAL_WARM === "1"
  * loaded OpenCode instance until that chat's next send. Tests shorten it.
  */
 const idleUnloadMs = () => Number(process.env.OPENCODE_ARENA_IDLE_UNLOAD_MS) || 5 * 60_000
+
+/**
+ * How long the servers agents left running in a chat's contestant worktrees outlive the chat going
+ * unwatched. Each can hold hundreds of megabytes, and an unvoted battle keeps two sides'. Tests
+ * shorten it.
+ */
+const unwatchedServersMs = () => Number(process.env.OPENCODE_ARENA_UNWATCHED_SERVERS_MS) || 60 * 60_000
 
 /**
  * How long a battle may remain in `stopping` before the watchdog interrupts its stuck fibers and
@@ -1082,25 +1117,42 @@ async function hostMetadataFingerprint(commonGitDir: string) {
     hash.update(data ?? "\u0001missing")
     hash.update("\0")
   }
-  for (const name of HOST_METADATA_FILES) {
-    const data = await readFile(join(commonGitDir, name)).catch(() => undefined)
+  // Every read is independent and the list is short, so they run together instead of one file
+  // at a time: a warm host claim touched each in turn on the startup path. packed-refs is the
+  // exception: it is read after the loose refs below, because git packs loose refs between the
+  // two reads — a packed-refs snapshot from before the pack would name refs the loose scan no
+  // longer sees, and the fingerprint would miss the change.
+  const read = (path: string) => readFile(path).catch(() => undefined)
+  const [metadata, hooks, stash] = await Promise.all([
+    Promise.all(HOST_METADATA_FILES.map((name) => read(join(commonGitDir, name)))),
+    readdir(join(commonGitDir, "hooks")).catch(() => [] as string[]),
+    Promise.all([read(join(commonGitDir, "refs/stash")), read(join(commonGitDir, "logs/refs/stash"))]),
+  ] as const)
+  HOST_METADATA_FILES.forEach((name, index) => {
+    const data = metadata[index]
     add(name, name === "info/exclude" && data ? withoutLocalStateExclude(data) : data)
-  }
-  const hooks = await readdir(join(commonGitDir, "hooks")).catch(() => [] as string[])
-  for (const name of hooks.toSorted()) {
-    const file = join(commonGitDir, "hooks", name)
-    const stats = await lstat(file).catch(() => undefined)
-    add(`hooks/${name}:${stats?.mode ?? 0}`, stats?.isFile() ? await readFile(file).catch(() => undefined) : undefined)
-  }
+  })
+  const hookFiles = await Promise.all(
+    hooks.toSorted().map(async (name) => {
+      const file = join(commonGitDir, "hooks", name)
+      const stats = await lstat(file).catch(() => undefined)
+      return {
+        name: `hooks/${name}:${stats?.mode ?? 0}`,
+        data: stats?.isFile() ? await read(file).catch(() => undefined) : undefined,
+      }
+    }),
+  )
+  for (const hook of hookFiles) add(hook.name, hook.data)
   // Refs the mirror leaves alone: the stash, whose older entries live only in its reflog, notes
   // and replacements. A reftable checkout keeps them in its tables, which this does not read.
-  for (const name of ["refs/stash", "logs/refs/stash"])
-    add(name, await readFile(join(commonGitDir, name)).catch(() => undefined))
+  add("refs/stash", stash[0])
+  add("logs/refs/stash", stash[1])
   for (const namespace of ["refs/notes", "refs/replace"]) {
     const names = await readdir(join(commonGitDir, namespace), { recursive: true }).catch(() => [] as string[])
-    for (const name of names.toSorted()) {
-      add(`${namespace}/${name}`, await readFile(join(commonGitDir, namespace, name)).catch(() => undefined))
-    }
+    const files = await Promise.all(
+      names.toSorted().map(async (name) => ({ name, data: await read(join(commonGitDir, namespace, name)) })),
+    )
+    for (const file of files) add(`${namespace}/${file.name}`, file.data)
   }
   const packed = await readFile(join(commonGitDir, "packed-refs"), "utf8").catch(() => "")
   add(
@@ -1514,6 +1566,27 @@ export interface Interface {
   readonly stopNormalTurn: (sessionID: SessionID) => Effect.Effect<void>
   /** Lifts that hold. A prompt lifts it on its own; a command or a compaction is not an Arena turn. */
   readonly releaseStoppedWork: (sessionID: SessionID) => Effect.Effect<void>
+  /**
+   * Fails while the session's chat has not recovered from the last restart, as a prompt does
+   * (`beginNormalTurn`): a command, a shell or a compaction would start the agent in a chat whose
+   * next recovery try takes that work for a battle the quit interrupted.
+   */
+  readonly requireRecovered: (sessionID: SessionID) => Effect.Effect<void, Error>
+  /** What the command that starts a Battle off prompt sends. Nothing for text that names none. */
+  readonly expandPrompt: (
+    sessionID: SessionID,
+    text: string,
+  ) => Effect.Effect<
+    | (CommandExpansion & {
+        readonly name: string
+        /** Undoes `commit`, for a message the session then refused. */
+        readonly revert: Effect.Effect<void, Error>
+      })
+    | undefined,
+    Error
+  >
+  /** Gives an idle Battle off session the assignment its compaction is answered with. */
+  readonly beginCompaction: (sessionID: SessionID) => Effect.Effect<void, Error>
   /** A rewind of a chat's canonical session committed; its removed battle turns leave the chat. */
   readonly recordRevert: (sessionID: SessionID) => Effect.Effect<void>
   readonly singleAgentVote: (
@@ -1555,6 +1628,7 @@ export interface Interface {
     /** The voter is taking a failed side's work on purpose; see `canAcceptFailed`. */
     acceptFailed?: boolean,
     token?: string,
+    context?: VoteContext,
     pushChoiceId?: string,
     dismissPush?: boolean,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
@@ -1576,9 +1650,16 @@ export interface Interface {
   readonly resolveStop: (
     turnID: string,
     resolution: StopResolution,
-    discardReason?: DiscardReason,
-    token?: string,
+    revision: number,
+    options?: ResolveStopOptions,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
+}
+
+export interface ResolveStopOptions {
+  readonly discardReason?: DiscardReason
+  /** Free text that only accompanies `discardReason: "other"`. */
+  readonly discardReasonText?: string
+  readonly token?: string
 }
 
 export class Service extends Context.Service<Service, Interface>()("@opencode/Arena") {}
@@ -1925,11 +2006,13 @@ export const layer: Layer.Layer<
     // restarted engine has loaded nothing.
     const watchedChats = new Map<string, number>()
     const unwatchedSince = new Map<string, number>()
+    /** The unwatched spell in which a chat's left-over servers were stopped, so each is looked for once. */
+    const serversStopped = new Map<string, number>()
     // Sends waiting for a chat's start lock, so an environment release holding it can stand down.
     const waitingStarts = new Map<string, number>()
     let idleUnloadStarted = false
     const reconciledComparisonStores = new WeakSet<Store>()
-    let recoverInterrupted: (store: Store) => Effect.Effect<void, Error> = () => Effect.void
+    let recoverInterrupted: (store: Store, only?: ChatDocument) => Effect.Effect<void, Error> = () => Effect.void
 
     // On stderr, which the daemon keeps in its log: a process stopped at startup needs a trace.
     const orphanShells = promise(() => stopOrphanShells(shellLedgerDirectory())).pipe(
@@ -1976,12 +2059,57 @@ export const layer: Layer.Layer<
       }),
     )
 
+    // Recovery goes on past a chat it cannot recover, so one broken chat no longer takes every chat's
+    // battles with it. The app's calls that show that chat or start work in it (`CallChat`) fail, as
+    // every call did before, until it recovers, and try it again, alone, first. Nothing starts in the
+    // chat meanwhile, so a later try never finds live work it would take for interrupted.
+    const unrecovered = new Set<string>()
+    // The app asks about a chat several times at once, and each try reads its runs and its checkout,
+    // so one try runs per chat, the calls meanwhile join it, and those soon after take its outcome.
+    // Each chat is tried on its own: one whose Git hangs keeps no other chat waiting.
+    const recoveryTries = new Map<string, Promise<void>>()
+    const recoveryTriedAt = new Map<string, number>()
+    // Block retries from the start of archiveSession. A reconnect can arrive before archiveChat reads the active turn.
+    const archiving = new Set<string>()
+    const recovered = Effect.fn("Arena.recovered")(function* (store: Store, target: ChatTarget) {
+      if (unrecovered.size === 0) return
+      const chatID =
+        "chatID" in target
+          ? target.chatID
+          : "turnID" in target
+            ? (yield* promise(() => store.turn(target.turnID)))?.chatID
+            : (yield* promise(() => store.chatForSession(target.sessionID)))?._id
+      if (chatID === undefined || !unrecovered.has(chatID)) return
+      let attempt = recoveryTries.get(chatID)
+      if (!attempt && !archiving.has(chatID) && Date.now() - (recoveryTriedAt.get(chatID) ?? 0) >= recoveryRetryMs()) {
+        recoveryTriedAt.set(chatID, Date.now())
+        const tried = Effect.gen(function* () {
+          const chat = yield* promise(() => store.chat(chatID))
+          if (!chat) return void unrecovered.delete(chatID)
+          yield* recoverInterrupted(store, chat)
+        }).pipe(limitGit)
+        // Not the caller's fiber: a call that gives up leaves the try to the others that joined it.
+        attempt = Effect.runPromise(tried).finally(() => recoveryTries.delete(chatID))
+        recoveryTries.set(chatID, attempt)
+      }
+      const joined = attempt
+      if (joined) yield* promise(() => joined)
+      if (unrecovered.has(chatID))
+        return yield* Effect.fail(new Error(`Arena startup recovery failed for chat ${chatID}`))
+    })
+
     const available = Effect.fn("Arena.available")(function* () {
       if (!enabled()) return yield* Effect.fail(new Error("Arena mode is disabled"))
       const store = yield* getStore
       yield* promise(() => recoverOnce(() => Effect.runPromise(recoverInterrupted(store).pipe(limitGit))))
+      const target = yield* Effect.service(CallChat)
+      if (target) yield* recovered(store, target)
       return store
     })
+    const forChat = <A, E, R>(target: ChatTarget, effect: Effect.Effect<A, E, R>) =>
+      Effect.provideService(effect, CallChat, target)
+    const requireRecovered = (sessionID: SessionID) =>
+      Effect.suspend(() => (enabled() ? forChat({ sessionID }, available()).pipe(Effect.asVoid) : Effect.void))
 
     const revealTelemetry = (turn: TurnDocument, metrics: Awaited<ReturnType<typeof resolvedPlacement>>["metrics"]) =>
       promise(() => telemetry?.reveal?.({ runIDs: Object.values(turn.runIDs), metrics }) ?? Promise.resolve())
@@ -2356,6 +2484,22 @@ export const layer: Layer.Layer<
       return [...(preview ? [previewEnvironmentService(preview, new Date())] : []), ...owned]
     })
 
+    // A live submission is still working. Only offer Retry resolution once it needs help.
+    const submittingChoices = new Set<string>()
+    const projectCurrent = (snapshot: Parameters<typeof project>[0]) => {
+      const turn = snapshot.turn
+      if (turn && submittingChoices.has(turn._id)) return project(snapshot, "submitting")
+      if (
+        turn &&
+        snapshot.chat.status === "battle_active" &&
+        snapshot.chat.activeTurnID === turn._id &&
+        needsDiscardCleanup(turn) &&
+        !discardsInFlight.has(turn._id)
+      )
+        return project(snapshot, "retry_discard")
+      return project(snapshot)
+    }
+
     const projectSnapshot = Effect.fn("Arena.projectSnapshot")(function* (
       snapshot: Awaited<ReturnType<Store["snapshot"]>>,
       afterSequence: number,
@@ -2365,7 +2509,11 @@ export const layer: Layer.Layer<
       const store = yield* getStore
       const turn = snapshot.turn
       if (afterSequence < 0 && turn && !turn.resolution && turn.spendingLimit && !confirmedBattleLimit(turn)) {
-        yield* promise(async () => store.recheckLegacyBattleLimit(turn._id, await checkBattleReply(turn._id))).pipe(
+        yield* promise(async () => {
+          // A turn from before the per-battle check counted follow-ups only; the one-contestant check stands in.
+          const limit = await checkBattleReply(turn._id, "one")
+          return store.recheckLegacyBattleLimit(turn._id, limit === "battle_follow_up_both_limit" ? undefined : limit)
+        }).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("Arena could not recheck a saved battle limit", { turnID: turn._id, cause }),
           ),
@@ -2392,7 +2540,7 @@ export const layer: Layer.Layer<
           { concurrency: 2, discard: true },
         )
       }
-      const projected = project(snapshot)
+      const projected = projectCurrent(snapshot)
       if (afterSequence >= 0 && !controlsOnly) return projected
       return yield* hydrateRuns(projected, snapshot, controlsOnly)
     })
@@ -2573,7 +2721,7 @@ export const layer: Layer.Layer<
      */
     const respond = Effect.fn("Arena.respond")(function* (store: Store, chatID: string, threads = false) {
       const current = yield* promise(() => store.snapshot(chatID))
-      return yield* hydrateRuns(project(current), current, !threads)
+      return yield* hydrateRuns(projectCurrent(current), current, !threads)
     })
 
     const configuration = Effect.fn("Arena.configuration")(function* () {
@@ -2907,7 +3055,7 @@ export const layer: Layer.Layer<
           deletions: stats.get(item.file)?.deletions,
         }))
       }
-      const projected = project(yield* promise(() => store.snapshotTurn(turn._id)))
+      const projected = projectCurrent(yield* promise(() => store.snapshotTurn(turn._id)))
       return parseSnapshot(
         jsonValue({
           ...projected,
@@ -4804,6 +4952,8 @@ export const layer: Layer.Layer<
       store: Store,
       id: string,
       messages: readonly SessionV1.WithParts[],
+      /** False when recovery finishes work a quit cut off: it is not new work in the chat. */
+      touch = true,
     ) {
       const hash = digest(messages)
       const chat = yield* promise(() => store.chat(id))
@@ -4813,7 +4963,7 @@ export const layer: Layer.Layer<
         store.updateChatReturning(
           { _id: id, canonicalTranscriptHash: chat.canonicalTranscriptHash },
           {
-            $set: { canonicalTranscriptHash: hash, updatedAt: new Date() },
+            $set: { canonicalTranscriptHash: hash, ...(touch ? { updatedAt: new Date() } : {}) },
             $inc: { canonicalTranscriptVersion: 1 },
           },
         ),
@@ -5722,11 +5872,179 @@ export const layer: Layer.Layer<
       })
     }
 
+    // Runs whose contestant was given a goal since they last settled. `settleSide` ends those goals.
+    const goalRuns = new Set<string>()
+    // Goals set by a steer that may still wait in the queue, by the steer's message ID.
+    const queuedGoals = new Map<
+      string,
+      {
+        readonly sessionID: SessionID
+        readonly goalID: string
+        readonly previous: Goal.State | undefined
+        /** Its place among the queued goals. */
+        readonly at: number
+      }
+    >()
+    let goalsQueued = 0
+
+    /** Put back the goal each of these steers replaced, for steers the contestant never read. */
+    const withdrawGoals = Effect.fnUntraced(function* (messageIDs: readonly string[]) {
+      for (const messageID of messageIDs) {
+        const queued = queuedGoals.get(messageID)
+        if (!queued) continue
+        queuedGoals.delete(messageID)
+        // Goals queued after this one decide what the goal is now. None may bring this one back when it
+        // is withdrawn in turn.
+        const later = [...queuedGoals].filter(([, other]) => other.sessionID === queued.sessionID && other.at > queued.at)
+        for (const [id, other] of later) {
+          if (other.previous?.id === queued.goalID) queuedGoals.set(id, { ...other, previous: queued.previous })
+        }
+        if (later.length > 0) continue
+        yield* prompts.restoreGoal(queued.sessionID, queued.goalID, queued.previous)
+      }
+    })
+
+    /**
+     * Run a command for one side without sending it. Text that is the same in every copy of the
+     * project comes from the checkout; the rest can hold paths and shell output, so it comes from the
+     * side's own worktree. The model a command names is never used: the draw chose the side's model.
+     */
+    const expandForSide = Effect.fn("Arena.expandForSide")(function* (
+      side: { readonly sessionID: SessionID; readonly worktree: string },
+      command: ArenaCommand,
+      canonical: string,
+    ) {
+      if (command.kind === "compact") return undefined
+      return yield* inDirectory(
+        isPortable(command) ? canonical : side.worktree,
+        prompts.expandCommand({ sessionID: side.sessionID, command, goalRounds: BATTLE_GOAL_ROUNDS }),
+      )
+    })
+
+    /** Make a command's own state change, with its message about to be sent. */
+    const commitCommand = Effect.fn("Arena.commitCommand")(function* (
+      runID: string,
+      sessionID: SessionID,
+      expansion: CommandExpansion | undefined,
+    ) {
+      if (!expansion) return
+      if (expansion.goalID) {
+        goalRuns.add(runID)
+        yield* prompts.holdGoal(sessionID)
+      }
+      yield* expansion.commit
+    })
+
+    /** Keep what a command asked for with the turn, as the checkout would read it, for the judge. */
+    const recordInstructions = (
+      store: Store,
+      turnID: string,
+      text: string | undefined,
+      worktree: string,
+      root: string,
+    ) =>
+      text === undefined
+        ? Effect.void
+        : promise(async () => {
+            const turn = await store.turn(turnID)
+            if (!turn || turn.commandInstructions !== undefined) return
+            await store.updateTurn(turnID, { commandInstructions: text.replaceAll(worktree, () => root) })
+          }).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not record a command's text", { turnID, cause }),
+            ),
+          )
+
+    /** Whether Stop, an early vote or the other side's failed setup is ending this side. */
+    const sideHalted = (store: Store, run: SideRuntime) =>
+      promise(() => store.turn(run.turnID)).pipe(
+        Effect.map(
+          (turn) => haltingRuns.has(run.runID) || turn?.state === "stopping" || turn?.state === "early_selected",
+        ),
+      )
+
+    /**
+     * Run what prepares a side's prompt, giving up once the side is halted. A command can run for as
+     * long as its shell command does, and no cancel reaches it: the session has no prompt yet.
+     */
+    const unlessHalted = <A, E, R>(halted: Effect.Effect<boolean, Error>, work: Effect.Effect<A, E, R>) =>
+      Effect.gen(function* () {
+        const halt = Effect.gen(function* () {
+          while (!(yield* halted)) yield* Effect.sleep(CHILD_POLL_INTERVAL)
+        })
+        const result = yield* Effect.raceFirst(
+          work.pipe(Effect.map((value) => ({ value }))),
+          halt.pipe(Effect.as(undefined)),
+        )
+        return result && !(yield* halted) ? result : undefined
+      })
+
+    /**
+     * The prompt one side receives: its command expanded, or the prompt itself when it names none.
+     * Nothing when the side was halted first.
+     */
+    const promptForSide = Effect.fn("Arena.promptForSide")(function* (
+      store: Store,
+      run: SideRuntime,
+      prompt: ArenaAttachments.ContestantPrompt,
+      turn: TurnDocument | null,
+    ) {
+      const command = prompt.command
+      if (!command) return prompt
+      const chat = turn ? yield* promise(() => store.chat(turn.chatID)) : undefined
+      if (!chat) return yield* Effect.fail(new Error(`Arena chat not found for turn: ${run.turnID}`))
+      const canonical = chat.repository.root
+      const ready = prompt.expansions?.[run.side]
+      const side = { sessionID: run.sessionID, worktree: run.worktree.directory }
+      const prepared = yield* unlessHalted(
+        sideHalted(store, run),
+        Effect.gen(function* () {
+          if (ready) return ready
+          // The command's files can be among the ignored content still being copied.
+          if (!isPortable(command)) {
+            yield* Effect.tryPromise({
+              try: (signal) => waitForToolExecution(run.sessionID, { toolID: "command", args: {} }, signal),
+              catch: error,
+            })
+          }
+          return yield* expandForSide(side, command, canonical)
+        }),
+      )
+      if (!prepared) return undefined
+      const expansion = prepared.value
+      yield* commitCommand(run.runID, run.sessionID, expansion)
+      const expanded = expandedPrompt(prompt, command, expansion, { host: canonical, worktree: side.worktree })
+      if (!prompt.replyID)
+        yield* recordInstructions(store, run.turnID, expansion?.message?.text, side.worktree, canonical)
+      recordSideInputs(
+        { rootSessionID: run.sessionID, turnID: run.turnID, side: run.side, worktree: side.worktree },
+        expanded,
+      )
+      return expanded
+    })
+
+    const withoutExpansions = ({ expansions: _, ...prompt }: ArenaAttachments.ContestantPrompt) => prompt
+
+    /** A command's message that is not in the side's session: the command still runs, or it was cut off. */
+    const unsentPrompt = Effect.fnUntraced(function* (run: RunDocument) {
+      const unsent = run.unsentPrompt
+      if (!unsent) return undefined
+      const sessionID = SessionID.make(run.rootSessionID)
+      const [messages, pending] = yield* inDirectory(
+        run.worktree,
+        Effect.all([sessions.canonicalMessages(sessionID), sessions.pending({ sessionID })]),
+      )
+      const sent =
+        messages.some((message) => message.id === unsent.messageID) ||
+        pending.some((entry) => entry.info.id === unsent.messageID)
+      return sent ? undefined : unsent
+    })
+
     const runPrompt = Effect.fn("Arena.runPrompt")(function* (
       store: Store,
       run: SideRuntime,
       /** Absent when retrying a failed run, which continues the session without a new message. */
-      prompt: ArenaAttachments.ContestantPrompt | undefined,
+      given: ArenaAttachments.ContestantPrompt | undefined,
       agent: string,
       preservePromptBoundary = false,
     ) {
@@ -5747,11 +6065,17 @@ export const layer: Layer.Layer<
         (enabled) => inDirectory(run.worktree.directory, permissions.setAutoAccept(run.sessionID, enabled)),
       )
       const startedAt = new Date()
-      const promptMessageID = MessageID.ascending()
+      const unsent = given || !storedRun || run.retry?.action === "save" ? undefined : yield* unsentPrompt(storedRun)
+      const prompt = given ?? unsent?.prompt
+      const followUp = unsent?.followUp ?? preservePromptBoundary
+      const promptMessageID = unsent ? MessageID.make(unsent.messageID) : MessageID.ascending()
       yield* promise(() =>
         store.updateRun(run.runID, {
           startedAt,
           ...(preservePromptBoundary ? {} : { promptMessageID }),
+          ...(given?.command && given.command.kind !== "compact"
+            ? { unsentPrompt: { messageID: promptMessageID, followUp, prompt: withoutExpansions(given) } }
+            : {}),
         }),
       )
       // Beside the prompt, not before it: the record must never delay or fail a side.
@@ -5769,7 +6093,8 @@ export const layer: Layer.Layer<
       if (prompt) yield* allowReading(run.worktree.directory, run.sessionID, prompt.readable)
       recordSideInputs(
         { rootSessionID: run.sessionID, turnID: run.turnID, side: run.side, worktree: run.worktree.directory },
-        prompt,
+        // A command's parts are recorded once they are expanded (`promptForSide`).
+        prompt?.command ? undefined : prompt,
       )
       // Read before the boundary moves: a reply resumes the run its first prompt started.
       const system =
@@ -5782,27 +6107,61 @@ export const layer: Layer.Layer<
       const stoppedShellIDs = resumedChat?.shellStops
         ?.filter((stop) => stop.sessionID === run.sessionID)
         .map((stop) => stop.id)
-      let result = yield* Effect.exit(
+      const work = yield* Effect.service(TurnWork)
+      // Stop can finish both cancellation passes while the contestant instance is loading.
+      // Check its signal inside that instance, immediately before entering the runner.
+      const dispatch = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         inDirectory(
           run.worktree.directory,
-          prompt
-            ? prompts.prompt({
-                sessionID: run.sessionID,
-                messageID: promptMessageID,
-                ...(preservePromptBoundary
-                  ? { metadata: { arenaFollowUp: run.turnID, ...(prompt.replyID && { arenaReplyID: prompt.replyID }) } }
-                  : {}),
-                model: {
-                  providerID: ProviderV2.ID.make("arena"),
-                  modelID: ModelV2.ID.make(contestant.id),
+          Effect.suspend(() => (work && Deferred.isDoneUnsafe(work.stopped) ? Effect.interrupt : effect)),
+        )
+      const send = (prompt: ArenaAttachments.ContestantPrompt) =>
+        prompts.prompt({
+          sessionID: run.sessionID,
+          messageID: promptMessageID,
+          ...(followUp || prompt.metadata
+            ? {
+                metadata: {
+                  ...prompt.metadata,
+                  ...(followUp && { arenaFollowUp: run.turnID }),
+                  ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                  ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
                 },
-                agent,
-                variant: "high",
-                system,
-                parts: prompt.parts,
-              })
-            : continueSide(run, stoppedShellIDs),
+              }
+            : {}),
+          model: {
+            providerID: ProviderV2.ID.make("arena"),
+            modelID: ModelV2.ID.make(contestant.id),
+          },
+          agent: prompt.agent ?? agent,
+          variant: "high",
+          system,
+          parts: prompt.parts,
+          ...(prompt.files && { files: prompt.files }),
+        })
+      // A finished side's compaction changes no answer, so one that fails leaves the result it had.
+      const compact = prompts.compact({ sessionID: run.sessionID, wait: true }).pipe(
+        Effect.catch((cause) =>
+          Effect.logWarning("Arena could not compact a contestant", { runID: run.runID, cause }),
         ),
+        Effect.andThen(prompts.join({ sessionID: run.sessionID })),
+      )
+      // A retried side goes on with the goal that ended with it.
+      if (!prompt && storedRun?.goal && run.retry?.action !== "save") {
+        goalRuns.add(run.runID)
+        yield* prompts.rearmGoal(run.sessionID)
+      }
+      let result = yield* Effect.exit(
+        prompt?.command && prompt.command.kind !== "compact"
+          ? promptForSide(store, run, prompt, turn).pipe(
+              Effect.tap(() =>
+                goalRuns.has(run.runID) ? promise(() => store.updateRun(run.runID, { goal: true })) : Effect.void,
+              ),
+              Effect.flatMap((expanded) =>
+                expanded ? dispatch(send(expanded)) : Effect.succeed(undefined),
+              ),
+            )
+          : dispatch(prompt ? (prompt.command ? compact : send(prompt)) : continueSide(run, stoppedShellIDs)),
       )
       const triedSteers = new Set<string>()
       while (true) {
@@ -5863,6 +6222,7 @@ export const layer: Layer.Layer<
         )
       }
       yield* promise(() => store.updateRun(run.runID, { completedAt: new Date() }))
+      if (Exit.isSuccess(result)) yield* promise(() => store.updateRun(run.runID, { unsentPrompt: null }))
       // A read can add a folder's AGENTS.md mid-turn, after the prompt-time record was taken.
       yield* Effect.gen(function* () {
         // A turn can end before the prompt's record is written, which would then replace this one.
@@ -5963,6 +6323,20 @@ export const layer: Layer.Layer<
       return outcome
     })
 
+    // However the side ended, its goal ends with it: nothing may continue it while the battle waits
+    // for a vote, and the chat takes the winner's messages, not its goal.
+    const endSideGoal = (run: SideRuntime) =>
+      Effect.suspend(() => {
+        if (!goalRuns.delete(run.runID)) return Effect.void
+        for (const [messageID, queued] of queuedGoals)
+          if (queued.sessionID === run.sessionID) queuedGoals.delete(messageID)
+        return prompts.endGoal(run.sessionID, ArenaGoal.SIDE_ENDED)
+      }).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not end a contestant's goal", { runID: run.runID, cause }),
+        ),
+      )
+
     const settleSide = Effect.fn("Arena.settleSide")(function* (
       store: Store,
       turn: TurnDocument,
@@ -5977,6 +6351,7 @@ export const layer: Layer.Layer<
       activePrompts.set(run.runID, settled)
       const promptExit = yield* watchRunFailure(run, runPrompt(store, run, prompt, agent, preservePromptBoundary)).pipe(
         Effect.ensuring(closeShellTurn(run.sessionID, Effect.succeed(false))),
+        Effect.ensuring(endSideGoal(run)),
         Effect.ensuring(
           Effect.sync(() => {
             activePrompts.delete(run.runID)
@@ -5986,6 +6361,42 @@ export const layer: Layer.Layer<
       )
       return yield* settlePromptExit(store, turn, run, promptExit, environmentSettled, stoppedBySibling)
     })
+
+    /**
+     * Whether a folder runs a command of its own, which closing the folder would end. Commands live in
+     * the process daemon, which outlives the folder, except where there is none or it could not be
+     * started or reached: the folder starts them itself then, on any platform.
+     */
+    const hostsRunningCommands = (directory: string) =>
+      inDirectory(
+        directory,
+        Effect.gen(function* () {
+          return yield* (yield* Shell.Service).hostsRunning()
+        }),
+      )
+
+    /**
+     * Close a finished side's folder, which ends the MCP and language servers it started: they would
+     * otherwise run until the vote. A reply opens the folder again. This runs before the side is marked
+     * finalized, which a reply waits for, so the two never meet. The side's own commands, such as its
+     * dev server, live in the process daemon and run on; one the folder had to start itself keeps it open.
+     */
+    const releaseFinishedSide = Effect.fn("Arena.releaseFinishedSide")(
+      function* (run: SideRuntime) {
+        const directory = run.worktree.directory
+        if (!(yield* instances.loaded(directory))) return
+        if (yield* hostsRunningCommands(directory)) return
+        // The folder stops taking work at once; a server slow to exit must not hold up the vote.
+        const closing = yield* instances.disposeDirectory(directory, { keepShells: true }).pipe(
+          Effect.catchCause((cause) =>
+            Effect.logWarning("Arena could not release a finished side's folder", { runID: run.runID, cause }),
+          ),
+          Effect.forkIn(scope, { startImmediately: true }),
+        )
+        yield* Fiber.join(closing).pipe(Effect.timeoutOption(Duration.millis(500)))
+      },
+      Effect.catchCause((cause) => Effect.logWarning("Arena could not release a finished side", { cause })),
+    )
 
     const settleExit = Effect.fn("Arena.settlePromptExit")(function* (
       store: Store,
@@ -6057,6 +6468,7 @@ export const layer: Layer.Layer<
       })
       // The run's state now routes a reply, so the closing mark has done its job.
       closingRuns.delete(run.runID)
+      yield* releaseFinishedSide(run)
       if (Exit.isSuccess(outcome)) {
         const settled = yield* promise(() => store.run(run.runID))
         const selectable =
@@ -6287,6 +6699,7 @@ export const layer: Layer.Layer<
           run.worktree,
           sessions.cancelPending({ sessionID, messageIDs: expectedMessageIDs.map((id) => MessageID.make(id)) }),
         )
+        yield* withdrawGoals(expectedMessageIDs)
         return yield* respond(store, turn.chatID, true)
       }).pipe(
         Effect.onExit((exit) =>
@@ -6298,6 +6711,15 @@ export const layer: Layer.Layer<
           }),
         ),
       )
+    })
+
+    /** What the contestants were given beside the user's words. A side can add its command's text later. */
+    const attachedForJudge = Effect.fnUntraced(function* (store: Store, turn: TurnDocument) {
+      const attachments = ArenaAttachments.describeForJudge(turn.userAttachments)
+      if (!parseCommand(turn.userPrompt)) return attachments
+      const current = yield* promise(() => store.turn(turn._id)).pipe(Effect.orElseSucceed(() => undefined))
+      const instructions = describeCommandForJudge(turn.userPrompt, current?.commandInstructions)
+      return [attachments, instructions].filter(Boolean).join("\n") || undefined
     })
 
     const startUtility = Effect.fn("Arena.startUtility")(function* (
@@ -6323,12 +6745,13 @@ export const layer: Layer.Layer<
           bCommit: b.result.finalCommit,
         }
         const trees = yield* withGit(comparisonTrees(commits)).pipe(Effect.ensuring(gitDone), Effect.mapError(error))
+        const attached = yield* attachedForJudge(store, turn)
         const skipped = yield* promise(() =>
           skipComparison({
             turnID: turn._id,
             turnIndex: turn.turnIndex,
             userPrompt: turn.userPrompt,
-            userAttachments: ArenaAttachments.describeForJudge(turn.userAttachments),
+            userAttachments: attached,
             baseCommit: commits.baseCommit,
             aCommit: commits.aCommit,
             bCommit: commits.bCommit,
@@ -6406,13 +6829,14 @@ export const layer: Layer.Layer<
             )
           : Effect.succeed<string[]>([])
       const [behindA, behindB] = yield* Effect.all([gainedSince(aFrom), gainedSince(bFrom)])
+      const attached = yield* attachedForJudge(store, turn)
       const comparison = yield* promise(() =>
         generateComparison({
           store,
           turnID: turn._id,
           turnIndex: turn.turnIndex,
           userPrompt: turn.userPrompt,
-          userAttachments: ArenaAttachments.describeForJudge(turn.userAttachments),
+          userAttachments: attached,
           earlierFiles,
           ...(aFrom ? { olderStartA: behindA } : {}),
           ...(bFrom ? { olderStartB: behindB } : {}),
@@ -6455,11 +6879,12 @@ export const layer: Layer.Layer<
       yield* awaitRecorder(turn._id)
       const current = yield* promise(() => store.turn(turn._id))
       if (current?.resolution?.kind === "early" && current.appliedSide) {
-        return yield* promote(store, current, current.appliedSide, current.resolution, current.vote, true)
+        return yield* promote(store, current, current.appliedSide)
       }
       const claimed = yield* promise(() => store.claimTurnFinalization(turn._id))
       if (claimed.claimed) return yield* openVote(store, turn, canonical)
-      if (claimed.turn.state === "stopping") {
+      // The original pair and a resumed side settle separately. Wait for both results.
+      if (claimed.turn.state === "stopping" && claimed.turn.finalizedSides?.length === 2) {
         const settled = yield* promise(() =>
           store.claimTransition(turn._id, "stopping", "awaiting_stop_resolution"),
         ).pipe(
@@ -6475,6 +6900,21 @@ export const layer: Layer.Layer<
       }
     })
 
+    // Keep the accepted reveal in memory across finalization. Only the opaque choice goes on disk.
+    const waitingReveals = new Map<string, Awaited<ReturnType<typeof resolvedPlacement>>>()
+    const finishPendingChoice = Effect.fnUntraced(function* (turn: TurnDocument) {
+      if (!turn.pendingChoice?.waitingForResults) return
+      // Use the ordinary recovery path under the decision lock. On failure the marker
+      // remains, so the voter can retry saving this choice without reopening the ballot.
+      yield* retryResolutionImpl(turn._id).pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not finish an early choice", { turnID: turn._id, cause }),
+        ),
+        Effect.interruptible,
+        Effect.forkIn(scope),
+      )
+    })
+
     /** Take a finalizing turn whose sides have all settled to the vote, and start its comparison. */
     const openVote = Effect.fn("Arena.openVote")(function* (store: Store, turn: TurnDocument, canonical: string) {
       const inputs = yield* Effect.all([comparisonInput(store, turn, "a"), comparisonInput(store, turn, "b")]).pipe(
@@ -6482,22 +6922,26 @@ export const layer: Layer.Layer<
           Effect.gen(function* () {
             yield* promise(() => store.updateTurn(turn._id, { comparisonState: "failed" }))
             yield* promise(() => store.transitionTurn(turn._id, "finalization_failed"))
-            yield* promise(() => store.transitionTurn(turn._id, "awaiting_stop_resolution"))
+            yield* finishPendingChoice(yield* promise(() => store.transitionTurn(turn._id, "awaiting_stop_resolution")))
             yield* Effect.logError("Arena finalization input failed", { turnID: turn._id, cause })
             return null
           }),
         ),
       )
       if (!inputs) return
-      yield* promise(() => store.transitionTurn(turn._id, "awaiting_vote"))
-      // A final response can spend the last dollar without another model call to refuse.
+      yield* finishPendingChoice(yield* promise(() => store.transitionTurn(turn._id, "awaiting_vote")))
+      // A final response can spend the last dollar without another model call to refuse. Both
+      // follow-up allowances are checked, one after the other, so the second sees the first's refusal.
       // Voting remains available while the account check runs or the control plane is offline.
-      yield* promise(() => checkBattleReply(turn._id)).pipe(
-        Effect.flatMap((limit) =>
-          limit
-            ? promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
-            : Effect.void,
-        ),
+      yield* Effect.forEach(
+        ["one", "both"] as const,
+        (target) =>
+          promise(async () => {
+            const limit = await checkBattleReply(turn._id, target)
+            if (limit) await store.recordBattleLimit(turn._id, limit, target)
+          }),
+        { discard: true },
+      ).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena could not refresh the battle allowance", { turnID: turn._id, cause }),
         ),
@@ -7257,14 +7701,15 @@ export const layer: Layer.Layer<
           yield* awaitRecorder(turn._id)
           const current = yield* promise(() => store.turn(turn._id))
           if (current?.resolution?.kind === "early" && current.appliedSide) {
-            return yield* promote(store, current, current.appliedSide, current.resolution, current.vote, true).pipe(
+            return yield* promote(store, current, current.appliedSide).pipe(
               Effect.catchCause((cause) =>
                 promise(() =>
                   store.updateTurn(turn._id, {
-                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                    gitApplication: { state: "failed", reason: causeMessage(cause) },
                   }),
                 ).pipe(
                   Effect.andThen(promise(() => store.transitionTurn(turn._id, "application_failed"))),
+                  Effect.andThen(Effect.logError("Arena application failed", { turnID: turn._id, cause })),
                   Effect.as(undefined),
                 ),
               ),
@@ -7439,7 +7884,7 @@ export const layer: Layer.Layer<
                 warmPreparation: {
                   ...turn.warmPreparation!,
                   state: "failed",
-                  error: Cause.pretty(refreshed.cause),
+                  error: causeMessage(refreshed.cause),
                 },
               }),
             )
@@ -7638,6 +8083,133 @@ export const layer: Layer.Layer<
 
     const criticalVolume = (root: string) => Effect.promise(() => ArenaDiskSpace.criticalVolume(root, arenaDirectory()))
 
+    /** Each chat's battle between its memory check and its saved turn, with the order it was checked in. */
+    const admittingBattles = new Map<string, number>()
+    let lastAdmissionTicket = 0
+
+    /**
+     * The proxy answers a session only with an assignment of its model's size. A prompt brings its
+     * own (`ensureSingleAgentRating`); a compaction between turns has no answer to rate, so it
+     * gets one that records no rating.
+     */
+    const assignCompaction = Effect.fn("Arena.assignCompaction")(function* (sessionID: SessionID) {
+      const session = yield* sessions.get(sessionID).pipe(Effect.mapError(error))
+      const size: SingleAgentModelSize =
+        session.model?.providerID === "arena" && session.model.id === contestant.id ? "frontier" : "medium"
+      const messageID = MessageID.ascending()
+      const id = `compaction|${sessionID.length}:${sessionID}|${messageID}`
+      const selected = yield* promise(() => createSingleAssignment(id, size))
+      if (size === "medium" && session.model?.id !== medium.id) {
+        yield* sessions.setAgentModel({
+          sessionID,
+          agent: session.agent ?? "build",
+          model: {
+            providerID: ProviderV2.ID.make("arena"),
+            modelID: ModelV2.ID.make(medium.id),
+            variant: xhighReasoning.variant,
+          },
+        })
+      }
+      registry.replaceSingle(sessionID, {
+        runID: id,
+        rootSessionID: sessionID,
+        scopeID: id,
+        reasoningFromMessageID: messageID,
+        assignmentID: selected.assignmentID,
+        modelSize: size,
+        telemetry: false,
+      })
+    })
+
+    const expandPrompt = Effect.fn("Arena.expandPrompt")(function* (sessionID: SessionID, text: string) {
+      const session = yield* sessions.get(sessionID).pipe(Effect.mapError(error))
+      const command = yield* inDirectory(session.directory, prompts.resolveCommand(text)).pipe(Effect.mapError(error))
+      if (command?.kind !== "command") return undefined
+      const expansion = yield* inDirectory(session.directory, prompts.expandCommand({ sessionID, command })).pipe(
+        Effect.mapError(error),
+      )
+      const goalID = expansion.goalID
+      let previous: Goal.State | undefined
+      return {
+        ...expansion,
+        name: command.name,
+        commit: goalID
+          ? prompts.goal(sessionID).pipe(
+              Effect.tap((goal) => Effect.sync(() => void (previous = goal))),
+              Effect.andThen(expansion.commit),
+            )
+          : expansion.commit,
+        revert: Effect.suspend(() => (goalID ? prompts.restoreGoal(sessionID, goalID, previous) : Effect.void)),
+      }
+    })
+
+    /** `/compact` on a Battle off chat. During a turn, the turn's own assignment answers it. */
+    const beginCompaction = Effect.fn("Arena.beginCompaction")(function* (sessionID: SessionID) {
+      if (!enabled() || activeNormalTurns.active(sessionID) || activatingBattles.has(sessionID)) return
+      const status = yield* statuses.get(sessionID)
+      if (status.type === "idle") yield* assignCompaction(sessionID)
+    })
+
+    /** `/compact` between battles: the chat itself is compacted, and no battle starts. */
+    const compactChat = Effect.fn("Arena.compactChat")(function* (store: Store, chat: ChatDocument) {
+      const sessionID = SessionID.make(chat.canonicalSessionID)
+      const transcript = yield* sessions.messages({ sessionID }).pipe(Effect.mapError(error))
+      if (!transcript.some((message) => message.info.role === "assistant")) {
+        return yield* Effect.fail(new Error("This chat has nothing to compact yet."))
+      }
+      activeNormalTurns.reserve(sessionID)
+      const compaction = yield* Effect.gen(function* () {
+        yield* assignCompaction(sessionID)
+        yield* inDirectory(chat.repository.root, prompts.compact({ sessionID, wait: true }))
+      }).pipe(
+        Effect.ensuring(Effect.sync(() => activeNormalTurns.release(sessionID))),
+        // Outlives the request, whose answer is not held past the app's own limit.
+        Effect.forkIn(scope),
+      )
+      const ended = yield* Fiber.await(compaction).pipe(Effect.timeoutOption(COMPACTION_RESPONSE_TIMEOUT))
+      if (Option.isSome(ended) && Exit.isFailure(ended.value)) {
+        const reason = error(Cause.squash(ended.value.cause)).message
+        return yield* Effect.fail(new Error(`The chat was not compacted: ${reason}`))
+      }
+      return yield* respond(store, chat._id)
+    })
+
+    /**
+     * Whether a battle in this chat would join another one still running on a computer with no memory
+     * left. Idle chats' folders are closed first, without waiting for their usual idle time. A battle
+     * on its own always starts: refusing it would leave nothing to wait for. A battle admitted in
+     * another chat counts from its check until its turn is saved, which can take seconds.
+     */
+    const lacksMemoryForAnotherBattle = Effect.fn("Arena.lacksMemoryForAnotherBattle")(function* (
+      store: Store,
+      chatID: string,
+    ) {
+      // Taken before anything is awaited, so of two sends in different chats the later one sees the earlier.
+      const ticket = ++lastAdmissionTicket
+      admittingBattles.set(chatID, ticket)
+      const earlier = [...admittingBattles].some(([other, taken]) => other !== chatID && taken < ticket)
+      const running =
+        earlier ||
+        (yield* promise(() =>
+          store.turns.findOne({ chatID: { $ne: chatID }, state: { $in: ["creating", "running", "finalizing"] } }),
+        ))
+      if (!running || !(yield* Effect.promise(() => ArenaMemorySpace.low()))) return false
+      const chats = yield* promise(() => store.chats.find({ status: "ready", _id: { $ne: chatID } }).toArray())
+      for (const chat of chats) {
+        // Not waited for: a send holding that chat's lock is about to use its folders.
+        yield* turnStartLock(chat._id)
+          .withPermitsIfAvailable(1)(unloadChat(store, chat._id))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not unload an idle chat for its memory", { chatID: chat._id, cause }),
+            ),
+          )
+      }
+      const low = yield* Effect.promise(() => ArenaMemorySpace.low())
+      yield* Effect.logWarning("Arena is low on memory while another battle runs", { chatID, refused: low })
+      return low
+    })
+
     const startTurnUnlocked = Effect.fn("Arena.startTurnUnlocked")(function* (
       store: Store,
       id: string,
@@ -7660,6 +8232,8 @@ export const layer: Layer.Layer<
       if (!storedChat) return yield* Effect.fail(new Error(`Arena chat not found: ${id}`))
       const lowVolume = yield* criticalVolume(storedChat.repository.root)
       if (lowVolume) return yield* Effect.fail(new ArenaLowDiskSpaceError(lowVolume))
+      if (yield* lacksMemoryForAnotherBattle(store, id))
+        return yield* Effect.fail(new ArenaMemorySpace.ArenaLowMemoryError())
       const contestantPrompt = yield* ArenaAttachments.prepare(prompt, attachments, image.normalize)
       if (yield* recoverInterruptedSingleAgentRating(store, storedChat.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena frontier result must be rated before starting a battle"))
@@ -7683,6 +8257,26 @@ export const layer: Layer.Layer<
       }
       if (activeNormalTurns.active(available.canonicalSessionID)) {
         return yield* Effect.fail(new Error("Arena chat has an active normal turn"))
+      }
+      const sourceRoot = available.repository.root
+      const command = prompt.startsWith("/")
+        ? yield* inDirectory(sourceRoot, prompts.resolveCommand(prompt)).pipe(Effect.mapError(error))
+        : undefined
+      if (command?.kind === "compact") return yield* compactChat(store, available)
+      const canonicalID = SessionID.make(available.canonicalSessionID)
+      // Run here as well, where a command that cannot work is still an error in the composer. Only a
+      // portable one: the others can run shell commands, which belong in a side's worktree.
+      const admitted =
+        command && isPortable(command)
+          ? yield* expandForSide({ sessionID: canonicalID, worktree: sourceRoot }, command, sourceRoot)
+          : undefined
+      const control = goalControl(command)
+      if (control === "resume") {
+        return yield* Effect.fail(new Error("Turn Battle mode off to resume this chat's goal, or start a new one."))
+      }
+      if (control && admitted) {
+        yield* admitted.commit
+        return yield* respond(store, available._id)
       }
       // A conflicted trunk cannot be snapshotted, but the chat stays usable: refuse only the
       // battle so a single agent can still be asked to resolve the conflicts in place. The
@@ -7888,6 +8482,7 @@ export const layer: Layer.Layer<
         turnIndex: chat.turnCount,
         userPrompt: prompt,
         ...(contestantPrompt.summary.length > 0 ? { userAttachments: contestantPrompt.summary } : {}),
+        ...(admitted?.message ? { commandInstructions: admitted.message.text } : {}),
         frozenBaseSHA: base.baseCommit,
         ...(base.permanentRef
           ? {
@@ -7918,6 +8513,7 @@ export const layer: Layer.Layer<
         autoAccept,
         canonicalTranscriptHash: transcriptHash,
         pair: [pair.a.assignmentID, pair.b.assignmentID],
+        ...(pair.decisionEpoch ? { decisionEpoch: pair.decisionEpoch } : {}),
         placement: placed,
         runIDs: {
           a: operationID({ turnID, operation: "run", side: "a" }),
@@ -7966,10 +8562,21 @@ export const layer: Layer.Layer<
         return yield* respond(store, chat._id)
       }
       const activeTurn = activation.turn
+      // The battle owns the chat now, so a goal the chat was left with must not wake it.
+      yield* prompts.endGoal(sourceID, "A battle started in this chat").pipe(
+        Effect.catchCause((cause) =>
+          Effect.logWarning("Arena could not pause the chat's goal", { chatID: chat._id, cause }),
+        ),
+      )
       yield* executeBattle(
         store,
         activeTurn,
-        contestantPrompt.prompt,
+        {
+          ...contestantPrompt.prompt,
+          ...(command ? { command } : {}),
+          // A goal is each side's own; any other portable text serves both.
+          ...(admitted && !admitted.goalID ? { expansions: { a: admitted, b: admitted } } : {}),
+        },
         warmForksTrusted,
         autoAccept,
         pruneToolOutputBefore,
@@ -7984,7 +8591,7 @@ export const layer: Layer.Layer<
             if (current?.warmPreparation?.state === "pending") {
               yield* promise(() =>
                 store.updateTurn(activeTurn._id, {
-                  warmPreparation: { ...current.warmPreparation!, state: "failed", error: Cause.pretty(cause) },
+                  warmPreparation: { ...current.warmPreparation!, state: "failed", error: causeMessage(cause) },
                 }),
               )
             }
@@ -8064,7 +8671,11 @@ export const layer: Layer.Layer<
         receivedAt,
         autoAccept,
         attachments,
-      ).pipe(Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }))
+      ).pipe(
+        Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }),
+        // The chat's lock is held, so no other admission in this chat has taken a ticket.
+        Effect.ensuring(Effect.sync(() => admittingBattles.delete(id))),
+      )
       return yield* Effect.gen(function* () {
         const immediate = yield* lock.withPermitsIfAvailable(1)(admission)
         if (Option.isSome(immediate)) return immediate.value
@@ -8084,27 +8695,60 @@ export const layer: Layer.Layer<
       }).pipe(preparationPhase("admission", { chatID: id }))
     })
 
-    // A restore can roll the whole turn back to the vote. A reply or Retry to the other
-    // side must read the turn after that rollback or after the runs have been reset.
-    // Stop and the contestants' prompt fibers never take this lock.
-    const continuationLocks = KeyedMutex.makeUnsafe<string>()
+    // The control plane commits before our local write. Keep the turn stable across both,
+    // including a continuation's restore, rollback and run reset. Contestants finalize independently.
+    const decisionLocks = KeyedMutex.makeUnsafe<string>()
+
+    const runDecision = Effect.fnUntraced(function* (
+      id: string,
+      action: Effect.Effect<ReturnType<typeof project>, unknown>,
+      discard = false,
+    ) {
+      const request: DecisionRequest = { abandoned: false }
+      const fiber = yield* action.pipe(
+        decisionLocks.withLock(id),
+        Effect.provideService(DecisionRequest, request),
+        Effect.forkIn(scope),
+      )
+      // Never detach a queued request that has not submitted anything yet.
+      const cancelQueued = Effect.suspend(() => {
+        if (request.submitted) return Effect.void
+        request.abandoned = true
+        return Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.asVoid)
+      })
+      if (!discard) return yield* Fiber.join(fiber).pipe(Effect.onInterrupt(() => cancelQueued))
+      const settled = yield* Fiber.await(fiber).pipe(
+        Effect.timeoutOption(Duration.millis(discardRequestMs())),
+        Effect.onInterrupt(() => cancelQueued),
+      )
+      if (Option.isSome(settled)) {
+        return Exit.isSuccess(settled.value) ? settled.value.value : yield* Effect.failCause(settled.value.cause)
+      }
+      yield* cancelQueued
+      if (!request.submitted) return yield* Effect.fail(new Error(DISCARD_NOT_STARTED_MESSAGE))
+      return yield* respond(request.submitted.store, request.submitted.chatID)
+    })
 
     // A contestant's run reads complete as soon as its answer lands, but its side joins `finalizedSides`
     // only once its result is committed, a second or more later, and a resume cannot be claimed before
     // then. A turn whose sides have all finished also passes through `finalizing` on its way to the vote.
-    // A reply sent in either window waits for the turn to settle rather than failing to reach the side.
-    const settledReplyTurn = Effect.fn("Arena.settledReplyTurn")(function* (
+    // Wait for that transition before admitting a reply, Retry or vote against its result.
+    const settledDecisionTurn = Effect.fn("Arena.settledDecisionTurn")(function* (
       store: Store,
       id: string,
       sides: readonly Side[],
+      recovering = false,
     ) {
       const deadline = Date.now() + REPLY_SETTLE_TIMEOUT_MS
       while (true) {
         const turn = yield* promise(() => store.turn(id))
         if (!turn) return turn
-        const runs = yield* promise(() => store.runsForTurn(id))
+        if (turn.pendingChoice && !recovering)
+          return yield* Effect.fail(new Error("Retry saving the accepted choice first"))
+        const runs = sides.length ? yield* promise(() => store.runsForTurn(id)) : []
         const settling =
           turn.state === "finalizing" ||
+          (turn.state === "running" && turn.finalizedSides?.length === 2) ||
           (turn.state === "running" &&
             sides.some(
               (side) =>
@@ -8338,6 +8982,8 @@ export const layer: Layer.Layer<
       yield* forkTurnWork(turn._id, continuation)
     })
 
+    // Keep messages in order while a template runs, without blocking Stop or a vote.
+    const replyLocks = KeyedMutex.makeUnsafe<string>()
     const reply = Effect.fn("Arena.reply")(function* (
       id: string,
       userPrompt: string,
@@ -8349,22 +8995,66 @@ export const layer: Layer.Layer<
       const text = userPrompt.trim()
       if (!text && attachments.length === 0) return yield* Effect.fail(new Error("Arena reply cannot be empty"))
       const { prompt } = yield* ArenaAttachments.prepare(text, attachments, image.normalize)
-      const chatID = yield* continuationLocks.withLock(id)(admitReply(store, id, target, { ...prompt, replyID }))
+      const chatID = yield* replyLocks.withLock(id)(
+        admitReply(store, id, target, { ...prompt, replyID, followUpTarget: followUpTarget(target) }, text),
+      )
       return yield* respond(store, chatID, true)
+    })
+
+    /**
+     * `/goal pause` and `/goal clear` change the goal of each side that has one to change, at once:
+     * the step that runs goes on, and the side ends after it. They are no message and no steer.
+     */
+    const controlGoals = Effect.fn("Arena.controlGoals")(function* (
+      runs: readonly RunDocument[],
+      command: ArenaCommand,
+      canonical: string,
+    ) {
+      const changes = yield* Effect.forEach(runs, (run) =>
+        Effect.exit(
+          expandForSide({ sessionID: SessionID.make(run.rootSessionID), worktree: run.worktree }, command, canonical),
+        ),
+      )
+      const refused = changes.find(Exit.isFailure)
+      if (refused && !changes.some(Exit.isSuccess)) return yield* Effect.failCause(refused.cause)
+      yield* Effect.forEach(
+        changes,
+        (change) => (Exit.isSuccess(change) && change.value ? change.value.commit : Effect.void),
+        { discard: true },
+      )
     })
 
     const admitReply = Effect.fn("Arena.admitReply")(function* (
       store: Store,
       id: string,
       target: ReplyTarget,
-      prompt: ArenaAttachments.ContestantPrompt,
+      prepared: ArenaAttachments.ContestantPrompt,
+      text: string,
     ) {
       const requestedSides: readonly Side[] = target === "both" ? ["a", "b"] : [target]
-      const turn = yield* settledReplyTurn(store, id, requestedSides)
+      const turn = yield* decisionLocks.withLock(id)(settledDecisionTurn(store, id, requestedSides))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
       if (turn.state !== "running" && turn.state !== "awaiting_vote") {
         return yield* Effect.fail(new Error("Arena replies can only be sent before the battle is resolved"))
       }
+      // A concurrent Retry can reopen the same turn while its state still reads running.
+      // Check again under the decision lock before committing any part of this reply.
+      const superseded = promise(() => store.turn(id)).pipe(
+        Effect.map(
+          (now) =>
+            !now ||
+            (now.state !== "running" && now.state !== "awaiting_vote") ||
+            !!now.pendingChoice ||
+            !!now.resolution ||
+            (now.decisionRevision ?? 0) !== (turn.decisionRevision ?? 0),
+        ),
+      )
+      const commitReply = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+        Effect.gen(function* () {
+          if (yield* superseded) return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+          return yield* effect
+        }).pipe(decisionLocks.withLock(id))
+
       const chat = yield* promise(() => store.chat(turn.chatID))
       if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const source = yield* sessions.get(SessionID.make(turn.sourceCanonicalSessionID)).pipe(Effect.mapError(error))
@@ -8374,11 +9064,21 @@ export const layer: Layer.Layer<
       if (selected.some((run) => !run)) {
         return yield* Effect.fail(new Error("Arena reply target is unavailable"))
       }
-      const confirmed = confirmedBattleLimit(turn)
-      const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id)))
+      const canonical = chat.repository.root
+      const command = text.startsWith("/")
+        ? yield* inDirectory(canonical, prompts.resolveCommand(text)).pipe(Effect.mapError(error))
+        : undefined
+      const control = goalControl(command)
+      if (command && (control === "pause" || control === "clear")) {
+        yield* commitReply(controlGoals(selected as RunDocument[], command, canonical))
+        return turn.chatID
+      }
+      // One allowance for replies to one contestant and one for replies to both; each refuses only its own.
+      const replyTarget = followUpTarget(target)
+      const confirmed = confirmedLimitFor(turn, replyTarget)
+      const limit = confirmed ?? (yield* promise(() => checkBattleReply(turn._id, replyTarget)))
       if (limit) {
-        if (!confirmed)
-          yield* promise(() => store.updateTurn(turn._id, { spendingLimit: limit, followUpLimitChecked: true }))
+        if (!confirmed) yield* commitReply(promise(() => store.recordBattleLimit(turn._id, limit, replyTarget)))
         return yield* Effect.fail(new BattleLimitError(limit))
       }
       const selectedRuns = selected as RunDocument[]
@@ -8396,6 +9096,47 @@ export const layer: Layer.Layer<
       if (working.some((run) => interruptingSteers.has(run._id) || discardingSteers.has(run._id))) {
         return yield* Effect.fail(new Error("Arena steer mutation is already in progress"))
       }
+      // A steer would reach the model before the message it follows.
+      for (const run of working) {
+        const starting = run.startedAt === undefined && parseCommand(turn.userPrompt) !== undefined
+        if (starting || (yield* unsentPrompt(run))) {
+          const side = run.side.toUpperCase()
+          return yield* Effect.fail(
+            new Error(`Agent ${side} is still running the command you sent. Send your message once it has started.`),
+          )
+        }
+      }
+      // Every side's command runs before any side is claimed or sent to, so one that fails is an error
+      // in the composer and reaches nobody. A released side has no files yet: its command runs once
+      // they are back (`promptForSide`).
+      const expansions: Partial<Record<Side, CommandExpansion>> = {}
+      if (command && command.kind !== "compact") {
+        let shared: CommandExpansion | undefined
+        for (const run of selectedRuns) {
+          if (run.filesReleasedAt && !isPortable(command)) continue
+          const prepared = shared
+            ? { value: shared }
+            : yield* unlessHalted(
+                superseded,
+                expandForSide(
+                  { sessionID: SessionID.make(run.rootSessionID), worktree: run.worktree },
+                  command,
+                  canonical,
+                ).pipe(
+                  Effect.mapError((cause) =>
+                    command.name === "goal" && selectedRuns.length > 1
+                      ? new Error(`Side ${run.side.toUpperCase()}: ${cause.message}`)
+                      : cause,
+                  ),
+                ),
+              )
+          if (!prepared) return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+          const expansion = prepared.value
+          if (expansion) expansions[run.side] = expansion
+          if (isPortable(command) && !expansion?.goalID) shared = expansion
+        }
+      }
+      const prompt: ArenaAttachments.ContestantPrompt = command ? { ...prepared, command, expansions } : prepared
       // A working side's gate is held from this check to its steer's admission, so the side cannot
       // close its turn in between and leave the steer in Core's inbox with no runner to deliver it.
       yield* withSteerGates(
@@ -8404,6 +9145,15 @@ export const layer: Layer.Layer<
           const closing = working.find((run) => closingRuns.has(run._id))
           if (closing) {
             return yield* Effect.fail(new ArenaSideClosingError(closing.side))
+          }
+          // The command above can outlast the battle, and a steer would wake a side that has settled.
+          if (working.length > 0) {
+            const now = yield* promise(() => store.turn(turn._id))
+            const latest = yield* promise(() => store.runsForTurn(turn._id))
+            const open = latest.filter((run) => run.runState === "pending").map((run) => run._id)
+            if (now?.state !== "running" || working.some((run) => !open.includes(run._id))) {
+              return yield* Effect.fail(new Error(REPLY_TOO_LATE))
+            }
           }
           const finishedSides = finished.map((run) => run.side)
           const claimed =
@@ -8417,7 +9167,7 @@ export const layer: Layer.Layer<
           // Nothing goes to either side when the resume cannot be claimed, so both always get the
           // same message, and the reply fails so the app keeps it rather than clearing it as sent.
           if (claimed && !claimed.claimed) {
-            return yield* Effect.fail(new Error("The battle changed before your reply was delivered. Send it again."))
+            return yield* Effect.fail(new Error(REPLY_TOO_LATE))
           }
           if (claimed) {
             yield* resumeSettledRuns(
@@ -8433,20 +9183,49 @@ export const layer: Layer.Layer<
               },
             )
           }
+          if (command?.kind === "compact") {
+            yield* Effect.forEach(
+              working,
+              (run) =>
+                inDirectory(
+                  run.worktree,
+                  prompts.compact({ sessionID: SessionID.make(run.rootSessionID), wait: false }),
+                ),
+              { discard: true },
+            )
+            return
+          }
           yield* promise(() => store.countSteer(turn._id))
           // One send time for both sides; the inbox stamps delivery, which differs per side.
           const sentAt = Date.now()
           yield* Effect.forEach(
             working,
-            (run) =>
-              allowReading(run.worktree, SessionID.make(run.rootSessionID), prompt.readable).pipe(
+            (run) => {
+              const sessionID = SessionID.make(run.rootSessionID)
+              const expansion = expansions[run.side]
+              const sent = command
+                ? expandedPrompt(prompt, command, expansion, { host: canonical, worktree: run.worktree })
+                : prompt
+              const goalMessageID = expansion?.goalID ? MessageID.ascending() : undefined
+              return allowReading(run.worktree, sessionID, sent.readable).pipe(
                 Effect.tap(() =>
                   Effect.sync(() =>
                     recordSideInputs(
                       { rootSessionID: run.rootSessionID, turnID: run.turnID, side: run.side, worktree: run.worktree },
-                      prompt,
+                      sent,
                     ),
                   ),
+                ),
+                Effect.tap(
+                  Effect.fnUntraced(function* () {
+                    const goalID = expansion?.goalID
+                    if (goalID && goalMessageID) {
+                      const previous = yield* prompts.goal(sessionID)
+                      queuedGoals.set(goalMessageID, { sessionID, goalID, previous, at: goalsQueued++ })
+                    }
+                    yield* commitCommand(run._id, sessionID, expansion)
+                    if (goalID) yield* promise(() => store.updateRun(run._id, { goal: true }))
+                  }),
                 ),
                 Effect.andThen(startedSystem(run.worktree, SessionID.make(run.rootSessionID), run.promptMessageID)),
                 Effect.flatMap((system) =>
@@ -8454,29 +9233,37 @@ export const layer: Layer.Layer<
                     run.worktree,
                     prompts.steer({
                       sessionID: SessionID.make(run.rootSessionID),
+                      ...(goalMessageID && { messageID: goalMessageID }),
                       model: {
                         providerID: ProviderV2.ID.make("arena"),
                         modelID: ModelV2.ID.make(contestant.id),
                       },
-                      agent,
+                      agent: sent.agent ?? agent,
                       variant: "high",
                       system: system ?? contestantSystemInstruction(run.worktree),
-                      parts: prompt.parts,
+                      parts: sent.parts,
+                      ...(sent.files && { files: sent.files }),
                       metadata: {
+                        ...sent.metadata,
                         [ARENA_SENT_AT]: sentAt,
                         arenaFollowUp: turn._id,
                         ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
+                        ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
                       },
                     }),
                   ),
                 ),
-              ),
+                Effect.onError(() =>
+                  goalMessageID ? withdrawGoals([goalMessageID]).pipe(Effect.ignore) : Effect.void,
+                ),
+              )
+            },
             { concurrency: 2, discard: true },
           ).pipe(
             Effect.catchCause((cause) => Effect.logError("Arena reply failed", { turnID: turn._id, target, cause })),
           )
         }),
-      )
+      ).pipe(commitReply)
       return turn.chatID
     })
 
@@ -8488,12 +9275,12 @@ export const layer: Layer.Layer<
      */
     const retryBattle = Effect.fn("Arena.retryBattle")(function* (turnID: string) {
       const store = yield* available()
-      const chatID = yield* continuationLocks.withLock(turnID)(admitRetry(store, turnID))
+      const chatID = yield* decisionLocks.withLock(turnID)(admitRetry(store, turnID))
       return yield* respond(store, chatID, true)
     })
 
     const admitRetry = Effect.fn("Arena.admitRetry")(function* (store: Store, turnID: string) {
-      const turn = yield* settledReplyTurn(store, turnID, [])
+      const turn = yield* settledDecisionTurn(store, turnID, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
       // Retry continues the same contestant assignment. The proxy checks paid follow-up calls,
       // while an original answer or a local save can still finish.
@@ -8623,7 +9410,12 @@ export const layer: Layer.Layer<
      * End what a stopped run holds besides its worktree: its preview route and its sessions. Returns
      * the services it had, every route inactive, as the record the run keeps of its environment.
      */
-    const endRunEnvironment = Effect.fnUntraced(function* (store: Store, run: RunDocument, at: Date) {
+    const endRunEnvironment = Effect.fnUntraced(function* (
+      store: Store,
+      run: RunDocument,
+      at: Date,
+      keepSessions = false,
+    ) {
       yield* promise(() => endOwnership(run.worktree))
       const latest = yield* promise(() => store.run(run._id))
       const historicalPreview = previewRoute(run.worktree)
@@ -8636,13 +9428,16 @@ export const layer: Layer.Layer<
             proxyRoutes: service.proxyRoutes.map((route) => ({ ...route, active: false })),
           })),
       ]
-      yield* disposeRunSessions(run).pipe(
+      if (!keepSessions) yield* disposeRetainedSessions(run)
+      return historicalServices
+    })
+
+    const disposeRetainedSessions = (run: RunDocument) =>
+      disposeRunSessions(run).pipe(
         Effect.catchCause((cause) =>
           Effect.logWarning("Arena retained session cleanup failed", { runID: run._id, cause }),
         ),
       )
-      return historicalServices
-    })
 
     /** Delete a run's contestant temp directory once its sessions are gone and nothing writes to it. */
     const removeContestantTmp = (run: RunDocument) =>
@@ -8656,17 +9451,21 @@ export const layer: Layer.Layer<
       store: Store,
       chat: ChatDocument,
       run: RunDocument,
-      options?: { readonly background?: boolean },
+      options?: { readonly background?: boolean; readonly gitless?: boolean; readonly keepSessions?: boolean },
     ) {
       const at = new Date()
-      const historicalServices = yield* endRunEnvironment(store, run, at)
+      const historicalServices = yield* endRunEnvironment(store, run, at, options?.keepSessions)
       yield* removeContestantTmp(run)
       yield* forgetSlot(run.worktree)
       const withLock = options?.background ? withBackgroundRepositoryMutation : withRepositoryMutation
-      yield* withLock(
-        chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-        inDirectory(chat.repository.root, worktrees.remove({ directory: run.worktree, keepBranch: false })),
-      ).pipe(gitDeadline("removing the contestant worktree"))
+      // Git cannot run in a checkout that is gone or whose Git is broken (`checkoutGitless`). The worktree
+      // lives inside the checkout (`isolatedRoot`), so it went with a checkout that is gone, and the
+      // archive deletes it with the rest of the chat's directory otherwise (`retireSlotPool`).
+      if (!options?.gitless)
+        yield* withLock(
+          chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+          inDirectory(chat.repository.root, worktrees.remove({ directory: run.worktree, keepBranch: false })),
+        ).pipe(gitDeadline("removing the contestant worktree"))
       yield* promise(() =>
         store.updateRun(run._id, {
           retention: "none",
@@ -8738,8 +9537,10 @@ export const layer: Layer.Layer<
       const worktrees = yield* loadedWorktrees(chat)
       if (worktrees.length === 0 || worktrees.some((directory) => preparations.has(directory))) return
       for (const directory of worktrees) {
+        // The retained winner's commands (its dev server) run on until the next send releases it, unless
+        // the folder had to start them itself.
+        if (yield* hostsRunningCommands(directory)) continue
         yield* stopPreparation(directory)
-        // The retained winner's commands (its dev server) run on until the next send releases it.
         yield* instances.disposeDirectory(directory, { keepShells: true })
       }
       yield* Effect.logInfo("Arena unloaded an idle chat", { chatID, worktrees: worktrees.length })
@@ -8758,6 +9559,69 @@ export const layer: Layer.Layer<
         }
         if (now - since < idleUnloadMs() || (yield* loadedWorktrees(chat)).length === 0) continue
         yield* turnStartLock(chat._id).withPermits(1)(unloadChat(store, chat._id))
+      }
+    })
+
+    /**
+     * Stop the servers agents left running in a chat nobody has watched for `unwatchedServersMs`:
+     * both sides' of a battle waiting for its vote, or the retained winner's after one. A server
+     * something is still connected to, such as a preview open in a browser, keeps running, and so does
+     * everything in a chat with a terminal open in one of its worktrees. Nothing else changes: the
+     * vote and a reply work as before, and the side's Preview goes away with its server.
+     */
+    const stopUnwatchedServers = Effect.fn("Arena.stopUnwatchedServers")(function* (store: Store, chatID: string) {
+      const wanted = () => watchedChats.has(chatID) || waitingStarts.has(chatID)
+      // A battle no client has opened since the engine started has waited since it finished.
+      const since = unwatchedSince.get(chatID) ?? 0
+      const chat = yield* promise(() => store.chat(chatID))
+      if (!chat || chat.status === "archived" || chat.checkoutEvicted || wanted()) return
+      if (activeNormalTurns.active(chat.canonicalSessionID)) return
+      const turn = chat.activeTurnID ? yield* promise(() => store.turn(chat.activeTurnID!)) : undefined
+      if (chat.activeTurnID) {
+        const waiting = turn ? ArenaUnvotedRelease.waitingSince(turn, since) : undefined
+        if (waiting === undefined || Date.now() - waiting < unwatchedServersMs()) return
+      }
+      const retained = chat.retainedWinner ? yield* promise(() => store.run(chat.retainedWinner!.runID)) : undefined
+      const runs = turn ? yield* promise(() => store.runsForTurn(turn._id)) : retained ? [retained] : []
+      const pool = slotPool(chat)
+      const real = yield* Effect.promise(() => realpath(pool).catch(() => resolvePath(pool)))
+      if (yield* Effect.promise(() => terminalOpenUnder([resolvePath(pool), real]))) return
+      let settled = true
+      for (const run of runs) {
+        if (run.worktreeRemovedAt || run.filesReleasedAt) continue
+        const services = yield* captureRunServices(store, run)
+        if (!services.some((service) => service.kind === "owned_process")) continue
+        if (yield* Effect.promise(() => servicesInUse(services))) {
+          settled = false
+          continue
+        }
+        if (wanted()) return
+        const stopped = yield* stopRunServices(store, run)
+        if (stopped.some((record) => record.status === "failed" || !record.verified)) settled = false
+        yield* captureRunServices(store, run)
+        yield* Effect.logInfo("Arena stopped an unwatched chat's servers", { chatID, runID: run._id })
+      }
+      if (settled) serversStopped.set(chatID, since)
+    })
+
+    const stopAllUnwatchedServers = Effect.fnUntraced(function* () {
+      const store = yield* getStore
+      const chats = yield* promise(() =>
+        store.chats
+          .find({ $or: [{ activeTurnID: { $exists: true } }, { retainedWinner: { $exists: true } }] })
+          .toArray(),
+      )
+      for (const { _id: chatID, status } of chats) {
+        const since = unwatchedSince.get(chatID) ?? (status === "ready" ? undefined : 0)
+        if (since === undefined || watchedChats.has(chatID) || serversStopped.get(chatID) === since) continue
+        if (Date.now() - since < unwatchedServersMs()) continue
+        yield* turnStartLock(chatID)
+          .withPermits(1)(stopUnwatchedServers(store, chatID))
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("Arena could not stop an unwatched chat's servers", { chatID, cause }),
+            ),
+          )
       }
     })
 
@@ -10595,7 +11459,8 @@ export const layer: Layer.Layer<
             discard: true,
           }),
         )
-        yield* writeWarmRecord(store, owner, { ...pending, state: "failed", error: Cause.pretty(outcome.cause) })
+        yield* Effect.logWarning("Arena warm pair failed", { chatID: chat._id, generation, cause: outcome.cause })
+        yield* writeWarmRecord(store, owner, { ...pending, state: "failed", error: causeMessage(outcome.cause) })
         distrustWarmPair(store, chat._id, generation)
         warmMarks.delete(key)
         yield* disposeWarmSessions(forkedSessions)
@@ -10758,7 +11623,8 @@ export const layer: Layer.Layer<
       const latest = chats
         .filter((chat) => chat.status !== "archived")
         .toSorted((left, right) => right.updatedAt.getTime() - left.updatedAt.getTime())[0]
-      if (!latest || !(yield* restartedWarmPair(store, latest))) return
+      // A chat that did not recover warms nothing until it does.
+      if (!latest || unrecovered.has(latest._id) || !(yield* restartedWarmPair(store, latest))) return
       const chatID = latest._id
       yield* Effect.sleep(Duration.millis(RESTART_REWARM_DELAY_MS))
       yield* turnStartLock(chatID)
@@ -10792,6 +11658,8 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       winner: RunDocument,
       runs: readonly RunDocument[],
+      /** False when recovery finishes a cleanup a quit cut off: it is not new work in the chat. */
+      touch = true,
     ) {
       if (!winner.finalCommit) return yield* Effect.fail(new Error("Arena winner has no final commit"))
       const services = yield* captureRunServices(store, winner)
@@ -10814,7 +11682,7 @@ export const layer: Layer.Layer<
                 resultRef: `${refRoot(turn)}/selected`,
                 state: "live",
               },
-              updatedAt: new Date(),
+              ...(touch ? { updatedAt: new Date() } : {}),
             },
           },
         ),
@@ -11340,14 +12208,15 @@ export const layer: Layer.Layer<
             }),
           { concurrency: 2, discard: true },
         )
-        return yield* promote(store, turn, turn.appliedSide, turn.resolution, turn.vote, true).pipe(
+        return yield* promote(store, turn, turn.appliedSide).pipe(
           Effect.catchCause((cause) =>
             promise(() =>
               store.updateTurn(turn._id, {
-                gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                gitApplication: { state: "failed", reason: causeMessage(cause) },
               }),
             ).pipe(
               Effect.andThen(promise(() => store.transitionTurn(turn._id, "application_failed"))),
+              Effect.andThen(Effect.logError("Arena application failed", { turnID: turn._id, cause })),
               Effect.as(undefined),
             ),
           ),
@@ -11620,10 +12489,15 @@ export const layer: Layer.Layer<
           discard: true,
         }),
       )
+      yield* Effect.logWarning("Arena warm pair failed", {
+        chatID: chat._id,
+        generation: chat.turnCount,
+        cause: reconciled.cause,
+      })
       yield* writeWarmRecord(store, found.owner, {
         ...preparation,
         state: "failed",
-        error: Cause.pretty(reconciled.cause),
+        error: causeMessage(reconciled.cause),
       })
       yield* disposeWarmSessions([a.forkedSessionID, b.forkedSessionID])
     })
@@ -11700,7 +12574,8 @@ export const layer: Layer.Layer<
       yield* Effect.logInfo("Arena rebuilt battle metrics", { rebuilt, of: stale.length })
     })
 
-    recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store) {
+    /** The part of startup recovery that is not one chat's. It returns every chat. */
+    const beginRecovery = Effect.fn("Arena.beginRecovery")(function* (store: Store) {
       // First, so a shell the last engine left running cannot write into a worktree this recovery
       // commits, and no Resume can start while it still runs.
       const stopped = yield* stopOrphanShellsOnce
@@ -11731,11 +12606,55 @@ export const layer: Layer.Layer<
           ),
         { discard: true },
       )
+      return chats
+    })
+
+    // On older turns the pending branch is the destination. For an apply without a switch
+    // that is also the source. Never take the source from the checkout at Retry time.
+    const restoreInterruptedApply = Effect.fn("Arena.restoreInterruptedApply")(function* (
+      store: Store,
+      chat: ChatDocument,
+      turn: TurnDocument,
+      winner: RunDocument | undefined,
+    ) {
+      const branch = winner?.branchChanged ? chat.arenaBranch : turn.gitApplication?.branch
+      const partial: PartialApply = turn.applyCheckout ?? {
+        ...(branch ? { expectedBranch: branch } : { expectedDetached: true }),
+        ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
+      }
+      const refused = yield* withRepositoryMutation(
+        chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
+        withGit(
+          recoverFailedPromotion({
+            canonical: chat.repository.root,
+            safetyRef: `${refRoot(turn)}/public-safety`,
+            ...partial,
+          }),
+        ),
+      ).pipe(
+        Effect.asVoid,
+        Effect.catch((cause) => (cause instanceof PublicEditsAtRiskError ? Effect.succeed(cause) : Effect.fail(cause))),
+        Effect.mapError(error),
+      )
+      if (!refused) return true
+      yield* promise(() =>
+        store.updateTurn(turn._id, {
+          gitApplication: { ...turn.gitApplication, state: "manual", reason: refused.message, partial },
+        }),
+      )
+      yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
+      return false
+    })
+
+    // With `only`, that chat's part alone, so nothing else of the pass reruns while the app is in use.
+    recoverInterrupted = Effect.fn("Arena.recoverInterrupted")(function* (store: Store, only?: ChatDocument) {
+      const chats = only ? [only] : yield* beginRecovery(store)
+      const pending: TurnDocument[] = []
       yield* Effect.forEach(
         chats,
         (chat) =>
           Effect.gen(function* () {
-            // An earlier pass that failed on another chat left this chat's apply running. It owns the
+            // An earlier pass that failed after this chat left its apply running. It owns the
             // chat until it ends, cleanup included: a second recovery would reset the checkout under
             // it, apply again, or clear the warm pair it is preparing.
             if (backgroundApplies.has(chat._id)) return
@@ -11780,7 +12699,7 @@ export const layer: Layer.Layer<
               const messages = yield* sessions
                 .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                 .pipe(Effect.mapError(error))
-              yield* recordCanonicalTranscript(store, currentChat._id, messages)
+              yield* recordCanonicalTranscript(store, currentChat._id, messages, false)
               yield* promise(() => store.transitionTurn(stranded._id, "complete"))
               return
             }
@@ -11809,12 +12728,16 @@ export const layer: Layer.Layer<
               return
             }
 
-            if (
-              isStoppingBattle(turn) &&
-              turn.resolution?.kind === "stopped" &&
-              turn.resolution.resolution === "discard"
-            ) {
-              yield* finishDiscard(store, turn, currentChat)
+            if (needsDiscardCleanup(turn)) {
+              yield* finishDiscard(store, turn, currentChat).pipe(
+                Effect.catch((cause) =>
+                  Effect.gen(function* () {
+                    const latest = yield* promise(() => store.turn(turn._id))
+                    if (!latest || !needsDiscardCleanup(latest)) return yield* Effect.fail(cause)
+                    return yield* Effect.logWarning("Arena discard cleanup failed", { turnID: turn._id, cause })
+                  }),
+                ),
+              )
               return
             }
 
@@ -11849,11 +12772,7 @@ export const layer: Layer.Layer<
               // already holds a resolution, so a restart in between is finished here.
               // In the background, like the apply below: recovery gates every call.
               if (turn.resolution?.kind === "stopped" && turn.appliedSide) {
-                yield* applyInBackground(
-                  store,
-                  turn,
-                  promote(store, turn, turn.appliedSide, turn.resolution, undefined, true).pipe(unlimitGit),
-                )
+                yield* applyInBackground(store, turn, promote(store, turn, turn.appliedSide).pipe(unlimitGit))
                 return
               }
               yield* reopenParkedInterruptedTurn(store, turn)
@@ -11865,11 +12784,7 @@ export const layer: Layer.Layer<
               if (!turn.resolution || turn.resolution.kind === "aborted" || !turn.appliedSide) return
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               if (claimed.claimed) {
-                yield* applyInBackground(
-                  store,
-                  turn,
-                  promote(store, claimed.turn, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
-                )
+                yield* applyInBackground(store, turn, promote(store, claimed.turn, turn.appliedSide).pipe(unlimitGit))
               }
               return
             }
@@ -11896,11 +12811,7 @@ export const layer: Layer.Layer<
                   store.claimTransition(turn._id, "canonicalization_failed", "canonicalizing"),
                 )
                 if (claimed.claimed) {
-                  yield* applyInBackground(
-                    store,
-                    turn,
-                    promote(store, retry, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
-                  )
+                  yield* applyInBackground(store, turn, promote(store, retry, turn.appliedSide).pipe(unlimitGit))
                 }
                 return
               }
@@ -11913,30 +12824,14 @@ export const layer: Layer.Layer<
                 yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
                 return
               }
-              const safetyRef = `${refRoot(turn)}/public-safety`
-              yield* withRepositoryMutation(
-                chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-                withGit(
-                  recoverFailedPromotion({
-                    canonical: chat.repository.root,
-                    safetyRef,
-                    expectedBranch: chat.arenaBranch,
-                    expectedDetached: chat.canonicalCheckout?.detached,
-                    ...(winner?.branchChanged && winner.finalBranch ? { targetBranch: winner.finalBranch } : {}),
-                  }),
-                ),
-              ).pipe(Effect.mapError(error))
+              if (!(yield* restoreInterruptedApply(store, chat, turn, winner))) return
               const failed = yield* promise(() => store.transitionTurn(turn._id, "application_failed"))
               const claimed = yield* promise(() => store.claimTransition(turn._id, "application_failed", "applying"))
               // In the background, as after a vote: recovery gates every call, so applying here left
               // the reopened chat with nothing of its battle until the apply finished. Recovery's Git
               // limit ends with recovery, so the apply has none, as after a vote.
               if (claimed.claimed) {
-                yield* applyInBackground(
-                  store,
-                  turn,
-                  promote(store, failed, turn.appliedSide, turn.resolution, turn.vote, true).pipe(unlimitGit),
-                )
+                yield* applyInBackground(store, turn, promote(store, failed, turn.appliedSide).pipe(unlimitGit))
               }
               return
             }
@@ -11952,17 +12847,17 @@ export const layer: Layer.Layer<
               const runs = yield* ensureArchives(store, turn)
               const winner = runs.find((run) => run.side === turn.appliedSide)
               if (!winner) return yield* Effect.fail(new Error("Arena recovery could not find the selected run"))
-              // The rest stops the loser, reads Git and prepares the next warm pair. In the background,
-              // as after a vote: recovery gates every call.
-              yield* applyInBackground(
-                store,
-                turn,
+              const finish = (found: typeof runs, selected: NonNullable<typeof winner>) =>
                 Effect.gen(function* () {
-                  const loser = yield* retainWinnerAndStopLoser(store, chat, turn, winner, runs)
+                  // Work a quit cut off is not new work in the chat, so its tries leave the chat's time
+                  // alone. A chat whose cleanup keeps failing would otherwise sort as the latest one at
+                  // every try and every restart, and take the re-warm from the chat last worked in.
+                  // Completing the turn still marks the chat as changed.
+                  const loser = yield* retainWinnerAndStopLoser(store, chat, turn, selected, found, false)
                   const messages = yield* sessions
                     .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                     .pipe(Effect.mapError(error))
-                  yield* recordCanonicalTranscript(store, chat._id, messages)
+                  yield* recordCanonicalTranscript(store, chat._id, messages, false)
                   const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
                   yield* promise(() => store.transitionTurn(turn._id, "complete"))
                   yield* promise(() =>
@@ -11978,9 +12873,57 @@ export const layer: Layer.Layer<
                       completedAt: new Date(),
                     }),
                   )
-                  if (loser) yield* removeLoserWorktree(store, chat, turn, loser)
-                  const refreshedTurn = yield* promise(() => store.turn(turn._id))
-                  if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
+                  return loser
+                })
+              // The rest stops the loser, reads Git and prepares the next warm pair. In the background,
+              // as after a vote: recovery gates every call.
+              yield* applyInBackground(
+                store,
+                turn,
+                Effect.gen(function* () {
+                  // Until the turn completes, a cleanup that fails (the project folder moved away while
+                  // it ran) is tried again, as a failed worktree removal is. The turn has no failed state
+                  // to offer a Retry from, so it waited for a restart even once the folder was back.
+                  let delay = failedCleanupRetryMs()
+                  let attempt = finish(runs, winner)
+                  while (true) {
+                    const finished = yield* Effect.exit(attempt)
+                    if (Exit.isSuccess(finished)) {
+                      if (finished.value) yield* removeLoserWorktree(store, chat, turn, finished.value)
+                      const refreshedTurn = yield* promise(() => store.turn(turn._id))
+                      if (refreshedTurn) yield* prepareWarmPairAfterCompletion(store, chat, refreshedTurn)
+                      return
+                    }
+                    // Stopped with the engine, as the failed worktree removals are.
+                    if (Cause.hasInterruptsOnly(finished.cause)) return
+                    yield* Effect.logWarning("Arena will try a failed cleanup again", {
+                      turnID: turn._id,
+                      cause: finished.cause,
+                    })
+                    // Archive takes the turn while it waits here (`archiveChat`).
+                    failedCleanups.add(chat._id)
+                    yield* Effect.sleep(Duration.millis(delay))
+                    // The next try waits for an archive that took the turn: one that succeeds ends the tries
+                    // below, one that fails leaves the turn to them.
+                    while (archiving.has(chat._id)) yield* Effect.sleep(Duration.millis(25))
+                    // In the same step as archive's check, so a try never starts under an archive.
+                    failedCleanups.delete(chat._id)
+                    delay = Math.min(Math.max(failedCleanupRetryMs(), FAILED_CLEANUP_RETRY_MAX_MS), delay * 2)
+                    const current = yield* promise(() => store.turn(turn._id))
+                    const currentChat = yield* promise(() => store.chat(chat._id))
+                    if (
+                      current?.state !== "cleanup_pending" ||
+                      !currentChat ||
+                      currentChat.status === "archived" ||
+                      currentChat.activeTurnID !== turn._id
+                    )
+                      return
+                    const found = yield* promise(() => store.runsForTurn(turn._id))
+                    const selected = found.find((run) => run.side === turn.appliedSide)
+                    if (!selected)
+                      return yield* Effect.fail(new Error("Arena recovery could not find the selected run"))
+                    attempt = finish(found, selected)
+                  }
                 }).pipe(unlimitGit),
               )
               return
@@ -12034,16 +12977,52 @@ export const layer: Layer.Layer<
             }
           }).pipe(
             Effect.tap(() => reconcileRewoundTurns(store, chat._id)),
+            // Gate a surviving ballot inside its chat's recovery. A failed read or write must
+            // leave only this chat unavailable, and a later retry must install the same gate.
+            Effect.tap(() =>
+              Effect.gen(function* () {
+                if (chat.status !== "battle_active" || !chat.activeTurnID || backgroundApplies.has(chat._id)) return
+                const turn = yield* promise(() => store.turn(chat.activeTurnID!))
+                if (!turn || turn.resolution || (turn.state !== "awaiting_vote" && turn.state !== "awaiting_stop_resolution"))
+                  return
+                if (!turn.pendingChoice) yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
+                pending.push(turn)
+              }),
+            ),
+            Effect.tap(() => Effect.sync(() => unrecovered.delete(chat._id))),
             Effect.catchCause((cause) =>
               Effect.logError("Arena startup recovery failed", {
                 chatID: chat._id,
                 detail: Cause.pretty(cause),
                 cause,
-              }).pipe(Effect.andThen(Effect.fail(new Error(`Arena startup recovery failed for chat ${chat._id}`)))),
+              }).pipe(
+                Effect.andThen(
+                  Effect.sync(() => {
+                    unrecovered.add(chat._id)
+                    // The startup pass counts as a try, so a read right after it waits like any other.
+                    recoveryTriedAt.set(chat._id, Date.now())
+                  }),
+                ),
+              ),
             ),
           ),
         { concurrency: 1, discard: true },
       )
+      if (pending.length) {
+        const recovery = yield* Effect.forEach(
+          pending,
+          (turn) =>
+            resumePendingChoice(store, turn._id, turn.chatID).pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("Arena could not verify a pending choice", { turnID: turn._id, cause }),
+              ),
+            ),
+          { concurrency: 3, discard: true },
+        ).pipe(unlimitGit, Effect.forkIn(scope))
+        // A slow or offline control plane must not block unrelated chats.
+        yield* Fiber.await(recovery).pipe(Effect.timeoutOption(Duration.seconds(1)))
+      }
+      if (only) return
       // In the background: recovery gates every call, and a failure only leaves the send to refresh.
       yield* rewarmLatestPair(store).pipe(
         Effect.catchCause((cause) =>
@@ -12079,6 +13058,8 @@ export const layer: Layer.Layer<
         lastPass = Date.now()
         return unloadIdleChats().pipe(
           Effect.catchCause((cause) => Effect.logWarning("Arena could not unload idle chats", { cause })),
+          Effect.andThen(stopAllUnwatchedServers()),
+          Effect.catchCause((cause) => Effect.logWarning("Arena could not stop unwatched servers", { cause })),
         )
       }).pipe(Effect.andThen(Effect.sleep("1 second")), Effect.forever, unlimitGit, Effect.forkIn(scope))
     })
@@ -12198,10 +13179,18 @@ export const layer: Layer.Layer<
         messages: unanswered ? messages.filter((row) => !unanswered.omit.has(row.id)) : messages,
         boundary,
         transform: (native) =>
-          canonicalize(
-            expireCopiedReasoning(native),
-            native.type === "assistant" ? "assistant" : native.type === "user" ? "user" : undefined,
-          ),
+          Effect.gen(function* () {
+            const copied = yield* canonicalize(
+              expireCopiedReasoning(native),
+              native.type === "assistant" ? "assistant" : native.type === "user" ? "user" : undefined,
+            )
+            // Rewriting a path moves the text after it, and the message's metadata says by position
+            // where the typed words end and an attachment or a command's text starts.
+            if (native.type !== "user" || copied.type !== "user") return copied
+            const split = messagePieces(native.text, copied.metadata)
+            if (!split) return copied
+            return { ...copied, ...split.join(yield* Effect.forEach(split.pieces, (piece) => canonicalize(piece.text))) }
+          }),
         // Persisted before the rest of the turn is copied so an interrupted graft is recoverable.
         onCopied: (message, cloned) =>
           String(message.id) === boundary
@@ -12628,6 +13617,8 @@ export const layer: Layer.Layer<
 
     // Chats whose apply runs in the background in this process, from before the fork until it ends.
     const backgroundApplies = new Set<string>()
+    /** Chats whose cleanup after a restart failed and waits to try again. */
+    const failedCleanups = new Set<string>()
     /**
      * Runs a resolution's apply after the request has been answered. On a large checkout the plan
      * and the write take minutes, longer than a client waits for an answer, so the caller answers
@@ -12648,7 +13639,7 @@ export const layer: Layer.Layer<
               if (current?.state === "applying") {
                 yield* promise(() =>
                   store.updateTurn(turnID, {
-                    gitApplication: { state: "failed", reason: Cause.pretty(cause) },
+                    gitApplication: { state: "failed", reason: causeMessage(cause) },
                   }),
                 )
                 yield* promise(() => store.transitionTurn(turnID, "application_failed"))
@@ -12664,62 +13655,220 @@ export const layer: Layer.Layer<
         )
       })
 
-    const promoteImpl = Effect.fn("Arena.promote")(function* (
+    // The control plane has already decided. Recover a lost acknowledgement by reading the
+    // turn, or replay just the local write. The lock owner must still start apply or cancellation.
+    const saveChoice = async (
       store: Store,
       turn: TurnDocument,
-      side: Side,
-      resolution:
-        | ReturnType<typeof voteResolution>
-        | ReturnType<typeof stoppedResolution>
-        | ReturnType<typeof earlyResolution>,
-      vote?: Vote,
-      retry?: boolean,
-      rawParticipantID?: string,
-      castVote?: CastVote,
-    ) {
-      const chat = yield* promise(() => store.chat(turn.chatID))
-      if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
-      if (!retry) {
-        const revealed = yield* promise(() => resolvedPlacement(turn, assignmentDecision(resolution), castVote))
-        resolution = committedResolution(resolution, revealed.decision)
-        if (!resolution.appliedSide) {
-          yield* discardCommitted(store, turn._id, revealed)
-          return yield* respond(store, turn.chatID)
+      choice: PendingChoice,
+      write: () => Promise<{ turn: TurnDocument; recorded: boolean }>,
+    ) => {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          return await write()
+        } catch (cause) {
+          const current = await store.turn(turn._id)
+          if (!current) throw cause
+          if (current.resolution) {
+            const recorded =
+              choice.vote === "discard"
+                ? current.resolution.kind === "stopped" && current.resolution.resolution === "discard"
+                : current.appliedSide === (choice.vote === "tie" ? "a" : choice.vote)
+            return { turn: current, recorded }
+          }
+          if (current.state !== turn.state) return { turn: current, recorded: false }
+          if (attempt === 0) continue
+          if (current.pendingChoice && !current.pendingChoice.verify) throw cause
+          await store.updateTurn(turn._id, { pendingChoice: choice })
+          return undefined
         }
-        side = resolution.appliedSide
-        vote = resolution.kind === "vote" ? resolution.vote : resolution.kind === "early" ? resolution.vote : undefined
-        const decidedRuns = yield* promise(() => store.runsForTurn(turn._id))
-        const discardedReason = voteDiscardedReason(resolution, decidedRuns)
-        const acceptedFailed = acceptedFailedSide(resolution, decidedRuns)
-        const recorded = yield* promise(() =>
-          store.recordResolution({
-            turnID: turn._id,
-            resolution,
-            vote,
-            ...(discardedReason ? { voteDiscardedReason: discardedReason } : {}),
-            ...(acceptedFailed ? { acceptedFailedSide: acceptedFailed } : {}),
-            participantID: participantID(rawParticipantID),
-            appliedSide: side,
-            models: revealed.models,
-            expectedState:
-              turn.state === "awaiting_stop_resolution"
-                ? "awaiting_stop_resolution"
-                : resolution.kind === "vote"
-                  ? "awaiting_vote"
-                  : "awaiting_stop_resolution",
-            at: new Date(),
+      }
+    }
+
+    const recordChoice = Effect.fn("Arena.recordChoice")(function* (
+      store: Store,
+      turn: TurnDocument,
+      revealed: Awaited<ReturnType<typeof resolvedPlacement>>,
+      votingParticipantID?: string,
+    ) {
+      const decision = revealed.decision
+      const side = selectedSide(decision)
+      if (!side && decision !== "tie") return yield* Effect.fail(new Error("Arena expected a committed choice"))
+      const resolution =
+        turn.state === "awaiting_stop_resolution" && side
+          ? stoppedResolution(side === "a" ? "apply_a" : "apply_b")
+          : voteResolution(side ?? "tie")
+      const appliedSide = resolution.appliedSide
+      if (!appliedSide) return yield* Effect.fail(new Error("Arena choice has no side"))
+      const vote = resolution.kind === "vote" ? resolution.vote : undefined
+      const runs = yield* promise(() => store.runsForTurn(turn._id))
+      const discardedReason = voteDiscardedReason(resolution, runs)
+      const acceptedFailed = acceptedFailedSide(resolution, runs)
+      const input: Parameters<Store["recordResolution"]>[0] = {
+        turnID: turn._id,
+        resolution,
+        vote,
+        ...(discardedReason ? { voteDiscardedReason: discardedReason } : {}),
+        ...(acceptedFailed ? { acceptedFailedSide: acceptedFailed } : {}),
+        participantID: turn.pendingChoice?.participantID ?? votingParticipantID,
+        appliedSide,
+        models: revealed.models,
+        expectedState: turn.state === "awaiting_stop_resolution" ? "awaiting_stop_resolution" : "awaiting_vote",
+        at: new Date(),
+      }
+      const saved = yield* promise(() =>
+        saveChoice(store, turn, { vote: vote ?? appliedSide, participantID: input.participantID }, () =>
+          store.recordResolution(input),
+        ),
+      )
+      if (!saved?.recorded) return yield* respond(store, turn.chatID)
+      const recorded = saved.turn
+      // Even a cancelled response must start the durable choice's apply. A choice recovered
+      // through Discard also needs the ordinary, unbounded Git budget.
+      return yield* revealTelemetry(recorded, revealed.metrics).pipe(
+        Effect.andThen(respond(store, turn.chatID)),
+        Effect.ensuring(
+          applyInBackground(store, turn, promote(store, recorded, appliedSide).pipe(unlimitGit, Effect.interruptible)),
+        ),
+      )
+    })
+
+    const recordEarlyChoice = Effect.fn("Arena.recordEarlyChoice")(function* (
+      store: Store,
+      turn: TurnDocument,
+      revealed: Awaited<ReturnType<typeof resolvedPlacement>>,
+      participantID?: string,
+    ) {
+      const side = selectedSide(revealed.decision)
+      if (!side) return yield* Effect.fail(new Error(`Arena battle was already resolved as ${revealed.decision}`))
+      const input = { turnID: turn._id, side, participantID, models: revealed.models, at: new Date() }
+      const other = side === "a" ? "b" : "a"
+      const run = yield* promise(() => store.run(turn.runIDs[other]))
+      const saved = yield* Effect.gen(function* () {
+        const result = yield* promise(() =>
+          saveChoice(store, turn, { vote: side, participantID }, async () => {
+            const claimed = await store.claimEarlyResolution(input)
+            return { turn: claimed.turn, recorded: claimed.claimed }
           }),
         )
-        if (!recorded.recorded) return yield* respond(store, turn.chatID)
-        yield* revealTelemetry(recorded.turn, revealed.metrics)
-        const acknowledged = yield* respond(store, turn.chatID)
-        yield* applyInBackground(
-          store,
-          turn,
-          promote(store, recorded.turn, side, resolution, vote, true, rawParticipantID),
-        )
-        return acknowledged
+        // Once the claim lands the loser must be stopped even if the voter disconnects.
+        if (result?.recorded && run) {
+          yield* cancelUntilSettled(store, run._id, SessionID.make(run.rootSessionID), run.worktree).pipe(
+            Effect.interruptible,
+            Effect.forkIn(scope),
+          )
+        }
+        return result
+      }).pipe(Effect.uninterruptible)
+      if (!saved) return yield* respond(store, turn.chatID)
+      if (!saved.recorded) {
+        if (saved.turn.resolution) return yield* respond(store, turn.chatID)
+        // Finalization can win the race with the reveal independently of the decision lock.
+        // Hand off to the finalizer without holding a request open for a long Git operation.
+        // The write returns the current state. If finalization raced ahead, we still own the save.
+        const ready = saved.turn.state === "awaiting_vote" || saved.turn.state === "awaiting_stop_resolution"
+        const current = ready
+          ? saved.turn
+          : yield* promise(() =>
+              store.updateTurn(turn._id, { pendingChoice: { vote: side, participantID, waitingForResults: true } }),
+            )
+        if (current.state === "awaiting_vote" || current.state === "awaiting_stop_resolution") {
+          return yield* recordChoice(store, current, revealed, participantID)
+        }
+        waitingReveals.set(turn._id, revealed)
+        return yield* respond(store, turn.chatID)
       }
+      yield* revealTelemetry(saved.turn, revealed.metrics)
+      return yield* respond(store, turn.chatID)
+    })
+
+    const verifyChoice = async (turn: TurnDocument) => {
+      // Reading an open ballot does not rule out a late write. Only reopen a submitted
+      // choice once the server has made that particular request unable to commit.
+      const pair = turn.pendingChoice?.vote
+        ? await invalidateBattleDecision(turn._id, turn.pair, turn.decisionEpoch ?? 0)
+        : await createBattleAssignments(turn._id)
+      const ids = new Set([pair.a.assignmentID, pair.b.assignmentID])
+      if (!ids.has(turn.placement.a.assignmentID) || !ids.has(turn.placement.b.assignmentID))
+        throw new Error("Arena decision check did not match the battle assignments")
+      if (pair.decided === undefined && !(await battleAssignmentsDecided(turn._id, pair.a.assignmentID)))
+        throw new Error("Arena could not verify the battle decision")
+      return { decided: pair.decided ?? true, epoch: pair.decisionEpoch ?? 0 }
+    }
+
+    const clearUnconfirmedChoice = async (store: Store, id: string, epoch: number) => {
+      try {
+        return await store.clearUnconfirmedChoice(id, epoch)
+      } catch (cause) {
+        // The write can commit before a local notification fails. Only trust the exact
+        // invalidation we verified, with no pending or recorded decision.
+        const saved = await store.turn(id)
+        if (!saved || saved.decisionEpoch !== epoch || saved.pendingChoice || saved.resolution) throw cause
+        return saved
+      }
+    }
+
+    const revealChoice = Effect.fn("Arena.revealChoice")(function* (
+      store: Store,
+      turn: TurnDocument,
+      choice: PendingChoice,
+      castVote?: CastVote,
+    ) {
+      const decision: BattleAssignmentDecision =
+        choice.vote === "discard" || choice.vote === "tie" ? choice.vote : `select:${choice.vote}`
+      const request = yield* Effect.service(DecisionRequest)
+      return yield* promise(async () => {
+        if (request?.abandoned) throw new Error(DISCARD_NOT_STARTED_MESSAGE)
+        if (request) request.submitted = { store, chatID: turn.chatID }
+        if (turn.pendingChoice) return resolvedPlacement(turn, decision)
+        // Own the request from the first durable write. A restart must verify this pair
+        // even if the engine died before it sent anything. Never persist the vote token.
+        let failure: { cause: unknown; verified?: Awaited<ReturnType<typeof verifyChoice>> }
+        submittingChoices.add(turn._id)
+        try {
+          const pending = await store.updateTurn(turn._id, { pendingChoice: { ...choice, verify: true } })
+          try {
+            return await resolvedPlacement(turn, decision, castVote)
+          } catch (cause) {
+            const verified = await verifyChoice(pending).catch(() => undefined)
+            if (verified?.decided) {
+              const recovered = await resolvedPlacement(turn, decision).catch(() => undefined)
+              if (recovered) return recovered
+            }
+            failure = { cause, verified }
+          }
+        } finally {
+          submittingChoices.delete(turn._id)
+        }
+        if (failure.verified && !failure.verified.decided) {
+          await clearUnconfirmedChoice(store, turn._id, failure.verified.epoch)
+          throw failure.cause
+        }
+        await store.updateTurn(turn._id, { pendingChoice: { ...choice, verify: !failure.verified } })
+        return undefined
+      })
+    })
+
+    const decide = Effect.fn("Arena.decide")(function* (
+      store: Store,
+      turn: TurnDocument,
+      choice: Vote,
+      castVote?: CastVote,
+      votingParticipantID?: string,
+    ) {
+      const revealed = yield* revealChoice(store, turn, { vote: choice, participantID: votingParticipantID }, castVote)
+      if (!revealed) return yield* respond(store, turn.chatID)
+      if (revealed.decision === "discard") {
+        yield* discardCommitted(store, turn._id, revealed)
+        return yield* respond(store, turn.chatID)
+      }
+      if (turn.state === "running") return yield* recordEarlyChoice(store, turn, revealed, votingParticipantID)
+      return yield* recordChoice(store, turn, revealed, votingParticipantID)
+    })
+
+    const promoteImpl = Effect.fn("Arena.promote")(function* (store: Store, turn: TurnDocument, side: Side) {
+      const chat = yield* promise(() => store.chat(turn.chatID))
+      if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
       const runs = yield* trackOperation(store, turn._id, "preserving_results", ensureArchives(store, turn))
       // Analytics only. Forked and swallowed so a metrics failure can never
       // block or fail a vote.
@@ -12757,8 +13906,8 @@ export const layer: Layer.Layer<
       }
 
       const resumeCanonicalization =
-        retry && turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA !== undefined
-      const resumeResolvedConflict = retry && turn.gitApplication?.state === "conflicted"
+        turn.gitApplication?.state === "applied" && turn.resultingCanonicalSHA !== undefined
+      const resumeResolvedConflict = turn.gitApplication?.state === "conflicted"
       const parkedConflicts = resumeResolvedConflict ? [...(turn.gitApplication?.conflicts ?? [])] : []
       const currentCanonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
       // A winner that switched branches leaves the trunk on another branch once applied, so a retry
@@ -12768,13 +13917,6 @@ export const layer: Layer.Layer<
       const promotionSourceDetached = switching ? chat.canonicalCheckout?.detached : currentCanonical.detached
       const recordedPromotionBranch =
         turn.gitApplication?.state === "applied" || turn.gitApplication?.state === "conflicted"
-          ? turn.gitApplication.branch
-          : undefined
-      // The branch an interrupted attempt was switching to, for its recovery to put back.
-      const interruptedTarget =
-        (turn.gitApplication?.state === "pending" || turn.gitApplication?.state === "failed") &&
-        turn.gitApplication.branch !== undefined &&
-        turn.gitApplication.branch !== promotionSourceBranch
           ? turn.gitApplication.branch
           : undefined
       let canonicalBranchAfterPromotion = recordedPromotionBranch ?? promotionSourceBranch
@@ -12905,19 +14047,11 @@ export const layer: Layer.Layer<
         yield* promise(() => store.transitionTurn(turn._id, "canonicalizing"))
       } else {
         yield* promise(() => store.transitionTurn(turn._id, "applying"))
-        if (retry && (turn.gitApplication?.state === "pending" || turn.gitApplication?.state === "failed")) {
-          yield* withRepositoryMutation(
-            chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
-            withGit(
-              recoverFailedPromotion({
-                canonical: chat.repository.root,
-                safetyRef,
-                expectedBranch: promotionSourceBranch,
-                expectedDetached: promotionSourceDetached,
-                ...(interruptedTarget ? { targetBranch: interruptedTarget } : {}),
-              }),
-            ),
-          ).pipe(Effect.mapError(error), Effect.tapError(recordApplicationFailure))
+        if (turn.gitApplication?.state === "pending" || turn.gitApplication?.state === "failed") {
+          const restored = yield* restoreInterruptedApply(store, chat, turn, winner).pipe(
+            Effect.tapError(recordApplicationFailure),
+          )
+          if (!restored) return yield* respond(store, turn.chatID)
         }
         // Decide everything before writing anything. A plan with open items parks on them; the
         // developer's answers come back through `retryResolution` and the next plan uses them.
@@ -12954,8 +14088,14 @@ export const layer: Layer.Layer<
         const targetBranch = plan.targetBranch
         canonicalBranchAfterPromotion = targetBranch ?? promotionSourceBranch
         setAside = plan.publicChoice?.action === "agent"
+        const partial: PartialApply = {
+          ...(promotionSourceBranch ? { expectedBranch: promotionSourceBranch } : {}),
+          ...(promotionSourceDetached ? { expectedDetached: true } : {}),
+          ...(targetBranch ? { targetBranch } : {}),
+        }
         yield* promise(() =>
           store.updateTurn(turn._id, {
+            applyCheckout: partial,
             gitApplication: {
               state: "pending",
               resultCommit,
@@ -12968,11 +14108,6 @@ export const layer: Layer.Layer<
         // under those locks and the refs after it. A refusal that late puts the checkout back; if
         // even that fails, the turn records the checkout as partial so the developer restores it
         // instead of building on it.
-        const partial: PartialApply = {
-          ...(promotionSourceBranch ? { expectedBranch: promotionSourceBranch } : {}),
-          ...(promotionSourceDetached ? { expectedDetached: true } : {}),
-          ...(targetBranch ? { targetBranch } : {}),
-        }
         const written = yield* trackOperation(
           store,
           turn._id,
@@ -13112,7 +14247,7 @@ export const layer: Layer.Layer<
       const canonicalID = SessionID.make(chat.canonicalSessionID)
       yield* Fiber.join(grafting)
       const messages = yield* sessions.messages({ sessionID: canonicalID }).pipe(Effect.mapError(error))
-      const publishOffer = resolution.kind === "vote" ? winnerPublishOffer(winner.pushProposal, applied.resultingHead) : undefined
+      const publishOffer = turn.resolution?.kind === "vote" ? winnerPublishOffer(winner.pushProposal, applied.resultingHead) : undefined
       yield* promise(() =>
         store.updateTurn(turn._id, {
           resultingCanonicalSHA: applied.resultingHead,
@@ -13163,27 +14298,8 @@ export const layer: Layer.Layer<
       store: Store,
       turn: TurnDocument,
       side: Side,
-      resolution:
-        | ReturnType<typeof voteResolution>
-        | ReturnType<typeof stoppedResolution>
-        | ReturnType<typeof earlyResolution>,
-      vote?: Vote,
-      retry?: boolean,
-      rawParticipantID?: string,
-      castVote?: CastVote,
-    ) => Effect.Effect<ReturnType<typeof project>, Error> = (
-      store,
-      turn,
-      side,
-      resolution,
-      vote,
-      retry,
-      rawParticipantID,
-      castVote,
-    ) =>
-      promoteImpl(store, turn, side, resolution, vote, retry, rawParticipantID, castVote).pipe(
-        Effect.mapError(error),
-      )
+    ) => Effect.Effect<ReturnType<typeof project>, Error> = (store, turn, side) =>
+      promoteImpl(store, turn, side).pipe(Effect.mapError(error))
 
     const vote = Effect.fn("Arena.vote")(function* (
       id: string,
@@ -13191,16 +14307,31 @@ export const layer: Layer.Layer<
       rawParticipantID?: string,
       acceptFailed?: boolean,
       token?: string,
+      context?: VoteContext,
       pushChoiceId?: string,
       dismissPush?: boolean,
     ) {
       const store = yield* available()
+      return yield* runDecision(id, admitVote(store, id, selected, rawParticipantID, acceptFailed, token, context, pushChoiceId, dismissPush))
+    })
+
+    const admitVote = Effect.fnUntraced(function* (
+      store: Store,
+      id: string,
+      selected: Vote,
+      rawParticipantID?: string,
+      acceptFailed?: boolean,
+      token?: string,
+      context?: VoteContext,
+      pushChoiceId?: string,
+      dismissPush?: boolean,
+    ) {
       const castVote = submittedVote(token)
       const votingParticipantID = yield* Effect.try({
         try: () => participantID(rawParticipantID),
         catch: error,
       })
-      const turn = yield* promise(() => store.turn(id))
+      const turn = yield* settledDecisionTurn(store, id, [])
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
       if (dismissPush && !pushChoiceId) return yield* Effect.fail(new Error("Missing publication choice."))
       if (turn.resolution && pushChoiceId && turn.state === "complete") {
@@ -13271,60 +14402,25 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error("Record the vote before publishing the winner."))
       }
       if (turn.resolution) return yield* respond(store, turn.chatID)
+      // Retry may already have reopened the turn before the request reaches the engine.
+      // Only the screen where the voter confirmed cancellation can authorize an early pick.
+      if ((context?.revision ?? 0) !== (turn.decisionRevision ?? 0) || (turn.state === "running" && !context?.early)) {
+        return yield* Effect.fail(new Error("The battle changed before your choice was saved. Try again."))
+      }
       if (turn.state === "running") {
-        // A Retry from another window can reopen the side between the press and this request.
         if (acceptFailed) return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
         if (selected === "tie") return yield* Effect.fail(new Error("Arena ties require both contestant results"))
-        const revealed = yield* promise(() => resolvedPlacement(turn, `select:${selected}`, castVote))
-        const committed = committedResolution(earlyResolution(selected), revealed.decision)
-        if (!committed.appliedSide) {
-          yield* discardCommitted(store, turn._id, revealed)
-          return yield* respond(store, turn.chatID)
+        if (!turn.selectableSides?.includes(selected)) {
+          return yield* Effect.fail(new Error("The battle changed before your choice was saved. Try again."))
         }
-        if (committed.kind !== "early") {
-          return yield* Effect.fail(new Error(`Arena battle was already resolved as ${revealed.decision}`))
-        }
-        const claimed = yield* promise(() =>
-          store.claimEarlyResolution({
-            turnID: turn._id,
-            side: committed.vote,
-            participantID: votingParticipantID,
-            models: revealed.models,
-            at: new Date(),
-          }),
-        )
-        if (!claimed.claimed) {
-          if (claimed.turn.resolution) return yield* respond(store, turn.chatID)
-          return yield* Effect.fail(new Error("Arena selected result is not ready for an early vote"))
-        }
-        yield* revealTelemetry(claimed.turn, revealed.metrics)
-        const other = committed.vote === "a" ? "b" : "a"
-        const run = yield* promise(() => store.run(claimed.turn.runIDs[other]))
-        if (run) {
-          // Cancellation may have to interrupt a provider or shell process. Start it immediately,
-          // but do not hold the durable vote acknowledgement open while that process winds down.
-          yield* cancelUntilSettled(store, run._id, SessionID.make(run.rootSessionID), run.worktree).pipe(
-            Effect.forkIn(scope),
-          )
-        }
-        return yield* respond(store, turn.chatID)
+        return yield* decide(store, turn, selected, castVote, votingParticipantID)
       }
       if (selected === "tie" && (turn.state === "awaiting_vote" || turn.state === "awaiting_stop_resolution")) {
         const runs = yield* promise(() => store.runsForTurn(turn._id))
         if (!canTie(turn, runs)) return yield* Effect.fail(new Error("Arena ties require both contestant results"))
       }
       if (turn.state === "awaiting_stop_resolution" && selected === "tie") {
-        const resolved = voteResolution(selected)
-        return yield* promote(
-          store,
-          turn,
-          resolved.appliedSide,
-          resolved,
-          selected,
-          false,
-          votingParticipantID,
-          castVote,
-        )
+        return yield* decide(store, turn, selected, castVote, votingParticipantID)
       }
       if (turn.state !== "awaiting_vote") return yield* Effect.fail(new Error("Arena turn is not ready for a vote"))
       const runs = yield* promise(() => store.runsForTurn(turn._id))
@@ -13340,8 +14436,7 @@ export const layer: Layer.Layer<
       } else if (!canVote(turn, runs, selected)) {
         return yield* Effect.fail(new Error("Arena can only choose a result that finished"))
       }
-      const resolved = voteResolution(selected)
-      return yield* promote(store, turn, resolved.appliedSide, resolved, selected, false, votingParticipantID, castVote)
+      return yield* decide(store, turn, selected, castVote, votingParticipantID)
     })
 
     const recordReview = Effect.fn("Arena.recordReview")(function* (
@@ -13392,6 +14487,42 @@ export const layer: Layer.Layer<
       return { accepted, received: events.length }
     })
 
+    // Startup already owns a store. Calling available() from here would wait on recovery itself.
+    const resumePendingChoice = (store: Store, id: string, chatID: string) =>
+      runDecision(
+        id,
+        Effect.gen(function* () {
+          const current = yield* settledDecisionTurn(store, id, [], true)
+          if (!current?.pendingChoice) return yield* respond(store, chatID)
+          const choice = current.pendingChoice
+          if (choice.verify || !choice.vote) {
+            const verified = yield* promise(() => verifyChoice(current))
+            if (!verified.decided) {
+              yield* promise(() => clearUnconfirmedChoice(store, id, verified.epoch)).pipe(
+                Effect.flatMap((saved) => resumeStopAfterDiscard(store, saved)),
+                Effect.uninterruptible,
+              )
+              return yield* respond(store, chatID)
+            }
+          }
+          if (!choice.vote || choice.vote === "discard") {
+            // With no local choice this is only a read of a confirmed, immutable decision.
+            // discardCommitted also applies a side or tie when that was the actual result.
+            yield* discardCommitted(store, id, undefined, choice)
+            return yield* respond(store, current.chatID)
+          }
+          if (current.state === "finalizing" || (current.state === "running" && current.finalizedSides?.length === 2)) {
+            return yield* respond(store, current.chatID)
+          }
+          const revealed = choice.waitingForResults && waitingReveals.get(id)
+          if (revealed) {
+            waitingReveals.delete(id)
+            return yield* recordChoice(store, current, revealed, choice.participantID)
+          }
+          return yield* decide(store, current, choice.vote, undefined, choice.participantID)
+        }),
+      )
+
     const retryResolutionImpl: (
       id: string,
       mode?: ApplyBaseChoice | "restore_workspace",
@@ -13404,6 +14535,10 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (!mode && !answers?.length) {
+        if (turn.pendingChoice) return yield* resumePendingChoice(store, id, turn.chatID)
+        if (needsDiscardCleanup(turn)) return yield* resolveStop(id, "discard", turn.decisionRevision ?? 0)
+      }
       if (turn.state !== "application_failed" && turn.state !== "canonicalization_failed") {
         return yield* Effect.fail(new Error("Arena resolution is not ready to retry"))
       }
@@ -13422,17 +14557,24 @@ export const layer: Layer.Layer<
       // A checkout an apply left half written is put back before anything else runs on it: a retry
       // would plan against it, and a discard would leave it as it is.
       const partial = turn.gitApplication?.partial
-      if (partial && retryChat) {
-        yield* withRepositoryMutation(
+      if (partial) {
+        if (!retryChat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+        const safetyRef = `${refRoot(turn)}/public-safety`
+        const restored = yield* withRepositoryMutation(
           retryChat.canonicalCheckout?.commonGitDir ?? retryChat.repository.root,
           withGit(
             recoverFailedPromotion({
               canonical: retryChat.repository.root,
-              safetyRef: `${refRoot(turn)}/public-safety`,
+              safetyRef,
               ...partial,
             }),
           ),
         ).pipe(Effect.mapError((cause) => new Error(`Arena could not restore your workspace: ${error(cause).message}`)))
+        if (!restored) {
+          return yield* Effect.fail(
+            new Error(`Arena could not restore your workspace because ${safetyRef} is missing.`),
+          )
+        }
         const { partial: _restored, ...application } = turn.gitApplication!
         yield* promise(() =>
           store.updateTurn(turn._id, {
@@ -13478,14 +14620,7 @@ export const layer: Layer.Layer<
       yield* applyInBackground(
         store,
         turn,
-        promote(
-          store,
-          reviewAnswers ? { ...turn, reviewAnswers } : turn,
-          turn.appliedSide,
-          turn.resolution,
-          turn.vote,
-          true,
-        ),
+        promote(store, reviewAnswers ? { ...turn, reviewAnswers } : turn, turn.appliedSide),
       )
       return acknowledged
     })
@@ -13609,10 +14744,24 @@ export const layer: Layer.Layer<
       stopWatchdogs.set(turnID, watchdog)
     })
 
+    // Discard interrupted the stop workers. Once the decision is open again, there is
+    // no worker left to wait for, even if the first verification already succeeded.
+    const resumeStopAfterDiscard = (store: Store, turn: TurnDocument | null) => {
+      if (!turn || !isStoppingBattle(turn) || turn.pendingChoice || turn.resolution || stopWatchdogs.has(turn._id))
+        return Effect.void
+      return startStopWatchdog(store, turn._id, 0)
+    }
+
     const stop = Effect.fn("Arena.stop")(function* (id: string) {
       const store = yield* available()
+      return yield* decisionLocks.withLock(id)(admitStop(store, id))
+    })
+
+    const admitStop = Effect.fnUntraced(function* (store: Store, id: string, discarding = false) {
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (turn.pendingChoice && !discarding)
+        return yield* Effect.fail(new Error("Retry saving the accepted choice first"))
       if (turn.state !== "running") {
         if (turn.transitionTimestamps.stopping || turn.state === "awaiting_stop_resolution") {
           return yield* respond(store, turn.chatID)
@@ -13668,64 +14817,40 @@ export const layer: Layer.Layer<
       return yield* respond(store, turn.chatID)
     })
 
-    /**
-     * Discard answers within the app's wait or does not happen. The app gives up on a Discard
-     * after two minutes, and one still queued then (behind startup recovery, or a stuck stop being
-     * interrupted) used to discard the battle after the app had reported it failed. The request
-     * gives up first, and a discard it gave up on is never recorded. One already recorded is
-     * finished in the background, and the request answers with where it stands.
-     */
     const resolveStop = Effect.fn("Arena.resolveStop")(function* (
       id: string,
       selected: StopResolution,
-      discardReason?: DiscardReason,
-      token?: string,
+      revision: number,
+      options?: ResolveStopOptions,
     ) {
-      if (selected !== "discard") {
-        return yield* resolveStopNow(id, selected, undefined, undefined, submittedVote(token))
-      }
-      const request: DiscardRequest = { state: "open" }
-      const fiber = yield* resolveStopNow(id, selected, discardReason, request).pipe(Effect.forkIn(scope))
-      // One synchronous step with the check in `recordDiscard`, so the request cannot give up on a
-      // discard whose write has gone out, and no write goes out once it has given up.
-      const giveUp: Effect.Effect<boolean> = Effect.suspend(() => {
-        const recording = request.recording
-        if (request.state === "recording" && recording) {
-          // A write already issued has its answer in moments.
-          return Effect.promise(() => recording).pipe(Effect.andThen(giveUp))
-        }
-        if (request.state === "recorded") return Effect.succeed(false)
-        request.state = "abandoned"
-        return Fiber.interrupt(fiber).pipe(Effect.forkIn(scope), Effect.as(true))
-      })
-      const settled = yield* Fiber.await(fiber).pipe(
-        Effect.timeoutOption(Duration.millis(discardRequestMs())),
-        Effect.onInterrupt(() => giveUp),
+      const discard = selected === "discard"
+      return yield* runDecision(
+        id,
+        resolveStopNow(id, selected, revision, options, discard ? undefined : submittedVote(options?.token)),
+        discard,
       )
-      if (Option.isSome(settled)) {
-        return Exit.isSuccess(settled.value) ? settled.value.value : yield* Effect.failCause(settled.value.cause)
-      }
-      if (yield* giveUp) {
-        yield* Effect.logWarning("Arena gave up on a discard it could not start in time", { turnID: id })
-        return yield* Effect.fail(new Error(DISCARD_NOT_STARTED_MESSAGE))
-      }
-      yield* Effect.logWarning("Arena answered a discard that is still cleaning up", { turnID: id })
-      const recorded = request.recorded
-      if (!recorded) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
-      return yield* respond(recorded.store, recorded.chatID)
     })
 
     const resolveStopNow = Effect.fn("Arena.resolveStopNow")(function* (
       id: string,
       selected: StopResolution,
-      discardReason?: DiscardReason,
-      request?: DiscardRequest,
+      revision: number,
+      options?: Pick<ResolveStopOptions, "discardReason" | "discardReasonText">,
       castVote?: CastVote,
     ) {
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
-      if (turn.resolution) return yield* respond(store, turn.chatID)
+      if (revision !== (turn.decisionRevision ?? 0)) {
+        return yield* Effect.fail(new Error("The battle changed before your choice was saved. Try again."))
+      }
+      if (turn.resolution) {
+        if (needsDiscardCleanup(turn)) {
+          yield* discardCommitted(store, turn._id, undefined)
+        }
+        return yield* respond(store, turn.chatID)
+      }
+      if (turn.pendingChoice) return yield* Effect.fail(new Error("Retry saving the accepted choice first"))
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       // A battle at its vote is discarded here too.
       const open = selected === "discard" ? canDiscardBattle(turn, runs) : turn.state === "awaiting_stop_resolution"
@@ -13736,18 +14861,17 @@ export const layer: Layer.Layer<
         if (runs.find((run) => run.side === side)?.applicability === "blocked") {
           return yield* Effect.fail(new Error("Arena side cannot be chosen because its environment setup failed"))
         }
-        return yield* promote(store, turn, side, resolved, undefined, undefined, undefined, castVote)
+        return yield* decide(store, turn, side, castVote)
       }
 
-      yield* discardCommitted(store, turn._id, undefined, discardReason, request)
+      const discardReason = options?.discardReason
+      // The free-text reason only makes sense alongside "other"; a caller that skips the app's own
+      // gate (a direct RPC, a future client) should not be able to attach it to another reason.
+      const discardReasonText = discardReason === "other" ? options?.discardReasonText : undefined
+      yield* discardCommitted(store, turn._id, undefined, { discardReason, discardReasonText })
       return yield* respond(store, turn.chatID)
     })
 
-    /**
-     * Record a battle's discard. A Retry or reply from another window can claim the turn back to
-     * `running` after the reveal; that lost compare-and-set comes back unrecorded, with the turn as
-     * it now stands, instead of failing.
-     */
     const recordDiscard = (
       store: Store,
       turn: TurnDocument,
@@ -13756,44 +14880,20 @@ export const layer: Layer.Layer<
       reveal: boolean,
       discardStage: DiscardStage,
       discardReason?: DiscardReason,
-      request?: DiscardRequest,
+      discardReasonText?: string,
     ) =>
-      promise(() => {
-        // Decided where the write is issued, so a request cannot give up between the two.
-        if (request?.state === "abandoned") return Promise.reject(new Error(DISCARD_NOT_STARTED_MESSAGE))
-        const write = store.recordResolution({
-          turnID: turn._id,
-          resolution: stoppedResolution("discard", reveal ? undefined : { revealed: false }),
-          ...(reveal ? { models } : {}),
-          expectedState,
-          discardStage,
-          ...(discardReason ? { discardReason } : {}),
-          at: new Date(),
-        })
-        if (request) {
-          request.state = "recording"
-          request.recording = write.then(
-            (result) => {
-              request.state = result.recorded ? "recorded" : "open"
-              if (result.recorded) request.recorded = { store, chatID: turn.chatID }
-            },
-            () => {
-              request.state = "open"
-            },
-          )
-        }
-        return write
-      }).pipe(
-        Effect.catch((cause) =>
-          request?.state === "abandoned"
-            ? Effect.fail(cause)
-            : promise(() => store.turn(turn._id)).pipe(
-                Effect.flatMap((latest) =>
-                  latest && latest.state !== expectedState
-                    ? Effect.succeed({ turn: latest, recorded: false as const })
-                    : Effect.fail(cause),
-                ),
-              ),
+      promise(() =>
+        saveChoice(store, turn, { vote: "discard", discardReason, discardReasonText, discardStage }, () =>
+          store.recordResolution({
+            turnID: turn._id,
+            resolution: stoppedResolution("discard", reveal ? undefined : { revealed: false }),
+            ...(reveal ? { models } : {}),
+            expectedState,
+            discardStage,
+            ...(discardReason ? { discardReason } : {}),
+            ...(discardReasonText ? { discardReasonText } : {}),
+            at: new Date(),
+          }),
         ),
       )
 
@@ -13831,8 +14931,7 @@ export const layer: Layer.Layer<
     })
 
     /**
-     * Cancel a stopping battle's runs that are still working. A Retry's prompt starts only after it
-     * resets its run, which can be after Stop's own cancel, so a caller waiting on the stop repeats this.
+     * A reset run can still be entering the prompt runner during the first cancellation pass.
      */
     const cancelWorkingRuns = Effect.fn("Arena.cancelWorkingRuns")(function* (store: Store, turnID: string) {
       const runs = yield* promise(() => store.runsForTurn(turnID))
@@ -13876,14 +14975,24 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       chat: ChatDocument,
     ) {
-      yield* cancelStopWatchdog(turn._id)
-      // Analytics only, as for a vote: forked and swallowed so it can never block the discard.
-      yield* recordBattleMetrics(store, turn._id).pipe(
-        Effect.catchCause((cause) => Effect.logError("Arena battle metrics failed", { turnID: turn._id, cause })),
-        Effect.forkIn(scope),
-      )
-      yield* promise(() => store.transitionTurn(turn._id, "discarding"))
-      yield* cleanup(store, turn, chat.repository.root)
+      // A stale retry must not touch an already released checkout or a newer battle in this chat.
+      if (chat.status !== "battle_active" || chat.activeTurnID !== turn._id) return
+      if (isDiscardable(turn.state)) {
+        yield* cancelStopWatchdog(turn._id)
+        yield* recordBattleMetrics(store, turn._id).pipe(
+          Effect.catchCause((cause) => Effect.logError("Arena battle metrics failed", { turnID: turn._id, cause })),
+          Effect.forkIn(scope),
+        )
+        yield* promise(() => store.transitionTurn(turn._id, "discarding"))
+      }
+      if (turn.state !== "discarded" && turn.cleanup?.state !== "complete")
+        yield* cleanup(store, turn, chat.repository.root)
+      if (turn.state === "discarding") {
+        const messages = yield* sessions
+          .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
+          .pipe(Effect.mapError(error))
+        yield* recordCanonicalTranscript(store, chat._id, messages)
+      }
       const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(
         gitDeadline("checking the checkout after discard"),
         Effect.catch((cause) =>
@@ -13892,7 +15001,7 @@ export const layer: Layer.Layer<
           ),
         ),
       )
-      yield* promise(() => store.transitionTurn(turn._id, "discarded"))
+      if (turn.state !== "discarded") yield* promise(() => store.transitionTurn(turn._id, "discarded"))
       // The refresh this turn's send claimed, left pending by a restart, is never finished once the
       // battle is discarded, and release and eviction wait while it is (`warmRecordsOf`). Only the
       // forked sessions no run took over go (`unusedWarmSlots`).
@@ -13921,31 +15030,40 @@ export const layer: Layer.Layer<
 
     /**
      * Finish a discard the control plane already holds, or commit a new discard after archiving.
-     * A Retry or reply can claim the turn back to `running` between the reveal and the local
-     * compare-and-set. Stop those runs and record the first decision once they settle.
+     * A previous process can leave a remote decision without its local write. Finish that
+     * decision even if the battle has since resumed.
      */
+    type DiscardDetails = Pick<TurnDocument, "discardReason" | "discardReasonText" | "discardStage">
     const discardCommitted = (
       store: Store,
       turnID: string,
       committed: Awaited<ReturnType<typeof resolvedPlacement>> | undefined,
-      discardReason?: DiscardReason,
-      request?: DiscardRequest,
-    ) => holdingDiscard(turnID, discardCommittedLoop(store, turnID, committed, discardReason, request)).pipe(limitGit)
+      details: DiscardDetails = {},
+    ) =>
+      holdingDiscard(turnID, discardCommittedLoop(store, turnID, committed, details)).pipe(
+        limitGit,
+        // Re-project after the in-flight guard drops so a saved discard can be finished without restarting.
+        Effect.onError(() => Effect.sync(() => store.changed({ turnID }))),
+      )
 
     const discardCommittedLoop = Effect.fn("Arena.discardCommitted")(function* (
       store: Store,
       turnID: string,
       committed: Awaited<ReturnType<typeof resolvedPlacement>> | undefined,
-      discardReason?: DiscardReason,
-      request?: DiscardRequest,
+      { discardReason, discardReasonText, discardStage: stageOverride }: DiscardDetails,
     ) {
       let revealed = committed
       const deadline = Date.now() + 30_000
       while (true) {
         const turn = yield* promise(() => store.turn(turnID))
         if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${turnID}`))
-        // Another request recorded it first and finishes it.
-        if (turn.resolution) return
+        if (turn.resolution) {
+          // An interrupted writer may have saved Discard without starting cleanup.
+          if (!needsDiscardCleanup(turn) || (discardsInFlight.get(turnID) ?? 0) > 1) return undefined
+          const chat = yield* promise(() => store.chat(turn.chatID))
+          if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+          return yield* finishDiscard(store, turn, chat)
+        }
         if (isStoppingBattle(turn)) {
           // Interrupt recovery before taking its lock, otherwise Discard waits behind the same Git work.
           yield* cancelStopWatchdog(turn._id)
@@ -13967,7 +15085,16 @@ export const layer: Layer.Layer<
                 yield* interruptTurnFibers(store, latest._id)
                 yield* settleAbandonedRuns(store, latest, "stopped", "Arena battle was discarded")
                 yield* ensureArchives(store, latest)
-                revealed ??= yield* promise(() => modelsForDecision(latest, "discard"))
+                revealed ??= yield* revealChoice(store, latest, {
+                  vote: "discard",
+                  discardReason,
+                  discardReasonText,
+                  discardStage: "stop",
+                })
+                if (!revealed) return { kind: "done" as const }
+                if (revealed.decision !== "discard") {
+                  return yield* Effect.fail(new Error(`Arena battle was already resolved as ${revealed.decision}`))
+                }
                 const reveal = yield* promise(() => anySideShowedOutput(store, latest._id))
                 const recorded = yield* recordDiscard(
                   store,
@@ -13977,8 +15104,9 @@ export const layer: Layer.Layer<
                   reveal,
                   "stop",
                   discardReason,
-                  request,
+                  discardReasonText,
                 )
+                if (!recorded) return { kind: "done" as const }
                 if (!recorded.recorded) return { kind: "retry" as const }
                 if (reveal) yield* revealTelemetry(recorded.turn, revealed.metrics)
                 else yield* releaseTelemetry(recorded.turn)
@@ -13987,15 +15115,13 @@ export const layer: Layer.Layer<
             )
             .pipe(
               Effect.onError(() =>
-                Effect.gen(function* () {
-                  const latest = yield* promise(() => store.turn(turnID))
-                  if (latest && isStoppingBattle(latest) && !latest.resolution && !stopWatchdogs.has(turnID)) {
-                    yield* startStopWatchdog(store, turnID)
-                  }
-                }).pipe(Effect.ignore),
+                promise(() => store.turn(turnID)).pipe(
+                  Effect.flatMap((latest) => resumeStopAfterDiscard(store, latest)),
+                  Effect.ignore,
+                ),
               ),
             )
-          if (outcome.kind === "done") return
+          if (outcome.kind === "done") return undefined
           if (outcome.kind === "finish") return yield* finishDiscard(store, outcome.turn, outcome.chat)
           continue
         }
@@ -14007,9 +15133,14 @@ export const layer: Layer.Layer<
           // archive to read.
           const lost = expectedState === "finalization_failed" || expectedState === "interrupted_recovery"
           if (!lost) yield* ensureArchives(store, turn)
-          revealed ??= yield* promise(() => modelsForDecision(turn, "discard"))
+          const stage = stageOverride ?? discardStage(turn, yield* promise(() => store.runsForTurn(turn._id)))
+          revealed ??= yield* revealChoice(store, turn, { vote: "discard", discardReason, discardReasonText, discardStage: stage })
+          if (!revealed) return undefined
+          if (revealed.decision !== "discard") {
+            if (lost) return yield* Effect.fail(new Error(`Arena battle was already resolved as ${revealed.decision}`))
+            return yield* recordChoice(store, turn, revealed).pipe(Effect.asVoid)
+          }
           const reveal = lost || (yield* promise(() => anySideShowedOutput(store, turn._id)))
-          const stage = discardStage(turn, yield* promise(() => store.runsForTurn(turn._id)))
           const recorded = yield* recordDiscard(
             store,
             turn,
@@ -14018,15 +15149,16 @@ export const layer: Layer.Layer<
             reveal,
             stage,
             discardReason,
-            request,
+            discardReasonText,
           )
+          if (!recorded) return undefined
           if (recorded.recorded) {
             if (reveal) yield* revealTelemetry(recorded.turn, revealed.metrics)
             else yield* releaseTelemetry(recorded.turn)
             if (lost) yield* settleAbandonedRuns(store, turn, "interrupted", "Arena battle was discarded")
             return yield* finishDiscard(store, turn, chat)
           }
-        } else if (turn.state === "running") yield* stop(turn._id).pipe(Effect.ignore)
+        } else if (turn.state === "running") yield* admitStop(store, turn._id, true).pipe(Effect.ignore)
         else if (turn.state !== "finalizing") {
           return yield* Effect.fail(new Error(`Arena battle cannot be discarded in its current state: ${turn.state}`))
         }
@@ -14077,8 +15209,30 @@ export const layer: Layer.Layer<
               return yield* Effect.fail(new Error("Arena draft already has a turn"))
             }
           }
-          return yield* archiveChat(store, found)
+          archiving.add(found._id)
+          return yield* archiveChat(store, found).pipe(
+            Effect.ensuring(
+              Effect.sync(() => {
+                archiving.delete(found._id)
+              }),
+            ),
+          )
         }),
+      )
+    })
+
+    /**
+     * Git cannot run in the chat's checkout: eviction removed it, the folder is gone, or its Git is broken
+     * and the folder is no repository of its own. Eviction removed the pairs before cleanup deleted the
+     * checkout, and a chat evicted before it cleared their records still names them.
+     */
+    const checkoutGitless = Effect.fnUntraced(function* (chat: ChatDocument) {
+      if (chat.checkoutEvicted) return true
+      const located = yield* Effect.exit(git.run(["rev-parse", "--show-toplevel"], { cwd: chat.repository.root }))
+      return (
+        Exit.isFailure(located) ||
+        located.value.exitCode !== 0 ||
+        directoryIdentity(located.value.text().trim()) !== directoryIdentity(chat.repository.root)
       )
     })
 
@@ -14086,38 +15240,34 @@ export const layer: Layer.Layer<
       let chat: ChatDocument = (yield* promise(() => store.chat(found._id))) ?? found
       const archivedChatID = chat._id
       if (chat.status === "archived") return yield* respond(store, chat._id)
+      // Decided before anything is taken, so no step fails for Git after another has removed something.
+      const gitless = yield* checkoutGitless(chat)
 
       const deadline = Date.now() + 30_000
       while (chat.activeTurnID) {
         const turn = yield* promise(() => store.turn(chat.activeTurnID!))
         if (!turn) return yield* Effect.fail(new Error(`Arena active turn not found: ${chat.activeTurnID}`))
 
-        if (turn.state === "running") {
+        if (turn.pendingChoice || needsDiscardCleanup(turn)) {
+          yield* retryResolutionImpl(turn._id)
+        } else if (turn.state === "running") {
           yield* stop(turn._id).pipe(Effect.ignore)
         } else if (turn.state === "stopping") {
           yield* cancelWorkingRuns(store, turn._id)
         } else if (turn.state === "awaiting_vote" || turn.state === "awaiting_stop_resolution") {
-          const expectedState: "awaiting_vote" | "awaiting_stop_resolution" = turn.state
-          yield* holdingDiscard(
-            turn._id,
+          const turnID = turn._id
+          yield* runDecision(
+            turnID,
             Effect.gen(function* () {
-              yield* ensureArchives(store, turn)
-              const reveal = yield* promise(() => anySideShowedOutput(store, turn._id))
-              const revealed = yield* promise(() => modelsForDecision(turn, "discard"))
-              // A turn claimed back to `running` meanwhile is stopped on the next pass, then discarded.
-              const recorded = yield* recordDiscard(store, turn, expectedState, revealed.models, reveal, "archive")
-              // A discard another request recorded is its to finish, unless a crash cut that request off.
-              const orphaned =
-                !recorded.recorded &&
-                recorded.turn.resolution?.kind === "stopped" &&
-                recorded.turn.resolution.resolution === "discard" &&
-                (discardsInFlight.get(turn._id) ?? 0) <= 1
-              if (recorded.recorded || orphaned) {
-                if (identitiesRevealed(recorded.turn.resolution))
-                  yield* revealTelemetry(recorded.turn, revealed.metrics)
-                else yield* releaseTelemetry(recorded.turn)
-                yield* finishDiscard(store, turn, chat)
+              const current = yield* promise(() => store.turn(turnID))
+              if (
+                current &&
+                !current.pendingChoice &&
+                (current.state === "awaiting_vote" || current.state === "awaiting_stop_resolution")
+              ) {
+                yield* discardCommitted(store, turnID, undefined, { discardStage: "archive" })
               }
+              return yield* respond(store, archivedChatID)
             }),
           )
         } else if (
@@ -14132,6 +15282,17 @@ export const layer: Layer.Layer<
           turn.state === "complete" ||
           turn.state === "discarded"
         ) {
+          break
+        } else if (turn.state === "cleanup_pending" && failedCleanups.has(chat._id)) {
+          // A cleanup that failed and waits to try again (the project folder is gone) never settles,
+          // so the archive takes what it left. Its next try waits for the archive, and ends once the
+          // chat is archived. One still running is waited for.
+          break
+        } else if (unrecovered.has(chat._id) && !backgroundApplies.has(chat._id) && !recoveryTries.has(chat._id)) {
+          // Nothing runs in a chat recovery could not recover, so a turn it left between two steps never
+          // settles either. The archive takes it as it is, and no try starts under it.
+          // The checkout and the snapshot refs of an apply a quit cut off stay as they are: putting the
+          // snapshot back resets and cleans the whole checkout, which loses what the developer did since.
           break
         }
 
@@ -14149,8 +15310,17 @@ export const layer: Layer.Layer<
       const runs = (yield* Effect.forEach(turns, (turn) => promise(() => store.runsForTurn(turn._id)), {
         concurrency: 4,
       })).flat()
+      // The winner of a turn archive took unfinished goes last: an archive that fails before it leaves the
+      // winner as the turn's cleanup needs it, and the cleanup's tries go on (`failedCleanups`). Its
+      // sessions go once the chat is archived: a Retry after an archive that failed copies its transcript
+      // from them (`graft`).
+      const unfinished = turns.find((turn) => turn._id === chat.activeTurnID)
+      const unfinishedWinner = (run: RunDocument) =>
+        run.turnID === unfinished?._id && run.side === unfinished.appliedSide
       yield* Effect.forEach(
-        runs.filter((run) => !run.worktreeRemovedAt),
+        runs
+          .filter((run) => !run.worktreeRemovedAt)
+          .sort((a, b) => Number(unfinishedWinner(a)) - Number(unfinishedWinner(b))),
         (run) =>
           Effect.gen(function* () {
             const stopped = yield* stopRunServices(store, run)
@@ -14158,23 +15328,13 @@ export const layer: Layer.Layer<
             if (failures.length > 0) {
               return yield* Effect.fail(new Error(`Arena could not stop services for archived run ${run._id}`))
             }
-            yield* removeStoppedRun(store, chat, run)
+            yield* removeStoppedRun(store, chat, run, { gitless, keepSessions: unfinishedWinner(run) })
           }),
         { concurrency: 1, discard: true },
       )
 
       const warmSlots = unusedWarmSlots(warmRecordsOf(chat, turns), runs)
       const warmPaths = new Set(warmSlots.map((slot) => slot.directory))
-      // Eviction removed the pairs before cleanup deleted the checkout, and a chat evicted before it
-      // cleared their records still names them. Git cannot run in a checkout that is gone.
-      const checkoutGone =
-        chat.checkoutEvicted === true ||
-        !(yield* promise(() =>
-          lstat(chat.repository.root).then(
-            () => true,
-            () => false,
-          ),
-        ))
       yield* withRepositoryMutation(
         chat.canonicalCheckout?.commonGitDir ?? chat.repository.root,
         Effect.forEach(
@@ -14182,7 +15342,7 @@ export const layer: Layer.Layer<
           (directory) =>
             forgetSlot(directory).pipe(
               Effect.andThen(
-                checkoutGone
+                gitless
                   ? Effect.void
                   : inDirectory(chat.repository.root, worktrees.remove({ directory, keepBranch: false })),
               ),
@@ -14225,6 +15385,10 @@ export const layer: Layer.Layer<
           },
         ),
       )
+      yield* Effect.forEach(runs.filter(unfinishedWinner), disposeRetainedSessions, { discard: true })
+      // Archive took everything recovery would have, so the chat has nothing left to recover.
+      unrecovered.delete(chat._id)
+      recoveryTriedAt.delete(chat._id)
       return yield* respond(store, chat._id)
     })
 
@@ -14403,8 +15567,9 @@ export const layer: Layer.Layer<
 
     return Service.of({
       activity,
-      stream,
-      session: (sessionID, userID) => ensureChat(sessionID, userID).pipe(Effect.mapError(error)),
+      stream: (sessionID, turnID, userID) => forChat({ sessionID }, stream(sessionID, turnID, userID)),
+      session: (sessionID, userID) =>
+        forChat({ sessionID }, ensureChat(sessionID, userID)).pipe(Effect.mapError(error)),
       recordFork: (input) => recordFork(input).pipe(Effect.mapError(error)),
       archiveSession: (sessionID, options) => archiveSession(sessionID, options).pipe(Effect.mapError(error)),
       unarchiveSession,
@@ -14414,8 +15579,8 @@ export const layer: Layer.Layer<
       trimEnvironments,
       removeOrphanPools,
       prewarmProject,
-      snapshot,
-      turn: turnSnapshot,
+      snapshot: (chatID, afterSequence) => forChat({ chatID }, snapshot(chatID, afterSequence)),
+      turn: (turnID, afterSequence) => forChat({ turnID }, turnSnapshot(turnID, afterSequence)),
       runPart,
       diff: comparisonDiff,
       fileDiff: comparisonFileDiff,
@@ -14426,26 +15591,29 @@ export const layer: Layer.Layer<
       setAutoAccept,
       replyQuestion,
       rejectQuestion,
-      beginNormalTurn,
+      beginNormalTurn: (input) => forChat({ sessionID: input.sessionID }, beginNormalTurn(input)),
       recordNormalTurn,
       stopNormalTurn,
       releaseStoppedWork,
+      requireRecovered,
+      expandPrompt,
+      beginCompaction,
       recordRevert,
       singleAgentVote,
-      startTurn,
-      reply,
+      startTurn: (chatID, ...rest) => forChat({ chatID }, startTurn(chatID, ...rest)),
+      reply: (turnID, ...rest) => forChat({ turnID }, reply(turnID, ...rest)),
       interruptSteer: (runID, expectedMessageID) =>
         interruptSteer(runID, expectedMessageID).pipe(Effect.mapError(error)),
       discardSteer,
-      retryBattle,
-      vote: (turnID, selected, participantID, acceptFailed, token, pushChoiceId, dismissPush) =>
-        vote(turnID, selected, participantID, acceptFailed, token, pushChoiceId, dismissPush).pipe(Effect.mapError(error)),
+      retryBattle: (turnID) => forChat({ turnID }, retryBattle(turnID)),
+      vote: (turnID, ...rest) =>
+        forChat({ turnID }, vote(turnID, ...rest)).pipe(Effect.mapError(error)),
       recordReview,
-      retryResolution,
+      retryResolution: (turnID, ...rest) => forChat({ turnID }, retryResolution(turnID, ...rest)),
       retryComparison,
-      stop: (turnID) => stop(turnID).pipe(Effect.mapError(error)),
-      resolveStop: (turnID, resolution, discardReason, token) =>
-        resolveStop(turnID, resolution, discardReason, token).pipe(Effect.mapError(error)),
+      stop: (turnID) => forChat({ turnID }, stop(turnID)).pipe(Effect.mapError(error)),
+      resolveStop: (turnID, resolution, revision, options) =>
+        forChat({ turnID }, resolveStop(turnID, resolution, revision, options)).pipe(Effect.mapError(error)),
     })
   }),
 )

@@ -84,6 +84,14 @@ function completedTool(event: GlobalEvent) {
   }
 }
 
+/** A tool part that ended, completed or failed. */
+function toolEnded(event: GlobalEvent) {
+  if (!record(event.payload) || !record(event.payload.properties)) return false
+  const part = event.payload.properties.part
+  if (!record(part) || part.type !== "tool" || !record(part.state)) return false
+  return part.state.status === "completed" || part.state.status === "error"
+}
+
 function toolStartedAt(event: GlobalEvent) {
   if (!record(event.payload)) return undefined
   const properties = record(event.payload.properties) ? event.payload.properties : undefined
@@ -190,6 +198,8 @@ export class Recorder {
               // Transcript snapshots are coalesced, but progress still makes the run active.
               await this.recordActivity(binding, new Date())
               this.pendingPartUpdates.set(partKey, { event, binding, ids })
+              // A step's other tools can run for minutes before anything else writes what waits.
+              if (toolEnded(event)) await this.drainPendingParts(binding.runID)
               return
             }
             if (eventType(event) !== "message.part.delta") await this.drainPendingParts(binding.runID)

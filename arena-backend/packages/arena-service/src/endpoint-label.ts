@@ -36,7 +36,7 @@ function listed(entries: ReadonlyArray<string>, tag: string) {
 
 // Price and tool support stay out: a compaction call sends no tools, and an endpoint over the price
 // cap only makes a provider's result ambiguous when its label also differs.
-function routable(routing: ModelProfile["routing"], endpoint: CatalogEndpoint) {
+export function routable(routing: ModelProfile["routing"], endpoint: Pick<CatalogEndpoint, "tag" | "quantization">) {
   const only = strings(routing.only)
   const quantizations = strings(routing.quantizations)
   const ignore = strings(routing.ignore)

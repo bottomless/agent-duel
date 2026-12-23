@@ -82,6 +82,26 @@ export function splitMessage(text: string, metadata: unknown) {
   }
 }
 
+/** A stored message with the text its command sent joined after it, as `commandParts` does for a battle. */
+export function appendCommand(
+  text: string,
+  metadata: Record<string, unknown> | undefined,
+  command: { readonly name: string; readonly text: string },
+) {
+  const found = read(text, metadata)
+  const joined = text + SEPARATOR + command.text
+  const item: Item = {
+    start: text.length + SEPARATOR.length,
+    end: joined.length,
+    tag: { label: `/${command.name}`, kind: "command" },
+  }
+  const attachments: MessageAttachments = {
+    words: found?.words ?? { start: 0, end: text.length },
+    items: [...(found?.items ?? []), item],
+  }
+  return { text: joined, metadata: { ...metadata, [MESSAGE_ATTACHMENTS_KEY]: attachments } }
+}
+
 /** Replace only the user's words, keeping the attachments joined to them and their ranges right. */
 export function replaceWords(text: string, metadata: Record<string, unknown> | undefined, words: string) {
   const found = read(text, metadata)
@@ -95,6 +115,48 @@ export function replaceWords(text: string, metadata: Record<string, unknown> | u
     metadata: {
       ...metadata,
       [MESSAGE_ATTACHMENTS_KEY]: { words: { start: found.words.start, end: found.words.end + shift }, items },
+    },
+  }
+}
+
+/**
+ * A message's text in pieces that each lie wholly inside or outside every range, with a join that
+ * moves the ranges to where rewritten pieces put them. Nothing for a message without attachments.
+ */
+export function messagePieces(text: string, metadata: Record<string, unknown> | undefined) {
+  const found = read(text, metadata)
+  if (!found) return undefined
+  const ranges = [found.words, ...found.items]
+  const edges = [...new Set([0, text.length, ...ranges.flatMap((range) => [range.start, range.end])])].toSorted(
+    (a, b) => a - b,
+  )
+  const commands = found.items.filter((item) => record(item.tag) && item.tag.kind === "command")
+  const pieces = edges.slice(1).map((end, index) => ({
+    text: text.slice(edges[index], end),
+    /** Text a command sent, rather than words the user typed or attached. */
+    command: commands.some((item) => item.start <= edges[index]! && end <= item.end),
+  }))
+  return {
+    pieces,
+    join: (rewritten: readonly string[]) => {
+      const moved = new Map<number, number>([[edges[0]!, 0]])
+      let length = 0
+      for (const [index, piece] of rewritten.entries()) {
+        length += piece.length
+        moved.set(edges[index + 1]!, length)
+      }
+      const move = <T extends Range>(range: T): T => ({
+        ...range,
+        start: moved.get(range.start)!,
+        end: moved.get(range.end)!,
+      })
+      return {
+        text: rewritten.join(""),
+        metadata: {
+          ...metadata,
+          [MESSAGE_ATTACHMENTS_KEY]: { words: move(found.words), items: found.items.map(move) },
+        } as Record<string, unknown>,
+      }
     },
   }
 }

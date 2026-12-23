@@ -273,6 +273,7 @@ describe("Arena real battle finalize recovery", () => {
       turn?: {
         id: string
         state: string
+        decisionRevision?: number
         gitApplication?: {
           state?: string
           push?: { branch: string; state: string }
@@ -439,11 +440,12 @@ describe("Arena real battle finalize recovery", () => {
     const diffBody = await diffRes.text()
     expect(diffBody).toContain("rewritten.txt")
 
-    // 3. Vote for side b and confirm resolution completes (answering review if history rewrite prompts review)
+    // 3. Vote for side b and confirm resolution completes (answering review if history rewrite prompts review).
+    // The steer reopened side b, so the vote carries the decision revision the screen now shows.
     const voted = await request(`/arena/turns/${turnID}/vote`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },
-      body: JSON.stringify({ vote: "b" }),
+      body: JSON.stringify({ vote: "b", context: { revision: current.turn?.decisionRevision ?? 0, early: false } }),
     })
     expect(voted.status).toBe(200)
     await voted.text()
