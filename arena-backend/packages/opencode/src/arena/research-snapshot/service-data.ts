@@ -81,6 +81,8 @@ export interface CapturedMount {
   /** How many of a bind mount's files the path policy left out of its tar. Their names stay here. */
   readonly excluded?: number
   readonly omitted?: MountOmission
+  /** The container mounts it read-only, such as a consumer of files another service writes. */
+  readonly readOnly?: true
 }
 
 export interface CapturedContainer {
@@ -203,6 +205,7 @@ interface PlannedMount {
   /** What `docker run -v` mounts: a volume's name or a bind mount's folder on this machine. */
   readonly from: string
   readonly path?: string
+  readonly readOnly?: true
 }
 
 export interface PlannedContainer {
@@ -313,24 +316,29 @@ export async function planServiceData(
     const omitted: CapturedMount[] = []
     for (const mount of item.Mounts ?? []) {
       const destination = mount.Destination
-      if (!destination || !path.posix.isAbsolute(destination) || mount.RW !== true) continue
+      if (!destination || !path.posix.isAbsolute(destination)) continue
+      // A read-only mount is copied too: its volume or folder can be another service's, which writes
+      // it, or hold data that lives only in Docker. One the rules leave out is not named: it is the
+      // machine's or the project's own file, such as /etc/localtime or a config, which no container changed.
+      const readOnly = mount.RW !== true ? { readOnly: true as const } : {}
+      const leave = (entry: CapturedMount) => void (mount.RW === true && omitted.push(entry))
       if (REGENERABLE.has(path.posix.basename(destination))) {
-        omitted.push({ type: mount.Type === "bind" ? "bind" : "volume", destination, omitted: "regenerable" })
+        leave({ type: mount.Type === "bind" ? "bind" : "volume", destination, omitted: "regenerable" })
         continue
       }
       if (mount.Type === "volume" && mount.Name) {
-        mounts.push({ index: indexOf(`volume:${mount.Name}`), type: "volume", destination, from: mount.Name })
+        mounts.push({ index: indexOf(`volume:${mount.Name}`), type: "volume", destination, from: mount.Name, ...readOnly })
         continue
       }
       if (mount.Type !== "bind" || !mount.Source) continue
       const source = await canonical(hostPath(mount.Source))
       const relative = relativeWithin(root, source)
       if (relative === undefined || relative === "" || !safeRelativePath(relative)) {
-        omitted.push({ type: "bind", destination, omitted: "outside_project" })
+        leave({ type: "bind", destination, omitted: "outside_project" })
         continue
       }
       if (denied(relative)) {
-        omitted.push({ type: "bind", destination, path: relative, omitted: "denied_path" })
+        leave({ type: "bind", destination, path: relative, omitted: "denied_path" })
         continue
       }
       const kind = await lstat(source).then(
@@ -338,15 +346,15 @@ export async function planServiceData(
         () => "missing",
       )
       if (kind !== "directory") {
-        omitted.push({ type: "bind", destination, path: relative, omitted: "not_a_directory" })
+        leave({ type: "bind", destination, path: relative, omitted: "not_a_directory" })
         continue
       }
       // A contestant worktree holds the checkout's files at the same paths, under the same rules.
       if (!(await ignored(relative).catch(() => false))) {
-        omitted.push({ type: "bind", destination, path: relative, omitted: "tracked_by_git" })
+        leave({ type: "bind", destination, path: relative, omitted: "tracked_by_git" })
         continue
       }
-      mounts.push({ index: indexOf(`bind:${source}`), type: "bind", destination, from: source, path: relative })
+      mounts.push({ index: indexOf(`bind:${source}`), type: "bind", destination, from: source, path: relative, ...readOnly })
     }
     const container: PlannedContainer = {
       id: item.Id,
@@ -825,6 +833,7 @@ export async function exportServiceVolumes(input: {
                 type: mount.type,
                 destination: mount.destination,
                 ...(mount.path ? { path: mount.path } : {}),
+                ...(mount.readOnly ? { readOnly: true as const } : {}),
                 ...(stored ? stored : { omitted: omitted.get(mount) ?? failed.get(mount.index) ?? "copy_failed" }),
               }
             }),
