@@ -373,16 +373,9 @@ export async function planServiceData(
     }
     ;(mounts.length || omitted.length ? planned : bare).push(container)
   }
-  // Every running service of a compose project that holds captured data, also one with no data that
-  // nothing depends on, such as a background worker: a restore starts together what ran together.
-  const projects = new Set(
-    planned.flatMap(({ record: { compose } }) => (compose.project ? [`${compose.origin}:${compose.project}`] : [])),
-  )
-  for (const other of bare) {
-    const { compose } = other.record
-    if (compose.project && projects.has(`${compose.origin}:${compose.project}`)) planned.push(other)
-  }
-  return planned
+  // Every running service of the project, also one with no data, such as a background worker or a
+  // mail catcher, and in a project where none holds any: a restore starts together what ran together.
+  return [...planned, ...bare]
 }
 
 /** How a capture talks to Docker. Tests swap nothing: they run against a real daemon. */
