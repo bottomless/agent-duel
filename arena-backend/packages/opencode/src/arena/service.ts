@@ -28,7 +28,7 @@ import { createArenaStream, type Frame as ArenaStreamFrame } from "./stream"
 import { execFile as nodeExecFile } from "child_process"
 import { createHash, randomBytes } from "crypto"
 import { realpathSync, type BigIntStats } from "fs"
-import { lstat, mkdir, readdir, readFile, readlink, realpath, rm, statfs } from "fs/promises"
+import { lstat, mkdir, readdir, readFile, realpath, rm, statfs } from "fs/promises"
 import {
   basename,
   dirname,
@@ -327,7 +327,7 @@ import {
 import { buildEnvironmentTransition } from "./transition"
 import { forgetScheduledRetry } from "./engine-runtime/request"
 import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type JournalMark } from "./environment-watch"
-import { readWindowsProcesses } from "./windows-processes"
+import { processDirectories, type WorkingProcess } from "./process-directories"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import { causeMessage } from "./cause-message"
 import type { Store } from "./mongo"
@@ -1198,8 +1198,6 @@ async function trackedFileKeys(
 
 const execFile = promisify(nodeExecFile)
 
-type WorkingProcess = { readonly pid: number; readonly directory: string }
-
 /**
  * The names from `root` down to `directory`, or undefined unless `directory` is `root` or lies
  * inside it. `path.relative` compares as the platform does: on Windows a process reports its
@@ -1209,48 +1207,6 @@ function namesBelow(root: string, directory: string): string[] | undefined {
   const value = relativePath(root, directory)
   if (/^\.\.(?:[\\/]|$)/.test(value) || isAbsolutePath(value)) return undefined
   return value ? value.split(/[\\/]/) : []
-}
-
-/**
- * The working directory of every process this user can see, as resolved paths, or undefined
- * when they could not be listed.
- */
-async function processDirectories(): Promise<readonly WorkingProcess[] | undefined> {
-  // No lsof or /proc: the process table services are captured from carries each directory.
-  if (process.platform === "win32") {
-    const rows = await readWindowsProcesses().catch(() => undefined)
-    return rows?.flatMap((row) => (row.cwd ? [{ pid: row.pid, directory: row.cwd }] : []))
-  }
-  if (process.platform === "linux") {
-    const pids = await readdir("/proc").catch(() => undefined)
-    if (!pids) return undefined
-    const listed = await Promise.all(
-      pids
-        .filter((pid) => /^\d+$/.test(pid))
-        .map(async (pid) => {
-          const directory = await readlink(`/proc/${pid}/cwd`).catch(() => undefined)
-          return directory === undefined ? [] : [{ pid: Number(pid), directory }]
-        }),
-    )
-    return listed.flat()
-  }
-  // In the C locale lsof prints every non-ASCII path byte as `\xNN`, and no path would match.
-  const listed = await execFile("lsof", ["-nP", "-a", "-d", "cwd", "-F", "pn"], {
-    env: { ...process.env, LC_ALL: "en_US.UTF-8" },
-    maxBuffer: 64 * 1024 * 1024,
-    timeout: 10_000,
-  }).catch((cause: { readonly code?: unknown; readonly stdout?: unknown }) =>
-    // lsof exits 1 when a process vanished while it looked; what it printed still stands.
-    cause.code === 1 && typeof cause.stdout === "string" && cause.stdout.length > 0
-      ? { stdout: cause.stdout }
-      : undefined,
-  )
-  if (!listed) return undefined
-  let pid = 0
-  return listed.stdout.split("\n").flatMap((line) => {
-    if (line.startsWith("p")) pid = Number(line.slice(1))
-    return line.startsWith("n") ? [{ pid, directory: line.slice(1) }] : []
-  })
 }
 
 /**
