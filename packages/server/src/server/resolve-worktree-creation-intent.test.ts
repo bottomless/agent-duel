@@ -19,6 +19,7 @@ interface ResolverHarness {
   forgeService: ForgeService;
   headRefLookups: GitHubHeadRefLookup[];
   resolveDefaultBranch: (repoRoot: string) => Promise<string>;
+  getOriginRemoteUrl?: (repoRoot: string) => Promise<string | null>;
 }
 
 function createResolverHarness(overrides?: {
@@ -198,6 +199,112 @@ describe("resolveWorktreeCreationIntent", () => {
       trackOriginHead: true,
     });
     expect(deps.headRefLookups).toEqual([]);
+  });
+
+  test("configures a push remote instead of tracking origin when origin is this user's own fork of the PR's repo", async () => {
+    const deps = createResolverHarness();
+    deps.getOriginRemoteUrl = async () => "git@github.com:AadiSharma49/agent-duel.git";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 491,
+      baseRefName: "main",
+      headRefName: "feat/discard-reason-text",
+      headOwnerLogin: "bottomless",
+      headRepositorySshUrl: "git@github.com:bottomless/agent-duel.git",
+      headRepositoryUrl: "https://github.com/bottomless/agent-duel",
+      isCrossRepository: false,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 491 }, repoRoot, deps),
+    ).resolves.toEqual({
+      kind: "checkout-change-request",
+      forge: "github",
+      changeRequestNumber: 491,
+      headRef: "feat/discard-reason-text",
+      baseRefName: "main",
+      checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/491/head" }],
+      headRepositoryOwner: "bottomless",
+      // No headRepository: the forge itself reports this PR as same-repo (isCrossRepository:
+      // false), so setup scripts stay allowed even though origin happens to be this user's
+      // fork — only the push target changes, not how much the PR's code is trusted.
+      pushRemoteUrl: "git@github.com:bottomless/agent-duel.git",
+    });
+  });
+
+  test("still tracks origin when the PR's repo was only renamed, not forked", async () => {
+    const deps = createResolverHarness();
+    // Same owner as origin, different repo name: a rename or transfer under the same
+    // account, not a fork. A plain push to origin's own (possibly stale) URL still reaches
+    // it, so this should behave exactly like the same-repo case above.
+    deps.getOriginRemoteUrl = async () => "https://github.com/getpaseo/agent-duel-old-name";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 1790,
+      baseRefName: "main",
+      headRefName: "daemon-shutdown-diagnostics",
+      headOwnerLogin: "getpaseo",
+      headRepositorySshUrl: "git@github.com:getpaseo/paseo.git",
+      headRepositoryUrl: "https://github.com/getpaseo/paseo",
+      isCrossRepository: false,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 1790 }, repoRoot, deps),
+    ).resolves.toEqual({
+      kind: "checkout-change-request",
+      forge: "github",
+      changeRequestNumber: 1790,
+      headRef: "daemon-shutdown-diagnostics",
+      baseRefName: "main",
+      checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/1790/head" }],
+      trackOriginHead: true,
+    });
+  });
+
+  test("pushes a fork PR over https when origin itself uses https", async () => {
+    const deps = createResolverHarness();
+    deps.getOriginRemoteUrl = async () => "https://github.com/AadiSharma49/paseo.git";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 526,
+      baseRefName: "main",
+      headRefName: "main",
+      headOwnerLogin: "therainisme",
+      headRepositorySshUrl: "git@github.com:therainisme/paseo.git",
+      headRepositoryUrl: "https://github.com/therainisme/paseo",
+      isCrossRepository: true,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 526 }, repoRoot, deps),
+    ).resolves.toEqual({
+      kind: "checkout-change-request",
+      forge: "github",
+      changeRequestNumber: 526,
+      headRef: "main",
+      baseRefName: "main",
+      checkoutRefs: [{ remoteName: "origin", remoteRef: "refs/pull/526/head" }],
+      headRepositoryOwner: "therainisme",
+      headRepository: "therainisme/paseo",
+      localBranchName: "therainisme/main",
+      pushRemoteUrl: "https://github.com/therainisme/paseo",
+    });
+  });
+
+  test("pushes a fork PR over ssh when origin is an SSH host alias without a username", async () => {
+    const deps = createResolverHarness();
+    deps.getOriginRemoteUrl = async () => "github-work:getpaseo/paseo.git";
+    deps.forgeService.getPullRequestCheckoutTarget = async () => ({
+      number: 526,
+      baseRefName: "main",
+      headRefName: "main",
+      headOwnerLogin: "therainisme",
+      headRepositorySshUrl: "git@github.com:therainisme/paseo.git",
+      headRepositoryUrl: "https://github.com/therainisme/paseo",
+      isCrossRepository: true,
+    });
+
+    await expect(
+      resolveWorktreeCreationIntent({ action: "checkout", githubPrNumber: 526 }, repoRoot, deps),
+    ).resolves.toMatchObject({ pushRemoteUrl: "git@github.com:therainisme/paseo.git" });
   });
 
   test("does not track origin for a same-repo head with no origin branch", async () => {
