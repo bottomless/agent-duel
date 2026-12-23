@@ -134,13 +134,18 @@ function identity(assignment: HiddenAssignment): PublicIdentity {
   return { name: assignment.model }
 }
 
-const MEDIUM_IDENTITY: PublicIdentity = { name: "GPT Luna 5.6 Xhigh" }
+/** Medium's model on turns recorded without its name, all from before the control plane sent one. */
+const UNNAMED_MEDIUM = "GPT Luna 5.6 Xhigh"
+
+function mediumIdentity(rating: SingleAgentRatingDocument): PublicIdentity {
+  return { name: rating.assignment.model ?? UNNAMED_MEDIUM }
+}
 
 function singleAgent(rating: SingleAgentRatingDocument) {
   const modelSize = rating.modelSize ?? "frontier"
   const medium = modelSize === "medium"
   let revealedIdentity: PublicIdentity | undefined
-  if (medium) revealedIdentity = MEDIUM_IDENTITY
+  if (medium) revealedIdentity = mediumIdentity(rating)
   else if (rating.vote) revealedIdentity = identity(rating.assignment)
   return {
     id: rating._id,
@@ -161,7 +166,7 @@ function singleAgent(rating: SingleAgentRatingDocument) {
 function singleAgentTurn(rating: SingleAgentRatingDocument) {
   const modelSize = rating.modelSize ?? "frontier"
   let revealed: PublicIdentity | undefined
-  if (modelSize === "medium") revealed = MEDIUM_IDENTITY
+  if (modelSize === "medium") revealed = mediumIdentity(rating)
   else if (rating.vote && rating.assignment.model) revealed = { name: rating.assignment.model }
   return {
     messageID: rating.messageID,

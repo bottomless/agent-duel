@@ -125,6 +125,42 @@ describe("Arena runtime proxy", () => {
     expect(isArenaSessionRejected()).toBe(false);
   });
 
+  it("asks for Medium's name and passes it back with the assignment", async () => {
+    installArenaCredentials({
+      mode: "hosted",
+      researchPartition: "test-research-partition",
+      researchAccountID: "test-account",
+      token: "account-session-token",
+      controlPlaneUrl: "https://control.agentduel.test",
+    });
+    const runtime = issueRuntimeCapability();
+    const answer = {
+      assignments: [{ assignmentID: "assignment-1", model: "DeepSeek V4.1 Flash 1214" }],
+      decided: false,
+    };
+    upstream.mockResolvedValue(Response.json(answer));
+
+    const response = await fetch(`${baseUrl}/api/arena-runtime/api/arena/assignments`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${runtime.token}`,
+        "Content-Type": "application/json",
+        "X-Arena-Names-Medium": "1",
+      },
+      body: JSON.stringify({
+        action: "create",
+        kind: "single",
+        scopeID: "chat-1",
+        modelSize: "medium",
+      }),
+    });
+
+    expect(await response.json()).toEqual(answer);
+    const init = upstream.mock.calls[0]?.[1];
+    // Without it the control plane keeps the older model, and the picker names the wrong one.
+    expect(new Headers(init?.headers).get("x-arena-names-medium")).toBe("1");
+  });
+
   it("keeps a contestant waiting when the session route gives no answer, and backs off the checks", async () => {
     installArenaCredentials({
       mode: "hosted",

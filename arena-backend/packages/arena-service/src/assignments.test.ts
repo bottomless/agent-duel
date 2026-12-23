@@ -1,3 +1,4 @@
+import { NAMES_MEDIUM_HEADER } from "./assignment-decision"
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test"
 import { recordAssignmentGenerationMetrics, reserveRoutingAssignment } from "./assignments"
 import { connectMongoDb } from "./mongo"
@@ -379,7 +380,46 @@ describe("Arena assignment control plane", () => {
     expect(await resolved.json()).toMatchObject({ decision: "rate:down" })
   })
 
-  test("routes medium single-agent assignments to the fixed xhigh model", async () => {
+  test("names and routes the fixed Medium model for a desktop that shows the answered name", async () => {
+    const arena = service({ ids: ["medium-assignment", "frontier-assignment", "assignment-a", "assignment-b"] })
+    const create = (input: Record<string, unknown>) => {
+      const asked = request({ action: "create", ...input })
+      asked.headers.set(NAMES_MEDIUM_HEADER, "1")
+      return arena.assignments(asked)
+    }
+    const medium = { kind: "single", scopeID: "rating-named", modelSize: "medium" }
+    const named = {
+      assignments: [{ assignmentID: "medium-assignment", model: "DeepSeek V4.1 Flash 1214" }],
+      decided: false,
+    }
+    expect(await (await create(medium)).json()).toEqual(named)
+    // A retry reads the saved draw.
+    expect(await (await create(medium)).json()).toEqual(named)
+    const stored = await mongo.db
+      .collection<{
+        _id: string
+        assignments: readonly { model: { slug: string; reasoningEffort: string } }[]
+      }>("arenaAssignmentSets")
+      .findOne({ scopeID: "rating-named" })
+    expect(stored?.assignments[0]?.model).toMatchObject({
+      slug: "deepseek/deepseek-v4.1-flash-1214",
+      reasoningEffort: "high",
+    })
+
+    // The header never names a contestant.
+    const frontier = await create({ kind: "single", scopeID: "rating-frontier", modelSize: "frontier" })
+    expect(await frontier.json()).toEqual({
+      assignments: [{ assignmentID: "frontier-assignment" }],
+      decided: false,
+    })
+    const battle = await create({ kind: "battle", scopeID: "turn-named" })
+    expect(await battle.json()).toEqual({
+      assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
+      decided: false,
+    })
+  })
+
+  test("keeps Medium on the model an older desktop names itself", async () => {
     const response = await service({ ids: ["medium-assignment"] }).assignments(
       request({ action: "create", kind: "single", scopeID: "rating-medium", modelSize: "medium" }),
     )

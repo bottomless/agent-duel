@@ -11,7 +11,7 @@ export const contestant = {
 
 export const medium = {
   id: "medium",
-  contextWindow: 1_050_000,
+  contextWindow: 1_048_576,
   outputLimit: MAX_MODEL_OUTPUT_LIMIT,
 } as const
 

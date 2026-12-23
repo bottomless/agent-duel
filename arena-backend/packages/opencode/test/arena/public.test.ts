@@ -463,7 +463,7 @@ describe("ArenaPublic", () => {
       sessionID: "canonical",
       messageID: "message",
       modelSize: "medium",
-      assignment: input.turn!.placement.a,
+      assignment: { ...input.turn!.placement.a, model: "DeepSeek V4.1 Flash 1214" },
       createdAt: input.chat.createdAt,
       updatedAt: input.chat.updatedAt,
     }
@@ -475,8 +475,13 @@ describe("ArenaPublic", () => {
       completed: false,
       stopped: false,
       revealed: true,
-      identity: { name: "GPT Luna 5.6 Xhigh" },
+      identity: { name: "DeepSeek V4.1 Flash 1214" },
     })
+
+    // Recorded before Medium's name was.
+    const { model: _, ...unnamed } = input.singleAgentRating.assignment
+    input.singleAgentRating = { ...input.singleAgentRating, assignment: unnamed }
+    expect(project(input).singleAgent?.identity).toEqual({ name: "GPT Luna 5.6 Xhigh" })
   })
 
   test("offers a stopped frontier rating without requiring it", () => {

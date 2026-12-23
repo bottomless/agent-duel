@@ -2337,9 +2337,16 @@ The app receives no names before reveal.
 ## Battle off
 
 The Battle toggle is per turn. With it off, choose **Medium** (the default) or **frontier**.
-Medium shows **GPT Luna 5.6 Xhigh** and allows continued use without a rating. Frontier draws one
+Medium runs **DeepSeek V4.1 Flash 1214** and allows continued use without a rating. Frontier draws one
 contestant from the battle pool and hides its identity until a thumbs-up or thumbs-down rating.
 The question-mark control explains this before the user sends a prompt.
+
+The control plane decides Medium's model and names it when it draws the assignment, and the chat keeps
+that name with the turn. Changing the model later does not rename older answers. A desktop asks for the
+name with `X-Arena-Names-Medium`; builds before it print GPT Luna 5.6 Xhigh on every Medium answer, so
+a request without the header still runs that model (`unnamedMediumModel`). A turn recorded without a
+name shows the same. The picker's label is fixed in the app (`SINGLE_AGENT_MODELS`): change it together
+with `mediumModel`.
 
 Each single-agent answer is headed by its model: Medium's always, a frontier model once rated, and
 **Frontier** until then. The snapshot lists every single-agent turn of the chat by its prompt

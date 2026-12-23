@@ -14,3 +14,6 @@ export function isAssignmentDecision(kind: "battle" | "single", value: unknown):
 }
 
 export * as ArenaAssignmentDecision from "./assignment-decision"
+
+/** Sent by a desktop that shows the Medium name the control plane answers with, instead of its own. */
+export const NAMES_MEDIUM_HEADER = "x-arena-names-medium"

@@ -38,7 +38,7 @@ async function openSizePicker(page: Page): Promise<void> {
 
 async function expectSizeDescriptions(page: Page): Promise<void> {
   await expect(page.getByTestId("arena-single-agent-size-medium")).toContainText(
-    "GPT Luna 5.6 Xhigh · Unlimited use",
+    "DeepSeek V4.1 Flash 1214 · No rating needed",
   );
   await expect(page.getByTestId("arena-single-agent-size-frontier")).toContainText(
     "Model hidden · Rating required",
@@ -46,9 +46,9 @@ async function expectSizeDescriptions(page: Page): Promise<void> {
 }
 
 async function expectNoModelDescriptionInComposer(page: Page): Promise<void> {
-  await expect(page.getByText("GPT Luna 5.6 Xhigh · Unlimited use", { exact: true })).toHaveCount(
-    0,
-  );
+  await expect(
+    page.getByText("DeepSeek V4.1 Flash 1214 · No rating needed", { exact: true }),
+  ).toHaveCount(0);
   await expect(page.getByText("Model hidden · Rating required", { exact: true })).toHaveCount(0);
 }
 
@@ -94,7 +94,7 @@ test.describe("Single-agent model size picker", () => {
       await page.getByTestId("arena-single-agent-help").click();
       await expect(
         page.getByText(
-          "Medium uses GPT Luna 5.6 Xhigh and can be used unlimitedly without a rating.",
+          "Medium uses DeepSeek V4.1 Flash 1214 and needs no rating. It counts toward your weekly single-agent allowance, which grows as you review and vote on battles.",
           { exact: true },
         ),
       ).toBeVisible();

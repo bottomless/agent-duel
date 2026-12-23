@@ -723,12 +723,13 @@ async function arenaCopyConfiguration(root: string): Promise<unknown> {
 }
 
 function assignment(
-  value: { readonly assignmentID: string },
+  value: { readonly assignmentID: string; readonly model?: string },
   modelSize: SingleAgentModelSize = "frontier",
 ): HiddenAssignment {
   const reasoning = modelSize === "medium" ? xhighReasoning.reasoning : highReasoning.reasoning
   return {
     assignmentID: value.assignmentID,
+    ...(value.model ? { model: value.model } : {}),
     requestedReasoning: reasoning,
     enforcedReasoning: reasoning,
   }
