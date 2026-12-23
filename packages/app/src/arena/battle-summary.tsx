@@ -946,7 +946,9 @@ function DecidedBattleSummary({
     <View style={styles.keptNotice} testID={`arena-summary-${item.id}`}>
       {keptModel(item) ? null : <ArenaUnkeptLine agentId={agentId} item={item} />}
       {keptModel(item) && !answered ? <ArenaEmptyKeptLine agentId={agentId} item={item} /> : null}
-      {!answered && <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} />}
+      {!answered && (
+        <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} afterVote />
+      )}
       {!answered && <WinnerPushResult item={item} />}
       <CollapsedGitConflicts serverId={serverId} workspaceId={workspaceId} item={item} />
     </View>

@@ -2091,7 +2091,7 @@ function ArenaAgentStream({
     for (const [anchor, item] of publishedRows) {
       groups.set(anchor, [
         <ArenaRow answer key={item.id + "-publication"}>
-          <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} />
+          <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} afterVote />
           <WinnerPushResult item={item} />
         </ArenaRow>,
       ]);
