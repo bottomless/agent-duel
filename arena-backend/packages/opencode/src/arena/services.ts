@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import path from "node:path"
+import { processDirectories } from "./process-directories"
 import type { ArenaPortAlias, CapturedService } from "./records"
 import {
   commandListeners,
@@ -622,9 +623,9 @@ export async function resumeProcessGroups(
 }
 
 // Without `ps` nothing is listed. Without `lsof` a service stamped with the owner marker is still
-// found and stopped through `ps`, but working directories and ports go unread.
+// found and stopped through `ps`, but ports go unread.
 const MISSING_TOOL_HINTS: Readonly<Record<string, string>> = {
-  lsof: "service ports and working directories cannot be read; install the `lsof` package",
+  lsof: "service ports cannot be read; install the `lsof` package",
   ps: "contestant services cannot be captured or stopped; install the `procps` package (`procps-ng` on Fedora and Arch)",
 }
 
@@ -660,21 +661,6 @@ async function commandOutput(command: string, args: readonly string[]) {
     })
     child.once("close", () => resolve(output))
   })
-}
-
-function parseLsofCwds(output: string) {
-  const result: { pid: number; cwd: string }[] = []
-  let pid: number | undefined
-  for (const line of output.split("\n")) {
-    if (line.startsWith("p")) {
-      const value = Number(line.slice(1))
-      pid = Number.isInteger(value) ? value : undefined
-    } else if (line.startsWith("n") && pid !== undefined) {
-      result.push({ pid, cwd: line.slice(1) })
-      pid = undefined
-    }
-  }
-  return result
 }
 
 function parseOwnerProcesses(output: string) {
@@ -761,14 +747,15 @@ export function sessionShellPids(rows: readonly TerminalProcessRow[]): ReadonlyS
 
 async function listRealProcesses(): Promise<readonly ProcessSnapshot[]> {
   if (process.platform === "win32") return windowsSnapshots(await readWindowsProcesses())
-  const cwdRows = parseLsofCwds(await commandOutput("lsof", ["-nP", "-a", "-d", "cwd", "-F", "pn"]))
+  // No limit: giving up would read as "no terminal is open here", and what runs under one would be stopped.
+  const directories = (await processDirectories({ timeout: 0 })) ?? []
+  const cwds = new Map(directories.map((row) => [row.pid, row.directory] as const))
   // The shell hook stamps child environments before launch. Reading only the
   // ownership marker lets a service remain discoverable after it changes cwd.
   // The complete process environment is neither logged nor persisted.
   const owners = parseOwnerProcesses(await commandOutput("ps", ["axeww", "-o", "pid=,command="]))
-  const cwds = new Map(cwdRows.map((row) => [row.pid, row.cwd] as const))
   // The engine is always listed, even with no cwd to show: its row says which group is its own.
-  const pids = [...new Set([process.pid, ...cwdRows.map((row) => row.pid), ...owners.keys()])].sort((a, b) => a - b)
+  const pids = [...new Set([process.pid, ...cwds.keys(), ...owners.keys()])].sort((a, b) => a - b)
   // Every process, not only `pids`: a terminal's shell is told apart by its parent, which may not be one of them.
   const table = parseProcessTable(await commandOutput("ps", ["axww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="]))
   const shells = sessionShellPids(table)

@@ -704,7 +704,13 @@ esac
     await chmod(path.join(directory, "ps"), 0o755)
     const services = path.resolve(import.meta.dir, "../../src/arena/services.ts")
     const child = Bun.spawn(
-      [process.execPath, "-e", `const services = await import(${JSON.stringify(services)});\n${script}`],
+      [
+        process.execPath,
+        "-e",
+        // A platform with no lookup of its own reads the directories through `lsof`, which can be faked.
+        `Object.defineProperty(process, "platform", { value: "freebsd" })
+const services = await import(${JSON.stringify(services)});\n${script}`,
+      ],
       {
         cwd: path.resolve(import.meta.dir, "../.."),
         env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
