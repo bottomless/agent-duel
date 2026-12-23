@@ -133,7 +133,7 @@ test("plans the writable data of the project's compose services and names what i
   expect(agent!.mounts.map((mount) => mount.path)).toEqual(["data"])
 })
 
-test("keeps every running service of a captured one's compose project, also those without data, and no others", async () => {
+test("keeps every running service of the project, also those without data, in each of its compose projects", async () => {
   const checkout = await directory()
   const data = (name: string) => [{ Type: "volume", Name: name, Destination: "/data", RW: true }]
   const plan = await planServiceData(
@@ -146,16 +146,35 @@ test("keeps every running service of a captured one's compose project, also thos
       // A background worker holds no data and nothing depends on it, but it ran.
       container({ workingDir: checkout, service: "web", mounts: [], dependsOn: "db:service_started:false" }),
       container({ workingDir: checkout, service: "stopped", mounts: [], running: false }),
-      // The same service names in another compose project are other containers.
+      // The same service name in another of the project's compose projects is another container.
       container({ workingDir: checkout, project: "other", service: "broker", mounts: [] }),
     ],
     checkout,
     () => false,
     async () => true,
   )
-  expect(plan.map(({ record }) => `${record.compose.project}/${record.compose.service}`)).toEqual(["app/worker", "app/db", "app/queue", "app/broker", "app/web"])
+  expect(plan.map(({ record }) => `${record.compose.project}/${record.compose.service}`)).toEqual(["app/worker", "app/db", "app/queue", "app/broker", "app/web", "other/broker"])
   expect(plan.slice(2).every(({ mounts, omitted }) => !mounts.length && !omitted.length)).toBe(true)
-  expect(plan.map(({ record }) => record.paused ?? false)).toEqual([false, true, false, false, false])
+  expect(plan.map(({ record }) => record.paused ?? false)).toEqual([false, true, false, false, false, false])
+})
+
+test("records the running services of a project whose services hold no data, such as a mail catcher and a web server", async () => {
+  const checkout = await directory()
+  const outside = await directory()
+  const plan = await planServiceData(
+    [
+      container({ workingDir: checkout, service: "mail", mounts: [] }),
+      container({ workingDir: checkout, service: "web", mounts: [{ Type: "bind", Source: path.join(checkout, "nginx.conf"), Destination: "/etc/nginx/nginx.conf", RW: false }] }),
+      container({ workingDir: checkout, service: "stopped", mounts: [], running: false }),
+      // Another checkout's services are not the project's.
+      container({ workingDir: outside, service: "mail", mounts: [] }),
+    ],
+    checkout,
+    () => false,
+    async () => false,
+  )
+  expect(plan.map(({ record }) => `${record.compose.origin}/${record.compose.service}`)).toEqual(["project/mail", "project/web"])
+  expect(plan.every(({ mounts, omitted }) => !mounts.length && !omitted.length)).toBe(true)
 })
 
 const docker = (await $`docker version --format {{.Server.Version}}`.quiet().nothrow()).exitCode === 0

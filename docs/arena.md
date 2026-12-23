@@ -144,10 +144,12 @@ for the base and is skipped with it, and a control plane that does not name its 
   project leads to its files, and a database may not start without its own keys. Each
   container's name is recorded, since agents find the service by it, and its published host ports are
   recorded as Docker bound them, because a contestant's container got its port from its worktree's
-  `.env` and the compose file alone gives another. Its compose project is recorded too, with every
-  other running service of that project, also one that holds no data, such as a background worker,
-  so a restore starts together what ran together. A container the person had paused is recorded as
-  paused, and a restore pauses it again. Each
+  `.env` and the compose file alone gives another. Its compose project is recorded too. Every running
+  service of the project is recorded, also one that holds no data, such as a background worker or a
+  mail catcher, and in a project where none holds any, so a restore starts together what ran
+  together. A container the person had paused is recorded as
+  paused, and a restore pauses it again; Docker cannot start a container paused, so it runs for a
+  moment first. Each
   volume is compressed on its own, and one that would take the upload past the control plane's
   services limit is named and left out; the copy's size on disk is no guide, since databases
   reserve space they have not written. A service's unsaved memory, such as Redis writes since its
