@@ -331,6 +331,7 @@ import { processDirectories, type WorkingProcess } from "./process-directories"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import { causeMessage } from "./cause-message"
 import type { Store } from "./mongo"
+import { arenaCredentials } from "./credentials"
 
 const encoder = new TextEncoder()
 const contestantWorktreeInstruction =
@@ -447,6 +448,30 @@ export class ArenaSideClosingError extends Error {
     super(`Agent ${side.toUpperCase()} is finishing its turn. Send your message again.`)
     this.name = "ArenaSideClosingError"
   }
+}
+
+/**
+ * A battle another account started (`TurnDocument.userId`). The control plane keys its pair by that
+ * account, so this one can neither decide, verify nor continue it, and asking would draw a stray
+ * pair under this account. Refused before any request: the battle waits for that account.
+ */
+class ArenaOtherAccountError extends Error {
+  readonly code = "arena_battle_other_account"
+  constructor() {
+    super("This battle was started from another account. Sign in with that account to continue it.")
+    this.name = "ArenaOtherAccountError"
+  }
+}
+
+/** The account a hosted engine runs for. BYOK battles all belong to its one local caller. */
+function signedInAccount() {
+  const credentials = arenaCredentials()
+  return credentials?.mode === "hosted" ? credentials.researchAccountID : undefined
+}
+
+/** A BYOK engine on the same store has no account, so a signed-in account's battle is not its own either. */
+function startedByOtherAccount(turn: Pick<TurnDocument, "userId">) {
+  return !!turn.userId && turn.userId !== signedInAccount()
 }
 
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
@@ -737,6 +762,7 @@ function assignment(
 type VoteContext = { readonly revision: number; readonly early: boolean }
 
 async function resolvedPlacement(turn: TurnDocument, decision: BattleAssignmentDecision, vote?: CastVote) {
+  if (startedByOtherAccount(turn)) throw new ArenaOtherAccountError()
   const resolved = await resolveAssignments("battle", turn._id, decision, vote, turn.decisionEpoch)
   const models = new Map(resolved.assignments.map((value) => [value.assignmentID, value.model]))
   const a = models.get(turn.placement.a.assignmentID)
@@ -6645,6 +6671,9 @@ export const layer: Layer.Layer<
       /** Completed once the summary's Git step ends, whether it succeeded or not. */
       compared?: Deferred.Deferred<void>,
     ) {
+      // The control plane scopes a summary by the account that drew the pair, so another account's
+      // battle gets none here. That account can retry it (`retryComparison`).
+      if (startedByOtherAccount(turn)) return
       const gitDone = compared ? Deferred.succeed(compared, undefined) : Effect.void
       const runs = yield* promise(() => store.runsForTurn(turn._id))
       const finished = (side: Side) => runs.find((run) => run._id === turn.runIDs[side])?.runState === "complete"
@@ -6847,8 +6876,9 @@ export const layer: Layer.Layer<
       // A final response can spend the last dollar without another model call to refuse. Both
       // follow-up allowances are checked, one after the other, so the second sees the first's refusal.
       // Voting remains available while the account check runs or the control plane is offline.
+      // Another account's battle skips it: a reply checks its own allowance when it is sent.
       yield* Effect.forEach(
-        ["one", "both"] as const,
+        startedByOtherAccount(turn) ? [] : (["one", "both"] as const),
         (target) =>
           promise(async () => {
             const limit = await checkBattleReply(turn._id, target)
@@ -8211,6 +8241,7 @@ export const layer: Layer.Layer<
       // store whose old refs are gone can still reuse an index the control plane already decided;
       // the draw's answer says so. Only a control plane that predates that answer costs the replay
       // probe's round trip.
+      const owner = signedInAccount()
       const pairDraw = createBattleAssignments(turnID).then(async (pair) => ({
         pair,
         decided: pair.decided ?? (await battleAssignmentsDecided(turnID, pair.a.assignmentID)),
@@ -8392,6 +8423,7 @@ export const layer: Layer.Layer<
         chatID: chat._id,
         build,
         ...(admittedParticipantID ? { participantID: admittedParticipantID } : {}),
+        ...(owner ? { userId: owner } : {}),
         turnIndex: chat.turnCount,
         userPrompt: prompt,
         ...(contestantPrompt.summary.length > 0 ? { userAttachments: contestantPrompt.summary } : {}),
@@ -8656,6 +8688,7 @@ export const layer: Layer.Layer<
       while (true) {
         const turn = yield* promise(() => store.turn(id))
         if (!turn) return turn
+        if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
         if (turn.pendingChoice && !recovering)
           return yield* Effect.fail(new Error("Retry saving the accepted choice first"))
         const runs = sides.length ? yield* promise(() => store.runsForTurn(id)) : []
@@ -12885,7 +12918,13 @@ export const layer: Layer.Layer<
               Effect.gen(function* () {
                 if (chat.status !== "battle_active" || !chat.activeTurnID || backgroundApplies.has(chat._id)) return
                 const turn = yield* promise(() => store.turn(chat.activeTurnID!))
-                if (!turn || turn.resolution || (turn.state !== "awaiting_vote" && turn.state !== "awaiting_stop_resolution"))
+                // Another account's ballot waits for that account: checking it would draw a pair under this one.
+                if (
+                  !turn ||
+                  turn.resolution ||
+                  (turn.state !== "awaiting_vote" && turn.state !== "awaiting_stop_resolution") ||
+                  startedByOtherAccount(turn)
+                )
                   return
                 if (!turn.pendingChoice) yield* promise(() => store.updateTurn(turn._id, { pendingChoice: { verify: true } }))
                 pending.push(turn)
@@ -13721,6 +13760,8 @@ export const layer: Layer.Layer<
       const request = yield* Effect.service(DecisionRequest)
       return yield* promise(async () => {
         if (request?.abandoned) throw new Error(DISCARD_NOT_STARTED_MESSAGE)
+        // Before the pending write below, which would park a choice this account can never verify.
+        if (startedByOtherAccount(turn)) throw new ArenaOtherAccountError()
         if (request) request.submitted = { store, chatID: turn.chatID }
         if (turn.pendingChoice) return resolvedPlacement(turn, decision)
         // Own the request from the first durable write. A restart must verify this pair
@@ -14459,6 +14500,7 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
       // A press that lost to a retry already running, or to one that already landed, gets the
       // current snapshot: the summary in progress or the summary itself, not an error.
       const superseded = (state: TurnDocument["comparisonState"]) =>
@@ -14668,6 +14710,8 @@ export const layer: Layer.Layer<
       const store = yield* available()
       const turn = yield* promise(() => store.turn(id))
       if (!turn) return yield* Effect.fail(new Error(`Arena turn not found: ${id}`))
+      // A saved decision only has local cleanup left, which needs no account.
+      if (!turn.resolution && startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
       if (revision !== (turn.decisionRevision ?? 0)) {
         return yield* Effect.fail(new Error("The battle changed before your choice was saved. Try again."))
       }
@@ -14891,6 +14935,8 @@ export const layer: Layer.Layer<
           if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
           return yield* finishDiscard(store, turn, chat)
         }
+        // Before the archives below, which would upload under this account.
+        if (startedByOtherAccount(turn)) return yield* Effect.fail(new ArenaOtherAccountError())
         if (isStoppingBattle(turn)) {
           // Interrupt recovery before taking its lock, otherwise Discard waits behind the same Git work.
           yield* cancelStopWatchdog(turn._id)

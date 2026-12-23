@@ -146,6 +146,8 @@ export const es: TranslationResources = {
     requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
     serverUnreachable:
       "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
+    battleOtherAccount:
+      "Esta batalla se empezó desde otra cuenta. Inicia sesión con esa cuenta para continuarla.",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",
     working: "trabajando",

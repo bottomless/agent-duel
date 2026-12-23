@@ -138,6 +138,7 @@ export const ar: TranslationResources = {
     requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
     serverUnreachable:
       "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
+    battleOtherAccount: "بدأت هذه المعركة من حساب آخر. سجّل الدخول بذلك الحساب لمتابعتها.",
     trunkUnavailable: "الجذع غير متاح",
     fewerFiles: "عرض ملفات أقل",
     working: "يعمل",

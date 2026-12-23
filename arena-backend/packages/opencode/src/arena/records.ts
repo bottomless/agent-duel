@@ -395,6 +395,12 @@ export type TurnDocument = {
   /** Absent on historical turns recorded before per-turn build provenance. */
   readonly build?: BuildMetadata
   readonly participantID?: string
+  /**
+   * The signed-in account that drew this battle's pair. The control plane keys the pair by that
+   * account, so no other account can decide, verify or continue the battle. Absent in BYOK and on
+   * turns recorded before it existed.
+   */
+  readonly userId?: string
   readonly turnIndex: number
   readonly userPrompt: string
   /** What the prompt carried besides its text; the contestants' sessions hold the attachments themselves. */
