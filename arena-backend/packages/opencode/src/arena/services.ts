@@ -714,12 +714,27 @@ export function hasControllingTerminal(tty: string) {
   return tty !== "" && tty !== "?" && tty !== "??"
 }
 
-export function parseProcessTerminals(output: string): readonly TerminalProcessRow[] {
-  const rows: TerminalProcessRow[] = []
+type ProcessTableRow = TerminalProcessRow & {
+  readonly processGroupID: number
+  readonly start: string
+  /** Empty when `ps` has none to show. The row still counts as a parent. */
+  readonly command: string
+}
+
+/** Reads `ps -o pid=,ppid=,pgid=,tty=,lstart=,command=`. */
+export function parseProcessTable(output: string): readonly ProcessTableRow[] {
+  const rows: ProcessTableRow[] = []
   for (const line of output.split("\n")) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\S+)$/)
+    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(\d+)\s+(\S+)\s+(.{24})(?:\s+(.*))?$/)
     if (!match) continue
-    rows.push({ pid: Number(match[1]), ppid: Number(match[2]), tty: match[3]! })
+    rows.push({
+      pid: Number(match[1]),
+      ppid: Number(match[2]),
+      processGroupID: Number(match[3]),
+      tty: match[4]!,
+      start: match[5]!,
+      command: match[6] ?? "",
+    })
   }
   return rows
 }
@@ -751,26 +766,16 @@ async function listRealProcesses(): Promise<readonly ProcessSnapshot[]> {
   // ownership marker lets a service remain discoverable after it changes cwd.
   // The complete process environment is neither logged nor persisted.
   const owners = parseOwnerProcesses(await commandOutput("ps", ["axeww", "-o", "pid=,command="]))
-  const terminalRows = parseProcessTerminals(await commandOutput("ps", ["ax", "-o", "pid=,ppid=,tty="]))
-  const shells = sessionShellPids(terminalRows)
-  const withTerminal = new Set(terminalRows.flatMap((row) => (hasControllingTerminal(row.tty) ? [row.pid] : [])))
   const cwds = new Map(cwdRows.map((row) => [row.pid, row.cwd] as const))
-  const pids = [...new Set([...cwdRows.map((row) => row.pid), ...owners.keys()])].sort((a, b) => a - b)
-  if (pids.length === 0) return []
-  const output = await commandOutput("ps", [
-    "-o",
-    "pid=,pgid=,lstart=,command=",
-    "-p",
-    pids.join(","),
-  ])
-  const byPid = new Map<number, { processGroupID: number; start: string; command: string }>()
-  for (const line of output.split("\n")) {
-    const match = line.trim().match(/^(\d+)\s+(\d+)\s+(.{24})\s+(.*)$/)
-    if (match) byPid.set(Number(match[1]), { processGroupID: Number(match[2]), start: match[3]!, command: match[4]! })
-  }
+  // The engine is always listed, even with no cwd to show: its row says which group is its own.
+  const pids = [...new Set([process.pid, ...cwdRows.map((row) => row.pid), ...owners.keys()])].sort((a, b) => a - b)
+  // Every process, not only `pids`: a terminal's shell is told apart by its parent, which may not be one of them.
+  const table = parseProcessTable(await commandOutput("ps", ["axww", "-o", "pid=,ppid=,pgid=,tty=,lstart=,command="]))
+  const shells = sessionShellPids(table)
+  const byPid = new Map(table.map((row) => [row.pid, row] as const))
   return pids.flatMap((pid) => {
     const details = byPid.get(pid)
-    if (!details) return []
+    if (!details?.command) return []
     const tokens = splitCommand(details.command)
     const owner = owners.get(pid)
     return [{
@@ -781,7 +786,7 @@ async function listRealProcesses(): Promise<readonly ProcessSnapshot[]> {
       args: tokens.slice(1),
       ...(owner ?? {}),
       ...(shells.has(pid) ? { sessionShell: true } : {}),
-      ...(withTerminal.has(pid) ? { terminal: true } : {}),
+      ...(hasControllingTerminal(details.tty) ? { terminal: true } : {}),
       processStartIdentity: details.start,
     }]
   })
@@ -888,15 +893,13 @@ export function processTableSnapshot(): ServiceAdapter {
       listenersForCommand: async (pid) => commandListeners(await rows(), await listeners(), pid),
     }
   }
+  const processes = once(listRealProcesses)
   const byGroup = new Map<number, Promise<readonly ServiceListener[]>>()
-  const own = once(async () => Number((await commandOutput("ps", ["-o", "pgid=", "-p", String(process.pid)])).trim()))
   return {
-    listProcesses: once(listRealProcesses),
+    listProcesses: processes,
     listTerminals: () => [],
-    isProtectedProcessGroup: async (group) => {
-      const pgid = await own()
-      return Number.isInteger(pgid) && pgid > 0 && pgid === group
-    },
+    isProtectedProcessGroup: async (group) =>
+      (await processes()).some((item) => item.pid === process.pid && item.processGroupID === group),
     listenersForProcessGroup: (group) => {
       const listeners = byGroup.get(group) ?? realListeners(group)
       byGroup.set(group, listeners)
