@@ -25,7 +25,7 @@ export function isTransferFailure(detail: string | undefined) {
 
 const packMismatch = /pack checksum mismatch|index CRC mismatch for object/
 const accessFailure =
-  /(?:unable|failed) to (?:open|mmap|read)\b|permission denied|insufficient permission|read-only file system|access is denied|input\/output error/i
+  /(?:unable|failed) to (?:open|mmap|read)\b|permission denied|operation not permitted|insufficient permission|read-only file system|access is denied|input\/output error/i
 
 export function accessFailed(detail: string) {
   return allocationFailed(detail) || accessFailure.test(detail)
@@ -166,6 +166,12 @@ function missingObjects(lines: string[], output: string) {
   for (const match of output.matchAll(/^missing (?:blob|tree|commit|tag) ([0-9a-f]{40}|[0-9a-f]{64})$/gm)) {
     if (!unreadable.has(match[1])) return true
   }
+  // A missing ref tip may appear only on stderr. A dangling remote HEAD
+  // can also produce an all-zero pointer, which identifies no object.
+  for (const line of lines) {
+    const tip = /^error: (?:HEAD|refs\/[^:]+): invalid (?:sha1|sha256) pointer ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(line)
+    if (tip && !harmlessScanLine(line) && !unreadable.has(tip[1])) return true
+  }
   return false
 }
 
@@ -188,10 +194,7 @@ function checkRepository(git: Git.Interface, root: string, connectivityOnly: boo
     const damagedObject =
       !allocationFailed(detail) &&
       lines.some((line, index) => line.includes("corrupt or missing") && !accessFailure.test(lines[index - 1] ?? ""))
-    const missing =
-      !allocationFailed(detail) &&
-      (missingObjects(lines, result.text()) ||
-        (!accessFailed(detail) && /^error: HEAD: invalid (?:sha1|sha256) pointer /m.test(detail)))
+    const missing = !allocationFailed(detail) && missingObjects(lines, result.text())
     if (
       isCorruption(detail) ||
       /hash-path mismatch|hash mismatch/.test(detail) ||

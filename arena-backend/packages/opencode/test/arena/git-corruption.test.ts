@@ -454,6 +454,35 @@ test.each([".gitattributes", ".gitmodules"])("missing %s data blocks recovery un
   )
 })
 
+test.each(["refs/heads/other", "refs/tags/other"])(
+  "a removed commit referenced only by %s blocks retries until restored",
+  async (ref) => {
+    await using repo = await tmpdir({ git: true })
+    const oid = (await $`git commit-tree -m other -p HEAD HEAD^{tree}`.cwd(repo.path).quiet()).text().trim()
+    await $`git update-ref ${ref} ${oid}`.cwd(repo.path).quiet()
+    const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+    const saved = path.join(repo.path, "saved")
+    const guard = new ArenaGitCorruption.Guard()
+    guard.remember(repo.path, `fatal: loose object ${oid} is corrupt`)
+    await rename(file, saved)
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const git = yield* Git.Service
+        const check = () => guard.check(git, repo.path)
+        for (let i = 0; i < 3; i++) expect((yield* Effect.flip(check())).code).toBe("arena_git_corruption")
+        yield* Effect.promise(() => rename(saved, file))
+        yield* check()
+      }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+    )
+  },
+)
+
+test("operation not permitted is an access failure even when a ref looks damaged", () => {
+  const detail = "fatal: cannot lock ref 'refs/heads/main': Unable to create '/private/project/.git/HEAD.lock': Operation not permitted"
+  expect(ArenaGitCorruption.accessFailed(detail)).toBe(true)
+  expect(ArenaGitCorruption.isCorruption(detail + "\nfatal: bad object HEAD")).toBe(false)
+})
+
 test("an obsolete remote default branch and old tree warnings do not prevent recovery", async () => {
   await using repo = await tmpdir({ git: true })
   await $`git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone`.cwd(repo.path).quiet()
@@ -468,7 +497,14 @@ test("an obsolete remote default branch and old tree warnings do not prevent rec
       const check = (message: string) => Effect.flip(guard.check(failedGit(git, message), repo.path))
       expect((yield* check("error: pack checksum mismatch")).code).toBe("arena_git_corruption")
       expect((yield* check(`error: refs/remotes/origin/HEAD: invalid sha1 pointer ${"b".repeat(40)}`)).code).toBe(
+        "arena_git_corruption",
+      )
+      const denied = `error: unable to open ${objectPath}: Operation not permitted`
+      expect((yield* check(`${denied}\nerror: refs/heads/other: invalid sha1 pointer ${"b".repeat(40)}`)).code).toBe(
         "arena_git_check_failed",
+      )
+      expect((yield* check(`${denied}\nerror: refs/heads/other: invalid sha256 pointer ${"c".repeat(64)}`)).code).toBe(
+        "arena_git_corruption",
       )
       yield* guard.check(git, repo.path)
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
