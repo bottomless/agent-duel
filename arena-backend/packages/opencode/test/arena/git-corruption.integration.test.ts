@@ -248,12 +248,17 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   180_000,
 )
 
-test("an unnamed collision keeps blocking for a damaged pack header until repair", async () => {
+async function checkPackRepair(withSidecars: boolean) {
   const { root, store, router, chatID, sessionID } = await setup()
   try {
     const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
     const { file, header } = await objectLocation(root, oid, true)
     const bytes = await readFile(file)
+    const sidecar = path.join(path.dirname(file), "._" + path.basename(file))
+    if (withSidecars) {
+      await writeFile(sidecar, "pack metadata")
+      await writeFile(sidecar.replace(/\.pack$/, ".idx"), "index metadata".repeat(128))
+    }
     const transition = store.transitionTurn.bind(store)
     let injected = false
     store.transitionTurn = async (id, state, at) => {
@@ -274,10 +279,18 @@ test("an unnamed collision keeps blocking for a damaged pack header until repair
     expect(await store.turnsForChat(chatID)).toHaveLength(1)
     await writeFile(file, bytes)
     await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+    if (withSidecars) expect(await readFile(sidecar, "utf8")).toBe("pack metadata")
   } finally {
     router.restore()
     await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
       () => undefined,
     )
   }
-}, 180_000)
+}
+
+test(
+  "an unnamed collision keeps blocking for a damaged pack header until repair",
+  () => checkPackRepair(false),
+  180_000,
+)
+test("a repaired pack with AppleDouble files allows another battle", () => checkPackRepair(true), 180_000)

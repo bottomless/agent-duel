@@ -160,6 +160,31 @@ test.each([
   )
 })
 
+test("AppleDouble warnings do not hide real pack errors during recovery", async () => {
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember("project", "fatal: SHA1 COLLISION FOUND")
+  const sidecar = ".git/objects/pack/._pack-copy"
+  const warnings = [
+    `error: non-monotonic index ${sidecar}.idx`,
+    `error: index file ${sidecar}.idx is too small`,
+    `error: packfile ${sidecar}.pack index not opened`,
+    `error: unable to load rev-index for pack '${sidecar}.pack'`,
+  ]
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      const check = (...extra: string[]) => guard.check(failedGit(git, [...warnings, ...extra].join("\n")), "project")
+      expect((yield* Effect.flip(check("error: pack checksum mismatch"))).code).toBe("arena_git_corruption")
+      for (const line of warnings) {
+        const realPack = line.replace("._pack-copy", "pack-real")
+        expect((yield* Effect.flip(check(realPack))).code).toBe("arena_git_check_failed")
+      }
+      yield* check()
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, "project")
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
 const objectPath = `.git/objects/bb/${"b".repeat(38)}`
 const missing = `error: ${"b".repeat(40)}: object corrupt or missing: ${objectPath}`
 

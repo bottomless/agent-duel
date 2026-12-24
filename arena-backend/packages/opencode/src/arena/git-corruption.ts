@@ -56,6 +56,17 @@ export function corruptObject(detail: string | undefined, inflate = detail?.incl
   if (empty) return empty[1] + empty[2]
 }
 
+// Git scans macOS AppleDouble metadata alongside real packs. fsck also reports the
+// missing index and reverse index for the metadata file it mistook for a pack.
+function isPackSidecarDiagnostic(line: string) {
+  return (
+    /^error: non-monotonic index (?:.*[/\\])?\._pack-[^/\\]+\.idx$/.test(line) ||
+    /^error: index file (?:.*[/\\])?\._pack-[^/\\]+\.idx is too small$/.test(line) ||
+    /^error: packfile (?:.*[/\\])?\._pack-[^/\\]+\.pack index not opened$/.test(line) ||
+    /^error: unable to load rev-index for pack '(?:.*[/\\])?\._pack-[^/\\]+\.pack'$/.test(line)
+  )
+}
+
 // A partial clone or a missing alternate can add warnings to Git's usual missing-object reply.
 // Do not clear a suspect if an I/O or allocation failure made the lookup inconclusive.
 function absent(lines: string[], oid: string) {
@@ -70,10 +81,7 @@ function absent(lines: string[], oid: string) {
     }
     if (line.startsWith("warning: ") || line.startsWith("hint: ")) continue
     if (/^error: object directory .* does not exist; check .*alternates$/.test(line)) continue
-    // Git scans macOS AppleDouble metadata alongside real pack indexes. Only ignore the
-    // sidecar diagnostic when Git also explicitly reports the requested object as absent.
-    if (/^error: non-monotonic index (?:.*[/\\])?\._pack-[^/\\]+\.idx$/.test(line)) continue
-    if (/^error: index file (?:.*[/\\])?\._pack-[^/\\]+\.idx is too small$/.test(line)) continue
+    if (isPackSidecarDiagnostic(line)) continue
     if (/^fatal: transport '.*' not allowed$/.test(line)) continue
     return false
   }
@@ -154,7 +162,10 @@ function checkRepository(git: Git.Interface, root: string) {
     if (
       !result.truncated &&
       !result.stdout.length &&
-      lines.every((line) => /^(?:error in (?:commit|tag) [0-9a-f]+: |warning|notice: )/.test(line))
+      lines.every(
+        (line) =>
+          isPackSidecarDiagnostic(line) || /^(?:error in (?:commit|tag) [0-9a-f]+: |warning|notice: )/.test(line),
+      )
     )
       return
     return yield* Effect.fail(new CheckFailedError())
