@@ -92,6 +92,20 @@ test("a truncated blob still blocks on a streaming failure until repaired", asyn
   )
 })
 
+function failedGit(git: Git.Interface, stderr: string): Git.Interface {
+  return {
+    ...git,
+    run: () =>
+      Effect.succeed({
+        exitCode: 128,
+        stderr: Buffer.from(stderr),
+        stdout: Buffer.alloc(0),
+        text: () => "",
+        truncated: false,
+      }),
+  }
+}
+
 test("timeouts and temporary Git failures keep the suspect for the next attempt", async () => {
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -101,25 +115,86 @@ test("timeouts and temporary Git failures keep the suspect for the next attempt"
       const detail = "fatal: packed object " + oid + " is corrupt"
       guard.remember("project", detail)
       const stalled = { ...real, run: () => Effect.never }
-      const failed = (stderr: string) => ({
-        ...real,
-        run: () =>
-          Effect.succeed({
-            exitCode: 128,
-            stderr: Buffer.from(stderr),
-            stdout: Buffer.alloc(0),
-            text: () => "",
-            truncated: false,
-          }),
-      })
+      const failed = (stderr: string) => failedGit(real, stderr)
       expect((yield* Effect.flip(guard.check(stalled, "project", 25))).code).toBe("arena_git_check_failed")
       expect((yield* Effect.flip(guard.check(failed("ENOMEM"), "project"))).code).toBe("arena_git_check_failed")
       const inconclusive = failed(`error: Permission denied\nfatal: Not a valid object name ${oid}`)
       expect((yield* Effect.flip(guard.check(inconclusive, "project"))).code).toBe("arena_git_check_failed")
+      for (const error of [
+        "error: non-monotonic index .git/objects/pack/pack-real.idx",
+        "error: non-monotonic index .git/objects/pack/._pack-copy.idx\nerror: Permission denied",
+      ]) {
+        const result = failed(`${error}\nfatal: Not a valid object name ${oid}`)
+        expect((yield* Effect.flip(guard.check(result, "project"))).code).toBe("arena_git_check_failed")
+      }
       expect((yield* Effect.flip(guard.check(failed(detail), "project"))).code).toBe("arena_git_corruption")
       const promisor = failed(`warning: lazy fetching disabled\nfatal: could not fetch ${oid} from promisor remote`)
       yield* guard.check(promisor, "project")
       yield* guard.check(failed(detail), "project")
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test.each([
+  ["non-monotonic index", "example file".repeat(128)],
+  ["is too small", "short"],
+])("a macOS pack sidecar does not hide a missing private object (%s)", async (message, contents) => {
+  await using repo = await tmpdir({ git: true })
+  const prefix = path.join(repo.path, ".git", "objects", "pack", "._pack-" + "b".repeat(40))
+  for (const ext of ["idx", "pack"]) await writeFile(`${prefix}.${ext}`, contents)
+  const oid = "a".repeat(40)
+  const result = await $`git cat-file -p ${oid}`
+    .env({ ...process.env, LC_ALL: "C" })
+    .cwd(repo.path)
+    .quiet()
+    .nothrow()
+  expect(result.stderr.toString()).toContain(message)
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, `fatal: loose object ${oid} is corrupt`)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      yield* guard.check(git, repo.path)
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+const objectPath = `.git/objects/bb/${"b".repeat(38)}`
+const missing = `error: ${"b".repeat(40)}: object corrupt or missing: ${objectPath}`
+
+test.each([
+  `error: unable to mmap ${objectPath}: Permission denied`,
+  `error: unable to open ${objectPath}: Input/output error`,
+  "fatal: Out of memory, malloc failed",
+])("an inconclusive fsck can recover from %s", async (error) => {
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember("project", "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const real = yield* Git.Service
+      const git = failedGit(real, `${error}\n${missing}`)
+      expect((yield* Effect.flip(guard.check(git, "project"))).code).toBe("arena_git_check_failed")
+      yield* guard.check(git, "project")
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, "project")
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test.each([
+  `error: unable to mmap ${objectPath}: Permission denied\n${missing}\nerror: hash-path mismatch`,
+  `error: unable to open another-file: Permission denied\nerror: unable to unpack header of ${objectPath}\n${missing}`,
+  `fatal: malloc failed\n${missing}\nerror: .git/objects/pack/example.pack pack checksum mismatch`,
+])("fsck still blocks on independent damage alongside a read error (%#)", async (detail) => {
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember("project", "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const real = yield* Git.Service
+      const git = failedGit(real, detail)
+      for (let i = 0; i < 3; i++) {
+        expect((yield* Effect.flip(guard.check(git, "project"))).code).toBe("arena_git_corruption")
+      }
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
 })

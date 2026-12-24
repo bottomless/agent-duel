@@ -70,6 +70,10 @@ function absent(lines: string[], oid: string) {
     }
     if (line.startsWith("warning: ") || line.startsWith("hint: ")) continue
     if (/^error: object directory .* does not exist; check .*alternates$/.test(line)) continue
+    // Git scans macOS AppleDouble metadata alongside real pack indexes. Only ignore the
+    // sidecar diagnostic when Git also explicitly reports the requested object as absent.
+    if (/^error: non-monotonic index (?:.*[/\\])?\._pack-[^/\\]+\.idx$/.test(line)) continue
+    if (/^error: index file (?:.*[/\\])?\._pack-[^/\\]+\.idx is too small$/.test(line)) continue
     if (/^fatal: transport '.*' not allowed$/.test(line)) continue
     return false
   }
@@ -125,12 +129,28 @@ function checkRepository(git: Git.Interface, root: string) {
     })
     if (result.exitCode === 0) return
     const detail = result.stderr.toString("utf8")
-    if (isCorruption(detail) || /hash-path mismatch|hash mismatch|corrupt or missing/.test(detail)) {
+    const lines = detail.trim().split(/\r?\n/)
+    // fsck follows a failed open or mmap with "object corrupt or missing". Discount that
+    // summary without hiding a separate damaged object in the same scan.
+    const damagedObject =
+      !allocationFailed(detail) &&
+      lines.some(
+        (line, index) =>
+          line.includes("corrupt or missing") &&
+          !/(?:unable|failed) to (?:open|mmap|read)\b|Permission denied|Input\/output error/i.test(
+            lines[index - 1] ?? "",
+          ),
+      )
+    if (
+      isCorruption(detail) ||
+      /hash-path mismatch|hash mismatch/.test(detail) ||
+      packMismatch.test(detail) ||
+      damagedObject
+    ) {
       return yield* Effect.fail(new DamagedRepositoryError())
     }
     // fsck also lints historical commit metadata, e.g. badTimezone. That does not show
     // that the local copy of the object that failed in the contestant is damaged.
-    const lines = detail.trim().split(/\r?\n/)
     if (
       !result.truncated &&
       !result.stdout.length &&

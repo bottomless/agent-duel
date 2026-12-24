@@ -9,13 +9,13 @@ import { cleanup, headers, setup, start } from "./storage-harness"
 
 afterEach(cleanup)
 
-async function expectBlocked(root: string, chatID: string) {
+async function expectBlocked(root: string, chatID: string, code = "arena_git_corruption") {
   const retry = await arenaRequest(`/arena/chats/${chatID}/turns`, {
     method: "POST",
     headers: headers(root),
     body: JSON.stringify({ prompt: "task" }),
   })
-  expect(await retry.json()).toMatchObject({ data: { code: "arena_git_corruption" } })
+  expect(await retry.json()).toMatchObject({ data: { code } })
 }
 
 async function objectLocation(root: string, oid: string, packed: boolean) {
@@ -212,6 +212,37 @@ test.each(gitFailureCases)(
       }
     } finally {
       router.restore()
+    }
+  },
+  180_000,
+)
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "an unreadable object prompts a retry and the battle starts once permissions are restored",
+  async () => {
+    const { root, store, router, chatID } = await setup()
+    const oid = (await $`echo unused | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
+    const { file } = await objectLocation(root, oid, false)
+    try {
+      const transition = store.transitionTurn.bind(store)
+      store.transitionTurn = async (id, state, at) => {
+        if (state === "worktrees_ready") {
+          store.transitionTurn = transition
+          await chmod(file, 0)
+          throw new Error("fatal: SHA1 COLLISION FOUND")
+        }
+        return transition(id, state, at)
+      }
+      const failed = await waitForTurn(store, await start(store, root, chatID), "discarded")
+      expect(failed.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
+      await expectBlocked(root, chatID, "arena_git_check_failed")
+      expect(await store.turnsForChat(chatID)).toHaveLength(1)
+      // The contestants need read access to copy the whole project, including dangling objects.
+      await chmod(file, 0o444)
+      await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+    } finally {
+      router.restore()
+      await chmod(file, 0o444)
     }
   },
   180_000,
