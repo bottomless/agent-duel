@@ -95,12 +95,18 @@ battle:
   at a message by ID breaks after a vote. v2.2.6's compaction `keepID` lost the prompt of a turn that
   compacted mid-turn. Check every new field that holds a message ID.
 - **New synthetic messages.** Contestants and retries are forks of the chat, and the graft copies
-  their messages into it. Check what upstream adds to a session on its own (v2.3.2's fork notice).
+  their messages into it. Check what upstream adds to a session on its own (v2.3.2's fork notice,
+  v2.6.7's note after an empty reply).
+- **Stored wake-ups.** Since v2.6.7 a session's row keeps whether it owes a run (`doorbell`), and any
+  later `poke` starts it. Arena holds a stopped session with `SubagentHold`, which must also keep the
+  doorbell from ringing (`wake: false` on what it admits). Skipping only the wake left the run stored,
+  and moving the idle session would have started a paid run nobody asked for.
 - **Slash commands.** Arena captures what a command sends through `ctx.session`
   (`core/src/command-capture.ts`, `plugin/host.ts`). A command that reaches the session any other way
   sends its prompt outside the battle. A command whose text names no file and runs no shell needs
   `portable: true`, or its errors show on a side instead of in the composer. Check new built-in
-  commands, and the goal plugin's own writes (`capture` and `GoalHold` in `plugin/goal.ts`).
+  commands, and the goal plugin's own writes (`capture` and `GoalHold` in `plugin/goal.ts`). v2.6.7
+  clears a goal whose message was withdrawn, before Arena puts back the goal it replaced.
 - **New defaults.** Upstream turns on features that change a battle (v2.3.2's background
   compaction). Compare the requests a contestant sends before and after the sync: the tools, the
   system prompt, the messages, and any request after the turn.

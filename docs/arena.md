@@ -2540,6 +2540,10 @@ assistant rows: a user message or a non-`length` assistant response breaks the s
 rows do not. Failed tool results are not a separate reset condition. This budget is independent
 of transport retries.
 
+A `stop` reply with no text and no tool call continues the same way, with a hidden note asking for
+visible output. The third empty reply in a row fails the side with the neutral failure text, and Retry
+counts it as the model's own failure. Before v2.6.7 the side ended with no answer.
+
 OpenRouter can report a truncated tool call as `tool_calls`, even in its native finish reason.
 Check incomplete arguments against the actual outgoing limit in the service, including usage arriving
 after the finish chunk. The desktop can also recognize a cutoff at the old service's fixed 32,000
