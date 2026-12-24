@@ -32,6 +32,16 @@ test("a failed allocation or a generic Git error is not evidence of a damaged ob
   expect(ArenaGitCorruption.isCorruption(`error: malloc failed\n${pack}`)).toBe(false)
 })
 
+test("each pack diagnostic independently identifies damage", () => {
+  const oid = "b".repeat(40)
+  for (const line of [
+    "error: .git/objects/pack/example.pack pack checksum mismatch",
+    `error: index CRC mismatch for object ${oid} from .git/objects/pack/example.pack at offset 117`,
+    `error: packed ${oid} from .git/objects/pack/example.pack is corrupt`,
+  ])
+    expect(ArenaGitCorruption.isCorruption(line)).toBe(true)
+})
+
 test("an error confined to the contestant copy does not block or keep probing the checkout", async () => {
   await using repo = await tmpdir({ git: true })
   const head = (await $`git rev-parse HEAD`.cwd(repo.path).quiet()).text().trim()

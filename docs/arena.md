@@ -2414,8 +2414,8 @@ call sites. Read it before adding a state.
 
 A damaged Git object can belong to a contestant’s private copy. Before drawing another pair, Arena
 checks the affected objects in the project itself. A collision report requires checking the contents
-against the object ID because Git can still read the wrong data. If Git reports corruption without
-an ID, Arena falls back to a time-limited, read-only `git fsck`. If two checks are inconclusive and
+against the object ID because Git can still read the wrong data. For pack checksum failures or
+reports without an ID, Arena runs a time-limited, read-only `git fsck`. If two checks are inconclusive and
 neither has confirmed damage, a slow repository can still start a battle. Named objects and confirmed
 damage require a successful recheck until the engine restarts. A failed transfer alone does not
 establish corruption.

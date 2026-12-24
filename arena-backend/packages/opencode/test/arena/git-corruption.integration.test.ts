@@ -20,7 +20,7 @@ async function expectBlocked(root: string, chatID: string) {
 
 async function objectLocation(root: string, oid: string, packed: boolean) {
   const objects = path.join(root, ".git/objects")
-  if (!packed) return { file: path.join(objects, oid.slice(0, 2), oid.slice(2)), offset: -1 }
+  if (!packed) return { file: path.join(objects, oid.slice(0, 2), oid.slice(2)), offset: -1, header: 0 }
   await $`git repack -ad`.cwd(root).quiet()
   const name = (await readdir(path.join(objects, "pack"))).find((name) => name.endsWith(".idx"))!
   const index = path.join(objects, "pack", name)
@@ -29,7 +29,7 @@ async function objectLocation(root: string, oid: string, packed: boolean) {
     .split("\n")
     .find((line) => line.startsWith(oid))!
     .split(/\s+/)
-  return { file: index.replace(/\.idx$/, ".pack"), offset: Number(row[4]) + Number(row[3]) - 1 }
+  return { file: index.replace(/\.idx$/, ".pack"), header: Number(row[4]), offset: Number(row[4]) + Number(row[3]) - 1 }
 }
 
 test.each(["loose", "packed"])(
@@ -157,14 +157,16 @@ test.each(["checkout", "private"])(
   180_000,
 )
 
-test.each(["HEAD", "HEAD^{tree}"])(
+test.each(["HEAD", "HEAD^{tree}", "initial commit"])(
   "damaged %s reports corruption before a draw and recovers after repair",
   async (revision) => {
     const { root, store, router, chatID, sessionID } = await setup()
     const snapshot = async () =>
       (await json<PublicSnapshot>(await arenaRequest(`/arena/sessions/${sessionID}`, { headers: headers(root) }))).chat
     try {
-      const oid = (await $`git rev-parse ${revision}`.cwd(root).quiet()).text().trim()
+      if (revision === "initial commit") await $`git commit --allow-empty -qm next`.cwd(root).quiet()
+      const ref = revision === "initial commit" ? "HEAD~1" : revision
+      const oid = (await $`git rev-parse ${ref}`.cwd(root).quiet()).text().trim()
       const { file } = await objectLocation(root, oid, false)
       const bytes = await readFile(file)
       await chmod(file, 0o600)
@@ -214,3 +216,37 @@ test.each(gitFailureCases)(
   },
   180_000,
 )
+
+test("an unnamed collision keeps blocking for a damaged pack header until repair", async () => {
+  const { root, store, router, chatID, sessionID } = await setup()
+  try {
+    const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
+    const { file, header } = await objectLocation(root, oid, true)
+    const bytes = await readFile(file)
+    const transition = store.transitionTurn.bind(store)
+    let injected = false
+    store.transitionTurn = async (id, state, at) => {
+      if (state === "worktrees_ready" && !injected) {
+        injected = true
+        const damaged = Buffer.from(bytes)
+        // Change the entry type without touching the compressed data.
+        damaged[header] ^= 0x20
+        await writeFile(file + ".fixture", damaged)
+        await rename(file + ".fixture", file)
+        throw new Error("fatal: SHA1 COLLISION FOUND")
+      }
+      return transition(id, state, at)
+    }
+    const failed = await waitForTurn(store, await start(store, root, chatID), "discarded")
+    expect(failed.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
+    for (let i = 0; i < 3; i++) await expectBlocked(root, chatID)
+    expect(await store.turnsForChat(chatID)).toHaveLength(1)
+    await writeFile(file, bytes)
+    await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+  } finally {
+    router.restore()
+    await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
+      () => undefined,
+    )
+  }
+}, 180_000)

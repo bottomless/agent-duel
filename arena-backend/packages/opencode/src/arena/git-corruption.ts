@@ -1,4 +1,5 @@
 import { Duration, Effect } from "effect"
+import { safeDirectoryEnv } from "@opencode/core/util/git-safe-directory"
 import type { Git } from "@/git"
 import { ObjectMismatchError, ObjectReader, repositoryEnvironment } from "./research-snapshot/git-objects"
 
@@ -21,10 +22,13 @@ export function isTransferFailure(detail: string | undefined) {
   return !!detail && !allocationFailed(detail) && detail.includes("invalid index-pack output")
 }
 
+const packMismatch = /pack checksum mismatch|index CRC mismatch for object/
+
 export function isCorruption(detail: string | undefined) {
   if (!detail || allocationFailed(detail)) return false
   return (
     !!corruptObject(detail) ||
+    packMismatch.test(detail) ||
     /inflate: data stream error|error: corrupt loose object|SHA1 COLLISION FOUND/.test(detail)
   )
 }
@@ -33,6 +37,11 @@ export function corruptObject(detail: string | undefined, inflate = detail?.incl
   if (!detail || allocationFailed(detail)) return
   const collision = /(?:SHA1 COLLISION FOUND WITH|error: hash mismatch) ([0-9a-f]{40}|[0-9a-f]{64})\b/.exec(detail)
   if (collision) return collision[1]
+  const packed =
+    /error: (?:index CRC mismatch for object|packed) ([0-9a-f]{40}|[0-9a-f]{64}) from .*?(?: is corrupt| at offset )/.exec(
+      detail,
+    )
+  if (packed) return packed[1]
   const named = /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64})(?: \(.*\))? is corrupt/.exec(detail)
   if (named) return named[1]
   const loose = /error: corrupt loose object '([0-9a-f]{40}|[0-9a-f]{64})'/.exec(detail)
@@ -89,7 +98,7 @@ const localOnly = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" 
 function verifyIdentity(root: string, oid: string) {
   return Effect.acquireUseRelease(
     Effect.try({
-      try: () => new ObjectReader({ root }, repositoryEnvironment(localOnly)),
+      try: () => new ObjectReader({ root }, repositoryEnvironment({ ...localOnly, ...safeDirectoryEnv(root, {}) })),
       catch: () => new CheckFailedError(),
     }),
     (reader) =>
@@ -105,13 +114,14 @@ function verifyIdentity(root: string, oid: string) {
   )
 }
 
-// Only diagnostics without an object ID need the more expensive repository-wide check.
+// An unnamed object or a pack-level checksum failure needs a repository-wide check.
 function checkRepository(git: Git.Interface, root: string) {
   return Effect.gen(function* () {
     const result = yield* git.run(["--no-replace-objects", "fsck", "--no-progress", "--no-dangling", "--no-reflogs"], {
       cwd: root,
       env: localOnly,
-      maxOutputBytes: 4096,
+      // Metadata warnings for old commits can precede the actual pack diagnostics.
+      maxOutputBytes: 1024 * 1024,
     })
     if (result.exitCode === 0) return
     const detail = result.stderr.toString("utf8")
@@ -153,7 +163,8 @@ export class Guard {
       if (/SHA1 COLLISION FOUND|error: hash mismatch/.test(line)) pending.objects.set(oid, "verify")
       else if (!pending.objects.has(oid)) pending.objects.set(oid, "read")
     }
-    if (!named) pending.scan ??= "unverified"
+    // A readable entry does not establish that the pack and its index agree.
+    if (!named || packMismatch.test(detail)) pending.scan ??= "unverified"
     this.suspects.set(root, pending)
   }
 

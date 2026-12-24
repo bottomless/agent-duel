@@ -24,6 +24,7 @@ import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { ArenaGitCorruption } from "./git-corruption"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
 import type { TurnDocument } from "./records"
@@ -3988,6 +3989,10 @@ export const containsCommit = Effect.fn("ArenaGit.containsCommit")(function* (in
 }) {
   const git = yield* Git.Service
   const result = yield* git.run(["cat-file", "-e", `${input.commit}^{commit}`], { cwd: input.repository })
+  if (result.exitCode !== 0) {
+    const detail = result.stderr.toString("utf8")
+    if (ArenaGitCorruption.isCorruption(detail)) return yield* Effect.fail(new OperationError("check_commit", detail))
+  }
   return result.exitCode === 0
 })
 
