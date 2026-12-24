@@ -117,4 +117,18 @@ describe("RewindComposerRestoreProvider", () => {
       attachments: [],
     });
   });
+
+  test("puts a message without words back beside text typed during the rewind", () => {
+    text = "keep this draft";
+    const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
+    let restored: boolean | undefined;
+    act(() => {
+      restored = result.current?.completeRewind({ ...rewound, text: " " });
+    });
+    expect({ restored, text, attachments }).toEqual({
+      restored: true,
+      text: "keep this draft",
+      attachments: rewound.attachments,
+    });
+  });
 });

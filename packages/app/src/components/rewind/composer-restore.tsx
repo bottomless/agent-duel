@@ -30,7 +30,7 @@ interface RewindComposerRestoreContextValue {
    * review) that stays in the store; null once it is gone, and then none count.
    */
   showWorkspaceAttachments: (shown: readonly WorkspaceComposerAttachment[] | null) => void;
-  /** Puts the message back in the composer unless it holds typed text; says whether it did. */
+  /** Puts the message back in the composer unless both hold text; says whether it did. */
   completeRewind: (message: RewoundMessage) => boolean;
 }
 
@@ -136,7 +136,7 @@ function holdsDraft({ text, attachments, workspaceAttachments }: ComposerDraft):
 
 /**
  * Rewinds without losing the message. A composer holding a draft stops it, before the message is
- * read and again before the rewind, since the rewind cannot be undone and typed text would keep the
+ * read and again before the rewind, since the rewind cannot be undone and typed text can keep the
  * message out. Only a failed rewind releases the message. Once the rewind is done the message is
  * gone from the chat, so a refresh that fails or hangs after it still leaves the message for the
  * composer.
@@ -204,14 +204,16 @@ export function RewindComposerRestoreProvider({
   // Stable, so a change to the draft's attachments does not render every message again.
   const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
   const completeRewind = useStableEvent((rewound: RewoundMessage) => {
-    // The message is gone from the chat by now, so only typed text keeps it out. An attachment the
-    // composer finished adding during the rewind stays beside it.
-    const restored = readDraft().text.trim().length === 0;
+    // The message is gone from the chat by now, so only typed text keeps its words out, and a
+    // message without words always goes back. An attachment the composer finished adding during the
+    // rewind stays beside it.
+    const hasWords = rewound.text.trim().length > 0;
+    const restored = !hasWords || readDraft().text.trim().length === 0;
     if (restored) {
       if (rewound.attachments.length > 0) {
         setAttachments((added) => [...rewound.attachments, ...added]);
       }
-      if (rewound.text.length > 0) setText(rewound.text);
+      if (hasWords) setText(rewound.text);
     }
     onRewindComplete();
     return restored;
