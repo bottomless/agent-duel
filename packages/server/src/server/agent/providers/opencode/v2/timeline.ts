@@ -131,9 +131,14 @@ export class V2Timeline {
     const images = (message.files ?? []).flatMap((file) =>
       file.mime.startsWith("image/") && file.data ? [{ mimeType: file.mime, data: file.data }] : [],
     );
+    const read = readMessage(message.text, message.metadata);
+    // A skill's command is cut from the text it sends. Sent with only an attachment, that leaves no
+    // words, and a rewind would give back the attachment without the command.
+    const skill = message.skills?.[0];
     push({
       type: "user_message",
-      ...readMessage(message.text, message.metadata),
+      ...read,
+      ...(skill && !read.text ? { text: `/${skill.id}` } : {}),
       ...(images.length > 0 ? { images } : {}),
       messageId: message.id,
       ...(this.includeClientMessageId && typeof clientMessageId === "string"
