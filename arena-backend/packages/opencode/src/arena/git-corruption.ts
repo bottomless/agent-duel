@@ -72,7 +72,7 @@ function harmlessScanLine(line: string) {
     isPackSidecarDiagnostic(line) ||
     /^bad sha1 file: (?:.*[/\\])?objects[/\\][0-9a-f]{2}[/\\]\._(?:[0-9a-f]{38}|[0-9a-f]{62})$/.test(line) ||
     /^error: refs\/(?:[^/:]+\/)*\._[^/:]+: (?:badRefName|badRefContent):/.test(line) ||
-    /^error: refs\/remotes\/[^:]+\/HEAD: invalid (?:sha1|sha256) pointer (?:0{40}|0{64})$/.test(line) ||
+    /^error: (?:[^:]+\/)?refs\/[^:]+: invalid (?:sha1|sha256) pointer (?:0{40}|0{64})$/.test(line) ||
     /^(?:warning: |notice: |(?:warning|error) in (?:commit|tag|tree|blob) [0-9a-f]+: (?!git(?:modules|attributes)Missing))/.test(
       line,
     )
@@ -166,11 +166,11 @@ function missingObjects(lines: string[], output: string) {
   for (const match of output.matchAll(/^missing (?:blob|tree|commit|tag) ([0-9a-f]{40}|[0-9a-f]{64})$/gm)) {
     if (!unreadable.has(match[1])) return true
   }
-  // A missing ref tip may appear only on stderr. A dangling remote HEAD
-  // can also produce an all-zero pointer, which identifies no object.
+  // A missing tip may appear only on stderr. Git varies the ref prefix by
+  // worktree. A dangling symbolic ref gives an all-zero ID, not a missing object.
   for (const line of lines) {
-    const tip = /^error: (?:HEAD|refs\/[^:]+): invalid (?:sha1|sha256) pointer ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(line)
-    if (tip && !harmlessScanLine(line) && !unreadable.has(tip[1])) return true
+    const tip = /^error: [^:]+: invalid (?:sha1|sha256) pointer ([0-9a-f]{40}|[0-9a-f]{64})$/.exec(line)
+    if (tip && !/^0+$/.test(tip[1]) && !unreadable.has(tip[1])) return true
   }
   return false
 }
