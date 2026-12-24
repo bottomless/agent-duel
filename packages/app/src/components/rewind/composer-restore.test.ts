@@ -204,6 +204,8 @@ describe("rewoundComposerAttachments", () => {
   });
 });
 
+const imageError = "An attached image could not be read";
+
 describe("readRewoundMessage", () => {
   test("saves each image on this device and keeps it until released", async () => {
     const fromHistory = image({
@@ -213,7 +215,7 @@ describe("readRewoundMessage", () => {
     });
     const saved = image({ id: "saved-1", storageType: "web-indexeddb", storageKey: "saved-1" });
     const read = await readRewoundMessage(
-      { text: "look at this", images: [fromHistory], attachments: [uploadedFile] },
+      { text: "look at this", images: [fromHistory], attachments: [uploadedFile], imageError },
       async (held) => (held.id === fromHistory.id ? saved : held),
     );
 
@@ -233,7 +235,7 @@ describe("readRewoundMessage", () => {
   test("leaves out and counts an image that cannot be read", async () => {
     const missing = image({ id: "missing", storageType: "daemon-history" });
     const read = await readRewoundMessage(
-      { text: "two images", images: [missing, image()], attachments: [] },
+      { text: "two images", images: [missing, image()], attachments: [], imageError },
       async (held) => {
         if (held.id === "missing") throw new Error("This image is no longer in the chat's history");
         return held;
@@ -244,12 +246,33 @@ describe("readRewoundMessage", () => {
     expect(read.unreadImages).toBe(1);
     read.release();
   });
+
+  test("stops at an image that cannot be read in a message without words", async () => {
+    const missing = image({ id: "missing", storageType: "daemon-history" });
+    const kept = image({ id: "kept" });
+    await expect(
+      readRewoundMessage(
+        { text: "", images: [kept, missing], attachments: [], imageError },
+        async (held) => {
+          if (held.id === "missing")
+            throw new Error("This image is no longer in the chat's history");
+          return held;
+        },
+      ),
+    ).rejects.toThrow(imageError);
+    expect(collectRetainedAttachmentIds().has("kept")).toBe(false);
+  });
 });
 
 describe("readRewoundMessage time limit", () => {
   test("goes on without an image that is not read in time", async () => {
     const read = await readRewoundMessage(
-      { text: "slow image", images: [image({ storageType: "daemon-history" })], attachments: [] },
+      {
+        text: "slow image",
+        images: [image({ storageType: "daemon-history" })],
+        attachments: [],
+        imageError,
+      },
       () => new Promise<AttachmentMetadata>(() => {}),
       5,
     );

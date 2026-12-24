@@ -85,19 +85,25 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
  * The message read before the rewind removes it, with the chat history its images may be read
  * from. Each image is saved on this device and kept from garbage collection until `release`, since
  * nothing refers to it between the rewind and the composer taking it. An image that cannot be read,
- * or not within `limitMs`, is left out and counted.
+ * or not within `limitMs`, is left out and counted. In a message without words it stops the rewind,
+ * which could leave nothing of the message.
  */
 export async function readRewoundMessage(
   input: {
     text: string;
     images: readonly AttachmentMetadata[];
     attachments: readonly AgentAttachment[];
+    /** Thrown when an image of a message without words cannot be read. */
+    imageError: string;
   },
   storeImage: (image: AttachmentMetadata) => Promise<AttachmentMetadata> = storeAttachmentLocally,
   limitMs = IMAGE_READ_LIMIT_MS,
 ): Promise<{ message: RewoundMessage; unreadImages: number; release: () => void }> {
   const images: AttachmentMetadata[] = [];
   const releases: Array<() => void> = [];
+  const release = () => {
+    for (const releaseImage of releases) releaseImage();
+  };
   let unreadImages = 0;
   for (const image of input.images) {
     try {
@@ -109,15 +115,17 @@ export async function readRewoundMessage(
       unreadImages += 1;
     }
   }
+  if (unreadImages > 0 && input.text.trim().length === 0) {
+    release();
+    throw new Error(input.imageError);
+  }
   return {
     message: {
       text: input.text,
       attachments: rewoundComposerAttachments({ images, attachments: input.attachments }),
     },
     unreadImages,
-    release: () => {
-      for (const release of releases) release();
-    },
+    release,
   };
 }
 
