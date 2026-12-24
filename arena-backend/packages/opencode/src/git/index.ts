@@ -37,7 +37,7 @@ const LAYOUT_FLAGS = new Set([
  * and the directory asked from, and each ask is a process start: tens of milliseconds on Windows,
  * for questions the engine repeats for every worktree at every turn.
  */
-function layoutQuery(args: readonly string[]) {
+export function layoutQuery(args: readonly string[]) {
   if (args[0] !== "rev-parse" || args.length < 2) return false
   for (let index = 1; index < args.length; index++) {
     if (LAYOUT_FLAGS.has(args[index]!)) continue
@@ -103,6 +103,7 @@ export interface Options {
   readonly cwd: string
   readonly env?: Record<string, string>
   readonly maxOutputBytes?: number
+  readonly maxErrorBytes?: number
   readonly stdin?: ChildProcess.CommandInput
 }
 
@@ -163,7 +164,7 @@ export const layer = Layer.effect(
             stdout: "pipe",
             stderr: "pipe",
           }),
-          { maxOutputBytes: opts.maxOutputBytes },
+          { maxOutputBytes: opts.maxOutputBytes, maxErrorBytes: opts.maxErrorBytes },
         )
         const answer = {
           exitCode: result.exitCode,

@@ -1,3 +1,4 @@
+import { gitFailureCases } from "./git-failure-cases"
 import { ArenaResponseRecovery } from "@/arena/response-recovery"
 import { conversationBlockedMessage, requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
 import { afterEach, describe, expect, test } from "bun:test"
@@ -226,6 +227,29 @@ describe("ArenaPublic", () => {
     })}`
     expect(project(input).runs[0]?.error).toBe("Contestant run failed")
   })
+
+  test.each(gitFailureCases)("a full disk takes precedence over $detail", ({ detail }) => {
+    const input = snapshot(false)
+    input.runs[0]!.runState = "error"
+    input.runs[0]!.error = `Arena result finalization failed\nNo space left on device\n${detail}`
+    expect(project(input).runs[0]?.error).toContain("Free some space")
+  })
+
+  test.each(gitFailureCases)(
+    "explains result save errors without exposing diagnostics: $detail",
+    ({ detail, code }) => {
+      for (const revealed of [false, true]) {
+        const input = snapshot(revealed)
+        input.runs[0]!.runState = "error"
+        input.runs[0]!.error = `Arena result finalization failed\n${detail}\n    at private-path:10:5`
+        const message = project(input).runs[0]?.error
+        expect(message).toContain("git fsck")
+        expect(message).toContain(code === "arena_git_corruption" ? "damaged data" : "verify")
+        expect(message).not.toContain("private-path")
+        expect(message).not.toContain(detail)
+      }
+    },
+  )
 
   test.each([false, true])("hides a saved Git timeout stack even after reveal, revealed=%s", (revealed) => {
     const input = snapshot(revealed)

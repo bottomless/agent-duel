@@ -15,6 +15,8 @@ interface ArenaStartClient {
 
 /** Refusals that name something to fix on this computer before the same message can be sent again. */
 const DIALOG_TITLES: Readonly<Record<string, string>> = {
+  arena_git_check_failed: "common.errors.error",
+  arena_git_corruption: "arena.gitCorruption",
   arena_low_disk_space: "arena.lowDisk",
   arena_low_memory: "arena.lowMemory",
 };

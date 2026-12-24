@@ -2102,23 +2102,14 @@ actually verified. Use one utility request; increase evidence quality before add
   settled ten seconds after the cancel is cut off: Stop runs the watchdog's recovery at once
   (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
   cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
-  watchdog's two minutes while the app offered only Discard. Bound Git only where the
-  developer is leaving a battle: the save of a side the Stop cut off, restart recovery, the
-  watchdog’s recovery, and Discard (`limitGit`). Git the battle is already running when Stop lands
-  picks up the limit mid-step (`TurnWork.stopped`). A side that ended on its own before the Stop,
-  finished or failed, is the exception: its save waits for Git however long it takes
-  (`SavesOwnResult`), and the watchdog waits for that save before it judges the stop. On a large or
-  synced repository the save can take minutes, and the limit threw finished results away. Discard
-  stays open while it waits. When the engine restarts during that save, recovery saves the side
-  again after everything else, in the turn's own work: every Arena request waits for recovery, and
-  a hung step there would block them all before they reach the stopped battle. The battle stays in
-  `interrupted_recovery`, which reads as stopping with Discard open, until the save ends. A running
-  battle waits for Git however long it takes; a limit there failed sides whose `git add` was slow.
-  Work that recovery starts and leaves
-  running, such as a resumed battle or a spare pair, waits too (`unlimitGit`). Opening a folder
-  reads its Git layout, so bound that under the same rule and leave the load running. Do not answer
-  for Git on a timeout: a folder recorded as not a repository stays that way until the engine
-  restarts. If Git times out saving one side, keep the other side’s result available. Keeping a side
+  watchdog's two minutes while the app offered only Discard. Stop bounds cancellation and lets
+  each side's result save run to completion. Saving can take minutes on a slow drive. Once the
+  watchdog is due and both prompts have stopped, it offers the existing Choose action for a saved
+  side while the other side keeps saving. Choosing or discarding interrupts the outstanding save.
+  Startup resumes unfinished saves in the background so another chat can open while Git waits.
+  Keep the existing bounds on recovery probes and worktree cleanup. If opening a folder times out,
+  leave its Git discovery running. A timed-out read that records the folder as outside a repository
+  would leave it in that state until the engine restarts. Keeping a side
   when the other had already failed, rather than merely stopped, carries the same
   `voteDiscardedReason`, so metrics do not file it as a win.
 
@@ -2412,6 +2403,22 @@ that the turn already ran sends no switch.
 
 `arena/domain.ts` holds the legal-transition table and `requireTransition` for compare-and-set
 call sites. Read it before adding a state.
+
+A damaged Git object can belong to a contestant’s private copy. Before drawing another pair, Arena
+checks the project’s shared object store. Linked worktrees share the result. A readable object can
+hold the wrong data, so Arena verifies its contents against its ID. A missing object can be private,
+pruned or still needed. Git’s connectivity check distinguishes those cases without fetching objects.
+
+Pack checksum failures and reports without an ID need a full, read-only `git fsck`. A failed transfer
+alone does not establish corruption. Two inconclusive scans can release an unconfirmed report, so a
+slow repository stays usable. Confirmed damage requires a successful recheck for the rest of the engine
+session. A new report during a check needs a fresh check.
+
+Damage to the current commit or its tree can surface even earlier, when Arena checks the checkout.
+The chat stays blocked until a successful inspection. Moving a folder back only helps when the
+checkout really is missing. A failed inspection must still let a discard finish, including on restart.
+Discard leaves the checkout untouched, so the chat can keep its last known state until Git can read
+it again. Arena never repairs the user’s repository.
 
 Failure has first-class states — `creation_failed`, `finalization_failed`, `application_failed`,
 `canonicalization_failed`. The last two come after the decision and transition back into the step
