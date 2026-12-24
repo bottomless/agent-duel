@@ -9,6 +9,7 @@ import { Global } from "@opencode/util/global"
 import { setStoreForTest } from "@/arena/runtime"
 import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
+import type { RunDocument } from "@/arena/records"
 import {
   arenaRequest,
   installOpenRouterStub,
@@ -322,6 +323,191 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   },
   120_000,
 )
+
+const FIRST = "first answer\n"
+const BOTH = "first answer\nsecond answer\n"
+
+/** A battle whose sides both wrote `first answer`, ready for a follow-up that runs `followUp`. */
+async function followUpBattle(
+  followUp: string,
+  run: (battle: {
+    readonly store: Store
+    readonly root: string
+    readonly turnID: string
+    readonly sideA: () => Promise<RunDocument>
+    readonly post: (action: string, body: object) => Promise<Response>
+    readonly choose: (resolution: string) => Promise<Response>
+    readonly snapshot: () => Promise<PublicSnapshot>
+    readonly project: () => Promise<string | undefined>
+  }) => Promise<void>,
+  env: Record<string, string> = {},
+) {
+  const root = await checkout()
+  const directory = await mkdtemp(path.join(os.tmpdir(), "arena-follow-up-"))
+  const store = await connectLocalStore({ directory })
+  const settings = {
+    OPENCODE_ARENA: "1",
+    OPENROUTER_API_KEY: "test-openrouter-key",
+    OPENCODE_ARENA_PROJECT_SPARES: "0",
+    ...env,
+  }
+  const before = Object.keys(settings).map((name) => [name, process.env[name]] as const)
+  Object.assign(process.env, settings)
+  setStoreForTest(store)
+  const router = installOpenRouterStub({
+    promptCommands: (text) =>
+      text.includes("first task")
+        ? `printf 'first answer\\n' > work.txt`
+        : text.includes("follow up")
+          ? followUp
+          : undefined,
+  })
+  try {
+    const chat = await openChat(root)
+    const turnID = await startBattle(store, root, chat.chatID, "first task")
+    const post = (action: string, body: object) =>
+      arenaRequest(`/arena/turns/${turnID}/${action}`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify(body),
+      })
+    await run({
+      store,
+      root,
+      turnID,
+      sideA: async () => (await store.runsForTurn(turnID)).find((run) => run.side === "a")!,
+      post,
+      choose: async (resolution) =>
+        post("stop-resolution", { revision: await shownRevision(turnID, headers(root)), resolution }),
+      snapshot: async () =>
+        json<PublicSnapshot>(await arenaRequest(`/arena/chats/${chat.chatID}`, { headers: headers(root) })),
+      project: () => readFile(path.join(root, "work.txt"), "utf8").catch(() => undefined),
+    })
+    await arenaRequest(`/arena/sessions/${chat.sessionID}/archive`, { method: "POST", headers: headers(root) })
+  } finally {
+    router.restore()
+    setStoreForTest(undefined)
+    for (const [name, value] of before) {
+      if (value === undefined) delete process.env[name]
+      else process.env[name] = value
+    }
+    await store.close()
+    await rm(directory, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true })
+  }
+}
+
+// Git cannot save a worktree with a file nobody may read.
+const UNSAVABLE = `printf 'second answer\\n' >> work.txt && printf x > locked.txt && chmod 000 locked.txt`
+const canLockFiles = process.platform !== "win32" && process.getuid?.() !== 0
+
+test.skipIf(!canLockFiles)(
+  "a reply whose save fails does not leave the first answer standing in for it",
+  async () => {
+    await followUpBattle(
+      UNSAVABLE,
+      async ({ store, root, turnID, sideA, post, choose, snapshot, project }) => {
+        const saved = async () => $`git show ${(await sideA()).finalCommit}:work.txt`.cwd(root).quiet().text()
+        await json(await post("reply", { prompt: "follow up", target: "a" }))
+        await waitForTurn(store, turnID, "awaiting_stop_resolution")
+        const { worktree, error } = await sideA()
+        expect(error).toContain("locked.txt")
+        expect(await saved()).toBe(FIRST)
+
+        // The first answer is not offered or applied as this one.
+        expect((await snapshot()).runs.map((run) => [run.side, run.applicable])).toEqual([
+          ["a", false],
+          ["b", true],
+        ])
+        expect((await choose("apply_a")).ok).toBe(false)
+        expect(await project()).toBeUndefined()
+
+        // The worktree holds the only copy of the second answer.
+        process.env.OPENCODE_ARENA_UNVOTED_RELEASE_MS = "1"
+        await Bun.sleep(20)
+        expect((await trim(root, 5)).released).toBe(0)
+        expect(await readFile(path.join(worktree, "work.txt"), "utf8")).toBe(BOTH)
+
+        // Retry saves it once Git can.
+        await rm(path.join(worktree, "locked.txt"))
+        await json(await post("retry", {}))
+        await waitForTurn(store, turnID, "awaiting_vote")
+        expect(await sideA()).toMatchObject({ runState: "complete", selectable: true, applicability: "applicable" })
+        expect(await saved()).toBe(BOTH)
+        expect((await trim(root, 5)).released).toBe(1)
+      },
+      { OPENCODE_ARENA_UNVOTED_RELEASE_MS: "3600000" },
+    )
+  },
+  120_000,
+)
+
+test.skipIf(!canLockFiles)(
+  "a decision the control plane holds for an unsaved side applies nothing",
+  async () => {
+    await followUpBattle(UNSAVABLE, async ({ store, turnID, post, choose, project }) => {
+      // A run stored by an older version can lack the mark.
+      await store.runs.updateOne({ turnID, side: "a" }, { $unset: { applicability: "" } })
+      await json(await post("reply", { prompt: "follow up", target: "a" }))
+      await waitForTurn(store, turnID, "awaiting_stop_resolution")
+      const held = await fetch("https://control.test/api/arena/assignments", {
+        method: "POST",
+        headers: { Authorization: "Bearer test-session", "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "resolve", kind: "battle", scopeID: turnID, decision: "select:a" }),
+      })
+      expect(held.status).toBe(200)
+      await json(await choose("apply_b"))
+      const turn = await waitForTurn(store, turnID, "application_failed")
+      expect(turn.gitApplication).toMatchObject({
+        state: "blocked",
+        reason: expect.stringContaining("could not be saved"),
+      })
+      expect(await project()).toBeUndefined()
+    })
+  },
+  60_000,
+)
+
+test.skipIf(process.platform === "win32")(
+  "Stop saves what a reply wrote when its command will not end",
+  async () => {
+    await followUpBattle(
+      `trap '' TERM; printf 'second answer\\n' >> work.txt; sleep 30`,
+      async ({ store, turnID, sideA, post, choose, project }) => {
+        await json(await post("reply", { prompt: "follow up", target: "a" }))
+        const { worktree } = await sideA()
+        while ((await readFile(path.join(worktree, "work.txt"), "utf8")) !== BOTH) await Bun.sleep(20)
+        await json(await post("stop", {}))
+        const stopped = await waitForTurn(store, turnID, "awaiting_stop_resolution")
+        expect(stopped.transitionTimestamps.interrupted_recovery).toBeDefined()
+        while (!(await sideA()).finalizedAt) await Bun.sleep(20)
+        expect(await sideA()).toMatchObject({ runState: "stopped", applicability: "applicable" })
+        await json(await choose("apply_a"))
+        await waitForTurn(store, turnID, "complete")
+        expect(await project()).toBe(BOTH)
+      },
+      // The watchdog's recovery saves the side, as a restart would.
+      { OPENCODE_ARENA_STOP_WATCHDOG_MS: "1" },
+    )
+  },
+  60_000,
+)
+
+test("a reply that fails before a contestant starts leaves the first answers to choose", async () => {
+  await followUpBattle("true", async ({ store, turnID, post, choose, project }) => {
+    const update = store.updateRun.bind(store)
+    store.updateRun = async (id, patch) => {
+      const updated = await update(id, patch)
+      if (patch.startedAt) throw new Error("The store is locked")
+      return updated
+    }
+    await json(await post("reply", { prompt: "follow up", target: "both" }))
+    await waitForTurn(store, turnID, "awaiting_stop_resolution")
+    await json(await choose("apply_a"))
+    await waitForTurn(store, turnID, "complete")
+    expect(await project()).toBe(FIRST)
+  })
+}, 60_000)
 
 test("a failed restore cannot undo a concurrent reply to the other side", async () => {
   const root = await checkout()

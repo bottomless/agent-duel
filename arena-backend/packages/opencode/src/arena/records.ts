@@ -700,6 +700,7 @@ export type RunDocument = {
   baseIsAncestor?: boolean
   /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
   changesFrom?: string
+  /** `unknown` while a reply or Retry has no saved result: the result fields are the earlier attempt's. */
   applicability?: "unknown" | "applicable" | "non_descendant" | "blocked"
   permanentRef?: string
   refVerifiedAt?: Date

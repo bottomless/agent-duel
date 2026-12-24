@@ -665,6 +665,7 @@ export type PublicSnapshot = {
     readonly side: "a" | "b"
     readonly runState?: string
     readonly selectable: boolean
+    readonly applicable?: boolean
     readonly error?: string
     readonly diff?: { readonly files: number; readonly additions: number; readonly deletions: number }
     readonly identity?: { readonly name: string }
