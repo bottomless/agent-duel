@@ -22,6 +22,8 @@ export const collectionPolicySchema = z.object({
       repo: z.number().int().positive().optional(),
       /** Absent on a control plane from before the separate machine record; none is sent to it. */
       environment: z.number().int().positive().optional(),
+      /** Absent on a control plane that does not take service data; services are then never paused or copied. */
+      services: z.number().int().positive().optional(),
     })
     .optional(),
   limits: z
@@ -31,6 +33,8 @@ export const collectionPolicySchema = z.object({
       maxPatchBytes: z.number().int().positive(),
       /** The largest history bundle. The control plane also counts it against the battle's budget. */
       maxRepoBytes: z.number().int().positive().optional(),
+      /** The largest services archive, compressed; `maxArchiveBytes` when absent. */
+      maxServicesBytes: z.number().int().positive().optional(),
     })
     .optional(),
   deniedPaths: z.array(z.string()).optional(),
@@ -48,6 +52,7 @@ export interface EffectiveLimits {
   readonly maxFiles: number
   readonly maxPatchBytes: number
   readonly maxRepoBytes?: number | undefined
+  readonly maxServicesBytes?: number | undefined
   readonly deniedPaths: readonly string[]
 }
 
@@ -83,6 +88,14 @@ export const DEFAULT_LOCAL_EXPIRY_MS = 7 * 24 * 60 * 60_000
  * and the per-project exclusions are added to it when an artifact is packaged.
  */
 export const ENVIRONMENT_PATHS = [".env", ".env.*", ".envrc"] as const
+
+/**
+ * `.env.*` for the project's own tree and history, which keep a `.env.example`: a repository commits
+ * that template for others to copy. Ignored files, external reads and a project's own exclusions
+ * keep the plain pattern.
+ */
+export const COMMITTED_ENVIRONMENT_PATHS = ".env.* except .env.example"
+const COMMITTED_ENVIRONMENT = /(?:^|\/)\.env\.(?!example$)[^/]*(?:\/.*)?$/i
 
 export const LOCAL_DENIED_PATHS: readonly string[] = [
   ...ENVIRONMENT_PATHS,
@@ -154,13 +167,17 @@ export function readSnapshotSettings(file: string) {
 
 export function effectiveLimits(policy: CollectionPolicy, extraDeniedPaths: readonly string[]): EffectiveLimits | undefined {
   if (!policy.enabled || !policy.limits) return undefined
-  const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes } = policy.limits
+  const { maxArchiveBytes, maxFiles, maxPatchBytes, maxRepoBytes, maxServicesBytes } = policy.limits
+  const shared = [...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? [])].map((pattern) =>
+    pattern.trim() === ".env.*" ? COMMITTED_ENVIRONMENT_PATHS : pattern,
+  )
   return {
     maxArchiveBytes,
     maxFiles,
     maxPatchBytes,
     ...(maxRepoBytes === undefined ? {} : { maxRepoBytes }),
-    deniedPaths: [...new Set([...ENVIRONMENT_PATHS, ...(policy.deniedPaths ?? []), ...extraDeniedPaths])],
+    ...(maxServicesBytes === undefined ? {} : { maxServicesBytes }),
+    deniedPaths: [...new Set([...shared, ...extraDeniedPaths])],
   }
 }
 
@@ -188,6 +205,7 @@ export function deniedPathMatcher(patterns: readonly string[]) {
     .map((pattern) => pattern.trim())
     .filter(Boolean)
     .map((pattern) => {
+      if (pattern === COMMITTED_ENVIRONMENT_PATHS) return COMMITTED_ENVIRONMENT
       const anchored = pattern.replace(/^\//, "").replace(/\/$/, "")
       return anchored.includes("/")
         ? new RegExp(`^${globSource(anchored)}(?:/.*)?$`, "i")

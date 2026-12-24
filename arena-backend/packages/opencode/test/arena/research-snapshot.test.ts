@@ -15,10 +15,10 @@ import {
   CAPACITY_TTL_MS, INITIAL_BACKGROUND_BYTES_PER_MS, SnapshotTransfer, UploadPacer, allowedUploadURL,
 } from "../../src/arena/research-snapshot/transfer"
 import {
-  baseJobID, environmentJobID, inputsJobID, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
+  baseJobID, environmentJobID, inputsJobID, pacedUpload, sideJobID, SnapshotJobs, UPLOAD_DEMAND_LEASE_MS, uploadRank,
 } from "../../src/arena/research-snapshot/jobs"
 import { environmentSource, writeEnvironmentSource } from "../../src/arena/research-snapshot/environment"
-import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
+import { deniedPathMatcher, effectiveLimits, readSnapshotSettings, withLocalDeniedPaths, type EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
 
 const limits: EffectiveLimits = {
@@ -247,6 +247,38 @@ describe("research snapshot archive", () => {
     expect(readTar(plain).map(entry => entry.path.toString())).toEqual(["agent-duel-snapshot.json", "tree/ok.txt"])
   })
 
+  test("a start tree keeps a committed .env.example and names what the standard rules left out", async () => {
+    const fixture = await fixtureRepository()
+    await using _dir = fixture.dir
+    const file = (name: string) => ({ mode: "100644", type: "blob" as const, oid: blob(fixture.root, name), name })
+    const app = mktree(fixture.root, [file(".env.local"), file("index.ts")])
+    const tree = mktree(fixture.root, [
+      file(".env.example"),
+      file(".npmrc"),
+      { mode: "040000", type: "tree", oid: app, name: "app" },
+      file("customer-list.csv"),
+    ])
+    const policy = { enabled: true, deniedPaths: [".env", ".env.*", ".npmrc"], limits } as never
+    const archive = await exportTreeArchive({ repository: { root: fixture.root }, tree,
+      limits: effectiveLimits(policy, ["customer-*"])!, destination: path.join(fixture.root, "template.tar.zst"), engine: {} })
+    expect(readTar(zstdDecompressSync(await readFile(archive.path))).map(entry => entry.path.toString().replace(/\/$/, ""))).toEqual([
+      "agent-duel-snapshot.json", "tree/.env.example", "tree/app", "tree/app/index.ts"])
+    // The user's own exclusion is counted without its name.
+    expect(archive.diagnostics.omittedByPolicy).toBe(3)
+    expect(archive.diagnostics.omittedPaths).toEqual([".npmrc", "app/.env.local"])
+  })
+
+  test("only .env.example is let through, and only from the project's own tree", () => {
+    const policy = { enabled: true, deniedPaths: [".env", ".env.*"], limits } as never
+    const shared = effectiveLimits(policy, [])!
+    const denied = deniedPathMatcher(shared.deniedPaths)
+    for (const file of [".env.example", "app/.env.example"]) expect(denied(file)).toBeUndefined()
+    for (const file of [".env", ".env.local", ".env.example.local", ".env.example/key", "app/.ENV.production"]) expect(denied(file)).toBeTruthy()
+    expect(deniedPathMatcher(effectiveLimits(policy, [".env.*"])!.deniedPaths)(".env.example")).toBeTruthy()
+    // Ignored files and external reads.
+    expect(deniedPathMatcher(withLocalDeniedPaths(shared).deniedPaths)(".env.example")).toBeTruthy()
+  })
+
   test("denied path patterns match like gitignore and ignore case", () => {
     const denied = deniedPathMatcher([".env", ".env.*", "*.pem", "config/secrets/**"])
     expect(denied(".env")).toBeTruthy()
@@ -336,6 +368,11 @@ describe("research snapshot patches", () => {
 })
 
 describe("research snapshot jobs", () => {
+  test("only the codebase and the sides' changes upload at full speed", () => {
+    const kinds = ["base", "side", "repo", "environment", "reads", "inputs", "services"] as const
+    expect(kinds.filter((kind) => !pacedUpload(kind))).toEqual(["base", "side"])
+  })
+
   async function store(input: { hosted: boolean }) {
     const home = await tmpdir()
     const local = await connectLocalStore({

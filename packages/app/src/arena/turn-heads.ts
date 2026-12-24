@@ -60,10 +60,13 @@ export function arenaTurnHeads(
   let promptMessageId: string | undefined;
   for (const [index, row] of rows.entries()) {
     if (isPrompt(row)) {
-      // A reply inside a battle continues that battle's answer rather than opening a new one.
+      // A reply inside a battle continues that battle's answer rather than opening a new one. On
+      // a page that starts inside the battle, the reply is the first sign of who is answering.
       if (!battleOf.has(row.id)) {
         opened = null;
         promptMessageId = row.messageId;
+      } else if (opened === "unknown") {
+        opened = null;
       }
       continue;
     }

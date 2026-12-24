@@ -92,12 +92,15 @@ files. Every hosted project is eligible under the configured storage policy. BYO
 snapshot jobs or uploads.
 
 Before export, project both contestants' Git trees through the same path exclusions. Environment
-files stay out even if a project overrides its exclusions. The recorded tree IDs identify the
+files stay out even if a project overrides its exclusions, except a `.env.example` in the tree or
+history: a repository commits that template for others to copy. The base capture names the paths the
+standard rules left out, because the history is rewritten without them and a restore could not tell.
+It only counts the ones a project excluded itself. The recorded tree IDs identify the
 battle; the retained tree IDs verify what can be restored. Build each binary patch from the retained
 trees so a deletion cannot expose an excluded file. All three exports read pinned Git objects and
 ignore checkout filters and `export-ignore`. The battle proceeds even if collection fails.
 
-Four more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
+Five more artifacts cover what a contestant starts with and is handed beyond that tree. Each waits
 for the base and is skipped with it, and a control plane that does not name its format gets none.
 
 - **`inputs`**, one per battle: the ignored roots both sides were staged with, with modes and
@@ -110,13 +113,49 @@ for the base and is skipped with it, and a control plane that does not name its 
   markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
   candidates when detection fails.
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
-  and language; the names (never values) of staged dotenv variables and of the variables
-  contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
+  and language; the names of staged dotenv variables and of the variables contestants' shells
+  inherit, with the scheme, locality and port of URL-valued ones; the dotenv
+  values a restore needs to reach the services `services` brings back, and no other value
+  (`localValues`): a URL with a local host, credentials included, a bare `localhost:6379`, a port
+  number in a variable with "port" as a word of its name or equal to a host port of the project's
+  containers, and the name of a local database (`MONGODB_DB=shop`); Git settings
   from every scope the checkout sees, with secrets taken out; machine-wide packages; and the
   containers and service programs already running (`services.ts`), asking only a Docker that is
   up. It is taken in the same gated step as `inputs` but kept apart, so a failed copy or an
   `inputs` upload that never fits cannot lose it. Historical recovery has no machine record. A
   side's capture also lists containers created since the battle began.
+- **`services`**, one per battle whose project runs Docker services: the data of each container
+  the project's compose file started, or a contestant's worktree started in an earlier turn
+  (`service-data.ts`). It is taken in the same gated step, on side A, and side B waits for it too:
+  both sides reach the same services, so neither may write to a database before its starting state
+  is copied. The containers are paused only while each volume and each Git-ignored bind mount
+  inside the project is copied into a fresh Docker volume, then resume. A read-only one is copied
+  too, and recorded as read-only: it can be the volume another service writes, or data that lives
+  only in Docker. One the rules leave out is not named, since a read-only mount of a config file or
+  `/etc/localtime` holds nothing a container changed. A volume or folder several containers mount
+  is copied once, and every one of them names that copy, so services that shared a file share it
+  again after a restore, a reader still read-only; the copies leave Docker in the background. A container the person had paused stays
+  paused. Each pause is noted in `research-snapshots/paused-services` before it is sent, and the
+  next copy or engine start resumes whatever a crash left there. The copy runs in a container of the
+  service's own image with no network, so nothing is pulled. Dependency mounts such as
+  `node_modules`, tracked folders and anything outside the project are named and left out. The files
+  inside a bind mount follow the same denied paths as `inputs`, read from its tar when it is
+  packaged, and the record counts the ones left out. A named volume is taken whole: no path in the
+  project leads to its files, and a database may not start without its own keys. Each
+  container's name is recorded, since agents find the service by it, and its published host ports are
+  recorded as Docker bound them, because a contestant's container got its port from its worktree's
+  `.env` and the compose file alone gives another. Its compose project is recorded too. Every running
+  service of the project is recorded, also one that holds no data, such as a background worker or a
+  mail catcher, and in a project where none holds any, so a restore starts together what ran
+  together. A container the person had paused is recorded as
+  paused, and a restore pauses it again; Docker cannot start a container paused, so it runs for a
+  moment first. Each
+  volume is compressed on its own, and one that would take the upload past the control plane's
+  services limit is named and left out; the copy's size on disk is no guide, since databases
+  reserve space they have not written. A service's unsaved memory, such as Redis writes since its
+  last save, is not captured. A desktop
+  pauses nothing unless the cached policy names the `services` format: the copy holds whatever the
+  person's local databases hold, and the control plane turns it on.
 - **`repo`**, one per battle: a shallow Git bundle covering the year before the newest commit
   at the frozen ref tips, including HEAD. If that commit is future-dated, count back from capture
   time. Annotated tree tags use the same cutoff, or one year before capture if no ref names a commit. The
@@ -149,9 +188,11 @@ The desktop uploads a compressed file inventory before the starting archive. As 
 finishes, it sends an inventory of that result before its bytes. The `environment` record needs no
 inventory. The upload queue prioritizes ready Git captures and the `environment` record across
 battles, followed by observed reads and then other ignored inputs.
-An ignored workspace file opened by the read tool also travels with that side's reads. The
-last tier starts at 256 KB/s until an upload measures throughput, then uses 35% of that
-measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
+An ignored workspace file opened by the read tool also travels with that side's reads. Only the
+starting archive and each side's patch, with their inventories, upload at full speed. Everything
+else, Git history, the `environment` record, reads, ignored inputs and service data, is paced
+(`pacedUpload` in `research-snapshot/jobs.ts`): it starts at 256 KB/s until an upload measures
+throughput, then uses 35% of that measurement. Slow transfers reduce the estimate. After five minutes without a fresh measurement,
 the cap falls back to the lower of the last estimate's share and the starting rate. A
 multipart upload yields after an acknowledged part only to work ranked strictly ahead. Engines of
 other accounts or control planes share one upload lock: a waiting engine renews a short lease with
@@ -2180,6 +2221,17 @@ report; ordinary background preparation stays silent while failures remain visib
 
 Apply the Git state captured at [Finalize](#a-turn). Include every branch, tag, and remote-tracking
 ref the winner moved, its own branch included; the run's permanent ref holds its real `HEAD`.
+
+Git leaves ignored files behind, so after the promotion the vote copies the winner's ignored `.env`
+and `.env.*` files into the checkout (`arena/dotenv-carry.ts`). A contestant that wires up a service
+writes its address there, and without the copy the next pair started without it ("MONGODB_URI is
+not set"). A file the checkout lacks is written, unless the developer deleted it during the turn.
+One it has takes the winner's changes only while it matches the turn's copy record, so an edit the
+developer made during the turn stays, and only variable by variable: a contestant that wrote the
+file from scratch with one line would otherwise erase every other setting. A variable the winner
+dropped stays. `.envrc` never moves:
+direnv runs it as a shell script nobody reviewed. Other ignored files stay in the winner's
+worktree.
 
 ### The review
 
