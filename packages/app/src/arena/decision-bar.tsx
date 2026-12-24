@@ -66,6 +66,7 @@ export function ArenaSideChoiceButton({
   side,
   kind,
   label,
+  accessibilityLabel,
   loading,
   disabled,
   onPress,
@@ -74,6 +75,7 @@ export function ArenaSideChoiceButton({
   side: ArenaSide;
   kind: "early" | "vote" | "accept";
   label?: string;
+  accessibilityLabel?: string;
   loading?: boolean;
   disabled?: boolean;
   onPress: () => void;
@@ -99,6 +101,7 @@ export function ArenaSideChoiceButton({
     <Button
       variant="secondary"
       size="sm"
+      accessibilityLabel={accessibilityLabel}
       style={[styles.sideChoice, side === "a" ? styles.sideA : styles.sideB]}
       textStyle={[styles.choiceText, styles.sideSolidText]}
       loading={loading}

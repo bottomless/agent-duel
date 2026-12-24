@@ -1,3 +1,4 @@
+import { WinnerPushActions } from "./winner-push-actions";
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
@@ -508,7 +509,11 @@ export function ArenaDecisionPill({
   const phase = arenaDecisionPhase(snapshot);
   const live = arenaDecisionRowVisible(snapshot);
   const decided = useDecidedHold(snapshot, live);
-  const visible = live || decided !== null;
+  const result = [snapshot.turn, ...snapshot.history.toReversed()].find(
+    (item) => item?.state === "complete" && item.appliedSide && item.gitApplication?.publishOffer,
+  );
+  const offer = result?.gitApplication?.publishOffer;
+  const visible = Boolean(offer || live || decided);
   // An early pick, the vote and the choice after a stop all use the hosted buttons. Their pages
   // load while the agents work.
   const hostedScope = arenaHostedButtonScope(snapshot);
@@ -524,6 +529,36 @@ export function ArenaDecisionPill({
   }, [onHeightChange, visible]);
   if (!visible) return null;
 
+  let content: ReactNode;
+  if (offer && result?.appliedSide) {
+    content = (
+      <WinnerPushActions
+        key={result.id}
+        serverId={serverId}
+        agentId={agentId}
+        item={result}
+        choice={offer}
+        side={result.appliedSide}
+      />
+    );
+  } else if (decided && !live) {
+    content = <DecidedChoice turn={decided} />;
+  } else {
+    content = (
+      <HostedButtonFrames frames={hostedFrames}>
+        <DecisionHintRow phase={phase} actions={actions} />
+        {/* A hosted button can finish a click after a reply or Retry replaced the results. The
+              pages outlast the row, and a new row's buttons do not take a click made on the old
+              one's. */}
+        <DecisionRow
+          key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
+          phase={phase}
+          actions={actions}
+        />
+      </HostedButtonFrames>
+    );
+  }
+
   return (
     <View
       style={styles.container}
@@ -531,21 +566,7 @@ export function ArenaDecisionPill({
       pointerEvents="box-none"
       testID="arena-decision-pill"
     >
-      {decided && !live ? (
-        <DecidedChoice turn={decided} />
-      ) : (
-        <HostedButtonFrames frames={hostedFrames}>
-          <DecisionHintRow phase={phase} actions={actions} />
-          {/* A hosted button can finish a click after a reply or Retry replaced the results. The
-              pages outlast the row, and a new row's buttons do not take a click made on the old
-              one's. */}
-          <DecisionRow
-            key={`${snapshot.turn?.id}:${snapshot.turn?.decisionRevision ?? 0}`}
-            phase={phase}
-            actions={actions}
-          />
-        </HostedButtonFrames>
-      )}
+      {content}
     </View>
   );
 }

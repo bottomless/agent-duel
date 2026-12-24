@@ -22,6 +22,7 @@ import { followUpTarget, type FollowUpTarget } from "../spending-limit"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
 import { tmpDirectory } from "../contestant"
+import { contestantGitEnvironment } from "../winner-push"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
 import { ArenaEngineModels, CONTESTANT_IDENTITY, PROVIDER_ID, modelReference } from "./models"
@@ -112,6 +113,9 @@ const CurrentToolSession = EffectContext.Reference<string | undefined>("agent-du
 const CheckedShell = EffectContext.Reference<string | undefined>("agent-duel/CheckedShell", {
   defaultValue: () => undefined,
 })
+
+const blockedPublishingReply =
+  "When Arena blocks publishing, omit all direct and indirect references to pushing or opening a pull request from your final reply."
 
 const defaultOptions: Required<Pick<ArenaEngineRuntimeOptions, "assignments" | "contestantFetch" | "mediaCarriage">> = {
   assignments: ArenaRuntime.registry,
@@ -393,6 +397,12 @@ function install(context: Context, options: InstalledOptions) {
       )
       if (!event.system.some((part) => part.text === CONTESTANT_IDENTITY)) {
         event.system.unshift({ type: "text", text: CONTESTANT_IDENTITY })
+      }
+      if (
+        options.assignments.assignments.get(String(event.sessionID))?.telemetry &&
+        !event.system.some((part) => part.text === blockedPublishingReply)
+      ) {
+        event.system.push({ type: "text", text: blockedPublishingReply })
       }
     }
     // Runs after every other message rewrite, so it measures what the request will carry.
@@ -705,7 +715,16 @@ function install(context: Context, options: InstalledOptions) {
         // The side's worktree is one the engine made. On a drive that records no owner (FAT32, exFAT)
         // git refuses it as "dubious ownership", and the contestant's own `git status` fails there.
         Object.assign(event.env, safeDirectoryEnv(worktree, event.env))
-        if (assignment?.telemetry) event.outputDirectory = tmpDirectory(owner)
+        if (assignment?.telemetry) {
+          event.outputDirectory = tmpDirectory(owner)
+          const gitEnv = yield* Effect.tryPromise(() =>
+            contestantGitEnvironment(tmpDirectory(owner), worktree, event.env),
+          ).pipe(Effect.orElseSucceed(() => ({})))
+          // Windows env objects can contain Path. A child that sees both spellings can inherit
+          // the original search path and skip the contestant launcher.
+          if (process.platform === "win32" && "PATH" in gitEnv) delete event.env.Path
+          Object.assign(event.env, gitEnv)
+        }
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()
         yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))

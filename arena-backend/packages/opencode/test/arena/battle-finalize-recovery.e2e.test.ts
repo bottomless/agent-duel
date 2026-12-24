@@ -70,7 +70,7 @@ describe("Arena real battle finalize recovery", () => {
     home = undefined
   })
 
-  test("recovers in a real battle when a steered contestant rewrites history, prunes base objects, and rewrites its battle ref", async () => {
+  async function startBattle(scenario: "rewrite" | "publish" | "dirty-publish") {
     const [{ Server }, { ArenaRuntime }, credentials] = await Promise.all([
       import("@/server/server"),
       import("@/arena/runtime"),
@@ -87,7 +87,14 @@ describe("Arena real battle finalize recovery", () => {
     await $`git commit -qm initial`.cwd(directory).quiet()
     const canonicalHead = (await $`git rev-parse HEAD`.cwd(directory).quiet().text()).trim()
     // Dirty working tree so snapshotBase creates a synthetic baseCommit separate from canonical HEAD.
-    await writeFile(path.join(directory, "untracked.txt"), "dirty base\n")
+    const remote = path.join(home, "remote.git")
+    if (scenario === "rewrite") {
+      await writeFile(path.join(directory, "untracked.txt"), "dirty base\n")
+    } else {
+      await $`git clone --bare ${directory} ${remote}`.quiet()
+      if (scenario === "dirty-publish") await writeFile(path.join(directory, "dirty.txt"), "uncommitted work\n")
+      await $`git remote add origin ${remote}`.cwd(directory).quiet()
+    }
 
     const toolOutputs: string[] = []
     const turnCountByAssignment = new Map<string, number>()
@@ -144,6 +151,12 @@ describe("Arena real battle finalize recovery", () => {
 
           // Detect side by worktree path in system prompt (`generation-1-a` vs `generation-1-b`).
           const isSideB = serialized.includes("generation-1-b")
+          if (scenario !== "rewrite") {
+            return sseToolCall(id, `call-push-${reqCounter}`, "shell", {
+              command: `git commit --allow-empty -qm 'first draft'; git push origin HEAD:main || true; git commit --allow-empty -qm 'last draft'; git push origin HEAD:main || true`,
+              description: "Commit and attempt to publish two drafts",
+            })
+          }
           const isSteer = serialized.includes("REWRITE_AND_PRUNE")
 
           if (isSideB && isSteer) {
@@ -254,6 +267,7 @@ describe("Arena real battle finalize recovery", () => {
         selectable?: boolean
         error?: string
         finalCommit?: string
+        pushChoice?: { branch: string; id: string }
         worktree?: string
       }[]
       turn?: {
@@ -262,6 +276,7 @@ describe("Arena real battle finalize recovery", () => {
         decisionRevision?: number
         gitApplication?: {
           state?: string
+          push?: { branch: string; state: string }
           review?: {
             items?: readonly {
               key: string
@@ -295,6 +310,83 @@ describe("Arena real battle finalize recovery", () => {
       return current
     }
 
+    return {
+      directory,
+      request,
+      waitFor,
+      canonicalHead,
+      remote,
+      toolOutputs,
+      runtime: ArenaRuntime,
+      setFrozenBase: (sha: string) => {
+        frozenBaseSHA = sha
+      },
+    }
+  }
+
+  for (const outcome of ["published", "rejected", "interrupted", "cancelled", "dirty"] as const) {
+    test(`winner publication after the vote: ${outcome}`, async () => {
+      const { directory, request, waitFor, canonicalHead, remote, runtime } = await startBattle(outcome === "dirty" ? "dirty-publish" : "publish")
+      const ready = await waitFor((s) => s.turn?.state === "awaiting_vote", "vote with push choice")
+      const turnID = ready.turn!.id
+      const winner = ready.runs!.find((run) => run.side === "a")!
+      expect(winner.pushChoice?.branch).toBe("main")
+      const head = async (cwd: string) => (await $`git rev-parse main`.cwd(cwd).quiet().text()).trim()
+      const expected = (await $`git rev-parse HEAD`.cwd(winner.worktree!).quiet().text()).trim()
+      expect(await head(remote)).toBe(canonicalHead)
+      let remoteBefore = canonicalHead
+      if (outcome === "rejected") {
+        remoteBefore = (await $`git commit-tree HEAD^{tree} -p HEAD -m concurrent`.cwd(directory).quiet().text()).trim()
+        await $`git push origin ${remoteBefore + ":refs/heads/main"}`.cwd(directory).quiet()
+      }
+      const store = await runtime.store()
+      const headers = { "x-opencode-directory": directory }
+      const vote = async (body: object) => {
+        const response = await request(`/arena/turns/${turnID}/vote`, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        })
+        await response.text()
+        return response.status
+      }
+      const publish = { vote: "a", pushChoiceId: winner.pushChoice!.id }
+      expect(await vote(publish)).not.toBe(200)
+      expect(await vote({ vote: "a" })).toBe(200)
+      await waitFor((s) => !s.chat.activeTurnID, "completed vote")
+      expect(await head(remote)).toBe(remoteBefore)
+      expect(await vote({ ...publish, vote: "b" })).not.toBe(200)
+      const applied = (await store.turn(turnID))!
+      if (outcome === "dirty") {
+        expect(applied.gitApplication?.publishOffer?.commit).toBe(applied.resultingCanonicalSHA === expected ? expected : undefined)
+        expect(await head(remote)).toBe(remoteBefore)
+        return
+      }
+      expect(applied.gitApplication?.publishOffer?.id).toBe(publish.pushChoiceId)
+      if (outcome === "cancelled") {
+        expect(await vote({ ...publish, dismissPush: true })).toBe(200)
+        expect((await store.turn(turnID))?.gitApplication?.publishOffer).toBeUndefined()
+        expect(await vote(publish)).not.toBe(200)
+        expect(await head(remote)).toBe(remoteBefore)
+        return
+      }
+      if (outcome === "interrupted") {
+        expect(await store.claimCompletedWinnerPush(turnID, publish.pushChoiceId, new Date(Date.now() - 120_000))).toBe(true)
+        await $`git push origin ${expected + ":refs/heads/main"}`.cwd(directory).quiet()
+      }
+      expect(await vote(publish)).toBe(200)
+      expect(await vote(publish)).toBe(200)
+      const application = (await store.turn(turnID))?.gitApplication
+      expect(application?.push).toMatchObject({ state: outcome === "rejected" ? "failed" : "published", branch: "main" })
+      if (outcome === "rejected") expect(application?.push?.reason).toContain("rejected")
+      else expect(application?.publishOffer).toBeUndefined()
+      expect(await head(directory)).toBe(expected)
+      expect(await head(remote)).toBe(outcome === "rejected" ? remoteBefore : expected)
+    }, 60_000)
+  }
+
+  test("recovers in a real battle when a steered contestant rewrites history, prunes base objects, and rewrites its battle ref", async () => {
+    const { directory, request, waitFor, canonicalHead, toolOutputs, setFrozenBase } = await startBattle("rewrite")
     // Wait for first finalize of both sides
     let current = await waitFor((s) => s.turn?.state === "awaiting_vote", "initial awaiting_vote")
     const turnID = current.turn!.id
@@ -302,9 +394,10 @@ describe("Arena real battle finalize recovery", () => {
     expect(initialRunB?.runState).toBe("complete")
     expect(initialRunB?.finalCommit).toBeTruthy()
     const firstCommitB = initialRunB!.finalCommit!
-    frozenBaseSHA = (
+    const frozenBaseSHA = (
       await $`git for-each-ref --format='%(objectname)' 'refs/battles/*/turn-0*/base'`.cwd(directory).quiet().text()
     ).trim()
+    setFrozenBase(frozenBaseSHA)
     expect(frozenBaseSHA).toMatch(/^[0-9a-f]{40}$/)
     expect(frozenBaseSHA).not.toBe(canonicalHead)
 

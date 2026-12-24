@@ -1398,6 +1398,25 @@ export class Store {
     return this.turns.find({ chatID }).sort({ turnIndex: 1 }).toArray()
   }
 
+  async claimCompletedWinnerPush(turnID: string, choiceID: string, at: Date) {
+    const claimed = await this.turns.updateOne(
+      { _id: turnID, state: "complete", "gitApplication.publishOffer.id": choiceID,
+        $or: [{ pushClaimedAt: { $exists: false } }, { pushClaimedAt: { $lt: new Date(at.getTime() - 90_000) } }] },
+      { $set: { pushClaimedAt: at } },
+    )
+    return claimed.modifiedCount === 1
+  }
+
+  async finishWinnerPush(turnID: string, claim: Date, application: NonNullable<TurnDocument["gitApplication"]>) {
+    const turn = await this.turns.findOneAndUpdate(
+      { _id: turnID, pushClaimedAt: claim },
+      { $set: { gitApplication: application }, $unset: { pushClaimedAt: "" } },
+      { returnDocument: "after" },
+    )
+    if (!turn) throw new Error("Another publication is in progress.")
+    this.changed({ chatID: turn.chatID })
+  }
+
   async recordResolution(input: {
     readonly turnID: string
     readonly resolution: Resolution

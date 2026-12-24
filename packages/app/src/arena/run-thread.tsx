@@ -1,3 +1,4 @@
+import { BlockedPublishingNote } from "./blocked-publishing-note";
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -1100,6 +1101,7 @@ export const ArenaRunThread = memo(function ArenaRunThread({
       {sessions.unattached.map((session) => (
         <ArenaSubagent key={session.id} session={session} context={assistantPartsContext} />
       ))}
+      <BlockedPublishingNote actions={run.blockedPublishing} />
       {queuedSteers}
       {tasks.length > 0 ? <ArenaTaskProgressCard key={run.id} tasks={tasks} state="ended" /> : null}
       {/* The note reports the pick; anything the run recorded for its own reasons still shows

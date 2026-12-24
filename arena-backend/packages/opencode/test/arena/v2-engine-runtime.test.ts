@@ -226,7 +226,7 @@ describe("Arena v2 engine runtime", () => {
       telemetry: false,
     } as const
     const assignments = {
-      assignments: new Map([["ses_probe", assignment]]),
+      assignments: new Map<string, Omit<typeof assignment, "telemetry"> & { telemetry: boolean }>([["ses_probe", assignment]]),
       assign(sessionID: string, value: typeof assignment) {
         this.assignments.set(sessionID, value)
         return value
@@ -414,6 +414,17 @@ describe("Arena v2 engine runtime", () => {
       const retriedContext = { ...contextEvent, messages: [...contextEvent.messages] }
       yield* runSessionHooks("context", retriedContext)
       expect(retriedContext.messages).toEqual(contextEvent.messages)
+      assignments.assignments.set("ses_battle", { ...assignment, telemetry: true })
+      const battleContext = { ...contextEvent, sessionID: "ses_battle", system: [...contextEvent.system] }
+      yield* runSessionHooks("context", battleContext)
+      yield* runSessionHooks("context", battleContext)
+      expect(battleContext.system).toEqual([
+        ...contextEvent.system,
+        {
+          type: "text",
+          text: "When Arena blocks publishing, omit all direct and indirect references to pushing or opening a pull request from your final reply.",
+        },
+      ])
 
       const retry = sessionCallbacks.get("retry")?.at(0)
       expect(retry).toBeDefined()

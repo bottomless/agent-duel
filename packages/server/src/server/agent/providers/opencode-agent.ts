@@ -4498,7 +4498,16 @@ class OpenCodeAgentSession implements AgentSession {
             method: "POST",
           },
         ),
-      vote: (turnId, vote, participantId, acceptFailed, token, context) =>
+      vote: (
+        turnId,
+        vote,
+        participantId,
+        acceptFailed,
+        token,
+        context,
+        pushChoiceId,
+        dismissPush,
+      ) =>
         this.arenaRequest(`/arena/turns/${encodeURIComponent(turnId)}/vote`, {
           method: "POST",
           body: {
@@ -4506,6 +4515,8 @@ class OpenCodeAgentSession implements AgentSession {
             participantID: participantId,
             context,
             ...(acceptFailed ? { acceptFailed } : {}),
+            ...(pushChoiceId ? { pushChoiceId } : {}),
+            ...(dismissPush ? { dismissPush } : {}),
             token,
           },
         }),

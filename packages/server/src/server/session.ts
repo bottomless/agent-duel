@@ -6119,6 +6119,8 @@ export class Session {
             msg.acceptFailed,
             msg.token,
             msg.context,
+            msg.pushChoiceId,
+            msg.dismissPush,
           );
           this.syncArenaPreviewRoutes(result);
           this.emit({

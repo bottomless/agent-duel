@@ -1,3 +1,5 @@
+import type { BlockedPublishing } from "./blocked-publishing"
+import type { PushProposal, PushOutcome, PublishOffer } from "./winner-push"
 import type { ContestantPrompt } from "./attachments"
 import type { FollowUpTarget, TurnBattleLimit } from "./spending-limit"
 import type {
@@ -526,9 +528,13 @@ export type TurnDocument = {
    * metrics stay for research.
    */
   rewoundAt?: Date
+  pushClaimedAt?: Date
   /** Saved with the pending apply. The chat and the checkout can both change before recovery. */
   applyCheckout?: PartialApply
   gitApplication?: {
+    readonly blockedPublishing?: BlockedPublishing
+    readonly publishOffer?: PublishOffer
+    readonly push?: PushOutcome
     readonly state: "pending" | "applied" | "blocked" | "failed" | "conflicted" | "manual" | "review" | "discarded"
     readonly reason?: string
     readonly resultCommit?: string
@@ -683,6 +689,8 @@ export type RunDocument = {
   questionOutcomes: ReadonlyArray<Readonly<Record<string, unknown>>>
   toolCount: number
   testCommands: string[]
+  blockedPublishing?: BlockedPublishing | null
+  pushProposal?: PushProposal | null
   rawHead?: string
   finalBranch?: string
   branchChanged?: boolean

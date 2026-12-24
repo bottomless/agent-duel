@@ -1938,6 +1938,8 @@ export class Turn extends HeyApiClient {
         early: boolean
       }
       acceptFailed?: boolean
+      pushChoiceId?: string
+      dismissPush?: boolean
       token?: string
     },
     options?: Options<never, ThrowOnError>,
@@ -1954,6 +1956,8 @@ export class Turn extends HeyApiClient {
             { in: "body", key: "participantID" },
             { in: "body", key: "context" },
             { in: "body", key: "acceptFailed" },
+            { in: "body", key: "pushChoiceId" },
+            { in: "body", key: "dismissPush" },
             { in: "body", key: "token" },
           ],
         },

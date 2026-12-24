@@ -1,0 +1,19 @@
+# Git for Windows' bin/bash.exe puts its Git ahead of the inherited PATH.
+# Run the user's noninteractive startup file before restoring Arena's launcher.
+if [[ -n ${ARENA_USER_BASH_ENV:-} && -f $ARENA_USER_BASH_ENV ]]; then
+  source "$ARENA_USER_BASH_ENV"
+fi
+arena_git_bin=$(cd -P -- "${BASH_SOURCE[0]%/*}" && pwd)
+case "$PATH" in
+  "$arena_git_bin":*) ;;
+  *) export PATH="$arena_git_bin:$PATH" ;;
+esac
+# Common Git Bash reads can call Git directly. Keep other invocations on the
+# launcher so global options before push are handled the same as in a native shell.
+git() {
+  case "$1" in
+    status|log|diff|show|rev-parse|ls-files) "$ARENA_REAL_GIT" "$@" ;;
+    *) command git "$@" ;;
+  esac
+}
+unset arena_git_bin

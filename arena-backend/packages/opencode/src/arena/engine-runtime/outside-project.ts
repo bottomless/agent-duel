@@ -671,6 +671,7 @@ export async function shellPaths(
   cwd: string,
   access: "all" | "read" | "write" = "all",
   dialect?: ShellScan.Dialect,
+  inspectCommand?: (words: readonly string[]) => void,
 ) {
   const battle = access !== "all"
   const paths = new Set<string>(access === "write" ? [] : [cwd + "/"])
@@ -774,6 +775,7 @@ export async function shellPaths(
           add(target, base, false, operator === "<" || operator === "<&" ? "read" : "write")
           if (operator === "<>") add(target, base, false, "read")
         }
+      inspectCommand?.(executableWords(command.words))
       const words = [path.basename(command.words[0] ?? ""), ...command.words.slice(1)]
       if (CWD.has(words[0])) bases = [...new Set([...bases, ...(changeDirectory(words, bases) ?? [])])]
       else {
@@ -880,7 +882,9 @@ export async function shellPaths(
       const args = node.childrenForFieldName("argument").filter((child): child is Node => child !== null)
       const names = nameNode ? read(nameNode) : []
       const name = path.basename(names[0] ?? "")
-      const words = [name, ...args.flatMap(read)]
+      const operands = args.flatMap(read)
+      inspectCommand?.(executableWords([names[0] ?? "", ...operands]))
+      const words = [name, ...operands]
       let flow = unchanged
       if (CWD.has(name)) {
         const bases = changeDirectory(words, initial)

@@ -172,7 +172,23 @@ export const ReviewAnswer = Schema.Struct({
   choice: Schema.Literals([...BranchAction, "take", "stay", "move"]),
 })
 
+const BlockedPublishing = Schema.Literals(["push", "pull_request", "both"])
+
 const GitApplication = Schema.Struct({
+  blockedPublishing: Schema.optional(BlockedPublishing),
+  publishOffer: Schema.optional(Schema.Struct({
+    id: Schema.String, commit: Schema.String, branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)),
+    pullRequest: Schema.optional(Schema.Struct({head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean), title: Schema.optional(Schema.String), body: Schema.optional(Schema.String)})),
+  })),
+  push: Schema.optional(
+    Schema.Struct({
+      branch: Schema.String,
+      branches: Schema.optional(Schema.Array(Schema.String)),
+      state: Schema.Literals(["published", "failed", "unknown"]),
+      reason: Schema.optional(Schema.String),
+      pullRequestUrl: Schema.optional(Schema.String),
+    }),
+  ),
   // `review` is the one state that reports work not yet done: the promotion stopped before
   // writing anything, and `review.items` are the questions it needs answered first.
   state: Schema.Literals(["pending", "applied", "blocked", "failed", "conflicted", "manual", "review", "discarded"]),
@@ -299,6 +315,10 @@ const PublicRun = Schema.Struct({
   promptMessageID: Schema.optional(Schema.String),
   diff: Schema.optional(DiffSummary),
   finalCommit: Schema.optional(Schema.String),
+  blockedPublishing: Schema.optional(BlockedPublishing),
+  pushChoice: Schema.optional(
+    Schema.Struct({ actions: Schema.optional(Schema.Array(Schema.Struct({ args: Schema.Array(Schema.String), branches: Schema.Array(Schema.String) }))), branch: Schema.String, branches: Schema.optional(Schema.Array(Schema.String)), id: Schema.String, pullRequest: Schema.optional(Schema.Struct({ head: Schema.String, base: Schema.optional(Schema.String), draft: Schema.optional(Schema.Boolean) })) }),
+  ),
   finalTree: Schema.optional(Schema.String),
   permanentRef: Schema.optional(Schema.String),
   selectable: Schema.Boolean,
