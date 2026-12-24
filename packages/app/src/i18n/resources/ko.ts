@@ -116,6 +116,8 @@ export const ko: TranslationResources = {
     termsManualSend:
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도하고 약관에 동의한 후 메시지를 보내 주세요.",
     gitCorruption: "손상된 Git 저장소",
+    gitTransferFailed:
+      "Git이 전송된 데이터를 확인하지 못했습니다. 다시 시도하세요. 문제가 계속되면 프로젝트에서 git fsck를 실행하세요.",
     gitCorruptionDuringSetup:
       "배틀을 준비하는 동안 Git이 손상된 데이터를 발견했습니다. 변경 사항을 백업하고 git fsck로 저장소를 확인한 후 다시 시도하세요.",
     diskFullDuringSetup:

@@ -2412,10 +2412,15 @@ that the turn already ran sends no switch.
 `arena/domain.ts` holds the legal-transition table and `requireTransition` for compare-and-set
 call sites. Read it before adding a state.
 
-A damaged Git object can belong to a contestant's private copy. The engine remembers the object ID
-for this checkout until restart and checks it in the checkout before drawing another pair. A readable
-or absent object lets setup build a fresh copy. A damaged object blocks the draw until repaired.
-If the check times out, retrying checks again. Arena never repairs the user's repository.
+A damaged Git object can belong to a contestant’s private copy. Before drawing another pair, Arena
+checks the affected objects in the project itself. A collision report requires checking the contents
+against the object ID because Git can still read the wrong data. If Git reports corruption without
+an ID, Arena falls back to a time-limited, read-only `git fsck`. A failed transfer alone does not
+establish corruption. The engine remembers suspect objects until a successful check or restart.
+
+Damage to the current commit or its tree can surface even earlier, when Arena checks the checkout.
+The chat stays blocked until a successful inspection. Moving a folder back only helps when the
+checkout really is missing. Arena never repairs the user’s repository.
 
 Failure has first-class states — `creation_failed`, `finalization_failed`, `application_failed`,
 `canonicalization_failed`. The last two come after the decision and transition back into the step

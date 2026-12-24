@@ -452,11 +452,18 @@ export class ArenaSideClosingError extends Error {
 
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
 
+function checkoutError(reason: string | undefined) {
+  return reason === ArenaGitCorruption.checkoutMessage
+    ? new ArenaGitCorruption.DamagedRepositoryError()
+    : new Error(reason ?? canonicalUnavailableReason)
+}
+
 const LOW_DISK_CODE = "arena_low_disk_space"
 
 function setupFailureReason(detail: string | undefined) {
   if (ArenaDiskSpace.isDiskFull(detail)) return LOW_DISK_CODE
   if (ArenaGitCorruption.isCorruption(detail)) return ArenaGitCorruption.code
+  if (ArenaGitCorruption.isTransferFailure(detail)) return ArenaGitCorruption.transferCode
   return "Arena battle failed before resolution"
 }
 
@@ -3344,8 +3351,11 @@ export const layer: Layer.Layer<
       chat: ChatDocument,
       detail: string,
     ) {
-      if (chat.status === "blocked" && chat.blockedReason === canonicalUnavailableReason) return chat
-      yield* Effect.logWarning("Arena trunk worktree is unavailable", {
+      const damaged = ArenaGitCorruption.isCorruption(detail)
+      const blockedReason = damaged ? ArenaGitCorruption.checkoutMessage : canonicalUnavailableReason
+      if (damaged) gitCorruption.remember(chat.repository.root, detail)
+      if (chat.status === "blocked" && chat.blockedReason === blockedReason) return chat
+      yield* Effect.logWarning("Arena could not inspect the trunk worktree", {
         chatID: chat._id,
         detail,
       })
@@ -3360,7 +3370,7 @@ export const layer: Layer.Layer<
           {
             $set: {
               status: "blocked",
-              blockedReason: canonicalUnavailableReason,
+              blockedReason,
               updatedAt: new Date(),
             },
           },
@@ -8234,7 +8244,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error("Arena checkout is currently being evicted"))
       }
       if (available.status === "blocked") {
-        return yield* Effect.fail(new Error(available.blockedReason ?? canonicalUnavailableReason))
+        return yield* Effect.fail(checkoutError(available.blockedReason))
       }
       if (available.status !== "ready" || available.activeTurnID) {
         return yield* Effect.fail(new Error("Arena chat already has an active battle"))
@@ -8325,9 +8335,8 @@ export const layer: Layer.Layer<
           return yield* Effect.fail(new Error(trunkConflictReason(raced)))
         }
         const detail = Cause.pretty(baseExit.cause)
-        gitCorruption.remember(chat.repository.root, detail)
         const blocked = yield* blockCanonicalCheckout(store, chat, detail)
-        return yield* Effect.fail(new Error(blocked.blockedReason ?? canonicalUnavailableReason))
+        return yield* Effect.fail(checkoutError(blocked.blockedReason))
       }
       const base = baseExit.value
       const freezeMs = Date.now() - freezeStartedAt
@@ -11808,7 +11817,9 @@ export const layer: Layer.Layer<
             ? "The disk filled up while preparing the battle. Free some space and try again."
             : reason === ArenaGitCorruption.code
               ? ArenaGitCorruption.message
-              : "Arena battle could not start",
+              : reason === ArenaGitCorruption.transferCode
+                ? ArenaGitCorruption.transferMessage
+                : "Arena battle could not start",
         )
       }
       yield* promise(() => store.transitionTurn(turn._id, "discarding"))

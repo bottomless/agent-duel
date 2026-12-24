@@ -90,3 +90,24 @@ describe("a side chosen at a Stop before it did anything", () => {
     expect(view.queryByTestId("arena-battle-result-turn-1")).toBeNull();
   });
 });
+
+function failedStart(reason: string): ArenaHistoryItem {
+  return { ...discarded, identities: undefined, resolution: { kind: "aborted", reason } };
+}
+
+describe("Git errors before a battle starts", () => {
+  it.each([
+    ["arena_git_corruption", "Git found damaged data"],
+    ["arena_git_transfer_failed", "Git could not verify the transferred data"],
+  ])("explains %s on the failed battle card", (reason, explanation) => {
+    const item = failedStart(reason);
+    const view = render(
+      <ArenaBattleSummary serverId="s" workspaceId="w" agentId="agent" item={item} />,
+      { wrapper: TestQueryProvider },
+    );
+    const card = view.getByTestId("arena-summary-turn-1");
+    expect(card.textContent).toContain(explanation);
+    expect(card.textContent).toContain("git fsck");
+    expect(card.textContent).not.toContain("Restore it");
+  });
+});

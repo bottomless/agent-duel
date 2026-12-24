@@ -751,6 +751,7 @@ function ShownBattleReview({
 function failedStartDetail(item: ArenaHistoryItem) {
   const reason = item.resolution?.kind === "aborted" ? item.resolution.reason : undefined;
   if (reason === "arena_git_corruption") return "arena.gitCorruptionDuringSetup";
+  if (reason === "arena_git_transfer_failed") return "arena.gitTransferFailed";
   if (reason === "arena_low_disk_space") return "arena.diskFullDuringSetup";
   return "arena.neitherRan";
 }

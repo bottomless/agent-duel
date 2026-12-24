@@ -1130,7 +1130,7 @@ export function ArenaBattleView({
             <View style={styles.rootSection}>
               <Alert
                 variant="warning"
-                title={t("arena.trunkUnavailable")}
+                title={t("arena.battlesPaused")}
                 description={snapshot.chat.blockedReason}
                 testID="arena-environment-problem"
               />

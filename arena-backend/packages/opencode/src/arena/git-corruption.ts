@@ -1,7 +1,13 @@
 import { Duration, Effect } from "effect"
 import type { Git } from "@/git"
+import { ObjectMismatchError, ObjectReader, repositoryEnvironment } from "./research-snapshot/git-objects"
 
 export const code = "arena_git_corruption"
+export const transferCode = "arena_git_transfer_failed"
+export const transferMessage =
+  "Git could not verify the transferred data. Try again. If this keeps happening, run git fsck in the project."
+export const checkoutMessage =
+  "Git found damaged data in this project. Back up your changes, run git fsck and repair the repository before retrying."
 export const message =
   "Git found damaged data while preparing the battle. Back up your changes and check the repository with git fsck before retrying."
 
@@ -10,22 +16,29 @@ function allocationFailed(detail: string) {
   return /out of memory|malloc failed/i.test(detail)
 }
 
+// index-pack can also fail on an interrupted transfer. A more specific error takes precedence.
+export function isTransferFailure(detail: string | undefined) {
+  return !!detail && !allocationFailed(detail) && detail.includes("invalid index-pack output")
+}
+
 export function isCorruption(detail: string | undefined) {
   if (!detail || allocationFailed(detail)) return false
   return (
     !!corruptObject(detail) ||
-    /inflate: data stream error|error: corrupt loose object|fatal: SHA1 COLLISION FOUND/.test(detail)
+    /inflate: data stream error|error: corrupt loose object|SHA1 COLLISION FOUND/.test(detail)
   )
 }
 
-export function corruptObject(detail: string | undefined) {
+export function corruptObject(detail: string | undefined, inflate = detail?.includes("inflate: data stream error")) {
   if (!detail || allocationFailed(detail)) return
+  const collision = /SHA1 COLLISION FOUND WITH ([0-9a-f]{40}|[0-9a-f]{64})\b/.exec(detail)
+  if (collision) return collision[1]
   const named = /fatal: (?:packed|loose) object ([0-9a-f]{40}|[0-9a-f]{64})(?: \(.*\))? is corrupt/.exec(detail)
   if (named) return named[1]
   const loose = /error: corrupt loose object '([0-9a-f]{40}|[0-9a-f]{64})'/.exec(detail)
   if (loose) return loose[1]
   // index-pack reports this pair when it cannot compare an incoming result with a local blob.
-  if (detail.includes("inflate: data stream error")) {
+  if (inflate) {
     const existing = /fatal: cannot read existing object info ([0-9a-f]{40}|[0-9a-f]{64})\b/.exec(detail)
     if (existing) return existing[1]
   }
@@ -54,12 +67,10 @@ function absent(lines: string[], oid: string) {
   return missing
 }
 
-class DamagedRepositoryError extends Error {
+export class DamagedRepositoryError extends Error {
   readonly code = code
   constructor() {
-    super(
-      "Git still cannot read a damaged object in this project. Back up your local changes, run git fsck and repair the repository before retrying.",
-    )
+    super(checkoutMessage)
   }
 }
 
@@ -70,29 +81,85 @@ class CheckFailedError extends Error {
   }
 }
 
+// Prevent lazy fetches even on Git versions that ignore GIT_NO_LAZY_FETCH.
+const localOnly = { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" }
+
+// A readable object can still have the wrong contents. Reuse the streaming verifier so even a
+// large blob is checked without buffering it. Interrupting the check also closes the Git process.
+function verifyIdentity(root: string, oid: string) {
+  return Effect.acquireUseRelease(
+    Effect.try({
+      try: () => new ObjectReader({ root }, repositoryEnvironment(localOnly)),
+      catch: () => new CheckFailedError(),
+    }),
+    (reader) =>
+      Effect.tryPromise({
+        try: async () => {
+          const { type } = await reader.info(oid)
+          await reader.contents(oid, type, () => {})
+        },
+        catch: (error) =>
+          error instanceof ObjectMismatchError ? new DamagedRepositoryError() : new CheckFailedError(),
+      }),
+    (reader) => Effect.promise(() => reader.close()),
+  )
+}
+
+// Only diagnostics without an object ID need the more expensive repository-wide check.
+function checkRepository(git: Git.Interface, root: string) {
+  return Effect.gen(function* () {
+    const result = yield* git.run(["--no-replace-objects", "fsck", "--no-progress", "--no-dangling", "--no-reflogs"], {
+      cwd: root,
+      env: localOnly,
+      maxOutputBytes: 4096,
+    })
+    if (result.exitCode === 0) return
+    const detail = result.stderr.toString("utf8")
+    if (isCorruption(detail) || /hash-path mismatch|hash mismatch|corrupt or missing/.test(detail)) {
+      return yield* Effect.fail(new DamagedRepositoryError())
+    }
+    return yield* Effect.fail(new CheckFailedError())
+  })
+}
+
+type Suspects = { scan: boolean; objects: Map<string, "read" | "verify"> }
+
 /** Contestants have private copies. Only a failed read in the checkout itself may block a new draw. */
 export class Guard {
-  private readonly suspects = new Map<string, Set<string>>()
+  private readonly suspects = new Map<string, Suspects>()
 
   remember(root: string, detail: string | undefined) {
-    const oid = corruptObject(detail)
-    if (!oid) return
-    const objects = this.suspects.get(root) ?? new Set<string>()
-    objects.add(oid)
-    this.suspects.set(root, objects)
+    if (!detail || !isCorruption(detail)) return
+    const pending = this.suspects.get(root) ?? { scan: false, objects: new Map<string, "read" | "verify">() }
+    // Several Git processes can fail together. A private-only failure must not hide the checkout's.
+    const inflate = detail.includes("inflate: data stream error")
+    let named = false
+    for (const line of detail.split(/\r?\n/)) {
+      const oid = corruptObject(line, inflate)
+      if (!oid) continue
+      named = true
+      if (line.includes("SHA1 COLLISION FOUND")) pending.objects.set(oid, "verify")
+      else if (!pending.objects.has(oid)) pending.objects.set(oid, "read")
+    }
+    if (!named) pending.scan = true
+    this.suspects.set(root, pending)
   }
 
   check(git: Git.Interface, root: string, timeoutMs = 45_000) {
-    const objects = this.suspects.get(root)
-    if (!objects) return Effect.void
+    const pending = this.suspects.get(root)
+    if (!pending) return Effect.void
     const suspects = this.suspects
     return Effect.gen(function* () {
-      for (const oid of objects) {
+      if (pending.scan) {
+        yield* checkRepository(git, root)
+        pending.scan = false
+      }
+      const { objects } = pending
+      for (const [oid, mode] of objects) {
         // Existence and size checks can pass on a broken stream. Drain the body without keeping it.
         const result = yield* git.run(["--no-replace-objects", "cat-file", "-p", oid], {
           cwd: root,
-          // Older supported Git versions can ignore GIT_NO_LAZY_FETCH. Deny remote transports too.
-          env: { LC_ALL: "C", GIT_NO_LAZY_FETCH: "1", GIT_ALLOW_PROTOCOL: "" },
+          env: localOnly,
           maxOutputBytes: 4096,
         })
         const detail = result.stderr.toString("utf8").trim()
@@ -105,9 +172,10 @@ export class Guard {
         if (result.exitCode !== 0 && !absent(lines, oid)) {
           return yield* Effect.fail(new CheckFailedError())
         }
-        objects.delete(oid)
+        if (result.exitCode === 0 && mode === "verify") yield* verifyIdentity(root, oid)
+        if (objects.get(oid) === mode) objects.delete(oid)
       }
-      if (suspects.get(root) === objects) suspects.delete(root)
+      if (!pending.scan && !objects.size && suspects.get(root) === pending) suspects.delete(root)
     }).pipe(
       Effect.timeoutOrElse({
         duration: Duration.millis(timeoutMs),

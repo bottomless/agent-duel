@@ -299,6 +299,9 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   if (message?.startsWith(RESULT_NOT_SAVED_MESSAGE) && message.includes("Git timed out while ")) {
     return "Git timed out before this side’s changes could be saved."
   }
+  if (message?.startsWith(RESULT_NOT_SAVED_MESSAGE) && ArenaGitCorruption.isTransferFailure(message)) {
+    return ArenaGitCorruption.transferMessage
+  }
   if (run.runState === "interrupted") return INTERRUPTED_RUN_MESSAGE
   if (!message) return undefined
   // This refusal can distinguish providers while the vote is still blind.

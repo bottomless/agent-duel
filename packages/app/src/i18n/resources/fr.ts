@@ -122,6 +122,8 @@ export const fr: TranslationResources = {
     termsManualSend:
       "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez, acceptez-les, puis envoyez votre message.",
     gitCorruption: "Dépôt Git endommagé",
+    gitTransferFailed:
+      "Git n’a pas pu vérifier les données transférées. Réessayez. Si le problème persiste, exécutez git fsck dans le projet.",
     gitCorruptionDuringSetup:
       "Git a détecté des données endommagées pendant la préparation de la bataille. Sauvegardez vos modifications et vérifiez le dépôt avec git fsck avant de réessayer.",
     diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",

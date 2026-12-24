@@ -24,6 +24,10 @@ test("a failed allocation or a generic Git error is not evidence of a damaged ob
     sha256,
   )
   expect(ArenaGitCorruption.isCorruption("fatal: fetch-pack: invalid index-pack output")).toBe(false)
+  expect(ArenaGitCorruption.isTransferFailure("fatal: fetch-pack: invalid index-pack output")).toBe(true)
+  expect(
+    ArenaGitCorruption.isTransferFailure("error: malloc failed\nfatal: fetch-pack: invalid index-pack output"),
+  ).toBe(false)
   expect(ArenaGitCorruption.isCorruption("fatal: SHA1 COLLISION FOUND WITH object")).toBe(true)
   expect(ArenaGitCorruption.isCorruption(`error: malloc failed\n${pack}`)).toBe(false)
 })
@@ -32,9 +36,10 @@ test("an error confined to the contestant copy does not block or keep probing th
   await using repo = await tmpdir({ git: true })
   const head = (await $`git rev-parse HEAD`.cwd(repo.path).quiet()).text().trim()
   const guard = new ArenaGitCorruption.Guard()
-  for (const oid of [head, "a".repeat(40)]) {
-    guard.remember(repo.path, `fatal: loose object ${oid} (stored in private-copy) is corrupt`)
-  }
+  guard.remember(
+    repo.path,
+    `fatal: loose object ${head} (stored in private-copy) is corrupt\nfatal: SHA1 COLLISION FOUND WITH ${"a".repeat(40)} !`,
+  )
   const reads: string[] = []
   await Effect.runPromise(
     Effect.gen(function* () {
@@ -129,4 +134,49 @@ test("a missing object and an alternate warning in a partial clone do not block 
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
   expect(await readdir(path.join(objects, "pack"))).toEqual(packs)
+})
+
+test.each(["with ID", "without ID"])(
+  "a standalone collision diagnostic %s checks integrity before retry",
+  async (kind) => {
+    await using repo = await tmpdir({ git: true })
+    const oid = (await $`echo correct | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+    const other = (await $`echo altered | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+    const file = (id: string) => path.join(repo.path, ".git/objects", id.slice(0, 2), id.slice(2))
+    const bytes = await readFile(file(oid))
+    await chmod(file(oid), 0o600)
+    await writeFile(file(oid), await readFile(file(other)))
+    // The object can still be decompressed, so a plain read misses this damage.
+    expect((await $`git cat-file -p ${oid}`.cwd(repo.path).quiet()).text().trim()).toBe("altered")
+    const guard = new ArenaGitCorruption.Guard()
+    guard.remember(
+      repo.path,
+      kind === "with ID" ? `fatal: SHA1 COLLISION FOUND WITH ${oid} !` : "fatal: SHA1 COLLISION FOUND",
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const git = yield* Git.Service
+        for (let i = 0; i < 2; i++) {
+          expect((yield* Effect.flip(guard.check(git, repo.path))).code).toBe("arena_git_corruption")
+        }
+        yield* Effect.promise(() => writeFile(file(oid), bytes))
+        yield* guard.check(git, repo.path)
+      }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+    )
+  },
+)
+
+test("a private-only diagnostic without an ID clears on a clean checkout check", async () => {
+  await using repo = await tmpdir({ git: true })
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      const stalled = { ...git, run: () => Effect.never }
+      expect((yield* Effect.flip(guard.check(stalled, repo.path, 25))).code).toBe("arena_git_check_failed")
+      yield* guard.check(git, repo.path)
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
 })

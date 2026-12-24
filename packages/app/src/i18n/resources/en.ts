@@ -111,6 +111,8 @@ export const en = {
     termsManualSend:
       "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
     gitCorruption: "Damaged Git repository",
+    gitTransferFailed:
+      "Git could not verify the transferred data. Try again. If this keeps happening, run git fsck in the project.",
     gitCorruptionDuringSetup:
       "Git found damaged data while preparing the battle. Back up your changes and check the repository with git fsck before retrying.",
     diskFullDuringSetup:

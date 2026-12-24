@@ -3,7 +3,8 @@ import { afterEach, expect, test } from "bun:test"
 import { chmod, readFile, readdir, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { hostRepoPath } from "@/worktree"
-import { arenaRequest, waitForTurn } from "./harness"
+import { gitFailureCases } from "./git-failure-cases"
+import { arenaRequest, waitForTurn, json, type PublicSnapshot } from "./harness"
 import { cleanup, headers, setup, start } from "./storage-harness"
 
 afterEach(cleanup)
@@ -64,40 +65,50 @@ test.each(["loose", "packed"])(
   180_000,
 )
 
-test("corruption first encountered importing a result blocks the next draw", async () => {
-  const { root, store, router, chatID } = await setup()
-  try {
-    // The stub writes "work" in each contestant. Force index-pack to compare the incoming
-    // blob with an existing, damaged copy in the checkout during the result fetch.
-    await $`git config fetch.unpackLimit 1`.cwd(root).quiet()
-    const oid = (await $`echo work | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
-    const { file } = await objectLocation(root, oid, false)
-    const bytes = await readFile(file)
-    const transition = store.transitionTurn.bind(store)
-    store.transitionTurn = async (id, state, at) => {
-      if (state === "worktrees_ready") {
-        const damaged = Buffer.from(bytes)
-        damaged[damaged.length - 1] ^= 1
-        await chmod(file, 0o600)
-        await writeFile(file, damaged)
+test.each(["checksum", "wrong contents"])(
+  "corruption first encountered importing a result blocks the next draw (%s)",
+  async (damage) => {
+    const { root, store, router, chatID } = await setup()
+    try {
+      // The stub writes "work" in each contestant. Force index-pack to compare the incoming
+      // blob with an existing, damaged copy in the checkout during the result fetch.
+      await $`git config fetch.unpackLimit 1`.cwd(root).quiet()
+      const oid = (await $`echo work | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
+      const { file } = await objectLocation(root, oid, false)
+      const bytes = await readFile(file)
+      const damaged = Buffer.from(bytes)
+      damaged[damaged.length - 1] ^= 1
+      const other = (await $`echo fake | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
+      const replacement = await readFile((await objectLocation(root, other, false)).file)
+      const transition = store.transitionTurn.bind(store)
+      store.transitionTurn = async (id, state, at) => {
+        if (state === "worktrees_ready") {
+          await writeFile(file + ".fixture", damage === "checksum" ? damaged : replacement)
+          await rename(file + ".fixture", file)
+        }
+        return transition(id, state, at)
       }
-      return transition(id, state, at)
+      const turnID = await start(store, root, chatID)
+      await waitForTurn(store, turnID, "awaiting_stop_resolution")
+      const runs = await store.runsForTurn(turnID)
+      expect(runs.map((run) => run.error)).toEqual([expect.stringContaining(oid), expect.stringContaining(oid)])
+      if (damage === "wrong contents") expect(runs[0]?.error).toContain("SHA1 COLLISION FOUND WITH")
+      const discard = await arenaRequest(`/arena/turns/${turnID}/stop-resolution`, {
+        method: "POST",
+        headers: headers(root),
+        body: JSON.stringify({ revision: 0, resolution: "discard" }),
+      })
+      expect(discard.ok).toBe(true)
+      const count = (await store.chat(chatID))?.turnCount
+      await expectBlocked(root, chatID)
+      await expectBlocked(root, chatID)
+      expect((await store.chat(chatID))?.turnCount).toBe(count)
+    } finally {
+      router.restore()
     }
-    const turnID = await start(store, root, chatID)
-    await waitForTurn(store, turnID, "awaiting_stop_resolution")
-    const runs = await store.runsForTurn(turnID)
-    expect(runs.map((run) => run.error)).toEqual([expect.stringContaining(oid), expect.stringContaining(oid)])
-    const discard = await arenaRequest(`/arena/turns/${turnID}/stop-resolution`, {
-      method: "POST",
-      headers: headers(root),
-      body: JSON.stringify({ revision: 0, resolution: "discard" }),
-    })
-    expect(discard.ok).toBe(true)
-    await expectBlocked(root, chatID)
-  } finally {
-    router.restore()
-  }
-}, 180_000)
+  },
+  180_000,
+)
 
 test.each(["checkout", "private"])(
   "a late setup failure handles damage to the %s copy",
@@ -141,6 +152,64 @@ test.each(["checkout", "private"])(
       await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
         () => undefined,
       )
+    }
+  },
+  180_000,
+)
+
+test.each(["HEAD", "HEAD^{tree}"])(
+  "damaged %s reports corruption before a draw and recovers after repair",
+  async (revision) => {
+    const { root, store, router, chatID, sessionID } = await setup()
+    const snapshot = async () =>
+      (await json<PublicSnapshot>(await arenaRequest(`/arena/sessions/${sessionID}`, { headers: headers(root) }))).chat
+    try {
+      const oid = (await $`git rev-parse ${revision}`.cwd(root).quiet()).text().trim()
+      const { file } = await objectLocation(root, oid, false)
+      const bytes = await readFile(file)
+      await chmod(file, 0o600)
+      await writeFile(file, bytes.subarray(0, bytes.length / 2))
+      const blocked = await snapshot()
+      expect(blocked.status).toBe("blocked")
+      expect(blocked.blockedReason).toContain("git fsck")
+      expect(blocked.blockedReason).not.toContain("location")
+      expect(blocked.blockedReason).not.toContain(oid)
+      await expectBlocked(root, chatID)
+      expect(await store.turnsForChat(chatID)).toEqual([])
+      await writeFile(file, bytes)
+      expect((await snapshot()).status).toBe("ready")
+      await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+    } finally {
+      router.restore()
+      await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
+        () => undefined,
+      )
+    }
+  },
+  180_000,
+)
+
+test.each(gitFailureCases)(
+  "reports a setup failure for $detail",
+  async ({ detail, code }) => {
+    const { root, store, router, chatID } = await setup()
+    try {
+      const transition = store.transitionTurn.bind(store)
+      store.transitionTurn = async (id, state, at) => {
+        if (state === "worktrees_ready") throw new Error(detail)
+        return transition(id, state, at)
+      }
+      const id = await start(store, root, chatID)
+      const failed = await waitForTurn(store, id, "discarded")
+      expect(failed.resolution).toMatchObject({ kind: "aborted", reason: code })
+      const runs = await store.runsForTurn(id)
+      expect(runs).toHaveLength(2)
+      for (const run of runs) {
+        expect(run.error).toContain("git fsck")
+        expect(run.error).not.toContain(detail)
+      }
+    } finally {
+      router.restore()
     }
   },
   180_000,

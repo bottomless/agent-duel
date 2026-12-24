@@ -159,6 +159,12 @@ export function parseTree(body: Buffer, format: ObjectFormat): RawTreeEntry[] {
   return entries
 }
 
+export class ObjectMismatchError extends Error {
+  constructor(oid: string) {
+    super(`Git object ${oid} does not match its ID`)
+  }
+}
+
 export class MissingObjectError extends Error {
   constructor(readonly oid: string) {
     super(`Git object ${oid} is missing`)
@@ -264,7 +270,7 @@ export class ObjectReader {
     }
     while (this.buffered < 1) await this.more()
     this.take(1)
-    if (hash.digest("hex") !== oid) throw new Error(`Git object ${oid} does not match its ID`)
+    if (hash.digest("hex") !== oid) throw new ObjectMismatchError(oid)
   }
 
   /** Streams an object's bytes to `sink` and verifies them against the object ID. */

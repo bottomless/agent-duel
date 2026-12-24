@@ -116,6 +116,8 @@ export const ja: TranslationResources = {
     termsManualSend:
       "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。規約に同意してからメッセージを送信してください。",
     gitCorruption: "Git リポジトリの破損",
+    gitTransferFailed:
+      "Git が転送されたデータを検証できませんでした。もう一度お試しください。問題が続く場合は、プロジェクトで git fsck を実行してください。",
     gitCorruptionDuringSetup:
       "バトルの準備中に Git がデータの破損を検出しました。変更をバックアップし、git fsck でリポジトリを確認してから再試行してください。",
     diskFullDuringSetup:
