@@ -418,6 +418,9 @@ export class OperationError extends Error {
   }
 }
 
+/** Git failed without naming a reason, as when something ends it. It refused nothing, so another try can work. */
+class UnexplainedGitError extends OperationError {}
+
 /**
  * The promotion stopped before it touched the checkout because a developer edit would not have
  * survived the merge. `paths` names the files; the message tells the developer what to do.
@@ -527,6 +530,18 @@ function output(result: Git.Result) {
   return result.text().trim()
 }
 
+// The line Git names its reason on. Git ended by another program leaves none, only what it had printed so far.
+const GIT_REASON = /^(?:error|fatal): /m
+
+function gitFailure(operation: string, args: readonly string[], result: Git.Result) {
+  const printed = result.stderr.toString("utf8").trim() || output(result)
+  if (GIT_REASON.test(printed)) return new OperationError(operation, printed)
+  // Options such as `--literal-pathspecs` can come before the command.
+  const command = args.find((arg) => /^[a-z][a-z-]*$/.test(arg))
+  const end = result.unfinished ? "did not finish" : `failed with exit code ${result.exitCode}`
+  return new UnexplainedGitError(operation, `${printed}\ngit ${command} ${end} (${operation})`.trim())
+}
+
 const run = Effect.fn("ArenaGit.run")(function* (
   git: Git.Interface,
   cwd: string,
@@ -536,8 +551,7 @@ const run = Effect.fn("ArenaGit.run")(function* (
 ) {
   const result = yield* git.run(args, { cwd, ...options })
   if (result.exitCode === 0) return result
-  const detail = result.stderr.toString("utf8").trim() || output(result) || `git ${args[0]} failed`
-  return yield* Effect.fail(new OperationError(operation, detail))
+  return yield* Effect.fail(gitFailure(operation, args, result))
 })
 
 const read = Effect.fn("ArenaGit.read")(function* (
@@ -3231,6 +3245,9 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
     env,
     stdin: Stream.make(new TextEncoder().encode(`${originals.join("\0")}\0`)),
   })
+  if (checked.unfinished) {
+    return yield* Effect.fail(gitFailure("check_sync_conflict_copies", ["check-ignore"], checked))
+  }
   // 1 is "none of them is ignored"; anything else is an error, and nothing is excluded.
   if (checked.exitCode !== 0) return
   const ignored = new Set(checked.text().split("\0").filter(Boolean))
@@ -3288,9 +3305,9 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
     stdin: Stream.make(new TextEncoder().encode(`${onDisk.join("\0")}\0`)),
   })
   // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
-  if (checked.exitCode === 1) return
+  if (checked.exitCode === 1 && !checked.unfinished) return
   if (checked.exitCode !== 0) {
-    yield* Effect.fail(new OperationError("check_snapshot_ignored_files", checked.stderr.toString("utf8").trim()))
+    yield* Effect.fail(gitFailure("check_snapshot_ignored_files", ["check-ignore"], checked))
   }
   const ignored = checked.text().split("\0").filter(Boolean)
   yield* run(
@@ -3411,10 +3428,8 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
       cwd: root,
       stdin: Stream.make(new TextEncoder().encode(`${checkable.join("\0")}\0`)),
     })
-    if (checked.exitCode !== 0 && checked.exitCode !== 1) {
-      return yield* Effect.fail(
-        new OperationError("check_embedded_ignored_files", checked.stderr.toString("utf8").trim()),
-      )
+    if (checked.unfinished || (checked.exitCode !== 0 && checked.exitCode !== 1)) {
+      return yield* Effect.fail(gitFailure("check_embedded_ignored_files", ["check-ignore"], checked))
     }
     for (const path of checked.text().split("\0")) if (path) ignored.add(path)
   }
@@ -3478,11 +3493,23 @@ const SNAPSHOT_ATTEMPTS = 3
 
 // An embedded repo can become ignored between ls-files and add. Git rejects even an exclusion
 // pathspec naming it. Rebuild the scratch index with the current ignore rules before saving.
-const retrySnapshot = (error: unknown) =>
-  error instanceof OperationError &&
-  (VANISHED_FILE.test(error.message) ||
-    (error.operation === "stage_snapshot" &&
-      error.message.includes("The following paths are ignored by one of your .gitignore files:")))
+const canRetrySnapshot = (error: unknown) =>
+  error instanceof UnexplainedGitError ||
+  (error instanceof OperationError &&
+    (VANISHED_FILE.test(error.message) ||
+      (error.operation === "stage_snapshot" &&
+        error.message.includes("The following paths are ignored by one of your .gitignore files:"))))
+
+const retrySnapshot = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
+  attempt.pipe(
+    // A later attempt that works would leave no trace of what ended this one.
+    Effect.tapError((error) =>
+      error instanceof UnexplainedGitError
+        ? Effect.logWarning("Git gave no reason for a failed Arena snapshot", { error: error.message })
+        : Effect.void,
+    ),
+    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: canRetrySnapshot }),
+  )
 
 /**
  * The working tree as a tree object, and the untracked nested repositories in it. An embedded
@@ -3537,7 +3564,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
         Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
       ),
     ),
-    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: retrySnapshot }),
+    retrySnapshot,
   )
 })
 
@@ -3706,7 +3733,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const statusBefore = yield* read(git, root, "read_status_before", statusArgs, statusOptions)
 
   // Keep staged and unstaged changes separately without taking the contestant's index lock.
-  const finalIndexTree = yield* readIndexTree(git, root, "read_final_index")
+  const finalIndexTree = yield* readIndexTree(git, root, "read_final_index").pipe(retrySnapshot)
   const finalTree = yield* readWorkingTree(git, root, { keepFilesOf: input.baseSHA })
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)

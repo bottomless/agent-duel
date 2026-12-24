@@ -386,6 +386,68 @@ describe("ArenaPublic", () => {
     expect(project(input).runs[0]?.error).toBe(requestTooLargeMessage)
   })
 
+  test.each([false, true])("says the changes were not saved after the model's own error, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    input.runs[0]!.runState = "error"
+    input.runs[0]!.startedAt = new Date("2026-08-05T12:00:00.000Z")
+    const shown = (error: string, save = "ArenaGitOperationError: warning: private-path") => {
+      input.runs[0]!.error = `Arena result finalization failed\n${save}`
+      input.runs[0]!.errorBeforeSave = error
+      return project(input).runs[0]?.error
+    }
+    const lost = "This side’s changes could not be saved."
+    expect(shown(requestTooLargeMessage)).toBe(`${requestTooLargeMessage} ${lost}`)
+    // Nothing was preserved here, whatever the model's error says when the save works.
+    expect(shown(ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED)).toBe(
+      `No response arrived before the request timed out. Retry to continue. ${lost}`,
+    )
+    // The blind view masks the model's own words, not that the changes are gone.
+    const masked = "Contestant assistant error: private-provider failure"
+    expect(shown(masked)).toBe(`${revealed ? masked : "Contestant run failed"}. ${lost}`)
+    expect(shown(conversationBlockedMessage)).toBe(
+      `${revealed ? conversationBlockedMessage : "Contestant run failed."} ${lost}`,
+    )
+    // Each error is read for its own cause.
+    expect(shown(requestTooLargeMessage, "Git timed out while saving worktree changes")).toBe(
+      `${requestTooLargeMessage} Git timed out before this side’s changes could be saved.`,
+    )
+    expect(shown("Contestant assistant error: No space left on device")).not.toContain("Free some space")
+    // The setup's failure can replace the save's afterwards. It is what ended the side.
+    input.runs[0]!.error = "Arena environment setup failed\nprivate-path"
+    expect(project(input).runs[0]?.error).toBe(revealed ? input.runs[0]!.error : "Contestant run failed")
+    // An earlier attempt's result is not this one's.
+    input.runs[0]!.refVerifiedAt = new Date("2026-08-05T11:59:00.000Z")
+    expect(shown(requestTooLargeMessage)).toBe(`${requestTooLargeMessage} ${lost}`)
+    // Only the transcripts failed, or a restart saved the side after all and kept the error.
+    input.runs[0]!.refVerifiedAt = new Date("2026-08-05T12:01:00.000Z")
+    for (const save of ["warning: private-path", "No space left on device"]) {
+      expect(shown(ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED, save)).toBe(
+        ArenaResponseRecovery.HEADER_TIMEOUT_EXHAUSTED,
+      )
+    }
+  })
+
+  test.each([false, true])("does not blame the contestant when only the save failed, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    const run = input.runs[0]!
+    run.runState = "error"
+    run.startedAt = new Date("2026-08-05T12:00:00.000Z")
+    run.error = "Arena result finalization failed\nArenaGitOperationError: warning: private-path"
+    const shown = () => project(input).runs[0]?.error
+    const lost = "This side’s changes could not be saved."
+    expect(shown()).toBe(revealed ? run.error : lost)
+    // An earlier attempt's result is not this one's.
+    run.refVerifiedAt = new Date("2026-08-05T11:59:00.000Z")
+    expect(shown()).toBe(revealed ? run.error : lost)
+    // The contestant failed too, before its own error was kept.
+    run.failure = "model"
+    expect(shown()).toBe(revealed ? run.error : "Contestant run failed")
+    run.failure = undefined
+    // The changes were saved, and something after that failed.
+    run.refVerifiedAt = new Date("2026-08-05T12:01:00.000Z")
+    expect(shown()).toBe(revealed ? run.error : "Something went wrong while saving this side’s result.")
+  })
+
   test.each([false, true])("hides billing details in payment errors, revealed=%s", (revealed) => {
     const input = snapshot(revealed)
     input.runs[0]!.runState = "error"

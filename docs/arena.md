@@ -2293,7 +2293,8 @@ that assignment kind's decisions, and the first is immutable: a retry returns th
 decision, which the desktop must honor. Write the resolution and revealed names together so no
 unresolved record contains identities. The server retains assignments permanently, so an old
 unresolved battle remains resolvable. Mask failed run text as "Contestant run failed", except for
-approved neutral recovery messages. Rejected user keys have a BYOK-only message; see
+approved neutral recovery messages. If the side's changes could not be saved, the pane says so
+instead, or after that text when the run failed too. Rejected user keys have a BYOK-only message; see
 [Bring your own key](accounts.md#bring-your-own-key).
 
 Serialize decisions, Stop, Retry and replies per turn from admission through the local write or
