@@ -278,9 +278,17 @@ describe("Arena after an engine restart", () => {
 
       store = await restartEngine(store, arenaDirectory.path)
 
-      const reopened = await json<PublicSnapshot>(
+      let reopened = await json<PublicSnapshot>(
         await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}`, { headers }),
       )
+      await waitForTurn(store, turnID, "awaiting_vote")
+      const ballotDeadline = Date.now() + 5_000
+      while (!reopened.turn?.canRetry && Date.now() < ballotDeadline) {
+        await Bun.sleep(20)
+        reopened = await json<PublicSnapshot>(
+          await arenaRequest(`/arena/turns/${encodeURIComponent(turnID)}`, { headers }),
+        )
+      }
       expect(reopened.turn?.state).toBe("awaiting_vote")
       expect(reopened.turn?.canResumeBattle).toBe(true)
       expect(reopened.turn?.canRetry).toBe(true)
