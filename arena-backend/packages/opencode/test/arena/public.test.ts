@@ -228,6 +228,14 @@ describe("ArenaPublic", () => {
     expect(project(input).runs[0]?.error).toBe("Contestant run failed")
   })
 
+  test("a full disk takes precedence over the generic transfer failure", () => {
+    const input = snapshot(false)
+    input.runs[0]!.runState = "error"
+    input.runs[0]!.error =
+      "Arena result finalization failed\nNo space left on device\nfatal: fetch-pack: invalid index-pack output"
+    expect(project(input).runs[0]?.error).toContain("Free some space")
+  })
+
   test.each(gitFailureCases)(
     "explains result save errors without exposing diagnostics: $detail",
     ({ detail, code }) => {

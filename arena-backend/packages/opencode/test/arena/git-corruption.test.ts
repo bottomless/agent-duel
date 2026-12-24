@@ -136,8 +136,8 @@ test("a missing object and an alternate warning in a partial clone do not block 
   expect(await readdir(path.join(objects, "pack"))).toEqual(packs)
 })
 
-test.each(["with ID", "without ID"])(
-  "a standalone collision diagnostic %s checks integrity before retry",
+test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics"])(
+  "checks object integrity before retry (%s)",
   async (kind) => {
     await using repo = await tmpdir({ git: true })
     const oid = (await $`echo correct | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
@@ -149,15 +149,23 @@ test.each(["with ID", "without ID"])(
     // The object can still be decompressed, so a plain read misses this damage.
     expect((await $`git cat-file -p ${oid}`.cwd(repo.path).quiet()).text().trim()).toBe("altered")
     const guard = new ArenaGitCorruption.Guard()
-    guard.remember(
-      repo.path,
-      kind === "with ID" ? `fatal: SHA1 COLLISION FOUND WITH ${oid} !` : "fatal: SHA1 COLLISION FOUND",
-    )
+    const diagnostics: Record<string, string> = {
+      "with ID": `fatal: SHA1 COLLISION FOUND WITH ${oid} !`,
+      "hash mismatch": `error: hash mismatch ${oid}`,
+      "mixed diagnostics": `error: corrupt loose object '${other}'\nfatal: SHA1 COLLISION FOUND`,
+      "without ID": "fatal: SHA1 COLLISION FOUND",
+    }
+    guard.remember(repo.path, diagnostics[kind])
     await Effect.runPromise(
       Effect.gen(function* () {
         const git = yield* Git.Service
         for (let i = 0; i < 2; i++) {
           expect((yield* Effect.flip(guard.check(git, repo.path))).code).toBe("arena_git_corruption")
+        }
+        // An inconclusive scan may give way to a retry only before damage has been confirmed.
+        const stalled = { ...git, run: () => Effect.never }
+        for (let i = 0; i < 2; i++) {
+          expect((yield* Effect.flip(guard.check(stalled, repo.path, 25))).code).toBe("arena_git_check_failed")
         }
         yield* Effect.promise(() => writeFile(file(oid), bytes))
         yield* guard.check(git, repo.path)
@@ -177,6 +185,38 @@ test("a private-only diagnostic without an ID clears on a clean checkout check",
       expect((yield* Effect.flip(guard.check(stalled, repo.path, 25))).code).toBe("arena_git_check_failed")
       yield* guard.check(git, repo.path)
       yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("an unrelated badTimezone commit cannot block a retry after an unnamed private failure", async () => {
+  await using repo = await tmpdir({ git: true })
+  const tree = (await $`git rev-parse HEAD^{tree}`.cwd(repo.path).quiet()).text().trim()
+  const historical = `tree ${tree}\nauthor T <t@example.com> 1700000000 UTC\ncommitter T <t@example.com> 1700000000 +0000\n\nhistory\n`
+  await $`printf %s ${historical} | git hash-object --literally -t commit -w --stdin`.cwd(repo.path).quiet()
+  const result = await $`git fsck --no-dangling --no-reflogs`.cwd(repo.path).quiet().nothrow()
+  expect(result.stderr.toString()).toContain("badTimezone")
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, "error: inflate: data stream error\nfatal: fetch-pack: invalid index-pack output")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      yield* guard.check(git, repo.path)
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("repeated scan timeouts alone cannot permanently block the project", async () => {
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember("project", "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      const stalled = { ...git, run: () => Effect.never }
+      expect((yield* Effect.flip(guard.check(stalled, "project", 25))).code).toBe("arena_git_check_failed")
+      yield* guard.check(stalled, "project", 25)
+      yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, "project")
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
 })

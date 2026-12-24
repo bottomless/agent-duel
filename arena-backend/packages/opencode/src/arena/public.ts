@@ -15,6 +15,7 @@ import {
   type Resolution,
   type Side,
 } from "./domain"
+import { ArenaDiskSpace } from "./disk-space"
 import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaActiveOperation } from "./operation-tracker"
 import type { BattleSnapshot, HiddenAssignment, RunDocument, SingleAgentRatingDocument } from "./records"
@@ -293,6 +294,9 @@ function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   const message = run.error
   // Older runs persisted Effect's stack with the timeout. Never echo arbitrary diagnostic text
   // from it into the blind view (or the revealed history).
+  if (message?.startsWith(RESULT_NOT_SAVED_MESSAGE) && ArenaDiskSpace.isDiskFull(message)) {
+    return "The disk filled up while saving this side’s changes. Free some space and try again."
+  }
   if (message?.startsWith(RESULT_NOT_SAVED_MESSAGE) && ArenaGitCorruption.isCorruption(message)) {
     return "Git found damaged data while saving this side’s changes. Back up your changes and run git fsck. If this keeps happening, check your disk and memory."
   }
