@@ -2,7 +2,7 @@
 // `service.integration.test.ts` unchanged so a second test file can use it.
 // This module registers no test hooks: keep every test and describe call out of it.
 import { Store } from "@/arena/mongo"
-import { hashArenaControlToken, setArenaCredentials } from "@/arena/credentials"
+import { arenaCredentials, hashArenaControlToken, setArenaCredentials } from "@/arena/credentials"
 import type {
   ArenaEventDocument,
   ArtifactDocument,
@@ -680,6 +680,39 @@ export async function json<T>(response: Response) {
   const text = await response.text()
   if (!response.ok) throw new Error(`Arena request failed with ${response.status}: ${text}`)
   return JSON.parse(text) as T
+}
+
+// Switching accounts restarts the engine with the new account. The control plane keys a battle's
+// pair by the account that drew it: another account's resolve or invalidate finds nothing, and its
+// create draws a new pair of its own.
+export function signInAs(account: string) {
+  const inner = globalThis.fetch
+  const saved = arenaCredentials()
+  if (saved?.mode !== "hosted") throw new Error("Hosted test credentials are missing")
+  setArenaCredentials({ ...saved, researchAccountID: account })
+  const requests: string[] = []
+  const drawn = new Map<string, readonly [string, string]>()
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0], init?: Parameters<typeof fetch>[1]) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input : input.url)
+    if (url.pathname.startsWith("/api/openrouter/") || url.pathname === "/api/arena/comparison") {
+      requests.push(url.pathname)
+      return Response.json({ error: { message: "Arena assignment is invalid" } }, { status: 403 })
+    }
+    if (url.pathname !== "/api/arena/assignments") return inner(input, init)
+    const body = JSON.parse(String(init?.body)) as { action: string; scopeID: string }
+    requests.push(body.action)
+    if (body.action !== "create") return Response.json({ error: "Arena assignment was not found" }, { status: 404 })
+    const pair = drawn.get(body.scopeID) ?? ([`${account}-a`, `${account}-b`] as const)
+    drawn.set(body.scopeID, pair)
+    return Response.json({ assignments: pair.map((assignmentID) => ({ assignmentID })), decided: false })
+  }) as typeof fetch
+  return {
+    requests,
+    [Symbol.dispose]() {
+      globalThis.fetch = inner
+      setArenaCredentials(saved)
+    },
+  }
 }
 
 /**

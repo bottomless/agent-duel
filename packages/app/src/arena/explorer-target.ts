@@ -10,6 +10,8 @@ export interface ArenaExplorerTarget {
    * contestant commits onto it, so its own base branch is its HEAD: diff against this instead.
    */
   baseCommit: string;
+  /** `baseCommit` is a snapshot of the developer's uncommitted work on top of the worktree's HEAD. */
+  baseIsSnapshot: boolean;
 }
 
 const OPTION_ID_PREFIX = "arena-agent:";
@@ -57,7 +59,8 @@ export function selectArenaExplorerTargets(
   }
   return SIDES.flatMap((side) => {
     const worktree = snapshot.runs.find((run) => run.side === side)?.worktree.trim();
-    return worktree ? [{ side, worktree, baseCommit: turn.baseSHA }] : [];
+    const baseIsSnapshot = turn.startedWithUncommittedWork === true;
+    return worktree ? [{ side, worktree, baseCommit: turn.baseSHA, baseIsSnapshot }] : [];
   });
 }
 

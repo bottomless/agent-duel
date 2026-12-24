@@ -142,6 +142,8 @@ export const en = {
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:
       "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
+    battleOtherAccount:
+      "This battle was started from another account. Sign in with that account to continue it.",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",
     working: "working",

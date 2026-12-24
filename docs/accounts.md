@@ -268,6 +268,18 @@ remembers a few, and forgets them when the account changes. A signed-out session
 again, though it still verifies locally and another tab may still present it: the control plane has
 revoked it. Ordinary non-Arena agents are not restarted.
 
+A battle records the account that drew its pair (`TurnDocument.userId`). The control plane keys
+the pair by that account, so another account cannot decide, verify or continue it, and its
+verification would draw a stray pair under the new account. After a switch the engine refuses a
+vote, reply, Retry, discard, summary retry or archive on another account's battle before it sends
+anything (`arena_battle_other_account`). The app words it on the battle's own actions; a workspace
+archive passes only the engine's English text. Startup leaves its ballot unchecked and asks for
+neither its reply allowance nor its summary. The battle waits until that account signs in again;
+only a discard that account already saved can still finish its local cleanup, and a battle that never
+started still closes locally, whose remote close then fails as before. A
+bring-your-own-key engine has no account, so it refuses every signed-in account's battle. Battles
+recorded before the field have no owner and are not refused.
+
 Contestant inference requires both a scope ID and an assignment ID owned by the authenticated user
 and still unresolved. The server selects the model and provider from that assignment and stops
 authorizing it after resolution without deleting its permanent identity
@@ -388,8 +400,11 @@ clears the daemon's rejection and is forwarded again. Drafts live in the persist
 Other control-plane answers to an Arena request get their own RPC codes
 (`accounts/control-plane-outcomes.ts`). A 403 `terms_acceptance_required` becomes
 `account_terms_required` by the same counting, because terms hold for the whole account: the app
-reloads the account in place, and the terms show. During generation the contestant waits while
-the app opens the same terms dialog. Accepting lets the pending model request resume. A 403 `app_update_required` (this build is no
+reloads the account in place, and the terms show. With Battle off, the send request has already
+answered when the engine asks for a model, so a terms or session refusal arrives as the failed
+turn's error, and the app knows it by its fixed text (`useAccountRefusalCheck`). During generation
+the contestant waits while the app opens the same terms dialog. Accepting lets the pending model
+request resume. A 403 `app_update_required` (this build is no
 longer supported) becomes `app_update_required`, counted the same way, with the control plane's
 text, which carries the download link. Any other failed assignment answer (not 402) can name a
 contestant model, so the runtime proxy logs its text and replaces it with fixed text that carries

@@ -1518,6 +1518,38 @@ describe("ArenaGit", () => {
     }),
   )
 
+  it.live("finalizes staged and unstaged changes with the contestant index locked", () =>
+    Effect.gen(function* () {
+      const candidate = yield* scopedTmpdir({ git: true })
+      const base = (yield* Effect.promise(() => $`git rev-parse HEAD`.cwd(candidate.path).quiet().text())).trim()
+      const file = path.join(candidate.path, "candidate.txt")
+      const index = path.join(candidate.path, ".git", "index")
+      const lock = `${index}.lock`
+      yield* Effect.promise(() => fs.writeFile(file, "staged\n"))
+      yield* Effect.promise(() => $`git add candidate.txt`.cwd(candidate.path).quiet())
+      yield* Effect.promise(() => fs.writeFile(file, "unstaged\n"))
+      const originalIndex = yield* Effect.promise(() => fs.readFile(index))
+      yield* Effect.promise(() => fs.writeFile(lock, "existing lock"))
+
+      const result = yield* finalize({
+        worktree: candidate.path,
+        baseSHA: base,
+        permanentRef: "refs/battles/turn-1/a",
+      })
+
+      const staged = yield* Effect.promise(() =>
+        $`git show ${`${result.finalIndexTree}:candidate.txt`}`.cwd(candidate.path).quiet().text(),
+      )
+      const saved = yield* Effect.promise(() =>
+        $`git show ${`${result.finalCommit}:candidate.txt`}`.cwd(candidate.path).quiet().text(),
+      )
+      expect(staged).toBe("staged\n")
+      expect(saved).toBe("unstaged\n")
+      expect(yield* Effect.promise(() => fs.readFile(index))).toEqual(originalIndex)
+      expect(yield* Effect.promise(() => fs.readFile(lock, "utf8"))).toBe("existing lock")
+    }),
+  )
+
   it.live("refuses to overwrite an archived result or apply over canonical changes", () =>
     Effect.gen(function* () {
       const canonical = yield* scopedTmpdir({ git: true })

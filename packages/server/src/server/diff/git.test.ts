@@ -235,6 +235,313 @@ test("merge-base index comparisons resolve against HEAD while reporting both end
   }
 });
 
+// A battle started with uncommitted work measures each side from a snapshot commit of that work
+// on top of HEAD (the engine's `snapshotBase`). A side still on HEAD's line counts from the snapshot.
+async function snapshotRepo(prefix: string) {
+  const cwd = await mkdtemp(join(tmpdir(), prefix));
+  const git = (...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
+  git("init", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  await writeFile(join(cwd, "a.txt"), "a\n");
+  await writeFile(join(cwd, "x.txt"), "x\n");
+  git("add", ".");
+  git("-c", "commit.gpgsign=false", "commit", "-m", "root");
+  git("branch", "other");
+  await writeFile(join(cwd, "m.txt"), "the base gained this\n");
+  git("add", ".");
+  git("-c", "commit.gpgsign=false", "commit", "-m", "main");
+  const paths = async (base: string, baseIsSnapshot: boolean) => {
+    const comparison = await listComparison({
+      cwd,
+      base: { kind: "rev", rev: base },
+      head: { kind: "worktree" },
+      mergeBase: true,
+      ...(baseIsSnapshot ? { baseIsSnapshot } : {}),
+    });
+    await comparison.close();
+    return comparison.files.map((file) => file.entry.path);
+  };
+  // Uncommitted measures from HEAD, so the snapshot goes beside it.
+  const uncommitted = async (snapshot?: string) => {
+    const comparison = await listComparison({
+      cwd,
+      base: { kind: "rev", rev: "HEAD" },
+      head: { kind: "worktree" },
+      ...(snapshot ? { snapshot } : {}),
+    });
+    await comparison.close();
+    return comparison.files.map((file) => file.entry.path);
+  };
+  // The developer's uncommitted work, an edit and a new file, committed as the snapshot.
+  const snapshot = async () => {
+    await writeFile(join(cwd, "x.txt"), "x, edited\n");
+    await writeFile(join(cwd, "u.txt"), "untracked\n");
+    const env = { ...process.env, GIT_INDEX_FILE: join(cwd, ".git", "snapshot-index") };
+    const indexed = (...args: string[]) =>
+      execFileSync("git", args, { cwd, encoding: "utf8", env }).trim();
+    indexed("read-tree", "HEAD");
+    indexed("add", "-A");
+    return git("commit-tree", indexed("write-tree"), "-p", "HEAD", "-m", "Arena base snapshot");
+  };
+  return { cwd, git, paths, uncommitted, snapshot };
+}
+
+test("All changes from a snapshot base counts only a side's own changes", async () => {
+  const { cwd, git, paths, snapshot } = await snapshotRepo("diff-snapshot-base-");
+  try {
+    const base = await snapshot();
+    // The side commits one edit and adds a file, leaving the developer's work as it found it.
+    await writeFile(join(cwd, "a.txt"), "a, by the side\n");
+    git("add", "a.txt");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "side");
+    await writeFile(join(cwd, "y.txt"), "new\n");
+    expect(await paths(base, true)).toEqual(["a.txt", "y.txt"]);
+    // The plain merge base is the HEAD under the snapshot: the developer's work reads as the side's.
+    expect(await paths(base, false)).toEqual(["a.txt", "u.txt", "x.txt", "y.txt"]);
+    // Undoing the developer's edit is a change of the side's, and the one the merge base hides.
+    git("checkout", "--", "x.txt");
+    expect(await paths(base, true)).toEqual(["a.txt", "x.txt", "y.txt"]);
+    expect(await paths(base, false)).toEqual(["a.txt", "u.txt", "y.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// The engine keeps files that were in the snapshot and are now ignored (`stageNewlyIgnoredFiles`).
+test("All changes from a snapshot base keeps its untracked file that the side ignores", async () => {
+  const { cwd, paths, snapshot } = await snapshotRepo("diff-snapshot-ignored-");
+  try {
+    const base = await snapshot();
+    await writeFile(join(cwd, ".gitignore"), "u.txt\n");
+    expect(await paths(base, true)).toEqual([".gitignore"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// The side's own index entry for one of the snapshot's new files wins over the snapshot's.
+test("All changes from a snapshot base keeps a mode change the side staged on its new file", async () => {
+  const { cwd, git, paths, snapshot } = await snapshotRepo("diff-snapshot-staged-mode-");
+  try {
+    const base = await snapshot();
+    // Without core.fileMode the staged mode is the only record of the change, as on Windows.
+    git("config", "core.fileMode", "false");
+    git("add", "u.txt");
+    git("update-index", "--chmod=+x", "u.txt");
+    expect(await paths(base, true)).toEqual(["u.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// A new file of the snapshot that became a folder isn't put back over what the side staged in it.
+test("All changes from a snapshot base keeps what the side staged in a folder that replaced its new file", async () => {
+  const { cwd, git, paths, snapshot } = await snapshotRepo("diff-snapshot-file-to-folder-");
+  const { mkdir } = await import("node:fs/promises");
+  try {
+    const base = await snapshot();
+    await rm(join(cwd, "u.txt"));
+    await mkdir(join(cwd, "u.txt"));
+    await writeFile(join(cwd, "u.txt", "local"), "local\n");
+    await writeFile(join(cwd, ".gitignore"), "u.txt/\n");
+    git("add", "-f", "u.txt/local");
+    expect(await paths(base, true)).toEqual([".gitignore", "u.txt", "u.txt/local"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// Git refuses a path behind a symlink, which must not cost the side its whole list.
+test.skipIf(process.platform === "win32")(
+  "All changes from a snapshot base still lists a side that put a symlink where a new folder was",
+  async () => {
+    const { cwd, paths, snapshot } = await snapshotRepo("diff-snapshot-folder-to-link-");
+    const { mkdir, symlink } = await import("node:fs/promises");
+    try {
+      await mkdir(join(cwd, "d"));
+      await writeFile(join(cwd, "d", "f"), "in a new folder\n");
+      const base = await snapshot();
+      await rm(join(cwd, "d"), { recursive: true });
+      await symlink("x.txt", join(cwd, "d"));
+      expect(await paths(base, true)).toEqual(["d", "d/f"]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+// A new file whose name looks like pathspec magic is still checked under its own name.
+test.skipIf(process.platform === "win32")(
+  "All changes from a snapshot base keeps an ignored new file whose name starts with a colon",
+  async () => {
+    const { cwd, paths, snapshot } = await snapshotRepo("diff-snapshot-colon-name-");
+    try {
+      await writeFile(join(cwd, ":x"), "colon\n");
+      const base = await snapshot();
+      await writeFile(join(cwd, ".gitignore"), "/:x\n");
+      expect(await paths(base, true)).toEqual([".gitignore"]);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
+
+// A side that moves to a branch forked before the base is measured from the fork point (#324).
+// check-ignore refuses the whole list for one path in a submodule or behind a symlink, and the
+// other ignored files then read as removed.
+test("a snapshot base keeps ignored new files when a new folder is now a submodule or a symlink", async () => {
+  const { mkdir, symlink } = await import("node:fs/promises");
+  for (const kind of process.platform === "win32" ? ["submodule"] : ["submodule", "symlink"]) {
+    const { cwd, git, paths, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-refused-");
+    const outside = await mkdtemp(join(tmpdir(), "diff-snapshot-outside-"));
+    const newRepository = (directory: string) => {
+      git("-C", directory, "init", "-b", "main");
+      git("-C", directory, "add", ".");
+      const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+      git("-C", directory, ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "nested");
+    };
+    try {
+      for (const directory of ["d", "build"]) {
+        await mkdir(join(cwd, directory));
+        await writeFile(join(cwd, directory, "new.txt"), "new\n");
+      }
+      const base = await snapshot();
+      await writeFile(join(cwd, ".gitignore"), "u.txt\nbuild/\n");
+      newRepository("build");
+      if (kind === "submodule") {
+        newRepository("d");
+        git("add", "d");
+      } else {
+        await rm(join(cwd, "d"), { recursive: true });
+        await writeFile(join(outside, "new.txt"), "new\n");
+        await symlink(outside, join(cwd, "d"));
+      }
+      const own = [".gitignore", "d", "d/new.txt"];
+      expect(await paths(base, true), kind).toEqual(own);
+      expect(await uncommitted(base), kind).toEqual(own);
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+    }
+  }
+});
+
+// Both git commands refuse this one, which must not cost the side its whole list.
+test("a snapshot base still lists a side that ignored a submodule made from a new folder", async () => {
+  const { cwd, git, paths, uncommitted } = await snapshotRepo("diff-snapshot-ignored-submodule-");
+  const { mkdir } = await import("node:fs/promises");
+  try {
+    await mkdir(join(cwd, "d", "src"), { recursive: true });
+    await writeFile(join(cwd, "d", "src", "new.txt"), "new\n");
+    git("add", ".");
+    const base = git("commit-tree", git("write-tree"), "-p", "HEAD", "-m", "Arena base snapshot");
+    git("reset");
+    git("-C", "d", "init", "-b", "main");
+    git("-C", "d", "add", ".");
+    const identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com"];
+    git("-C", "d", ...identity, "-c", "commit.gpgsign=false", "commit", "-m", "nested");
+    git("add", "d");
+    await writeFile(join(cwd, ".gitignore"), "d\n");
+    const own = [".gitignore", "d", "d/src/new.txt"];
+    expect(await paths(base, true)).toEqual(own);
+    expect(await uncommitted(base)).toEqual(own);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("All changes keeps the merge base for a side that left the base's line", async () => {
+  const { cwd, git, paths, snapshot } = await snapshotRepo("diff-left-base-line-");
+  try {
+    const clean = git("rev-parse", "HEAD");
+    const base = await snapshot();
+    git("checkout", "other");
+    await writeFile(join(cwd, "o.txt"), "by the side\n");
+    // Not `m.txt` removed: the fork point, not the base, is where the side's changes start.
+    expect(await paths(base, true)).toEqual(["o.txt", "u.txt", "x.txt"]);
+    expect(await paths(base, false)).toEqual(["o.txt", "u.txt", "x.txt"]);
+    // A clean start sends no snapshot flag.
+    git("checkout", "--", "x.txt");
+    await rm(join(cwd, "u.txt"));
+    expect(await paths(clean, false)).toEqual(["o.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// A side that hasn't committed starts at the snapshot for Uncommitted too, as All changes does.
+test("Uncommitted from a snapshot base leaves out the developer's work the side never touched", async () => {
+  const { cwd, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-uncommitted-");
+  try {
+    const base = await snapshot();
+    await writeFile(join(cwd, "y.txt"), "new\n");
+    expect(await uncommitted(base)).toEqual(["y.txt"]);
+    // From HEAD the developer's edit and new file read as the side's.
+    expect(await uncommitted()).toEqual(["u.txt", "x.txt", "y.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+test("Uncommitted from a snapshot base shows a side that undid the developer's edit", async () => {
+  const { cwd, git, uncommitted, snapshot } = await snapshotRepo("diff-snapshot-uncommitted-undo-");
+  try {
+    const base = await snapshot();
+    git("checkout", "--", "x.txt");
+    expect(await uncommitted(base)).toEqual(["x.txt"]);
+    // From HEAD the undo is invisible.
+    expect(await uncommitted()).toEqual(["u.txt"]);
+    // The reported base is the one the hunks start from.
+    const head = { kind: "worktree" } as const;
+    const comparison = await listComparison({
+      cwd,
+      base: { kind: "rev", rev: "HEAD" },
+      head,
+      snapshot: base,
+    });
+    await comparison.close();
+    expect(comparison.baseSha).toBe(base);
+    // The snapshot's new file the side then ignores doesn't read as removed.
+    await writeFile(join(cwd, ".gitignore"), "u.txt\n");
+    expect(await uncommitted(base)).toEqual([".gitignore", "x.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// What Uncommitted shows once a side moves HEAD is still open, so it stays measured from HEAD.
+test("Uncommitted keeps HEAD once a side commits or leaves the commit under the snapshot", async () => {
+  const { cwd, git, uncommitted, snapshot } = await snapshotRepo(
+    "diff-snapshot-uncommitted-moved-",
+  );
+  try {
+    const base = await snapshot();
+    await writeFile(join(cwd, "y.txt"), "new\n");
+    git("add", "y.txt");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "the side's own file");
+    expect(await uncommitted(base)).toEqual(["u.txt", "x.txt"]);
+    git("add", "-A");
+    git("-c", "commit.gpgsign=false", "commit", "-m", "the developer's work");
+    expect(await uncommitted(base)).toEqual([]);
+    // Rewound below the commit under the snapshot, keeping every file.
+    git("reset", "HEAD~3");
+    expect(await uncommitted(base)).toEqual(["m.txt", "u.txt", "x.txt", "y.txt"]);
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
+// A snapshot that can't be found fails like a missing All changes base, rather than showing HEAD.
+test("Uncommitted refuses a snapshot it can't find", async () => {
+  const { cwd, uncommitted } = await snapshotRepo("diff-snapshot-missing-");
+  try {
+    await expect(uncommitted("0".repeat(40))).rejects.toMatchObject({ code: "REF_NOT_FOUND" });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
+
 async function readBody(comparison: Comparison) {
   const record = await comparison.read(comparison.files[0]);
   if (record.kind !== "ready") throw new Error("Expected a readable file body");

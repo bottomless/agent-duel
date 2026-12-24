@@ -146,6 +146,7 @@ export const ru: TranslationResources = {
     requestFailed: "Agent Duel не смог выполнить этот запрос. Попробуйте ещё раз.",
     serverUnreachable:
       "Сервер Agent Duel недоступен из этой сети. Проверьте подключение к интернету или VPN и попробуйте снова.",
+    battleOtherAccount: "Эта битва начата в другом аккаунте. Войдите в него, чтобы продолжить её.",
     trunkUnavailable: "Основная ветка недоступна",
     fewerFiles: "Показать меньше файлов",
     working: "работает",

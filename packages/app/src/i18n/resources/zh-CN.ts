@@ -138,6 +138,7 @@ export const zhCN: TranslationResources = {
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
+    battleOtherAccount: "这场对战是用其他账户开始的。请登录该账户后继续。",
     trunkUnavailable: "主干不可用",
     fewerFiles: "显示更少文件",
     working: "工作中",

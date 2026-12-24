@@ -147,6 +147,8 @@ export const ja: TranslationResources = {
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:
       "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
+    battleOtherAccount:
+      "このバトルは別のアカウントで開始されました。続けるには、そのアカウントでサインインしてください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",

@@ -1,3 +1,6 @@
+// @vitest-environment jsdom
+
+import { renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AccountSessionRejectedError,
@@ -5,6 +8,7 @@ import {
   noticeAccountSessionRejection,
   recheckAccountSession,
   acceptedTermsSince,
+  useAccountRefusalCheck,
 } from "./session-rejected";
 import { useAccountSessionStore } from "./session-store";
 
@@ -85,6 +89,29 @@ describe("noticeAccountSessionRejection", () => {
       user: { id: "user-1", email: "dev@example.com", name: null, image: null },
     });
     expect(useAccountSessionStore.getState().expired).toBe(false);
+  });
+});
+
+describe("useAccountRefusalCheck", () => {
+  const terms = "Accept the current Terms of Service and Privacy Policy to continue.";
+
+  it("asks for one check when a chat's message was refused for the account", () => {
+    useAccountSessionStore.setState({ checkRequest: 0 });
+    const checks = () => useAccountSessionStore.getState().checkRequest;
+    const { rerender } = renderHook(({ lastError }) => useAccountRefusalCheck(lastError), {
+      initialProps: { lastError: null as string | null },
+    });
+    rerender({ lastError: "Arena refused this turn" });
+    expect(checks()).toBe(0);
+
+    rerender({ lastError: terms });
+    rerender({ lastError: terms });
+    expect(checks()).toBe(1);
+
+    // The next send clears the error, so its refusal asks again.
+    rerender({ lastError: null });
+    rerender({ lastError: "Your session expired. Sign in again to continue." });
+    expect(checks()).toBe(2);
   });
 });
 

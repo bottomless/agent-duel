@@ -3701,19 +3701,12 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const rawHead = yield* read(git, root, "read_raw_head", ["rev-parse", "--verify", "HEAD"])
   const branchResult = yield* git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: root })
   const branch = branchResult.exitCode === 0 ? output(branchResult) || undefined : undefined
-  const statusBefore = yield* read(git, root, "read_status_before", [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=all",
-    "--no-renames",
-    "--",
-    ".",
-  ])
+  const statusArgs = ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "--", "."]
+  const statusOptions = { env: { GIT_OPTIONAL_LOCKS: "0" } }
+  const statusBefore = yield* read(git, root, "read_status_before", statusArgs, statusOptions)
 
-  // Capture the contestant's real index before reading the complete working tree. The
-  // latter uses a temporary index and therefore does not disturb the staged/unstaged
-  // presentation that remains visible in the retained contestant worktree.
-  const finalIndexTree = yield* read(git, root, "read_final_index", ["write-tree"])
+  // Keep staged and unstaged changes separately without taking the contestant's index lock.
+  const finalIndexTree = yield* readIndexTree(git, root, "read_final_index")
   const finalTree = yield* readWorkingTree(git, root, { keepFilesOf: input.baseSHA })
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)
@@ -3784,14 +3777,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     "--",
     ".",
   ])
-  const statusAfter = yield* read(git, root, "read_status_after", [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=all",
-    "--no-renames",
-    "--",
-    ".",
-  ])
+  const statusAfter = yield* read(git, root, "read_status_after", statusArgs, statusOptions)
   const fullyCommitted = statusBefore.length === 0
   const agentCommit = agentCommits.at(-1)
 

@@ -420,6 +420,10 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
               ? { attachments: turn.userAttachments.map(({ kind, label }) => ({ kind, label })) }
               : {}),
             baseSHA: turn.frozenBaseSHA,
+            // `baseSHA` is then a snapshot commit on top of the checkout's HEAD, not that HEAD.
+            ...(turn.baseSnapshot && turn.baseSnapshot.canonicalHead !== turn.frozenBaseSHA
+              ? { startedWithUncommittedWork: true }
+              : {}),
             state: submitting ? ("finalizing" as const) : turn.state,
             comparisonState: turn.comparisonState,
             ...(turn.state === "complete" && turn.unansweredReplies
@@ -556,7 +560,9 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
-        applicable: run.applicability === "applicable",
+        applicable:
+          run.applicability === "applicable" &&
+          (turn?.state !== "awaiting_stop_resolution" || !turn.transitionTimestamps.stopping || !!run.finalizedAt),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

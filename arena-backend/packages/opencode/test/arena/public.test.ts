@@ -949,3 +949,14 @@ test("exposes only canonical stopped-command windows, without contestant session
   ]
   expect(project(stored).chat.shellStops).toEqual([{ startedAt: 20, stoppedAt: 40 }])
 })
+
+test("says when a turn started from uncommitted work, through the public snapshot schema", () => {
+  const input = snapshot(false)
+  const baseSnapshot = { canonicalHead: "base", tree: "tree", indexTree: "index", permanentRef: "refs/battles/x" }
+  const published = (turn: BattleSnapshot["turn"]) =>
+    parseSnapshot(jsonValue(project({ ...input, turn }))).turn?.startedWithUncommittedWork
+  // The base is then a snapshot commit of that work on top of the checkout's HEAD.
+  expect(published({ ...input.turn!, frozenBaseSHA: "snapshot", baseSnapshot })).toBe(true)
+  expect(published({ ...input.turn!, baseSnapshot })).toBeUndefined()
+  expect(published(input.turn)).toBeUndefined()
+})

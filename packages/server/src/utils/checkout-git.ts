@@ -2,6 +2,7 @@ import { MAX_RELAY_WEBSOCKET_MESSAGE_BYTES } from "@getpaseo/protocol/websocket-
 import { resolve, dirname, basename } from "path";
 import {
   open as openFile,
+  lstat as lstatFile,
   readFile,
   stat as statFile,
   mkdtemp,
@@ -31,6 +32,7 @@ import type {
   ForgeService,
   ForgeSpecificStatusFacts,
   PullRequestCheck as ForgePullRequestCheck,
+  PullRequestCheckoutTarget,
   PullRequestMergeable,
 } from "../services/forge-service.js";
 import {
@@ -1500,6 +1502,22 @@ export async function getOriginRemoteUrl(
   } catch {
     return null;
   }
+}
+
+/**
+ * The URL git itself pushes to for "origin" — `remote.origin.pushurl` when set, else
+ * `remote.origin.url`. Deciding which protocol (ssh vs https) to push a cross-repository
+ * branch over has to match this, not the fetch URL: a setup that fetches over https but
+ * pushes over ssh (or the reverse) would otherwise get the wrong protocol. Reads the config
+ * keys directly rather than `git remote get-url --push`, which also resolves `insteadOf`
+ * rewrites — useful for the push itself, but not for identifying which repository this is.
+ */
+export async function getOriginRemotePushUrl(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<string | null> {
+  const pushUrl = await getGitConfigValue(cwd, "remote.origin.pushurl", context);
+  return pushUrl ?? getOriginRemoteUrl(cwd, context);
 }
 
 export async function hasOriginRemote(cwd: string): Promise<boolean> {
@@ -3759,14 +3777,63 @@ export async function resolveCheckoutDiffBase(
   return resolveBestComparisonBaseRef(cwd, baseRef);
 }
 
+// The given paths that git ignores and doesn't track. check-ignore reads them all in one call. It
+// refuses literal pathspecs, so a "./" prefix keeps a leading ":" from reading as magic. It gives up
+// (128) on a path behind a symlink or in a submodule. ls-files skips those, but takes its paths as
+// arguments, so it's only asked then. It names a nested repository ("dir/") instead of its files, and
+// dies (128) when a whole batch sits deeper than one, which then puts none of that batch back.
+async function listIgnoredPaths(cwd: string, paths: string[]): Promise<string[]> {
+  if (paths.length === 0) return [];
+  const checked = await runGitCommand(["check-ignore", "-z", "--stdin"], {
+    cwd,
+    input: paths.map((path) => `./${path}\0`).join(""),
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1, 128],
+  });
+  if (checked.exitCode !== 128) {
+    return checked.stdout.split("\0").flatMap((path) => (path ? [path.slice(2)] : []));
+  }
+  const ignored = new Set<string>();
+  for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
+    const listed = await runGitCommand(
+      [
+        "ls-files",
+        "-z",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "--",
+        ...paths.slice(start, start + TRACKED_DIFF_BATCH_SIZE).map((path) => `:(literal)${path}`),
+      ],
+      { cwd, envOverlay: READ_ONLY_GIT_ENV, acceptExitCodes: [0, 128] },
+    );
+    for (const path of listed.stdout.split("\0")) ignored.add(path);
+  }
+  const repositories = [...ignored].filter((path) => path.endsWith("/"));
+  return paths.filter(
+    (path) => ignored.has(path) || repositories.some((directory) => path.startsWith(directory)),
+  );
+}
+
 // Git's working-tree diff ignores files absent from the index, even when they
 // exist in the comparison tree. Restore those entries only in a private index.
-export async function prepareAllChangesIndex(cwd: string, baseRef: string) {
+export async function prepareAllChangesIndex(
+  cwd: string,
+  baseRef: string,
+  alsoPaths: string[] = [],
+) {
   const untracked = await runGitCommand(["ls-files", "-z", "--others", "--exclude-standard"], {
     cwd,
     envOverlay: READ_ONLY_GIT_ENV,
   });
-  const paths = untracked.stdout.split("\0").filter(Boolean);
+  // Put back only the extra paths the side has since ignored and still has as files. Paths in the
+  // index are never listed as ignored, so a change the side staged still shows.
+  const restore: string[] = [];
+  for (const path of await listIgnoredPaths(cwd, alsoPaths)) {
+    const entry = await lstatFile(resolve(cwd, path)).catch(() => null);
+    if (entry?.isFile() || entry?.isSymbolicLink()) restore.push(path);
+  }
+  const paths = [...new Set([...untracked.stdout.split("\0").filter(Boolean), ...restore])];
   if (paths.length === 0) return null;
   let entries = "";
   for (let start = 0; start < paths.length; start += TRACKED_DIFF_BATCH_SIZE) {
@@ -4341,12 +4408,196 @@ export async function pushCurrentBranch(cwd: string, forgeService?: ForgeService
     return;
   }
 
+  // No tracking config of any kind on this branch — not even an unusual one, such as a
+  // local-only "--track" of another local branch — means it was likely checked out by an
+  // agent's own git commands during a battle rather than through worktree creation, which is
+  // where that config would normally get set up. Fall back to the pull request the chat
+  // already shows for this branch, if any, instead of guessing "origin". A branch with any
+  // tracking config, even one that doesn't resolve to a pushable remote, keeps the old
+  // default-to-origin behavior instead — the config was set up on purpose.
+  if (forgeService && !(await branchHasAnyTrackingConfig(cwd, currentBranch))) {
+    const forgeTarget = await getCurrentBranchForgePrPushTarget(cwd, currentBranch, forgeService);
+    if (forgeTarget) {
+      // The lookup takes long enough for the checkout to change branches underneath it, so
+      // name the branch it was for: HEAD could be another branch's commits by now.
+      const branchRef = `refs/heads/${currentBranch}`;
+      const { stdout } = await runGitCommand(["rev-parse", "--verify", branchRef], { cwd });
+      await runGitCommand(
+        ["push", forgeTarget.remoteUrl, `${branchRef}:refs/heads/${forgeTarget.headRef}`],
+        { cwd, timeout: 120_000 },
+      );
+      await configurePushedForgeTargetTracking(cwd, currentBranch, forgeTarget, stdout.trim());
+      forgeService.invalidate({ cwd });
+      return;
+    }
+  }
+
   const hasRemote = await hasOriginRemote(cwd);
   if (!hasRemote) {
     throw new Error("Remote 'origin' is not configured.");
   }
   await runGitCommand(["push", "-u", "origin", currentBranch], { cwd, timeout: 120_000 });
   forgeService?.invalidate({ cwd });
+}
+
+async function branchHasAnyTrackingConfig(cwd: string, currentBranch: string): Promise<boolean> {
+  const [remote, merge, pushRemote] = await Promise.all([
+    getGitConfigValue(cwd, `branch.${currentBranch}.remote`),
+    getGitConfigValue(cwd, `branch.${currentBranch}.merge`),
+    getGitConfigValue(cwd, `branch.${currentBranch}.pushRemote`),
+  ]);
+  return Boolean(remote || merge || pushRemote);
+}
+
+async function getCurrentBranchForgePrPushTarget(
+  cwd: string,
+  currentBranch: string,
+  forgeService: ForgeService,
+): Promise<{ remoteName: string; remoteUrl: string; headRef: string } | null> {
+  // Only a GitHub origin can be compared with the pull request's repository, so on any other
+  // forge the lookup could never change where Push goes, only block it by failing.
+  const originUrl = await getOriginRemotePushUrl(cwd);
+  const originIdentity = originUrl ? parseGitHubRepoFromRemote(originUrl) : null;
+  if (!originIdentity) {
+    return null;
+  }
+
+  let status: CurrentPullRequestStatus | null;
+  try {
+    const lookupTarget = await resolvePullRequestStatusLookupTarget(cwd, currentBranch);
+    status = await forgeService.getCurrentPullRequestStatus({ cwd, ...lookupTarget });
+  } catch (error) {
+    // A missing CLI, a signed-out forge, or an account that can't see the repository means
+    // there is no pull request to find: fall through to the ordinary origin push. Anything
+    // else (a network error, an unexpected API failure) is a real problem: surface it instead
+    // of silently pushing to the wrong place and reporting success.
+    if (isForgeAuthError(error) || isUnresolvedGitHubObjectError(error)) {
+      return null;
+    }
+    throw error;
+  }
+  if (!status?.number || status.state !== "open") {
+    return null;
+  }
+
+  let checkoutTarget: PullRequestCheckoutTarget;
+  try {
+    checkoutTarget = await forgeService.getPullRequestCheckoutTarget({
+      cwd,
+      number: status.number,
+    });
+  } catch (error) {
+    if (isForgeAuthError(error) || isUnresolvedGitHubObjectError(error)) {
+      return null;
+    }
+    throw error;
+  }
+  // Without an "upstream" remote, gh resolves the number against the fork, where it can belong
+  // to an unrelated pull request.
+  if (checkoutTarget.headRefName !== status.headRefName) {
+    return null;
+  }
+
+  const headIdentity =
+    (checkoutTarget.headRepositoryUrl &&
+      parseGitHubRepoFromRemote(checkoutTarget.headRepositoryUrl)) ||
+    (checkoutTarget.headRepositorySshUrl &&
+      parseGitHubRepoFromRemote(checkoutTarget.headRepositorySshUrl)) ||
+    null;
+  if (!isForeignRepositoryOwner(originIdentity, headIdentity)) {
+    // Same owner as origin, even if the repo itself was renamed or moved: a plain push to
+    // "origin" already reaches it, so let the ordinary origin fallback handle it.
+    return null;
+  }
+
+  const remoteUrl = pickPushUrlMatchingProtocol(
+    originUrl,
+    checkoutTarget.headRepositorySshUrl,
+    checkoutTarget.headRepositoryUrl,
+  );
+  return remoteUrl
+    ? { remoteName: `paseo-pr-${status.number}`, remoteUrl, headRef: checkoutTarget.headRefName }
+    : null;
+}
+
+/**
+ * Sets up a named remote for the URL Push just used, the same way worktree creation would
+ * have, so the app sees this branch as no longer ahead of anything and doesn't keep offering
+ * Push: without this, the branch still has no tracking config even after a successful push.
+ */
+async function configurePushedForgeTargetTracking(
+  cwd: string,
+  currentBranch: string,
+  target: { remoteName: string; remoteUrl: string; headRef: string },
+  pushedCommit: string,
+): Promise<void> {
+  await runGitCommand(["config", `remote.${target.remoteName}.url`, target.remoteUrl], { cwd });
+  await runGitCommand(
+    ["config", `remote.${target.remoteName}.push`, `HEAD:refs/heads/${target.headRef}`],
+    { cwd },
+  );
+  await runGitCommand(["config", `branch.${currentBranch}.pushRemote`, target.remoteName], {
+    cwd,
+  });
+  // A remote-tracking ref alone isn't enough for "@{u}" to resolve — git maps a branch's
+  // merge ref to a remote-tracking ref through the remote's own fetch refspec, and fails
+  // without one even if the tracking ref already exists.
+  await runGitCommand(
+    [
+      "config",
+      `remote.${target.remoteName}.fetch`,
+      `+refs/heads/${target.headRef}:refs/remotes/${target.remoteName}/${target.headRef}`,
+    ],
+    { cwd },
+  );
+  const updated = await updateRemoteTrackingRef(
+    cwd,
+    target.remoteName,
+    target.headRef,
+    pushedCommit,
+  );
+  if (!updated) {
+    return;
+  }
+  await runGitCommand(["config", `branch.${currentBranch}.remote`, target.remoteName], { cwd });
+  await runGitCommand(["config", `branch.${currentBranch}.merge`, `refs/heads/${target.headRef}`], {
+    cwd,
+  });
+}
+
+function repositoryOwnerFromIdentity(identity: string | null): string | null {
+  return identity ? (identity.split("/")[0]?.toLowerCase() ?? null) : null;
+}
+
+/**
+ * Compares owners only, not the full owner/repo path: a rename or move keeps the same
+ * owner, so origin's remote — even with a stale repo name — still reaches it with a plain
+ * push. A different owner is the actual signal that origin cannot reach the branch, such as
+ * this clone's "origin" being the user's own fork of the repo that hosts a PR.
+ */
+export function isForeignRepositoryOwner(
+  originIdentity: string | null,
+  otherIdentity: string | null,
+): boolean {
+  const originOwner = repositoryOwnerFromIdentity(originIdentity);
+  const otherOwner = repositoryOwnerFromIdentity(otherIdentity);
+  return originOwner !== null && otherOwner !== null && originOwner !== otherOwner;
+}
+
+/**
+ * Pushing a cross-repository branch over ssh fails for an HTTPS-only setup, so an http(s)
+ * origin gets the https URL. Everything else gets ssh: its addresses have too many shapes to
+ * recognize, including org-12345@github.com and a bare host alias such as github-work:o/r.
+ */
+export function pickPushUrlMatchingProtocol(
+  originUrl: string | null,
+  sshUrl: string | null,
+  httpsUrl: string | null,
+): string | null {
+  if (originUrl && /^https?:\/\//i.test(originUrl)) {
+    return httpsUrl || sshUrl || null;
+  }
+  return sshUrl || httpsUrl || null;
 }
 
 async function getCurrentBranchConfiguredPushTarget(
@@ -4410,6 +4661,7 @@ async function updateRemoteTrackingRef(
   cwd: string,
   remoteName: string,
   headRef: string,
+  commit = "HEAD",
 ): Promise<boolean> {
   const trackingRef = `refs/remotes/${remoteName}/${headRef}`;
   const checkRef = await runGitCommand(["check-ref-format", trackingRef], {
@@ -4419,7 +4671,7 @@ async function updateRemoteTrackingRef(
   if (checkRef.exitCode !== 0) {
     return false;
   }
-  await runGitCommand(["update-ref", trackingRef, "HEAD"], { cwd, timeout: 120_000 });
+  await runGitCommand(["update-ref", trackingRef, commit], { cwd, timeout: 120_000 });
   return true;
 }
 
@@ -4495,6 +4747,14 @@ function buildPullRequestStatusResult(
 /** True for the CLI-missing / authentication errors of any supported forge. */
 export function isForgeAuthError(error: unknown): boolean {
   return error instanceof ForgeCliMissingError || error instanceof ForgeAuthenticationError;
+}
+
+/** GitHub answers this both for a missing object and for one the account can't see. */
+function isUnresolvedGitHubObjectError(error: unknown): boolean {
+  return (
+    error instanceof ForgeCommandError &&
+    /could not resolve to a (repository|pullrequest)\b/i.test(error.stderr)
+  );
 }
 
 /**
