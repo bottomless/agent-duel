@@ -428,7 +428,12 @@ export type AgentTimelineItem =
        * uploaded file or a text attachment, by its label. A message recorded before the kind was
        * kept has none.
        */
-      labeledAttachments?: Array<{ label: string; kind?: "file" | "text" }>;
+      labeledAttachments?: Array<{
+        label: string;
+        kind?: "file" | "text";
+        /** Where an uploaded file is, so a rewound message can send it again. */
+        upload?: { id: string; path: string; mimeType: string; size: number };
+      }>;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }

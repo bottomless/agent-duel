@@ -956,7 +956,8 @@ function replayedUserMessageContent(
         createdAt: 0,
       }),
     ) ?? item.imageRefs?.map(historyImageAttachment);
-  // Shown, never sent again: history keeps an attachment's label and kind, not its bytes or path.
+  // History keeps an uploaded file's place, so a rewind can send it again. Any other attachment is
+  // only shown, by its label.
   const attachments = item.labeledAttachments?.map(
     (attachment, index): AgentAttachment =>
       labeledAttachmentKind(attachment) === "file"
@@ -967,6 +968,7 @@ function replayedUserMessageContent(
             mimeType: "application/octet-stream",
             size: 0,
             path: "",
+            ...attachment.upload,
           }
         : { type: "text", mimeType: "text/plain", title: attachment.label, text: "" },
   );

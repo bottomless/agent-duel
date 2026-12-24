@@ -3,6 +3,7 @@ import type { AgentPromptInput } from "../../../agent-sdk-types.js";
 import {
   labeledPromptAttachment,
   renderPromptAttachmentAsText,
+  withUpload,
   type LabeledPromptAttachment,
 } from "../../../prompt-attachments.js";
 
@@ -93,9 +94,9 @@ export function readMessage(
   const parsed = MessageAttachmentsSchema.safeParse(metadata?.[MESSAGE_ATTACHMENTS_KEY]);
   if (!parsed.success) return { text };
   const { words, items } = parsed.data;
-  const labeledAttachments = items.flatMap(({ tag: { label, kind } }) => {
+  const labeledAttachments = items.flatMap(({ start, end, tag: { label, kind } }) => {
     if (kind === "command") return [];
-    return [kind ? { label, kind } : { label }];
+    return [withUpload(kind ? { label, kind } : { label }, text.slice(start, end))];
   });
   return {
     text: text.slice(words.start, words.end),

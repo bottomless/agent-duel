@@ -82,6 +82,19 @@ async function feedbackAgent(
   return agent;
 }
 
+/** The row as feedback uploads it. An upload's place on this device is only for a rewind. */
+function feedbackTimelineItem(item: AgentTimelineRow["item"]): AgentTimelineRow["item"] {
+  if (item.type !== "user_message" || !item.labeledAttachments) {
+    return limitInlineAgentTimelineItemContent(item);
+  }
+  return limitInlineAgentTimelineItemContent({
+    ...item,
+    labeledAttachments: item.labeledAttachments.map(({ label, kind }) =>
+      kind ? { label, kind } : { label },
+    ),
+  });
+}
+
 export function createFeedbackContextCapture(
   dependencies: FeedbackContextDependencies,
 ): FeedbackContextCapture {
@@ -97,13 +110,13 @@ export function createFeedbackContextCapture(
           ? {
               seq: row.seq,
               timestamp: row.timestamp,
-              item: limitInlineAgentTimelineItemContent(row.item),
+              item: feedbackTimelineItem(row.item),
               providerMessageId: row.providerMessageId,
             }
           : {
               seq: row.seq,
               timestamp: row.timestamp,
-              item: limitInlineAgentTimelineItemContent(row.item),
+              item: feedbackTimelineItem(row.item),
             },
       );
 

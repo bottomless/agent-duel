@@ -48,8 +48,7 @@ const RewindComposerRestoreContext = createContext<RewindComposerRestoreContextV
 
 /**
  * What the rewound message carried that can be sent again: its images, and each file its upload
- * path still names. A message replayed from history keeps a file's label but not its path, and the
- * other kinds have no way back into the composer.
+ * path still names. The other kinds have no way back into the composer.
  */
 export function rewoundComposerAttachments(input: {
   images: readonly AttachmentMetadata[];
