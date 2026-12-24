@@ -2404,6 +2404,22 @@ that the turn already ran sends no switch.
 `arena/domain.ts` holds the legal-transition table and `requireTransition` for compare-and-set
 call sites. Read it before adding a state.
 
+A damaged Git object can belong to a contestant’s private copy. Before drawing another pair, Arena
+checks the project’s shared object store. Linked worktrees share the result. A readable object can
+hold the wrong data, so Arena verifies its contents against its ID. A missing object can be private,
+pruned or still needed. Git’s connectivity check distinguishes those cases without fetching objects.
+
+Pack checksum failures and reports without an ID need a full, read-only `git fsck`. A failed transfer
+alone does not establish corruption. Two inconclusive scans can release an unconfirmed report, so a
+slow repository stays usable. Confirmed damage requires a successful recheck for the rest of the engine
+session. A new report during a check needs a fresh check.
+
+Damage to the current commit or its tree can surface even earlier, when Arena checks the checkout.
+The chat stays blocked until a successful inspection. Moving a folder back only helps when the
+checkout really is missing. A failed inspection must still let a discard finish, including on restart.
+Discard leaves the checkout untouched, so the chat can keep its last known state until Git can read
+it again. Arena never repairs the user’s repository.
+
 Failure has first-class states — `creation_failed`, `finalization_failed`, `application_failed`,
 `canonicalization_failed`. The last two come after the decision and transition back into the step
 they failed, so a resolution can be retried instead of losing the battle. A turn-level failure
