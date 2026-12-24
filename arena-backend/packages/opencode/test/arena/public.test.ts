@@ -427,6 +427,27 @@ describe("ArenaPublic", () => {
     }
   })
 
+  test.each([false, true])("does not blame the contestant when only the save failed, revealed=%s", (revealed) => {
+    const input = snapshot(revealed)
+    const run = input.runs[0]!
+    run.runState = "error"
+    run.startedAt = new Date("2026-08-05T12:00:00.000Z")
+    run.error = "Arena result finalization failed\nArenaGitOperationError: warning: private-path"
+    const shown = () => project(input).runs[0]?.error
+    const lost = "This side’s changes could not be saved."
+    expect(shown()).toBe(revealed ? run.error : lost)
+    // An earlier attempt's result is not this one's.
+    run.refVerifiedAt = new Date("2026-08-05T11:59:00.000Z")
+    expect(shown()).toBe(revealed ? run.error : lost)
+    // The contestant failed too, before its own error was kept.
+    run.failure = "model"
+    expect(shown()).toBe(revealed ? run.error : "Contestant run failed")
+    run.failure = undefined
+    // The changes were saved, and something after that failed.
+    run.refVerifiedAt = new Date("2026-08-05T12:01:00.000Z")
+    expect(shown()).toBe(revealed ? run.error : "Something went wrong while saving this side’s result.")
+  })
+
   test.each([false, true])("hides billing details in payment errors, revealed=%s", (revealed) => {
     const input = snapshot(revealed)
     input.runs[0]!.runState = "error"

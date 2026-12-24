@@ -1409,9 +1409,14 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
     }
   }, 30_000)
 
-  test.each(["Git", "the result's record", "the transcripts"])(
-    "a save that fails after its model did keeps both errors: %s",
-    async (source) => {
+  test.each(
+    ["Git", "the result's record", "the transcripts"].flatMap((source) => [
+      [source, true] as const,
+      [source, false] as const,
+    ]),
+  )(
+    "a failed save says so, and keeps the model's own error: %s, model failed=%s",
+    async (source, modelFailed) => {
       const { repo, dataDir, cleanup } = await createRepo()
       const store = await connectLocalStore({ directory: dataDir })
       const router = installOpenRouterStub()
@@ -1426,10 +1431,12 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
             Effect.gen(function* () {
               const arena = yield* ArenaService.Service
               const resolved = yield* arena.session(canonicalID)
-              fixture.failFirstAnswer({
-                name: "APIError",
-                data: { message: requestTooLargeMessage, statusCode: 413, isRetryable: false },
-              })
+              if (modelFailed) {
+                fixture.failFirstAnswer({
+                  name: "APIError",
+                  data: { message: requestTooLargeMessage, statusCode: 413, isRetryable: false },
+                })
+              }
               const warning = "warning: in the working copy of 'build.txt', LF will be replaced by CRLF"
               const saveError =
                 source === "Git"
@@ -1452,23 +1459,26 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
                   return updated
                 }
               }
-              const started = yield* arena.startTurn(resolved.chat.id, "The model and the save both fail.")
+              const started = yield* arena.startTurn(resolved.chat.id, "The save fails.")
               const turnID = started.turn!.id
 
               const failed = yield* Effect.promise(() =>
                 waitForRun(store, turnID, (run) => run.runState === "error" && !!run.finalizedAt, "first side failed"),
               )
-              expect(failed.failure).toBe("model")
+              expect(failed.failure).toBe(modelFailed ? "model" : undefined)
               expect(failed.error).toStartWith("Arena result finalization failed\n")
               expect(failed.error).toContain(saveError)
-              expect(failed.errorBeforeSave).toContain(requestTooLargeMessage)
+              if (modelFailed) expect(failed.errorBeforeSave).toContain(requestTooLargeMessage)
+              else expect(failed.errorBeforeSave).toBeUndefined()
               // The blind view names the model's refusal, as it does when the save works, and a lost save.
+              // It does not blame a model that finished.
               const saved = source === "the transcripts"
               expect(!!failed.finalCommit).toBe(saved)
               const view = yield* arena.session(canonicalID)
-              expect(view.runs.find((run) => run.id === failed._id)?.error).toBe(
-                saved ? requestTooLargeMessage : `${requestTooLargeMessage} This side’s changes could not be saved.`,
-              )
+              const lost = "This side’s changes could not be saved."
+              const both = saved ? requestTooLargeMessage : `${requestTooLargeMessage} ${lost}`
+              const saveOnly = saved ? "Something went wrong while saving this side’s result." : lost
+              expect(view.runs.find((run) => run.id === failed._id)?.error).toBe(modelFailed ? both : saveOnly)
 
               yield* arena.stop(turnID)
               yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
