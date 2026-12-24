@@ -3991,7 +3991,9 @@ export const containsCommit = Effect.fn("ArenaGit.containsCommit")(function* (in
   const result = yield* git.run(["cat-file", "-e", `${input.commit}^{commit}`], { cwd: input.repository })
   if (result.exitCode !== 0) {
     const detail = result.stderr.toString("utf8")
-    if (ArenaGitCorruption.isCorruption(detail)) return yield* Effect.fail(new OperationError("check_commit", detail))
+    if (ArenaGitCorruption.isCorruption(detail) || ArenaGitCorruption.accessFailed(detail)) {
+      return yield* Effect.fail(new OperationError("check_commit", detail))
+    }
   }
   return result.exitCode === 0
 })

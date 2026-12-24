@@ -1,6 +1,6 @@
 import { $ } from "bun"
 import { expect, test } from "bun:test"
-import { chmod, readFile, readdir, writeFile } from "node:fs/promises"
+import { chmod, readFile, readdir, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { Effect } from "effect"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -30,6 +30,16 @@ test("a failed allocation or a generic Git error is not evidence of a damaged ob
   ).toBe(false)
   expect(ArenaGitCorruption.isCorruption("fatal: SHA1 COLLISION FOUND WITH object")).toBe(true)
   expect(ArenaGitCorruption.isCorruption(`error: malloc failed\n${pack}`)).toBe(false)
+  expect(ArenaGitCorruption.isCorruption(`No space left on device\n${pack}`)).toBe(false)
+  expect(ArenaGitCorruption.isCorruption("fatal: bad object HEAD")).toBe(true)
+  expect(
+    ArenaGitCorruption.accessFailed(
+      "error: insufficient permission for adding an object to repository database .git/objects",
+    ),
+  ).toBe(true)
+  expect(
+    ArenaGitCorruption.isCorruption("error: unable to open loose object: Permission denied\nfatal: bad object HEAD"),
+  ).toBe(false)
 })
 
 test("each pack diagnostic independently identifies damage", () => {
@@ -66,6 +76,7 @@ test("an error confined to the contestant copy does not block or keep probing th
       yield* guard.check(git, repo.path)
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
+  // Only the absent object needs a diagnostic and connectivity check.
   expect(reads).toEqual([repo.path, repo.path])
 })
 
@@ -92,15 +103,15 @@ test("a truncated blob still blocks on a streaming failure until repaired", asyn
   )
 })
 
-function failedGit(git: Git.Interface, stderr: string): Git.Interface {
+function failedGit(git: Git.Interface, stderr: string, stdout = ""): Git.Interface {
   return {
     ...git,
     run: () =>
       Effect.succeed({
         exitCode: 128,
         stderr: Buffer.from(stderr),
-        stdout: Buffer.alloc(0),
-        text: () => "",
+        stdout: Buffer.from(stdout),
+        text: () => stdout,
         truncated: false,
       }),
   }
@@ -129,7 +140,23 @@ test("timeouts and temporary Git failures keep the suspect for the next attempt"
       }
       expect((yield* Effect.flip(guard.check(failed(detail), "project"))).code).toBe("arena_git_corruption")
       const promisor = failed(`warning: lazy fetching disabled\nfatal: could not fetch ${oid} from promisor remote`)
-      yield* guard.check(promisor, "project")
+      // After a confirmed failure, a missing object also needs a clean connectivity check.
+      yield* guard.check(
+        {
+          ...real,
+          run: (args, opts) =>
+            args.includes("fsck")
+              ? Effect.succeed({
+                  exitCode: 0,
+                  stderr: Buffer.alloc(0),
+                  stdout: Buffer.alloc(0),
+                  text: () => "",
+                  truncated: false,
+                })
+              : promisor.run(args, opts),
+        },
+        "project",
+      )
       yield* guard.check(failed(detail), "project")
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
@@ -179,7 +206,16 @@ test("AppleDouble warnings do not hide real pack errors during recovery", async 
         const realPack = line.replace("._pack-copy", "pack-real")
         expect((yield* Effect.flip(check(realPack))).code).toBe("arena_git_check_failed")
       }
-      yield* check()
+      expect((yield* Effect.flip(check("bad sha1 file: .git/objects/ab/not-metadata"))).code).toBe(
+        "arena_git_check_failed",
+      )
+      expect((yield* Effect.flip(check("error: refs/heads/main: badRefContent: truncated"))).code).toBe(
+        "arena_git_check_failed",
+      )
+      yield* check(
+        `bad sha1 file: .git/objects/ab/._${"f".repeat(62)}`,
+        `error in tree ${"a".repeat(40)}: duplicateEntries: duplicate entries`,
+      )
       yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, "project")
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
@@ -198,10 +234,26 @@ test.each([
   await Effect.runPromise(
     Effect.gen(function* () {
       const real = yield* Git.Service
-      const git = failedGit(real, `${error}\n${missing}`)
+      const git = failedGit(real, `${error}\n${missing}`, `missing blob ${"b".repeat(40)}\n`)
       expect((yield* Effect.flip(guard.check(git, "project"))).code).toBe("arena_git_check_failed")
       yield* guard.check(git, "project")
       yield* guard.check({ ...git, run: () => Effect.die("already cleared") }, "project")
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("a read error for one object cannot hide a different missing blob", async () => {
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember("project", "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const real = yield* Git.Service
+      const git = failedGit(
+        real,
+        `error: unable to mmap ${objectPath}: Permission denied\n${missing}`,
+        `missing blob ${"b".repeat(40)}\nmissing blob ${"c".repeat(40)}\n`,
+      )
+      expect((yield* Effect.flip(guard.check(git, "project"))).code).toBe("arena_git_corruption")
     }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
   )
 })
@@ -246,7 +298,7 @@ test("a missing object and an alternate warning in a partial clone do not block 
   expect(await readdir(path.join(objects, "pack"))).toEqual(packs)
 })
 
-test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics"])(
+test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics", "loose", "packed"])(
   "checks object integrity before retry (%s)",
   async (kind) => {
     await using repo = await tmpdir({ git: true })
@@ -261,6 +313,8 @@ test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics"])(
     const guard = new ArenaGitCorruption.Guard()
     const diagnostics: Record<string, string> = {
       "with ID": `fatal: SHA1 COLLISION FOUND WITH ${oid} !`,
+      loose: `fatal: loose object ${oid} is corrupt`,
+      packed: `fatal: packed object ${oid} is corrupt`,
       "hash mismatch": `error: hash mismatch ${oid}`,
       "mixed diagnostics": `error: corrupt loose object '${other}'\nfatal: SHA1 COLLISION FOUND`,
       "without ID": "fatal: SHA1 COLLISION FOUND",
@@ -273,6 +327,8 @@ test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics"])(
           expect((yield* Effect.flip(guard.check(git, repo.path))).code).toBe("arena_git_corruption")
         }
         // An inconclusive scan may give way to a retry only before damage has been confirmed.
+        // Force the missing-object diagnostic to stall even when the object has a known ID.
+        yield* Effect.promise(() => rename(file(oid), path.join(repo.path, "held-object")))
         const stalled = { ...git, run: () => Effect.never }
         for (let i = 0; i < 2; i++) {
           expect((yield* Effect.flip(guard.check(stalled, repo.path, 25))).code).toBe("arena_git_check_failed")
@@ -283,6 +339,166 @@ test.each(["with ID", "without ID", "hash mismatch", "mixed diagnostics"])(
     )
   },
 )
+
+test.each(["named", "unnamed", "removed before first check"])(
+  "removing a damaged tracked object is not a repair (%s)",
+  async (kind) => {
+    await using repo = await tmpdir({ git: true })
+    await writeFile(path.join(repo.path, "tracked"), "file contents")
+    await $`git add tracked && git commit -qm tracked`.cwd(repo.path).quiet()
+    const oid = (await $`git rev-parse HEAD:tracked`.cwd(repo.path).quiet()).text().trim()
+    const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+    const bytes = await readFile(file)
+    await chmod(file, 0o600)
+    await writeFile(file, "")
+    const guard = new ArenaGitCorruption.Guard()
+    guard.remember(
+      repo.path,
+      kind === "unnamed" ? "fatal: SHA1 COLLISION FOUND" : `fatal: loose object ${oid} is corrupt`,
+    )
+    await Effect.runPromise(
+      Effect.gen(function* () {
+        const git = yield* Git.Service
+        const check = () => guard.check(git, repo.path)
+        if (kind !== "removed before first check")
+          expect((yield* Effect.flip(check())).code).toBe("arena_git_corruption")
+        yield* Effect.promise(() => rename(file, file + ".removed"))
+        for (let i = 0; i < 3; i++) expect((yield* Effect.flip(check())).code).toBe("arena_git_corruption")
+        yield* Effect.promise(() => writeFile(file, bytes))
+        yield* check()
+      }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+    )
+  },
+)
+
+test("a scan cannot clear a new failure reported by another chat", async () => {
+  await using repo = await tmpdir({ git: true })
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      const racing: Git.Interface = {
+        ...git,
+        run: (args, opts) =>
+          git.run(args, opts).pipe(
+            Effect.tap(() =>
+              Effect.gen(function* () {
+                const busy = yield* Effect.flip(guard.check(git, repo.path))
+                expect(busy.code).toBe("arena_git_check_failed")
+                expect(busy.message).toContain("Another chat")
+                guard.remember(repo.path, "fatal: SHA1 COLLISION FOUND")
+              }),
+            ),
+          ),
+      }
+      expect((yield* Effect.flip(guard.check(racing, repo.path))).code).toBe("arena_git_check_failed")
+      const damaged = failedGit(git, "error: pack checksum mismatch")
+      expect((yield* Effect.flip(guard.check(damaged, repo.path))).code).toBe("arena_git_corruption")
+      yield* guard.check(git, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("a restored object clears even when the earlier connectivity scan timed out", async () => {
+  await using repo = await tmpdir({ git: true })
+  const guard = new ArenaGitCorruption.Guard()
+  const oid = (await $`echo recover | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+  const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+  const bytes = await readFile(file)
+  await chmod(file, 0o600)
+  await writeFile(file, "")
+  guard.remember(repo.path, `fatal: loose object ${oid} is corrupt`)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      expect((yield* Effect.flip(guard.check(git, repo.path))).code).toBe("arena_git_corruption")
+      yield* Effect.promise(() => rename(file, path.join(repo.path, "held-object")))
+      const scans: string[][] = []
+      const slow: Git.Interface = {
+        ...git,
+        run: (args, opts) => {
+          if (!args.includes("fsck")) return git.run(args, opts)
+          scans.push(args)
+          return Effect.never
+        },
+      }
+      expect((yield* Effect.flip(guard.check(slow, repo.path, 1000))).code).toBe("arena_git_check_failed")
+      expect(scans[0]).toContain("--connectivity-only")
+      yield* Effect.promise(() => writeFile(file, bytes))
+      yield* guard.check(slow, repo.path, 1000)
+      expect(scans).toHaveLength(1)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test.each([".gitattributes", ".gitmodules"])("missing %s data blocks recovery until restored", async (file) => {
+  await using repo = await tmpdir({ git: true })
+  await writeFile(path.join(repo.path, file), "# sample\n")
+  await $`git add ${file} && git commit -qm metadata`.cwd(repo.path).quiet()
+  const oid = (await $`git rev-parse ${"HEAD:" + file}`.cwd(repo.path).quiet()).text().trim()
+  const target = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+  const saved = path.join(repo.path, "held")
+  await rename(target, saved)
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      for (let attempt = 0; attempt < 3; attempt++) {
+        expect((yield* Effect.flip(guard.check(git, repo.path))).code).toBe("arena_git_corruption")
+      }
+      yield* Effect.promise(() => rename(saved, target))
+      yield* guard.check(git, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("an obsolete remote default branch and old tree warnings do not prevent recovery", async () => {
+  await using repo = await tmpdir({ git: true })
+  await $`git symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/gone`.cwd(repo.path).quiet()
+  const oid = (await $`echo data | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+  const tree = Buffer.concat([Buffer.from("0100644 file\0"), Buffer.from(oid, "hex")])
+  await $`git hash-object -w --literally -t tree --stdin < ${tree}`.cwd(repo.path).quiet()
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(repo.path, "fatal: SHA1 COLLISION FOUND")
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      const check = (message: string) => Effect.flip(guard.check(failedGit(git, message), repo.path))
+      expect((yield* check("error: pack checksum mismatch")).code).toBe("arena_git_corruption")
+      expect((yield* check(`error: refs/remotes/origin/HEAD: invalid sha1 pointer ${"b".repeat(40)}`)).code).toBe(
+        "arena_git_check_failed",
+      )
+      yield* guard.check(git, repo.path)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
+
+test("a linked checkout checks the same object store, while an unrelated checkout stays usable", async () => {
+  await using repo = await tmpdir({ git: true })
+  const linked = path.join(repo.path, "linked")
+  await $`git worktree add --detach ${linked} HEAD`.cwd(repo.path).quiet()
+  const key = async (cwd: string) =>
+    (await $`git rev-parse --path-format=absolute --git-common-dir`.cwd(cwd).quiet()).text().trim()
+  const common = await key(linked)
+  const oid = (await $`echo data | git hash-object -w --stdin`.cwd(repo.path).quiet()).text().trim()
+  const file = path.join(repo.path, ".git/objects", oid.slice(0, 2), oid.slice(2))
+  const bytes = await readFile(file)
+  await chmod(file, 0o600)
+  await writeFile(file, "")
+  const guard = new ArenaGitCorruption.Guard()
+  guard.remember(await key(repo.path), `fatal: loose object ${oid} is corrupt`)
+  await Effect.runPromise(
+    Effect.gen(function* () {
+      const git = yield* Git.Service
+      yield* guard.check(git, "unrelated")
+      expect((yield* Effect.flip(guard.check(git, linked, 5000, common))).code).toBe("arena_git_corruption")
+      yield* Effect.promise(() => writeFile(file, bytes))
+      yield* guard.check(git, linked, 5000, common)
+    }).pipe(Effect.provide(LayerNode.compile(LayerNode.group([Git.node])))),
+  )
+})
 
 test("a private-only diagnostic without an ID clears on a clean checkout check", async () => {
   await using repo = await tmpdir({ git: true })

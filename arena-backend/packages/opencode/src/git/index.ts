@@ -103,6 +103,7 @@ export interface Options {
   readonly cwd: string
   readonly env?: Record<string, string>
   readonly maxOutputBytes?: number
+  readonly maxErrorBytes?: number
   readonly stdin?: ChildProcess.CommandInput
 }
 
@@ -163,7 +164,7 @@ export const layer = Layer.effect(
             stdout: "pipe",
             stderr: "pipe",
           }),
-          { maxOutputBytes: opts.maxOutputBytes },
+          { maxOutputBytes: opts.maxOutputBytes, maxErrorBytes: opts.maxErrorBytes },
         )
         const answer = {
           exitCode: result.exitCode,

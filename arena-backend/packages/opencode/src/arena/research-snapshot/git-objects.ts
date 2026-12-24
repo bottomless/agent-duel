@@ -177,7 +177,7 @@ export class MissingObjectError extends Error {
  * a blob streams through without being held in memory.
  */
 export class ObjectReader {
-  private readonly child: Bun.Subprocess<"pipe", "pipe", "pipe">
+  private readonly child: Bun.Subprocess<"pipe", "pipe", "ignore">
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private bufferedChunks: Buffer[] = []
   private buffered = 0
@@ -188,7 +188,8 @@ export class ObjectReader {
       env,
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe",
+      // The reader consumes only the batch protocol. A full unread diagnostics pipe can stall it.
+      stderr: "ignore",
     })
     this.reader = this.child.stdout.getReader()
   }

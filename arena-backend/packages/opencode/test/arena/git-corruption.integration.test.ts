@@ -1,6 +1,7 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
-import { chmod, readFile, readdir, rename, writeFile } from "node:fs/promises"
+import { chmod, readFile, readdir, rename, stat, writeFile } from "node:fs/promises"
+import { refRoot } from "@/arena/git"
 import path from "node:path"
 import { hostRepoPath } from "@/worktree"
 import { gitFailureCases } from "./git-failure-cases"
@@ -110,12 +111,13 @@ test.each(["checksum", "wrong contents"])(
   180_000,
 )
 
-test.each(["checkout", "private"])(
+test.each(["checkout", "private", "HEAD", "HEAD^{tree}"])(
   "a late setup failure handles damage to the %s copy",
   async (location) => {
     const { root, store, router, chatID, sessionID } = await setup()
     try {
-      const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
+      const revision = location.startsWith("HEAD") ? location : "HEAD:README.md"
+      const oid = (await $`git rev-parse ${revision}`.cwd(root).quiet()).text().trim()
       const { file } = await objectLocation(root, oid, false)
       const bytes = await readFile(file)
       const update = store.updateRun.bind(store)
@@ -124,9 +126,9 @@ test.each(["checkout", "private"])(
         if (patch.readyAt && !injected) {
           injected = true
           const worktree = (await store.run(id))!.worktree
-          const source = location === "checkout" ? root : worktree
+          const source = location === "private" ? worktree : root
           const target =
-            location === "checkout" ? file : path.join(hostRepoPath(worktree), "objects", oid.slice(0, 2), oid.slice(2))
+            location === "private" ? path.join(hostRepoPath(worktree), "objects", oid.slice(0, 2), oid.slice(2)) : file
           // Replace the file so even a hard-linked private copy cannot damage the checkout.
           await writeFile(target + ".empty", "")
           await rename(target + ".empty", target)
@@ -141,7 +143,7 @@ test.each(["checkout", "private"])(
       }
       const failed = await waitForTurn(store, await start(store, root, chatID), "discarded")
       expect(failed.resolution).toMatchObject({ kind: "aborted", reason: "arena_git_corruption" })
-      if (location === "checkout") {
+      if (location !== "private") {
         await expectBlocked(root, chatID)
         await writeFile(file, bytes)
       }
@@ -186,6 +188,92 @@ test.each(["HEAD", "HEAD^{tree}", "initial commit"])(
       await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
         () => undefined,
       )
+    }
+  },
+  180_000,
+)
+
+test.each(["vote", "discard"])(
+  "damage during %s keeps the result recoverable after repair",
+  async (decision) => {
+    const { root, store, router, chatID } = await setup()
+    try {
+      const turnID = await start(store, root, chatID)
+      const turn = await waitForTurn(store, turnID, "awaiting_vote")
+      const winner = (await store.runsForTurn(turnID)).find((run) => run.side === "a")!
+      const head = (await $`git rev-parse HEAD`.cwd(root).quiet()).text().trim()
+      const oid = decision === "vote" ? winner.rawHead! : head
+      expect(oid).toBeTruthy()
+      const { file } = await objectLocation(root, oid, false)
+      const bytes = await readFile(file)
+      await writeFile(file + ".broken", "")
+      await rename(file + ".broken", file)
+      const post = (action: string, body: object) =>
+        arenaRequest(`/arena/turns/${turnID}/${action}`, {
+          method: "POST",
+          headers: headers(root),
+          body: JSON.stringify(body),
+        })
+      const revision = turn.decisionRevision ?? 0
+      if (decision === "discard") {
+        await json<PublicSnapshot>(
+          await post("stop-resolution", { revision, resolution: "discard", discardReason: "both_wrong" }),
+        )
+        await waitForTurn(store, turnID, "discarded")
+        await expectBlocked(root, chatID)
+        await writeFile(file, bytes)
+        await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
+      } else {
+        await json<PublicSnapshot>(await post("vote", { vote: "a", context: { revision, early: false } }))
+        const failed = await waitForTurn(store, turnID, "application_failed")
+        expect(failed.gitApplication?.reason).toContain("git fsck")
+        expect(failed.gitApplication?.reason).not.toContain(oid)
+        await writeFile(file, bytes)
+        await json<PublicSnapshot>(await post("retry-resolution", {}))
+        await waitForTurn(store, turnID, "complete")
+      }
+    } finally {
+      router.restore()
+    }
+  },
+  180_000,
+)
+
+test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+  "a vote refused write access keeps the selected side for retry",
+  async () => {
+    const { root, store, router, chatID } = await setup()
+    try {
+      const turnID = await start(store, root, chatID)
+      const turn = await waitForTurn(store, turnID, "awaiting_vote")
+      const dir = path.join(root, ".git", refRoot(turn))
+      const { mode } = await stat(dir)
+      await chmod(dir, 0o555)
+      try {
+        await json<PublicSnapshot>(
+          await arenaRequest(`/arena/turns/${turnID}/vote`, {
+            method: "POST",
+            headers: headers(root),
+            body: JSON.stringify({ vote: "a", context: { revision: turn.decisionRevision ?? 0, early: false } }),
+          }),
+        )
+        const failed = await waitForTurn(store, turnID, "application_failed")
+        expect(failed.gitApplication?.reason).toContain("write access")
+        expect(failed.gitApplication?.reason).not.toContain(refRoot(turn))
+        expect(failed.appliedSide).toBe("a")
+      } finally {
+        await chmod(dir, mode)
+      }
+      await json<PublicSnapshot>(
+        await arenaRequest(`/arena/turns/${turnID}/retry-resolution`, {
+          method: "POST",
+          headers: headers(root),
+          body: "{}",
+        }),
+      )
+      await waitForTurn(store, turnID, "complete")
+    } finally {
+      router.restore()
     }
   },
   180_000,
@@ -248,16 +336,21 @@ test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
   180_000,
 )
 
-async function checkPackRepair(withSidecars: boolean) {
+async function checkPackRepair(sidecars: "none" | "pack" | "mixed") {
   const { root, store, router, chatID, sessionID } = await setup()
   try {
     const oid = (await $`git rev-parse HEAD:README.md`.cwd(root).quiet()).text().trim()
     const { file, header } = await objectLocation(root, oid, true)
     const bytes = await readFile(file)
     const sidecar = path.join(path.dirname(file), "._" + path.basename(file))
-    if (withSidecars) {
+    if (sidecars !== "none") {
       await writeFile(sidecar, "pack metadata")
-      await writeFile(sidecar.replace(/\.pack$/, ".idx"), "index metadata".repeat(128))
+      await writeFile(sidecar.replace(/\.pack$/, ".idx"), sidecars === "mixed" ? "short" : "index metadata".repeat(128))
+    }
+    if (sidecars === "mixed") {
+      const loose = (await $`echo extra | git hash-object -w --stdin`.cwd(root).quiet()).text().trim()
+      await writeFile(path.join(root, ".git/objects", loose.slice(0, 2), "._" + loose.slice(2)), "metadata")
+      await writeFile(path.join(root, ".git/refs/heads/._branch"), Buffer.from([0, 5, 22, 7]))
     }
     const transition = store.transitionTurn.bind(store)
     let injected = false
@@ -279,7 +372,7 @@ async function checkPackRepair(withSidecars: boolean) {
     expect(await store.turnsForChat(chatID)).toHaveLength(1)
     await writeFile(file, bytes)
     await waitForTurn(store, await start(store, root, chatID), "awaiting_vote")
-    if (withSidecars) expect(await readFile(sidecar, "utf8")).toBe("pack metadata")
+    if (sidecars !== "none") expect(await readFile(sidecar, "utf8")).toBe("pack metadata")
   } finally {
     router.restore()
     await arenaRequest(`/arena/sessions/${sessionID}/archive`, { method: "POST", headers: headers(root) }).catch(
@@ -290,7 +383,8 @@ async function checkPackRepair(withSidecars: boolean) {
 
 test(
   "an unnamed collision keeps blocking for a damaged pack header until repair",
-  () => checkPackRepair(false),
+  () => checkPackRepair("none"),
   180_000,
 )
-test("a repaired pack with AppleDouble files allows another battle", () => checkPackRepair(true), 180_000)
+test("a repaired pack with AppleDouble files allows another battle", () => checkPackRepair("pack"), 180_000)
+test("a repaired pack with mixed AppleDouble metadata allows another battle", () => checkPackRepair("mixed"), 180_000)

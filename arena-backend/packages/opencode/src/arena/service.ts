@@ -453,6 +453,7 @@ export class ArenaSideClosingError extends Error {
 const REPLY_TOO_LATE = "The battle changed before your reply was delivered. Send it again."
 
 function checkoutError(reason: string | undefined) {
+  if (reason === ArenaGitCorruption.checkFailedMessage) return new ArenaGitCorruption.CheckFailedError()
   return reason === ArenaGitCorruption.checkoutMessage
     ? new ArenaGitCorruption.DamagedRepositoryError()
     : new Error(reason ?? canonicalUnavailableReason)
@@ -1772,11 +1773,15 @@ export const layer: Layer.Layer<
   Effect.gen(function* () {
     const config = yield* Config.Service
     const underlyingGit = yield* Git.Service
-    // Parse stable diagnostics for Arena without bypassing the layout cache for path-only queries.
+    // Request English diagnostics without changing sorting or text encoding for filters and hooks.
+    // Path-only queries keep the layout cache.
     const git: Git.Interface = {
       ...underlyingGit,
       run: (args, options) =>
-        underlyingGit.run(args, Git.layoutQuery(args) ? options : { ...options, env: { ...options.env, LC_ALL: "C" } }),
+        underlyingGit.run(
+          args,
+          Git.layoutQuery(args) ? options : { ...options, env: { ...options.env, LANGUAGE: "C", LC_MESSAGES: "C" } },
+        ),
     }
     const instances = yield* InstanceStore.Service
     const sessions = yield* Session
@@ -2004,6 +2009,9 @@ export const layer: Layer.Layer<
     // always exact. Moved with the worktree when it is adopted into a new path.
     const slotStates = new Map<string, SlotState>()
     const gitCorruption = new ArenaGitCorruption.Guard()
+    // Linked worktrees have separate checkout roots but share one object store.
+    const objectStoreKey = (chat: Pick<SlotOwner, "repository" | "canonicalCheckout">) =>
+      chat.canonicalCheckout?.commonGitDir ?? chat.repository.root
     // The journal position taken before a warm pair's first clone, by `warmPairKey`.
     const warmMarks = new Map<string, JournalMark>()
     // Open streams per chat, and when each chat last stopped being watched. Process-local: a
@@ -3352,8 +3360,12 @@ export const layer: Layer.Layer<
       detail: string,
     ) {
       const damaged = ArenaGitCorruption.isCorruption(detail)
-      const blockedReason = damaged ? ArenaGitCorruption.checkoutMessage : canonicalUnavailableReason
-      if (damaged) gitCorruption.remember(chat.repository.root, detail)
+      const blockedReason = damaged
+        ? ArenaGitCorruption.checkoutMessage
+        : ArenaGitCorruption.accessFailed(detail)
+          ? ArenaGitCorruption.checkFailedMessage
+          : canonicalUnavailableReason
+      if (damaged) gitCorruption.remember(objectStoreKey(chat), detail)
       if (chat.status === "blocked" && chat.blockedReason === blockedReason) return chat
       yield* Effect.logWarning("Arena could not inspect the trunk worktree", {
         chatID: chat._id,
@@ -4234,7 +4246,7 @@ export const layer: Layer.Layer<
       const rewrite = rulesChanged || trust.rewrite
       yield* withGit(syncContestantState({ ...expected, forceCheckout: rewrite })).pipe(
         Effect.tapError((failure) =>
-          Effect.sync(() => gitCorruption.remember(input.chat.repository.root, failure.message)),
+          Effect.sync(() => gitCorruption.remember(objectStoreKey(input.chat), failure.message)),
         ),
         Effect.mapError(error),
       )
@@ -5321,7 +5333,7 @@ export const layer: Layer.Layer<
       const finalizeStarted = performance.now()
       const timings = { pauseMs: 0, gitFinalizeMs: 0, resumeMs: 0, importRefsMs: 0, archiveMs: 0 }
       let failedStep: ArenaActiveOperation | undefined
-      let resultRoot: string | undefined
+      let resultObjectStore: string | undefined
       const step = <A, E, R>(
         operation: ArenaActiveOperation,
         timing: keyof typeof timings,
@@ -5437,7 +5449,7 @@ export const layer: Layer.Layer<
         )
         const chat = yield* promise(() => store.chat(turn.chatID))
         if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
-        resultRoot = chat.repository.root
+        resultObjectStore = objectStoreKey(chat)
         const permanentRef = stored?.permanentRef ?? `${refRoot(turn)}/${run.side}`
         // Canonical holds the authoritative admitted refs; a previous attempt may have imported them
         // without recording the result, while the contestant's host copy can be rewritten or pruned.
@@ -5605,7 +5617,7 @@ export const layer: Layer.Layer<
       }).pipe(
         Effect.onExit((exit) =>
           Effect.gen(function* () {
-            if (resultRoot && Exit.isFailure(exit)) gitCorruption.remember(resultRoot, Cause.pretty(exit.cause))
+            if (resultObjectStore && Exit.isFailure(exit)) gitCorruption.remember(resultObjectStore, Cause.pretty(exit.cause))
             const finalizationTimings: RunFinalizationTimings = {
               ...timings,
               totalMs: Math.round(performance.now() - finalizeStarted),
@@ -8280,7 +8292,7 @@ export const layer: Layer.Layer<
         return yield* Effect.fail(new Error(trunkConflictReason(conflicts)))
       }
       yield* withGit(requireBattleGit(available.repository.root)).pipe(Effect.mapError(error))
-      yield* gitCorruption.check(git, available.repository.root, gitTimeoutMs())
+      yield* gitCorruption.check(git, available.repository.root, gitTimeoutMs(), objectStoreKey(available))
       const chat = yield* skipClaimedTurnIndexes(store, available)
       const turnID = makeTurnID(chat._id, chat.turnCount)
       // Unreachable after the skip above unless another admission raced this one.
@@ -8620,7 +8632,7 @@ export const layer: Layer.Layer<
               failed.state !== "interrupted_recovery"
             )
               return
-            if (failed.state === "creation_failed") gitCorruption.remember(activeChat.repository.root, detail)
+            if (failed.state === "creation_failed") gitCorruption.remember(objectStoreKey(activeChat), detail)
             const aborted = yield* abortUnresolved(
               store,
               failed,
@@ -11761,6 +11773,57 @@ export const layer: Layer.Layer<
       )
     })
 
+    // Discard never writes the checkout. Even when inspection fails, release the active
+    // turn so Git repair can be verified on the next send or poll.
+    const releaseDiscardedTurn = Effect.fn("Arena.releaseDiscardedTurn")(function* (
+      store: Store,
+      turn: TurnDocument,
+      chat: ChatDocument,
+    ) {
+      let inspectionError: string | undefined
+      const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(
+        gitDeadline("checking the checkout after discard"),
+        Effect.catch((cause) => {
+          inspectionError = error(cause).message
+          return Effect.logWarning("Arena could not refresh the checkout after discard", {
+            turnID: turn._id,
+            cause,
+          }).pipe(Effect.as(undefined))
+        }),
+      )
+      if (turn.state !== "discarded") yield* promise(() => store.transitionTurn(turn._id, "discarded"))
+      // The refresh this turn's send claimed, left pending by a restart, is never finished once the
+      // battle is discarded, and release and eviction wait while it is (`warmRecordsOf`). Only the
+      // forked sessions no run took over go (`unusedWarmSlots`).
+      const discarded = yield* promise(() => store.turn(turn._id))
+      const stale = discarded?.warmPreparation
+      if (discarded && stale?.state === "pending" && stale.generation === discarded.turnIndex) {
+        const runs = yield* promise(() => store.runsForChat(chat._id))
+        yield* writeWarmRecordNow(store, { kind: "turn", turn: discarded }, undefined)
+        yield* disposeWarmSessions(unusedWarmSlots([stale], runs).map((slot) => slot.forkedSessionID))
+      }
+      const released = yield* promise(() =>
+        store.completeTurn({
+          chatID: chat._id,
+          turnID: turn._id,
+          // Discard did not change the checkout; keep the last known state when Git cannot read it.
+          canonicalSHA: canonical?.head ?? chat.currentCanonicalSHA,
+          canonicalSessionID: chat.canonicalSessionID,
+          ...(canonical?.branch ? { branch: canonical.branch } : {}),
+          ...(canonical
+            ? { detached: canonical.detached, indexTree: canonical.indexTree, trunkConflicts: canonical.conflicts }
+            : {}),
+          completedAt: new Date(),
+        }),
+      )
+      if (
+        inspectionError &&
+        (ArenaGitCorruption.isCorruption(inspectionError) || ArenaGitCorruption.accessFailed(inspectionError))
+      ) {
+        yield* blockCanonicalCheckout(store, released, inspectionError)
+      }
+    })
+
     /**
      * End a battle that failed before anyone decided it: record the abort, settle both sides, remove
      * their worktrees and give the chat back. False when another caller recorded a different
@@ -11824,21 +11887,7 @@ export const layer: Layer.Layer<
       }
       yield* promise(() => store.transitionTurn(turn._id, "discarding"))
       yield* cleanup(store, turn, chat.repository.root)
-      const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
-      yield* promise(() => store.transitionTurn(turn._id, "discarded"))
-      yield* promise(() =>
-        store.completeTurn({
-          chatID: chat._id,
-          turnID: turn._id,
-          canonicalSHA: canonical.head,
-          canonicalSessionID: chat.canonicalSessionID,
-          ...(canonical.branch ? { branch: canonical.branch } : {}),
-          detached: canonical.detached,
-          indexTree: canonical.indexTree,
-          trunkConflicts: canonical.conflicts,
-          completedAt: new Date(),
-        }),
-      )
+      yield* releaseDiscardedTurn(store, turn, chat)
       return true
     })
 
@@ -11971,21 +12020,7 @@ export const layer: Layer.Layer<
         .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
         .pipe(Effect.mapError(error))
       yield* recordCanonicalTranscript(store, chat._id, messages)
-      const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
-      yield* promise(() => store.transitionTurn(turn._id, "discarded"))
-      yield* promise(() =>
-        store.completeTurn({
-          chatID: chat._id,
-          turnID: turn._id,
-          canonicalSHA: canonical.head,
-          canonicalSessionID: chat.canonicalSessionID,
-          ...(canonical.branch ? { branch: canonical.branch } : {}),
-          detached: canonical.detached,
-          indexTree: canonical.indexTree,
-          trunkConflicts: canonical.conflicts,
-          completedAt: new Date(),
-        }),
-      )
+      yield* releaseDiscardedTurn(store, turn, chat)
       return yield* respond(store, chat._id)
     })
 
@@ -12733,7 +12768,7 @@ export const layer: Layer.Layer<
             // The previous process stopped while ending a battle that never started. Recovery would
             // park it for Keep or Discard, which names the pair; it ends as it would have.
             if (turn.state === "creation_failed") {
-              gitCorruption.remember(currentChat.repository.root, turn.failureReason)
+              gitCorruption.remember(objectStoreKey(currentChat), turn.failureReason)
               yield* abortUnresolved(
                 store,
                 turn,
@@ -12925,26 +12960,16 @@ export const layer: Layer.Layer<
                 .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                 .pipe(Effect.mapError(error))
               yield* recordCanonicalTranscript(store, chat._id, messages)
-              const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(Effect.mapError(error))
-              yield* promise(() => store.transitionTurn(turn._id, "discarded"))
-              yield* promise(() =>
-                store.completeTurn({
-                  chatID: chat._id,
-                  turnID: turn._id,
-                  canonicalSHA: canonical.head,
-                  canonicalSessionID: chat.canonicalSessionID,
-                  ...(canonical.branch ? { branch: canonical.branch } : {}),
-                  detached: canonical.detached,
-                  indexTree: canonical.indexTree,
-                  trunkConflicts: canonical.conflicts,
-                  completedAt: new Date(),
-                }),
-              )
+              yield* releaseDiscardedTurn(store, turn, chat)
               return
             }
 
-            if (turn.state === "complete" || turn.state === "discarded") {
-              if (turn.state === "complete" && turn.canonicalUserMessageID) {
+            if (turn.state === "discarded") {
+              yield* releaseDiscardedTurn(store, turn, chat)
+              return
+            }
+            if (turn.state === "complete") {
+              if (turn.canonicalUserMessageID) {
                 const messages = yield* sessions
                   .messages({ sessionID: SessionID.make(chat.canonicalSessionID) })
                   .pipe(Effect.mapError(error))
@@ -13856,9 +13881,20 @@ export const layer: Layer.Layer<
       return yield* recordChoice(store, turn, revealed, votingParticipantID)
     })
 
-    const promoteImpl = Effect.fn("Arena.promote")(function* (store: Store, turn: TurnDocument, side: Side) {
-      const chat = yield* promise(() => store.chat(turn.chatID))
-      if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+    // Both the background worker and the apply step can persist a failure. Keep the
+    // original error type for partial-write handling, but never surface raw object paths.
+    const applicationFailure = (cause: unknown) => {
+      const failure = error(cause)
+      const damaged = ArenaGitCorruption.isCorruption(failure.message)
+      if (!damaged && !ArenaGitCorruption.accessFailed(failure.message)) return failure
+      if (failure instanceof PartialApplyError) {
+        return new Error("Arena applied part of the winning changes and could not undo them. Back up your changes and check the repository before continuing.")
+      }
+      if (damaged) return new ArenaGitCorruption.DamagedRepositoryError()
+      return new ArenaGitCorruption.CheckFailedError("Git could not apply the winning changes. Check read and write access to the repository and try again.")
+    }
+
+    const promoteImpl = Effect.fn("Arena.promote")(function* (store: Store, turn: TurnDocument, side: Side, chat: ChatDocument) {
       const runs = yield* trackOperation(store, turn._id, "preserving_results", ensureArchives(store, turn))
       // Analytics only. Forked and swallowed so a metrics failure can never
       // block or fail a vote.
@@ -13930,7 +13966,7 @@ export const layer: Layer.Layer<
           store.updateTurn(turn._id, {
             gitApplication: {
               state: manual ? "manual" : "failed",
-              reason: applicationError instanceof Error ? applicationError.message : String(applicationError),
+              reason: applicationFailure(applicationError).message,
               resultCommit,
               ...(applicationError instanceof PublicEditsAtRiskError ? { conflicts: [...applicationError.paths] } : {}),
               ...(partial ? { partial } : {}),
@@ -14286,7 +14322,14 @@ export const layer: Layer.Layer<
       turn: TurnDocument,
       side: Side,
     ) => Effect.Effect<ReturnType<typeof project>, Error> = (store, turn, side) =>
-      promoteImpl(store, turn, side).pipe(Effect.mapError(error))
+      Effect.gen(function* () {
+        const chat = yield* promise(() => store.chat(turn.chatID))
+        if (!chat) return yield* Effect.fail(new Error(`Arena chat not found: ${turn.chatID}`))
+        return yield* promoteImpl(store, turn, side, chat).pipe(
+          Effect.tapError((cause) => Effect.sync(() => gitCorruption.remember(objectStoreKey(chat), error(cause).message))),
+          Effect.mapError(applicationFailure),
+        )
+      })
 
     const vote = Effect.fn("Arena.vote")(function* (
       id: string,
@@ -14908,39 +14951,7 @@ export const layer: Layer.Layer<
           .pipe(Effect.mapError(error))
         yield* recordCanonicalTranscript(store, chat._id, messages)
       }
-      const canonical = yield* withGit(inspectCanonical(chat.repository.root)).pipe(
-        gitDeadline("checking the checkout after discard"),
-        Effect.catch((cause) =>
-          Effect.logWarning("Arena could not refresh the checkout after discard", { turnID: turn._id, cause }).pipe(
-            Effect.as(undefined),
-          ),
-        ),
-      )
-      if (turn.state !== "discarded") yield* promise(() => store.transitionTurn(turn._id, "discarded"))
-      // The refresh this turn's send claimed, left pending by a restart, is never finished once the
-      // battle is discarded, and release and eviction wait while it is (`warmRecordsOf`). Only the
-      // forked sessions no run took over go (`unusedWarmSlots`).
-      const discarded = yield* promise(() => store.turn(turn._id))
-      const stale = discarded?.warmPreparation
-      if (discarded && stale?.state === "pending" && stale.generation === discarded.turnIndex) {
-        const runs = yield* promise(() => store.runsForChat(chat._id))
-        yield* writeWarmRecordNow(store, { kind: "turn", turn: discarded }, undefined)
-        yield* disposeWarmSessions(unusedWarmSlots([stale], runs).map((slot) => slot.forkedSessionID))
-      }
-      yield* promise(() =>
-        store.completeTurn({
-          chatID: chat._id,
-          turnID: turn._id,
-          // Discard did not change the checkout; keep the last known state when Git cannot read it.
-          canonicalSHA: canonical?.head ?? chat.currentCanonicalSHA,
-          canonicalSessionID: chat.canonicalSessionID,
-          ...(canonical?.branch ? { branch: canonical.branch } : {}),
-          ...(canonical
-            ? { detached: canonical.detached, indexTree: canonical.indexTree, trunkConflicts: canonical.conflicts }
-            : {}),
-          completedAt: new Date(),
-        }),
-      )
+      yield* releaseDiscardedTurn(store, turn, chat)
     })
 
     /**
