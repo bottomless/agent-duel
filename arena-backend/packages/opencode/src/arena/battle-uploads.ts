@@ -52,6 +52,7 @@ export class BattleUploads {
   private readonly now: () => number
   private registerTimer: ReturnType<typeof setTimeout> | undefined
   private registering: Promise<void> | undefined
+  private nextRecovery = 0
   private readonly scanTimer: ReturnType<typeof setInterval>
   /** An older control plane has no key route; ask again after the next restart. */
   private unsupported = false
@@ -94,6 +95,10 @@ export class BattleUploads {
   }
 
   async register() {
+    await Promise.all([this.registerCurrent(), this.recoverLegacyUploads()])
+  }
+
+  private async registerCurrent() {
     const { partition, accountID } = this.options.jobs.scopeOf
     for (const battle of this.keys.toRegister(partition, accountID)) {
       if (this.closed) return
@@ -113,6 +118,23 @@ export class BattleUploads {
           continue
         }
         if (error.code === "battle_not_ready") continue
+        return
+      }
+    }
+  }
+
+  private async recoverLegacyUploads() {
+    if (this.now() < this.nextRecovery) return
+    this.nextRecovery = this.now() + SCAN_INTERVAL_MS
+    for (const { partition, request } of this.keys.legacyUploads(this.options.jobs.scopeOf)) {
+      if (this.closed) return
+      try {
+        const answer = await this.options.transfer.recoverBattleKey(request)
+        this.keys.registered(partition, request.turnID, Date.parse(answer.expiresAt))
+        this.scan()
+      } catch (error) {
+        // A stale attempt may have a usable sibling. Leave the owner's registration path intact.
+        if (error instanceof SnapshotTransferError && error.code === "battle_recovery_refused") continue
         return
       }
     }

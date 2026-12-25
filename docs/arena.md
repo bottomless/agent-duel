@@ -219,22 +219,29 @@ signed in. When an account switch stops the engine, the daemon can finish those 
 until the URLs expire. The cloud checks storage and records completion under the original account.
 The rest of a switched-out account's queued work goes on with battle keys.
 
-**Battle keys.** Uploads belong to the battle, not to the signed-in account. While an account is
+**Battle keys.** Uploads belong to the battle. While an account is
 signed in, each of its battles with queued snapshot jobs or research rows gets an Ed25519 key
 (`arena/battle-keys.ts`). The desktop registers the public key with `registerBattleKey`, which
 needs the session and the battle's hosted assignment. After a switch, the engine resumes battles
 with a live key on the same control plane. Older jobs saved the daemon's local URL, which can
 serve different backends. The queue partition identifies the original account and control plane,
-so the worker can correct that URL without the owner signing back in. A write to a
-battle another account owns goes into that account's queue, so it never uploads under the
-signed-in account. Each request
-carries a signed claim, and the daemon forwards it without a session. The control plane accepts
+so the worker can correct that URL without the owner signing back in.
+
+For battles created before the desktop recorded a per-turn owner, the chat owner can register
+the key. If another account signs in first, the desktop uses the random handle saved when the
+cloud accepted an upload for that battle. It proves possession without sending the handle to
+the registration route. Recovery is limited to 14 days from that capture's creation. Without
+a verifiable attempt, the job waits for its owner. An interrupted multipart upload resumes
+with the parts storage already has, even if a new desktop would package the files differently.
+
+Writes to another account's battle go into that account's queue. Each request carries a
+signed claim, and the daemon forwards it without a session. The control plane accepts
 it as the original account, on that battle's captures and records only. It refuses backfill,
 deletions and any record outside the battle, and those wait for the owner's session. A battle-key
 transfer sends its parts directly. It shares a storage lock with the daemon so a transfer that
 survived an account switch can finish its current part. The engine defers a capture the daemon
-is already sending. Keys last 14
-days. With nobody signed in the engine does not run, so the work waits for any sign-in.
+is already sending. New keys last 14 days. With nobody signed in the engine does not run,
+so the work waits for any sign-in.
 
 The desktop sends the bytes directly
 to storage and follows no redirect. It accepts only

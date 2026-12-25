@@ -1476,7 +1476,9 @@ describe("research snapshot upload scheduling", () => {
   })
 })
 
-test.each([false, true])("a staged project recipe recovers from lost unit bytes or a refused pin (refused %s)", async refused => {
+test.each(["lost bytes", "refused pin", "interrupted legacy unit"])("a staged project recipe recovers from %s", async scenario => {
+  const refused = scenario === "refused pin"
+  const resume = scenario === "interrupted legacy unit"
   await using repo = await tmpdir()
   git(repo.path, ["init", "-q"])
   const readme = git(repo.path, ["hash-object", "-w", "--stdin"], Buffer.from("hello\n"))
@@ -1529,7 +1531,7 @@ test.each([false, true])("a staged project recipe recovers from lost unit bytes 
       if (request.projectUnit) {
         unitBegins++
         // The first time, storage no longer holds the unit: the collector must upload it, but its file is gone.
-        if (unitBegins === 1)
+        if (!resume && unitBegins === 1)
           return Response.json({ status: "uploading", captureID: "u1", parts: [], partBytes: 1 << 20 })
         return Response.json({
           status: "ready",
@@ -1568,7 +1570,8 @@ test.each([false, true])("a staged project recipe recovers from lost unit bytes 
   const stagedPath = path.join(staging, "checkpoint.project")
   await writeFile(stagedPath, recipe)
   jobs.update(job.jobID, job.epoch, {
-    state: "staged",
+    state: resume ? "uploading" : "staged",
+    captureID: resume ? "u1" : null,
     stagedPath,
     stagedBytes: recipe.length,
     stagedSha256: createHash("sha256").update(recipe).digest("hex"),
@@ -1582,7 +1585,8 @@ test.each([false, true])("a staged project recipe recovers from lost unit bytes 
     const last = begins.at(-1)!
     if (refused) expect(last.incremental).toBeUndefined()
     else expect(last.incremental).toMatchObject({ dependencies: [unitObject] })
-    expect(unitBegins).toBe(2)
+    if (resume) expect(begins.find(entry => entry.projectUnit)?.lookupGitUnit).toBeUndefined()
+    expect(unitBegins).toBe(resume ? 1 : 2)
   } finally {
     await collector.close()
     await local.close()

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite"
 import { tmpdir } from "../fixture/fixture"
 import { MigrationWorkers } from "../../src/arena/research-snapshot/migration-workers"
 import { effectiveLimits } from "../../src/arena/research-snapshot/policy"
-import { createHash, createPublicKey, verify } from "node:crypto"
+import { createHash, createHmac, createPublicKey, verify } from "node:crypto"
 import { decodeResearchBatch, type ResearchMutation } from "@agent-duel/arena-service/research-protocol"
 import { battleMessage, BattleKeys } from "../../src/arena/battle-keys"
 import { BattleUploads } from "../../src/arena/battle-uploads"
@@ -41,6 +41,68 @@ function signedBy(keys: Map<string, string>, path: string, init: RequestInit) {
 }
 
 describe("battle uploads", () => {
+  test("a new account recovers an interrupted legacy upload only on its original backend", async () => {
+    const database = documents()
+    await using home = await tmpdir()
+    const a = partitionFor("account-a")
+    database.query("INSERT INTO arena_documents VALUES ('chats', 'chat-1', ?)").run(JSON.stringify({ userId: "account-a" }))
+    database.query("UPDATE arena_documents SET document = ? WHERE id = 'turn-1'").run(JSON.stringify({ chatID: "chat-1" }))
+    const jobs = new SnapshotJobs(database, { partition: a, accountID: "account-a", destination: daemon })
+    const attempt = "a".repeat(64)
+    const now = Date.now()
+    database.query(`INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
+      project_id, project_root, base_tree, anchor_ref, anchor_commit, format_version, engine, state, next_attempt,
+      capture_id, admitted_at, updated_at) VALUES ('job-1', 'base', ?, 'account-a', ?, 'turn-1', 'chat-1',
+      'project-1', '/repo', 'tree', 'ref', 'commit', 1, '{}', 'uploading', ?, ?, ?, ?)`).run(a, daemon, now + 60_000, attempt, now, now)
+    const calls: string[] = []
+    const execute = async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      calls.push(body.action)
+      const proof = createHmac("sha256", attempt).update(JSON.stringify([
+        "agent-duel.legacy-upload.v1", "account-a", sourceID, "turn-1", "chat-1", body.key,
+      ])).digest("hex")
+      if (body.proof !== proof || String(init.body).includes(attempt)) return Response.json({}, { status: 403 })
+      return Response.json({ registered: true, expiresAt: new Date(now + 60_000).toISOString() })
+    }
+    for (const destination of ["https://dev.example.test", cloud, cloud]) {
+      const partition = partitionFor("account-b", destination)
+      const uploads = new BattleUploads({
+        database, sourceID, url: daemon, token: "runtime-b", snapshotDirectory: home.path, fetch: execute,
+        jobs: new SnapshotJobs(database, { partition, accountID: "account-b", destination }),
+        queue: new ResearchQueue(database, partition), now: () => now,
+        transfer: new SnapshotTransfer({ url: daemon, token: "runtime-b", fetch: execute }),
+        warnResearch: () => {}, warnSnapshot: () => {},
+      })
+      try {
+        await uploads.register()
+        expect(uploads.keys.has(a, "turn-1")).toBe(destination === cloud)
+        expect(jobs.get("job-1")?.destination).toBe(destination === cloud ? cloud : daemon)
+      } finally {
+        await uploads.close()
+      }
+    }
+    expect(calls).toEqual(["recoverBattleKey"])
+    database.close()
+  })
+
+  test("old turns inherit the chat owner for registration, but an explicit turn owner always wins", () => {
+    const database = documents()
+    const a = partitionFor("account-a")
+    const b = partitionFor("account-b")
+    database.query("INSERT INTO arena_documents VALUES ('chats', 'chat-1', ?)").run(JSON.stringify({ userId: "account-a" }))
+    database.query("UPDATE arena_documents SET document = ? WHERE id = 'turn-1'").run(JSON.stringify({ chatID: "chat-1" }))
+    new SnapshotJobs(database, { partition: a, accountID: "account-a", destination: cloud })
+    const queue = new ResearchQueue(database, a)
+    queue.enqueue({ collection: "turns", id: "turn-1", document: { chatID: "chat-1" }, revision: 1 })
+    queue.prepareAll()
+    const keys = new BattleKeys(database, { sourceID })
+    expect(keys.toRegister(b, "account-b")).toEqual([])
+    expect(keys.toRegister(a, "account-a").map(row => row.turnID)).toEqual(["turn-1"])
+    database.query("UPDATE arena_documents SET document = ? WHERE id = 'turn-1'").run(JSON.stringify({ chatID: "chat-1", accountId: "account-b" }))
+    expect(keys.toRegister(a, "account-a")).toEqual([])
+    database.close()
+  })
+
   test("a battle's records go on with its key after another account signs in, and the rest wait for the owner", async () => {
     const database = documents()
     await using home = await tmpdir()

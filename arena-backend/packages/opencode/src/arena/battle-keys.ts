@@ -1,5 +1,5 @@
 import type { Database } from "bun:sqlite"
-import { createHash, createPrivateKey, generateKeyPairSync, sign } from "node:crypto"
+import { createHash, createHmac, createPrivateKey, generateKeyPairSync, sign } from "node:crypto"
 
 /**
  * A per-battle Ed25519 key lets this desktop finish one battle's research uploads after its account
@@ -46,6 +46,11 @@ export interface BattleToRegister {
   readonly createdAt: number
 }
 
+// Match packages/server/src/server/accounts/service.ts, including for jobs that saved a loopback URL.
+function belongsToBackend(partition: string, accountID: string, destination: string) {
+  return partition === createHash("sha256").update(JSON.stringify([destination, accountID])).digest("hex")
+}
+
 export class BattleKeys {
   /** The control plane's clock minus this one, learned from a clock-skew refusal. */
   private skew = 0
@@ -69,7 +74,9 @@ export class BattleKeys {
     const turns = this.database
       .query<{ turnID: string; chatID: string }, [string, string]>(
         `SELECT DISTINCT t.id AS turnID, json_extract(t.document, '$."chatID"') AS chatID FROM arena_documents t
-        WHERE t.collection = 'turns' AND json_extract(t.document, '$.accountId') = ?2 AND (
+        LEFT JOIN arena_documents c ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+        WHERE t.collection = 'turns'
+          AND COALESCE(json_extract(t.document, '$.accountId'), json_extract(c.document, '$.userId')) = ?2 AND (
           t.id IN (SELECT turn_id FROM arena_snapshot_jobs WHERE partition = ?1
             AND state NOT IN ('done', 'skipped', 'failed', 'expired', 'cancelled'))
           OR t.id IN (SELECT turn_id FROM arena_research_queue WHERE partition = ?1 AND turn_id IS NOT NULL))`,
@@ -90,6 +97,37 @@ export class BattleKeys {
     this.database
       .query("UPDATE arena_battle_keys SET registered_until = ? WHERE partition = ? AND turn_id = ?")
       .run(Math.min(expiresAt, this.now() + KEY_LIFETIME_MS), partition, turnID)
+  }
+
+  /** Older turns have no accountId. Prove possession of an upload the owner already began. */
+  *legacyUploads(active: { partition: string; destination: string }) {
+    const rows = this.database.query<{
+      partition: string; accountID: string; turnID: string; chatID: string; attempt: string
+    }, [string]>(`SELECT DISTINCT j.partition, j.account_id AS accountID, j.turn_id AS turnID,
+        j.chat_id AS chatID, j.capture_id AS attempt
+      FROM arena_snapshot_jobs j
+      JOIN arena_documents t ON t.collection = 'turns' AND t.id = j.turn_id
+      JOIN arena_documents c ON c.collection = 'chats' AND c.id = j.chat_id
+      LEFT JOIN arena_battle_keys k ON k.partition = j.partition AND k.turn_id = j.turn_id
+      WHERE j.partition <> ? AND j.capture_id IS NOT NULL AND k.registered_until IS NULL
+        AND json_extract(t.document, '$.accountId') IS NULL
+        AND json_extract(t.document, '$.chatID') = j.chat_id AND json_extract(c.document, '$.userId') = j.account_id
+        AND (j.partition, j.turn_id) IN (
+          SELECT partition, turn_id FROM arena_snapshot_jobs
+          WHERE state NOT IN ('done','skipped','failed','expired','cancelled')
+          UNION SELECT partition, turn_id FROM arena_research_queue WHERE turn_id IS NOT NULL
+        )`).all(active.partition)
+    for (const { partition, accountID, turnID, chatID, attempt } of rows) {
+      if (!belongsToBackend(partition, accountID, active.destination) || !/^[0-9a-f]{64}$/.test(attempt)) continue
+      const row = this.keyRow(partition, turnID)
+      if (row?.registeredUntil || row?.refused) continue
+      const { publicKey: key } = row ?? this.create(partition, accountID, turnID, chatID)
+      const sourceID = this.options.sourceID
+      const proof = createHmac("sha256", attempt).update(JSON.stringify([
+        "agent-duel.legacy-upload.v1", accountID, sourceID, turnID, chatID, key,
+      ])).digest("hex")
+      yield { partition, request: { accountID, sourceID, turnID, chatID, key, proof } }
+    }
   }
 
   refused(partition: string, turnID: string) {
@@ -118,12 +156,7 @@ export class BattleKeys {
         "SELECT DISTINCT partition, account_id AS accountID FROM arena_battle_keys WHERE registered_until > ?",
       )
       .all(this.now())
-      .filter(({ partition, accountID }) => {
-        // Match packages/server/src/server/accounts/service.ts. Even when jobs recorded the
-        // daemon's loopback URL, their partition was derived from the real control plane.
-        return partition !== active.partition &&
-          partition === createHash("sha256").update(JSON.stringify([active.destination, accountID])).digest("hex")
-      })
+      .filter(({ partition, accountID }) => partition !== active.partition && belongsToBackend(partition, accountID, active.destination))
   }
 
   /** The headers that sign `body` for `path` with the battle's key, or undefined without a live key. */

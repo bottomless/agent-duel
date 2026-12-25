@@ -1027,7 +1027,9 @@ class SnapshotProcessor {
       const dependencies = new Set<string>()
       for (const [index, frame] of frames.entries()) {
         if ("inline" in frame) continue
-        const singleGit = policy.battleLinkVersion && frames.length === 1 && (job.kind === "base" || job.kind === "repo")
+        // A previous desktop may already have uploaded parts of this unit. A lookup only
+        // finds finished units and would restart the file in a separate upload.
+        const singleGit = !job.captureID && policy.battleLinkVersion && frames.length === 1 && (job.kind === "base" || job.kind === "repo")
         if (singleGit) gitFrame = frame.fingerprint
         const begin = await this.options.transfer.begin({
           ...identity(job, this.options.sourceID),

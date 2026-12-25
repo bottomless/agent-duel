@@ -361,6 +361,10 @@ export class SnapshotTransfer {
     return this.call("registerBattleKey", input, z.object({ registered: z.literal(true), expiresAt: z.string() }))
   }
 
+  recoverBattleKey(input: { accountID: string; sourceID: string; turnID: string; chatID: string; key: string; proof: string }) {
+    return this.call("recoverBattleKey", input, z.object({ registered: z.literal(true), expiresAt: z.string() }))
+  }
+
   abort(captureID: string) {
     return this.call("abort", { captureID }, z.object({ status: z.string() }))
   }
