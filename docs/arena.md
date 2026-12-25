@@ -227,8 +227,10 @@ with a live key on the same control plane. Older jobs saved the daemon's local U
 serve different backends. The queue partition identifies the original account and control plane,
 so the worker can correct that URL without the owner signing back in.
 
-For battles created before the desktop recorded a per-turn owner, the chat owner can register
-the key. If another account signs in first, the desktop uses the random handle saved when the
+For battles created before the desktop recorded a per-turn owner, edits belong to the chat
+owner. On upgrade, the desktop links queued records to their battles where possible, including
+when the snapshots have already finished. A record without a clear match waits for the owner.
+If another account signs in first, the desktop uses the random handle saved when the
 cloud accepted an upload for that battle. It proves possession without sending the handle to
 the registration route. Recovery is limited to 14 days from that capture's creation. Without
 a verifiable attempt, the job waits for its owner. An interrupted multipart upload resumes

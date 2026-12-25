@@ -126,6 +126,11 @@ export class BattleUploads {
   private async recoverLegacyUploads() {
     if (this.now() < this.nextRecovery) return
     this.nextRecovery = this.now() + SCAN_INTERVAL_MS
+    // scan() only sees accounts with a live key. Unprepared records can be the only work
+    // left for a legacy battle, so expose their turn IDs before looking for recoverable keys.
+    for (const { partition } of this.keys.legacyRecordPartitions(this.options.jobs.scopeOf)) {
+      new ResearchQueue(this.options.database, partition).prepareAll()
+    }
     for (const { partition, request } of this.keys.legacyUploads(this.options.jobs.scopeOf)) {
       if (this.closed) return
       try {

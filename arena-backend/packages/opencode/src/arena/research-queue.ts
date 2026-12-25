@@ -1,6 +1,7 @@
 import type { Database } from "bun:sqlite"
 import { z } from "zod"
 import { encode, decode } from "./local-value"
+import { battleOwnerSql, researchPartition } from "./battle-keys"
 import {
   projectResearchRecords,
   researchWireRecords,
@@ -45,6 +46,7 @@ export class ResearchQueue {
     private readonly database: Database,
     private readonly partition: string,
     private readonly battle?: string,
+    private readonly active?: { accountID: string; destination: string },
   ) {
     database.run(`CREATE TABLE IF NOT EXISTS arena_research_queue (
       sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL,
@@ -71,9 +73,48 @@ export class ResearchQueue {
     )
     // The battle a record belongs to, or NULL when only the owner's session can send it.
     const columns = database.query<{ name: string }, []>("PRAGMA table_info(arena_research_queue)").all()
-    if (!columns.some((column) => column.name === "turn_id"))
-      database.run("ALTER TABLE arena_research_queue ADD COLUMN turn_id TEXT")
+    if (!columns.some((column) => column.name === "turn_id")) {
+      database.transaction(() => {
+        database.run("ALTER TABLE arena_research_queue ADD COLUMN turn_id TEXT")
+        this.labelLegacyRecords()
+      })()
+    }
     database.run("CREATE INDEX IF NOT EXISTS arena_research_battle ON arena_research_queue(partition, turn_id, sequence)")
+  }
+
+  /** Only tag rows from before turn_id existed. A later NULL may be a deliberate release to the owner. */
+  private labelLegacyRecords() {
+    const rows = this.database.query<{
+      sequence: number; collection: string; id: string; turnID: string | null; runID: string | null; manifest: number
+    }, []>(`SELECT sequence, collection, record_id AS id,
+        json_extract(json, '$.document.turnID') AS turnID, json_extract(json, '$.document.runID') AS runID,
+        json_type(json, '$.document.$researchChunks') IS NOT NULL AS manifest
+      FROM arena_research_queue WHERE collection <> 'chunks'
+        AND json_type(json, '$.document') = 'object' ORDER BY sequence`).all()
+    // Images are keyed by content hash on the wire. Only use an unambiguous local match.
+    const images = new Map<string, string>()
+    if (rows.some(row => row.collection === "images")) {
+      const matches = this.database.query<{ hash: string; turnID: string }, []>(`
+        SELECT json_extract(document, '$.contentHash') AS hash, json_extract(document, '$.turnID') AS turnID
+        FROM arena_documents WHERE collection = 'artifacts' AND json_extract(document, '$.kind') = 'image'
+        GROUP BY hash HAVING COUNT(DISTINCT json_extract(document, '$.turnID')) = 1`).all()
+      for (const match of matches) images.set(match.hash, match.turnID)
+    }
+    const label = this.database.query("UPDATE arena_research_queue SET turn_id = ? WHERE sequence = ?")
+    const chunks = this.database.query(`UPDATE arena_research_queue SET turn_id = ?1
+      WHERE partition = (SELECT partition FROM arena_research_queue WHERE sequence = ?2)
+        AND collection = 'chunks' AND turn_id IS NULL AND record_id IN (
+          SELECT ids.value FROM arena_research_queue q, json_each(q.json, '$.document.$researchChunks.ids') ids
+          WHERE q.sequence = ?2)`)
+    for (const { sequence, collection, id, turnID, runID, manifest } of rows) {
+      const battle = collection === "images"
+        ? images.get(id)
+        : this.battleOf({ collection, id, document: { turnID, runID } })
+          ?? (manifest ? this.storedBattleOf(collection, id) : undefined)
+      if (!battle) continue
+      label.run(battle, sequence)
+      if (manifest) chunks.run(battle, sequence)
+    }
   }
 
   private get retryKey() {
@@ -92,7 +133,7 @@ export class ResearchQueue {
    * The battle a mutation's records belong to. A deletion and a record that names no battle stay
    * with the owner. A chat goes with its newest round, whose key also covers the chat.
    */
-  private battleOf(mutation: z.infer<typeof mutationSchema>): string | undefined {
+  private battleOf(mutation: Omit<ResearchMutation, "revision">): string | undefined {
     const document = mutation.document
     if (!document) return undefined
     const runTurn = (runID: string | undefined) =>
@@ -133,11 +174,16 @@ export class ResearchQueue {
     }
   }
 
-  /**
-   * The battle of a deleted record, from its ID: a turn, a run, or an ID such as `<turnID>|…` or
-   * `<runID>|…`. A deletion keeps no battle tag: only the owner's session sends it.
-   */
-  private deletedBattleOf(collection: string, id: string): string | undefined {
+  /** Deletions and chunk manifests lack routing fields. Prefer the local row, then a composite ID. */
+  private storedBattleOf(collection: string, id: string): string | undefined {
+    const document = this.database.query<{ turnID: string | null; runID: string | null }, [string, string]>(
+      `SELECT json_extract(document, '$.turnID') AS turnID, json_extract(document, '$.runID') AS runID
+      FROM arena_documents WHERE collection = ? AND id = ?`,
+    ).get(collection, id)
+    if (document) {
+      const battle = this.battleOf({ collection, id, document })
+      if (battle) return battle
+    }
     const turn = (turnID: string) =>
       this.database.query("SELECT 1 FROM arena_documents WHERE collection = 'turns' AND id = ?").get(turnID) ? turnID : undefined
     const runTurn = (runID: string) =>
@@ -148,8 +194,6 @@ export class ResearchQueue {
           )
           .get(runID)?.turnID,
       )
-    if (collection === "turns") return turn(id)
-    if (collection === "runs") return runTurn(id)
     const separator = id.lastIndexOf("|")
     if (separator <= 0) return undefined
     const prefix = id.slice(0, separator)
@@ -190,18 +234,21 @@ export class ResearchQueue {
   /**
    * Uploads belong to the battle. A write to a battle another account owns goes to that account's
    * queue, where the battle's key sends it, never under the signed-in account. The owner's partition
-   * is known from the battle's key or its snapshot jobs; without either, the write stays here.
+   * comes from its key or jobs, or from the hosted destination before either exists.
    */
   private ownerPartition(mutation: ResearchMutation): string | undefined {
     try {
       const battle = mutation.document
-        ? this.battleOf(mutation as z.infer<typeof mutationSchema>)
-        : this.deletedBattleOf(mutation.collection, mutation.id)
+        ? this.battleOf(mutation)
+        : this.storedBattleOf(mutation.collection, mutation.id)
       if (!battle) return undefined
       const owner = text(
         this.database
           .query<{ accountID: unknown }, [string]>(
-            "SELECT json_extract(document, '$.accountId') AS accountID FROM arena_documents WHERE collection = 'turns' AND id = ?",
+            `SELECT ${battleOwnerSql} AS accountID
+            FROM arena_documents t LEFT JOIN arena_documents c
+              ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+            WHERE t.collection = 'turns' AND t.id = ?`,
           )
           .get(battle)?.accountID,
       )
@@ -218,7 +265,10 @@ export class ResearchQueue {
           return undefined
         }
       }
-      return find("arena_battle_keys") ?? find("arena_snapshot_jobs")
+      const known = find("arena_battle_keys") ?? find("arena_snapshot_jobs")
+      if (known) return known
+      if (this.active && this.partition === researchPartition(this.active.destination, this.active.accountID))
+        return researchPartition(this.active.destination, owner)
     } catch {
       return undefined
     }

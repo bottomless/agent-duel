@@ -47,9 +47,17 @@ export interface BattleToRegister {
 }
 
 // Match packages/server/src/server/accounts/service.ts, including for jobs that saved a loopback URL.
-function belongsToBackend(partition: string, accountID: string, destination: string) {
-  return partition === createHash("sha256").update(JSON.stringify([destination, accountID])).digest("hex")
+export function researchPartition(destination: string, accountID: string) {
+  return createHash("sha256").update(JSON.stringify([destination, accountID])).digest("hex")
 }
+
+function belongsToBackend(partition: string, accountID: string, destination: string) {
+  return partition === researchPartition(destination, accountID)
+}
+
+/** Queue routing and registration must agree, including across the two older turn formats. */
+export const battleOwnerSql = `COALESCE(json_extract(t.document, '$.accountId'),
+  json_extract(t.document, '$.userId'), json_extract(c.document, '$.userId'))`
 
 export class BattleKeys {
   /** The control plane's clock minus this one, learned from a clock-skew refusal. */
@@ -76,7 +84,7 @@ export class BattleKeys {
         `SELECT DISTINCT t.id AS turnID, json_extract(t.document, '$."chatID"') AS chatID FROM arena_documents t
         LEFT JOIN arena_documents c ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
         WHERE t.collection = 'turns'
-          AND COALESCE(json_extract(t.document, '$.accountId'), json_extract(c.document, '$.userId')) = ?2 AND (
+          AND ${battleOwnerSql} = ?2 AND (
           t.id IN (SELECT turn_id FROM arena_snapshot_jobs WHERE partition = ?1
             AND state NOT IN ('done', 'skipped', 'failed', 'expired', 'cancelled'))
           OR t.id IN (SELECT turn_id FROM arena_research_queue WHERE partition = ?1 AND turn_id IS NOT NULL))`,
@@ -99,6 +107,18 @@ export class BattleKeys {
       .run(Math.min(expiresAt, this.now() + KEY_LIFETIME_MS), partition, turnID)
   }
 
+  /** A completed snapshot can authorize pending records even before the first key exists. */
+  legacyRecordPartitions(active: { partition: string; destination: string }) {
+    return this.database
+      .query<{ partition: string; accountID: string }, [string]>(`
+        SELECT DISTINCT partition, account_id AS accountID FROM arena_snapshot_jobs
+        WHERE capture_id IS NOT NULL AND partition IN (
+          SELECT DISTINCT partition FROM arena_research_mutations WHERE partition <> ?
+        )`)
+      .all(active.partition)
+      .filter(({ partition, accountID }) => belongsToBackend(partition, accountID, active.destination))
+  }
+
   /** Older turns have no accountId. Prove possession of an upload the owner already began. */
   *legacyUploads(active: { partition: string; destination: string }) {
     const rows = this.database.query<{
@@ -111,7 +131,7 @@ export class BattleKeys {
       LEFT JOIN arena_battle_keys k ON k.partition = j.partition AND k.turn_id = j.turn_id
       WHERE j.partition <> ? AND j.capture_id IS NOT NULL AND k.registered_until IS NULL
         AND json_extract(t.document, '$.accountId') IS NULL
-        AND json_extract(t.document, '$.chatID') = j.chat_id AND json_extract(c.document, '$.userId') = j.account_id
+        AND json_extract(t.document, '$.chatID') = j.chat_id AND ${battleOwnerSql} = j.account_id
         AND (j.partition, j.turn_id) IN (
           SELECT partition, turn_id FROM arena_snapshot_jobs
           WHERE state NOT IN ('done','skipped','failed','expired','cancelled')

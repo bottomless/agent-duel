@@ -472,7 +472,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     private readonly researchPartition?: string,
     researchSnapshots?: AdmissionScope,
   ) {
-    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition) : undefined
+    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition, undefined, researchSnapshots) : undefined
     this.snapshotJobs =
       researchPartition && researchSnapshots?.partition === researchPartition
         ? new SnapshotJobs(database, researchSnapshots)
@@ -914,8 +914,9 @@ class LocalCollection<T extends ArenaRecord> implements ArenaCollection<T> {
       const rows = this.owner.rows(this.name, filter, one ? { limit: 1 } : undefined)
       for (const row of rows) {
         if (one && deletedCount) break
-        this.owner.remove(this.name, row._id)
+        // Route the deletion while the row still identifies its battle. Both writes commit together.
         this.owner.mutation(this.name, row._id, null)
+        this.owner.remove(this.name, row._id)
         deletedCount += 1
       }
       // The file can be shared, so it stays; the next start reclaims it if nothing names it.

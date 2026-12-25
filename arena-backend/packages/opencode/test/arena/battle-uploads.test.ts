@@ -7,6 +7,7 @@ import { createHash, createHmac, createPublicKey, verify } from "node:crypto"
 import { decodeResearchBatch, type ResearchMutation } from "@agent-duel/arena-service/research-protocol"
 import { battleMessage, BattleKeys } from "../../src/arena/battle-keys"
 import { BattleUploads } from "../../src/arena/battle-uploads"
+import { connectLocalStore } from "../../src/arena/local-store"
 import { ResearchQueue } from "../../src/arena/research-queue"
 import { SnapshotJobs } from "../../src/arena/research-snapshot/jobs"
 import { SnapshotTransfer, SnapshotTransferError } from "../../src/arena/research-snapshot/transfer"
@@ -41,6 +42,122 @@ function signedBy(keys: Map<string, string>, path: string, init: RequestInit) {
 }
 
 describe("battle uploads", () => {
+  test("Alice owns edits and deletions before there is a snapshot or key to identify her queue", async () => {
+    await using home = await tmpdir()
+    const a = partitionFor("account-a")
+    const b = partitionFor("account-b")
+    const local = await connectLocalStore({
+      directory: home.path, researchPartition: b,
+      researchSnapshots: { partition: b, accountID: "account-b", destination: cloud },
+    })
+    try {
+      const put = local.database.query("INSERT INTO arena_documents VALUES (?, ?, ?)")
+      put.run("chats", "chat-1", JSON.stringify({ _id: "chat-1", userId: "account-a" }))
+      put.run("turns", "turn-1", JSON.stringify({ _id: "turn-1", chatID: "chat-1" }))
+      const runs = local.db.collection("runs")
+      await runs.insertOne({ _id: "run-a", turnID: "turn-1" })
+      await runs.deleteOne({ _id: "run-a" })
+      await local.db.collection("turns").deleteOne({ _id: "turn-1" })
+      expect(local.researchQueue!.count).toBe(0)
+      const alice = new ResearchQueue(local.database, a)
+      expect(alice.peek(10).map(row => JSON.parse(row.json).document)).toEqual([
+        { _id: "run-a", turnID: "turn-1" }, null, null,
+      ])
+      expect(new ResearchQueue(local.database, a, "turn-1").count).toBe(1)
+    } finally {
+      await local.close()
+    }
+  })
+
+  test("migration tags a manifest and its own chunks once, leaving deletions and released records alone", () => {
+    const database = documents()
+    database.run(`CREATE TABLE arena_research_queue (
+      sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL, collection TEXT NOT NULL,
+      record_id TEXT NOT NULL, revision INTEGER NOT NULL, json TEXT NOT NULL, bytes INTEGER NOT NULL,
+      UNIQUE(partition, collection, record_id, revision))`)
+    const insert = (partition: string, collection: string, id: string, document: unknown) => {
+      const json = JSON.stringify({ collection, id, revision: 1, document })
+      database.query("INSERT INTO arena_research_queue VALUES (NULL, ?, ?, ?, 1, ?, ?)").run(partition, collection, id, json, json.length)
+    }
+    insert("a", "chunks", "part", {})
+    insert("b", "chunks", "part", {})
+    insert("a", "sessionArchives", "run-a|archive", { $researchChunks: { ids: ["part"] } })
+    database.query("INSERT INTO arena_documents VALUES ('artifacts', 'run-a|image|hash', ?)").run(
+      JSON.stringify({ kind: "image", turnID: "turn-1", contentHash: "hash" }),
+    )
+    insert("a", "images", "hash", {})
+    insert("a", "images", "unmatched", {})
+    insert("a", "turns", "turn-1", null)
+    const alice = new ResearchQueue(database, "a", "turn-1")
+    const tagged = alice.peek(10)
+    expect(tagged.map(row => JSON.parse(row.json).id)).toEqual(["part", "run-a|archive", "hash"])
+    expect(new ResearchQueue(database, "b", "turn-1").count).toBe(0)
+    alice.release(tagged)
+    expect(new ResearchQueue(database, "a", "turn-1").count).toBe(0)
+    expect(new ResearchQueue(database, "a").count).toBe(5)
+    database.close()
+  })
+
+  test.each(["prepared", "unprepared", "changed after switch"])(
+    "Bob finishes Alice's %s legacy records when all snapshots are done",
+    async scenario => {
+      const database = documents()
+      await using home = await tmpdir()
+      const a = partitionFor("account-a")
+      const b = partitionFor("account-b")
+      database.query("INSERT INTO arena_documents VALUES ('chats', 'chat-1', ?)").run(JSON.stringify({ userId: "account-a" }))
+      database.query("UPDATE arena_documents SET document = ? WHERE id = 'turn-1'").run(JSON.stringify({ chatID: "chat-1" }))
+      const jobs = new SnapshotJobs(database, { partition: b, accountID: "account-b", destination: cloud })
+      database.query(`INSERT INTO arena_snapshot_jobs (job_id, kind, partition, account_id, destination, turn_id, chat_id,
+        project_id, project_root, base_tree, anchor_ref, anchor_commit, format_version, engine, state, next_attempt,
+        capture_id, admitted_at, updated_at) VALUES ('legacy', 'base', ?, 'account-a', ?, 'turn-1', 'chat-1',
+        'project-1', '/repo', 'tree', 'ref', 'commit', 1, '{}', 'done', 1, ?, 1, 1)`).run(a, daemon, "a".repeat(64))
+      const record = { collection: "runs", id: "run-a", revision: 2, document: { turnID: "turn-1" } }
+      if (scenario === "prepared") {
+        database.run(`CREATE TABLE arena_research_queue (
+          sequence INTEGER PRIMARY KEY AUTOINCREMENT, partition TEXT NOT NULL, collection TEXT NOT NULL,
+          record_id TEXT NOT NULL, revision INTEGER NOT NULL, json TEXT NOT NULL, bytes INTEGER NOT NULL,
+          UNIQUE(partition, collection, record_id, revision))`)
+        const json = JSON.stringify(record)
+        database.query("INSERT INTO arena_research_queue VALUES (1, ?, 'runs', 'run-a', 2, ?, ?)").run(a, json, json.length)
+      }
+      const bob = new ResearchQueue(database, b)
+      const alice = new ResearchQueue(database, a)
+      if (scenario === "unprepared") alice.enqueue(record)
+      if (scenario === "changed after switch") bob.enqueue(record)
+      expect(bob.count).toBe(0)
+      expect(alice.count).toBe(1)
+      const registered = new Map<string, string>()
+      const sent: unknown[] = []
+      const uploads = new BattleUploads({
+        database, sourceID, jobs, queue: bob, url: daemon, token: "runtime-b", snapshotDirectory: home.path,
+        transfer: new SnapshotTransfer({ url: daemon, token: "runtime-b", fetch: async (_url, init) => {
+          const body = JSON.parse(String(init.body))
+          expect(body).toMatchObject({ action: "recoverBattleKey", accountID: "account-a", turnID: "turn-1" })
+          registered.set(body.turnID, body.key)
+          return Response.json({ registered: true, expiresAt: new Date(Date.now() + 60_000).toISOString() })
+        } }),
+        fetch: async (_url, init) => {
+          const scope = signedBy(registered, "/api/research", init)
+          const { records } = decodeResearchBatch(String(init.body))
+          sent.push({ scope, records })
+          return Response.json({ received: records.length, stored: records.length })
+        },
+        warnResearch: () => {}, warnSnapshot: () => {}, intervalMs: 1,
+      })
+      try {
+        await uploads.register()
+        expect(uploads.keys.has(a, "turn-1")).toBe(true)
+        for (let i = 0; i < 100 && alice.count; i++) await Bun.sleep(20)
+        expect(sent).toEqual([{ scope: { accountID: "account-a", sourceID, turnID: "turn-1" }, records: [record] }])
+        expect(alice.count).toBe(0)
+      } finally {
+        await uploads.close()
+        database.close()
+      }
+    },
+  )
+
   test("a new account recovers an interrupted legacy upload only on its original backend", async () => {
     const database = documents()
     await using home = await tmpdir()
