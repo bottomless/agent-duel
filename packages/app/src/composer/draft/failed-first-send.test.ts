@@ -141,7 +141,7 @@ function startWithFailure(
     agentId: "agent-1",
     chatId: "chat-1",
     prompt: draft.text,
-    attachments: {},
+    options: {},
     presentError,
   });
 }

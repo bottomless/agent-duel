@@ -2934,6 +2934,7 @@ function ActiveAgentComposer({
         await arenaStart.mutateAsync({
           prompt: payload.text,
           attachments: payload.attachments,
+          pastedChars: payload.pastedChars,
         });
       } catch (error) {
         // This composer unmounts while the battle starts, so its own restore of the prompt and
@@ -3098,7 +3099,8 @@ function ActiveAgentComposer({
           useSessionStore.getState().sessions[serverId]?.queuedMessages.get(queuedAgentId) ?? [],
         write: (update) => useSessionStore.getState().setQueuedMessages(serverId, update),
       },
-      submitMessage: ({ text, attachments }) => submitBattle({ text, attachments, cwd }),
+      submitMessage: ({ text, attachments, pastedChars }) =>
+        submitBattle({ text, attachments, cwd, pastedChars }),
       retainWhileSubmitting: true,
     }).then((result) => {
       if (result.status === "failed") {

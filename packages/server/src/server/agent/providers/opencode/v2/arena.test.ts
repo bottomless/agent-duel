@@ -183,6 +183,35 @@ test("an engine refusal the app words itself keeps its code; other failures do n
   expect(unanswered).not.toBeInstanceOf(SettledArenaRequestError);
 });
 
+test("a battle start carries its prompt's paste size to the engine only when there was a paste", async () => {
+  const bodies: unknown[] = [];
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(chunk));
+    request.on("end", () => {
+      bodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      response.writeHead(400, { "content-type": "application/json" });
+      response.end("{}");
+    });
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = createArenaSessionApi({
+    connection: () => ({
+      serverUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      controlToken: "paste-size-test",
+    }),
+    sessionId: "ses_canonical",
+    directory: "/tmp/arena-project",
+  });
+  await api.start("chat", "hello", "voter", false, [], 1200).catch(() => undefined);
+  await api.start("chat", "hello", "voter", false, [], 0).catch(() => undefined);
+  expect(bodies).toEqual([
+    { prompt: "hello", participantID: "voter", autoAccept: false, pastedChars: 1200 },
+    { prompt: "hello", participantID: "voter", autoAccept: false },
+  ]);
+});
+
 test("a vote on a battle another account started keeps its code for the app", async () => {
   const server = createServer((_request, response) => {
     response.writeHead(400, { "content-type": "application/json" });

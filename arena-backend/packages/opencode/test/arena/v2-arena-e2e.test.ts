@@ -58,6 +58,8 @@ describe("Arena v2 battle integration", () => {
       readonly sessionID: string
       readonly messages: readonly unknown[]
       readonly response: string
+      readonly scopeID: string | null
+      readonly pastedChars: string | null
     }> = []
     const responseBySession = new Map<string, string>()
     // The next turn receives one refusal of each kind. Keep the calls per assignment to catch retries.
@@ -133,7 +135,13 @@ describe("Arena v2 battle integration", () => {
           // response stable without assuming those auxiliary calls arrive last.
           const response = responseBySession.get(sessionID) ?? `response for ${sessionID}`
           responseBySession.set(sessionID, response)
-          completionRequests.push({ sessionID, messages: body.messages ?? [], response })
+          completionRequests.push({
+            sessionID,
+            messages: body.messages ?? [],
+            response,
+            scopeID: completion.headers.get("x-arena-scope-id"),
+            pastedChars: completion.headers.get("x-arena-pasted-chars"),
+          })
           if (body.tools?.length && completion.headers.get("x-arena-follow-up") === "1") {
             limitedCalls++
             followUpTargets.push(completion.headers.get("x-arena-follow-up-target"))
@@ -246,7 +254,7 @@ describe("Arena v2 battle integration", () => {
     const started = await request(`/arena/chats/${attachedBody.chat.id}/turns`, {
       method: "POST",
       headers: { "x-opencode-directory": directory },
-      body: JSON.stringify({ prompt: "Run both contestants." }),
+      body: JSON.stringify({ prompt: "Run both contestants.", pastedChars: 1200 }),
     })
     expect(started.status).toBe(200)
     await started.text()
@@ -353,6 +361,10 @@ describe("Arena v2 battle integration", () => {
     // draw, which must not hand back an old pair.
     expect(turnID).toBe(makeTurnID(attachedBody.chat.id, 3))
     expect(battleScopes).toEqual([decidedID, turnID])
+    // Every model request of the turn carries its prompt's paste size, the retried opening included.
+    const turnRequests = completionRequests.filter((completion) => completion.scopeID === turnID)
+    expect(turnRequests.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(turnRequests.map((completion) => completion.pastedChars))).toEqual(new Set(["1200"]))
     // A draw that answers `decided` leaves the start with no round trip of its own.
     if (answersDecided) expect(replayProbes).toEqual([])
     else expect(replayProbes.slice(0, 2)).toEqual([decidedID, turnID])
@@ -463,6 +475,8 @@ describe("Arena v2 battle integration", () => {
     }
     const nextRequests = completionRequests.slice(requestsBeforeNextTurn)
     expect(nextRequests.length).toBeGreaterThan(0)
+    // The next prompt had no paste; the earlier prompt in its history belongs to the earlier turn.
+    expect(nextRequests.map((completion) => completion.pastedChars)).toEqual(nextRequests.map(() => null))
     const nextPrompt = JSON.stringify(nextRequests.flatMap((request) => request.messages))
     expect(nextPrompt).toContain(winnerText)
     expect(nextPrompt).toContain("Continue after the vote.")

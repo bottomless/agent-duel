@@ -17,6 +17,8 @@ interface CreateAttempt {
   timestamp: Date;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  /** `MessagePayload.pastedChars`, for a first message that starts a battle. */
+  pastedChars?: number;
 }
 
 type DraftAgentMachineState<TDraftAgent> =
@@ -78,6 +80,7 @@ interface SubmitContext {
   text: string;
   attachments: ComposerAttachment[];
   cwd: string;
+  pastedChars?: number;
 }
 
 interface CreateRequestContext {
@@ -249,7 +252,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   );
 
   const handleCreateFromInput = useCallback(
-    async ({ text, attachments, cwd }: SubmitContext) => {
+    async ({ text, attachments, cwd, pastedChars }: SubmitContext) => {
       const existing = useCreateFlowStore.getState().pendingByDraftId[draftId];
       if (
         isSubmitting ||
@@ -300,20 +303,18 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         timestamp: new Date(),
         ...(images.length > 0 ? { images } : {}),
         ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
+        ...(pastedChars ? { pastedChars } : {}),
       };
 
       startCreateAttempt(attempt);
+      // The attempt holds its images, attachments and paste size only when it has them.
+      const { timestamp, ...attemptFields } = attempt;
       setPendingCreateAttempt({
         draftId,
         serverId: pendingServerId,
         agentId: null,
-        clientMessageId: attempt.clientMessageId,
-        text: attempt.text,
-        timestamp: attempt.timestamp.getTime(),
-        ...(attempt.images && attempt.images.length > 0 ? { images: attempt.images } : {}),
-        ...(attempt.attachments && attempt.attachments.length > 0
-          ? { attachments: attempt.attachments }
-          : {}),
+        ...attemptFields,
+        timestamp: timestamp.getTime(),
       });
 
       onCreateStart?.();

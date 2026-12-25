@@ -542,6 +542,7 @@ export interface SessionState {
       id: string;
       text: string;
       attachments: ComposerAttachment[];
+      pastedChars?: number;
       arenaFollowUp?: "battle" | "single_agent";
       arenaFollowUpQueuedAt?: number;
     }>

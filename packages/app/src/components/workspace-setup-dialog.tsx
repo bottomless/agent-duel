@@ -324,7 +324,7 @@ export function WorkspaceSetupDialog() {
   ]);
 
   const handleCreateChatAgent = useCallback(
-    async ({ text, attachments, cwd }: MessagePayload) => {
+    async ({ text, attachments, cwd, pastedChars }: MessagePayload) => {
       try {
         setPendingAction("chat");
         setErrorMessage(null);
@@ -373,6 +373,7 @@ export function WorkspaceSetupDialog() {
           const started = await startArenaTurn(connectedClient, agent.id, snapshot.chat.id, text, {
             ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
             ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
+            ...(pastedChars ? { pastedChars } : {}),
           });
           // The panel this navigates to paints the started battle from here, rather than
           // spinning over a new agent until the daemon's history for it lands.

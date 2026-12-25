@@ -30,7 +30,7 @@ describe("pasted prompt links", () => {
     const source = `| Resource | Status |\n| --- | --- |\n| [issue](${destination}) | ~~closed~~ |`;
     const content = createMarkdownClipboardContent(source);
     const input = editor();
-    expect(pasteLinkedClipboardText(input, clipboard(content.html, content.plainText))).toBe(false);
+    expect(pasteLinkedClipboardText(input, clipboard(content.html, content.plainText))).toBeNull();
     expect(input.value).toBe("");
   });
   it("converts external links when plain text names the resource but omits a destination", () => {
@@ -43,7 +43,7 @@ describe("pasted prompt links", () => {
           "[日本語](https://example.com/日本語) and another",
         ),
       ),
-    ).toBe(true);
+    ).toBe(input.value);
     expect(input.value).toBe(
       "[日本語](https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E) and [another](https://example.com/missing)",
     );
@@ -54,7 +54,7 @@ describe("pasted prompt links", () => {
       "Hey can you take a look at this FR and...",
     );
     const input = editor();
-    expect(pasteLinkedClipboardText(input, data)).toBe(true);
+    expect(pasteLinkedClipboardText(input, data)).toBe(input.value);
     expect(input.value).toBe(
       "Hey can you take a look at [this FR](https://example.com/issues/39150) and...",
     );
@@ -70,7 +70,7 @@ describe("pasted prompt links", () => {
           "Resource\tStatus\nIssue\tclosed",
         ),
       ),
-    ).toBe(true);
+    ).toBe(input.value);
     expect(input.value).toBe(
       "| Resource | Status |\n| --- | --- |\n| [Issue](https://example.com/issue) | closed |",
     );
@@ -86,7 +86,7 @@ describe("pasted prompt links", () => {
           "Resource\tStatus\nIssue | tracker\tclosed today",
         ),
       ),
-    ).toBe(true);
+    ).toBe(input.value);
     expect(input.value).toBe(
       "| Resource | Status |\n| --- | --- |\n| [Issue \\| tracker](https://example.com/issue) | closed<br>today |",
     );
@@ -97,7 +97,7 @@ describe("pasted prompt links", () => {
       '<table><tbody><tr><td><a href="https://example.com/issue">Issue</a></td><td>closed</td></tr><tr><td>Other</td><td>open</td></tr></tbody></table>';
     const input = editor();
     expect(pasteLinkedClipboardText(input, clipboard(html, "Issue\tclosed\nOther\topen"))).toBe(
-      true,
+      input.value,
     );
     expect(input.value).toBe(html);
   });
@@ -112,17 +112,17 @@ describe("pasted prompt links", () => {
         input,
         clipboard(`<a href="https://example.com/">Issue</a>${table}`, "Issue"),
       ),
-    ).toBe(true);
+    ).toBe(input.value);
     expect(input.value).toBe(`[Issue](https://example.com/)${caption}`);
   });
 
   it("leaves plain text and rich text without links to native paste", () => {
     const input = editor();
-    expect(pasteLinkedClipboardText(input, clipboard("", "[link](https://example.com)"))).toBe(
-      false,
-    );
-    expect(pasteLinkedClipboardText(input, clipboard("<b>hello</b>", "hello"))).toBe(false);
-    expect(pasteLinkedClipboardText(input, null)).toBe(false);
+    expect(
+      pasteLinkedClipboardText(input, clipboard("", "[link](https://example.com)")),
+    ).toBeNull();
+    expect(pasteLinkedClipboardText(input, clipboard("<b>hello</b>", "hello"))).toBeNull();
+    expect(pasteLinkedClipboardText(input, null)).toBeNull();
     expect(input.value).toBe("");
   });
 
@@ -136,7 +136,7 @@ describe("pasted prompt links", () => {
           "See one\n\nand two",
         ),
       ),
-    ).toBe(true);
+    ).toBe(input.value);
     expect(input.value).toBe(
       "See [one](https://example.com/a)\n\nand [two](https://example.com/b)",
     );

@@ -585,6 +585,7 @@ describe("queueComposerMessage", () => {
       agentId: "agent",
       text: "  draft  ",
       attachments: [],
+      pastedChars: 0,
       queue,
     });
 
@@ -600,6 +601,7 @@ describe("queueComposerMessage", () => {
       agentId: "agent",
       text: "   ",
       attachments: [],
+      pastedChars: 0,
       queue,
     });
     expect(result.queued).toBeNull();
@@ -614,6 +616,7 @@ describe("queueComposerMessage", () => {
       agentId: "agent",
       text: "queue this",
       attachments: [{ kind: "image", metadata: image }, review],
+      pastedChars: 0,
       queue,
     });
 
@@ -629,6 +632,7 @@ describe("queueComposerMessage", () => {
       agentId: "agent",
       text: "start the next turn",
       attachments: [],
+      pastedChars: 0,
       arenaFollowUp: "single_agent",
       queue,
     });
@@ -641,6 +645,30 @@ describe("queueComposerMessage", () => {
       text: "start the next turn",
       arenaFollowUp: "single_agent",
     });
+  });
+
+  it("keeps a battle prompt's paste size and submits it with the queued message", async () => {
+    const queue = createFakeQueue();
+    const { queued } = queueComposerMessage({
+      agentId: "agent",
+      text: "next battle",
+      attachments: [],
+      pastedChars: 1200,
+      arenaFollowUp: "battle",
+      queue,
+    });
+    if (!queued) throw new Error("The battle prompt was not queued");
+    const submitted: Array<Pick<QueuedComposerMessage, "text" | "attachments" | "pastedChars">> =
+      [];
+    await sendQueuedComposerMessageNow({
+      agentId: "agent",
+      messageId: queued.id,
+      queue,
+      submitMessage: async (input) => {
+        submitted.push(input);
+      },
+    });
+    expect(submitted).toEqual([{ text: "next battle", attachments: [], pastedChars: 1200 }]);
   });
 });
 

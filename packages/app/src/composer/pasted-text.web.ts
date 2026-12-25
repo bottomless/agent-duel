@@ -36,13 +36,16 @@ function containsDestinations(plainText: string, destinations: string[]): boolea
   return destinations.every((url) => plainText.includes(url) || links.has(url));
 }
 
-/** Paste linked HTML as Markdown through the browser's undoable editing command. */
+/**
+ * Paste linked HTML as Markdown through the browser's undoable editing command. Returns the text
+ * it inserted, or null when the browser's own paste should insert the plain text.
+ */
 export function pasteLinkedClipboardText(
   input: HTMLElement,
   clipboard: Pick<DataTransfer, "getData"> | null,
-): boolean {
+): string | null {
   const html = clipboard?.getData("text/html");
-  if (!html) return false;
+  if (!html) return null;
 
   // Parse in a detached document. Clipboard markup is never mounted in the app.
   const fragment = new DOMParser().parseFromString(html, "text/html");
@@ -50,10 +53,10 @@ export function pasteLinkedClipboardText(
   const plainText = clipboard!.getData("text/plain");
   // Copy actions already put complete Markdown on the clipboard. Keep that
   // representation, including tables and formatting, whenever it carries the URLs.
-  if (containsDestinations(plainText, destinations)) return false;
+  if (containsDestinations(plainText, destinations)) return null;
   const text = markdown.turndown(fragment.body);
   input.focus();
   // Direct value assignment drops the textarea's undo history. This also emits
   // the normal input event so the editor publishes its new draft as for typing.
-  return input.ownerDocument.execCommand("insertText", false, text);
+  return input.ownerDocument.execCommand("insertText", false, text) ? text : null;
 }
