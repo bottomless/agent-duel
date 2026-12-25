@@ -138,6 +138,7 @@ import {
   discardStage,
   chatSlug,
   generationName,
+  hasCurrentResult,
   identitiesRevealed,
   INTERRUPTED_RUN_MESSAGE,
   interruptedComparisonState,
@@ -6129,6 +6130,11 @@ export const layer: Layer.Layer<
         goalRuns.add(run.runID)
         yield* prompts.rearmGoal(run.sessionID)
       }
+      // From here the contestant may change files, so a result recorded before is an earlier one.
+      // A compaction too: a steer that arrives during it is answered in this run.
+      if (hasCurrentResult(storedRun) && storedRun.applicability !== "blocked") {
+        yield* promise(() => store.updateRun(run.runID, { applicability: "unknown" }))
+      }
       let result = yield* Effect.exit(
         prompt?.command && prompt.command.kind !== "compact"
           ? promptForSide(store, run, prompt, turn).pipe(
@@ -6462,6 +6468,8 @@ export const layer: Layer.Layer<
         return outcome
       }
       const detail = finalizationErrorDetail(outcome.cause)
+      // The side's own failure was recorded before Git ran. The save's is recorded without it, too.
+      const recorded = yield* promise(() => store.run(run.runID)).pipe(Effect.orElseSucceed(() => undefined))
       const failedRunState = stopped ? "stopped" : "error"
       yield* promise(() =>
         store.updateRun(run.runID, {
@@ -6469,6 +6477,7 @@ export const layer: Layer.Layer<
           durationMs: null,
           selectable: false,
           error: `${RESULT_NOT_SAVED_MESSAGE}\n${detail}`,
+          ...(recorded?.failure && recorded.error ? { errorBeforeSave: recorded.error } : {}),
           completedAt: new Date(),
         }),
       )
@@ -12325,7 +12334,7 @@ export const layer: Layer.Layer<
           // Overwriting it on stop-recovery or restart wiped out a completed side's outcome.
           const settledState =
             saved.runState === "complete" || saved.runState === "error" || saved.runState === "stopped"
-          if (saved.finalizedAt || (settledState && saved.archiveComplete === true && !!saved.finalCommit)) {
+          if (saved.finalizedAt || (settledState && saved.archiveComplete === true && hasCurrentResult(saved))) {
             if (!saved.finalizedAt) {
               const selectable =
                 saved.selectable === true ||
@@ -12347,7 +12356,7 @@ export const layer: Layer.Layer<
           const nextState: RunDocument["runState"] = settledState ? saved.runState : fallbackState
           const interrupted = stoppedTurn ? undefined : "Arena process restarted while the contestant was executing"
           const nextError = settledState ? saved.error : interrupted
-          if (saved.finalCommit) {
+          if (hasCurrentResult(saved)) {
             if (!settledState) {
               yield* promise(() =>
                 store.updateRun(saved._id, {
@@ -13955,7 +13964,7 @@ export const layer: Layer.Layer<
         Effect.forkIn(scope),
       )
       const winner = runs.find((run) => run.side === side)
-      if (!winner?.finalCommit || !winner.finalIndexTree || winner.applicability === "blocked") {
+      if (!hasCurrentResult(winner) || !winner.finalIndexTree || winner.applicability === "blocked") {
         yield* promise(() => store.transitionTurn(turn._id, "applying"))
         yield* promise(() =>
           store.updateTurn(turn._id, {
@@ -13964,7 +13973,9 @@ export const layer: Layer.Layer<
               reason:
                 winner?.applicability === "blocked"
                   ? "The selected contestant's environment setup failed, so its result cannot be applied"
-                  : "The selected result does not contain a complete finalized Git state",
+                  : winner?.applicability === "unknown"
+                    ? "The selected contestant's latest changes could not be saved, so its result cannot be applied"
+                    : "The selected result does not contain a complete finalized Git state",
               ...(winner?.finalCommit ? { resultCommit: winner.finalCommit } : {}),
             },
           }),
@@ -14882,6 +14893,9 @@ export const layer: Layer.Layer<
         }
         if (candidate?.applicability === "blocked") {
           return yield* Effect.fail(new Error("Arena side cannot be chosen because its environment setup failed"))
+        }
+        if (!hasCurrentResult(candidate)) {
+          return yield* Effect.fail(new Error("Arena side cannot be chosen because its changes could not be saved"))
         }
         return yield* decide(store, turn, side, castVote)
       }

@@ -1298,7 +1298,7 @@ resume first writes the side again from its recorded result and the checkout's i
 (`restoreReleasedRun`), and restores the result refs its next finalize advances. Ignored files the
 contestant wrote, such as installed packages or a build, and its running servers are gone. After a
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
-record its whole result keeps its files.
+record its whole result keeps its files, and so does one whose reply or Retry was not saved.
 
 Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
 has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
@@ -1830,7 +1830,10 @@ until the vote. Unloading an idle chat skips such a folder too.
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
 vote's [review](#the-review): `baseIsAncestor` only records whether the contestant's `HEAD`
-descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A
+descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A reply
+or Retry keeps the earlier attempt's result, marked `unknown` from when its contestant starts until
+its own is saved: that save moves the same refs on, and the app shows the result meanwhile. Check
+`hasCurrentResult` before applying a result or treating a worktree as saved. A
 companion private ref transports the final index tree. Recording must preserve empty and multiple
 commits, commit-plus-residual state, and the index and dirty working tree; Arena does not add a
 wrapper commit to the developer-visible history. A dev server or build watcher the contestant left
@@ -2290,7 +2293,8 @@ that assignment kind's decisions, and the first is immutable: a retry returns th
 decision, which the desktop must honor. Write the resolution and revealed names together so no
 unresolved record contains identities. The server retains assignments permanently, so an old
 unresolved battle remains resolvable. Mask failed run text as "Contestant run failed", except for
-approved neutral recovery messages. Rejected user keys have a BYOK-only message; see
+approved neutral recovery messages. If the side's changes could not be saved, the pane says so
+instead, or after that text when the run failed too. Rejected user keys have a BYOK-only message; see
 [Bring your own key](accounts.md#bring-your-own-key).
 
 Serialize decisions, Stop, Retry and replies per turn from admission through the local write or
@@ -2314,8 +2318,9 @@ sides are already saving their results, keep the reveal in memory so finalizatio
 the choice even if the connection drops.
 Never reopen the ballot because a Git operation outlasted the client. Offer only Retry
 resolution when saving a decision needs another attempt. After a crash, Discard and archive
-can still meet an earlier choice. Finish it and tell the voter which side was kept. Archive
-waits for the result before closing the chat.
+can still meet an earlier choice. Finish it and tell the voter which side was kept. If that side's
+latest result was not saved, nothing is applied (`gitApplication.state` is `blocked`) and the voter
+can discard the winner. Archive waits for the result before closing the chat.
 
 A committed `discard` has no side to honour. Every request that meets it must finish that discard
 (`discardCommitted`), including after another window's Retry or reply claimed the turn back to

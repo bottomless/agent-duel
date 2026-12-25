@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { RESULT_NOT_SAVED_MESSAGE } from "@/arena/domain"
 import { emptyWorktree, resultsRecorded, unvotedReleaseMs, waitingSince } from "@/arena/unvoted-release"
 
 const roots: string[] = []
@@ -72,6 +73,11 @@ describe("resultsRecorded", () => {
       true,
     )
     expect(resultsRecorded([])).toBe(false)
+    // A reply's result is not saved yet, or could not be: the one recorded is the earlier attempt's.
+    expect(resultsRecorded([recorded, { ...recorded, applicability: "unknown" }])).toBe(false)
+    expect(resultsRecorded([recorded, { ...recorded, error: `${RESULT_NOT_SAVED_MESSAGE}\nPermission denied` }])).toBe(
+      false,
+    )
     for (const missing of [
       "finalizedAt",
       "rawHead",

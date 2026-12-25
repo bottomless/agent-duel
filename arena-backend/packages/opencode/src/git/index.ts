@@ -60,6 +60,7 @@ const fail = (err: unknown) =>
     stdout: Buffer.alloc(0),
     stderr: Buffer.from(err instanceof Error ? err.message : String(err)),
     truncated: false,
+    unfinished: true,
   }) satisfies Result
 
 export type Kind = "added" | "deleted" | "modified"
@@ -97,6 +98,8 @@ export interface Result {
   readonly stdout: Buffer
   readonly stderr: Buffer
   readonly truncated: boolean
+  /** Git gave no exit code: it could not start, or something ended it. `exitCode` is then a stand-in. */
+  readonly unfinished?: true
 }
 
 export interface Options {

@@ -655,6 +655,8 @@ export type RunDocument = {
    */
   unsentPrompt?: UnsentPrompt | null
   error?: string
+  /** What `error` said before a save failure replaced it: why the model's run had failed. */
+  errorBeforeSave?: string
   /**
    * What ended this `error` run, which decides its Retry (`retryAction`). It stays when a save
    * failure replaces `error` afterwards, so a run whose model had finished has none.
@@ -700,6 +702,7 @@ export type RunDocument = {
   baseIsAncestor?: boolean
   /** The commit this side's changes are measured from (`FinalizedResult.changesFrom`); the base when absent. */
   changesFrom?: string
+  /** `unknown` while a reply or Retry has no saved result: the result fields are the earlier attempt's. */
   applicability?: "unknown" | "applicable" | "non_descendant" | "blocked"
   permanentRef?: string
   refVerifiedAt?: Date

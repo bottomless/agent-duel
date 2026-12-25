@@ -1,10 +1,11 @@
 import { $ } from "bun"
-import { afterEach, describe, expect, test } from "bun:test"
+import { afterEach, describe, expect, spyOn, test } from "bun:test"
 import { Deferred, Effect, Exit, Fiber, Layer, Logger } from "effect"
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { requestTooLargeMessage } from "@agent-duel/arena-service/request-error"
 import { LayerNode } from "@opencode/util/effect/layer-node"
 import { InstructionDiscovery } from "@opencode/core/instruction-discovery"
 import { LocationServiceMap } from "@opencode/core/location-service-map"
@@ -68,7 +69,12 @@ function makeSessionInfo(id: SessionID, directory: string, title = "Fixture"): S
   }
 }
 
-function completedMessages(sessionID: SessionID, directory: string, promptText: string): SessionV1.WithParts[] {
+function completedMessages(
+  sessionID: SessionID,
+  directory: string,
+  promptText: string,
+  error?: AssistantError,
+): SessionV1.WithParts[] {
   const now = Date.now()
   const model = { providerID: Provider.ID.make("arena"), modelID: Model.ID.make("contestant") }
   const userID = MessageID.ascending()
@@ -106,6 +112,7 @@ function completedMessages(sessionID: SessionID, directory: string, promptText: 
         cost: 0,
         tokens: { input: 10, output: 10, reasoning: 0, cache: { read: 0, write: 0 } },
         finish: "stop",
+        ...(error && { error }),
         time: { created: now - 40, completed: now - 10 },
       },
       parts: [
@@ -173,10 +180,14 @@ function inProgressMessages(sessionID: SessionID, directory: string, promptText:
   ]
 }
 
+type AssistantError = NonNullable<Extract<SessionV1.WithParts["info"], { role: "assistant" }>["error"]>
+
 type SecondSideBehavior = "cancelable" | "stuck" | "slow-settlement"
 
 function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBehavior: SecondSideBehavior) {
   let hangNextGit = false
+  let failedGit: { readonly matches: (args: readonly string[]) => boolean; readonly stderr: string } | undefined
+  let firstAnswerError: AssistantError | undefined
   let interruptedGit: readonly string[] | undefined
   let failNextWorktreeRemove = false
   const failingWorktreeRemovals = new Set<string>()
@@ -205,6 +216,10 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               }),
             ),
           )
+        }
+        if (options.cwd !== root && failedGit?.matches(args)) {
+          const stderr = Buffer.from(failedGit.stderr)
+          return Effect.succeed({ exitCode: 1, stdout: Buffer.alloc(0), stderr, text: () => "", truncated: false })
         }
         if (heldGit?.(options.cwd, args)) {
           return Deferred.succeed(gitHeld, undefined).pipe(
@@ -343,7 +358,7 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
               const dir = rec?.info.directory ?? currentDirectory
               if (ordinal === 1) {
                 // Side 1 finishes cleanly right away (tool execution is gated until environment verification finishes).
-                const msgs = completedMessages(input.sessionID, dir, "prompt")
+                const msgs = completedMessages(input.sessionID, dir, "prompt", firstAnswerError)
                 if (rec) rec.messages = msgs
                 return msgs.at(-1)
               }
@@ -495,6 +510,14 @@ function createFixtureLayer(root: string, canonicalID: SessionID, secondSideBeha
     },
     allowWorktreeRemovesFor: (directory: string) => {
       failingWorktreeRemovals.delete(directory)
+    },
+    /** The first side's model ends its answer with this error. */
+    failFirstAnswer: (error: AssistantError) => {
+      firstAnswerError = error
+    },
+    /** Matching Git outside the canonical checkout exits with code 1 after printing only this. */
+    failGit: (matches: (args: readonly string[]) => boolean, stderr: string) => {
+      failedGit = { matches, stderr }
     },
     /** Git in matching folders waits for `releaseGit`, then runs: slow, not broken. */
     holdGit: (matches: (cwd: string, args: readonly string[]) => boolean) => {
@@ -1385,6 +1408,91 @@ describe("Arena stop recovery, watchdog, and finalization timings", () => {
       await cleanup()
     }
   }, 30_000)
+
+  test.each(
+    ["Git", "the result's record", "the transcripts"].flatMap((source) => [
+      [source, true] as const,
+      [source, false] as const,
+    ]),
+  )(
+    "a failed save says so, and keeps the model's own error: %s, model failed=%s",
+    async (source, modelFailed) => {
+      const { repo, dataDir, cleanup } = await createRepo()
+      const store = await connectLocalStore({ directory: dataDir })
+      const router = installOpenRouterStub()
+      process.env.OPENCODE_ARENA = "1"
+      setStoreForTest(store)
+      const canonicalID = nextSessionID()
+      const fixture = createFixtureLayer(repo, canonicalID, "cancelable")
+
+      try {
+        await Effect.runPromise(
+          Effect.scoped(
+            Effect.gen(function* () {
+              const arena = yield* ArenaService.Service
+              const resolved = yield* arena.session(canonicalID)
+              if (modelFailed) {
+                fixture.failFirstAnswer({
+                  name: "APIError",
+                  data: { message: requestTooLargeMessage, statusCode: 413, isRetryable: false },
+                })
+              }
+              const warning = "warning: in the working copy of 'build.txt', LF will be replaced by CRLF"
+              const saveError =
+                source === "Git"
+                  ? `${warning}\ngit add failed with exit code 1 (stage_snapshot)`
+                  : "The store is locked"
+              if (source === "Git") {
+                // Setup takes a snapshot too, so Git fails only after the first step of a save.
+                let saving = false
+                fixture.failGit((args) => {
+                  saving ||= args[0] === "status" && args.includes("--no-renames")
+                  return saving && args[0] === "add" && args[1] === "-A"
+                }, warning)
+              } else {
+                const updateRun = store.updateRun.bind(store)
+                store.updateRun = async (id, patch) => {
+                  if (patch.finalCommit && source === "the result's record") throw new Error(saveError)
+                  const updated = await updateRun(id, patch)
+                  // The transcripts are archived right after the result is recorded.
+                  if (patch.finalCommit) spyOn(store, "saveSessionArchive").mockRejectedValueOnce(new Error(saveError))
+                  return updated
+                }
+              }
+              const started = yield* arena.startTurn(resolved.chat.id, "The save fails.")
+              const turnID = started.turn!.id
+
+              const failed = yield* Effect.promise(() =>
+                waitForRun(store, turnID, (run) => run.runState === "error" && !!run.finalizedAt, "first side failed"),
+              )
+              expect(failed.failure).toBe(modelFailed ? "model" : undefined)
+              expect(failed.error).toStartWith("Arena result finalization failed\n")
+              expect(failed.error).toContain(saveError)
+              if (modelFailed) expect(failed.errorBeforeSave).toContain(requestTooLargeMessage)
+              else expect(failed.errorBeforeSave).toBeUndefined()
+              // The blind view names the model's refusal, as it does when the save works, and a lost save.
+              // It does not blame a model that finished.
+              const saved = source === "the transcripts"
+              expect(!!failed.finalCommit).toBe(saved)
+              const view = yield* arena.session(canonicalID)
+              const lost = "This side’s changes could not be saved."
+              const both = saved ? requestTooLargeMessage : `${requestTooLargeMessage} ${lost}`
+              const saveOnly = saved ? "Something went wrong while saving this side’s result." : lost
+              expect(view.runs.find((run) => run.id === failed._id)?.error).toBe(modelFailed ? both : saveOnly)
+
+              yield* arena.stop(turnID)
+              yield* Effect.promise(() => waitForTurn(store, turnID, "awaiting_stop_resolution"))
+            }),
+          ).pipe(Effect.provide(fixture.layer)),
+        )
+      } finally {
+        router.restore()
+        await store.close()
+        await cleanup()
+      }
+    },
+    30_000,
+  )
 
   test("a fiber the watchdog gave up on cannot write over recovery", async () => {
     const { repo, dataDir, cleanup } = await createRepo()
