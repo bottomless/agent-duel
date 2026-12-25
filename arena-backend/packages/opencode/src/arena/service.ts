@@ -1598,6 +1598,7 @@ export interface Interface {
     participantID?: string,
     autoAccept?: boolean,
     attachments?: readonly ArenaAttachments.Input[],
+    pastedChars?: number,
   ) => Effect.Effect<ReturnType<typeof project>, Error>
   readonly setAutoAccept: (sessionID: string, enabled: boolean) => Effect.Effect<void, Error>
   readonly reply: (
@@ -6228,13 +6229,15 @@ export const layer: Layer.Layer<
         prompts.prompt({
           sessionID: run.sessionID,
           messageID: promptMessageID,
-          ...(followUp || prompt.metadata
+          ...(followUp || prompt.metadata || prompt.pastedChars
             ? {
                 metadata: {
                   ...prompt.metadata,
                   ...(followUp && { arenaFollowUp: run.turnID }),
                   ...(prompt.replyID && { arenaReplyID: prompt.replyID }),
                   ...(prompt.followUpTarget && { arenaFollowUpTarget: prompt.followUpTarget }),
+                  // Names its turn: the next battle's forks hold this prompt too.
+                  ...(prompt.pastedChars && { arenaPaste: { turnID: run.turnID, chars: prompt.pastedChars } }),
                 },
               }
             : {}),
@@ -8358,6 +8361,7 @@ export const layer: Layer.Layer<
       receivedAt?: number,
       autoAccept = false,
       attachments: readonly ArenaAttachments.Input[] = [],
+      pastedChars = 0,
     ) {
       const prompt = userPrompt.trim()
       if (!prompt && attachments.length === 0) return yield* Effect.fail(new Error("Arena prompt cannot be empty"))
@@ -8720,6 +8724,7 @@ export const layer: Layer.Layer<
         activeTurn,
         {
           ...contestantPrompt.prompt,
+          ...(pastedChars > 0 ? { pastedChars } : {}),
           ...(command ? { command } : {}),
           // A goal is each side's own; any other portable text serves both.
           ...(admitted && !admitted.goalID ? { expansions: { a: admitted, b: admitted } } : {}),
@@ -8803,6 +8808,7 @@ export const layer: Layer.Layer<
       rawParticipantID?: string,
       autoAccept = false,
       attachments: readonly ArenaAttachments.Input[] = [],
+      pastedChars = 0,
     ) {
       // Recovery may finish a promotion and warm its next pair. Run it before taking
       // the same chat lock that warming uses, so startup cannot wait on itself.
@@ -8818,6 +8824,7 @@ export const layer: Layer.Layer<
         receivedAt,
         autoAccept,
         attachments,
+        pastedChars,
       ).pipe(
         Effect.retry({ times: MAX_DECIDED_TURN_SKIPS, while: (cause) => cause instanceof DecidedTurnIndexError }),
         // The chat's lock is held, so no other admission in this chat has taken a ticket.

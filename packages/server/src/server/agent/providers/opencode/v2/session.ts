@@ -283,8 +283,8 @@ export class OpenCodeV2Session implements AgentSession {
       archive: (options) => api().archive(options),
       snapshot: (chatId) => api().snapshot(chatId),
       turn: (turnId) => api().turn(turnId),
-      start: (chatId, prompt, participantId, autoAccept, attachments) =>
-        api().start(chatId, prompt, participantId, autoAccept, attachments),
+      start: (chatId, prompt, participantId, autoAccept, attachments, pastedChars) =>
+        api().start(chatId, prompt, participantId, autoAccept, attachments, pastedChars),
       reply: (turnId, prompt, target, attachments, replyID) =>
         api().reply(turnId, prompt, target, attachments, replyID),
       interruptSteer: (runId, messageId) => api().interruptSteer(runId, messageId),
