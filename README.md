@@ -4,7 +4,7 @@
 
 <h1 align="center">Agent Duel</h1>
 
-<p align="center">A desktop app for head-to-head coding agent battles, with single-agent mode and free inference. Pick the winning agent and continue from its work.</p>
+<p align="center">A desktop app for head-to-head coding agent battles, with frontier models and free inference. Pick the winning agent and continue from its work.</p>
 
 <p align="center">
   <a href="https://agentduel.com">Website</a> · <a href="https://agentduel.com/leaderboard">Leaderboard</a>
@@ -56,13 +56,15 @@
 
 ## Demo
 
-https://github.com/user-attachments/assets/6413a6f6-b8d6-47cb-bbd3-e1667b2cdf15
+<table align="center"><tr><td width="700">
 
-The shipped product is the Electron desktop app. `packages/app` can run in a
-browser during development and automated QA, but there is no hosted browser
-product.
+https://github.com/user-attachments/assets/44253e54-28db-4390-9746-d9072a8efa23
+
+</td></tr></table>
 
 ## Current models
+
+Each battle draws its two models from this list:
 
 <a href="https://agentduel.com/leaderboard">
   <picture>
@@ -71,118 +73,110 @@ product.
   </picture>
 </a>
 
-See [leaderboard](https://agentduel.com/leaderboard) for model performance
+See how they rank on the [leaderboard](https://agentduel.com/leaderboard).
 
 ## Architecture
 
-Execution stays on your machine:
+**What runs where.** Everything runs on your machine except model calls:
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/architecture-dark.svg">
-    <img src="docs/images/architecture.svg" width="560" alt="On your machine: Electron UI, then the local daemon, then the local Arena runtime, then local repositories and agents. Model calls go through Agent Duel cloud to OpenRouter in the official download, or straight to OpenRouter with your key in a BYOK build.">
+    <img src="docs/images/architecture.svg" width="560" alt="On your machine: Electron UI, then the local daemon, then the local Arena runtime, then local repositories and agents. Model calls go through Agent Duel cloud to OpenRouter in the official download, or straight to OpenRouter with your key in a bring-your-own-key (BYOK) build.">
   </picture>
 </p>
 
-The UI WebSocket terminates at the local daemon. The packaged desktop
-application contains the daemon, renderer, and compiled Arena runtime.
+The desktop app includes the interface (Electron UI), the daemon, and the Arena runtime. Agent Duel has no hosted web version.
 
-The official download uses Agent Duel's cloud service for sign-in, model
-assignments, and model calls. The cloud service is closed source and maintained
-outside this repository.
+**Your data.** Your battle history is stored on your machine, in the `$PASEO_HOME` folder (`~/.paseo` by default). The official download also shares battle data with Agent Duel's cloud service. [docs/arena.md](docs/arena.md) lists what it sends and what stays local.
 
-Arena history is canonical on the desktop: SQLite records live under
-`$PASEO_HOME/arena/arena.sqlite` and artifact bytes under
-`$PASEO_HOME/arena/artifacts/sha256/`.
+**The cloud service.** The official download uses Agent Duel's cloud service for sign-in, model draw, and model calls. The cloud service is closed source and isn't part of this repository.
 
-Read [docs/architecture.md](docs/architecture.md) for the complete system design
-and [docs/arena.md](docs/arena.md) for the battle.
+**Desktop shell and daemon.** Agent Duel is built on [Paseo](https://github.com/getpaseo/paseo), which provides the Electron desktop app and the local daemon that manages your chats and agents. The app's interface uses the daemon as its only backend.
 
-## Develop locally
+**The battle.** Agent Duel brings the battle: blinded agents, side-by-side comparison, and a vote that carries the winning result into your chat and repository. It runs every battle on your machine with its own engine, the Arena runtime, with [OpenCode](https://github.com/anomalyco/opencode) as the agent harness.
 
-Local development requires no sign-in. Battles run on your own OpenRouter key,
-and votes are not uploaded.
+**More detail.** Read [docs/architecture.md](docs/architecture.md) for the complete system design and [docs/arena.md](docs/arena.md) for how the Arena runtime runs a battle.
 
-### Requirements
+## Developing Agent Duel
 
-- macOS or Linux
+### Local setup
+
+Local development requires no sign-in, and battles run on your own OpenRouter key. Local votes don't count toward the [leaderboard](https://agentduel.com/leaderboard).
+
+#### Requirements
+
+- macOS, Linux, or Windows ([Windows setup](docs/development.md#windows))
 - Node.js 22 with npm
-- Bun 1.3.14
+- Bun 1.4.4
 - An OpenRouter API key
 
-Install both package graphs, then start the desktop stack in bring-your-own-key
-mode from the repository root:
+#### Quick start
+
+From the repository root, install dependencies, then start the desktop stack in bring-your-own-key mode:
 
 ```bash
 npm install
-cd arena-backend && bun install && cd ..
 npm run dev:desktop -- --byok
 ```
 
-The launcher prepares an isolated checkout-local environment and starts the
-local daemon, the Electron-flavoured Expo server, and Electron. It reports
-`[dev] healthy:` when the stack is ready. Paste your OpenRouter key in Settings;
-battles run on that key.
+`npm run dev:desktop` installs the Arena runtime (`arena-backend`) with Bun, then starts the local daemon, the Expo dev server for the app's interface, and Electron. It stores its chats, battles, and settings in `.dev/paseo-home` instead of `~/.paseo`, so they stay separate from the released app's.
 
-### Troubleshooting
+When the terminal shows `[dev] healthy:`, the app is ready. Paste your OpenRouter key in Settings.
 
-- If a dependency is missing, run `npm install` at the root and `bun install` in
-  `arena-backend`.
-- If a port is busy, leave the daemon, Expo, and debugger ports unset where
-  supported so the launcher can choose free ports.
-- Inspect `.dev/paseo-home/daemon.log` for daemon failures.
+More detail:
 
-See [docs/development.md](docs/development.md) for worktrees, multiple instances,
-Playwright/Chrome testing, logs, and focused validation commands.
-To package the desktop app with hosted sign-in or your own OpenRouter key, see
-[the desktop build instructions](docs/deployment.md#build-the-macos-desktop-application).
+- [docs/development.md](docs/development.md): worktrees, running several instances, Playwright testing, logs, and more
+- [docs/deployment.md](docs/deployment.md#build-the-macos-desktop-application): packaging your own macOS build, with Agent Duel sign-in or on your own OpenRouter key
 
-## Repository map
+#### Troubleshooting
 
-- `arena-backend/packages/opencode` — local Arena engine compiled into desktop.
-- `arena-backend/packages/arena-service` — battle routes (model draw, model proxy,
-  comparison) shared with the hosted service.
-- `packages/desktop` — Electron shell, daemon supervision, and packaging.
-- `packages/app` — shared renderer; browser execution is a development/QA surface.
-- `packages/server` — local daemon, WebSocket API, and agent lifecycle.
-- `packages/protocol` and `packages/client` — local wire protocol and client SDK.
-- `packages/cli` — local daemon CLI bundled with desktop.
-- `packages/relay` — inherited optional remote-access transport.
+- If the Arena runtime install fails, run `bun --version` and make sure it shows 1.4.4.
+- If a dependency is missing after a pull, run `npm install` again.
+- If a port is busy, unset any port you've set yourself (`PASEO_LISTEN`, `EXPO_PORT`, or `PASEO_ELECTRON_REMOTE_DEBUGGING_PORT`) so `npm run dev:desktop` can pick a free port.
+- Check `.dev/paseo-home/daemon.log` for daemon failures and `.dev/paseo-home/engine.log` for battle failures.
 
-## Common commands
+### Repository map
+
+- `arena-backend/packages/opencode`: the local Arena runtime and the OpenCode fork it runs on, compiled into the desktop app
+- `arena-backend/packages/arena-service`: battle routes shared with Agent Duel's cloud service (model draw, model proxy, comparison)
+- `packages/desktop`: the Electron app, which starts and supervises the daemon and handles packaging
+- `packages/app`: the app's interface, shared by the local desktop and browser builds
+- `packages/server`: the local daemon, its WebSocket API, and agent lifecycle
+- `packages/protocol` and `packages/client`: the wire protocol between the interface and the daemon, and the client SDK
+- `packages/cli`: the daemon's command-line tool, bundled with the desktop app
+- `packages/relay`: optional remote-access transport inherited from Paseo
+
+### Common commands
 
 ```bash
 npm run dev:desktop -- --byok        # Complete local desktop stack on your OpenRouter key
 npm run dev                          # Local daemon only
-npm run dev:app                      # Browser-based development/QA renderer
-npm run build:server                 # Build daemon and shared packages
+npm run dev:app                      # Browser build of the app's interface; needs npm run dev running
+npm run build:server                 # Build the daemon, CLI, and shared packages
 npm run typecheck
 npm run lint
 npm run format
 ```
 
-## Contributing
+### Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Questions and help: [SUPPORT.md](SUPPORT.md).
-Security: [SECURITY.md](SECURITY.md). Everyone taking part follows the
-[Code of Conduct](CODE_OF_CONDUCT.md).
+Contributions are welcome.
 
-## Built on
-
-Agent Duel is a fork of [Paseo](https://github.com/getpaseo/paseo), which provides the desktop app, local daemon, and agent integrations. Its bundled battle engine is built on a vendored fork of [OpenCode](https://github.com/anomalyco/opencode).
-
-Agent Duel adds blinded coding-agent battles, side-by-side comparison, and voting that carries the selected result into your chat and repository.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to set up, make changes, and open a pull request
+- [SUPPORT.md](SUPPORT.md): questions and help
+- [SECURITY.md](SECURITY.md): reporting security issues
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md): standards of behavior and how they're enforced
 
 ## License
 
+Agent Duel is a fork of [Paseo](https://github.com/getpaseo/paseo) and includes a vendored fork of [OpenCode](https://github.com/anomalyco/opencode) in `arena-backend/`, so its licensing follows from both:
+
 - The combined application is AGPL-3.0-or-later. See [LICENSE](LICENSE).
-- New original contributions are Apache-2.0. See [LICENSE-APACHE](LICENSE-APACHE)
-  and the [contribution licensing policy](CONTRIBUTING.md#license).
-- Inherited OpenCode material in `arena-backend/` retains its MIT license and
-  notices. See [arena-backend/LICENSE](arena-backend/LICENSE).
+- New original contributions are Apache-2.0. See [LICENSE-APACHE](LICENSE-APACHE) and the [contribution licensing policy](CONTRIBUTING.md#license).
+- Inherited OpenCode material in `arena-backend/` retains its MIT license and notices. See [arena-backend/LICENSE](arena-backend/LICENSE).
 - Existing and third-party material retains its applicable licenses.
 
 We plan to move the application to Apache-2.0 after rebasing onto Apache-licensed Paseo and clearing any remaining AGPL-only material.
 
-[NOTICE](NOTICE) has the full licensing and attribution details. The hosted Agent Duel service is not part
-of this repository.
+[NOTICE](NOTICE) has the full licensing and attribution details.
