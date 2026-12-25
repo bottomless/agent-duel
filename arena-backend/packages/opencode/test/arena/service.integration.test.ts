@@ -1600,9 +1600,10 @@ describe("Arena service vertical slice", () => {
     })
     await $`git add opencode.json`.cwd(directory.path).quiet()
     await $`git commit -m "test: configure canonical recovery fixture"`.cwd(directory.path).quiet()
-    const memory = memoryStore()
+    const store = await openLocalFixture()
+    const router = installOpenRouterStub()
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
     const gitDirectory = `${directory.path}/.git`
     const hiddenGitDirectory = `${directory.path}/.git.arena-unavailable`
     let checkoutHidden = false
@@ -1612,16 +1613,7 @@ describe("Arena service vertical slice", () => {
         "content-type": "application/json",
         "x-opencode-directory": directory.path,
       }
-      const source = await json<{ id: string }>(
-        await request("/session", {
-          method: "POST",
-          headers,
-          body: JSON.stringify({
-            title: "Canonical recovery",
-            permission: [{ permission: "*", pattern: "*", action: "allow" }],
-          }),
-        }),
-      )
+      const source = await startLocalSession(directory.path, headers)
       const attached = await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
       expect(attached.chat.status).toBe("ready")
 
@@ -1641,7 +1633,7 @@ describe("Arena service vertical slice", () => {
       const blocked = await read()
       expect(blocked.chat.status).toBe("blocked")
       expect(blocked.chat.blockedReason).toContain("trunk worktree is unavailable")
-      expect((await memory.store.chat(attached.chat.id))?.status).toBe("blocked")
+      expect((await store.chat(attached.chat.id))?.status).toBe("blocked")
 
       await $`git init -q`.cwd(directory.path)
       await $`git config user.email replacement@example.test`.cwd(directory.path).quiet()
@@ -1651,7 +1643,7 @@ describe("Arena service vertical slice", () => {
       await $`git commit -m "test: unrelated replacement repository"`.cwd(directory.path).quiet()
       const replacement = await read()
       expect(replacement.chat.status).toBe("blocked")
-      expect((await memory.store.chat(attached.chat.id))?.status).toBe("blocked")
+      expect((await store.chat(attached.chat.id))?.status).toBe("blocked")
 
       await rm(gitDirectory, { recursive: true, force: true })
       await rename(hiddenGitDirectory, gitDirectory)
@@ -1659,8 +1651,9 @@ describe("Arena service vertical slice", () => {
       const restored = await read()
       expect(restored.chat.status).toBe("ready")
       expect(restored.chat.blockedReason).toBeUndefined()
-      expect((await memory.store.chat(attached.chat.id))?.status).toBe("ready")
+      expect((await store.chat(attached.chat.id))?.status).toBe("ready")
     } finally {
+      router.restore()
       if (checkoutHidden) {
         await rm(gitDirectory, { recursive: true, force: true })
         await rename(hiddenGitDirectory, gitDirectory)
@@ -1943,17 +1936,12 @@ describe("Arena service vertical slice", () => {
       git: true,
       config: { formatter: false, lsp: false, watcher: { ignore: [".git"] } },
     })
-    const memory = memoryStore()
+    const store = await openLocalFixture()
+    const router = installOpenRouterStub()
     process.env.OPENCODE_ARENA = "1"
-    setStoreForTest(memory.store)
+    setStoreForTest(store)
     const headers = { "content-type": "application/json", "x-opencode-directory": directory.path }
-    const source = await json<{ id: string }>(
-      await request("/session", {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ title: "Live canonical repair" }),
-      }),
-    )
+    const source = await startLocalSession(directory.path, headers)
     await json<PublicSnapshot>(await request(`/arena/sessions/${source.id}`, { headers }))
     const gitDirectory = `${directory.path}/.git`
     const hiddenGitDirectory = `${directory.path}/.git.arena-unavailable`
@@ -1973,8 +1961,9 @@ describe("Arena service vertical slice", () => {
       )
       expect(restored.kind).toBe("changes")
       expect(observed.frames.filter((frame) => frame.kind === "snapshot")).toHaveLength(1)
-      expect((await memory.store.chat(initial.snapshot.chat.id))?.status).toBe("ready")
+      expect((await store.chat(initial.snapshot.chat.id))?.status).toBe("ready")
     } finally {
+      router.restore()
       if (hidden) await rename(hiddenGitDirectory, gitDirectory)
     }
   })

@@ -748,6 +748,14 @@ function ShownBattleReview({
   );
 }
 
+function failedStartDetail(item: ArenaHistoryItem) {
+  const reason = item.resolution?.kind === "aborted" ? item.resolution.reason : undefined;
+  if (reason === "arena_git_corruption") return "arena.gitCorruptionDuringSetup";
+  if (reason === "arena_git_transfer_failed") return "arena.gitTransferFailed";
+  if (reason === "arena_low_disk_space") return "arena.diskFullDuringSetup";
+  return "arena.neitherRan";
+}
+
 /**
  * A battle that failed while it was being created. Neither side ran, so there is nothing to expand
  * and nobody to name. Retry sends the same prompt as a new battle, which draws a new pair.
@@ -798,14 +806,7 @@ function FailedBattleStart({
         <View style={styles.failedStart}>
           <Text style={styles.failedStartText}>
             <Text style={styles.unkeptResult}>{t("arena.couldntStart")}</Text>
-            <Text style={styles.bylineMeta}>
-              {" "}
-              ·{" "}
-              {item.resolution?.kind === "aborted" &&
-              item.resolution.reason === "arena_low_disk_space"
-                ? t("arena.diskFullDuringSetup")
-                : t("arena.neitherRan")}
-            </Text>
+            <Text style={styles.bylineMeta}> · {t(failedStartDetail(item))}</Text>
           </Text>
           {canStartAgain ? (
             <Button

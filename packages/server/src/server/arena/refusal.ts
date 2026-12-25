@@ -6,11 +6,14 @@
 const ARENA_REFUSAL_CODES = new Set([
   "arena_side_closing",
   "arena_low_disk_space",
+  "arena_git_check_failed",
+  "arena_git_corruption",
   "arena_low_memory",
   "battle_spend_limit",
   "battle_follow_up_limit",
   "battle_follow_up_both_limit",
   "arena_steer_delivered",
+  "arena_battle_other_account",
 ]);
 
 /** A terminal engine error response, or a failure preparing the request before dispatch. */

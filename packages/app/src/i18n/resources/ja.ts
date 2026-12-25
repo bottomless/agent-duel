@@ -115,6 +115,11 @@ export const ja: TranslationResources = {
       "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。同意するとメッセージが自動的に送信されます。",
     termsManualSend:
       "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。規約に同意してからメッセージを送信してください。",
+    gitCorruption: "Git リポジトリの破損",
+    gitTransferFailed:
+      "Git が転送されたデータを検証できませんでした。もう一度お試しください。問題が続く場合は、プロジェクトで git fsck を実行してください。",
+    gitCorruptionDuringSetup:
+      "バトルの準備中に Git がデータの破損を検出しました。変更をバックアップし、git fsck でリポジトリを確認してから再試行してください。",
     diskFullDuringSetup:
       "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
@@ -142,6 +147,8 @@ export const ja: TranslationResources = {
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:
       "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
+    battleOtherAccount:
+      "このバトルは別のアカウントで開始されました。続けるには、そのアカウントでサインインしてください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",

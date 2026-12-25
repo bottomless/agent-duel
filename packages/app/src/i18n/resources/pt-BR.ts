@@ -119,6 +119,11 @@ export const ptBR: TranslationResources = {
       "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente. Enviaremos sua mensagem assim que você os aceitar.",
     termsManualSend:
       "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente, aceite os termos e envie sua mensagem.",
+    gitCorruption: "Repositório Git corrompido",
+    gitTransferFailed:
+      "O Git não conseguiu verificar os dados transferidos. Tente novamente. Se o problema persistir, execute git fsck no projeto.",
+    gitCorruptionDuringSetup:
+      "O Git encontrou dados corrompidos ao preparar a batalha. Faça um backup das alterações e verifique o repositório com git fsck antes de tentar novamente.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
@@ -146,6 +151,8 @@ export const ptBR: TranslationResources = {
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:
       "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
+    battleOtherAccount:
+      "Esta batalha foi iniciada em outra conta. Entre com essa conta para continuá-la.",
     trunkUnavailable: "Trunk indisponível",
     fewerFiles: "Mostrar menos arquivos",
     working: "trabalhando",

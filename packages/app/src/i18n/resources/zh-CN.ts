@@ -111,6 +111,11 @@ export const zhCN: TranslationResources = {
     termsAutoSend:
       "你需要先同意我们更新后的条款，但条款加载失败。请重试。同意条款后，系统会自动发送你的消息。",
     termsManualSend: "你需要先同意我们更新后的条款，但条款加载失败。请重试，同意条款后再发送消息。",
+    gitCorruption: "Git 仓库损坏",
+    gitTransferFailed:
+      "Git 无法验证传输的数据。请重试。如果问题仍然存在，请在项目中运行 git fsck。",
+    gitCorruptionDuringSetup:
+      "准备对战时，Git 检测到数据损坏。请备份更改并使用 git fsck 检查仓库，然后重试。",
     diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",
@@ -133,6 +138,7 @@ export const zhCN: TranslationResources = {
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
+    battleOtherAccount: "这场对战是用其他账户开始的。请登录该账户后继续。",
     trunkUnavailable: "主干不可用",
     fewerFiles: "显示更少文件",
     working: "工作中",

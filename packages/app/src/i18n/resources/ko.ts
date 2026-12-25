@@ -115,6 +115,11 @@ export const ko: TranslationResources = {
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도해 주세요. 약관에 동의하면 메시지가 자동으로 전송됩니다.",
     termsManualSend:
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도하고 약관에 동의한 후 메시지를 보내 주세요.",
+    gitCorruption: "손상된 Git 저장소",
+    gitTransferFailed:
+      "Git이 전송된 데이터를 확인하지 못했습니다. 다시 시도하세요. 문제가 계속되면 프로젝트에서 git fsck를 실행하세요.",
+    gitCorruptionDuringSetup:
+      "배틀을 준비하는 동안 Git이 손상된 데이터를 발견했습니다. 변경 사항을 백업하고 git fsck로 저장소를 확인한 후 다시 시도하세요.",
     diskFullDuringSetup:
       "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
@@ -142,6 +147,8 @@ export const ko: TranslationResources = {
     requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
     serverUnreachable:
       "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
+    battleOtherAccount:
+      "이 배틀은 다른 계정에서 시작되었습니다. 계속하려면 그 계정으로 로그인하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",

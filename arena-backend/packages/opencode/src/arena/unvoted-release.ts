@@ -1,7 +1,7 @@
 import { readdir, rm } from "fs/promises"
 import { join } from "path"
 import { discardTree } from "@/util/discard-tree"
-import type { BattleState } from "./domain"
+import { type BattleState, hasCurrentResult, RESULT_NOT_SAVED_MESSAGE } from "./domain"
 
 /**
  * The files of a battle nobody votes on.
@@ -54,6 +54,8 @@ export function resultsRecorded(
   runs: readonly {
     readonly finalizedAt?: Date
     readonly worktreeRemovedAt?: Date
+    readonly applicability?: string
+    readonly error?: string
     readonly rawHead?: string
     readonly finalCommit?: string
     readonly finalTree?: string
@@ -67,8 +69,10 @@ export function resultsRecorded(
       (run) =>
         run.finalizedAt !== undefined &&
         run.worktreeRemovedAt === undefined &&
+        hasCurrentResult(run) &&
+        // Runs from before `unknown` was written still read as current after a failed save.
+        !run.error?.startsWith(RESULT_NOT_SAVED_MESSAGE) &&
         !!run.rawHead &&
-        !!run.finalCommit &&
         !!run.finalTree &&
         !!run.finalIndexTree &&
         !!run.permanentRef,

@@ -310,6 +310,22 @@ describe("local Arena store", () => {
     }
   })
 
+  test("a retry clears both errors of a run whose save failed too", async () => {
+    const directory = await temporaryDirectory()
+    try {
+      const store = await connectLocalStore({ directory })
+      const runs =
+        store.db.collection<Pick<RunDocument, "_id" | "turnID" | "runState" | "error" | "errorBeforeSave">>("runs")
+      await runs.insertOne({ _id: "run", turnID: "turn", runState: "error", error: "save", errorBeforeSave: "model" })
+      const reset = await store.resetRunForReply("run", now)
+      expect(reset.error).toBeUndefined()
+      expect(reset.errorBeforeSave).toBeUndefined()
+      await store.close()
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   test("a reply clears the run a follow-up allowance cut off", async () => {
     const directory = await temporaryDirectory()
     try {

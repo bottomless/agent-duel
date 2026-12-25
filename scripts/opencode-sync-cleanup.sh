@@ -37,7 +37,7 @@ KEEP_RE+=')$'
 # Files inside kept paths that we removed on purpose.
 DROP_RE='^arena-backend/packages/plugin/src/effect/PLAN\.md$'
 
-# Upstream paths we already decided not to ship (through v2.6.1). A removed path outside this list
+# Upstream paths we already decided not to ship (through v2.6.7). A removed path outside this list
 # is new upstream and gets reported.
 KNOWN_REMOVED_RE='^arena-backend/('
 KNOWN_REMOVED_RE+='\.dockerignore|\.github/.*|\.gitleaksignore|\.husky/.*|\.opencode/.*|\.vscode/.*|\.zed/.*|'

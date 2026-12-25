@@ -268,6 +268,18 @@ remembers a few, and forgets them when the account changes. A signed-out session
 again, though it still verifies locally and another tab may still present it: the control plane has
 revoked it. Ordinary non-Arena agents are not restarted.
 
+A battle records the account that drew its pair (`TurnDocument.userId`). The control plane keys
+the pair by that account, so another account cannot decide, verify or continue it, and its
+verification would draw a stray pair under the new account. After a switch the engine refuses a
+vote, reply, Retry, discard, summary retry or archive on another account's battle before it sends
+anything (`arena_battle_other_account`). The app words it on the battle's own actions; a workspace
+archive passes only the engine's English text. Startup leaves its ballot unchecked and asks for
+neither its reply allowance nor its summary. The battle waits until that account signs in again;
+only a discard that account already saved can still finish its local cleanup, and a battle that never
+started still closes locally, whose remote close then fails as before. A
+bring-your-own-key engine has no account, so it refuses every signed-in account's battle. Battles
+recorded before the field have no owner and are not refused.
+
 Contestant inference requires both a scope ID and an assignment ID owned by the authenticated user
 and still unresolved. The server selects the model and provider from that assignment and stops
 authorizing it after resolution without deleting its permanent identity
