@@ -363,12 +363,14 @@ function isForgeAttachment(
   );
 }
 
-/** The page of an issue or PR a rewind gave back; history keeps it as the second line of its text. */
-function sentForgeUrl({ attachment }: SentComposerAttachment): string | null {
+// How the daemon writes an issue or PR to the agent, "GitHub PR #12: Title" and its page below.
+const SENT_FORGE_TEXT = /^.+ [#!]\d+: .*\n(https?:\/\/\S+)(?:\n|$)/;
+
+/** The page of an issue or PR a rewind gave back. History keeps only the text the agent was sent. */
+export function sentForgeUrl({ attachment }: SentComposerAttachment): string | null {
   if ("url" in attachment) return attachment.url;
   if (attachment.type !== "text") return null;
-  const url = attachment.externalResource?.url ?? attachment.text.split("\n", 2)[1];
-  return url && /^https?:\/\/\S+$/.test(url) ? url : null;
+  return attachment.externalResource?.url ?? SENT_FORGE_TEXT.exec(attachment.text)?.[1] ?? null;
 }
 
 function isForgeItemAttachment(attachment: UserComposerAttachment, item: ForgeSearchItem): boolean {

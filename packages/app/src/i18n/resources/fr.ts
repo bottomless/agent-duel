@@ -2637,6 +2637,8 @@ export const fr: TranslationResources = {
         "Retour en arrière effectué, mais la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
       noAnswer:
         "Le retour en arrière est resté sans réponse, le message a donc été remis dans la zone de saisie. S’il est aussi toujours dans la conversation, le retour en arrière n’a pas eu lieu.",
+      noAnswerTookDraft:
+        "Le retour en arrière est resté sans réponse et la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
       attachmentsLeftOut:
         "Retour en arrière effectué, mais certaines pièces jointes n’ont pas pu être remises. Joignez-les à nouveau.",
     },

@@ -30,8 +30,8 @@ element, so typed arrays still match the wire schema. Limiting an item twice giv
 budget does not bound wide objects or multi-byte text. A user message with an id is the exception
 for its images: pages and stream events name them (`imageRefs`) and a window fetches each one in its
 own response (`agent.timeline.get_image`), so their bytes skip the item budget and stop at 20 MiB of
-base64 per message. From the first image past that on, the images are left out whole, so those kept
-keep their index, and a label takes each one's place. Rows sent with their images inline (provider
+base64 per message. An image that does not fit keeps its place without its bytes, so the others keep
+their index and a window shows it as no longer available. Rows sent with their images inline (provider
 subagent pages, the replay for clients without `timeline_replacement_invalidation`, feedback
 uploads) keep them within the item budget. An attachment's text stays in the row for a rewind to
 send again and counts against the item budget; over it, the largest is left out whole before

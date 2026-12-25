@@ -8,6 +8,7 @@ import type { RewindMode } from "./use-rewind-capabilities";
 import {
   readRewoundMessage,
   rewindKeepingMessage,
+  rewindNotice,
   useRewindComposerRestore,
 } from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
@@ -79,9 +80,8 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
       if (!rewound) return;
       try {
         const restored = composerRestore?.completeRewind(rewound.message) ?? false;
-        if (!restored) toast.error(t("rewind.errors.composerTookDraft"));
-        else if (!answered) toast.error(t("rewind.errors.noAnswer"));
-        else if (rewound.leftOut > 0) toast.error(t("rewind.errors.attachmentsLeftOut"));
+        const notice = rewindNotice({ answered, restored, leftOut: rewound.leftOut });
+        if (notice) toast.error(t(notice));
       } finally {
         rewound.release();
       }

@@ -2568,6 +2568,8 @@ export const ko: TranslationResources = {
       composerTookDraft: "되감았지만 작성창에 초안이 생겨 메시지를 되돌려 놓지 않았습니다.",
       noAnswer:
         "되감기에 대한 응답이 없어 메시지를 작성창에 넣었습니다. 채팅에도 아직 남아 있다면 되감기가 되지 않은 것입니다.",
+      noAnswerTookDraft:
+        "되감기에 대한 응답이 없고 작성창에 초안이 생겨 메시지를 되돌려 놓지 않았습니다.",
       attachmentsLeftOut: "되감았지만 일부 첨부를 되돌려 놓지 못했습니다. 다시 첨부하세요.",
     },
   },

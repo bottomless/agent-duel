@@ -293,6 +293,48 @@ describe("useComposerForgeAutoAttach", () => {
     vi.useRealTimers();
   });
 
+  it.each([
+    [
+      "in this window's copy",
+      {
+        type: "forge_change_request" as const,
+        mimeType: "application/paseo-forge-change-request" as const,
+        forge: "github" as const,
+        number: 101,
+        title: "Attach PR",
+        url: pr101.url,
+      },
+    ],
+    [
+      "from the chat's history",
+      {
+        type: "text" as const,
+        mimeType: "text/plain" as const,
+        title: "#101 Attach PR",
+        text: `GitHub PR #101: Attach PR\n${pr101.url}\nBase: main`,
+      },
+    ],
+  ])("does not re-add a PR a rewind gave back %s once it is removed", async (_, attachment) => {
+    vi.useFakeTimers();
+    const client = createSearchClient([pr101, pr202]);
+    const sent: UserComposerAttachment = { kind: "sent", attachment };
+    const { result } = renderHook(
+      () => useHarness(client, { initialAttachments: [sent], initialText: pr101.url }),
+      { wrapper: createWrapper() },
+    );
+    await flushDebounce();
+    expect(client.calls).toEqual([]);
+
+    act(() => {
+      result.current.markForgeAttachmentRemoved(sent);
+      result.current.setAttachments([]);
+      result.current.setText(`${pr101.url} ${pr202.url}`);
+    });
+    await flushDebounce();
+    expect(result.current.attachments).toEqual([{ kind: "forge_change_request", item: pr202 }]);
+    vi.useRealTimers();
+  });
+
   it("handles multiple matching URLs from one paste", async () => {
     vi.useFakeTimers();
     const client = createSearchClient([pr101, issue202]);

@@ -123,50 +123,26 @@ describe("agent timeline content", () => {
     expect(long.text).toMatch(/^t+…\[truncated /);
   });
 
-  test("leaves out referenced images whole from the first one past 20 MiB, each named by a label", () => {
-    const omitted = { label: "Image too large to keep", kind: "file" };
+  test("keeps a referenced image that does not fit 20 MiB in its place without its bytes", () => {
     const small = { mimeType: "image/png", data: "A".repeat(1024) };
     // A 4.7 MB screenshot.
     const screenshot = { mimeType: "image/png", data: "B".repeat(6.3 * 1024 * 1024) };
-    const one: AgentTimelineItem = {
-      type: "user_message",
-      text: "",
-      messageId: "message",
-      images: [screenshot],
-    };
+    const message = { type: "user_message" as const, text: "", messageId: "message" };
+    const one: AgentTimelineItem = { ...message, images: [screenshot] };
     expect(limitAgentTimelineItemContent(one)).toBe(one);
 
     const huge = { mimeType: "image/png", data: "B".repeat(20 * 1024 * 1024 + 1) };
-    expect(
-      limitAgentTimelineItemContent({
-        type: "user_message",
-        text: "",
-        messageId: "message",
-        images: [huge, small],
-        labeledAttachments: [{ label: "notes.txt", kind: "file" }],
-      }),
-    ).toEqual({
-      type: "user_message",
-      text: "",
-      messageId: "message",
-      labeledAttachments: [{ label: "notes.txt", kind: "file" }, omitted, omitted],
+    const limited = limitAgentTimelineItemContent({ ...message, images: [huge, small] });
+    expect(limited).toEqual({
+      ...message,
+      images: [{ mimeType: "image/png", data: "" }, small],
     });
+    expect(limitAgentTimelineItemContent(limited)).toBe(limited);
 
     const big = { mimeType: "image/png", data: "C".repeat(4.5 * 1024 * 1024) };
-    const five = limitAgentTimelineItemContent({
-      type: "user_message",
-      text: "five",
-      messageId: "message",
-      images: [big, big, big, big, big],
-    });
-    expect(five).toEqual({
-      type: "user_message",
-      text: "five",
-      messageId: "message",
-      images: [big, big, big, big],
-      labeledAttachments: [omitted],
-    });
-    expect(limitAgentTimelineItemContent(five)).toBe(five);
+    expect(
+      limitAgentTimelineItemContent({ ...message, images: [big, big, big, big, big] }),
+    ).toEqual({ ...message, images: [big, big, big, big, { mimeType: "image/png", data: "" }] });
   });
 
   test("leaves the largest attachment text out whole before anything the chat shows is cut", () => {

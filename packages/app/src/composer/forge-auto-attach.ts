@@ -11,9 +11,9 @@ import {
 } from "react";
 import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import { buildForgeSearchQueryOptions, type ForgeSearchClient } from "@/git/use-forge-search-query";
-import { extractForgeRefs, type ForgeRef } from "@/git/forge-refs";
+import { extractForgeRefs, parseForgeRef, type ForgeRef } from "@/git/forge-refs";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
-import { isAttachmentSelectedForForgeItem, toggleForgeAttachment } from "./actions";
+import { isAttachmentSelectedForForgeItem, sentForgeUrl, toggleForgeAttachment } from "./actions";
 
 const AUTO_ATTACH_DEBOUNCE_MS = 300;
 
@@ -148,7 +148,7 @@ export function useComposerForgeAutoAttach(
   ]);
 
   const markForgeAttachmentRemoved = useCallback((attachment: ComposerAttachment | undefined) => {
-    const key = attachmentKey(attachment);
+    const key = attachmentKey(attachment, latestRef.current.remoteUrl);
     if (key) {
       removedRefKeysRef.current.add(key);
     }
@@ -176,7 +176,7 @@ function getLookupCandidateRefs(
 ): ForgeRef[] {
   return extractForgeRefs(params.text, params.remoteUrl).filter((ref) => {
     const key = forgeRefKey(ref);
-    return !removedRefKeys.has(key) && !hasForgeAttachment(params.attachments, ref);
+    return !removedRefKeys.has(key) && !hasForgeAttachment(params, ref);
   });
 }
 
@@ -382,7 +382,7 @@ function attachRefs({
       lookup.invalidate(
         refs.flatMap((ref, index) =>
           isLookupContextStillRelevant({ ref, initial, current, removedRefKeys }) &&
-          (outcomes[index].settled || !hasForgeAttachment(current.attachments, ref))
+          (outcomes[index].settled || !hasForgeAttachment(current, ref))
             ? []
             : [forgeRefKey(ref)],
         ),
@@ -453,7 +453,7 @@ function refsReadyForLookup({
     return (
       !removedRefKeys.has(key) &&
       ![...activeLookups].some((lookup) => lookup.hasPending(key)) &&
-      !hasForgeAttachment(params.attachments, ref)
+      !hasForgeAttachment(params, ref)
     );
   });
 }
@@ -504,8 +504,13 @@ function isSameLookupTarget(
   );
 }
 
-function hasForgeAttachment(attachments: UserComposerAttachment[], ref: ForgeRef): boolean {
-  return attachments.some((attachment) => attachmentKey(attachment) === forgeRefKey(ref));
+function hasForgeAttachment(
+  { attachments, remoteUrl }: ComposerForgeAutoAttachInput,
+  ref: ForgeRef,
+): boolean {
+  return attachments.some(
+    (attachment) => attachmentKey(attachment, remoteUrl) === forgeRefKey(ref),
+  );
 }
 
 function forgeItemMatchesRef(item: ForgeSearchItem, ref: ForgeRef): boolean {
@@ -520,7 +525,14 @@ function forgeRefKey(ref: ForgeRef): string {
   return `${forgeItemKind(ref)}:${ref.number}`;
 }
 
-function attachmentKey(attachment: ComposerAttachment | undefined): string | null {
+function attachmentKey(
+  attachment: ComposerAttachment | undefined,
+  remoteUrl: ComposerForgeAutoAttachInput["remoteUrl"],
+): string | null {
+  if (attachment?.kind === "sent") {
+    const ref = parseForgeRef(sentForgeUrl(attachment), remoteUrl);
+    return ref && forgeRefKey(ref);
+  }
   if (
     attachment?.kind !== "forge_change_request" &&
     attachment?.kind !== "forge_issue" &&

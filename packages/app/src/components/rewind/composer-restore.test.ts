@@ -6,6 +6,7 @@ import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol
 import {
   readRewoundMessage,
   rewindKeepingMessage,
+  rewindNotice,
   rewoundComposerAttachments,
 } from "./composer-restore";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
@@ -296,6 +297,25 @@ describe("readRewoundMessage time limit", () => {
 
     expect(read.message).toEqual({ text: "slow image", attachments: [] });
     expect(read.leftOut).toBe(1);
+  });
+});
+
+describe("rewindNotice", () => {
+  test("never says the rewind happened when no answer came back", () => {
+    const unanswered = { answered: false, leftOut: 1 };
+    expect(rewindNotice({ ...unanswered, restored: true })).toBe("rewind.errors.noAnswer");
+    expect(rewindNotice({ ...unanswered, restored: false })).toBe(
+      "rewind.errors.noAnswerTookDraft",
+    );
+  });
+
+  test("says what an answered rewind left out, and nothing when all of it is back", () => {
+    const answered = { answered: true, restored: true };
+    expect(rewindNotice({ ...answered, restored: false, leftOut: 1 })).toBe(
+      "rewind.errors.composerTookDraft",
+    );
+    expect(rewindNotice({ ...answered, leftOut: 1 })).toBe("rewind.errors.attachmentsLeftOut");
+    expect(rewindNotice({ ...answered, leftOut: 0 })).toBeNull();
   });
 });
 

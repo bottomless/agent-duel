@@ -2586,6 +2586,8 @@ export const en = {
         "Rewound, but the composer has a draft now, so the message was not put back.",
       noAnswer:
         "No answer came back from the rewind, so the message was put in the composer. If it is still in the chat too, the rewind did not go through.",
+      noAnswerTookDraft:
+        "No answer came back from the rewind, and the composer has a draft now, so the message was not put back.",
       attachmentsLeftOut: "Rewound, but some attachments could not be put back. Attach them again.",
     },
   },
