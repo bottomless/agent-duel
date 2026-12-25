@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import {
   buildAgentPrompt,
   renderPromptAttachmentAsText,
-  withUpload,
+  withContent,
 } from "./prompt-attachments.js";
 
 describe("prompt attachments", () => {
@@ -179,7 +179,7 @@ describe("prompt attachments", () => {
       fileName: "Makefile",
       ...upload,
     });
-    expect(withUpload({ label: "Makefile" }, note)).toEqual({
+    expect(withContent({ label: "Makefile" }, note)).toEqual({
       label: "Makefile",
       kind: "file",
       upload,

@@ -144,20 +144,24 @@ describe("feedback context", () => {
     ]);
   });
 
-  it("leaves out where an uploaded file is on this device", async () => {
+  it("leaves out what only a rewind needs of an attachment", async () => {
     const upload = {
       id: "upload_1",
       path: "/home/user/uploads/upload_1/notes.txt",
       mimeType: "text/plain",
       size: 5,
     };
-    // The image fits the row only once the files' places are out of it.
+    const issue = { label: "#12 Crash", kind: "text" as const };
+    // The image fits the row only once the files' places and the text are out of it.
     const images = [{ mimeType: "image/png", data: "A".repeat(260_000) }];
     const file = { label: "notes.txt", kind: "file" as const };
     const item = {
       ...userMessage.item,
       images,
-      labeledAttachments: Array.from({ length: 20 }, () => ({ ...file, upload })),
+      labeledAttachments: [
+        ...Array.from({ length: 20 }, () => ({ ...file, upload })),
+        { ...issue, text: "It crashes" },
+      ],
     };
     const context = await createFeedbackContextCapture({
       agents: {
@@ -172,7 +176,7 @@ describe("feedback context", () => {
     expect(context.timeline[0]?.item).toEqual({
       ...userMessage.item,
       images,
-      labeledAttachments: Array.from({ length: 20 }, () => file),
+      labeledAttachments: [...Array.from({ length: 20 }, () => file), issue],
     });
   });
 

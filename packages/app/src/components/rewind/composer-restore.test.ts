@@ -1,6 +1,7 @@
 import { describe, expect, test, vi } from "vitest";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import {
   readRewoundMessage,
@@ -46,7 +47,7 @@ describe("rewindKeepingMessage", () => {
           throw new Error("Timeline fetch failed");
         },
       }),
-    ).resolves.toBe(read);
+    ).resolves.toEqual({ rewound: read, answered: true });
     expect(read.release).not.toHaveBeenCalled();
     warning.mockRestore();
   });
@@ -64,7 +65,7 @@ describe("rewindKeepingMessage", () => {
         },
         10,
       ),
-    ).resolves.toBe(read);
+    ).resolves.toEqual({ rewound: read, answered: true });
     expect(read.release).not.toHaveBeenCalled();
     warning.mockRestore();
   });
@@ -84,6 +85,44 @@ describe("rewindKeepingMessage", () => {
     ).rejects.toThrow("Agent rewind failed");
     expect(read.release).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    [
+      "the connection drops",
+      new DaemonConnectionError("Connection lost", undefined, { outcome: "unknown" }),
+    ],
+    ["the request times out", new DaemonConnectionError("Timeout", "DAEMON_REQUEST_TIMEOUT")],
+  ])("keeps the message for the composer when %s before the answer", async (_, error) => {
+    const read = readMessage();
+    const refresh = vi.fn(async () => undefined);
+    await expect(
+      rewindKeepingMessage({
+        composer: { hasDraft: () => false, read: async () => read },
+        draftError: "Clear the composer first",
+        rewind: async () => {
+          throw error;
+        },
+        refresh,
+      }),
+    ).resolves.toEqual({ rewound: read, answered: false });
+    expect(read.release).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  test("releases the message when the rewind was never sent", async () => {
+    const read = readMessage();
+    await expect(
+      rewindKeepingMessage({
+        composer: { hasDraft: () => false, read: async () => read },
+        draftError: "Clear the composer first",
+        rewind: async () => {
+          throw new DaemonConnectionError("Not connected");
+        },
+        refresh: null,
+      }),
+    ).rejects.toThrow("Not connected");
+    expect(read.release).toHaveBeenCalledTimes(1);
   });
 
   test("does not rewind when the composer holds a draft", async () => {
@@ -132,7 +171,31 @@ describe("rewoundComposerAttachments", () => {
     ]);
   });
 
-  test("leaves out a file a replayed message names only by its label", () => {
+  test("gives back an issue, a review and a text as they were sent", () => {
+    const sent: AgentAttachment[] = [
+      {
+        type: "forge_issue",
+        mimeType: "application/paseo-forge-issue",
+        forge: "github",
+        number: 12,
+        title: "Crash",
+        url: "https://github.com/acme/app/issues/12",
+      },
+      {
+        type: "review",
+        mimeType: "application/paseo-review",
+        cwd: "/repo",
+        mode: "uncommitted",
+        comments: [],
+      },
+      { type: "text", mimeType: "text/plain", title: "main.ts", text: "File: src/main.ts" },
+    ];
+    expect(rewoundComposerAttachments({ images: [], attachments: sent })).toEqual(
+      sent.map((attachment) => ({ kind: "sent", attachment })),
+    );
+  });
+
+  test("leaves out an attachment a replayed message names only by its label", () => {
     const labelOnly: AgentAttachment[] = [
       { ...uploadedFile, path: "", size: 0 },
       { type: "text", mimeType: "text/plain", title: "pasted.txt", text: "" },
@@ -163,7 +226,7 @@ describe("readRewoundMessage", () => {
         { kind: "file", attachment: uploadedFile },
       ],
     });
-    expect(read.unreadImages).toBe(0);
+    expect(read.leftOut).toBe(0);
     expect(collectRetainedAttachmentIds().has("saved-1")).toBe(true);
     read.release();
     expect(collectRetainedAttachmentIds().has("saved-1")).toBe(false);
@@ -180,8 +243,25 @@ describe("readRewoundMessage", () => {
     );
 
     expect(read.message.attachments).toEqual([{ kind: "image", metadata: image() }]);
-    expect(read.unreadImages).toBe(1);
+    expect(read.leftOut).toBe(1);
     read.release();
+  });
+
+  test("counts an attachment history names only by its label", async () => {
+    const labelOnly: AgentAttachment = {
+      type: "text",
+      mimeType: "text/plain",
+      title: "#12 Crash",
+      text: "",
+    };
+    const read = await readRewoundMessage({
+      text: "fix it",
+      images: [],
+      attachments: [uploadedFile, labelOnly],
+      imageError,
+    });
+    expect(read.message.attachments).toEqual([{ kind: "file", attachment: uploadedFile }]);
+    expect(read.leftOut).toBe(1);
   });
 
   test("stops at an image that cannot be read in a message without words", async () => {
@@ -215,7 +295,7 @@ describe("readRewoundMessage time limit", () => {
     );
 
     expect(read.message).toEqual({ text: "slow image", attachments: [] });
-    expect(read.unreadImages).toBe(1);
+    expect(read.leftOut).toBe(1);
   });
 });
 

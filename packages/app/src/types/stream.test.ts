@@ -2367,7 +2367,8 @@ describe("replayed user message attachments", () => {
         messageId: "msg_user",
         images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
         labeledAttachments: [
-          { label: "Review comment", kind: "text" },
+          { label: "Review comment", kind: "text", text: "Rename this" },
+          { label: "Too long to keep", kind: "text" },
           {
             label: "secret.txt",
             kind: "file",
@@ -2400,7 +2401,8 @@ describe("replayed user message attachments", () => {
         },
       ],
       attachments: [
-        { type: "text", title: "Review comment", text: "" },
+        { type: "text", title: "Review comment", text: "Rename this" },
+        { type: "text", title: "Too long to keep", text: "" },
         // The same attachment the first send carried, so a rewind can send it again.
         {
           type: "uploaded_file",

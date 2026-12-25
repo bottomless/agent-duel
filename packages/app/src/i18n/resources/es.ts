@@ -2621,6 +2621,10 @@ export const es: TranslationResources = {
       composerHasDraft: "Envía o borra primero el mensaje del compositor y luego rebobina.",
       composerTookDraft:
         "Se rebobinó, pero el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
+      noAnswer:
+        "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Si también sigue en el chat, no se rebobinó.",
+      attachmentsLeftOut:
+        "Se rebobinó, pero algunos adjuntos no se pudieron devolver. Adjúntalos de nuevo.",
     },
   },
   diffViewer: {

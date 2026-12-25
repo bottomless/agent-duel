@@ -5,6 +5,7 @@ import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
+  SentComposerAttachment,
   UserComposerAttachment,
 } from "@/attachments/types";
 import {
@@ -327,6 +328,11 @@ export function openComposerAttachment(input: OpenComposerAttachmentInput): void
   if (input.attachment.kind === "file" || input.attachment.kind === "workspace_file") {
     return;
   }
+  if (input.attachment.kind === "sent") {
+    const url = sentForgeUrl(input.attachment);
+    if (url) input.openExternalUrl(url);
+    return;
+  }
   if (isWorkspaceAttachment(input.attachment)) {
     input.openWorkspaceAttachment({ attachment: input.attachment });
     return;
@@ -357,16 +363,29 @@ function isForgeAttachment(
   );
 }
 
+/** The page of an issue or PR a rewind gave back; history keeps it as the second line of its text. */
+function sentForgeUrl({ attachment }: SentComposerAttachment): string | null {
+  if ("url" in attachment) return attachment.url;
+  if (attachment.type !== "text") return null;
+  const url = attachment.externalResource?.url ?? attachment.text.split("\n", 2)[1];
+  return url && /^https?:\/\/\S+$/.test(url) ? url : null;
+}
+
+function isForgeItemAttachment(attachment: UserComposerAttachment, item: ForgeSearchItem): boolean {
+  if (attachment.kind === "sent") return sentForgeUrl(attachment) === item.url;
+  return (
+    isForgeAttachment(attachment) &&
+    attachment.item.kind === item.kind &&
+    attachment.item.number === item.number
+  );
+}
+
 export function toggleForgeAttachment(
   current: UserComposerAttachment[],
   item: ForgeSearchItem,
 ): UserComposerAttachment[] {
-  const matches = (attachment: UserComposerAttachment) =>
-    isForgeAttachment(attachment) &&
-    attachment.item.kind === item.kind &&
-    attachment.item.number === item.number;
-  if (current.some(matches)) {
-    return current.filter((attachment) => !matches(attachment));
+  if (current.some((attachment) => isForgeItemAttachment(attachment, item))) {
+    return current.filter((attachment) => !isForgeItemAttachment(attachment, item));
   }
   return [...current, buildForgeAttachment(item)];
 }
@@ -382,12 +401,7 @@ export function toggleForgeAttachmentFromPicker({
   item,
   markForgeAttachmentRemoved,
 }: ToggleForgeAttachmentFromPickerInput): UserComposerAttachment[] {
-  const existingAttachment = current.find(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  const existingAttachment = current.find((attachment) => isForgeItemAttachment(attachment, item));
   if (existingAttachment) {
     markForgeAttachmentRemoved(existingAttachment);
   }
@@ -405,10 +419,5 @@ export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
   item: ForgeSearchItem,
 ): boolean {
-  return userAttachmentsOnly(current).some(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  return userAttachmentsOnly(current).some((attachment) => isForgeItemAttachment(attachment, item));
 }

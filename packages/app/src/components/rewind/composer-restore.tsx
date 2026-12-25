@@ -7,6 +7,7 @@ import type {
 } from "@/attachments/types";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { useStableEvent } from "@/hooks/use-stable-event";
+import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 
@@ -49,8 +50,9 @@ interface RewindComposerRestoreProviderProps {
 const RewindComposerRestoreContext = createContext<RewindComposerRestoreContextValue | null>(null);
 
 /**
- * What the rewound message carried that can be sent again: its images, and each file its upload
- * path still names. The other kinds have no way back into the composer.
+ * What the rewound message carried that can be sent again: its images, each file its upload path
+ * still names, and any other attachment as it was sent. History names one too large to keep by its
+ * label alone, and that one is left out.
  */
 export function rewoundComposerAttachments(input: {
   images: readonly AttachmentMetadata[];
@@ -61,8 +63,10 @@ export function rewoundComposerAttachments(input: {
     metadata,
   }));
   for (const attachment of input.attachments) {
-    if (attachment.type === "uploaded_file" && attachment.path) {
-      restored.push({ kind: "file", attachment });
+    if (attachment.type === "uploaded_file") {
+      if (attachment.path) restored.push({ kind: "file", attachment });
+    } else if (attachment.type !== "text" || attachment.text) {
+      restored.push({ kind: "sent", attachment });
     }
   }
   return restored;
@@ -86,8 +90,8 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
  * The message read before the rewind removes it, with the chat history its images may be read
  * from. Each image is saved on this device and kept from garbage collection until `release`, since
  * nothing refers to it between the rewind and the composer taking it. An image that cannot be read,
- * or not within `limitMs`, is left out and counted. In a message without words it stops the rewind,
- * which could leave nothing of the message.
+ * or not within `limitMs`, is left out. In a message without words it stops the rewind, which could
+ * leave nothing of the message. `leftOut` counts every attachment that cannot come back.
  */
 export async function readRewoundMessage(
   input: {
@@ -99,13 +103,12 @@ export async function readRewoundMessage(
   },
   storeImage: (image: AttachmentMetadata) => Promise<AttachmentMetadata> = storeAttachmentLocally,
   limitMs = IMAGE_READ_LIMIT_MS,
-): Promise<{ message: RewoundMessage; unreadImages: number; release: () => void }> {
+): Promise<{ message: RewoundMessage; leftOut: number; release: () => void }> {
   const images: AttachmentMetadata[] = [];
   const releases: Array<() => void> = [];
   const release = () => {
     for (const releaseImage of releases) releaseImage();
   };
-  let unreadImages = 0;
   for (const image of input.images) {
     try {
       const stored = await within(storeImage(image), limitMs);
@@ -113,19 +116,16 @@ export async function readRewoundMessage(
       images.push(stored);
     } catch (error) {
       console.warn("[rewind] Could not keep an image for the composer", { id: image.id, error });
-      unreadImages += 1;
     }
   }
-  if (unreadImages > 0 && input.text.trim().length === 0) {
+  if (images.length < input.images.length && input.text.trim().length === 0) {
     release();
     throw new Error(input.imageError);
   }
+  const attachments = rewoundComposerAttachments({ images, attachments: input.attachments });
   return {
-    message: {
-      text: input.text,
-      attachments: rewoundComposerAttachments({ images, attachments: input.attachments }),
-    },
-    unreadImages,
+    message: { text: input.text, attachments },
+    leftOut: input.images.length + input.attachments.length - attachments.length,
     release,
   };
 }
@@ -134,11 +134,21 @@ function holdsDraft({ text, attachments, workspaceAttachments }: ComposerDraft):
   return text.trim().length > 0 || attachments.length > 0 || workspaceAttachments.length > 0;
 }
 
+/** Whether the daemon may have rewound without its answer reaching this window. */
+function isUnanswered(error: unknown): boolean {
+  return (
+    error instanceof DaemonConnectionError &&
+    (error.outcome === "unknown" || error.code === "DAEMON_REQUEST_TIMEOUT")
+  );
+}
+
 /**
  * Rewinds without losing the message. A composer holding a draft stops it, before the message is
  * read and again before the rewind, since the rewind cannot be undone and typed text can keep the
- * message out. Only a failed rewind releases the message. Once the rewind is done the message is
- * gone from the chat, so a refresh that fails or hangs after it still leaves the message for the
+ * message out. Only a rewind the daemon refused releases the message. One that got no answer may
+ * have gone through, so the composer takes the message then too: a copy of one still in the chat
+ * can be cleared, a lost one cannot be written again. Once the rewind is done the message is gone
+ * from the chat, so a refresh that fails or hangs after it still leaves the message for the
  * composer.
  */
 export async function rewindKeepingMessage<Rewound extends { release: () => void }>(
@@ -152,7 +162,7 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
     refresh: (() => Promise<unknown>) | null;
   },
   refreshWaitMs = REFRESH_WAIT_MS,
-): Promise<Rewound | null> {
+): Promise<{ rewound: Rewound | null; answered: boolean }> {
   const { composer } = steps;
   if (composer?.hasDraft()) throw new Error(steps.draftError);
   // Read before the rewind, which removes the message and the history its images are read from.
@@ -165,6 +175,7 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
   try {
     await steps.rewind();
   } catch (error) {
+    if (rewound && isUnanswered(error)) return { rewound, answered: false };
     rewound?.release();
     throw error;
   }
@@ -174,7 +185,7 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
     // The daemon's replacement event refetches the timeline too.
     console.warn("[rewind] Timeline refresh after the rewind failed or took too long", { error });
   }
-  return rewound;
+  return { rewound, answered: true };
 }
 
 export function RewindComposerRestoreProvider({

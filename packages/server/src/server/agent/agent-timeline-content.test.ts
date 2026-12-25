@@ -123,17 +123,34 @@ describe("agent timeline content", () => {
     expect(long.text).toMatch(/^t+…\[truncated /);
   });
 
-  test("leaves out referenced images whole from the first one over 5 MiB or past 20 MiB", () => {
+  test("leaves out referenced images whole from the first one past 20 MiB, each named by a label", () => {
+    const omitted = { label: "Image too large to keep", kind: "file" };
     const small = { mimeType: "image/png", data: "A".repeat(1024) };
-    const huge = { mimeType: "image/png", data: "B".repeat(5 * 1024 * 1024 + 1) };
+    // A 4.7 MB screenshot.
+    const screenshot = { mimeType: "image/png", data: "B".repeat(6.3 * 1024 * 1024) };
+    const one: AgentTimelineItem = {
+      type: "user_message",
+      text: "",
+      messageId: "message",
+      images: [screenshot],
+    };
+    expect(limitAgentTimelineItemContent(one)).toBe(one);
+
+    const huge = { mimeType: "image/png", data: "B".repeat(20 * 1024 * 1024 + 1) };
     expect(
       limitAgentTimelineItemContent({
         type: "user_message",
-        text: "too big",
+        text: "",
         messageId: "message",
         images: [huge, small],
+        labeledAttachments: [{ label: "notes.txt", kind: "file" }],
       }),
-    ).toEqual({ type: "user_message", text: "too big", messageId: "message" });
+    ).toEqual({
+      type: "user_message",
+      text: "",
+      messageId: "message",
+      labeledAttachments: [{ label: "notes.txt", kind: "file" }, omitted, omitted],
+    });
 
     const big = { mimeType: "image/png", data: "C".repeat(4.5 * 1024 * 1024) };
     const five = limitAgentTimelineItemContent({
@@ -147,8 +164,27 @@ describe("agent timeline content", () => {
       text: "five",
       messageId: "message",
       images: [big, big, big, big],
+      labeledAttachments: [omitted],
     });
     expect(limitAgentTimelineItemContent(five)).toBe(five);
+  });
+
+  test("leaves the largest attachment text out whole before anything the chat shows is cut", () => {
+    const small = { label: "#12 Crash", kind: "text" as const, text: "a".repeat(20 * 1024) };
+    const large = { label: "Check logs", kind: "text" as const, text: "b".repeat(250 * 1024) };
+    const limited = limitAgentTimelineItemContent({
+      type: "user_message",
+      text: "fix it",
+      messageId: "message",
+      labeledAttachments: [large, small],
+    });
+    expect(limited).toEqual({
+      type: "user_message",
+      text: "fix it",
+      messageId: "message",
+      labeledAttachments: [{ label: "Check logs", kind: "text" }, small],
+    });
+    expect(limitAgentTimelineItemContent(limited)).toBe(limited);
   });
 
   test("keeps a message's small images whole when only its text is too long", () => {

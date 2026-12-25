@@ -2500,6 +2500,8 @@ export const zhCN: TranslationResources = {
       failed: "回退 agent 失败",
       composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
       composerTookDraft: "已回退，但输入框中已有草稿，因此未放回该消息。",
+      noAnswer: "回退没有收到响应，因此已将消息放入输入框。如果它仍在聊天中，则回退未生效。",
+      attachmentsLeftOut: "已回退，但部分附件无法放回。请重新附加。",
     },
   },
   diffViewer: {

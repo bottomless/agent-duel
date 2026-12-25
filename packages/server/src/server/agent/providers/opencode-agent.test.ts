@@ -7977,7 +7977,7 @@ describe("buildOpenCodeReplayUserMessage", () => {
       messageId: "msg_user",
       images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
       labeledAttachments: [
-        { label: "Review comment", kind: "text" },
+        { label: "Review comment", kind: "text", text: "<div class='hero'>Hi</div>" },
         {
           label: "secret.txt",
           kind: "file",

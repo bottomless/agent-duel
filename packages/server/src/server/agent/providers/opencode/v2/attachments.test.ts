@@ -25,7 +25,7 @@ describe("OpenCode message attachments", () => {
     expect(readMessage(input.text, attachmentMetadata(input.attachments))).toEqual({
       text: "Read it",
       labeledAttachments: [
-        { label: "Earlier chat", kind: "text" },
+        { label: "Earlier chat", kind: "text", text: "User: hi" },
         {
           label: "notes.txt",
           kind: "file",

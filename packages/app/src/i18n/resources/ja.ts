@@ -2586,6 +2586,9 @@ export const ja: TranslationResources = {
       composerHasDraft: "先に入力欄のメッセージを送信するか消去してから、巻き戻してください。",
       composerTookDraft:
         "巻き戻しましたが、入力欄に下書きが入ったため、メッセージは戻されませんでした。",
+      noAnswer:
+        "巻き戻しの応答がなかったため、メッセージを入力欄に入れました。チャットにもまだ残っている場合、巻き戻しは行われていません。",
+      attachmentsLeftOut: "巻き戻しましたが、一部の添付を戻せませんでした。再添付してください。",
     },
   },
   diffViewer: {

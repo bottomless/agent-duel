@@ -433,6 +433,8 @@ export type AgentTimelineItem =
         kind?: "file" | "text";
         /** Where an uploaded file is, so a rewound message can send it again. */
         upload?: { id: string; path: string; mimeType: string; size: number };
+        /** The text any other attachment sent the agent, for the same reason. */
+        text?: string;
       }>;
     }
   | { type: "assistant_message"; text: string; messageId?: string }

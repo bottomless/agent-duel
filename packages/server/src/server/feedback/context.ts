@@ -82,7 +82,7 @@ async function feedbackAgent(
   return agent;
 }
 
-/** The row as feedback uploads it. An upload's place on this device is only for a rewind. */
+/** The row as feedback uploads it. An attachment's text, or its place here, is only for a rewind. */
 function feedbackTimelineItem(item: AgentTimelineRow["item"]): AgentTimelineRow["item"] {
   if (item.type !== "user_message" || !item.labeledAttachments) {
     return limitInlineAgentTimelineItemContent(item);

@@ -135,7 +135,7 @@ import {
 import { runProviderTurn } from "./provider-runner.js";
 import {
   renderPromptAttachmentAsText,
-  withUpload,
+  withContent,
   type LabeledPromptAttachment,
 } from "../prompt-attachments.js";
 import { composeSystemPromptParts } from "../system-prompt.js";
@@ -1430,7 +1430,7 @@ function buildOpenCodeReplayUserMessage(
     if (part.type === "text") {
       if (isArenaCommandText(part.metadata)) continue;
       const attachment = arenaAttachment(part.metadata);
-      if (attachment !== undefined) labeledAttachments.push(withUpload(attachment, part.text));
+      if (attachment !== undefined) labeledAttachments.push(withContent(attachment, part.text));
       else if (isUserAuthoredOpenCodeText(part)) text += part.text;
       continue;
     }

@@ -847,6 +847,7 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
           upload: z
             .object({ id: z.string(), path: z.string(), mimeType: z.string(), size: z.number() })
             .optional(),
+          text: z.string().optional(),
         }),
       )
       .optional(),

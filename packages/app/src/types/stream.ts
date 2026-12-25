@@ -956,8 +956,8 @@ function replayedUserMessageContent(
         createdAt: 0,
       }),
     ) ?? item.imageRefs?.map(historyImageAttachment);
-  // History keeps an uploaded file's place, so a rewind can send it again. Any other attachment is
-  // only shown, by its label.
+  // History keeps an uploaded file's place and any other attachment's text, so a rewind can send
+  // them again. One too large to keep has neither, and is only shown, by its label.
   const attachments = item.labeledAttachments?.map(
     (attachment, index): AgentAttachment =>
       labeledAttachmentKind(attachment) === "file"
@@ -970,7 +970,12 @@ function replayedUserMessageContent(
             path: "",
             ...attachment.upload,
           }
-        : { type: "text", mimeType: "text/plain", title: attachment.label, text: "" },
+        : {
+            type: "text",
+            mimeType: "text/plain",
+            title: attachment.label,
+            text: attachment.text ?? "",
+          },
   );
   return {
     ...(images?.length ? { images } : {}),
