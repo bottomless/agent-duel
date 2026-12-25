@@ -120,7 +120,7 @@ type LostBattleStart = Pick<LateFirstBattle, "agentId" | "prompt" | "result">;
 
 async function submitDraftCreateRequest(input: {
   draftId: string;
-  attempt: { clientMessageId: string };
+  attempt: { clientMessageId: string; pastedChars?: number };
   text: string;
   images?: UserMessageImageAttachment[];
   attachments?: unknown;
@@ -214,6 +214,7 @@ async function submitDraftCreateRequest(input: {
 async function startDraftBattle(input: {
   client: DaemonClient;
   agentId: string;
+  attempt: { pastedChars?: number };
   text: string;
   images?: UserMessageImageAttachment[];
   promptAttachments: ArenaPromptAttachments;
@@ -222,7 +223,7 @@ async function startDraftBattle(input: {
   queueBattlePrompt: (agentId: string, text: string, images: UserMessageImageAttachment[]) => void;
   watchLateBattleAdmission: (battle: LostBattleStart) => void;
 }): Promise<void> {
-  const { client, agentId, text, images, promptAttachments } = input;
+  const { client, agentId, attempt, text, images, promptAttachments } = input;
   try {
     const snapshot = await resolveFirstBattle({
       client,
@@ -252,7 +253,10 @@ async function startDraftBattle(input: {
           agentId,
           chatId: snapshot.chat.id,
           prompt: text,
-          attachments: promptAttachments,
+          options: {
+            ...promptAttachments,
+            ...(attempt.pastedChars ? { pastedChars: attempt.pastedChars } : {}),
+          },
           presentError: presentBattleStartError,
         });
     // Hand the started battle to the workspace this draft is about to become. Without it the
@@ -467,6 +471,9 @@ export function WorkspaceDraftComposer({
         : {}),
       ...(pendingCreateAttempt.attachments && pendingCreateAttempt.attachments.length > 0
         ? { attachments: pendingCreateAttempt.attachments }
+        : {}),
+      ...(pendingCreateAttempt.pastedChars
+        ? { pastedChars: pendingCreateAttempt.pastedChars }
         : {}),
     };
   }, [pendingCreateAttempt]);
@@ -716,6 +723,7 @@ export function WorkspaceDraftComposer({
           text: submission.text,
           attachments: submission.attachments,
           cwd: submission.cwd,
+          pastedChars: submission.pastedChars,
         });
     void createPromise.catch(() => {
       replaceDraftText(submission.text);

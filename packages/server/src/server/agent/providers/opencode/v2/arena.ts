@@ -190,7 +190,7 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
       ),
     snapshot: (chatId) => snapshot(`/arena/chats/${encodeURIComponent(chatId)}`),
     turn: (turnId) => snapshot(`/arena/turns/${encodeURIComponent(turnId)}`),
-    start: (chatId, prompt, participantID, autoAccept, attachments) =>
+    start: (chatId, prompt, participantID, autoAccept, attachments, pastedChars) =>
       snapshot(`/arena/chats/${encodeURIComponent(chatId)}/turns`, {
         method: "POST",
         body: {
@@ -198,6 +198,7 @@ export function createArenaSessionApi(options: ArenaSessionApiOptions): ArenaApi
           participantID,
           autoAccept,
           ...(attachments?.length ? { attachments } : {}),
+          ...(pastedChars ? { pastedChars } : {}),
         },
       }),
     reply: (turnId, prompt, target, attachments, replyID) =>

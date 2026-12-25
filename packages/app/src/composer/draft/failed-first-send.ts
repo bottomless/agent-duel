@@ -4,7 +4,7 @@ import type { DraftInput } from "@/stores/draft-store";
 import {
   AgentCreationRefusedError,
   DaemonRpcError,
-  type ArenaPromptAttachments,
+  type ArenaStartOptions,
   type DaemonClient,
 } from "@getpaseo/client/internal/daemon-client";
 import { startArenaTurn } from "@/arena/start";
@@ -216,14 +216,14 @@ interface StartFirstBattleInput {
   agentId: string;
   chatId: string;
   prompt: string;
-  attachments: ArenaPromptAttachments;
+  options: ArenaStartOptions;
   presentError: (error: unknown) => unknown;
 }
 
 export async function startFirstBattle(input: StartFirstBattleInput): Promise<ArenaSnapshot> {
-  const { client, agentId, chatId, prompt, attachments, presentError } = input;
+  const { client, agentId, chatId, prompt, options, presentError } = input;
   try {
-    return await startArenaTurn(client, agentId, chatId, prompt, attachments);
+    return await startArenaTurn(client, agentId, chatId, prompt, options);
   } catch (error) {
     const snapshot = await client.arenaSnapshot(agentId, chatId).catch(() => null);
     if (snapshot && hasDraftBattle(snapshot, prompt)) return snapshot;

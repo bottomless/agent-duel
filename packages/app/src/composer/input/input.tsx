@@ -188,6 +188,8 @@ export interface MessageInputProps {
   /** Files pasted into the input: images to attach as images, the rest as files. */
   onPasteFiles?: (files: ClipboardFiles) => void;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
+  /** Text pasted into the input, by its length; pasted files do not count. */
+  onPasteText?: (length: number) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
   isReadyForDictation?: boolean;
@@ -549,10 +551,11 @@ interface PasteEffectArgs {
   isConnected: boolean;
   disabled: boolean;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
+  onPasteText: ((length: number) => void) | undefined;
 }
 
 function usePasteEffect(args: PasteEffectArgs): void {
-  const { textarea, isConnected, disabled, onPasteFiles } = args;
+  const { textarea, isConnected, disabled, onPasteFiles, onPasteText } = args;
 
   useEffect(() => {
     if (!isWeb) return;
@@ -564,7 +567,10 @@ function usePasteEffect(args: PasteEffectArgs): void {
 
       const files = collectFilesFromClipboardData(event.clipboardData);
       if (files.images.length === 0 && files.others.length === 0) {
-        if (pasteLinkedClipboardText(textarea, event.clipboardData)) event.preventDefault();
+        const linked = pasteLinkedClipboardText(textarea, event.clipboardData);
+        if (linked !== null) event.preventDefault();
+        // A paste over a selection still inserts all of the pasted text.
+        onPasteText?.((linked ?? event.clipboardData?.getData("text/plain") ?? "").length);
         return;
       }
       if (!isConnected || !onPasteFiles) return;
@@ -577,7 +583,7 @@ function usePasteEffect(args: PasteEffectArgs): void {
     return () => {
       textarea.removeEventListener?.("paste", handlePaste);
     };
-  }, [disabled, textarea, isConnected, onPasteFiles]);
+  }, [disabled, textarea, isConnected, onPasteFiles, onPasteText]);
 }
 
 function useAutoFocusOnWebEffect(
@@ -1222,6 +1228,7 @@ interface ResolvedMessageInputProps {
   onAttachButtonRef: ((node: View | null) => void) | undefined;
   onPasteFiles: ((files: ClipboardFiles) => void) | undefined;
   onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
+  onPasteText: ((length: number) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   placeholder: string | undefined;
@@ -1272,6 +1279,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     onAttachButtonRef: props.onAttachButtonRef,
     onPasteFiles: props.onPasteFiles,
     onPasteImages: props.onPasteImages,
+    onPasteText: props.onPasteText,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
     placeholder: props.placeholder,
@@ -1350,6 +1358,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onAttachButtonRef,
       onPasteFiles,
       onPasteImages,
+      onPasteText,
       client,
       isReadyForDictation,
       placeholder,
@@ -1890,6 +1899,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       isConnected,
       disabled: disabled || isDictationInProgress,
       onPasteFiles,
+      onPasteText,
     });
 
     const handleSelectionChange = useCallback(

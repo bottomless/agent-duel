@@ -1,4 +1,4 @@
-import type { ArenaPromptAttachments } from "@getpaseo/client/internal/daemon-client";
+import type { ArenaStartOptions } from "@getpaseo/client/internal/daemon-client";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import { i18n } from "@/i18n/i18next";
 import { confirmDialog, useConfirmDialogStore } from "@/utils/confirm-dialog";
@@ -9,7 +9,7 @@ interface ArenaStartClient {
     agentId: string,
     chatId: string,
     prompt: string,
-    attachments?: ArenaPromptAttachments,
+    options?: ArenaStartOptions,
   ): Promise<ArenaSnapshot>;
 }
 
@@ -52,16 +52,10 @@ export async function resolveAndStartArenaTurn(input: {
   client: ArenaStartClient;
   agentId: string;
   prompt: string;
-  attachments?: ArenaPromptAttachments;
+  options?: ArenaStartOptions;
   onResolved: (snapshot: ArenaSnapshot) => void;
 }): Promise<ArenaSnapshot> {
   const current = await input.client.arenaResolve(input.agentId);
   input.onResolved(current);
-  return startArenaTurn(
-    input.client,
-    input.agentId,
-    current.chat.id,
-    input.prompt,
-    input.attachments,
-  );
+  return startArenaTurn(input.client, input.agentId, current.chat.id, input.prompt, input.options);
 }

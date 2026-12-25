@@ -41,27 +41,25 @@ describe("resolveAndStartArenaTurn", () => {
     expect(client.arenaStart).toHaveBeenCalledWith("agent-a", "fresh-chat", "Build it", undefined);
   });
 
-  it("starts the turn with the prompt's attachments", async () => {
+  it("starts the turn with the prompt's attachments and paste size", async () => {
     const client = {
       arenaResolve: vi.fn().mockResolvedValue(snapshot("fresh-chat")),
       arenaStart: vi.fn().mockResolvedValue(snapshot("fresh-chat")),
     };
-    const attachments = { images: [{ data: "iVBORw0KGgo=", mimeType: "image/png" }] };
+    const options = {
+      images: [{ data: "iVBORw0KGgo=", mimeType: "image/png" }],
+      pastedChars: 1200,
+    };
 
     await resolveAndStartArenaTurn({
       client,
       agentId: "agent-a",
       prompt: "Match this",
-      attachments,
+      options,
       onResolved: vi.fn(),
     });
 
-    expect(client.arenaStart).toHaveBeenCalledWith(
-      "agent-a",
-      "fresh-chat",
-      "Match this",
-      attachments,
-    );
+    expect(client.arenaStart).toHaveBeenCalledWith("agent-a", "fresh-chat", "Match this", options);
   });
 
   it("does not start when the current chat cannot be resolved", async () => {
