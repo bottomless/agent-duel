@@ -1710,6 +1710,10 @@ Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It 
 run gives up its worktree: released for the
 next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
 (`removeStoppedRun`).
+Core's environment text advises the temp folder every session shares, where a contestant may not
+write, so `prepareContext` names the side's own there, also in the message that restates a changed
+environment. Keep that text the same on every step, or the side loses its prompt cache. It calls the
+folder pre-created, so a contestant's first tool call creates it.
 File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
 (`battleToolInput`). The refusals below and a winner's history both name temp files as
 `$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the

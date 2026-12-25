@@ -12,6 +12,7 @@ import {
 import os from "node:os"
 import path from "node:path"
 import { Effect, Layer, Schema } from "effect"
+import { Message } from "@opencode/ai/effect"
 import { FileAccess } from "@opencode/core/file-access"
 import { FileMutation } from "@opencode/core/file-mutation"
 import { FileWrite } from "@opencode/core/file-write"
@@ -98,6 +99,7 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
   let shellHook: (event: ShellCreateBefore) => Effect.Effect<void> = () => Effect.void
   const cards: Permission.AssertInput[] = []
   const executions: ShellCreateBefore[] = []
+  const sessionHooks: { name: string; callback: (event: never) => Effect.Effect<void> }[] = []
   const registration = () => Effect.succeed({ dispose: Effect.void })
   const assert = (input: Permission.AssertInput) =>
     Effect.gen(function* () {
@@ -122,7 +124,13 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
     provider: { ...host().provider, transform: registration },
     agent: { ...host().agent, transform: registration },
     aisdk: { hook: registration },
-    session: { hook: registration, get: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)!) },
+    session: {
+      hook: (name, callback) => {
+        sessionHooks.push({ name, callback })
+        return registration()
+      },
+      get: ({ sessionID }) => Effect.succeed(sessions.get(sessionID)!),
+    },
     skill: { ...host().skill, list: () => Effect.succeed({ data: [] }) },
     permission: {
       ...host().permission,
@@ -219,6 +227,13 @@ function harness(f: ReturnType<typeof fixture>, battle = true, capturedDirectory
     executions,
     assignments,
     evaluate: (event: PermissionEvaluation) => evaluate(event),
+    /** Runs a model request through the plugin's hooks, as Core does before it sends one. */
+    prepare: (name: "context" | "compaction" | "generate", event: object) =>
+      Effect.forEach(
+        sessionHooks.filter((hook) => hook.name === name),
+        (hook) => hook.callback(event as never),
+        { discard: true },
+      ),
   }
 }
 function run(h: ReturnType<typeof harness>, effect: Effect.Effect<void, Tool.Error, FileAccess.Service>) {
@@ -917,4 +932,63 @@ it("winner promotion retargets a native background-shell file before its temp is
     { type: "text", text: "Background command started. Output file: $TMPDIR/sh_example.out" },
   ])
   expect(promoted.state.metadata.file).toBe("$TMPDIR/sh_example.out")
+})
+
+describe("the temp folder a battle's system text names", () => {
+  // As Core writes it (`preferTemporary`); v2-shell-environment.test.ts runs Core's own text through the plugin.
+  const shared = Global.Path.tmp
+  const advice = (folder: string) =>
+    `<env>\n  Prefer ${folder} over generic system temporary directories such as /tmp; it is pre-created.\n</env>`
+  const request = (sessionID: Session.ID) => ({
+    sessionID,
+    model: { providerID: "arena", id: "contestant" },
+    options: {},
+    system: [{ type: "text", text: advice(shared) }],
+    // A changed environment arrives as a system message. The user's own words are never rewritten.
+    messages: [Message.system(advice(shared)), Message.user(advice(shared))],
+  })
+  const texts = (event: ReturnType<typeof request>) => [
+    event.system.at(-1)!.text,
+    ...event.messages.flatMap((message) => message.content.map((part) => (part.type === "text" ? part.text : ""))),
+  ]
+
+  it.each([rootID, grandchildID])("is the side's own for %s in every kind of request", async (id) => {
+    using f = fixture()
+    const h = harness(f)
+    await run(
+      h,
+      Effect.gen(function* () {
+        for (const name of ["context", "compaction", "generate"] as const) {
+          const event = request(id)
+          yield* h.prepare(name, event)
+          expect(texts(event)).toEqual([advice(tmpDirectory(rootID)), advice(tmpDirectory(rootID)), advice(shared)])
+        }
+      }),
+    )
+  })
+  it("stays as Core wrote it with Battle off", async () => {
+    using f = fixture()
+    const h = harness(f, false)
+    await run(
+      h,
+      Effect.gen(function* () {
+        const event = request(rootID)
+        yield* h.prepare("context", event)
+        expect(texts(event)).toEqual([advice(shared), advice(shared), advice(shared)])
+      }),
+    )
+  })
+  it("exists before the side's first command", async () => {
+    using f = fixture()
+    const h = harness(f)
+    const own = tmpDirectory(rootID)
+    rmSync(own, { recursive: true, force: true })
+    await run(
+      h,
+      Effect.gen(function* () {
+        yield* h.execute("write", { path: "first.txt", content: "first" })
+        expect(existsSync(own)).toBe(true)
+      }),
+    )
+  })
 })

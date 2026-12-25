@@ -1,8 +1,9 @@
 import { describe, expect, it } from "bun:test"
-import { rm } from "node:fs/promises"
+import { realpath, rm } from "node:fs/promises"
 import path from "node:path"
 import { Context, Effect, Exit, Layer, Scope } from "effect"
 import { HttpServer } from "effect/http"
+import { Global } from "@opencode/util/global"
 import { createRoutes } from "@opencode/server/routes"
 import { SdkPlugins } from "@opencode/core/plugin/sdk"
 import { Session as CoreSession } from "@opencode/core/session"
@@ -76,10 +77,20 @@ function shellResponse(sessionID: string, side: Side, request: number) {
   ].join("\n\n")
 }
 
+/** The temp folders the request's system text tells the agent to use. */
+function advisedTmp(body: { messages: { role: string; content: string | { text?: string }[] }[] }) {
+  return body.messages
+    .filter((message) => message.role === "system")
+    .flatMap(({ content }) => (typeof content === "string" ? [content] : content.map((part) => part.text ?? "")))
+    .flatMap((text) => [...text.matchAll(/Prefer (.+) over generic system temporary directories/g)])
+    .map((match) => match[1])
+}
+
 describe("Arena V2 shell environment", () => {
   it("isolates preview and temp variables for concurrent assigned sessions", async () => {
     const assignments = new AssignmentRegistry()
     const requests = new Map<string, number>()
+    const advised = new Map<string, string[]>()
     const sessionSides = new Map<string, Side>()
     let server: ReturnType<typeof Bun.serve> | undefined
     try {
@@ -90,7 +101,7 @@ describe("Arena V2 shell environment", () => {
           const incoming = new Request(request)
           const sessionID = incoming.headers.get("x-arena-session-id")
           if (!sessionID) return new Response("missing session", { status: 400 })
-          await incoming.json()
+          const body = await incoming.json()
           const side = sessionSides.get(sessionID)
           if (!side) return new Response("unknown session", { status: 400 })
           if (incoming.headers.get("x-arena-generation-classification") !== "generation")
@@ -99,6 +110,7 @@ describe("Arena V2 shell environment", () => {
             })
           const count = (requests.get(sessionID) ?? 0) + 1
           requests.set(sessionID, count)
+          advised.set(sessionID, [...(advised.get(sessionID) ?? []), ...advisedTmp(body)])
           return new Response(shellResponse(sessionID, side, count), {
             headers: { "content-type": "text/event-stream" },
           })
@@ -180,7 +192,8 @@ describe("Arena V2 shell environment", () => {
             rootSessionID: info.id,
             scopeID: `scope-${info.id}`,
             assignmentID: `assignment-${info.id}`,
-            telemetry: false,
+            // One contestant and one chat with Battle off.
+            telemetry: side === "a",
           })
           const gate = gateToolExecution(SessionID.make(info.id), {
             worktree: import.meta.dir,
@@ -232,6 +245,10 @@ describe("Arena V2 shell environment", () => {
           })
           for (const [key, value] of Object.entries(expected)) expect(output).toContain(`${key}=${value}`)
           expect(output).toContain(`OPENCODE_SESSION_ID=${info.id}`)
+          // Core's text names the folder every session shares, where a contestant may not write. Both of the
+          // contestant's requests name its own instead, so the text the provider caches is the same on every step.
+          const folder = side === "a" ? tempDirectory! : await realpath(Global.Path.tmp)
+          expect(advised.get(info.id)).toEqual([folder, folder])
         }
 
         const [first, second] = sessionIDs.map((id) => outputs.get(id) ?? "")
