@@ -5,7 +5,6 @@ import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
-  SentComposerAttachment,
   UserComposerAttachment,
 } from "@/attachments/types";
 import {
@@ -329,7 +328,9 @@ export function openComposerAttachment(input: OpenComposerAttachmentInput): void
     return;
   }
   if (input.attachment.kind === "sent") {
-    const url = sentForgeUrl(input.attachment);
+    const sent = input.attachment.attachment;
+    const resource = sent.type === "text" ? sent.externalResource : undefined;
+    const url = resource?.url ?? attachedForgeItem(input.attachment)?.url;
     if (url) input.openExternalUrl(url);
     return;
   }
@@ -363,23 +364,33 @@ function isForgeAttachment(
   );
 }
 
-// How the daemon writes an issue or PR to the agent, "GitHub PR #12: Title" and its page below.
-const SENT_FORGE_TEXT = /^.+ [#!]\d+: .*\n(https?:\/\/\S+)(?:\n|$)/;
+// How the daemon writes an issue or PR to the agent, "GitHub PR #12: Title" with its page below.
+const SENT_FORGE_TEXT = /^.+ (Issue|PR|MR) [#!](\d+): .*\n(https?:\/\/\S+\/\2\b\S*)(?:\n|$)/;
 
-/** The page of an issue or PR a rewind gave back. History keeps only the text the agent was sent. */
-export function sentForgeUrl({ attachment }: SentComposerAttachment): string | null {
-  if ("url" in attachment) return attachment.url;
-  if (attachment.type !== "text") return null;
-  return attachment.externalResource?.url ?? SENT_FORGE_TEXT.exec(attachment.text)?.[1] ?? null;
+/** The issue or PR an attachment is. History keeps only the text the agent was sent for one. */
+export function attachedForgeItem(
+  attachment: ComposerAttachment,
+): Pick<ForgeSearchItem, "kind" | "number" | "url"> | null {
+  if (attachment.kind !== "sent") {
+    return !isWorkspaceAttachment(attachment) && isForgeAttachment(attachment)
+      ? attachment.item
+      : null;
+  }
+  const sent = attachment.attachment;
+  if (sent.type === "review") return null;
+  if (sent.type !== "text") {
+    const kind =
+      sent.type === "forge_issue" || sent.type === "github_issue" ? "issue" : "change_request";
+    return { kind, number: sent.number, url: sent.url };
+  }
+  const [, heading, number, url] = SENT_FORGE_TEXT.exec(sent.text) ?? [];
+  if (!url) return null;
+  return { kind: heading === "Issue" ? "issue" : "change_request", number: Number(number), url };
 }
 
-function isForgeItemAttachment(attachment: UserComposerAttachment, item: ForgeSearchItem): boolean {
-  if (attachment.kind === "sent") return sentForgeUrl(attachment) === item.url;
-  return (
-    isForgeAttachment(attachment) &&
-    attachment.item.kind === item.kind &&
-    attachment.item.number === item.number
-  );
+function isForgeItemAttachment(attachment: ComposerAttachment, item: ForgeSearchItem): boolean {
+  const attached = attachedForgeItem(attachment);
+  return attached?.kind === item.kind && attached.number === item.number;
 }
 
 export function toggleForgeAttachment(

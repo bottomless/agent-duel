@@ -1004,8 +1004,29 @@ describe("an issue or PR a rewind gave back", () => {
     expect(isAttachmentSelectedForForgeItem(sent, issueItem)).toBe(true);
     expect(isAttachmentSelectedForForgeItem(sent, prItem)).toBe(true);
     expect(toggleForgeAttachment(sent, prItem)).toEqual([sent[0]]);
-    const other = { ...issueItem, number: 999, url: `${issueItem.url}9` };
-    expect(isAttachmentSelectedForForgeItem(sent, other)).toBe(false);
+    expect(isAttachmentSelectedForForgeItem(sent, { ...issueItem, number: 999 })).toBe(false);
+  });
+
+  it("is not a text that only looks like one", () => {
+    const build: UserComposerAttachment = {
+      kind: "sent",
+      attachment: {
+        type: "text",
+        mimeType: "text/plain",
+        title: "Build",
+        text: `Build #${prItem.number}: Failed\n${prItem.url}`,
+      },
+    };
+    expect(isAttachmentSelectedForForgeItem([build], prItem)).toBe(false);
+    const mergeRequest: UserComposerAttachment = {
+      kind: "sent",
+      attachment: {
+        ...build.attachment,
+        text: "GitLab MR !73: Attach\nhttps://gitlab.com/acme/app/-/merge_requests/73",
+      } as typeof build.attachment,
+    };
+    const mr = { ...prItem, forge: "gitlab", number: 73 };
+    expect(isAttachmentSelectedForForgeItem([mergeRequest], mr)).toBe(true);
   });
 
   it("opens its page, and nothing for a text that names none", () => {

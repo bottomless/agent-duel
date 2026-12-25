@@ -6,7 +6,7 @@ import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol
 import {
   readRewoundMessage,
   rewindKeepingMessage,
-  rewindNotice,
+  rewindNotices,
   rewoundComposerAttachments,
 } from "./composer-restore";
 import { shouldRestoreComposerForRewindMode } from "./rewind-mode";
@@ -300,22 +300,28 @@ describe("readRewoundMessage time limit", () => {
   });
 });
 
-describe("rewindNotice", () => {
+describe("rewindNotices", () => {
   test("never says the rewind happened when no answer came back", () => {
-    const unanswered = { answered: false, leftOut: 1 };
-    expect(rewindNotice({ ...unanswered, restored: true })).toBe("rewind.errors.noAnswer");
-    expect(rewindNotice({ ...unanswered, restored: false })).toBe(
+    const unanswered = { answered: false, restored: true, leftOut: 0 };
+    expect(rewindNotices(unanswered)).toEqual(["rewind.errors.noAnswer"]);
+    expect(rewindNotices({ ...unanswered, leftOut: 1 })).toEqual([
+      "rewind.errors.noAnswer",
+      "rewind.errors.attachmentsLeftOut",
+    ]);
+    expect(rewindNotices({ ...unanswered, restored: false })).toEqual([
       "rewind.errors.noAnswerTookDraft",
-    );
+    ]);
   });
 
   test("says what an answered rewind left out, and nothing when all of it is back", () => {
-    const answered = { answered: true, restored: true };
-    expect(rewindNotice({ ...answered, restored: false, leftOut: 1 })).toBe(
+    const answered = { answered: true, restored: true, leftOut: 0 };
+    expect(rewindNotices(answered)).toEqual([]);
+    expect(rewindNotices({ ...answered, leftOut: 1 })).toEqual([
+      "rewind.errors.attachmentsLeftOut",
+    ]);
+    expect(rewindNotices({ ...answered, restored: false })).toEqual([
       "rewind.errors.composerTookDraft",
-    );
-    expect(rewindNotice({ ...answered, leftOut: 1 })).toBe("rewind.errors.attachmentsLeftOut");
-    expect(rewindNotice({ ...answered, leftOut: 0 })).toBeNull();
+    ]);
   });
 });
 

@@ -18,7 +18,7 @@ function deferred() {
 }
 
 describe("images loaded from the daemon", () => {
-  it("loads four at a time, as two panes of photos ask for dozens at once", async () => {
+  it("loads two at a time, as two panes of photos ask for dozens at once", async () => {
     const waiting = new Map<string, ReturnType<typeof deferred>>();
     const load = vi.fn((key: string) => {
       const next = deferred();
@@ -28,11 +28,11 @@ describe("images loaded from the daemon", () => {
     const cache = new DaemonImageCache(load, 1_000_000);
     const shown = Array.from({ length: 10 }, (_, index) => cache.resolve(`photo-${index}`));
     await Promise.resolve();
-    expect(load).toHaveBeenCalledTimes(4);
+    expect(load).toHaveBeenCalledTimes(2);
 
     waiting.get("photo-0")!.resolve("data:image/png;base64,AA==");
     await expect(shown[0]).resolves.toBe("data:image/png;base64,AA==");
-    expect(load).toHaveBeenCalledTimes(5);
+    expect(load).toHaveBeenCalledTimes(3);
     for (const [, next] of waiting) next.resolve("data:image/png;base64,AA==");
     for (let round = 0; round < 10 && load.mock.calls.length < 10; round += 1) {
       await new Promise((resolve) => setTimeout(resolve, 0));

@@ -318,15 +318,18 @@ describe("useComposerForgeAutoAttach", () => {
     vi.useFakeTimers();
     const client = createSearchClient([pr101, pr202]);
     const sent: UserComposerAttachment = { kind: "sent", attachment };
-    const { result } = renderHook(
-      () => useHarness(client, { initialAttachments: [sent], initialText: pr101.url }),
-      { wrapper: createWrapper() },
+    const { result, rerender } = renderHook(
+      ({ remote }) =>
+        useHarness(client, { initialAttachments: [sent], initialText: pr101.url, remote }),
+      // Removed before the checkout's remote is known.
+      { wrapper: createWrapper(), initialProps: { remote: "" } },
     );
+    act(() => result.current.markForgeAttachmentRemoved(sent));
+    rerender({ remote: remoteUrl });
     await flushDebounce();
     expect(client.calls).toEqual([]);
 
     act(() => {
-      result.current.markForgeAttachmentRemoved(sent);
       result.current.setAttachments([]);
       result.current.setText(`${pr101.url} ${pr202.url}`);
     });

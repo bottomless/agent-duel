@@ -2607,11 +2607,10 @@ export const ptBR: TranslationResources = {
       composerTookDraft:
         "Revertido, mas o compositor agora tem um rascunho, então a mensagem não foi devolvida.",
       noAnswer:
-        "A reversão ficou sem resposta, então a mensagem foi colocada no compositor. Se ela também continuar no chat, a reversão não aconteceu.",
+        "A reversão ficou sem resposta, então a mensagem foi colocada no compositor. Quando a conexão voltar, confira o chat antes de enviá-la ou apagá-la.",
       noAnswerTookDraft:
         "A reversão ficou sem resposta e o compositor agora tem um rascunho, então a mensagem não foi devolvida.",
-      attachmentsLeftOut:
-        "Revertido, mas alguns anexos não puderam ser devolvidos. Anexe-os novamente.",
+      attachmentsLeftOut: "Alguns anexos não puderam ser devolvidos. Anexe-os novamente.",
     },
   },
   diffViewer: {

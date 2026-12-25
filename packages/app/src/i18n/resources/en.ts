@@ -2585,10 +2585,10 @@ export const en = {
       composerTookDraft:
         "Rewound, but the composer has a draft now, so the message was not put back.",
       noAnswer:
-        "No answer came back from the rewind, so the message was put in the composer. If it is still in the chat too, the rewind did not go through.",
+        "No answer came back from the rewind, so the message was put in the composer. Once connected again, check the chat before you send or clear it.",
       noAnswerTookDraft:
         "No answer came back from the rewind, and the composer has a draft now, so the message was not put back.",
-      attachmentsLeftOut: "Rewound, but some attachments could not be put back. Attach them again.",
+      attachmentsLeftOut: "Some attachments could not be put back. Attach them again.",
     },
   },
   diffViewer: {

@@ -188,13 +188,27 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
   return { rewound, answered: true };
 }
 
-/** What to tell the user once the composer was offered the message, if anything. */
-export function rewindNotice(result: { answered: boolean; restored: boolean; leftOut: number }) {
-  if (!result.answered) {
-    return result.restored ? "rewind.errors.noAnswer" : "rewind.errors.noAnswerTookDraft";
+type RewindNotice = `rewind.errors.${
+  | "composerTookDraft"
+  | "noAnswerTookDraft"
+  | "noAnswer"
+  | "attachmentsLeftOut"}`;
+
+/** What to tell the user once the composer was offered the message. */
+export function rewindNotices(result: {
+  answered: boolean;
+  restored: boolean;
+  leftOut: number;
+}): RewindNotice[] {
+  if (!result.restored) {
+    return [
+      result.answered ? "rewind.errors.composerTookDraft" : "rewind.errors.noAnswerTookDraft",
+    ];
   }
-  if (!result.restored) return "rewind.errors.composerTookDraft";
-  return result.leftOut > 0 ? "rewind.errors.attachmentsLeftOut" : null;
+  const notices: RewindNotice[] = [];
+  if (!result.answered) notices.push("rewind.errors.noAnswer");
+  if (result.leftOut > 0) notices.push("rewind.errors.attachmentsLeftOut");
+  return notices;
 }
 
 export function RewindComposerRestoreProvider({

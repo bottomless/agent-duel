@@ -156,8 +156,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey],
   );
 
-  // Text another module put in the draft (a plugin writing to a composer that is not on screen)
-  // reaches the input the way a rewind restore does.
+  // Text put in the draft from outside the input, by a rewind or a plugin, goes through the store: the
+  // chat may have been closed and opened again since, and the input it shows now must take it.
   const replacementRequest = useDraftStore(
     (state) => state.textReplacementRequestByDraftKey[draftKey] ?? 0,
   );
@@ -184,10 +184,9 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const replaceText = useCallback(
     (nextText: string) => {
       textPublication.cancel();
-      useDraftStore.getState().editDraftText({ draftKey, text: nextText });
-      publishTextReplacement("replace", nextText);
+      useDraftStore.getState().replaceDraftText({ draftKey, text: nextText });
     },
-    [draftKey, publishTextReplacement, textPublication],
+    [draftKey, textPublication],
   );
 
   const flushText = useCallback(() => textPublication.flush(), [textPublication]);

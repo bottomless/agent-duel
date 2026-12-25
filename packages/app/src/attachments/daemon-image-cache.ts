@@ -16,7 +16,8 @@ export class MissingImageError extends Error {
   }
 }
 
-const MAX_LOADS = 4;
+// Two of the largest (20 MiB, about 27 encrypted) stay under the 64 MiB a slow socket may queue.
+const MAX_LOADS = 2;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000];
 let active = 0;
 const waiting: Array<() => void> = [];

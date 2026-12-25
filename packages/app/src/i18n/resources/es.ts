@@ -2622,11 +2622,10 @@ export const es: TranslationResources = {
       composerTookDraft:
         "Se rebobinó, pero el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
       noAnswer:
-        "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Si también sigue en el chat, no se rebobinó.",
+        "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Cuando vuelva la conexión, revisa el chat antes de enviarlo o borrarlo.",
       noAnswerTookDraft:
         "No llegó respuesta al rebobinado y el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
-      attachmentsLeftOut:
-        "Se rebobinó, pero algunos adjuntos no se pudieron devolver. Adjúntalos de nuevo.",
+      attachmentsLeftOut: "Algunos adjuntos no se pudieron devolver. Adjúntalos de nuevo.",
     },
   },
   diffViewer: {

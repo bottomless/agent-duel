@@ -105,13 +105,15 @@ describe("attachment service", () => {
       storageType: "web-indexeddb",
       fileName: "shot.png",
     });
-    await expect(storeAttachmentLocally(stored)).resolves.toBe(stored);
-    expect(store.savedSources).toEqual([
+    // Removing the composer's copy deletes its file, which the message may still show.
+    expect((await storeAttachmentLocally(stored)).id).not.toBe(stored.id);
+    expect(store.savedSources).toMatchObject([
       {
         mimeType: "image/png",
         fileName: "shot.png",
         source: { kind: "data_url", dataUrl: "data:image/png;base64,AAAA" },
       },
+      { source: { kind: "data_url" } },
     ]);
   });
 
