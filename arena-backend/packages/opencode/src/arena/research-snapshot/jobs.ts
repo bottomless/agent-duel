@@ -458,11 +458,11 @@ export class SnapshotJobs {
     }
   }
 
-  /** The repository of a turn this partition collects, or undefined for any other turn. */
+  /** The repository of a turn this partition collects and the turn's base tree in it, or undefined for any other turn. */
   repositoryOf(turnID: string) {
     const base = this.get(baseJobID(turnID))
     if (!base || base.state === "cancelled" || base.state === "cancelling" || base.state === "expired") return undefined
-    return { root: base.projectRoot, ...(base.gitDir ? { gitDir: base.gitDir } : {}) }
+    return { root: base.projectRoot, ...(base.gitDir ? { gitDir: base.gitDir } : {}), baseTree: base.baseTree }
   }
 
   /**

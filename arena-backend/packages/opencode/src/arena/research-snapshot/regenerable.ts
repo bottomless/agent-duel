@@ -23,6 +23,9 @@ import { KONDO_RULES_VERSION, kondoProject } from "./kondo-rules"
  * keep more: a directory with an entry of unknown kind, recovery data a cleanup tool would drop, a
  * root the base tree also holds, a root with a Git directory in it, and a root whose inventory does
  * not finish are kept. Any failure keeps every root.
+ *
+ * The freeze asks the same before it copies a root byte for byte, and measures one left out here
+ * in place of copying it.
  */
 
 export const REGENERABLE_OMISSION_REASON = "regenerable_kondo"
@@ -36,6 +39,8 @@ const MAX_DIRECTORY_ENTRIES = 20_000
 const MAX_PROBE_ENTRIES = 200_000
 const MAX_INVENTORY_ENTRIES = 2_000_000
 const INVENTORY_MS = 60_000
+/** A directory's entries are measured this many at a time: one by one is slow, all at once takes memory. */
+const INVENTORY_AT_ONCE = 64
 const MAX_LISTED = 5_000
 const MAX_LOCKFILES = 32
 
@@ -108,6 +113,17 @@ export class RegenerableFailure extends Error {
 
 export type EvidenceSource = "base_tree" | "staged_inputs" | "not_captured"
 
+export interface RegenerableInventory {
+  readonly entries: number
+  readonly files: number
+  readonly directories: number
+  readonly symlinks: number
+  readonly special: number
+  readonly bytes: number
+  /** SHA-256 over `<d|f|l|s> <mode> <path>\0<size, or SHA-256 of the link target>\n`, depth first in byte order of names. */
+  readonly metadataDigest: string
+}
+
 export interface RegenerableOmission {
   readonly path: string
   readonly reason: typeof REGENERABLE_OMISSION_REASON
@@ -124,17 +140,8 @@ export interface RegenerableOmission {
     readonly probedEntries: number
     readonly ignoredEntries: number
   }
-  /** What was left out, measured on the frozen copy. No file content was read. */
-  readonly inventory: {
-    readonly entries: number
-    readonly files: number
-    readonly directories: number
-    readonly symlinks: number
-    readonly special: number
-    readonly bytes: number
-    /** SHA-256 over `<d|f|l|s> <mode> <path>\0<size, or SHA-256 of the link target>\n`, depth first in byte order of names. */
-    readonly metadataDigest: string
-  }
+  /** What was left out, measured on the frozen copy, or where the side was staged if none was made. No file content was read. */
+  readonly inventory: RegenerableInventory
   readonly restoration: {
     /** Always false: identifying a directory is not regenerating it. */
     readonly verified: false
@@ -181,8 +188,10 @@ export interface RegenerableInput {
   /** Where the pinned base tree's objects are. Only tree objects are read. */
   readonly repository: SnapshotRepository
   readonly baseTree: string
-  /** The frozen copy's `ignored` directory. */
+  /** The directory the candidates are measured in: the frozen copy's `ignored`, or a staged worktree at the freeze. */
   readonly frozen: string
+  /** Candidates measured earlier, by path. They need not be under `frozen`. */
+  readonly measured?: ReadonlyMap<string, RegenerableInventory> | undefined
   /** Frozen directory roots that are safe and not denied, `/`-separated. */
   readonly candidates: readonly string[]
   /** Every ignored path the freeze knew, candidates included. */
@@ -316,67 +325,60 @@ interface InventoryBudget {
   readonly deadline: number
 }
 
-/** Measures one frozen root without opening a file. A failure names why the root is kept instead. */
-async function inventoryOf(frozen: string, root: string, budget: InventoryBudget): Promise<RegenerableOmission["inventory"] | { readonly failure: string }> {
-  const digest = createHash("sha256")
+/** Measures one root without opening a file. A failure names why the root is kept instead. */
+async function inventoryOf(frozen: string, root: string, budget: InventoryBudget): Promise<RegenerableInventory | { readonly failure: string }> {
   const counts = { entries: 0, files: 0, directories: 0, symlinks: 0, special: 0, bytes: 0 }
   let failure: string | undefined
   const line = (letter: string, mode: string, relative: string, content: string) => {
     counts.entries++
-    digest.update(Buffer.concat([Buffer.from(`${letter} ${mode} ${relative}`), Buffer.from([0]), Buffer.from(`${content}\n`)]))
+    return `${letter} ${mode} ${relative}\0${content}\n`
   }
-  const visit = async (relative: string, top: boolean): Promise<void> => {
-    if (failure) return
+  /** The lines of one entry and of everything below it. */
+  const visit = async (relative: string, top: boolean): Promise<string> => {
+    if (failure) return ""
     if (--budget.entries < 0 || Date.now() > budget.deadline) {
       failure = "inventory_budget"
-      return
+      return ""
     }
     const absolute = path.join(frozen, ...relative.split("/"))
     const stats = await lstat(absolute)
     const permissions = Number(stats.mode) & 0o777
     if (top && !stats.isDirectory()) {
       failure = "not_a_directory"
-      return
+      return ""
     }
     if (stats.isSymbolicLink()) {
       counts.symlinks++
-      line("l", "120000", relative, createHash("sha256").update(await readlink(absolute)).digest("hex"))
-      return
+      return line("l", "120000", relative, createHash("sha256").update(await readlink(absolute)).digest("hex"))
     }
     if (stats.isDirectory()) {
       counts.directories++
-      line("d", (0o040000 | permissions).toString(8), relative, "")
-      for (const name of (await readdir(absolute)).sort(byBytes)) {
-        if (failure) return
-        // A repository inside the root is someone's work, whatever the directory is called.
-        if (name.toLowerCase() === ".git") {
-          failure = "contains_git_directory"
-          return
-        }
-        if (name.toLowerCase() === NESTED_RECOVERY_DATA) {
-          failure = "contains_recovery_data"
-          return
-        }
-        await visit(`${relative}/${name}`, false)
-      }
-      return
+      let lines = line("d", (0o040000 | permissions).toString(8), relative, "")
+      const names = (await readdir(absolute)).sort(byBytes)
+      // A repository inside the root is someone's work, whatever the directory is called.
+      if (names.some((name) => name.toLowerCase() === ".git")) failure = "contains_git_directory"
+      else if (names.some((name) => name.toLowerCase() === NESTED_RECOVERY_DATA)) failure = "contains_recovery_data"
+      else
+        for (let at = 0; at < names.length; at += INVENTORY_AT_ONCE)
+          lines += (await Promise.all(names.slice(at, at + INVENTORY_AT_ONCE).map((name) => visit(`${relative}/${name}`, false)))).join("")
+      return lines
     }
     if (!stats.isFile()) {
       counts.special++
-      line("s", "0", relative, "")
-      return
+      return line("s", "0", relative, "")
     }
     counts.files++
     counts.bytes += Number(stats.size)
-    line("f", (0o100000 | permissions).toString(8), relative, String(stats.size))
+    return line("f", (0o100000 | permissions).toString(8), relative, String(stats.size))
   }
+  let lines = ""
   try {
-    await visit(root, true)
+    lines = await visit(root, true)
   } catch {
     failure = "inventory_failed"
   }
   if (failure) return { failure }
-  return { ...counts, metadataDigest: digest.digest("hex") }
+  return { ...counts, metadataDigest: createHash("sha256").update(lines).digest("hex") }
 }
 
 function empty(status: RegenerableReport["status"], candidates: number, failure?: string): RegenerableReport {
@@ -474,7 +476,7 @@ async function classify(input: RegenerableInput): Promise<RegenerableReport> {
       continue
     }
     const { entries } = budget
-    const inventory = await inventoryOf(input.frozen, candidate, budget)
+    const inventory = input.measured?.get(candidate) ?? (await inventoryOf(input.frozen, candidate, budget))
     if ("failure" in inventory) {
       // What the kept root used is free again for the roots after it; the deadline is not.
       budget.entries = entries

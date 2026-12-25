@@ -16,6 +16,7 @@ import {
   settleEvidence,
   type IgnoredPath,
   type KondoDetector,
+  type RegenerableInventory,
 } from "./regenerable"
 import { deniedPathMatcher, withLocalDeniedPaths, type EffectiveLimits } from "./policy"
 
@@ -109,6 +110,11 @@ export interface FrozenRecord {
   readonly frozenAt: string
   /** The staged roots that were frozen, by their path in the project, and how each was copied. */
   readonly roots: readonly { readonly path: string; readonly type: "file" | "directory" | "symlink"; readonly method: string }[]
+  /**
+   * By path, the roots that were measured where the side was staged and have no copy here: this
+   * filesystem cannot clone them, and the archive leaves them out (`regenerable.ts`).
+   */
+  readonly measured?: Readonly<Record<string, RegenerableInventory>>
   /** Roots the contestants were staged with that the freeze left out, and why. */
   readonly omitted: readonly InputOmission[]
   /** Ignored roots the contestants were not staged with, as the copy manifest recorded them. */
@@ -699,6 +705,7 @@ export async function frozenLayout(input: { baseTree?: string; readonly regenera
     const kind = Object.hasOwn(kinds, file) ? kinds[file] : undefined
     return kind === "file" || kind === "directory" || kind === "symlink" || kind === "special" ? kind : "unknown"
   }
+  const measured = new Map(Object.entries(record.measured ?? {}))
   // A missing subtree could contain a nested repository or files only the user can restore.
   const canClassify = (root: string) =>
     !record.recovery || !record.omitted.some(entry => !entry.path || entry.path === root || entry.path.startsWith(root + "/"))
@@ -708,6 +715,7 @@ export async function frozenLayout(input: { baseTree?: string; readonly regenera
         baseTree: input.baseTree,
         frozen: base,
         candidates: usable.filter(root => root.type === "directory" && canClassify(root.path)).map(root => root.path),
+        measured,
         ignored: [
           ...usable.map((root): IgnoredPath => ({ path: root.path, type: root.type })),
           ...unstaged.flatMap((entry): IgnoredPath[] => (safeRelativePath(entry.path) ? [{ path: entry.path, type: kindOf(entry.path) }] : [])),
@@ -727,9 +735,10 @@ export async function frozenLayout(input: { baseTree?: string; readonly regenera
       omitted.push({ path: root.path, reason: "denied_path" })
       continue
     }
-    const dropped = regenerable.get(root.path)
+    // A measured root was left out when it was frozen, and there is no copy to package it from.
+    const dropped = regenerable.get(root.path)?.inventory ?? measured.get(root.path)
     if (dropped) {
-      omitted.push({ path: root.path, reason: REGENERABLE_OMISSION_REASON, bytes: dropped.inventory.bytes })
+      omitted.push({ path: root.path, reason: REGENERABLE_OMISSION_REASON, bytes: dropped.bytes })
       continue
     }
     const scanned = await scanRoot({
