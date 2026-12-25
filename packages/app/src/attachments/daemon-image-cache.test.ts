@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DaemonImageCache,
   MissingImageError,
+  inTurn,
   onDaemonReconnect,
   watchDaemonClients,
   watchDaemonConnection,
@@ -18,17 +19,20 @@ function deferred() {
 }
 
 describe("images loaded from the daemon", () => {
-  it("loads two at a time, as two panes of photos ask for dozens at once", async () => {
+  it("loads two at a time from a daemon, as two panes of photos ask for dozens at once", async () => {
     const waiting = new Map<string, ReturnType<typeof deferred>>();
     const load = vi.fn((key: string) => {
       const next = deferred();
       waiting.set(key, next);
       return next.promise;
     });
-    const cache = new DaemonImageCache(load, 1_000_000);
+    const daemon = {};
+    const cache = new DaemonImageCache((key) => inTurn(daemon, () => load(key)), 1_000_000);
     const shown = Array.from({ length: 10 }, (_, index) => cache.resolve(`photo-${index}`));
     await Promise.resolve();
     expect(load).toHaveBeenCalledTimes(2);
+    // Another daemon answers over its own connection, so its images do not wait for these.
+    await expect(inTurn({}, async () => "other")).resolves.toBe("other");
 
     waiting.get("photo-0")!.resolve("data:image/png;base64,AA==");
     await expect(shown[0]).resolves.toBe("data:image/png;base64,AA==");

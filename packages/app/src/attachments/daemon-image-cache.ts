@@ -2,10 +2,10 @@
  * Images a page names instead of carrying (a chat's history, a battle's pasted photos) load from the
  * daemon as they are shown, and a long chat or a turn of photo follow-ups shows dozens at once.
  * Loaded together, their bytes reached the window's socket in one burst, as the inline pages they
- * replaced did, so a few load at a time, the latest asked first: a user who scrolls is looking at
- * those. A load that fails is asked again for about a minute, and once more whenever the daemon
- * connection comes back (`watchDaemonConnection`). Images on screen stay; the latest of the rest are
- * kept up to a byte budget.
+ * replaced did, so a few load at a time (`inTurn`), the latest asked first: a user who scrolls is
+ * looking at those. A load that fails is asked again for about a minute, and once more whenever the
+ * daemon connection comes back (`watchDaemonConnection`). Images on screen stay; the latest of the
+ * rest are kept up to a byte budget.
  */
 
 /** The daemon answered and the image is not there; asking again cannot help. */
@@ -19,17 +19,20 @@ export class MissingImageError extends Error {
 // Two of the largest (20 MiB, about 27 encrypted) stay under the 64 MiB a slow socket may queue.
 const MAX_LOADS = 2;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000];
-let active = 0;
-const waiting: Array<() => void> = [];
+const turns = new WeakMap<object, { active: number; waiting: Array<() => void> }>();
 
-async function inTurn<T>(load: () => Promise<T>): Promise<T> {
-  if (active >= MAX_LOADS) await new Promise<void>((resolve) => waiting.push(resolve));
-  active += 1;
+/** Loads once `client` has a turn free. Each daemon has its own, so a slow one holds up no other. */
+export async function inTurn<T>(client: object, load: () => Promise<T>): Promise<T> {
+  const turn = turns.get(client) ?? { active: 0, waiting: [] };
+  turns.set(client, turn);
+  if (turn.active < MAX_LOADS) turn.active += 1;
+  else await new Promise<void>((resolve) => turn.waiting.push(resolve));
   try {
     return await load();
   } finally {
-    active -= 1;
-    waiting.pop()?.();
+    const next = turn.waiting.pop();
+    if (next) next();
+    else turn.active -= 1;
   }
 }
 
@@ -57,7 +60,7 @@ async function pause(ms: number): Promise<boolean> {
 async function withRetries<T>(load: () => Promise<T>): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
-      return await inTurn(load);
+      return await load();
     } catch (error) {
       const delay = RETRY_DELAYS_MS[attempt];
       if (error instanceof MissingImageError || delay === undefined) throw error;
