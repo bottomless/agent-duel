@@ -271,7 +271,6 @@ import {
   snapshotInputs,
   store as runtimeStore,
 } from "./runtime"
-import { arenaCredentials } from "./credentials"
 import { stopOrphanShells } from "./engine-runtime/shell-ledger"
 import { Shell } from "@opencode/core/shell"
 import { recordStoppedShells } from "./shell-restart"
@@ -332,6 +331,7 @@ import { createIgnoredJournal, createSlotWatch, watcherBackendUnavailable, type 
 import { readWindowsProcesses } from "./windows-processes"
 import { busySlotError, heldFolderFailure, slotHolderNames, stopSlotLeftovers } from "./slot-holders"
 import type { Store } from "./mongo"
+import { arenaCredentials } from "./credentials"
 
 const encoder = new TextEncoder()
 const contestantWorktreeInstruction =
