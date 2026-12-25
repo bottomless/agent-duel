@@ -5,7 +5,7 @@ import { chmod, cp, lstat, mkdir, readdir, readFile, readlink, symlink, writeFil
 import path from "node:path"
 import { zstdDecompressSync } from "node:zlib"
 import { exportInputsArchive, inputsSource, INPUTS_META_NAME } from "../../src/arena/research-snapshot/inputs-archive"
-import { SnapshotInputs, type FreezeEntry } from "../../src/arena/research-snapshot/inputs"
+import { SnapshotInputs, type FreezeEntry, type InputsOptions } from "../../src/arena/research-snapshot/inputs"
 import type { EffectiveLimits } from "../../src/arena/research-snapshot/policy"
 import {
   classifyRegenerable,
@@ -17,6 +17,10 @@ import {
   type RegenerableReport,
 } from "../../src/arena/research-snapshot/regenerable"
 import { tmpdir } from "../../../core/test/fixture/tmpdir"
+
+// Windows refuses a symbolic link to a user without Developer Mode, so a plain file stands in there.
+const windows = process.platform === "win32"
+const BIN_SCRIPT = "../pkg/run.sh"
 
 const limits: EffectiveLimits = {
   maxArchiveBytes: 64 * 1024 * 1024,
@@ -89,7 +93,7 @@ async function fingerprint(root: string) {
     if (stats.isSymbolicLink()) seen[relative] = `link ${await readlink(absolute)}`
     else if (stats.isDirectory()) {
       seen[relative] = `dir ${mode}`
-      for (const name of (await readdir(absolute)).sort()) await visit(path.join(relative, name))
+      for (const name of (await readdir(absolute)).sort()) await visit(path.posix.join(relative, name))
     } else seen[relative] = `file ${mode} ${createHash("sha256").update(await readFile(absolute)).digest("hex")}`
   }
   await visit("")
@@ -142,7 +146,7 @@ function stubDetector(seen?: Map<string, ProbeDirectory["entries"]>): KondoDetec
  * A Node monorepo with a Node project and a Cargo crate nested in it, and a staged contestant
  * worktree holding the ignored roots a battle starts with.
  */
-async function fixture() {
+async function fixture(options: Pick<InputsOptions, "clone" | "plainCopy"> = {}) {
   const dir = await tmpdir()
   const root = path.join(dir.path, "project")
   const staged = path.join(dir.path, "worktree-a")
@@ -174,7 +178,8 @@ async function fixture() {
   await write(staged, "node_modules/pkg/index.js", "module.exports = 1\n")
   await write(staged, "node_modules/pkg/run.sh", "#!/bin/sh\n", 0o755)
   await mkdir(path.join(staged, "node_modules", ".bin"))
-  await symlink("../pkg/run.sh", path.join(staged, "node_modules", ".bin", "run"))
+  if (windows) await write(staged, "node_modules/.bin/run", BIN_SCRIPT)
+  else await symlink(BIN_SCRIPT, path.join(staged, "node_modules", ".bin", "run"))
   await write(staged, "packages/app/node_modules/dep/index.js", "module.exports = 2\n")
   await write(staged, "packages/app/yarn.lock", "# lock\n")
   await write(staged, "crate/target/debug/app", "binary\n", 0o755)
@@ -194,8 +199,9 @@ async function fixture() {
 
   const inputs = new SnapshotInputs({
     directory,
-    jobs: { repositoryOf: () => ({ root }), admitFrozen: () => true },
+    jobs: { repositoryOf: () => ({ root, baseTree }), admitFrozen: () => true },
     clone: copyClone,
+    ...options,
   })
   const outcome = await inputs.freeze({
     turnID: "turn-1",
@@ -321,7 +327,14 @@ describe("regenerable staged inputs", () => {
     expect(omitted["node_modules"]).toMatchObject({
       reason: "regenerable_kondo",
       project: { path: ".", type: "Node", artifactDir: "node_modules", artifactDirs: NODE.artifactDirs },
-      inventory: { entries: 6, files: 2, directories: 3, symlinks: 1, special: 0, bytes: "module.exports = 1\n".length + "#!/bin/sh\n".length },
+      inventory: {
+        entries: 6,
+        files: windows ? 3 : 2,
+        directories: 3,
+        symlinks: windows ? 0 : 1,
+        special: 0,
+        bytes: "module.exports = 1\n".length + "#!/bin/sh\n".length + (windows ? BIN_SCRIPT.length : 0),
+      },
       restoration: { verified: false, lockfiles: [{ path: "package-lock.json", source: "base_tree" }], exactReproduction: "unverified" },
     })
     expect(omitted["node_modules"]!.inventory.metadataDigest).toMatch(/^[0-9a-f]{64}$/)
@@ -390,6 +403,51 @@ describe("regenerable staged inputs", () => {
       expect(JSON.stringify(meta)).not.toContain(dir.path)
       expect(existsSync(`${packaged.path}.kondo`)).toBe(false)
     }
+  })
+
+  test("without copy-on-write, measures what the archive leaves out instead of copying it", async () => {
+    const cloned = await fixture()
+    const tried: string[] = []
+    const { dir, staged, source, pack } = await fixture({
+      clone: async (from) => {
+        tried.push(from)
+        return undefined
+      },
+    })
+    expect(new Set(tried).size).toBe(tried.length)
+    const before = await fingerprint(staged)
+    const record = JSON.parse(await readFile(path.join(source, "frozen.json"), "utf8"))
+    const methods = Object.fromEntries(record.roots.map((root: { path: string; method: string }) => [root.path, root.method]))
+    const leftOut = ["crate/target", "mixed/target", "node_modules", "packages/app/node_modules"]
+    expect(Object.keys(methods).filter((root) => methods[root] === "measured")).toEqual(leftOut)
+    expect(Object.keys(record.measured)).toEqual(leftOut)
+    // No byte of them was copied, and every root the archive holds was, the ones Kondo names but the guards keep included.
+    const frozen = Object.keys(await fingerprint(path.join(source, "ignored")))
+    for (const root of leftOut) expect(frozen).not.toContain(root)
+    for (const root of without(...leftOut)) expect(frozen).toContain(root)
+    expect(await fingerprint(staged)).toEqual(before)
+
+    // The archive is the one a filesystem with clones makes, down to the measurements.
+    const [expected, packaged] = [await cloned.pack("inputs"), await pack("inputs")]
+    const [want, got] = [readArchive(await readFile(expected.path)), readArchive(await readFile(packaged.path))]
+    expect(packaged.diagnostics.contentDigest).toBe(expected.diagnostics.contentDigest)
+    expect(got.paths).toEqual(want.paths)
+    expect(got.meta.omitted).toEqual(want.meta.omitted)
+    expect(got.meta.regenerable).toEqual(want.meta.regenerable)
+    expect(got.meta.regenerable.omitted.map((item: { path: string }) => item.path)).toEqual(leftOut)
+
+    // Without an answer at packaging they are still named: there is no copy to fall back on.
+    const failed = readArchive(await readFile((await pack("failed", async () => Promise.reject(new Error(dir.path)))).path))
+    expect(failed.paths).toEqual(got.paths)
+    expect(failed.meta.omitted).toEqual(expect.arrayContaining(leftOut.map((root) => ({ path: root, reason: "regenerable_kondo", bytes: record.measured[root].bytes }))))
+  })
+
+  test("a dependency folder takes nothing from the plain copy's allowance", async () => {
+    // Room for every root the archive keeps, but not for the dependency folders as well.
+    const { pack } = await fixture({ clone: async () => undefined, plainCopy: { bytes: 1024 * 1024, files: 20, ms: 60_000 } })
+    const { paths, meta } = readArchive(await readFile((await pack("inputs")).path))
+    expect(rootsIn(paths)).toEqual(without("crate/target", "mixed/target", "node_modules", "packages/app/node_modules"))
+    expect(meta.omitted.map((item: { reason: string }) => item.reason)).not.toContain("plain_copy_budget")
   })
 
   test("keeps a root whose inventory does not finish and a directory whose entries are of unknown kind", async () => {

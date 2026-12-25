@@ -108,7 +108,9 @@ for the base and is skipped with it, and a control plane that does not name its 
   that does not fit is left out whole and named. Kondo's project rules, ported into the engine
   (`kondo-rules.ts`), identify ignored dependency and build directories from frozen project
   markers, so no platform needs Rust or a native helper. The archive lists each omission and keeps
-  candidates when detection fails.
+  candidates when detection fails. A plain copy asks the rules first and only measures a directory
+  the archive leaves out: every root shares the 20 s, so copying one `node_modules` dropped the
+  user's own files after it.
 - **`environment`**, one per battle, as gzip-compressed JSON: OS, CPU, tool versions, time zone
   and language; the names (never values) of staged dotenv variables and of the variables
   contestants' shells inherit, with the scheme, locality and port of URL-valued ones; Git settings
