@@ -357,6 +357,8 @@ export const ptBR: TranslationResources = {
     agentChanges: "Mostrar alterações do agente {{side}}",
     agentWinner: "Agente {{side}} vencedor",
     agentWaiting: "O agente {{side}} ainda está trabalhando",
+    agentWaitingAnswer: "O agente {{side}} está esperando sua resposta",
+    agentWaitingPermission: "O agente {{side}} está esperando permissão",
     agentUnavailable: "O agente {{side}} não pode receber uma mensagem agora",
     currentAgent: "Agente atual {{side}}",
     agentWorktree: "Árvore de trabalho do agente {{side}}",
@@ -3130,6 +3132,9 @@ export const ptBR: TranslationResources = {
       agentFinishedHint: "Notificar quando qualquer agente da batalha terminar o trabalho",
       battleReady: "Batalha pronta",
       battleReadyHint: "Notificar quando os dois resultados estiverem prontos para revisão",
+      needsInput: "O agente precisa da sua resposta",
+      needsInputHint:
+        "Notificar quando um agente da batalha fizer uma pergunta ou precisar de permissão",
       playSound: "Reproduzir som",
       playSoundHint: "Reproduz um som quando chega uma notificação da área de trabalho",
       test: "Testar notificação",

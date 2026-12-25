@@ -5,6 +5,7 @@ import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import type { ArenaRun } from "@getpaseo/protocol/arena/rpc-schemas";
 import { Button } from "@/components/ui/button";
+import { tint } from "@/styles/tint";
 
 type UnknownRecord = Record<string, unknown>;
 
@@ -116,12 +117,14 @@ export function ArenaPermissionCard({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  // The battle is blocked on this card, so it stands apart in the sidebar's needs_input amber
+  // (`getStatusDotColor`), at the status pill's tint and border weight.
   card: {
     gap: theme.spacing[2],
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: tint(theme.colors.statusDotWarning, 20),
     borderRadius: theme.borderRadius.md,
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: tint(theme.colors.statusDotWarning, 10),
     padding: theme.spacing[3],
   },
   title: {

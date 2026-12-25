@@ -12,6 +12,7 @@ import {
   arenaRunFilesLabel,
   arenaRunStatusLabel,
   arenaRunSleptMs,
+  arenaRunWaitingReason,
   type ArenaRunClock,
 } from "./run-stats";
 import { getArenaSleeps, subscribeArenaSleeps } from "./run-sleep";
@@ -90,9 +91,12 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
   );
   const fixedMs = fixedElapsedMs(run, clock, now, sleptMs);
   const filesLabel = arenaRunFilesLabel(run.diff);
+  const waiting = arenaRunWaitingReason(run) !== null;
   return (
     <View style={styles.row} testID={`arena-run-meta-${side}`}>
-      <Text style={styles.text}>{arenaRunStatusLabel(run, now)}</Text>
+      <Text style={waiting ? styles.textWaiting : styles.text}>
+        {arenaRunStatusLabel(run, now)}
+      </Text>
       {liveStartedAt ? (
         <>
           <Text style={styles.text}>·</Text>
@@ -210,6 +214,10 @@ const styles = StyleSheet.create((theme) => ({
   },
   text: {
     color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+  },
+  textWaiting: {
+    color: theme.colors.statusDotWarning,
     fontSize: theme.fontSize.base,
   },
   stat: {

@@ -234,6 +234,7 @@ const ArenaPart = memo(function ArenaPart({
         isResponding={questionResponding}
         responseError={null}
         onRespond={handleQuestionResponse}
+        accent
       />
     );
   }

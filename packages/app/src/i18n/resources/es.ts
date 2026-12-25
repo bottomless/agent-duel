@@ -358,6 +358,8 @@ export const es: TranslationResources = {
     agentChanges: "Mostrar cambios del agente {{side}}",
     agentWinner: "Agente {{side}} ganador",
     agentWaiting: "El agente {{side}} sigue trabajando",
+    agentWaitingAnswer: "El agente {{side}} espera tu respuesta",
+    agentWaitingPermission: "El agente {{side}} espera permiso",
     agentUnavailable: "El agente {{side}} no puede recibir un mensaje ahora",
     currentAgent: "Agente actual {{side}}",
     agentWorktree: "Árbol de trabajo del agente {{side}}",
@@ -3145,6 +3147,9 @@ export const es: TranslationResources = {
       agentFinishedHint: "Notificar cuando cualquiera de los agentes termine su trabajo",
       battleReady: "Batalla lista",
       battleReadyHint: "Notificar cuando ambos resultados estén listos para revisar",
+      needsInput: "El agente necesita tu intervención",
+      needsInputHint:
+        "Notificar cuando un agente de la batalla haga una pregunta o necesite permiso",
       playSound: "Reproducir sonido",
       playSoundHint: "Reproduce un sonido cuando llega una notificación de escritorio",
       test: "Probar notificación",
