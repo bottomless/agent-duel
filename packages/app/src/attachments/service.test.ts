@@ -90,7 +90,7 @@ describe("attachment service", () => {
     ]);
   });
 
-  it("saves an image held in a message into the store, and returns a stored one as it is", async () => {
+  it("saves a copy of an image in the store, one already there too", async () => {
     const store = createRecordingStore();
     __setAttachmentStoreForTests(store);
     const inline = createAttachment({

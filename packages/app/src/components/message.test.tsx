@@ -71,5 +71,16 @@ describe("UserMessage", () => {
     const beside = [file, review];
     rerender(<UserMessage {...props} attachments={beside} />);
     expect(menu.text).toBeNull();
+
+    // History had no room for the second image's bytes.
+    const kept = { id: "1", mimeType: "image/png", storageKey: "1", createdAt: 0, byteSize: 9 };
+    const images = [
+      { ...kept, storageType: "daemon-history" as const },
+      { ...kept, id: "2", storageType: "daemon-history" as const, byteSize: 0 },
+    ];
+    rerender(<UserMessage {...props} images={images} />);
+    expect(menu.text).toBeNull();
+    rerender(<UserMessage {...props} images={images.slice(0, 1)} />);
+    expect(menu.text).toBe("");
   });
 });

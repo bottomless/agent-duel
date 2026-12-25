@@ -51,17 +51,16 @@ const RewindComposerRestoreContext = createContext<RewindComposerRestoreContextV
 
 /**
  * What the rewound message carried that can be sent again: its images, each file its upload path
- * still names, and any other attachment as it was sent. History names one too large to keep by its
- * label alone, and that one is left out.
+ * still names, and any other attachment as it was sent. One history had no room for is left out: an
+ * image without bytes, or any other named by its label alone.
  */
 export function rewoundComposerAttachments(input: {
   images: readonly AttachmentMetadata[];
   attachments: readonly AgentAttachment[];
 }): UserComposerAttachment[] {
-  const restored: UserComposerAttachment[] = input.images.map((metadata) => ({
-    kind: "image",
-    metadata,
-  }));
+  const restored: UserComposerAttachment[] = input.images
+    .filter((image) => image.byteSize !== 0)
+    .map((metadata) => ({ kind: "image", metadata }));
   for (const attachment of input.attachments) {
     if (attachment.type === "uploaded_file") {
       if (attachment.path) restored.push({ kind: "file", attachment });
