@@ -1143,7 +1143,10 @@ A send reuses the pair when it is trusted in this process and nothing moved sinc
 the checkout's HEAD, branch, index and working tree, its ignored content, the git metadata a host
 copies once (config, hooks, `info`, and the stash, notes and replace refs the ref mirror skips), and
 both slots. Otherwise it adopts the same two slots again in place, which rebuilds their hosts and
-rewrites only the difference. The watches answer whether the ignored content moved
+rewrites only the difference. A root the copy left out for its size counts as unchanged while its
+own lstat holds (`matchesIgnoredContentSnapshot`), as a copied tree's root does; counted as changed,
+it refreshed every pair of a checkout whose ignored content passes the copy limit, which happens
+only where nothing can be cloned. The watches answer whether the ignored content moved
 (`warmPairIsUsable`). Without a watcher backend (Windows) the digests a scanned sync records for each
 copied directory root, in the checkout and in the copy, answer it instead (`scannedPairIsUsable`):
 the pair is reused while both still match, which took a second message from 4.0 s to 0.7 s. A copy
