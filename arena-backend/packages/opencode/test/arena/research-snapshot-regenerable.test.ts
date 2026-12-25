@@ -407,7 +407,14 @@ describe("regenerable staged inputs", () => {
 
   test("without copy-on-write, measures what the archive leaves out instead of copying it", async () => {
     const cloned = await fixture()
-    const { dir, staged, source, pack } = await fixture({ clone: async () => undefined })
+    const tried: string[] = []
+    const { dir, staged, source, pack } = await fixture({
+      clone: async (from) => {
+        tried.push(from)
+        return undefined
+      },
+    })
+    expect(new Set(tried).size).toBe(tried.length)
     const before = await fingerprint(staged)
     const record = JSON.parse(await readFile(path.join(source, "frozen.json"), "utf8"))
     const methods = Object.fromEntries(record.roots.map((root: { path: string; method: string }) => [root.path, root.method]))

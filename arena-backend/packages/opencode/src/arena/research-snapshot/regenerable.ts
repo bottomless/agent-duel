@@ -39,7 +39,7 @@ const MAX_DIRECTORY_ENTRIES = 20_000
 const MAX_PROBE_ENTRIES = 200_000
 const MAX_INVENTORY_ENTRIES = 2_000_000
 const INVENTORY_MS = 60_000
-/** A directory's entries are measured this many at a time: one by one is slow, all at once takes memory. */
+/** Entries of one root measured at the same time: one by one is slow, all at once takes memory. */
 const INVENTORY_AT_ONCE = 64
 const MAX_LISTED = 5_000
 const MAX_LOCKFILES = 32
@@ -200,7 +200,8 @@ export interface RegenerableInput {
   /** A directory this run may create and removes again. */
   readonly scratch: string
   readonly detector?: KondoDetector | undefined
-  readonly inventory?: { readonly entries: number; readonly ms: number } | undefined
+  /** `share` is the part of the time left that one root may use, so a slow one leaves some for those after it. */
+  readonly inventory?: { readonly entries: number; readonly ms: number; readonly share?: number } | undefined
 }
 
 function byBytes(left: string, right: string) {
@@ -322,13 +323,13 @@ async function listBaseTree(repository: SnapshotRepository, baseTree: string, di
 
 interface InventoryBudget {
   entries: number
-  readonly deadline: number
 }
 
 /** Measures one root without opening a file. A failure names why the root is kept instead. */
-async function inventoryOf(frozen: string, root: string, budget: InventoryBudget): Promise<RegenerableInventory | { readonly failure: string }> {
+async function inventoryOf(frozen: string, root: string, budget: InventoryBudget, deadline: number): Promise<RegenerableInventory | { readonly failure: string }> {
   const counts = { entries: 0, files: 0, directories: 0, symlinks: 0, special: 0, bytes: 0 }
   let failure: string | undefined
+  let spare = INVENTORY_AT_ONCE
   const line = (letter: string, mode: string, relative: string, content: string) => {
     counts.entries++
     return `${letter} ${mode} ${relative}\0${content}\n`
@@ -336,7 +337,7 @@ async function inventoryOf(frozen: string, root: string, budget: InventoryBudget
   /** The lines of one entry and of everything below it. */
   const visit = async (relative: string, top: boolean): Promise<string> => {
     if (failure) return ""
-    if (--budget.entries < 0 || Date.now() > budget.deadline) {
+    if (--budget.entries < 0 || Date.now() > deadline) {
       failure = "inventory_budget"
       return ""
     }
@@ -353,15 +354,23 @@ async function inventoryOf(frozen: string, root: string, budget: InventoryBudget
     }
     if (stats.isDirectory()) {
       counts.directories++
-      let lines = line("d", (0o040000 | permissions).toString(8), relative, "")
+      const lines: (string | Promise<string>)[] = [line("d", (0o040000 | permissions).toString(8), relative, "")]
       const names = (await readdir(absolute)).sort(byBytes)
       // A repository inside the root is someone's work, whatever the directory is called.
       if (names.some((name) => name.toLowerCase() === ".git")) failure = "contains_git_directory"
       else if (names.some((name) => name.toLowerCase() === NESTED_RECOVERY_DATA)) failure = "contains_recovery_data"
       else
-        for (let at = 0; at < names.length; at += INVENTORY_AT_ONCE)
-          lines += (await Promise.all(names.slice(at, at + INVENTORY_AT_ONCE).map((name) => visit(`${relative}/${name}`, false)))).join("")
-      return lines
+        for (const name of names) {
+          const below = visit(`${relative}/${name}`, false)
+          if (spare > 0) {
+            spare--
+            // A rejection is seen by the `Promise.all` below, which may start later.
+            const freed = () => void spare++
+            below.then(freed, freed)
+            lines.push(below)
+          } else lines.push(await below)
+        }
+      return (await Promise.all(lines)).join("")
     }
     if (!stats.isFile()) {
       counts.special++
@@ -442,8 +451,8 @@ async function classify(input: RegenerableInput): Promise<RegenerableReport> {
 
   const budget: InventoryBudget = {
     entries: input.inventory?.entries ?? MAX_INVENTORY_ENTRIES,
-    deadline: Date.now() + (input.inventory?.ms ?? INVENTORY_MS),
   }
+  const deadline = Date.now() + (input.inventory?.ms ?? INVENTORY_MS)
   const omitted: RegenerableOmission[] = []
   const kept: { path: string; reason: string }[] = []
   for (const candidate of candidates) {
@@ -476,7 +485,7 @@ async function classify(input: RegenerableInput): Promise<RegenerableReport> {
       continue
     }
     const { entries } = budget
-    const inventory = input.measured?.get(candidate) ?? (await inventoryOf(input.frozen, candidate, budget))
+    const inventory = input.measured?.get(candidate) ?? (await inventoryOf(input.frozen, candidate, budget, Date.now() + (deadline - Date.now()) * (input.inventory?.share ?? 1)))
     if ("failure" in inventory) {
       // What the kept root used is free again for the roots after it; the deadline is not.
       budget.entries = entries

@@ -378,7 +378,7 @@ export class SnapshotInputs {
       ignored: entries.map(({ path, type }) => ({ path, type })),
       denied: this.denied,
       scratch,
-      inventory: { entries: MAX_MEASURED_ENTRIES, ms },
+      inventory: { entries: MAX_MEASURED_ENTRIES, ms, share: 0.5 },
     })
     return {
       inventories: new Map(report.omitted.map((entry) => [entry.path, entry.inventory])),
@@ -516,7 +516,7 @@ export class SnapshotInputs {
     }
   }
 
-  /** Without a budget nothing is copied byte for byte, and a root that needs it is refused. */
+  /** Without a budget the root is cloned or refused. With one it was refused before, and is copied byte for byte. */
   private async freezeRoot(
     source: string,
     destination: string,
@@ -547,10 +547,12 @@ export class SnapshotInputs {
       await chmod(destination, (await lstat(source)).mode & 0o777)
       return "filtered_copy"
     }
-    const cloned = await this.clone(source, destination, type).catch(() => undefined)
-    if (cloned) return cloned
-    await rm(destination, { recursive: true, force: true })
-    if (!budget) return { reason: NEEDS_PLAIN_COPY }
+    if (!budget) {
+      const cloned = await this.clone(source, destination, type).catch(() => undefined)
+      if (cloned) return cloned
+      await rm(destination, { recursive: true, force: true })
+      return { reason: NEEDS_PLAIN_COPY }
+    }
     // Without copy-on-write the root is copied byte for byte while it fits what is left of the
     // turn's allowance. One that does not fit is left out whole and named, never kept in part.
     const { bytes, files } = budget
