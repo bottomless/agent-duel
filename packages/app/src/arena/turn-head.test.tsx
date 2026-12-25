@@ -28,7 +28,7 @@ const kept = (over: Partial<ArenaHistoryItem>) =>
 const MEDIUM_TURN: ArenaSingleAgentTurn = {
   messageID: "msg_1",
   modelSize: "medium",
-  identity: { name: "GPT Luna 5.6 Xhigh" },
+  identity: { name: "DeepSeek V4.1 Flash 1214" },
 };
 const UNRATED_FRONTIER_TURN: ArenaSingleAgentTurn = { messageID: "msg_2", modelSize: "frontier" };
 const RATED_FRONTIER_TURN: ArenaSingleAgentTurn = {
@@ -55,7 +55,9 @@ describe("ArenaTurnHead", () => {
 
   it("heads a single-agent turn with its model, and an unrated frontier turn with Frontier", () => {
     const medium = render(<ArenaTurnHead singleAgent={MEDIUM_TURN} />);
-    expect(medium.getByTestId("arena-turn-head-msg_1").textContent).toBe("GPT Luna 5.6 Xhigh");
+    expect(medium.getByTestId("arena-turn-head-msg_1").textContent).toBe(
+      "DeepSeek V4.1 Flash 1214",
+    );
     medium.unmount();
 
     const unrated = render(<ArenaTurnHead singleAgent={UNRATED_FRONTIER_TURN} />);

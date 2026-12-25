@@ -3,7 +3,7 @@ import type { EndpointLabelReader } from "./endpoint-label"
 import type { endpointOutputReader } from "./endpoint-output"
 import type { MediaStore } from "./media-store"
 import type { MetadataRateLimit } from "./metadata"
-import type { CatalogOutputs, ModelPool } from "./pool"
+import type { CatalogOutputs, ModelPool, ModelProfile } from "./pool"
 import type { MediaUploadLimit } from "./media-limit"
 import type { WebSearchRateLimit } from "./websearch"
 
@@ -33,6 +33,8 @@ export type ArenaContext = {
   readonly resolveCaller: (request: Request) => Promise<Caller | undefined>
   readonly db: () => Promise<ArenaDb>
   readonly pool: ModelPool
+  /** The model behind Medium, for a desktop that shows the name the answer carries. */
+  readonly mediumModel: ModelProfile
   readonly openRouterApiKey: string | undefined
   readonly fetch: Fetch
   readonly random: () => number

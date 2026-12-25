@@ -1,6 +1,6 @@
 import type { ArenaDb } from "./collection"
 import type { ArenaContext, Caller, Fetch, ResolveExtension } from "./context"
-import { validateOpenRouter, type CatalogOutputs, type ModelPool } from "./pool"
+import { validateOpenRouter, type CatalogOutputs, type ModelPool, type ModelProfile } from "./pool"
 import { handleAssignmentsRequest } from "./assignments"
 import { handleComparisonRequest } from "./comparison"
 import type { MediaStore } from "./media-store"
@@ -10,7 +10,7 @@ import { endpointOutputReader } from "./endpoint-output"
 import { handleOpenRouterRequest } from "./openrouter"
 import { defaultMediaUploadLimit, type MediaUploadLimit } from "./media-limit"
 import { defaultWebSearchRateLimit, handleWebSearchRequest, type WebSearchRateLimit } from "./websearch"
-import { mediumModel } from "./default-pool"
+import { mediumModel as defaultMediumModel, unnamedMediumModel } from "./default-pool"
 
 export type ArenaServiceOptions = {
   /**
@@ -21,6 +21,8 @@ export type ArenaServiceOptions = {
   readonly resolveCaller: (request: Request) => Promise<Caller | undefined>
   readonly db: () => Promise<ArenaDb>
   readonly pool: ModelPool
+  /** The model behind Medium. Defaults to `mediumModel` in `default-pool.ts`. */
+  readonly mediumModel?: ModelProfile
   /** Pays for contestant, comparison, metadata and catalog calls. Without it the routes answer 503. */
   readonly openRouterApiKey: string | undefined
   readonly fetch?: Fetch
@@ -84,11 +86,13 @@ export type ArenaService = {
 export function createArenaService(options: ArenaServiceOptions): ArenaService {
   const fetch = options.fetch ?? globalThis.fetch
   let validation: Promise<CatalogOutputs> | undefined
+  const mediumModel = options.mediumModel ?? defaultMediumModel
   const now = options.now ?? (() => new Date())
   const context: ArenaContext = {
     resolveCaller: options.resolveCaller,
     db: options.db,
     pool: options.pool,
+    mediumModel,
     openRouterApiKey: options.openRouterApiKey?.trim() || undefined,
     fetch,
     random: options.random ?? Math.random,
@@ -98,10 +102,12 @@ export function createArenaService(options: ArenaServiceOptions): ArenaService {
     validateModels:
       options.validateModels ??
       ((apiKey) =>
-        (validation ??= validateOpenRouter([...options.pool, mediumModel], apiKey, fetch).catch((error) => {
-          validation = undefined
-          throw error
-        }))),
+        (validation ??= validateOpenRouter([...options.pool, mediumModel, unnamedMediumModel], apiKey, fetch).catch(
+          (error) => {
+            validation = undefined
+            throw error
+          },
+        ))),
     networkUnavailable: options.networkUnavailable,
     metadataRateLimit:
       options.metadataRateLimit === null ? undefined : (options.metadataRateLimit ?? defaultMetadataRateLimit),

@@ -438,14 +438,14 @@ test.describe("Single-agent ratings through the daemon and Arena engine", () => 
         page.getByTestId("arena-single-agent-size-frontier").getByText("Frontier", { exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByText("GPT Luna 5.6 Xhigh · Unlimited use", { exact: true }),
+        page.getByText("DeepSeek V4.1 Flash 1214 · No rating needed", { exact: true }),
       ).toBeVisible();
       await capture(page, info, "01-medium-picker");
       await page.keyboard.press("Escape");
       await page.getByTestId("arena-single-agent-help").click();
       await expect(
         page.getByText(
-          "Medium uses GPT Luna 5.6 Xhigh and can be used unlimitedly without a rating.",
+          "Medium uses DeepSeek V4.1 Flash 1214 and needs no rating. It counts toward your weekly single-agent allowance, which grows as you review and vote on battles.",
           { exact: true },
         ),
       ).toBeVisible();

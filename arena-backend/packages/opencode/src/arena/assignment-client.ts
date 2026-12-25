@@ -4,6 +4,7 @@ import { REPLAY_PATH } from "@agent-duel/arena-service/stream-recovery"
 import { ArenaCredentialsError, arenaCredentials } from "./credentials"
 import { backend } from "./runtime"
 import {
+  NAMES_MEDIUM_HEADER,
   isAssignmentDecision,
   type AssignmentDecision,
   type BattleAssignmentDecision,
@@ -16,13 +17,16 @@ export type OpaqueAssignment = {
   readonly assignmentID: string
 }
 
+/** `model` is Medium's name, absent for a frontier draw and from a control plane that predates it. */
+export type SingleAssignment = OpaqueAssignment & { readonly model?: string }
+
 export type RevealedAssignment = {
   readonly assignmentID: string
   readonly model: string
   readonly metrics: readonly GenerationMetrics[]
 }
 
-async function request(input: Readonly<Record<string, unknown>>) {
+async function request(input: Readonly<Record<string, unknown>>, headers: Readonly<Record<string, string>> = {}) {
   const target = backend()
   if (!target) throw new ArenaCredentialsError()
   const response = await target.fetch(`${target.url}/api/arena/assignments`, {
@@ -30,6 +34,7 @@ async function request(input: Readonly<Record<string, unknown>>) {
     headers: {
       Accept: "application/json",
       "Content-Type": "application/json",
+      ...headers,
     },
     body: JSON.stringify(input),
   })
@@ -205,10 +210,17 @@ export async function checkBattleReply(scopeID: string, target: FollowUpTarget) 
   return (await request({ action: "check_follow_up", scopeID, target })).limit
 }
 
-export async function createSingleAssignment(scopeID: string, modelSize: SingleAgentModelSize = "medium") {
-  const { assignments: values } = await request({ action: "create", kind: "single", scopeID, modelSize })
+export async function createSingleAssignment(
+  scopeID: string,
+  modelSize: SingleAgentModelSize = "medium",
+): Promise<SingleAssignment> {
+  const { assignments: values } = await request(
+    { action: "create", kind: "single", scopeID, modelSize },
+    modelSize === "medium" ? { [NAMES_MEDIUM_HEADER]: "1" } : {},
+  )
   if (values.length !== 1) throw new Error("Arena single-agent assignment response must contain one contestant")
-  return opaque(values[0])
+  const { model } = values[0] as { readonly model?: unknown }
+  return { ...opaque(values[0]), ...(modelSize === "medium" && typeof model === "string" && model ? { model } : {}) }
 }
 
 type ResolvedAssignments<D extends AssignmentDecision> = {
