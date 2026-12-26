@@ -378,6 +378,8 @@ export const ArenaRunSchema = z
     services: z.array(ArenaServiceSchema).optional(),
     retention: z.enum(["none", "retained_until_next_send", "cleanup_failed"]).optional(),
     spendingEnded: z.literal(true).optional(),
+    // The background wait limit stopped its subagents and commands; its work can still be chosen.
+    backgroundStopped: z.literal(true).optional(),
     runState: z.enum(["pending", "complete", "stopped", "error", "interrupted"]),
     error: z.string().optional(),
     startedAt: z.string().optional(),

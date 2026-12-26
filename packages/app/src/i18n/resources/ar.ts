@@ -249,6 +249,7 @@ export const ar: TranslationResources = {
     runningTool: "تشغيل أداة",
     noRecentActivity: "لا نشاط حديث",
     finished: "منتهٍ",
+    timeLimitReached: "تم بلوغ الحد الزمني",
     compactionFailed: "فشل ضغط السياق",
     compacted: "ضُغط السياق",
     compactionInterrupted: "قوطع ضغط السياق",
@@ -573,6 +574,8 @@ export const ar: TranslationResources = {
     steeringBothQueued: "وُضع التوجيه في الانتظار لكلا المتسابقين.",
     steeringSideQueued: "وُضع التوجيه في الانتظار للمتسابق {{side}}.",
     stoppedEarly: "توقف عندما اخترت نتيجة الوكيل الآخر.",
+    backgroundStopped:
+      "بلغت الوكلاء الفرعية والأوامر الخلفية لهذا الوكيل حد 5 ساعات، لذلك تم إيقافها. تم الاحتفاظ بعمله حتى الآن.",
     unresolvedRemain: "لا تزال تعارضات دمج غير محلولة.",
     oneUnresolved: "ملف واحد به تعارضات دمج غير محلولة.",
     manyUnresolved: "{{total}} ملفات بها تعارضات دمج غير محلولة.",

@@ -153,6 +153,11 @@ export function arenaRunSleptMs(
   return sleptMs;
 }
 
+/** A side the background wait limit stopped has a result, but it did not finish by itself. */
+function completeRunLabel(run: Pick<ArenaRun, "backgroundStopped">): string {
+  return i18n.t(run.backgroundStopped ? "arena.timeLimitReached" : "arena.finished");
+}
+
 export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
   switch (run.runState) {
     case "pending":
@@ -180,7 +185,7 @@ export function arenaRunStatusLabel(run: ArenaRun, now: number): string {
         ? i18n.t("arena.noRecentActivity")
         : i18n.t("arena.workingStatus");
     case "complete":
-      return i18n.t("arena.finished");
+      return completeRunLabel(run);
     case "stopped":
       return i18n.t("arena.stopped");
     case "interrupted":

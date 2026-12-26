@@ -249,6 +249,7 @@ export const en = {
     runningTool: "Running a tool",
     noRecentActivity: "No recent activity",
     finished: "Finished",
+    timeLimitReached: "Time limit reached",
     compactionFailed: "Context compaction failed",
     compacted: "Context compacted",
     compactionInterrupted: "Context compaction interrupted",
@@ -583,6 +584,8 @@ export const en = {
     steeringBothQueued: "Steering queued for both contestants.",
     steeringSideQueued: "Steering queued for contestant {{side}}.",
     stoppedEarly: "Stopped when you picked the other agent's result.",
+    backgroundStopped:
+      "This agent's subagents and background commands reached the 5-hour limit, so they were stopped. Its work so far is kept.",
     unresolvedRemain: "Unresolved merge conflicts remain.",
     oneUnresolved: "1 file has unresolved merge conflicts.",
     manyUnresolved: "{{total}} files have unresolved merge conflicts.",

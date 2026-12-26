@@ -95,6 +95,7 @@ export type PublicRun = {
   }[]
   readonly retention?: RunDocument["retention"]
   readonly spendingEnded?: true
+  readonly backgroundStopped?: true
   readonly runState: RunDocument["runState"]
   readonly error?: string
   readonly startedAt?: Date
@@ -566,6 +567,7 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
           : {}),
         ...(run.retention ? { retention: run.retention } : {}),
         ...(run.spendingEnded ? { spendingEnded: true as const } : {}),
+        ...(run.backgroundStopped ? { backgroundStopped: true as const } : {}),
         runState: run.runState,
         error: runErrorMessage(run, revealed, byok),
         ...(run.startedAt ? { startedAt: run.startedAt } : {}),

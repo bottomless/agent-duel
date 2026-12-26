@@ -243,6 +243,7 @@ export const zhCN: TranslationResources = {
     runningTool: "正在运行工具",
     noRecentActivity: "近期无活动",
     finished: "已结束",
+    timeLimitReached: "已达到时间限制",
     compactionFailed: "上下文压缩失败",
     compacted: "上下文已压缩",
     compactionInterrupted: "上下文压缩已中断",
@@ -553,6 +554,8 @@ export const zhCN: TranslationResources = {
     steeringBothQueued: "双方参赛者的引导消息已排队。",
     steeringSideQueued: "参赛者 {{side}} 的引导消息已排队。",
     stoppedEarly: "你选择另一个智能体的结果时已停止。",
+    backgroundStopped:
+      "该智能体的子智能体和后台命令达到了 5 小时上限，因此已停止。此前完成的工作已保留。",
     unresolvedRemain: "仍有未解决的合并冲突。",
     oneUnresolved: "1 个文件存在未解决的合并冲突。",
     manyUnresolved: "{{total}} 个文件存在未解决的合并冲突。",

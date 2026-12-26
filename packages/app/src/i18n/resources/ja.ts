@@ -255,6 +255,7 @@ export const ja: TranslationResources = {
     runningTool: "ツール実行中",
     noRecentActivity: "最近のアクティビティなし",
     finished: "完了",
+    timeLimitReached: "制限時間に到達",
     compactionFailed: "コンテキスト圧縮に失敗",
     compacted: "コンテキスト圧縮済み",
     compactionInterrupted: "コンテキスト圧縮が中断",
@@ -587,6 +588,8 @@ export const ja: TranslationResources = {
     steeringBothQueued: "両参加エージェントへの誘導を待機中です。",
     steeringSideQueued: "参加エージェント{{side}}への誘導を待機中です。",
     stoppedEarly: "もう一方の結果を選択したため停止しました。",
+    backgroundStopped:
+      "このエージェントのサブエージェントとバックグラウンドコマンドは5時間の制限に達したため停止されました。それまでの作業は保持されています。",
     unresolvedRemain: "未解決のマージ競合が残っています。",
     oneUnresolved: "1ファイルに未解決のマージ競合があります。",
     manyUnresolved: "{{total}}ファイルに未解決のマージ競合があります。",

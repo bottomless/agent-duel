@@ -262,6 +262,7 @@ export const fr: TranslationResources = {
     runningTool: "Exécution d’un outil",
     noRecentActivity: "Aucune activité récente",
     finished: "Terminé",
+    timeLimitReached: "Limite de temps atteinte",
     compactionFailed: "Échec de la compression du contexte",
     compacted: "Contexte compressé",
     compactionInterrupted: "Compression du contexte interrompue",
@@ -606,6 +607,8 @@ export const fr: TranslationResources = {
     steeringBothQueued: "Guidage en attente pour les deux concurrents.",
     steeringSideQueued: "Guidage en attente pour le concurrent {{side}}.",
     stoppedEarly: "Arrêté lorsque vous avez choisi le résultat de l’autre agent.",
+    backgroundStopped:
+      "Les sous-agents et les commandes en arrière-plan de cet agent ont atteint la limite de 5 heures et ont donc été arrêtés. Son travail jusque-là est conservé.",
     unresolvedRemain: "Des conflits de fusion restent non résolus.",
     oneUnresolved: "1 fichier a des conflits de fusion non résolus.",
     manyUnresolved: "{{total}} fichiers ont des conflits de fusion non résolus.",

@@ -259,6 +259,7 @@ export const ptBR: TranslationResources = {
     runningTool: "Executando uma ferramenta",
     noRecentActivity: "Nenhuma atividade recente",
     finished: "Finalizado",
+    timeLimitReached: "Limite de tempo atingido",
     compactionFailed: "Falha na compactação do contexto",
     compacted: "Contexto compactado",
     compactionInterrupted: "Compactação do contexto interrompida",
@@ -596,6 +597,8 @@ export const ptBR: TranslationResources = {
     steeringBothQueued: "Orientação na fila para ambos os participantes.",
     steeringSideQueued: "Orientação na fila para o participante {{side}}.",
     stoppedEarly: "Parou quando você escolheu o resultado do outro agente.",
+    backgroundStopped:
+      "Os subagentes e os comandos em segundo plano deste agente atingiram o limite de 5 horas e foram interrompidos. O trabalho feito até então foi mantido.",
     unresolvedRemain: "Ainda há conflitos de mesclagem não resolvidos.",
     oneUnresolved: "1 arquivo tem conflitos de mesclagem não resolvidos.",
     manyUnresolved: "{{total}} arquivos têm conflitos de mesclagem não resolvidos.",

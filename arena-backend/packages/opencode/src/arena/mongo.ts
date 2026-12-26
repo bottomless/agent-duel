@@ -1071,6 +1071,7 @@ export class Store {
           suggestedTitle: "",
           // One target's allowance can end a run while the other still takes replies.
           spendingEnded: "",
+          backgroundStopped: "",
         },
       },
       { returnDocument: "after" },
