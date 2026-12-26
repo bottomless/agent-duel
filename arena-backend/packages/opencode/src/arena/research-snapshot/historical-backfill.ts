@@ -258,10 +258,9 @@ export class HistoricalWorklist {
             `INSERT OR IGNORE INTO arena_snapshot_backfill (partition, turn_id, account_id, destination, source_id,
             chat_id, turn_index, state, next_attempt, created_at, updated_at)
             SELECT ?1, t.id, ?2, ?3, ?4, json_extract(t.document, '$.chatID'), json_extract(t.document, '$.turnIndex'), 'pending', 0, ?5, ?5
-            FROM arena_documents t
-            WHERE t.collection = 'turns'
-            AND json_extract(t.document, '$.chatID') IN (
-              SELECT id FROM arena_documents WHERE collection = 'chats' AND json_extract(document, '$.userId') = ?2)`,
+            FROM arena_documents t JOIN arena_documents c ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+            WHERE t.collection = 'turns' AND json_extract(c.document, '$.userId') = ?2
+            AND COALESCE(json_extract(t.document, '$.accountId'), ?2) = ?2`,
           )
           .run(this.scope.partition, this.scope.accountID, this.scope.destination, this.scope.sourceID, now)
         this.database.query("INSERT INTO arena_metadata (key, value) VALUES (?, ?)").run(this.marker, String(now))
@@ -441,6 +440,7 @@ export class HistoricalWorklist {
         if (
           !chatID ||
           this.documents.row("chats", chatID)?.userId !== this.accountID ||
+          (this.documents.row("turns", turnID)?.accountId ?? this.accountID) !== this.accountID ||
           this.storedTurn(turnID) !== examined
         )
           return undefined
@@ -701,9 +701,7 @@ export class HistoricalBackfill {
     const chatID = text(turn.chatID)
     const chat = chatID ? worklist.documents.row("chats", chatID) : undefined
     if (!chatID || !chat) return worklist.remove(turnID)
-    // Ownership is the chat's recorded account and nothing else: history without an owner, or with
-    // another one, is never taken by whoever is signed in.
-    if (chat.userId !== worklist.accountID) return worklist.settle(turnID, { state: "ineligible", reason: "not_owned" })
+    if (chat.userId !== worklist.accountID || (turn.accountId ?? chat.userId) !== worklist.accountID) return worklist.settle(turnID, { state: "ineligible", reason: "not_owned" })
     const claims = jobs.claims(turnID)
     if (claims.some((claim) => claim.partition !== worklist.partition)) {
       return worklist.settle(turnID, { state: "ineligible", reason: "claimed_elsewhere" })
@@ -712,7 +710,7 @@ export class HistoricalBackfill {
     if (local.some((job) => ["cancelled", "cancelling", "expired"].includes(job.state) && job.kind === "base")) {
       return worklist.settle(turnID, { state: "ineligible", reason: "local_base_removed" })
     }
-    if (local.some((job) => ["pending", "staged", "uploading", "skipping", "cancelling"].includes(job.state))) {
+    if (local.some((job) => ["waiting_for_round_link", "preparing_round_diff", "pending", "staged", "uploading", "skipping", "cancelling"].includes(job.state))) {
       return worklist.settle(turnID, {
         state: "waiting",
         reason: "collection_in_progress",

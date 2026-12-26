@@ -125,7 +125,9 @@ session requires the network, as do OpenRouter requests and selected research up
 history and recovery remain local.
 
 The control plane checks both the signature and the live server-side session for every OpenRouter and
-research request. Signing out therefore revokes cloud access immediately. A disconnected daemon cannot
+research request. Signing out therefore revokes cloud access immediately, with one exception: a
+battle whose uploads are still queued keeps a battle key that sends only that battle's uploads, for
+up to 14 days ([arena.md](arena.md), "Battle keys"). A disconnected daemon cannot
 learn about revocation; its locally verifiable token remains valid until the app removes it or its
 30-day expiry is reached.
 

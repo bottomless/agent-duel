@@ -472,7 +472,7 @@ class LocalDatabase implements ArenaDb, ArenaClient {
     private readonly researchPartition?: string,
     researchSnapshots?: AdmissionScope,
   ) {
-    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition) : undefined
+    this.researchQueue = researchPartition ? new ResearchQueue(database, researchPartition, undefined, researchSnapshots) : undefined
     this.snapshotJobs =
       researchPartition && researchSnapshots?.partition === researchPartition
         ? new SnapshotJobs(database, researchSnapshots)
@@ -685,12 +685,14 @@ class LocalDatabase implements ArenaDb, ArenaClient {
         this.database.query("DELETE FROM arena_research_backfill_unavailable WHERE partition = ?").run(partition)
       })()
     const marker = `research.backfill.v1.${partition}`
-    const chats = "SELECT id FROM arena_documents WHERE collection = 'chats' AND json_extract(document, '$.userId') = ?"
-    const turns = `SELECT id FROM arena_documents WHERE collection = 'turns' AND json_extract(document, '$.chatID') IN (${chats})`
+    const turns = `SELECT t.id FROM arena_documents t JOIN arena_documents c
+      ON c.collection = 'chats' AND c.id = json_extract(t.document, '$.chatID')
+      WHERE t.collection = 'turns' AND json_extract(c.document, '$.userId') = ?
+      AND (json_extract(t.document, '$.accountId') IS NULL OR json_extract(t.document, '$.accountId') = json_extract(c.document, '$.userId'))`
     const runs = `SELECT id FROM arena_documents WHERE collection = 'runs' AND json_extract(document, '$.turnID') IN (${turns})`
     const scopes = new Map([
       ["chats", "json_extract(document, '$.userId') = ?"],
-      ["turns", `json_extract(document, '$.chatID') IN (${chats})`],
+      ["turns", `id IN (${turns})`],
       ["runs", `json_extract(document, '$.turnID') IN (${turns})`],
       [
         "artifacts",
@@ -912,8 +914,9 @@ class LocalCollection<T extends ArenaRecord> implements ArenaCollection<T> {
       const rows = this.owner.rows(this.name, filter, one ? { limit: 1 } : undefined)
       for (const row of rows) {
         if (one && deletedCount) break
-        this.owner.remove(this.name, row._id)
+        // Route the deletion while the row still identifies its battle. Both writes commit together.
         this.owner.mutation(this.name, row._id, null)
+        this.owner.remove(this.name, row._id)
         deletedCount += 1
       }
       // The file can be shared, so it stays; the next start reclaims it if nothing names it.
@@ -975,6 +978,7 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     readonly researchQueue: ResearchQueue | undefined
     readonly historicalWorklist: HistoricalWorklist | undefined
     readonly snapshotJobs: SnapshotJobs | undefined
+    readonly database: Database
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) => Promise<boolean>
   }
 > {
@@ -1018,6 +1022,8 @@ export async function connectLocalStore(input: LocalStoreConfiguration): Promise
     researchQueue: local.researchQueue,
     snapshotJobs: local.snapshotJobs,
     historicalWorklist: local.historicalWorklist,
+    /** For the work of other partitions, which battle keys send while this one is signed in. */
+    database,
     backfillResearch: (accountID: string, signal: AbortSignal, options?: ResearchBackfillOptions) =>
       local.backfillResearch(accountID, signal, options),
   })

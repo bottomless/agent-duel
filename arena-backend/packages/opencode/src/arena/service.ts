@@ -8467,8 +8467,10 @@ export const layer: Layer.Layer<
         b: assignment(pair.b),
       }
       const now = new Date()
+      const session = arenaCredentials()
       const turn: TurnDocument = {
         _id: turnID,
+        ...(session?.mode === "hosted" ? { accountId: session.researchAccountID } : {}),
         chatID: chat._id,
         build,
         ...(admittedParticipantID ? { participantID: admittedParticipantID } : {}),

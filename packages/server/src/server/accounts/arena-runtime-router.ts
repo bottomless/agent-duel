@@ -1,3 +1,4 @@
+import { SnapshotStorageTransfers } from "./snapshot-storage-transfer.js";
 import { once } from "node:events";
 import express from "express";
 import type { Logger } from "pino";
@@ -177,6 +178,42 @@ function forwardedHeaders(
   return headers;
 }
 
+// A request the engine signed with a battle key goes to the control plane without the account
+// session, so a battle's uploads finish after its account signs out or another account signs in.
+// The control plane checks the signature. Twin of `research-snapshots/battle-key.ts` in the cloud.
+const battleRequestHeaders = ["x-research-battle", "x-research-battle-signature"];
+
+function battleSigned(req: express.Request): boolean {
+  return (
+    (req.path === "/api/research" || req.path === "/api/research/snapshots") &&
+    Boolean(req.header(battleRequestHeaders[0]!))
+  );
+}
+
+function forwardBattleRequest(
+  execute: Fetch,
+  req: express.Request,
+  controlPlaneUrl: string,
+  signal: AbortSignal,
+  appVersion: string,
+): Promise<Response> {
+  const headers: Record<string, string> = {
+    Accept: "application/json",
+    "Content-Type": "application/json",
+    ...clientHeaders(appVersion),
+  };
+  for (const name of battleRequestHeaders) {
+    const value = req.header(name);
+    if (value) headers[name] = value;
+  }
+  return execute(`${controlPlaneUrl}${req.path}`, {
+    signal,
+    method: "POST",
+    headers,
+    body: Uint8Array.from(req.body as Buffer).buffer,
+  });
+}
+
 // The engine waits on a contestant request with this body until the session is replaced, instead
 // of failing the run. Twin of `arena-backend/packages/arena-service/src/request-error.ts`
 // (`sessionRejectedType`), which the daemon cannot import.
@@ -270,6 +307,114 @@ async function forward(
   return null;
 }
 
+const preparationCodes = new Set([
+  "base_not_ready",
+  "base_skipped",
+  "battle_budget_exceeded",
+  "battle_not_ready",
+  "capture_busy",
+  "capture_conflict",
+  "capture_deleted",
+  "capture_skipped",
+  "collection_disabled",
+  "completing",
+  "dependency_unavailable",
+  "invalid",
+  "invalid_checksum",
+  "inventory_not_ready",
+  "not_found",
+  "not_uploading",
+  "parts_mismatch",
+  "stale_epoch",
+  "stored_bytes_mismatch",
+  "superseded",
+  "too_large",
+  "unauthorized",
+  "unavailable",
+  "unverifiable_object",
+  "upload_expired",
+  "verification_failed",
+]);
+
+class StoragePreparationError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+  ) {
+    super("Cloud refused transfer preparation");
+  }
+}
+
+async function dispatchStorage(
+  logger: Pick<Logger, "warn">,
+  transfers: SnapshotStorageTransfers,
+  execute: Fetch,
+  appVersion: string,
+  req: express.Request,
+  res: express.Response,
+  token: string,
+  credentials: RuntimeCredentials,
+) {
+  try {
+    const parts = await transfers.send(
+      token,
+      JSON.parse(req.body.toString()),
+      credentials.controlPlaneUrl,
+      async (body) => {
+        const owner = resolveArenaRuntimeCredentials(token);
+        if (!owner || isArenaSessionRejected()) throw new Error("Upload owner signed out");
+        const response = await execute(owner.controlPlaneUrl + "/api/research/snapshots", {
+          method: "POST",
+          redirect: "error",
+          body: JSON.stringify(body),
+          headers: {
+            ...forwardedHeaders(req, owner.token, appVersion),
+            ...(body.action === "finishWhenStored" ? { "X-Research-Upload-Plan": "1" } : {}),
+          },
+          signal: AbortSignal.timeout(120_000),
+        });
+        if (!response.ok) {
+          const payload = await response.json().catch(() => null);
+          const code =
+            typeof payload?.code === "string" && preparationCodes.has(payload.code)
+              ? payload.code
+              : "storage_transfer_failed";
+          logger.warn(
+            { status: response.status, code },
+            "Cloud refused snapshot transfer preparation",
+          );
+          throw new StoragePreparationError(response.status, code);
+        }
+        return response.json();
+      },
+      // A session the control plane refused keeps its token, but the engine can no longer send.
+      () => Boolean(resolveArenaRuntimeCredentials(token)) && !isArenaSessionRejected(),
+    );
+    if (!res.destroyed) res.json(parts);
+  } catch (error) {
+    if (!res.destroyed)
+      res.status(error instanceof StoragePreparationError ? error.status : 502).json({
+        error: "Storage transfer did not finish",
+        code: error instanceof StoragePreparationError ? error.code : "storage_transfer_failed",
+      });
+  }
+}
+
+async function observeSnapshot(
+  transfers: SnapshotStorageTransfers | undefined,
+  req: express.Request,
+  token: string,
+  response: Response,
+) {
+  if (transfers && req.path === "/api/research/snapshots" && response.ok)
+    return transfers.observeBegin(
+      token,
+      JSON.parse(req.body.toString()),
+      response,
+      battleSigned(req),
+    );
+}
+
 function logProxyFailure(
   logger: Pick<Logger, "warn">,
   req: express.Request,
@@ -300,9 +445,28 @@ export function createArenaRuntimeRouter(options: {
   readonly logger: Pick<Logger, "warn">;
   readonly appVersion: string;
   readonly fetchImpl?: Fetch;
+  readonly snapshotDirectory?: string;
+  readonly snapshotStorageEndpoint?: string;
 }): express.Router {
   const router = express.Router();
   const execute = options.fetchImpl ?? fetch;
+  const transfers =
+    options.snapshotDirectory &&
+    new SnapshotStorageTransfers(
+      options.snapshotDirectory,
+      execute,
+      options.snapshotStorageEndpoint,
+      (captureID) =>
+        options.logger.warn(
+          { captureID },
+          "Interrupted research upload needs its original account to retry",
+        ),
+    );
+  // Finish uploads a previous daemon committed, also with another account or none signed in.
+  if (transfers)
+    void transfers
+      .resumeStored()
+      .catch(() => options.logger.warn("Could not read interrupted research uploads"));
 
   router.use(
     express.raw({
@@ -310,7 +474,7 @@ export function createArenaRuntimeRouter(options: {
       limit: Number.POSITIVE_INFINITY,
     }),
   );
-  async function handleRequest(req: express.Request, res: express.Response): Promise<void> {
+  function authorizeRequest(req: express.Request, res: express.Response) {
     const authorization = req.header("authorization") ?? "";
     const token = authorization.startsWith("Bearer ") ? authorization.slice(7).trim() : "";
     const credentials = token ? resolveArenaRuntimeCredentials(token) : null;
@@ -318,7 +482,8 @@ export function createArenaRuntimeRouter(options: {
       res.status(401).json({ error: "Invalid Arena runtime credential" });
       return;
     }
-    if (!allowedRoutes.has(req.path)) {
+    const storageDispatch = req.path === "/snapshot-storage-transfer" ? transfers : undefined;
+    if (!storageDispatch && !allowedRoutes.has(req.path)) {
       res.status(404).json({ error: "Arena runtime route is not available" });
       return;
     }
@@ -330,11 +495,28 @@ export function createArenaRuntimeRouter(options: {
       return;
     }
 
-    if (isArenaSessionRejected()) {
+    if (isArenaSessionRejected() && !battleSigned(req)) {
       refuseRejectedSession(res, req.path);
       return;
     }
 
+    return { token, credentials, storageDispatch };
+  }
+  async function handleRequest(req: express.Request, res: express.Response): Promise<void> {
+    const session = authorizeRequest(req, res);
+    if (!session) return;
+    const { token, credentials, storageDispatch } = session;
+    if (storageDispatch)
+      return dispatchStorage(
+        options.logger,
+        storageDispatch,
+        execute,
+        options.appVersion,
+        req,
+        res,
+        token,
+        credentials,
+      );
     // A contestant stream the runtime abandons would otherwise run, and bill, until the control
     // plane's own deadline.
     const startedAt = Date.now();
@@ -343,17 +525,33 @@ export function createArenaRuntimeRouter(options: {
       if (!res.writableFinished) disconnected.abort();
     });
     try {
-      const upstream = await forward(
-        execute,
-        options.logger,
-        req,
-        res,
-        token,
-        credentials,
-        disconnected.signal,
-        options.appVersion,
-      );
+      const signedByBattle = battleSigned(req);
+      const upstream = signedByBattle
+        ? await forwardBattleRequest(
+            execute,
+            req,
+            credentials.controlPlaneUrl,
+            disconnected.signal,
+            options.appVersion,
+          )
+        : await forward(
+            execute,
+            options.logger,
+            req,
+            res,
+            token,
+            credentials,
+            disconnected.signal,
+            options.appVersion,
+          );
       if (!upstream) return;
+      if ((await observeSnapshot(transfers || undefined, req, token, upstream)) === "busy") {
+        await upstream.body?.cancel();
+        res
+          .status(503)
+          .json({ code: "transfer_in_progress", error: "The desktop is finishing this upload" });
+        return;
+      }
       res.status(upstream.status);
       // x-arena-heartbeat-ms tells the engine the stream carries heartbeats it can time out on.
       // x-arena-keep-alive tells it the control plane took a ping; without it the engine stops pinging.
