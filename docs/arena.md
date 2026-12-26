@@ -280,9 +280,10 @@ can create or claim a Git-backed chat, so it must preserve the ownership contrac
 [data-model.md](data-model.md) without an extra transcript read. Recheck canonical checkout availability when an existing
 chat opens a stream. While blocked, the stream’s discovery pass checks for a filesystem
 repair and publishes recovery without rereading transcripts.
-An ordinary chat in a folder without Git has no battle to watch. Leave it without a battle
-disconnect callout; starting a battle prepares its repository and opens a new watch. An existing
-battle still reports stream failures when its repository becomes unavailable.
+An older chat in a folder without Git ends its watch quietly. Sending a prompt prepares its
+repository and reopens the watch. If the watch finds a saved Frontier rating, show it and keep
+the new prompt in the composer until the user rates the earlier answer. An existing battle still
+reports stream failures when its repository becomes unavailable.
 
 Begin with a redacted snapshot, reconciled with the watched turn's events received during the
 read and unfinished token text held in memory. The engine has one live feed for every battle:
@@ -886,7 +887,7 @@ than with `merge-tree --merge-base`, which needs 2.40. Raise that floor before u
 option.
 A battle needs a `HEAD` to freeze and cut contestant worktrees from, even before any files exist.
 New directory creates the repository with an empty first commit before registering the project. For
-an existing folder with no Git or no commit, a battle send asks first ("Agent Duel needs a commit")
+an existing folder with no Git or no commit, either Battle setting asks on send ("Agent Duel needs a commit")
 and then adds the same empty commit; the folder's files and staged changes stay uncommitted, and
 contestants still see them through the frozen base. The commit uses the user's `user.name` and
 `user.email` when both are set, else `Agent Duel <agent-duel@localhost>`; a new repository takes

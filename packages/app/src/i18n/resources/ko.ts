@@ -2130,11 +2130,11 @@ export const ko: TranslationResources = {
   battleRepository: {
     title: "Agent Duel에는 커밋이 필요합니다",
     notGitMessage:
-      "각 에이전트는 이 폴더의 자체 사본에서 작업하며, 사본을 만들려면 Git 커밋이 필요합니다. Agent Duel이 여기에 Git 저장소(.git 폴더)와 빈 커밋 하나를 추가합니다. 파일은 그대로 유지되며 커밋되지 않습니다.",
+      "Agent Duel이 여기에 Git 저장소(.git 폴더)와 빈 커밋 하나를 추가합니다. 파일은 그대로 유지되며 커밋되지 않습니다.",
     noCommitMessage:
-      "각 에이전트는 이 폴더의 자체 사본에서 작업하며, 사본을 만들려면 Git 커밋이 필요합니다. 이 저장소에는 아직 커밋이 없으므로 Agent Duel이 빈 커밋 하나를 추가합니다. 파일은 그대로 유지되며 커밋되지 않습니다.",
+      "이 저장소에는 아직 커밋이 없으므로 Agent Duel이 빈 커밋 하나를 추가합니다. 파일은 그대로 유지되며 커밋되지 않습니다.",
     confirm: "커밋 만들기",
-    declined: "배틀에는 Git 커밋이 필요합니다.",
+    declined: "Agent Duel에는 Git 커밋이 필요합니다.",
     failed: "첫 커밋을 만들 수 없습니다: {{error}}",
     inspectFailed: "폴더의 Git 상태를 확인할 수 없습니다: {{error}}",
     untrustedTitle: "Git이 이 저장소를 신뢰하지 않습니다",

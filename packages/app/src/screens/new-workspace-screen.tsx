@@ -146,7 +146,7 @@ import {
   getArenaPreferences,
   useArenaPreferences,
 } from "@/arena/preferences";
-import { type BattleRepositoryClient, ensureBattleRepository } from "@/arena/battle-repository";
+import { type ChatRepositoryClient, ensureChatRepository } from "@/arena/chat-repository";
 
 function useIsNewWorkspaceDraftHandoffActive(input: {
   draftId: string | undefined;
@@ -605,7 +605,7 @@ interface CreateChatAgentInput {
     withInitialAgent: boolean;
   }) => Promise<CreatedWorkspace>;
   serverId: string;
-  client: BattleRepositoryClient | null;
+  client: ChatRepositoryClient | null;
   draftKey: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
   draftId?: string;
@@ -689,9 +689,9 @@ async function createWorkspaceChatAgent(input: CreateChatAgentInput): Promise<vo
     format: attachmentSubmitFormat,
   });
   const workspaceNamingAttachments = getWorkspaceNamingAttachments(reviewAttachments);
-  if (arenaPreferences.battleMode && input.client) {
-    // Before the workspace exists, so a folder that cannot battle leaves no empty chat behind.
-    await ensureBattleRepository({ client: input.client, cwd });
+  if (input.client) {
+    // Keep the prompt here if repository setup fails or the user cancels.
+    await ensureChatRepository({ client: input.client, cwd });
   }
   const ensuredWorkspace = await ensureWorkspace({
     cwd,

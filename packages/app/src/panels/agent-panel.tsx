@@ -8,6 +8,7 @@ import {
 } from "@/arena/single-agent";
 import { useAccountRefusalCheck } from "@/accounts/session-rejected";
 import { AgentPluginsBanner } from "@/agent-plugins/project-plugins";
+import { prepareSingleAgentChat } from "@/arena/chat-repository";
 import {
   SingleAgentRatingDialog,
   SingleAgentComposerTooltip,
@@ -2956,6 +2957,15 @@ function ActiveAgentComposer({
   );
 
   const { t } = useTranslation();
+  const { client: arenaClient, subscription: arenaSubscription } = arenaSession;
+  const prepareSingleAgentSend = useCallback(async () => {
+    if (arenaSnapshotLoaded || !arenaClient || !arenaSubscription) return;
+    await prepareSingleAgentChat({
+      client: arenaClient,
+      cwd,
+      refresh: arenaSubscription.refresh,
+    });
+  }, [arenaClient, arenaSnapshotLoaded, arenaSubscription, cwd]);
   const { battleIsActive, canQueueNextTurn, replyableBattleTurn, replyActions } = useMemo(
     () => deriveArenaReplyState(arenaSession.data, t),
     [arenaSession.data, t],
@@ -3207,6 +3217,7 @@ function ActiveAgentComposer({
           autoFocus
           autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
           onSubmitMessage={composerPresentation.onSubmitMessage}
+          beforeSendAgentMessage={prepareSingleAgentSend}
           queueWhileBusy={canQueueNextTurn}
           arenaFollowUp={arenaComposerQueueState.arenaFollowUp}
           submitButtonAccessibilityLabel={composerPresentation.submitButtonAccessibilityLabel}

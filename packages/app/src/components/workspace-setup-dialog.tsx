@@ -52,7 +52,7 @@ import { copyArenaPreferences, useArenaPreferences } from "@/arena/preferences";
 import { markArenaBattleHandoff } from "@/arena/battle-handoff";
 import { noticeAccountSessionRejection } from "@/accounts/session-rejected";
 import { arenaSessionQueryKey } from "@/arena/use-arena-session";
-import { ensureBattleRepository } from "@/arena/battle-repository";
+import { ensureChatRepository } from "@/arena/chat-repository";
 import { arenaByokKey } from "@/byok/key";
 
 function toProjectIconDataUri(icon: { mimeType: string; data: string } | null): string | null {
@@ -328,14 +328,14 @@ export function WorkspaceSetupDialog() {
       try {
         setPendingAction("chat");
         setErrorMessage(null);
-        if (arenaPreferences.battleMode) {
-          await arenaByokKey.ensure(withConnectedClient());
-          await ensureBattleRepository({ client: withConnectedClient(), cwd });
-        }
-
         if (!composerState) {
           throw new Error(t("workspaceSetup.errors.composerStateRequired"));
         }
+        const connectedClient = withConnectedClient();
+        if (arenaPreferences.battleMode) {
+          await arenaByokKey.ensure(connectedClient);
+        }
+        await ensureChatRepository({ client: connectedClient, cwd });
         const wirePayload = splitComposerAttachmentsForSubmit(attachments, {
           format: resolveComposerAttachmentSubmitFormat({
             supportsForgeAttachments: supportsForgeSearch,
@@ -368,7 +368,6 @@ export function WorkspaceSetupDialog() {
         const agent = createdAgent;
         copyArenaPreferences(arenaPreferenceKey, arenaAgentPreferenceKey(serverId, agent.id));
         if (arenaPreferences.battleMode) {
-          const connectedClient = withConnectedClient();
           const snapshot = await connectedClient.arenaResolve(agent.id);
           const started = await startArenaTurn(connectedClient, agent.id, snapshot.chat.id, text, {
             ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),

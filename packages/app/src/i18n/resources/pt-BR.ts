@@ -2165,11 +2165,11 @@ export const ptBR: TranslationResources = {
   battleRepository: {
     title: "O Agent Duel precisa de um commit",
     notGitMessage:
-      "Cada agente trabalha na própria cópia desta pasta, e o Git precisa de um commit para criar essas cópias. O Agent Duel vai adicionar aqui um repositório Git (uma pasta .git) com um commit vazio. Seus arquivos ficam como estão e não entram em nenhum commit.",
+      "O Agent Duel vai adicionar aqui um repositório Git (uma pasta .git) com um commit vazio. Seus arquivos ficam como estão e não entram em nenhum commit.",
     noCommitMessage:
-      "Cada agente trabalha na própria cópia desta pasta, e o Git precisa de um commit para criar essas cópias. Este repositório ainda não tem commits, então o Agent Duel vai adicionar um commit vazio. Seus arquivos ficam como estão e não entram em nenhum commit.",
+      "Este repositório ainda não tem commits, então o Agent Duel vai adicionar um commit vazio. Seus arquivos ficam como estão e não entram em nenhum commit.",
     confirm: "Criar commit",
-    declined: "Uma batalha precisa de um commit do Git.",
+    declined: "O Agent Duel precisa de um commit do Git.",
     failed: "Não foi possível criar o primeiro commit: {{error}}",
     inspectFailed: "Não foi possível verificar o estado do Git da pasta: {{error}}",
     untrustedTitle: "O Git não confia neste repositório",

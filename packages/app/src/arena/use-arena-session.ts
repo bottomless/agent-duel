@@ -28,7 +28,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import { arenaByokKey } from "@/byok/key";
 import { activeTrunkConflicts, arenaParkedPromotion } from "./conflict-guard";
-import { ensureBattleRepository } from "./battle-repository";
+import { ensureChatRepository } from "./chat-repository";
 import type { ComposerAttachment } from "@/attachments/types";
 import { isArenaSessionCommand } from "./session-command";
 import { resolveAndStartArenaTurn } from "./start";
@@ -201,8 +201,8 @@ export function useArenaStartMutation(serverId: string, agentId: string) {
     }) => {
       if (!client) throw new Error(t("arena.connectionUnavailable"));
       await arenaByokKey.ensure(client);
-      // A chat that began as a single agent can sit in a folder with no commit yet.
-      if (cwd) await ensureBattleRepository({ client, cwd });
+      // An older chat may still be in a folder without a commit.
+      if (cwd) await ensureChatRepository({ client, cwd });
       return resolveAndStartArenaTurn({
         client,
         agentId,

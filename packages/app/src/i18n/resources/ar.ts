@@ -2112,11 +2112,11 @@ export const ar: TranslationResources = {
   battleRepository: {
     title: "يحتاج Agent Duel إلى commit",
     notGitMessage:
-      "يعمل كل وكيل في نسخته الخاصة من هذا المجلد، ويحتاج Git إلى commit لإنشاء هذه النسخ. سيضيف Agent Duel هنا مستودع Git (مجلد .git) مع commit واحد فارغ. تبقى ملفاتك كما هي ولا تُضاف إلى أي commit.",
+      "سيضيف Agent Duel هنا مستودع Git (مجلد .git) مع commit واحد فارغ. تبقى ملفاتك كما هي ولا تُضاف إلى أي commit.",
     noCommitMessage:
-      "يعمل كل وكيل في نسخته الخاصة من هذا المجلد، ويحتاج Git إلى commit لإنشاء هذه النسخ. لا يحتوي هذا المستودع على أي commit بعد، لذا سيضيف Agent Duel commit واحدًا فارغًا. تبقى ملفاتك كما هي ولا تُضاف إلى أي commit.",
+      "لا يحتوي هذا المستودع على أي commit بعد، لذا سيضيف Agent Duel commit واحدًا فارغًا. تبقى ملفاتك كما هي ولا تُضاف إلى أي commit.",
     confirm: "إنشاء commit",
-    declined: "تحتاج المعركة إلى commit في Git.",
+    declined: "يحتاج Agent Duel إلى commit في Git.",
     failed: "تعذّر إنشاء الـ commit الأول: {{error}}",
     inspectFailed: "تعذّر التحقق من حالة Git للمجلد: {{error}}",
     untrustedTitle: "لا يثق Git بهذا المستودع",

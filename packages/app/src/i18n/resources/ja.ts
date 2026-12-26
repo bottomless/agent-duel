@@ -2148,11 +2148,11 @@ export const ja: TranslationResources = {
   battleRepository: {
     title: "Agent Duel にはコミットが必要です",
     notGitMessage:
-      "各エージェントはこのフォルダーの専用コピーで作業します。コピーを作るには Git のコミットが必要です。Agent Duel はここに Git リポジトリ（.git フォルダー）と空のコミットを 1 つ追加します。ファイルはそのまま残り、コミットされません。",
+      "Agent Duel はここに Git リポジトリ（.git フォルダー）と空のコミットを 1 つ追加します。ファイルはそのまま残り、コミットされません。",
     noCommitMessage:
-      "各エージェントはこのフォルダーの専用コピーで作業します。コピーを作るには Git のコミットが必要です。このリポジトリにはまだコミットがないため、Agent Duel は空のコミットを 1 つ追加します。ファイルはそのまま残り、コミットされません。",
+      "このリポジトリにはまだコミットがないため、Agent Duel は空のコミットを 1 つ追加します。ファイルはそのまま残り、コミットされません。",
     confirm: "コミットを作成",
-    declined: "バトルには Git コミットが必要です。",
+    declined: "Agent Duel には Git コミットが必要です。",
     failed: "最初のコミットを作成できませんでした: {{error}}",
     inspectFailed: "フォルダーの Git の状態を確認できませんでした: {{error}}",
     untrustedTitle: "Git はこのリポジトリを信頼していません",

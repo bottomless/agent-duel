@@ -2077,11 +2077,11 @@ export const zhCN: TranslationResources = {
   battleRepository: {
     title: "Agent Duel 需要一个提交",
     notGitMessage:
-      "每个智能体都在此文件夹的独立副本中工作，而 Git 需要一个提交才能创建这些副本。Agent Duel 会在这里添加一个 Git 仓库（.git 文件夹）和一个空提交。你的文件保持原样，不会被提交。",
+      "Agent Duel 会在这里添加一个 Git 仓库（.git 文件夹）和一个空提交。你的文件保持原样，不会被提交。",
     noCommitMessage:
-      "每个智能体都在此文件夹的独立副本中工作，而 Git 需要一个提交才能创建这些副本。此仓库还没有提交，因此 Agent Duel 会添加一个空提交。你的文件保持原样，不会被提交。",
+      "此仓库还没有提交，因此 Agent Duel 会添加一个空提交。你的文件保持原样，不会被提交。",
     confirm: "创建提交",
-    declined: "对战需要一个 Git 提交。",
+    declined: "Agent Duel 需要一个 Git 提交。",
     failed: "无法创建初始提交：{{error}}",
     inspectFailed: "无法检查文件夹的 Git 状态：{{error}}",
     untrustedTitle: "Git 不信任此仓库",
