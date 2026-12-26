@@ -589,9 +589,9 @@ const BattlePane = memo(function BattlePane({
   const queuedSteers = useMemo(
     () =>
       dispatched ? (
-        <ArenaQueuedSteers run={dispatched} serverId={serverId} agentId={agentId} />
+        <ArenaQueuedSteers run={dispatched} serverId={serverId} agentId={agentId} turnId={turnId} />
       ) : null,
-    [dispatched, serverId, agentId],
+    [dispatched, serverId, agentId, turnId],
   );
   const worktree = dispatched?.worktree;
   const workingIn = useMemo(

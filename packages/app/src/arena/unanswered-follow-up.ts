@@ -1,6 +1,11 @@
-import type { ArenaHistoryItem } from "@getpaseo/protocol/arena/rpc-schemas";
+import type {
+  ArenaHistoryItem,
+  ArenaReplyTarget,
+  ArenaSnapshot,
+} from "@getpaseo/protocol/arena/rpc-schemas";
 import type { UserComposerAttachment } from "@/attachments/types";
 import { useDraftStore } from "@/stores/draft-store";
+import { arenaReplyReaches } from "./reply-sent";
 
 type ReplyTurn = Pick<ArenaHistoryItem, "id" | "index" | "state" | "unansweredReplies">;
 const chatPrefix = (draftKey: string) => `battle-reply:${JSON.stringify(draftKey)}:`;
@@ -20,6 +25,37 @@ export function rememberReplyAttachments(
   return () => {
     if (attachments.length) store.clearDraftInput({ draftKey: key });
   };
+}
+
+/**
+ * The same chips under each steer the reply left queued, named by its message ID, so Edit can put
+ * them back. A steer joins the end of its side's queue; one already queued before the send, or a
+ * steer delivered at once, gets none.
+ */
+export function rememberQueuedSteerAttachments(
+  draftKey: string,
+  turn: Pick<ReplyTurn, "id" | "index">,
+  before: Pick<ArenaSnapshot, "runs"> | undefined,
+  after: Pick<ArenaSnapshot, "runs">,
+  target: ArenaReplyTarget,
+  attachments: UserComposerAttachment[],
+) {
+  const known = new Set(before?.runs.flatMap((run) => run.queuedMessageIDs ?? []));
+  for (const run of after.runs) {
+    const steer = run.queuedMessageIDs?.at(-1);
+    if (!steer || known.has(steer) || !arenaReplyReaches(target, run.side)) continue;
+    rememberReplyAttachments(draftKey, turn, steer, attachments);
+  }
+}
+
+/** The chips this device sent a queued steer with, and the receipt holding them. */
+export function queuedSteerAttachments(draftKey: string, messageID: string) {
+  const store = useDraftStore.getState();
+  const key = Object.keys(store.drafts).find(
+    (candidate) =>
+      candidate.startsWith(chatPrefix(draftKey)) && candidate.endsWith(`:${messageID}`),
+  );
+  return { key, attachments: key ? (store.getDraftInput(key)?.attachments ?? []) : [] };
 }
 
 export function recoverBattleReplyDrafts(
