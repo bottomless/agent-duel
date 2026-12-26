@@ -1012,6 +1012,8 @@ export const ja: TranslationResources = {
       insertAndSend: "文字起こしを挿入して送信",
       failed: "音声入力に失敗しました: {{error}}",
       failedRetry: "音声入力に失敗しました。再試行をタップしてください。",
+      listening: "聞き取り中…",
+      processing: "文字起こし中…",
     },
     question: {
       responseFailed: "回答を送信できませんでした。もう一度お試しください。",
