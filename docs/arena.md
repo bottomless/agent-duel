@@ -1543,7 +1543,9 @@ reply takes the same attachments as a chat message, and both contestants get ide
   the `arenaAttachment` metadata key, the one text metadata `ArenaPrivacy` keeps, so the history
   shows a chip instead of gluing that text onto the prompt. OpenCode stores a message as one text,
   so the `arenaAttachments` message metadata holds where each attachment lies in it. The engine and
-  the daemon each write and read that shape, so change both together. A history page names each image
+  the daemon each write and read that shape, so change both together. A rewind gives an uploaded file
+  back from the path, type and size in its text (`withUpload`), so change that text and its reader
+  together. A history page names each image
   (`imageRefs`) instead of carrying it, and the app fetches one when it shows it
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.

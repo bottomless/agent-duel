@@ -26,9 +26,20 @@ describe("OpenCode message attachments", () => {
       text: "Read it",
       labeledAttachments: [
         { label: "Earlier chat", kind: "text" },
-        { label: "notes.txt", kind: "file" },
+        {
+          label: "notes.txt",
+          kind: "file",
+          // Read from the text, so a message stored before this was shown gives its file back too.
+          upload: {
+            id: upload.id,
+            path: upload.path,
+            mimeType: upload.mimeType,
+            size: upload.size,
+          },
+        },
       ],
     });
+    expect(JSON.stringify(input.attachments)).not.toContain(upload.path);
   });
 
   test("follows the text when a skill command is cut from its front", () => {
@@ -46,14 +57,30 @@ describe("OpenCode message attachments", () => {
 
   // Written by the Arena engine (arena-backend's session-runtime/message-attachments.ts).
   test("reads the shape the Arena engine writes for a battle message", () => {
+    const note =
+      "Uploaded file: a.txt\nPath: /uploads/upload_2/a.txt\nMIME: text/plain\nSize: 3 bytes";
     expect(
-      readMessage("Fix it\n\nUploaded file: a.txt", {
+      readMessage(`Fix it\n\n${note}`, {
         arenaAttachments: {
           words: { start: 0, end: 6 },
-          items: [{ start: 8, end: 28, tag: { label: "a.txt", kind: "file" } }],
+          items: [{ start: 8, end: 8 + note.length, tag: { label: "a.txt", kind: "file" } }],
         },
       }),
-    ).toEqual({ text: "Fix it", labeledAttachments: [{ label: "a.txt", kind: "file" }] });
+    ).toEqual({
+      text: "Fix it",
+      labeledAttachments: [
+        {
+          label: "a.txt",
+          kind: "file",
+          upload: {
+            id: "upload_2",
+            path: "/uploads/upload_2/a.txt",
+            mimeType: "text/plain",
+            size: 3,
+          },
+        },
+      ],
+    });
   });
 
   test("leaves out the instructions a command sent after the user's words", () => {

@@ -115,6 +115,16 @@ describe("attachment service", () => {
     ]);
   });
 
+  it("does not take a stored image whose file is gone", async () => {
+    const store = createRecordingStore();
+    store.encodeBase64 = async () => {
+      throw new Error("no such file");
+    };
+    __setAttachmentStoreForTests(store);
+
+    await expect(storeAttachmentLocally(createAttachment())).rejects.toThrow("no such file");
+  });
+
   it("keeps provider send output byte-compatible", async () => {
     const store = createRecordingStore();
     __setAttachmentStoreForTests(store);

@@ -12488,7 +12488,18 @@ test("authoritative timeline keeps a submitted prompt's images and attachments",
       type: "user_message",
       text: "What color is this?",
       images: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
-      labeledAttachments: [{ label: "notes.txt", kind: "file" }],
+      labeledAttachments: [
+        {
+          label: "notes.txt",
+          kind: "file",
+          upload: {
+            id: "upload_1",
+            path: "/uploads/upload_1/notes.txt",
+            mimeType: "text/plain",
+            size: 5,
+          },
+        },
+      ],
       clientMessageId: "msg-client-image",
     });
   } finally {

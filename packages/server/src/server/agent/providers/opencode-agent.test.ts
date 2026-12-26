@@ -7958,7 +7958,7 @@ describe("buildOpenCodeReplayUserMessage", () => {
         ...base,
         id: "prt_4",
         type: "text",
-        text: "Uploaded file: secret.txt",
+        text: "Uploaded file: secret.txt\nPath: C:\\duel\\uploads\\upload_1\\secret.txt\nMIME: \nSize: 5 bytes",
         metadata: { arenaAttachment: { label: "secret.txt", kind: "file" } },
       },
       {
@@ -7978,7 +7978,16 @@ describe("buildOpenCodeReplayUserMessage", () => {
       images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
       labeledAttachments: [
         { label: "Review comment", kind: "text" },
-        { label: "secret.txt", kind: "file" },
+        {
+          label: "secret.txt",
+          kind: "file",
+          upload: {
+            id: "upload_1",
+            path: "C:\\duel\\uploads\\upload_1\\secret.txt",
+            mimeType: "",
+            size: 5,
+          },
+        },
         { label: "notes.md" },
       ],
     });

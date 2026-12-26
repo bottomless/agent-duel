@@ -133,7 +133,11 @@ import {
   toDiagnosticErrorMessage,
 } from "./diagnostic-utils.js";
 import { runProviderTurn } from "./provider-runner.js";
-import { renderPromptAttachmentAsText } from "../prompt-attachments.js";
+import {
+  renderPromptAttachmentAsText,
+  withUpload,
+  type LabeledPromptAttachment,
+} from "../prompt-attachments.js";
 import { composeSystemPromptParts } from "../system-prompt.js";
 import { normalizeProviderReplayTimestamp } from "../provider-history-timestamps.js";
 import { revertOpenCodeConversationAndFiles } from "./opencode/rewind.js";
@@ -1421,12 +1425,12 @@ function buildOpenCodeReplayUserMessage(
 ): Extract<AgentTimelineItem, { type: "user_message" }> | null {
   let text = "";
   const images: Array<{ mimeType: string; data: string }> = [];
-  const labeledAttachments: LabeledAttachment[] = [];
+  const labeledAttachments: LabeledPromptAttachment[] = [];
   for (const part of parts) {
     if (part.type === "text") {
       if (isArenaCommandText(part.metadata)) continue;
       const attachment = arenaAttachment(part.metadata);
-      if (attachment !== undefined) labeledAttachments.push(attachment);
+      if (attachment !== undefined) labeledAttachments.push(withUpload(attachment, part.text));
       else if (isUserAuthoredOpenCodeText(part)) text += part.text;
       continue;
     }
@@ -1445,11 +1449,6 @@ function buildOpenCodeReplayUserMessage(
   };
 }
 
-interface LabeledAttachment {
-  label: string;
-  kind?: "file" | "text";
-}
-
 /** The instructions a slash command sent after the user's words, which history does not show. */
 function isArenaCommandText(metadata: Record<string, unknown> | undefined): boolean {
   const attachment = metadata?.[ARENA_ATTACHMENT_METADATA_KEY];
@@ -1462,7 +1461,7 @@ function isArenaCommandText(metadata: Record<string, unknown> | undefined): bool
 
 function arenaAttachment(
   metadata: Record<string, unknown> | undefined,
-): LabeledAttachment | undefined {
+): LabeledPromptAttachment | undefined {
   const attachment = metadata?.[ARENA_ATTACHMENT_METADATA_KEY];
   if (typeof attachment !== "object" || attachment === null) return undefined;
   const { label, kind } = attachment as { label?: unknown; kind?: unknown };

@@ -201,6 +201,29 @@ test("a battle steer is dated when the user sent it, not when the runner deliver
   ]);
 });
 
+test("a skill command sent with only a file keeps its command", async () => {
+  const note = "Uploaded file: a.txt\nPath: /uploads/a/a.txt\nMIME: text/plain\nSize: 3 bytes";
+  const message = {
+    type: "user" as const,
+    text: note,
+    metadata: {
+      arenaAttachments: {
+        words: { start: 0, end: 0 },
+        items: [{ start: 0, end: note.length, tag: { label: "a.txt", kind: "file" } }],
+      },
+    },
+    time: { created: 1 },
+  };
+  const events = await collectTimelineSnapshot(new V2Timeline(false), [
+    { ...message, id: "skill", skills: [{ id: "tidy", name: "Tidy" }] },
+    { ...message, id: "file-only" },
+  ]);
+  expect(events.map((event) => event.type === "timeline" && event.item)).toMatchObject([
+    { messageId: "skill", text: "/tidy", labeledAttachments: [{ label: "a.txt" }] },
+    { messageId: "file-only", text: "", labeledAttachments: [{ label: "a.txt" }] },
+  ]);
+});
+
 test("a user message keeps its pasted images and leaves out its other files", async () => {
   const png =
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFBQIAX8jx0gAAAABJRU5ErkJggg==";

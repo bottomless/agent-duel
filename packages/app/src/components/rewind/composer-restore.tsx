@@ -23,14 +23,14 @@ interface ComposerDraft {
 }
 
 interface RewindComposerRestoreContextValue {
-  /** Whether the composer holds a draft, which would keep the rewound message out. */
+  /** Whether the composer holds a draft, which stops a rewind. */
   hasDraft: () => boolean;
   /**
    * The composer reports the workspace attachments it shows, since it can hide one (a dismissed
    * review) that stays in the store; null once it is gone, and then none count.
    */
   showWorkspaceAttachments: (shown: readonly WorkspaceComposerAttachment[] | null) => void;
-  /** Puts the message back in the composer unless it holds a draft; says whether it did. */
+  /** Puts the message back in the composer unless both hold text; says whether it did. */
   completeRewind: (message: RewoundMessage) => boolean;
 }
 
@@ -39,7 +39,9 @@ interface RewindComposerRestoreProviderProps {
   setText: (text: string) => void;
   flushText: () => void;
   attachments: readonly UserComposerAttachment[];
-  setAttachments: (attachments: UserComposerAttachment[]) => void;
+  setAttachments: (
+    update: (attachments: UserComposerAttachment[]) => UserComposerAttachment[],
+  ) => void;
   onRewindComplete: () => void;
   children: ReactNode;
 }
@@ -48,8 +50,7 @@ const RewindComposerRestoreContext = createContext<RewindComposerRestoreContextV
 
 /**
  * What the rewound message carried that can be sent again: its images, and each file its upload
- * path still names. A message replayed from history keeps a file's label but not its path, and the
- * other kinds have no way back into the composer.
+ * path still names. The other kinds have no way back into the composer.
  */
 export function rewoundComposerAttachments(input: {
   images: readonly AttachmentMetadata[];
@@ -85,19 +86,25 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
  * The message read before the rewind removes it, with the chat history its images may be read
  * from. Each image is saved on this device and kept from garbage collection until `release`, since
  * nothing refers to it between the rewind and the composer taking it. An image that cannot be read,
- * or not within `limitMs`, is left out and counted.
+ * or not within `limitMs`, is left out and counted. In a message without words it stops the rewind,
+ * which could leave nothing of the message.
  */
 export async function readRewoundMessage(
   input: {
     text: string;
     images: readonly AttachmentMetadata[];
     attachments: readonly AgentAttachment[];
+    /** Thrown when an image of a message without words cannot be read. */
+    imageError: string;
   },
   storeImage: (image: AttachmentMetadata) => Promise<AttachmentMetadata> = storeAttachmentLocally,
   limitMs = IMAGE_READ_LIMIT_MS,
 ): Promise<{ message: RewoundMessage; unreadImages: number; release: () => void }> {
   const images: AttachmentMetadata[] = [];
   const releases: Array<() => void> = [];
+  const release = () => {
+    for (const releaseImage of releases) releaseImage();
+  };
   let unreadImages = 0;
   for (const image of input.images) {
     try {
@@ -109,15 +116,17 @@ export async function readRewoundMessage(
       unreadImages += 1;
     }
   }
+  if (unreadImages > 0 && input.text.trim().length === 0) {
+    release();
+    throw new Error(input.imageError);
+  }
   return {
     message: {
       text: input.text,
       attachments: rewoundComposerAttachments({ images, attachments: input.attachments }),
     },
     unreadImages,
-    release: () => {
-      for (const release of releases) release();
-    },
+    release,
   };
 }
 
@@ -125,17 +134,9 @@ function holdsDraft({ text, attachments, workspaceAttachments }: ComposerDraft):
   return text.trim().length > 0 || attachments.length > 0 || workspaceAttachments.length > 0;
 }
 
-/** Only an empty composer takes the message back, so a draft is never mixed with it. */
-export function restoreRewoundMessageIfEmpty(input: {
-  current: ComposerDraft;
-  rewound: RewoundMessage;
-}): RewoundMessage | null {
-  return holdsDraft(input.current) ? null : input.rewound;
-}
-
 /**
  * Rewinds without losing the message. A composer holding a draft stops it, before the message is
- * read and again before the rewind, since the rewind cannot be undone and the draft would keep the
+ * read and again before the rewind, since the rewind cannot be undone and typed text can keep the
  * message out. Only a failed rewind releases the message. Once the rewind is done the message is
  * gone from the chat, so a refresh that fails or hangs after it still leaves the message for the
  * composer.
@@ -203,13 +204,19 @@ export function RewindComposerRestoreProvider({
   // Stable, so a change to the draft's attachments does not render every message again.
   const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
   const completeRewind = useStableEvent((rewound: RewoundMessage) => {
-    const restored = restoreRewoundMessageIfEmpty({ current: readDraft(), rewound });
+    // The message is gone from the chat by now, so only typed text keeps its words out, and a
+    // message without words always goes back. An attachment the composer finished adding during the
+    // rewind stays beside it.
+    const hasWords = rewound.text.trim().length > 0;
+    const restored = !hasWords || readDraft().text.trim().length === 0;
     if (restored) {
-      if (restored.attachments.length > 0) setAttachments(restored.attachments);
-      if (restored.text.length > 0) setText(restored.text);
+      if (rewound.attachments.length > 0) {
+        setAttachments((added) => [...rewound.attachments, ...added]);
+      }
+      if (hasWords) setText(rewound.text);
     }
     onRewindComplete();
-    return restored !== null;
+    return restored;
   });
 
   const value = useMemo(

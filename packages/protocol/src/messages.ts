@@ -840,7 +840,15 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
     images: z.array(z.object({ mimeType: z.string(), data: z.string() })).optional(),
     imageRefs: z.array(AgentTimelineImageRefSchema).optional(),
     labeledAttachments: z
-      .array(z.object({ label: z.string(), kind: z.enum(["file", "text"]).optional() }))
+      .array(
+        z.object({
+          label: z.string(),
+          kind: z.enum(["file", "text"]).optional(),
+          upload: z
+            .object({ id: z.string(), path: z.string(), mimeType: z.string(), size: z.number() })
+            .optional(),
+        }),
+      )
       .optional(),
   }),
   z.object({

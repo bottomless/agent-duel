@@ -174,11 +174,13 @@ function submittedPromptAttachments(prompt: AgentPromptInput): LabeledPromptAtta
   if (typeof prompt === "string") {
     return [];
   }
-  return prompt.flatMap((block) =>
-    block.type === "image" || (block.type === "text" && !("mimeType" in block))
-      ? []
-      : [labeledPromptAttachment(block)],
-  );
+  return prompt.flatMap((block) => {
+    if (block.type === "image" || (block.type === "text" && !("mimeType" in block))) return [];
+    const attachment = labeledPromptAttachment(block);
+    if (block.type !== "uploaded_file") return [attachment];
+    const { id, path, mimeType, size } = block;
+    return [{ ...attachment, upload: { id, path, mimeType, size } }];
+  });
 }
 
 export class AgentManagerShuttingDownError extends Error {

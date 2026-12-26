@@ -1,10 +1,9 @@
 import { describe, expect, test, vi } from "vitest";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
-import type { AttachmentMetadata, WorkspaceComposerAttachment } from "@/attachments/types";
+import type { AttachmentMetadata } from "@/attachments/types";
 import type { AgentAttachment, UploadedFileAttachment } from "@getpaseo/protocol/messages";
 import {
   readRewoundMessage,
-  restoreRewoundMessageIfEmpty,
   rewindKeepingMessage,
   rewoundComposerAttachments,
 } from "./composer-restore";
@@ -29,68 +28,6 @@ const uploadedFile: UploadedFileAttachment = {
   size: 5,
   path: "/uploads/file-1/notes.txt",
 };
-
-describe("restoreRewoundMessageIfEmpty", () => {
-  const rewound = {
-    text: "message before rewind",
-    attachments: [{ kind: "image" as const, metadata: image() }],
-  };
-
-  test("restores the rewound message with its attachments when the composer is empty", () => {
-    expect(
-      restoreRewoundMessageIfEmpty({
-        current: { text: "", attachments: [], workspaceAttachments: [] },
-        rewound,
-      }),
-    ).toEqual(rewound);
-  });
-
-  test("leaves a typed draft alone", () => {
-    expect(
-      restoreRewoundMessageIfEmpty({
-        current: { text: "keep this draft", attachments: [], workspaceAttachments: [] },
-        rewound,
-      }),
-    ).toBeNull();
-  });
-
-  test("leaves a draft that holds only attachments alone", () => {
-    expect(
-      restoreRewoundMessageIfEmpty({
-        current: {
-          text: "",
-          attachments: [{ kind: "image", metadata: image({ id: "other" }) }],
-          workspaceAttachments: [],
-        },
-        rewound,
-      }),
-    ).toBeNull();
-  });
-
-  test("leaves a draft that holds only a PR comment alone", () => {
-    const pullRequestComment: WorkspaceComposerAttachment = {
-      kind: "github.pull_request_comment",
-      id: "comment-1",
-      title: "Comment",
-      text: "Please check this.",
-    };
-    expect(
-      restoreRewoundMessageIfEmpty({
-        current: { text: "", attachments: [], workspaceAttachments: [pullRequestComment] },
-        rewound,
-      }),
-    ).toBeNull();
-  });
-
-  test("treats a composer holding only spaces as empty", () => {
-    expect(
-      restoreRewoundMessageIfEmpty({
-        current: { text: " \n", attachments: [], workspaceAttachments: [] },
-        rewound,
-      }),
-    ).toBe(rewound);
-  });
-});
 
 describe("rewindKeepingMessage", () => {
   function readMessage() {
@@ -204,6 +141,8 @@ describe("rewoundComposerAttachments", () => {
   });
 });
 
+const imageError = "An attached image could not be read";
+
 describe("readRewoundMessage", () => {
   test("saves each image on this device and keeps it until released", async () => {
     const fromHistory = image({
@@ -213,7 +152,7 @@ describe("readRewoundMessage", () => {
     });
     const saved = image({ id: "saved-1", storageType: "web-indexeddb", storageKey: "saved-1" });
     const read = await readRewoundMessage(
-      { text: "look at this", images: [fromHistory], attachments: [uploadedFile] },
+      { text: "look at this", images: [fromHistory], attachments: [uploadedFile], imageError },
       async (held) => (held.id === fromHistory.id ? saved : held),
     );
 
@@ -233,7 +172,7 @@ describe("readRewoundMessage", () => {
   test("leaves out and counts an image that cannot be read", async () => {
     const missing = image({ id: "missing", storageType: "daemon-history" });
     const read = await readRewoundMessage(
-      { text: "two images", images: [missing, image()], attachments: [] },
+      { text: "two images", images: [missing, image()], attachments: [], imageError },
       async (held) => {
         if (held.id === "missing") throw new Error("This image is no longer in the chat's history");
         return held;
@@ -244,12 +183,33 @@ describe("readRewoundMessage", () => {
     expect(read.unreadImages).toBe(1);
     read.release();
   });
+
+  test("stops at an image that cannot be read in a message without words", async () => {
+    const missing = image({ id: "missing", storageType: "daemon-history" });
+    const kept = image({ id: "kept" });
+    await expect(
+      readRewoundMessage(
+        { text: "", images: [kept, missing], attachments: [], imageError },
+        async (held) => {
+          if (held.id === "missing")
+            throw new Error("This image is no longer in the chat's history");
+          return held;
+        },
+      ),
+    ).rejects.toThrow(imageError);
+    expect(collectRetainedAttachmentIds().has("kept")).toBe(false);
+  });
 });
 
 describe("readRewoundMessage time limit", () => {
   test("goes on without an image that is not read in time", async () => {
     const read = await readRewoundMessage(
-      { text: "slow image", images: [image({ storageType: "daemon-history" })], attachments: [] },
+      {
+        text: "slow image",
+        images: [image({ storageType: "daemon-history" })],
+        attachments: [],
+        imageError,
+      },
       () => new Promise<AttachmentMetadata>(() => {}),
       5,
     );

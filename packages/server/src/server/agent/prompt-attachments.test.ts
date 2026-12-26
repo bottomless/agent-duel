@@ -1,6 +1,10 @@
 import { describe, expect, it } from "vitest";
 
-import { buildAgentPrompt, renderPromptAttachmentAsText } from "./prompt-attachments.js";
+import {
+  buildAgentPrompt,
+  renderPromptAttachmentAsText,
+  withUpload,
+} from "./prompt-attachments.js";
 
 describe("prompt attachments", () => {
   it("places fork history before the new user prompt", () => {
@@ -161,5 +165,24 @@ describe("prompt attachments", () => {
         "Size: 11 bytes",
       ].join("\n"),
     );
+  });
+
+  it("takes a label recorded without its kind as a file when its text names an upload", () => {
+    const upload = {
+      id: "upload_1",
+      path: "/uploads/upload_1/Makefile",
+      mimeType: "",
+      size: 11,
+    };
+    const note = renderPromptAttachmentAsText({
+      type: "uploaded_file",
+      fileName: "Makefile",
+      ...upload,
+    });
+    expect(withUpload({ label: "Makefile" }, note)).toEqual({
+      label: "Makefile",
+      kind: "file",
+      upload,
+    });
   });
 });
