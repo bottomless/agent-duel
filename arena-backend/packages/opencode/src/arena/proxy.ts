@@ -806,6 +806,15 @@ function upstreamPath(request: Request) {
   throw new Error(`Arena proxy endpoint is not supported: ${path}`)
 }
 
+/** The length of the largest text paste in the turn's prompt, as paste-size metadata for the hosted service. */
+export const PASTED_CHARS_HEADER = "x-arena-pasted-chars"
+
+/** The header's value when it is a non-negative decimal integer; anything else is not forwarded. */
+export function pastedCharsHeader(value: string | null) {
+  if (!value || !/^\d{1,15}$/.test(value)) return undefined
+  return String(Number(value))
+}
+
 // A cache read answers in seconds; a ping that lands on a cold provider writes the whole prompt.
 const PING_TIMEOUT_MS = 120_000
 
@@ -817,7 +826,7 @@ async function keepAlivePing(
   url: string,
   assignment: Assignment,
   body: Readonly<Record<string, unknown>>,
-  followUp: Readonly<Record<string, string>>,
+  turnHeaders: Readonly<Record<string, string>>,
 ): Promise<PingResult> {
   try {
     const response = await execute(url, {
@@ -826,7 +835,7 @@ async function keepAlivePing(
         "X-Arena-Assignment-ID": assignment.assignmentID,
         "X-Arena-Scope-ID": assignment.scopeID,
         // A ping during a follow-up is charged to that follow-up's allowance.
-        ...followUp,
+        ...turnHeaders,
         [KEEP_ALIVE_HEADER]: "1",
         "Content-Type": "application/json",
         Accept: "text/event-stream, application/json",
@@ -888,10 +897,13 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
             "x-arena-follow-up-target": followUpTarget(request.headers.get("x-arena-follow-up-target") ?? ""),
           }
         : {}
+    const pastedChars = assignment.telemetry ? pastedCharsHeader(request.headers.get(PASTED_CHARS_HEADER)) : undefined
+    const turnHeaders: Record<string, string> = {
+      ...followUpHeaders,
+      ...(pastedChars ? { [PASTED_CHARS_HEADER]: pastedChars } : {}),
+    }
     const ping: Ping | undefined =
-      classification === "generation"
-        ? () => keepAlivePing(execute, url, assignment, outgoing, followUpHeaders)
-        : undefined
+      classification === "generation" ? () => keepAlivePing(execute, url, assignment, outgoing, turnHeaders) : undefined
     // A compaction ends the wait with no ping: the next call continues its summary, not this prompt.
     if (classification === "generation" || classification === "compaction") {
       endWait = options.keepAlive?.begin(sessionID, ping)
@@ -900,7 +912,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,
-      ...followUpHeaders,
+      ...turnHeaders,
       "Content-Type": "application/json",
     }
     // Its own signal, so a stream whose connection died can be ended without ending the request.

@@ -16,6 +16,8 @@ export interface PendingCreateAttempt {
   errorMessage?: string;
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
+  /** `MessagePayload.pastedChars`, for a first message that starts a battle. */
+  pastedChars?: number;
 }
 
 export function isActiveCreateFlowForDraft(input: {

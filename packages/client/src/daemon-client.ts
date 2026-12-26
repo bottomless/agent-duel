@@ -538,6 +538,12 @@ export interface SendMessageOptions {
 /** A battle message's images and attachments, in the shape `sendAgentMessage` takes. */
 export type ArenaPromptAttachments = Pick<SendMessageOptions, "images" | "attachments">;
 
+/** A battle's prompt besides its text. */
+export interface ArenaStartOptions extends ArenaPromptAttachments {
+  /** The length of the largest text paste in the prompt, as paste-size metadata for the hosted service. */
+  pastedChars?: number;
+}
+
 export interface AgentAttentionRequiredNotification {
   agentId: string;
   reason: "finished" | "error" | "permission";
@@ -2950,7 +2956,7 @@ export class DaemonClient {
     agentId: string,
     chatId: string,
     prompt: string,
-    options?: ArenaPromptAttachments,
+    options?: ArenaStartOptions,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.start.response">({
       message: {
@@ -2959,6 +2965,7 @@ export class DaemonClient {
         chatId,
         prompt,
         ...arenaPromptAttachmentFields(options),
+        ...(options?.pastedChars ? { pastedChars: options.pastedChars } : {}),
       },
       timeout: 120_000,
     });

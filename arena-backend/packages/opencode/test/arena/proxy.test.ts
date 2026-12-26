@@ -9,6 +9,7 @@ import { Effect } from "effect"
 import {
   AssignmentRegistry,
   ArenaWaitError,
+  PASTED_CHARS_HEADER,
   proxy,
   rewriteBody,
   sanitizePayload,
@@ -133,6 +134,24 @@ describe("ArenaProxy", () => {
       })
     }
     expect(forwarded).toEqual(["auto", null, null])
+  })
+
+  test("forwards the prompt's paste size to the control plane only as a non-negative integer", async () => {
+    const registry = new AssignmentRegistry()
+    registry.assign("session-root", assignment)
+    const forwarded: (string | null)[] = []
+    for (const value of ["1200", "0", "007", "-3", "1.5", "12e3", "abc", "1234567890123456", undefined]) {
+      const sent = request()
+      if (value) sent.headers.set(PASTED_CHARS_HEADER, value)
+      await proxy(sent, registry, {
+        upstream: "https://unit.invalid",
+        fetch: async (_input, init) => {
+          forwarded.push(new Headers(init?.headers).get(PASTED_CHARS_HEADER))
+          return Response.json({ choices: [] })
+        },
+      })
+    }
+    expect(forwarded).toEqual(["1200", "0", "7", null, null, null, null, null, null])
   })
 
   test("preserves output exhaustion when OpenRouter labels an unfinished call as tool_calls", () => {

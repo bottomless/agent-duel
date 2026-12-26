@@ -25,6 +25,8 @@ export interface PendingWorkspaceDraftSubmission {
   draftId: string;
   text: string;
   attachments: ComposerAttachment[];
+  /** `MessagePayload.pastedChars`, for a first message that starts a battle. */
+  pastedChars?: number;
   cwd: string;
   provider: AgentProvider;
   clientMessageId: string;

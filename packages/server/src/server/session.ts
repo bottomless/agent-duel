@@ -6067,6 +6067,7 @@ export class Session {
             this.clientId,
             autoAccept,
             await this.arenaPromptAttachments(msg).catch(beforeArenaDispatch),
+            msg.pastedChars,
           );
           this.syncArenaPreviewRoutes(result);
           await applyArenaFirstTurnMetadata({

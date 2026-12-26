@@ -252,6 +252,7 @@ describe("Arena runtime proxy", () => {
           "X-Arena-Compaction": "auto",
           "X-Arena-Follow-Up": "1",
           "X-Arena-Follow-Up-Target": "both",
+          "X-Arena-Pasted-Chars": "1200",
         },
         body: JSON.stringify({ model: "contestant", stream: true }),
       },
@@ -277,6 +278,8 @@ describe("Arena runtime proxy", () => {
     // The control plane charges a follow-up to the allowance for its target: one agent or both.
     expect(new Headers(init?.headers).get("x-arena-follow-up")).toBe("1");
     expect(new Headers(init?.headers).get("x-arena-follow-up-target")).toBe("both");
+    // Paste-size metadata of the battle's prompt, for the hosted service.
+    expect(new Headers(init?.headers).get("x-arena-pasted-chars")).toBe("1200");
   });
 
   it("stops the control-plane request when the Arena runtime disconnects mid-stream", async () => {

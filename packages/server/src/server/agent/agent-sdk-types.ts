@@ -854,6 +854,8 @@ export interface AgentSession {
       participantId: string,
       autoAccept: boolean,
       attachments?: readonly ArenaPromptAttachment[],
+      /** The length of the largest text paste in the prompt, as paste-size metadata for the hosted service. */
+      pastedChars?: number,
     ): Promise<ArenaSnapshot>;
     reply(
       turnId: string,
