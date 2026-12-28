@@ -2581,7 +2581,8 @@ export const en = {
     },
     errors: {
       failed: "Failed to rewind agent",
-      imageUnreadable: "An image in this message could not be read, so nothing was rewound.",
+      imageUnreadable:
+        "An image in this message could not be read, so nothing was rewound. Try again, or reload the app first.",
       composerHasDraft: "Send or clear the message in the composer first, then rewind.",
       noAnswer:
         "No answer came back from the rewind, so the message was put in the composer. Once connected again, check the chat before you send or clear it.",

@@ -2855,6 +2855,7 @@ function ActiveAgentComposer({
     () => composerTextSource.getSnapshot().trim().length === 0,
     () => composerTextSource.getSnapshot().trim().length === 0,
   );
+  const composerHasAttachments = agentInputDraft.attachments.length > 0;
   const draftHydrated = agentInputDraft.isHydrated;
   const setComposerText = agentInputDraft.replaceText;
   const setComposerAttachments = agentInputDraft.setAttachments;
@@ -2865,7 +2866,7 @@ function ActiveAgentComposer({
   useEffect(() => {
     if (!pendingBattlePrompt || !arenaSnapshotLoaded || trunkConflicts !== null) return;
     // Waiting for hydration keeps this from overwriting a persisted draft that has not loaded yet.
-    if (!draftHydrated || !composerIsEmpty) return;
+    if (!draftHydrated || !composerIsEmpty || composerHasAttachments) return;
     const heldAttachments = readPendingBattleAttachments({ serverId, agentId });
     setComposerText(pendingBattlePrompt);
     if (heldAttachments.length > 0) setComposerAttachments(heldAttachments);
@@ -2873,6 +2874,7 @@ function ActiveAgentComposer({
   }, [
     agentId,
     arenaSnapshotLoaded,
+    composerHasAttachments,
     composerIsEmpty,
     draftHydrated,
     pendingBattlePrompt,

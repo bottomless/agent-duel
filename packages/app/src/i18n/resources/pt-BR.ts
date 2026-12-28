@@ -2603,7 +2603,8 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       failed: "Falha ao reverter agente",
-      imageUnreadable: "Não foi possível ler uma imagem desta mensagem, então nada foi revertido.",
+      imageUnreadable:
+        "Não foi possível ler uma imagem desta mensagem, então nada foi revertido. Tente novamente ou recarregue o aplicativo antes.",
       composerHasDraft: "Envie ou apague primeiro a mensagem no compositor e depois reverta.",
       noAnswer:
         "A reversão ficou sem resposta, então a mensagem foi colocada no compositor. Quando a conexão voltar, confira o chat antes de enviá-la ou apagá-la.",

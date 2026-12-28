@@ -1,3 +1,4 @@
+import { MissingImageError } from "@/attachments/daemon-image-cache";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { storeAttachmentLocally } from "@/attachments/service";
 import type {
@@ -93,16 +94,17 @@ function within<T>(read: Promise<T>, ms: number): Promise<T> {
 /**
  * The message read before the rewind removes it, with the chat history its images may be read
  * from. Each image is saved on this device and kept from garbage collection until `release`, since
- * nothing refers to it before the composer takes it. An image that cannot be read,
- * or not within `limitMs`, is left out. In a message without words it stops the rewind, which could
- * leave nothing of the message. `leftOut` counts every attachment that cannot come back.
+ * nothing refers to it before the composer takes it. An image the daemon no longer has is left out,
+ * unless the message has no words and could lose all of itself. Any other failure, or no image within
+ * `limitMs`, stops the rewind, as the next try may work. `leftOut` counts every attachment that
+ * cannot come back.
  */
 export async function readRewoundMessage(
   input: {
     text: string;
     images: readonly AttachmentMetadata[];
     attachments: readonly AgentAttachment[];
-    /** Thrown when an image of a message without words cannot be read. */
+    /** Thrown when an image stops the rewind. */
     imageError: string;
   },
   storeImage: (image: AttachmentMetadata) => Promise<AttachmentMetadata> = storeAttachmentLocally,
@@ -120,11 +122,10 @@ export async function readRewoundMessage(
       images.push(stored);
     } catch (error) {
       console.warn("[rewind] Could not keep an image for the composer", { id: image.id, error });
+      if (error instanceof MissingImageError && input.text.trim().length > 0) continue;
+      release();
+      throw new Error(input.imageError, { cause: error });
     }
-  }
-  if (images.length < input.images.length && input.text.trim().length === 0) {
-    release();
-    throw new Error(input.imageError);
   }
   const attachments = rewoundComposerAttachments({ images, attachments: input.attachments });
   return {

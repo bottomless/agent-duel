@@ -2632,7 +2632,7 @@ export const fr: TranslationResources = {
     errors: {
       failed: "Impossible de faire revenir l’agent en arrière",
       imageUnreadable:
-        "Impossible de lire une image de ce message, le retour en arrière n’a donc pas eu lieu.",
+        "Impossible de lire une image de ce message, le retour en arrière n’a donc pas eu lieu. Réessayez ou rechargez d’abord l’application.",
       composerHasDraft:
         "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
       noAnswer:

@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
+import { MissingImageError } from "@/attachments/daemon-image-cache";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
@@ -254,12 +255,13 @@ describe("readRewoundMessage", () => {
     expect(collectRetainedAttachmentIds().has("saved-1")).toBe(false);
   });
 
-  test("leaves out and counts an image that cannot be read", async () => {
+  test("leaves out and counts an image the daemon no longer has", async () => {
     const missing = image({ id: "missing", storageType: "daemon-history" });
     const read = await readRewoundMessage(
       { text: "two images", images: [missing, image()], attachments: [], imageError },
       async (held) => {
-        if (held.id === "missing") throw new Error("This image is no longer in the chat's history");
+        if (held.id === "missing")
+          throw new MissingImageError("This image is no longer in the chat's history");
         return held;
       },
     );
@@ -286,7 +288,7 @@ describe("readRewoundMessage", () => {
     expect(read.leftOut).toBe(1);
   });
 
-  test("stops at an image that cannot be read in a message without words", async () => {
+  test("stops at an image the daemon no longer has in a message without words", async () => {
     const missing = image({ id: "missing", storageType: "daemon-history" });
     const kept = image({ id: "kept" });
     await expect(
@@ -294,7 +296,7 @@ describe("readRewoundMessage", () => {
         { text: "", images: [kept, missing], attachments: [], imageError },
         async (held) => {
           if (held.id === "missing")
-            throw new Error("This image is no longer in the chat's history");
+            throw new MissingImageError("This image is no longer in the chat's history");
           return held;
         },
       ),
@@ -303,21 +305,17 @@ describe("readRewoundMessage", () => {
   });
 });
 
-describe("readRewoundMessage time limit", () => {
-  test("goes on without an image that is not read in time", async () => {
-    const read = await readRewoundMessage(
-      {
-        text: "slow image",
-        images: [image({ storageType: "daemon-history" })],
-        attachments: [],
-        imageError,
-      },
-      () => new Promise<AttachmentMetadata>(() => {}),
-      5,
-    );
+describe("readRewoundMessage with an image that may be read next time", () => {
+  const message = { text: "look at this", images: [image()], attachments: [], imageError };
 
-    expect(read.message).toEqual({ text: "slow image", attachments: [] });
-    expect(read.leftOut).toBe(1);
+  test("stops when the image does not come in time", async () => {
+    const never = () => new Promise<AttachmentMetadata>(() => {});
+    await expect(readRewoundMessage(message, never, 5)).rejects.toThrow(imageError);
+  });
+
+  test("stops when the copy cannot be saved", async () => {
+    const full = () => Promise.reject(new Error("The quota has been exceeded."));
+    await expect(readRewoundMessage(message, full)).rejects.toThrow(imageError);
   });
 });
 
