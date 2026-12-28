@@ -118,6 +118,24 @@ describe("ArenaProxy", () => {
     },
   )
 
+  test("marks only a resolved opening command or skill, ignoring inbound prompt headers", async () => {
+    const forwarded: (string | null)[] = []
+    for (const promptCommand of [true, undefined]) {
+      const registry = new AssignmentRegistry()
+      registry.assign("session-root", { ...assignment, promptCommand })
+      const sent = request()
+      sent.headers.set("x-arena-prompt-command", "1")
+      await proxy(sent, registry, {
+        upstream: "https://unit.invalid",
+        fetch: async (_input, init) => {
+          forwarded.push(new Headers(init?.headers).get("x-arena-prompt-command"))
+          return Response.json({ choices: [] })
+        },
+      })
+    }
+    expect(forwarded).toEqual(["1", null])
+  })
+
   test("forwards only the engine's compaction offer to the control plane", async () => {
     const registry = new AssignmentRegistry()
     registry.assign("session-root", assignment)

@@ -407,6 +407,8 @@ export type TurnDocument = {
   readonly userId?: string
   readonly turnIndex: number
   readonly userPrompt: string
+  /** The opening prompt resolved to a command or skill before its template was expanded. */
+  readonly promptCommand?: boolean
   /** What the prompt carried besides its text; the contestants' sessions hold the attachments themselves. */
   readonly userAttachments?: readonly AttachmentSummary[]
   /** The text a command sent in place of `userPrompt`, which the judge reads beside it. */

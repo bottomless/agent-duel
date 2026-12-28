@@ -64,6 +64,7 @@ export type Assignment = {
   readonly scopeID: string
   readonly assignmentID: string
   readonly telemetry: boolean
+  readonly promptCommand?: boolean
   /** A battle run's chat, so the records of its model requests wake only that chat's streams. */
   readonly chatID?: string
   /** First prompt in this scope; persisted by the single-agent rating record. */
@@ -899,6 +900,7 @@ export async function proxy(request: Request, registry: AssignmentRegistry, opti
       endWait = options.keepAlive?.begin(sessionID, ping)
     }
     const routing = {
+      ...(assignment.promptCommand ? { "X-Arena-Prompt-Command": "1" } : {}),
       "X-Arena-Assignment-ID": assignment.assignmentID,
       "X-Arena-Scope-ID": assignment.scopeID,
       "X-Arena-Generation-ID": metadata.generationID,

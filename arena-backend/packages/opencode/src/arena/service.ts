@@ -5803,13 +5803,15 @@ export const layer: Layer.Layer<
     // The proxy routes a contestant's requests, and the recorder keeps its events, only for a run
     // bound in this process. A battle binds each run as it starts it. After an engine restart a
     // settled run is bound to nothing, so resuming it for a reply or a retry binds it again.
-    const bindRun = Effect.fnUntraced(function* (run: RunDocument, chatID: string) {
+    const bindRun = Effect.fnUntraced(function* (run: RunDocument, turn: TurnDocument) {
+      const { chatID, promptCommand } = turn
       const assignment = {
         runID: run._id,
         rootSessionID: run.rootSessionID,
         scopeID: run.turnID,
         assignmentID: run.proxyAssignmentID,
         telemetry: true,
+        promptCommand,
         chatID,
       }
       registry.assign(run.rootSessionID, assignment)
@@ -7515,7 +7517,7 @@ export const layer: Layer.Layer<
             createdAt: now,
           }),
         )
-        yield* bindRun(run, turn.chatID)
+        yield* bindRun(run, turn)
         const runtime = {
           side,
           turnID: turn._id,
@@ -8438,7 +8440,7 @@ export const layer: Layer.Layer<
       // the draw's answer says so. Only a control plane that predates that answer costs the replay
       // probe's round trip.
       const owner = signedInAccount()
-      const pairDraw = createBattleAssignments(turnID, prompt).then(async (pair) => ({
+      const pairDraw = createBattleAssignments(turnID, command ? undefined : prompt).then(async (pair) => ({
         pair,
         decided: pair.decided ?? (await battleAssignmentsDecided(turnID, pair.a.assignmentID)),
       }))
@@ -8625,6 +8627,7 @@ export const layer: Layer.Layer<
         ...(owner ? { userId: owner } : {}),
         turnIndex: chat.turnCount,
         userPrompt: prompt,
+        ...(command ? { promptCommand: true } : {}),
         ...(contestantPrompt.summary.length > 0 ? { userAttachments: contestantPrompt.summary } : {}),
         ...(admitted?.message ? { commandInstructions: admitted.message.text } : {}),
         frozenBaseSHA: base.baseCommit,
@@ -9033,7 +9036,7 @@ export const layer: Layer.Layer<
         return yield* Effect.forEach(sides, ({ run, reset }) =>
           (run.filesReleasedAt ? markRestored(run) : Effect.void).pipe(
             Effect.andThen(reset),
-            Effect.tap((reset) => bindRun(reset, turn.chatID)),
+            Effect.tap((reset) => bindRun(reset, turn)),
           ),
         )
       }).pipe(
