@@ -1105,6 +1105,8 @@ export type BattleSideMetrics = {
   readonly finishReason?: string
   readonly runState: RunDocument["runState"]
   readonly runErrored: boolean
+  /** The background wait limit ended the side, so its `durationMs` is the limit's, not its own finish. */
+  readonly backgroundStopped?: boolean
   /**
    * Time worked across the run's requests, follow-ups and retries included, without the time it
    * waited for the user; see `RunDocument`. Absent on runs before `RunDocument.telemetryVersion` 2,

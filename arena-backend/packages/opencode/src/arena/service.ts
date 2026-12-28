@@ -5738,6 +5738,24 @@ export const layer: Layer.Layer<
       )
     })
 
+    /** Tells a side's servers, which stay for Preview, from its other commands. */
+    const serverCheck = () => {
+      // A server keeps listening, so a command found listening stays a server; any other is checked again.
+      const servers = new Map<number, { readonly server: boolean; readonly at: number }>()
+      return (pid: number) =>
+        Effect.gen(function* () {
+          const now = Date.now()
+          const known = servers.get(pid)
+          if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
+          const listeners = yield* Effect.tryPromise(
+            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
+          ).pipe(Effect.catch(() => Effect.succeed([])))
+          const server = listeners.length > 0
+          servers.set(pid, { server, at: now })
+          return server
+        })
+    }
+
     /**
      * Core's parent run ends when the parent ends its response, and each child result wakes it again
      * in a run nothing waits for. The contestant ends when the last of those runs ends, no child
@@ -5763,21 +5781,8 @@ export const layer: Layer.Layer<
       store: Store,
       run: SideRuntime,
       result: Exit.Exit<Effect.Success<ReturnType<typeof prompts.join>>, Error>,
+      isServer: ReturnType<typeof serverCheck>,
     ) {
-      // A server keeps listening, so a command found listening stays a server; any other is checked again.
-      const servers = new Map<number, { readonly server: boolean; readonly at: number }>()
-      const isServer = (pid: number) =>
-        Effect.gen(function* () {
-          const now = Date.now()
-          const known = servers.get(pid)
-          if (known && (known.server || now - known.at < SERVER_CHECK_INTERVAL_MS)) return known.server
-          const listeners = yield* Effect.tryPromise(
-            async () => (await sharedProcessTable(now).listenersForCommand?.(pid)) ?? [],
-          ).pipe(Effect.catch(() => Effect.succeed([])))
-          const server = listeners.length > 0
-          servers.set(pid, { server, at: now })
-          return server
-        })
       let latest = result
       let waited = false
       while (true) {
@@ -6129,14 +6134,15 @@ export const layer: Layer.Layer<
           : dispatch(prompt ? (prompt.command ? compact : send(prompt)) : continueSide(run, stoppedShellIDs)),
       )
       const triedSteers = new Set<string>()
+      const isServer = serverCheck()
       while (true) {
         const steer = interruptingSteers.get(run.runID)
         if (!steer || promptBlocked(result)) {
           // A read that fails here leaves the turn to close, and finalization checks every session.
           const answered = result
-          result = yield* withChildWaitLimit(awaitChildren(store, run, answered), {
+          result = yield* withChildWaitLimit(awaitChildren(store, run, answered, isServer), {
             runID: run.runID,
-            cancel: cancelRun(run.worktree.directory, run.sessionID),
+            cancel: cancelAtWaitLimit(run, isServer),
             paused: waitsOutsideModel(run),
           }).pipe(
             Effect.catch((cause) =>
@@ -6513,6 +6519,38 @@ export const layer: Layer.Layer<
       // resume) is a new request. Cleared here, not before the next loop: by then the steer's own
       // prompt may already be running and have decided on a retry of its own.
       for (const id of [sessionID, ...children]) forgetScheduledRetry(id)
+    })
+
+    /**
+     * The background wait limit ends the side's commands with its agents, before its work is saved: a
+     * command left running would go on to change the worktree the voter previews, and a vote applies the
+     * saved work without that change. The turn closes last, so the contestant reads which commands were
+     * cancelled if a reply continues it. Held results wake nobody meanwhile.
+     */
+    const cancelAtWaitLimit = Effect.fn("Arena.cancelAtWaitLimit")(function* (
+      run: SideRuntime,
+      isServer: ReturnType<typeof serverCheck>,
+    ) {
+      const directory = run.worktree.directory
+      yield* Effect.gen(function* () {
+        const ids = [run.sessionID, ...(yield* descendants(run.sessionID))]
+        yield* prompts.holdChildResults(ids)
+        yield* Effect.forEach(ids, (id) => prompts.cancel(id, { shells: true, keepShell: isServer }), {
+          discard: true,
+        })
+        const deadline = Date.now() + CHILD_SETTLE_TIMEOUT_MS
+        while (Date.now() < deadline) {
+          const shells = yield* prompts.pendingShells(run.sessionID)
+          if ((yield* awaitedShells(shells, Date.now(), isServer)) === 0) return
+          yield* Effect.sleep(CHILD_POLL_INTERVAL)
+        }
+      }).pipe(
+        (work) => inDirectory(directory, work),
+        Effect.catch((cause) =>
+          Effect.logWarning("Arena could not stop a contestant's background commands", { runID: run.runID, cause }),
+        ),
+      )
+      yield* cancelRun(directory, run.sessionID)
     })
 
     const cancelUntilSettled = Effect.fn("Arena.cancelUntilSettled")(function* (

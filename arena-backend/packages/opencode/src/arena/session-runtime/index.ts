@@ -178,6 +178,8 @@ export class Session extends Context.Service<Session, SessionInterface>()("@agen
 
 export interface CancelOptions {
   readonly shells: boolean
+  /** With `shells`, the commands to leave running, by process. */
+  readonly keepShell?: (pid: number) => Effect.Effect<boolean>
 }
 
 export interface PromptInterface {
@@ -1083,7 +1085,7 @@ const promptLayer: Layer.Layer<
             yield* jobs.cancel(sessionID)
             if (options?.shells) {
               const ref = yield* directory.ref()
-              yield* directory.provide(ref, cancelSessionShells(sessionID))
+              yield* directory.provide(ref, cancelSessionShells(sessionID, options.keepShell))
             }
           }),
         ),

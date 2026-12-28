@@ -346,12 +346,13 @@ export function computeBattleMetrics(input: BattleMetricsInput): BattleMetricsDo
     if (at !== undefined) completions[side] = at
   }
   // A stopped run still carries a `completedAt`, so two timestamps are not proof of
-  // a race: an early vote kills the loser mid-flight. Both sides have to have run
-  // to the end for finishing first to mean anything.
+  // a race: an early vote kills the loser mid-flight, and the background wait limit
+  // ends a side that was still working. Both sides have to have run to the end for
+  // finishing first to mean anything.
   const raced =
     completions.a !== undefined &&
     completions.b !== undefined &&
-    Side.every((side) => bySide.get(side)?.runState === "complete")
+    Side.every((side) => bySide.get(side)?.runState === "complete" && !bySide.get(side)?.backgroundStopped)
   const modelPair = Side.map((side) => turn.placement[side]?.model)
     .filter((model): model is string => Boolean(model))
     .sort()
@@ -419,6 +420,7 @@ export function computeBattleMetrics(input: BattleMetricsInput): BattleMetricsDo
       ...(runGenerations.at(-1)?.finishReason ? { finishReason: runGenerations.at(-1)?.finishReason } : {}),
       runState: run.runState,
       runErrored: run.error !== undefined,
+      ...(run.backgroundStopped ? { backgroundStopped: true } : {}),
       ...(typeof durationMs === "number" ? { durationMs } : {}),
       ...(completions[side] === undefined ? {} : { completedAtMs: completions[side] }),
       // Only meaningful when both sides ran to the end; a side that was stopped

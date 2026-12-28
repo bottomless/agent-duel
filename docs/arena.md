@@ -1732,7 +1732,9 @@ The side's prompt fiber therefore follows those runs (`awaitChildren`) until the
 no child works, and every result has reached the parent. Join with `prompts.join`: `prompts.loop`
 on an idle session pays to answer the last message again.
 
-Allow five hours before cancelling a side's background work. The side then settles as `complete` with
+Allow five hours before cancelling a side's background work. That ends its agents and its commands
+before the save, or a command could change the worktree the voter previews after its result was saved.
+A server stays for Preview (`cancelAtWaitLimit`). The side then settles as `complete` with
 `backgroundStopped`, so it can be chosen or tied and the vote counts, also when both sides reach the
 limit. Failing it left voters with no Choose button for hours of work that was still going. The pane
 says the limit stopped its subagents. It has no Retry; a reply before the vote continues it and clears

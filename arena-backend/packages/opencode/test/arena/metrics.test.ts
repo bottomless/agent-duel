@@ -728,6 +728,22 @@ describe("ArenaMetrics outcome", () => {
     })
     expect(stopped.sides.a?.finishedFirst).toBeUndefined()
     expect(stopped.sides.b?.finishedFirst).toBeUndefined()
+
+    // A side the background wait limit ended is complete, but it was still working.
+    for (const limitedA of [false, true]) {
+      const limited = computeBattleMetrics({
+        ...base,
+        turn: turnFor("a"),
+        runs: [
+          { ...runFor("a"), completedAt: new Date(1000), ...(limitedA ? { backgroundStopped: true } : {}) } as RunDocument,
+          { ...runFor("b"), completedAt: new Date(2000), backgroundStopped: true } as RunDocument,
+        ],
+      })
+      expect(limited.sides.a?.finishedFirst).toBeUndefined()
+      expect(limited.sides.b?.finishedFirst).toBeUndefined()
+      expect(limited.sides.a?.backgroundStopped).toBe(limitedA ? true : undefined)
+      expect(limited.sides.b?.backgroundStopped).toBe(true)
+    }
   })
 
   test("reads the summary and the block count from the same transcript", () => {
