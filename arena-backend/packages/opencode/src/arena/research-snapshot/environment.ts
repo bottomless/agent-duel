@@ -17,7 +17,8 @@ import { captureServices, checkoutOf } from "./services"
 const exec = promisify(execFile)
 const envName = /^(?:\.env(?:\..*)?|\.envrc)$/i
 
-// Stop at unsupported shell syntax. A continuation or heredoc body can itself look like an assignment.
+// A line it cannot read is skipped and the file marked partial; a value it cannot read keeps its
+// name. Only a continuation or a heredoc stops it: their next lines can look like assignments.
 function readAssignments(text: string) {
   const names = new Set<string>()
   // Values never leave this process: only what `connection` derives from a URL does.
@@ -30,12 +31,13 @@ function readAssignments(text: string) {
     if (!quote) {
       if (/^\s*(?:#|$)/.test(line)) continue
       const assignment = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line)
-      if (!assignment) { complete = false; break }
+      if (!assignment) { complete = false; continue }
       names.add(assignment[1]!)
       value = assignment[2]!
       if (!/^["'`]/.test(value)) {
-        if (/\\\s*$|<<|\$\(|[;`]/.test(value)) { complete = false; break }
-        values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
+        if (/\\\s*$|<<\s*['"]?[A-Za-z_]/.test(value)) { complete = false; break }
+        // Shell syntax, such as `$(...)`, or a `;` in a connection string: the name stays, the value is not read.
+        if (!/\$\(|[;`]/.test(value)) values.set(assignment[1]!, value.replace(/\s+#.*$/, "").trim())
         continue
       }
       variable = assignment[1]!
@@ -48,8 +50,8 @@ function readAssignments(text: string) {
       else if (value[i] === quote) { end = i; break }
     }
     if (end >= 0) {
-      if (!/^\s*(?:#.*)?$/.test(value.slice(end + 1))) { complete = false; break }
-      if (variable) values.set(variable, value.slice(0, end))
+      if (!/^\s*(?:#.*)?$/.test(value.slice(end + 1))) complete = false
+      else if (variable) values.set(variable, value.slice(0, end))
       quote = ""
     }
     variable = ""

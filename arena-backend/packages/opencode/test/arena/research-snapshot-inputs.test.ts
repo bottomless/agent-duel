@@ -782,6 +782,37 @@ describe("machine record", () => {
     expect(connection("F", "C:\\Users\\x")).toBeUndefined()
   })
 
+  test("reads past a dotenv value it cannot parse", async () => {
+    const dir = await tmpdir()
+    const files: Record<string, string> = {
+      "app/.env": [
+        "DATABASE=Server=localhost;Database=shop",
+        "REDIS_URL=redis://localhost:6379",
+        "COMMAND=$(cat secret)",
+        "QUOTED='a' trailing",
+        "source ./other.sh",
+        "JWT_SECRET=example",
+        "",
+      ].join("\n"),
+      "worker/.env": ["FIRST=1", "SCRIPT=one \\", "HIDDEN=2", ""].join("\n"),
+    }
+    for (const [file, text] of Object.entries(files)) {
+      await mkdir(path.dirname(path.join(dir.path, file)), { recursive: true })
+      await writeFile(path.join(dir.path, file), text)
+    }
+    const record = await captureEnvironment(dir.path, Object.keys(files), () => false)
+    expect(record.envFiles).toEqual([
+      {
+        path: "app/.env",
+        variables: ["COMMAND", "DATABASE", "JWT_SECRET", "QUOTED", "REDIS_URL"],
+        connections: [{ variable: "REDIS_URL", scheme: "redis", local: true, port: 6379 }],
+        partial: true,
+      },
+      // A continuation's next line can look like an assignment, so reading stops there.
+      { path: "worker/.env", variables: ["FIRST", "SCRIPT"], partial: true },
+    ])
+  })
+
   test("names the agents' variables but never Agent Duel's own credentials", async () => {
     const dir = await tmpdir()
     const before = { key: process.env.OPENROUTER_API_KEY, url: process.env.AGENT_DUEL_TEST_DATABASE_URL }
