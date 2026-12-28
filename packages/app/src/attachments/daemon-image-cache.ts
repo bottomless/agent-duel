@@ -16,7 +16,8 @@ export class MissingImageError extends Error {
   }
 }
 
-// Two of the largest (20 MiB, about 27 encrypted) stay under the 64 MiB a slow socket may queue.
+// Two of the largest (10 MiB of base64, about 13 encrypted) leave room in the 64 MiB a slow socket
+// may queue, also for one asked again while its first answer is still on the way.
 const MAX_LOADS = 2;
 const RETRY_DELAYS_MS = [1_000, 3_000, 10_000, 30_000];
 const turns = new WeakMap<object, { active: number; waiting: Array<() => void> }>();

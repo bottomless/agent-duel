@@ -8,9 +8,10 @@ export const PLUGIN_TIMELINE_DATA_MAX_BYTES = 64 * 1024;
 // long strings and long arrays, not wide objects (every entry is kept) or multi-byte text.
 const TOOL_CALL_BUDGET = 64 * 1024;
 const ITEM_BUDGET = 256 * 1024;
-// Base64 units, for all of a message's images. One image alone can take it all and still fit the
-// relay's 32 MiB frame once encrypted.
-const REF_IMAGES_BUDGET = 20 * 1024 * 1024;
+// Base64 units. A window fetches two images at a time, so the first bounds what a slow connection has
+// queued for it at once; the second is for all of a message's images.
+const REF_IMAGE_BUDGET = 10 * 1024 * 1024;
+const REF_MESSAGE_IMAGES_BUDGET = 20 * 1024 * 1024;
 const NODE_COST = 8;
 const MARKER_COST = 32;
 // Ids, names, paths and queries stay whole, so an item keeps its identity across passes.
@@ -140,9 +141,9 @@ export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTim
   }
   const { images, ...rest } = item;
   const limited = limitInlineAgentTimelineItemContent(rest);
-  let left = REF_IMAGES_BUDGET;
+  let left = REF_MESSAGE_IMAGES_BUDGET;
   const kept = images.map((image) => {
-    if (image.data.length > left) return { ...image, data: "" };
+    if (image.data.length > Math.min(left, REF_IMAGE_BUDGET)) return { ...image, data: "" };
     left -= image.data.length;
     return image;
   });

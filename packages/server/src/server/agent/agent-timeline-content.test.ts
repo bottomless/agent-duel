@@ -123,7 +123,7 @@ describe("agent timeline content", () => {
     expect(long.text).toMatch(/^t+…\[truncated /);
   });
 
-  test("keeps a referenced image that does not fit 20 MiB in its place without its bytes", () => {
+  test("keeps a referenced image over 10 MiB, or past 20 MiB in one message, in its place without its bytes", () => {
     const small = { mimeType: "image/png", data: "A".repeat(1024) };
     // A 4.7 MB screenshot.
     const screenshot = { mimeType: "image/png", data: "B".repeat(6.3 * 1024 * 1024) };
@@ -131,7 +131,7 @@ describe("agent timeline content", () => {
     const one: AgentTimelineItem = { ...message, images: [screenshot] };
     expect(limitAgentTimelineItemContent(one)).toBe(one);
 
-    const huge = { mimeType: "image/png", data: "B".repeat(20 * 1024 * 1024 + 1) };
+    const huge = { mimeType: "image/png", data: "B".repeat(10 * 1024 * 1024 + 1) };
     const limited = limitAgentTimelineItemContent({ ...message, images: [huge, small] });
     expect(limited).toEqual({
       ...message,
