@@ -56,7 +56,7 @@ import {
   type WorkspaceAgentActivity,
 } from "@/utils/workspace-agent-activity";
 import { setHistoryImageFetcher } from "@/attachments/history-image";
-import { watchDaemonClients } from "@/attachments/daemon-image-cache";
+import { inTurn, watchDaemonClients } from "@/attachments/daemon-image-cache";
 import { setArenaPartImageFetcher } from "@/attachments/arena-part-image";
 import {
   resolveTimelineTurnPresentation,
@@ -2106,16 +2106,17 @@ setHistoryImageFetcher(async (ref) => {
       session.client && (session.agents.has(ref.agentId) || session.agentDetails.has(ref.agentId)),
   );
   if (owner?.client) {
-    return await owner.client.fetchAgentTimelineImage(ref.agentId, ref.messageId, ref.index);
+    const { client } = owner;
+    return await inTurn(client, () =>
+      client.fetchAgentTimelineImage(ref.agentId, ref.messageId, ref.index),
+    );
   }
   let failure: unknown = null;
-  for (const session of sessions) {
-    if (!session.client) continue;
+  for (const { client } of sessions) {
+    if (!client) continue;
     try {
-      const image = await session.client.fetchAgentTimelineImage(
-        ref.agentId,
-        ref.messageId,
-        ref.index,
+      const image = await inTurn(client, () =>
+        client.fetchAgentTimelineImage(ref.agentId, ref.messageId, ref.index),
       );
       if (image) return image;
     } catch (error) {
@@ -2131,8 +2132,10 @@ setHistoryImageFetcher(async (ref) => {
 setArenaPartImageFetcher(async (ref) => {
   const client = useSessionStore.getState().sessions[ref.serverId]?.client;
   if (!client) throw new Error("Battle images are unavailable");
-  return await client.arenaRunPart(ref.agentId, ref.runId, ref.partId, {
-    sessionId: ref.sessionId,
-    messageId: ref.messageId,
-  });
+  return await inTurn(client, () =>
+    client.arenaRunPart(ref.agentId, ref.runId, ref.partId, {
+      sessionId: ref.sessionId,
+      messageId: ref.messageId,
+    }),
+  );
 });

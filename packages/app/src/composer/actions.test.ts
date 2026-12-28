@@ -6,6 +6,7 @@ import type {
   UserComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
+import { splitComposerAttachmentsForSubmit } from "@/composer/attachments/submit";
 import {
   appendSubmittedUserMessage,
   removeSubmittedUserMessage,
@@ -23,6 +24,7 @@ import {
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   findForgeItemByOption,
+  attachedForgeItem,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
   queueComposerMessage,
@@ -970,6 +972,99 @@ describe("toggleForgeAttachment", () => {
       { kind: "github_pr", item: prItem },
       { kind: "forge_issue", item: otherIssue },
     ]);
+  });
+});
+
+describe("an issue or PR a rewind gave back", () => {
+  const sent: UserComposerAttachment[] = [
+    // From this window's own copy of the message.
+    {
+      kind: "sent",
+      attachment: {
+        type: "forge_issue",
+        mimeType: "application/paseo-forge-issue",
+        forge: "github",
+        number: issueItem.number,
+        title: issueItem.title,
+        url: issueItem.url,
+      },
+    },
+    // From the chat's history, which keeps only the text the agent was sent.
+    {
+      kind: "sent",
+      attachment: {
+        type: "text",
+        mimeType: "text/plain",
+        title: `#${prItem.number} ${prItem.title}`,
+        text: `GitHub PR #${prItem.number}: ${prItem.title}\n${prItem.url}\nBase: main`,
+      },
+    },
+  ];
+
+  it("counts as attached, so its link in the text does not attach it again", () => {
+    expect(isAttachmentSelectedForForgeItem(sent, issueItem)).toBe(true);
+    expect(isAttachmentSelectedForForgeItem(sent, prItem)).toBe(true);
+    expect(toggleForgeAttachment(sent, prItem)).toEqual([sent[0]]);
+    expect(isAttachmentSelectedForForgeItem(sent, { ...issueItem, number: 999 })).toBe(false);
+  });
+
+  it("is not the one with its number in another repository", () => {
+    const forkPr = { ...prItem, url: prItem.url.replace("acme", "fork") };
+    expect(isAttachmentSelectedForForgeItem(sent, forkPr)).toBe(false);
+    expect(toggleForgeAttachment(sent, forkPr)).toEqual([
+      ...sent,
+      { kind: "forge_change_request", item: forkPr },
+    ]);
+  });
+
+  it("is not a text that only looks like one", () => {
+    const text = (sentText: string): UserComposerAttachment => ({
+      kind: "sent",
+      attachment: { type: "text", mimeType: "text/plain", title: "Text", text: sentText },
+    });
+    const { number, url } = prItem;
+    expect(attachedForgeItem(text(`Build #${number}: Failed\n${url}`))).toBeNull();
+    const comment = `Comment on PR #${number}: Nit\n${url}#discussion_r1`;
+    expect(attachedForgeItem(text(comment))).toBeNull();
+    const mr = {
+      kind: "change_request",
+      number: 73,
+      url: "https://gitlab.com/acme/app/-/merge_requests/73",
+    };
+    expect(attachedForgeItem(text(`GitLab MR !73: Attach\n${mr.url}`))).toEqual(mr);
+  });
+
+  it("opens its page, and nothing for a text that names none", () => {
+    const opened: string[] = [];
+    const file: UserComposerAttachment = {
+      kind: "sent",
+      attachment: {
+        type: "text",
+        mimeType: "text/plain",
+        title: "main.ts",
+        text: "File: main.ts\nLines: 1-2",
+      },
+    };
+    for (const attachment of [...sent, file]) {
+      openComposerAttachment({
+        attachment,
+        setLightboxMetadata: () => {
+          throw new Error("unexpected lightbox call");
+        },
+        openWorkspaceAttachment: () => {
+          throw new Error("unexpected workspace call");
+        },
+        openExternalUrl: (url) => opened.push(url),
+      });
+    }
+    expect(opened).toEqual([issueItem.url, prItem.url]);
+  });
+
+  it("goes out as it was first sent", () => {
+    expect(splitComposerAttachmentsForSubmit(sent)).toEqual({
+      images: [],
+      attachments: sent.map((entry) => entry.kind === "sent" && entry.attachment),
+    });
   });
 });
 

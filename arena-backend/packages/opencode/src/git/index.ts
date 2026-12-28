@@ -37,7 +37,7 @@ const LAYOUT_FLAGS = new Set([
  * and the directory asked from, and each ask is a process start: tens of milliseconds on Windows,
  * for questions the engine repeats for every worktree at every turn.
  */
-function layoutQuery(args: readonly string[]) {
+export function layoutQuery(args: readonly string[]) {
   if (args[0] !== "rev-parse" || args.length < 2) return false
   for (let index = 1; index < args.length; index++) {
     if (LAYOUT_FLAGS.has(args[index]!)) continue
@@ -60,6 +60,7 @@ const fail = (err: unknown) =>
     stdout: Buffer.alloc(0),
     stderr: Buffer.from(err instanceof Error ? err.message : String(err)),
     truncated: false,
+    unfinished: true,
   }) satisfies Result
 
 export type Kind = "added" | "deleted" | "modified"
@@ -97,12 +98,15 @@ export interface Result {
   readonly stdout: Buffer
   readonly stderr: Buffer
   readonly truncated: boolean
+  /** Git gave no exit code: it could not start, or something ended it. `exitCode` is then a stand-in. */
+  readonly unfinished?: true
 }
 
 export interface Options {
   readonly cwd: string
   readonly env?: Record<string, string>
   readonly maxOutputBytes?: number
+  readonly maxErrorBytes?: number
   readonly stdin?: ChildProcess.CommandInput
 }
 
@@ -163,7 +167,7 @@ export const layer = Layer.effect(
             stdout: "pipe",
             stderr: "pipe",
           }),
-          { maxOutputBytes: opts.maxOutputBytes },
+          { maxOutputBytes: opts.maxOutputBytes, maxErrorBytes: opts.maxErrorBytes },
         )
         const answer = {
           exitCode: result.exitCode,

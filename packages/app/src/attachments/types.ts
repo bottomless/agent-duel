@@ -84,9 +84,16 @@ export interface WorkspaceFileComposerAttachment {
   selection: WorkspaceFileSelection;
 }
 
+/** An issue, PR, review or text a rewound message carried, held as it was sent. */
+export interface SentComposerAttachment {
+  kind: "sent";
+  attachment: Exclude<AgentAttachment, { type: "uploaded_file" }>;
+}
+
 export type UserComposerAttachment =
   | { kind: "image"; metadata: AttachmentMetadata }
   | { kind: "file"; attachment: UploadedFileAttachment }
+  | SentComposerAttachment
   | WorkspaceFileComposerAttachment
   | PluginResourceComposerAttachment
   | { kind: "forge_issue"; item: ForgeSearchItem }

@@ -13,7 +13,11 @@ import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/t
 import { buildForgeSearchQueryOptions, type ForgeSearchClient } from "@/git/use-forge-search-query";
 import { extractForgeRefs, type ForgeRef } from "@/git/forge-refs";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
-import { isAttachmentSelectedForForgeItem, toggleForgeAttachment } from "./actions";
+import {
+  isAttachmentSelectedForForgeItem,
+  attachedForgeItem,
+  toggleForgeAttachment,
+} from "./actions";
 
 const AUTO_ATTACH_DEBOUNCE_MS = 300;
 
@@ -521,13 +525,6 @@ function forgeRefKey(ref: ForgeRef): string {
 }
 
 function attachmentKey(attachment: ComposerAttachment | undefined): string | null {
-  if (
-    attachment?.kind !== "forge_change_request" &&
-    attachment?.kind !== "forge_issue" &&
-    attachment?.kind !== "github_pr" &&
-    attachment?.kind !== "github_issue"
-  ) {
-    return null;
-  }
-  return `${attachment.item.kind}:${attachment.item.number}`;
+  const item = attachment && attachedForgeItem(attachment);
+  return item ? `${item.kind}:${item.number}` : null;
 }

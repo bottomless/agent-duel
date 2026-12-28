@@ -183,6 +183,35 @@ test("an engine refusal the app words itself keeps its code; other failures do n
   expect(unanswered).not.toBeInstanceOf(SettledArenaRequestError);
 });
 
+test("a vote on a battle another account started keeps its code for the app", async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(400, { "content-type": "application/json" });
+    response.end(
+      JSON.stringify({
+        name: "ArenaApiError",
+        data: {
+          message:
+            "This battle was started from another account. Sign in with that account to continue it.",
+          code: "arena_battle_other_account",
+        },
+      }),
+    );
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const api = createArenaSessionApi({
+    connection: () => ({
+      serverUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
+      controlToken: "other-account-test",
+    }),
+    sessionId: "ses_canonical",
+    directory: "/tmp/arena-project",
+  });
+  const refused = await api.vote("turn", "a").catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(ArenaRefusalError);
+  expect(refused).toMatchObject({ code: "arena_battle_other_account" });
+});
+
 test("managed V2 generations report process exit even to late subscribers", async () => {
   const pending = Promise.withResolvers<Error>();
   const events = managedV2ProcessEvents({ processExit: pending.promise });

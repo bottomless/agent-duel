@@ -16,7 +16,7 @@
     },
     "packages/ai": {
       "name": "@opencode/ai",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@aws-sdk/credential-providers": "3.1057.0",
         "@opencode/schema": "workspace:*",
@@ -55,7 +55,7 @@
     },
     "packages/client": {
       "name": "@opencode/client",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@opencode/protocol": "workspace:*",
         "@opencode/schema": "workspace:*",
@@ -81,7 +81,7 @@
     },
     "packages/codemode": {
       "name": "@opencode/codemode",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "acorn": "8.15.0",
         "effect": "catalog:",
@@ -95,7 +95,7 @@
     },
     "packages/core": {
       "name": "@opencode/core",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@effect/platform-node": "catalog:",
@@ -179,7 +179,7 @@
     },
     "packages/http-recorder": {
       "name": "@opencode/http-recorder",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@effect/platform-node-shared": "catalog:",
       },
@@ -198,7 +198,7 @@
     },
     "packages/httpapi-codegen": {
       "name": "@opencode/httpapi-codegen",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "effect": "catalog:",
         "prettier": "3.6.2",
@@ -337,7 +337,7 @@
     },
     "packages/plugin": {
       "name": "@opencode/plugin",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@ai-sdk/provider": "3.0.19",
         "@opencode/ai": "workspace:*",
@@ -372,7 +372,7 @@
     },
     "packages/plugin-browser": {
       "name": "@opencode/plugin-browser",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@opencode/plugin": "workspace:*",
         "@opencode/schema": "workspace:*",
@@ -388,7 +388,7 @@
     },
     "packages/protocol": {
       "name": "@opencode/protocol",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@opencode/schema": "workspace:*",
         "effect": "catalog:",
@@ -403,7 +403,7 @@
     },
     "packages/schema": {
       "name": "@opencode/schema",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@standard-schema/spec": "catalog:",
         "effect": "catalog:",
@@ -427,7 +427,7 @@
     },
     "packages/server": {
       "name": "@opencode/server",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",
@@ -450,7 +450,7 @@
     },
     "packages/simulation": {
       "name": "@opencode/simulation",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@opencode/ai": "workspace:*",
         "@opencode/core": "workspace:*",
@@ -470,7 +470,7 @@
     },
     "packages/util": {
       "name": "@opencode/util",
-      "version": "2.6.1",
+      "version": "2.6.7",
       "dependencies": {
         "@effect/platform-node": "catalog:",
         "@effect/platform-node-shared": "catalog:",

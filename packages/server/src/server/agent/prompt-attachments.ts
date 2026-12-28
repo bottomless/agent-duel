@@ -37,10 +37,17 @@ export function buildAgentPrompt(
   return blocks;
 }
 
-/** An attachment as history names it, without its text: an uploaded file, or text by its title. */
+/** An attachment as history names it: an uploaded file, or text by its title. */
 export interface LabeledPromptAttachment {
   label: string;
   kind?: "file" | "text";
+  /** Where an uploaded file is, so a rewound message can send it again. */
+  upload?: Pick<
+    Extract<AgentAttachment, { type: "uploaded_file" }>,
+    "id" | "path" | "mimeType" | "size"
+  >;
+  /** The text any other attachment sent the agent, so a rewound message can send it again. */
+  text?: string;
 }
 
 export function labeledPromptAttachment(attachment: AgentAttachment): LabeledPromptAttachment {
@@ -57,6 +64,27 @@ export function labeledPromptAttachment(attachment: AgentAttachment): LabeledPro
     case "github_issue":
       return { label: `#${attachment.number} ${attachment.title}`, kind: "text" };
   }
+}
+
+/**
+ * The label with what a rewind sends again: the upload its text names, or the text itself.
+ * OpenCode's history and a battle's both keep a file's path only in that text.
+ */
+export function withContent(
+  attachment: LabeledPromptAttachment,
+  text: string,
+): LabeledPromptAttachment {
+  if (attachment.kind === "text") return { ...attachment, text };
+  const note = text.match(/^Uploaded file: .+\nPath: (.+)\nMIME: (.*)\nSize: (\d+) bytes$/);
+  // The daemon stores each upload alone in a directory named by its id.
+  const id = note?.[1].split(/[\\/]/).at(-2);
+  if (!note || !id) return attachment;
+  // A label recorded without its kind is a file too, whatever its name.
+  return {
+    ...attachment,
+    kind: "file",
+    upload: { id, path: note[1], mimeType: note[2], size: Number(note[3]) },
+  };
 }
 
 export function renderPromptAttachmentAsText(attachment: AgentAttachment): string {

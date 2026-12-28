@@ -122,14 +122,14 @@ async function attachmentBase64(
 }
 
 /**
- * The image saved in this device's attachment store. A rewind needs it: it removes the message,
+ * A copy of the image in this device's attachment store. A rewind needs it: it removes the message,
  * and with it the chat history a `daemon-history` image is read from. One already in the store is
- * returned as it is.
+ * copied too. The message can still be in the chat when no answer came, and removing the image from
+ * the composer deletes its file.
  */
 export async function storeAttachmentLocally(
   attachment: AttachmentMetadata,
 ): Promise<AttachmentMetadata> {
-  if (!isHeldElsewhere(attachment)) return attachment;
   const store = await getAttachmentStore();
   const data = await attachmentBase64(attachment, store);
   return await persistAttachmentFromDataUrl({

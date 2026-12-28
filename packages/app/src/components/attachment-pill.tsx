@@ -1,11 +1,11 @@
 import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { Image, Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { X } from "lucide-react-native";
+import { ImageOff, X } from "lucide-react-native";
 import { isNative } from "@/constants/platform";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import type { AttachmentMetadata } from "@/attachments/types";
-import { useAttachmentPreviewUrl } from "@/attachments/use-attachment-preview-url";
+import { useAttachmentPreview } from "@/attachments/use-attachment-preview-url";
 import type { Theme } from "@/styles/theme";
 
 // Every attachment pill body — image thumbnail or labelled — renders at this
@@ -131,17 +131,22 @@ export function AttachmentLabel({ icon, title, subtitle }: AttachmentLabelProps)
   );
 }
 
-/** Square image preview pill body. */
+/** Square image preview pill body, with an icon for an image that is no longer available. */
 export function AttachmentThumbnail({ metadata }: { metadata: AttachmentMetadata }) {
-  const uri = useAttachmentPreviewUrl(metadata);
+  const { url: uri, failed } = useAttachmentPreview(metadata);
   const source = useMemo(() => ({ uri: uri ?? "" }), [uri]);
   if (!uri) {
-    return <View style={styles.thumbnailPlaceholder} />;
+    return (
+      <View style={styles.thumbnailPlaceholder}>
+        {failed ? <ThemedImageOff size={18} uniProps={iconForegroundMutedMapping} /> : null}
+      </View>
+    );
   }
   return <Image source={source} style={styles.thumbnail} />;
 }
 
 const ThemedX = withUnistyles(X);
+const ThemedImageOff = withUnistyles(ImageOff);
 const iconForegroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 const styles = StyleSheet.create((theme) => ({
@@ -187,6 +192,8 @@ const styles = StyleSheet.create((theme) => ({
   thumbnailPlaceholder: {
     width: ATTACHMENT_CONTENT_HEIGHT,
     height: ATTACHMENT_CONTENT_HEIGHT,
+    alignItems: "center",
+    justifyContent: "center",
     backgroundColor: theme.colors.surface1,
   },
   closeButton: {

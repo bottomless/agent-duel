@@ -120,6 +120,11 @@ export const es: TranslationResources = {
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo. Enviaremos tu mensaje en cuanto los aceptes.",
     termsManualSend:
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo, acéptalos y luego envía tu mensaje.",
+    gitCorruption: "Repositorio de Git dañado",
+    gitTransferFailed:
+      "Git no pudo verificar los datos transferidos. Vuelve a intentarlo. Si el problema persiste, ejecuta git fsck en el proyecto.",
+    gitCorruptionDuringSetup:
+      "Git detectó datos dañados al preparar la batalla. Haz una copia de seguridad de tus cambios y revisa el repositorio con git fsck antes de volver a intentarlo.",
     diskFullDuringSetup:
       "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",
@@ -146,6 +151,8 @@ export const es: TranslationResources = {
     requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
     serverUnreachable:
       "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
+    battleOtherAccount:
+      "Esta batalla se empezó desde otra cuenta. Inicia sesión con esa cuenta para continuarla.",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",
     working: "trabajando",
@@ -2625,9 +2632,12 @@ export const es: TranslationResources = {
     },
     errors: {
       failed: "No se pudo rebobinar el agente",
+      imageUnreadable:
+        "No se pudo leer una imagen de este mensaje, así que no se rebobinó nada. Inténtalo de nuevo o recarga antes la aplicación.",
       composerHasDraft: "Envía o borra primero el mensaje del compositor y luego rebobina.",
-      composerTookDraft:
-        "Se rebobinó, pero el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
+      noAnswer:
+        "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Cuando vuelva la conexión, revisa el chat antes de enviarlo o borrarlo.",
+      attachmentsLeftOut: "Algunos adjuntos no se pudieron devolver. Adjúntalos de nuevo.",
     },
   },
   diffViewer: {

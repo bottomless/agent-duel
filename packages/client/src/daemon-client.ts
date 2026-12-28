@@ -1800,7 +1800,13 @@ export class DaemonClient {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    // The app also closes a client to put another in its place, while the daemon works on.
+    this.clearWaiters(
+      new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: this.destinationServerId,
+      }),
+      true,
+    );
     await this.diffStreams.close();
     await this.owned.close();
     this.creations.close();

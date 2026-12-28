@@ -1337,12 +1337,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAgentId = showsComposer ? parentAgentId : null;
-  const rawAgentInputDraft = useAgentInputDraft({
-    draftKey: buildDraftStoreKey({
-      serverId,
-      agentId,
-    }),
-  });
+  const draftKey = buildDraftStoreKey({ serverId, agentId });
+  const rawAgentInputDraft = useAgentInputDraft({ draftKey });
+  const isSendingDraft = useCallback(
+    () => Boolean(useDraftStore.getState().submittingDrafts[draftKey]),
+    [draftKey],
+  );
   // Stabilize the agentInputDraft object identity so that memo(AgentComposerSection) can bail out
   // when only toast state changes (which does not affect any draft field).
   const {
@@ -1508,6 +1508,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       textSource={agentInputDraft.textSource}
       setText={agentInputDraft.replaceText}
       flushText={agentInputDraft.flushText}
+      isSending={isSendingDraft}
       attachments={agentInputDraft.attachments}
       setAttachments={agentInputDraft.setAttachments}
       onRewindComplete={handleRewindComplete}
@@ -2879,6 +2880,7 @@ function ActiveAgentComposer({
     () => composerTextSource.getSnapshot().trim().length === 0,
     () => composerTextSource.getSnapshot().trim().length === 0,
   );
+  const composerHasAttachments = agentInputDraft.attachments.length > 0;
   const draftHydrated = agentInputDraft.isHydrated;
   const setComposerText = agentInputDraft.replaceText;
   const setComposerAttachments = agentInputDraft.setAttachments;
@@ -2889,7 +2891,7 @@ function ActiveAgentComposer({
   useEffect(() => {
     if (!pendingBattlePrompt || !arenaSnapshotLoaded || trunkConflicts !== null) return;
     // Waiting for hydration keeps this from overwriting a persisted draft that has not loaded yet.
-    if (!draftHydrated || !composerIsEmpty) return;
+    if (!draftHydrated || !composerIsEmpty || composerHasAttachments) return;
     const heldAttachments = readPendingBattleAttachments({ serverId, agentId });
     setComposerText(pendingBattlePrompt);
     if (heldAttachments.length > 0) setComposerAttachments(heldAttachments);
@@ -2897,6 +2899,7 @@ function ActiveAgentComposer({
   }, [
     agentId,
     arenaSnapshotLoaded,
+    composerHasAttachments,
     composerIsEmpty,
     draftHydrated,
     pendingBattlePrompt,

@@ -3,12 +3,6 @@ import type { AttachmentMetadata } from "@/attachments/types";
 import { releaseAttachmentPreviewUrl, resolveAttachmentPreviewUrl } from "@/attachments/service";
 import { MissingImageError, onDaemonReconnect } from "@/attachments/daemon-image-cache";
 
-export function useAttachmentPreviewUrl(
-  attachment: AttachmentMetadata | null | undefined,
-): string | null {
-  return useAttachmentPreview(attachment).url;
-}
-
 /**
  * The preview URL, and whether resolving it failed. An image a page names loads from the daemon, so
  * `url` stays null for a while before it arrives, which is not a failure.

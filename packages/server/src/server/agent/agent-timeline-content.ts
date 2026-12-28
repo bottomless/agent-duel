@@ -8,8 +8,9 @@ export const PLUGIN_TIMELINE_DATA_MAX_BYTES = 64 * 1024;
 // long strings and long arrays, not wide objects (every entry is kept) or multi-byte text.
 const TOOL_CALL_BUDGET = 64 * 1024;
 const ITEM_BUDGET = 256 * 1024;
-// Base64 units, as the engine's own image limit counts them.
-const REF_IMAGE_BUDGET = 5 * 1024 * 1024;
+// Base64 units. A window fetches two images at a time, so the first bounds what a slow connection has
+// queued for it at once; the second is for all of a message's images.
+const REF_IMAGE_BUDGET = 10 * 1024 * 1024;
 const REF_MESSAGE_IMAGES_BUDGET = 20 * 1024 * 1024;
 const NODE_COST = 8;
 const MARKER_COST = 32;
@@ -130,8 +131,9 @@ function cut(value: unknown, depth: number, state: CutState): unknown {
 
 /**
  * A message with an id goes to windows with its images named, each fetched in its own response
- * (`withHistoryImageRefs`), so its images skip the item budget for caps of their own. From the
- * first image over a cap on, the images are left out whole, so those kept keep their index.
+ * (`withHistoryImageRefs`), so its images skip the item budget for one of their own. An image that
+ * does not fit it keeps its place without its bytes. So the others keep their index, a message that
+ * was only an image stays in the chat, and a window shows the image as no longer available.
  */
 export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTimelineItem {
   if (item.type !== "user_message" || !item.messageId || !item.images?.length) {
@@ -139,16 +141,29 @@ export function limitAgentTimelineItemContent(item: AgentTimelineItem): AgentTim
   }
   const { images, ...rest } = item;
   const limited = limitInlineAgentTimelineItemContent(rest);
-  let total = 0;
-  let count = 0;
-  for (const image of images) {
-    total += image.data.length;
-    if (image.data.length > REF_IMAGE_BUDGET || total > REF_MESSAGE_IMAGES_BUDGET) break;
-    count += 1;
-  }
-  if (limited === rest && count === images.length) return item;
-  if (count === 0 || limited.type !== "user_message") return limited;
-  return { ...limited, images: images.slice(0, count) };
+  let left = REF_MESSAGE_IMAGES_BUDGET;
+  const kept = images.map((image) => {
+    if (image.data.length > Math.min(left, REF_IMAGE_BUDGET)) return { ...image, data: "" };
+    left -= image.data.length;
+    return image;
+  });
+  if (limited === rest && kept.every((image, index) => image === images[index])) return item;
+  return limited.type === "user_message" ? { ...limited, images: kept } : limited;
+}
+
+function withoutLargestAttachmentText(item: AgentTimelineItem): AgentTimelineItem | null {
+  if (item.type !== "user_message" || !item.labeledAttachments) return null;
+  const sizes = item.labeledAttachments.map(({ text }) => text?.length ?? -1);
+  const largest = sizes.indexOf(Math.max(...sizes));
+  if (largest < 0 || sizes[largest] < 0) return null;
+  return {
+    ...item,
+    labeledAttachments: item.labeledAttachments.map((attachment, index) => {
+      if (index !== largest) return attachment;
+      const { text: _text, ...label } = attachment;
+      return label;
+    }),
+  };
 }
 
 /** For rows sent with their images inline: returns the item itself when it fits its budget;
@@ -160,6 +175,11 @@ export function limitInlineAgentTimelineItemContent(item: AgentTimelineItem): Ag
   let stringTotal = 0;
   for (const length of size.stringLengths) stringTotal += length;
   if (!size.tooDeep && size.nodeCost + stringTotal <= budget) return item;
+
+  // An attachment's text is only there for a rewind, and a cut one would be sent again cut. Leave
+  // the largest out whole before anything the chat shows is cut.
+  const smaller = withoutLargestAttachmentText(item);
+  if (smaller) return limitInlineAgentTimelineItemContent(smaller);
 
   // Strings get what structure leaves, but at least half the budget, less a margin for JSON
   // escaping. Arrays drop the elements that do not fit, which bounds items whose short strings

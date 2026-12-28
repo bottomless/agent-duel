@@ -327,6 +327,13 @@ export function openComposerAttachment(input: OpenComposerAttachmentInput): void
   if (input.attachment.kind === "file" || input.attachment.kind === "workspace_file") {
     return;
   }
+  if (input.attachment.kind === "sent") {
+    const sent = input.attachment.attachment;
+    const resource = sent.type === "text" ? sent.externalResource : undefined;
+    const url = resource?.url ?? attachedForgeItem(input.attachment)?.url;
+    if (url) input.openExternalUrl(url);
+    return;
+  }
   if (isWorkspaceAttachment(input.attachment)) {
     input.openWorkspaceAttachment({ attachment: input.attachment });
     return;
@@ -357,16 +364,44 @@ function isForgeAttachment(
   );
 }
 
+// How the daemon writes an issue or PR to the agent, "GitHub PR #12: Title" with its page below.
+const SENT_FORGE_TEXT = /^.+ (Issue|PR|MR) [#!](\d+): .*\n(https?:\/\/\S+\/\2)(?:\n|$)/;
+
+/** The issue or PR an attachment is. History keeps only the text the agent was sent for one. */
+export function attachedForgeItem(
+  attachment: ComposerAttachment,
+): Pick<ForgeSearchItem, "kind" | "number" | "url"> | null {
+  if (attachment.kind !== "sent") {
+    return !isWorkspaceAttachment(attachment) && isForgeAttachment(attachment)
+      ? attachment.item
+      : null;
+  }
+  const sent = attachment.attachment;
+  if (sent.type === "review") return null;
+  if (sent.type !== "text") {
+    const kind =
+      sent.type === "forge_issue" || sent.type === "github_issue" ? "issue" : "change_request";
+    return { kind, number: sent.number, url: sent.url };
+  }
+  const [, heading, number, url] = SENT_FORGE_TEXT.exec(sent.text) ?? [];
+  if (!url) return null;
+  return { kind: heading === "Issue" ? "issue" : "change_request", number: Number(number), url };
+}
+
+function isForgeItemAttachment(attachment: ComposerAttachment, item: ForgeSearchItem): boolean {
+  const attached = attachedForgeItem(attachment);
+  // A fork has its own numbers, so the page tells whose item it is.
+  return (
+    attached?.kind === item.kind && attached.number === item.number && attached.url === item.url
+  );
+}
+
 export function toggleForgeAttachment(
   current: UserComposerAttachment[],
   item: ForgeSearchItem,
 ): UserComposerAttachment[] {
-  const matches = (attachment: UserComposerAttachment) =>
-    isForgeAttachment(attachment) &&
-    attachment.item.kind === item.kind &&
-    attachment.item.number === item.number;
-  if (current.some(matches)) {
-    return current.filter((attachment) => !matches(attachment));
+  if (current.some((attachment) => isForgeItemAttachment(attachment, item))) {
+    return current.filter((attachment) => !isForgeItemAttachment(attachment, item));
   }
   return [...current, buildForgeAttachment(item)];
 }
@@ -382,12 +417,7 @@ export function toggleForgeAttachmentFromPicker({
   item,
   markForgeAttachmentRemoved,
 }: ToggleForgeAttachmentFromPickerInput): UserComposerAttachment[] {
-  const existingAttachment = current.find(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  const existingAttachment = current.find((attachment) => isForgeItemAttachment(attachment, item));
   if (existingAttachment) {
     markForgeAttachmentRemoved(existingAttachment);
   }
@@ -405,10 +435,5 @@ export function isAttachmentSelectedForForgeItem(
   current: readonly ComposerAttachment[],
   item: ForgeSearchItem,
 ): boolean {
-  return userAttachmentsOnly(current).some(
-    (attachment) =>
-      isForgeAttachment(attachment) &&
-      attachment.item.kind === item.kind &&
-      attachment.item.number === item.number,
-  );
+  return userAttachmentsOnly(current).some((attachment) => isForgeItemAttachment(attachment, item));
 }

@@ -148,6 +148,7 @@ import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type {
   AttachmentMetadata,
   ComposerAttachment,
+  SentComposerAttachment,
   UserComposerAttachment,
   WorkspaceFileComposerAttachment,
   WorkspaceComposerAttachment,
@@ -182,6 +183,7 @@ import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
 import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
+import { getAgentAttachmentPillContent } from "@/attachments/attachment-pill-content";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
 import {
   appendWorkspaceFileAttachment,
@@ -439,6 +441,19 @@ function renderComposerAttachmentPill(args: RenderComposerAttachmentPillArgs): R
         attachment={attachment}
         index={index}
         disabled={disabled}
+        onRemove={onRemove}
+        removeLabel={labels.removeFile}
+      />
+    );
+  }
+  if (attachment.kind === "sent") {
+    return (
+      <SentAttachmentPill
+        key={`sent:${index}`}
+        attachment={attachment}
+        index={index}
+        disabled={disabled}
+        onOpen={onOpen}
         onRemove={onRemove}
         removeLabel={labels.removeFile}
       />
@@ -811,6 +826,46 @@ function FileAttachmentPill({
         title={fileName}
         subtitle={getFileTypeLabel(fileName) ?? t("message.attachments.file")}
       />
+    </AttachmentPill>
+  );
+}
+
+interface SentAttachmentPillProps {
+  attachment: SentComposerAttachment;
+  index: number;
+  disabled: boolean;
+  onOpen: (attachment: ComposerAttachment) => void;
+  onRemove: (index: number) => void;
+  removeLabel: string;
+}
+
+/** Looks as it did in the message it came back from. */
+function SentAttachmentPill({
+  attachment,
+  index,
+  disabled,
+  onOpen,
+  onRemove,
+  removeLabel,
+}: SentAttachmentPillProps) {
+  const { t } = useTranslation();
+  const handleOpen = useCallback(() => {
+    onOpen(attachment);
+  }, [onOpen, attachment]);
+  const handleRemove = useCallback(() => {
+    onRemove(index);
+  }, [onRemove, index]);
+  const { icon, title, subtitle } = getAgentAttachmentPillContent(attachment.attachment, t);
+  return (
+    <AttachmentPill
+      testID="composer-sent-attachment-pill"
+      onOpen={handleOpen}
+      onRemove={handleRemove}
+      openAccessibilityLabel={title}
+      removeAccessibilityLabel={removeLabel}
+      disabled={disabled}
+    >
+      <AttachmentLabel icon={icon} title={title} subtitle={subtitle} />
     </AttachmentPill>
   );
 }

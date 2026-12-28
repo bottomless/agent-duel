@@ -568,6 +568,17 @@ export function canVote(
   )
 }
 
+/**
+ * Is the recorded result this side's latest work? A reply or Retry leaves the earlier attempt's on
+ * the run, marked `unknown`, until its own is saved: that save moves the same refs on, and the app
+ * shows it meanwhile. It must not be applied, or taken as proof that the worktree is saved.
+ */
+export function hasCurrentResult<R extends { readonly finalCommit?: string; readonly applicability?: string }>(
+  run: R | null | undefined,
+): run is R & { readonly finalCommit: string } {
+  return !!run?.finalCommit && run.applicability !== "unknown"
+}
+
 type AcceptableRun = DecidedRun & {
   readonly error?: string
   readonly applicability?: string

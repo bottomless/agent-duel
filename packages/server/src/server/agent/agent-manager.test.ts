@@ -12476,19 +12476,44 @@ test("authoritative timeline keeps a submitted prompt's images and attachments",
           size: 5,
           path: "/uploads/upload_1/notes.txt",
         },
+        {
+          type: "forge_issue",
+          mimeType: "application/paseo-forge-issue",
+          forge: "github",
+          number: 12,
+          title: "Crash",
+          url: "https://github.com/acme/app/issues/12",
+          body: "It crashes",
+        },
       ],
       logger,
       { runOptions: { clientMessageId: "msg-client-image" } },
     );
     await commandCompleted.promise;
 
-    // A reload reads the message back from here, so it must still carry the image and the file.
+    // A reload reads the message back from here, so it must still carry each attachment.
     const timeline = manager.fetchTimeline(snapshot.id, { direction: "tail", limit: 20 }).rows;
     expect(timeline[0]?.item).toEqual({
       type: "user_message",
       text: "What color is this?",
       images: [{ mimeType: "image/png", data: "aW1hZ2U=" }],
-      labeledAttachments: [{ label: "notes.txt", kind: "file" }],
+      labeledAttachments: [
+        {
+          label: "notes.txt",
+          kind: "file",
+          upload: {
+            id: "upload_1",
+            path: "/uploads/upload_1/notes.txt",
+            mimeType: "text/plain",
+            size: 5,
+          },
+        },
+        {
+          label: "#12 Crash",
+          kind: "text",
+          text: "GitHub Issue #12: Crash\nhttps://github.com/acme/app/issues/12\n\nIt crashes",
+        },
+      ],
       clientMessageId: "msg-client-image",
     });
   } finally {

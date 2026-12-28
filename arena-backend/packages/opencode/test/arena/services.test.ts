@@ -1,7 +1,7 @@
 import { $ } from "bun"
 import { expect, test } from "bun:test"
 import { spawn } from "node:child_process"
-import { mkdtemp, realpath, rm } from "node:fs/promises"
+import { chmod, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import {
@@ -9,7 +9,7 @@ import {
   captureOwnedServices,
   defaultServiceAdapter,
   hasControllingTerminal,
-  parseProcessTerminals,
+  parseProcessTable,
   pauseOwnedProcessGroups,
   resumeProcessGroups,
   sessionShellPids,
@@ -364,13 +364,13 @@ test("does not stop a terminal shell that reuses a recorded process group", asyn
 test("reads a terminal session's own shell out of the process table", () => {
   // The daemon's terminal worker holds no terminal; the shell it spawned holds one, and the
   // command the user ran inherits it from the shell.
-  const rows = parseProcessTerminals(
+  const rows = parseProcessTable(
     [
-      "  9817     9814 ??       ",
-      " 20275     9817 ttys027  ",
-      " 20301    20275 ttys027  ",
-      "     1        0 ??       ",
-      " 30500        1 ttys031  ",
+      "  9817     9814     9817 ??       Wed Dec 23 15:12:50 2026     /Applications/Daemon",
+      " 20275     9817    20275 ttys027  Wed Dec 23 15:12:50 2026     -zsh",
+      " 20301    20275    20301 ttys027  Wed Dec 23 15:12:50 2026     node server.js",
+      "     1        0        1 ??       Wed Dec 23 15:12:50 2026     /sbin/launchd",
+      " 30500        1    30500 ttys031  Wed Dec 23 15:12:50 2026     vim",
     ].join("\n"),
   )
 
@@ -379,13 +379,13 @@ test("reads a terminal session's own shell out of the process table", () => {
 
 test("reads a terminal session's own shell out of a Linux process table", () => {
   // Linux `ps` prints `?` where macOS prints `??` for a process with no controlling terminal.
-  const rows = parseProcessTerminals(
+  const rows = parseProcessTable(
     [
-      "   4210     4207 ?        ",
-      "   4388     4210 pts/3    ",
-      "   4412     4388 pts/3    ",
-      "      1        0 ?        ",
-      "   5100        1 pts/4    ",
+      "   4210     4207     4210 ?        Wed Dec 23 15:12:50 2026     /usr/bin/daemon",
+      "   4388     4210     4388 pts/3    Wed Dec 23 15:12:50 2026     -bash",
+      "   4412     4388     4412 pts/3    Wed Dec 23 15:12:50 2026     node server.js",
+      "      1        0        1 ?        Wed Dec 23 15:12:50 2026     /sbin/init",
+      "   5100        1     5100 pts/4    Wed Dec 23 15:12:50 2026     vim",
     ].join("\n"),
   )
 
@@ -658,6 +658,115 @@ test("a process table snapshot reads the table once for every question asked of 
   expect(snapshot.stopProcessGroup).toBeUndefined()
   expect(snapshot.pauseProcessGroup).toBeUndefined()
 })
+
+// Runs `script` in a fresh process whose `ps` and `lsof` are fakes answering from a fixed table, and
+// returns what it printed with every call the fakes got. The engine is that process, in group 777.
+async function withFakeProcessTable(script: string) {
+  const directory = await mkdtemp(path.join(tmpdir(), "arena-fake-ps-"))
+  try {
+    const started = "Wed Dec 23 15:12:50 2026"
+    const table = [
+      ["1", "0", "1", "??", "/sbin/launchd"],
+      ["9817", "1", "9817", "??", "/Applications/Daemon --serve"],
+      ["20275", "9817", "20275", "ttys027", "-zsh"],
+      ["20301", "20275", "20301", "ttys027", "node 'dev server.js' --port 4100"],
+      ["30000", "1", "30000", "??", "node marked.js"],
+      ["50000", "1", "50000", "??", ""],
+      ["50001", "50000", "50001", "ttys031", "-bash"],
+    ] as const
+    const rows = (columns: (row: (typeof table)[number]) => string) => table.map(columns).join("\n")
+    const answers = {
+      cwds: "p9817\nn/\np20275\nn/w/a\np20301\nn/w/a/app\np40000\nn/w/gone\np50001\nn/w/b\n",
+      environments: `30000 node marked.js PASEO_ARENA_OWNER_ID=${"a".repeat(64)} PASEO_ARENA_RELATIVE_CWD=pkg%2Fweb`,
+      terminals: rows(([pid, ppid, , tty]) => `${pid} ${ppid} ${tty}`),
+      details: rows(([pid, , pgid, , command]) => `${pid} ${pgid} ${started} ${command}`),
+      whole: rows(([pid, ppid, pgid, tty, command]) => `${pid} ${ppid} ${pgid} ${tty} ${started} ${command}`),
+    }
+    for (const [name, text] of Object.entries(answers)) await writeFile(path.join(directory, name), text)
+    await writeFile(
+      path.join(directory, "lsof"),
+      `#!/bin/sh\necho "lsof $*" >> "${directory}/calls"\ncat "${directory}/cwds"\n`,
+    )
+    await writeFile(
+      path.join(directory, "ps"),
+      `#!/bin/sh
+echo "ps $*" >> "${directory}/calls"
+case "$*" in
+  "axeww -o pid=,command=") cat "${directory}/environments" ;;
+  "ax -o pid=,ppid=,tty=") cat "${directory}/terminals" ;;
+  "-o pid=,pgid=,lstart=,command= -p "*) cat "${directory}/details" ;;
+  "axww -o pid=,ppid=,pgid=,tty=,lstart=,command=") cat "${directory}/whole"; echo; echo "$PPID 1 777 ?? ${started} engine" ;;
+  "-o pgid= -p "*) echo " 777" ;;
+esac
+`,
+    )
+    await chmod(path.join(directory, "lsof"), 0o755)
+    await chmod(path.join(directory, "ps"), 0o755)
+    const services = path.resolve(import.meta.dir, "../../src/arena/services.ts")
+    const child = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        // A platform with no lookup of its own reads the directories through `lsof`, which can be faked.
+        `Object.defineProperty(process, "platform", { value: "freebsd" })
+const services = await import(${JSON.stringify(services)});\n${script}`,
+      ],
+      {
+        cwd: path.resolve(import.meta.dir, "../.."),
+        env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    )
+    const [output, errors, code] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ])
+    if (code !== 0) throw new Error(errors)
+    const calls = (await readFile(path.join(directory, "calls"), "utf8")).trim().split("\n")
+    return { result: JSON.parse(output), calls }
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+test.skipIf(process.platform === "win32")(
+  "one scan reads every process's details, its terminal and the engine's own group in the same `ps`",
+  async () => {
+    const { result, calls } = await withFakeProcessTable(`
+      const scan = services.processTableSnapshot()
+      const processes = (await scan.listProcesses()).filter((item) => item.pid !== process.pid)
+      // Both sides of a battle ask at once.
+      const own = await Promise.all([777, 777, 20301].map((group) => scan.isProtectedProcessGroup(group)))
+      console.log(JSON.stringify({ processes, own }))
+    `)
+
+    const listed = (pid: number, command: string, args: string[], rest: Partial<ProcessSnapshot>) => ({
+      pid,
+      processGroupID: pid,
+      command,
+      args,
+      processStartIdentity: "Wed Dec 23 15:12:50 2026",
+      ...rest,
+    })
+    // `lsof` had no directory for the engine, and its group is still known.
+    expect(result.own).toEqual([true, true, false])
+    expect(result.processes).toEqual([
+      listed(9817, "/Applications/Daemon", ["--serve"], { cwd: "/" }),
+      listed(20275, "-zsh", [], { cwd: "/w/a", sessionShell: true, terminal: true }),
+      listed(20301, "node", ["dev server.js", "--port", "4100"], { cwd: "/w/a/app", terminal: true }),
+      listed(30000, "node", ["marked.js"], { ownerID: "a".repeat(64), ownerRelativeCwd: "pkg/web" }),
+      listed(50001, "-bash", [], { cwd: "/w/b", sessionShell: true, terminal: true }),
+    ])
+    expect(calls.filter((call) => call.startsWith("lsof "))).toHaveLength(1)
+    // The environments are their own read: next to `command` they would end up in the recorded arguments.
+    expect(calls.filter((call) => call.startsWith("ps "))).toEqual([
+      "ps axeww -o pid=,command=",
+      "ps axww -o pid=,ppid=,pgid=,tty=,lstart=,command=",
+    ])
+  },
+)
 
 test("periodic discovery shares one process table snapshot within its window", () => {
   const now = Date.now() + 10_000_000

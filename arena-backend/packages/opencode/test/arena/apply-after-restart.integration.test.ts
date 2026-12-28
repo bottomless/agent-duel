@@ -172,6 +172,55 @@ async function openChat(root: string, title: string) {
   return attached.chat.id
 }
 
+test.each(["discarding", "discarded"])(
+  "reopening a %s battle releases the chat despite a damaged HEAD",
+  async (state) => {
+    const root = await repository()
+    const dataDir = await mkdtemp(path.join(os.tmpdir(), "arena-discard-restart-"))
+    let store = await connectLocalStore({ directory: dataDir })
+    const router = installOpenRouterStub()
+    process.env.OPENCODE_ARENA = "1"
+    setStoreForTest(store)
+    try {
+      const chatID = await openChat(root, "Discard after restart")
+      const turnID = await seedTurn(store, root, chatID, state, {
+        resolution: { kind: "aborted", reason: "arena_git_corruption" },
+        vote: undefined,
+        appliedSide: undefined,
+        voteAt: undefined,
+        revealAt: undefined,
+      })
+      const head = (await $`git rev-parse HEAD`.cwd(root).text()).trim()
+      const file = path.join(root, ".git/objects", head.slice(0, 2), head.slice(2))
+      const bytes = await readFile(file)
+      await store.close()
+      await chmod(file, 0o600)
+      await writeFile(file, "")
+      store = await connectLocalStore({ directory: dataDir })
+      setStoreForTest(store)
+      const blocked = await json<PublicSnapshot>(
+        await arenaRequest(inProject(`/arena/chats/${chatID}`, root), { headers }),
+      )
+      expect(blocked.chat.status).toBe("blocked")
+      expect(blocked.chat.blockedReason).toContain("git fsck")
+      expect((await store.turn(turnID))?.state).toBe("discarded")
+      expect((await store.chat(chatID))?.activeTurnID).toBeUndefined()
+      await writeFile(file, bytes)
+      const sessionID = (await store.chat(chatID))!.canonicalSessionID
+      const resolved = await json<PublicSnapshot>(
+        await arenaRequest(inProject(`/arena/sessions/${sessionID}`, root), { headers }),
+      )
+      expect(resolved.chat.status).toBe("ready")
+    } finally {
+      router.restore()
+      await store.close()
+      await rm(root, { recursive: true, force: true })
+      await rm(dataDir, { recursive: true, force: true })
+    }
+  },
+  180_000,
+)
+
 // Quitting while the winner is applied leaves the apply to startup recovery, and every request waits
 // for recovery. The chat answered nothing, not even the battle on screen, until the apply finished.
 test("a chat reopened while its winner is applied answers before the apply finishes", async () => {

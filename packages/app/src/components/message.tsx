@@ -18,6 +18,7 @@ import {
 } from "@/assistant-file-links";
 import { createSizeLimitedImageClient } from "@/assistant-image/size-limited-client";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
+import { rewoundComposerAttachments } from "@/components/rewind/composer-restore";
 import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { TaskListRow } from "@/components/task-list-row";
@@ -370,6 +371,14 @@ function hasAnyAttachment(
   return images.length > 0 || attachments.length > 0 || Boolean(attachmentPills?.length);
 }
 
+function canRestoreAll(
+  images: readonly UserMessageImageAttachment[],
+  attachments: readonly AgentAttachment[],
+): boolean {
+  const restorable = rewoundComposerAttachments({ images, attachments }).length;
+  return restorable > 0 && restorable === images.length + attachments.length;
+}
+
 /** Images and other attachments share one wrapping row above the text, as in the composer. */
 function UserMessageAttachmentTray({
   images,
@@ -463,7 +472,9 @@ export const UserMessage = memo(function UserMessage({
   const resolvedDisableOuterSpacing = useDisableOuterSpacing(disableOuterSpacing);
   const hasText = message.trim().length > 0;
   const hasAttachments = hasAnyAttachment(images, attachments, attachmentPills);
-  const showTrailingRow = !isPending && hasText && (isCompact || isNative || isHovered);
+  // Without words, rewind is offered only when the composer can take back every attachment shown.
+  const hasTrailingRow = !withoutTrailingRow && (hasText || canRestoreAll(images, attachments));
+  const showTrailingRow = !isPending && (isCompact || isNative || isHovered);
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
@@ -534,7 +545,7 @@ export const UserMessage = memo(function UserMessage({
             ) : null}
           </UserMessagePreview>
         </View>
-        {hasText && !withoutTrailingRow ? (
+        {hasTrailingRow ? (
           <View
             style={trailingRowStyle}
             pointerEvents={showTrailingRow ? "auto" : "none"}
@@ -551,11 +562,13 @@ export const UserMessage = memo(function UserMessage({
                 onRewind={handleRewind}
               />
             ) : null}
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
+            {hasText ? (
+              <TurnCopyButton
+                getContent={getMessageContent}
+                containerStyle={userMessageStylesheet.copyButton}
+                accessibilityLabel={t("message.actions.copyMessage")}
+              />
+            ) : null}
           </View>
         ) : null}
       </View>

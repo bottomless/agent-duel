@@ -956,7 +956,8 @@ function replayedUserMessageContent(
         createdAt: 0,
       }),
     ) ?? item.imageRefs?.map(historyImageAttachment);
-  // Shown, never sent again: history keeps an attachment's label and kind, not its bytes or path.
+  // History keeps an uploaded file's place and any other attachment's text, so a rewind can send
+  // them again. One too large to keep has neither, and is only shown, by its label.
   const attachments = item.labeledAttachments?.map(
     (attachment, index): AgentAttachment =>
       labeledAttachmentKind(attachment) === "file"
@@ -967,8 +968,18 @@ function replayedUserMessageContent(
             mimeType: "application/octet-stream",
             size: 0,
             path: "",
+            ...attachment.upload,
           }
-        : { type: "text", mimeType: "text/plain", title: attachment.label, text: "" },
+        : {
+            type: "text",
+            mimeType: "text/plain",
+            title: attachment.label,
+            text: attachment.text ?? "",
+            // The daemon sends a forked chat's history before the words, and needs to be told again.
+            ...(attachment.text?.startsWith("<chat-history-summary>")
+              ? { contextKind: "chat_history" as const }
+              : {}),
+          },
   );
   return {
     ...(images?.length ? { images } : {}),
