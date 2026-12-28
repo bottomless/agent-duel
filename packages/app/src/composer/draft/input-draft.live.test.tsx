@@ -546,6 +546,14 @@ describe("useAgentInputDraft live contract", () => {
       kind: "replace",
       text: "rewound words",
     });
+
+    // A rewind saves held-back text before it looks for a draft. The input typed in since is the one
+    // that holds it.
+    act(() => {
+      shown.at(-1)?.editText("typed since");
+      closed?.flushText();
+    });
+    expect(closed?.textSource.getSnapshot()).toBe("typed since");
   });
 
   it("clear resets text and attachments", async () => {

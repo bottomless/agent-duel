@@ -30,6 +30,10 @@ import { isWeb } from "@/constants/platform";
 
 const NO_METADATA: Record<string, JsonValue> = {};
 
+// Mounted inputs hold typed text back until it has painted. A rewind can end after its chat was
+// closed and opened again, and the text typed since is then held by the new input, not by its own.
+const mountedTextPublications = new Set<AfterPaintPublication<string>>();
+
 type AttachmentUpdater =
   | UserComposerAttachment[]
   | ((prev: UserComposerAttachment[]) => UserComposerAttachment[]);
@@ -65,7 +69,7 @@ export interface AgentInputDraft {
   textSource: ComposerTextSource;
   editText: (text: string) => void;
   replaceText: (text: string) => void;
-  /** Saves text the input still holds back for paint, so the draft store has all that was typed. */
+  /** Saves text any input still holds back for paint, so the draft store has all that was typed. */
   flushText: () => void;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
@@ -189,7 +193,9 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey, textPublication],
   );
 
-  const flushText = useCallback(() => textPublication.flush(), [textPublication]);
+  const flushText = useCallback(() => {
+    for (const publication of mountedTextPublications) publication.flush();
+  }, []);
 
   const setAttachments = useCallback(
     (updater: AttachmentUpdater) => {
@@ -218,6 +224,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   );
 
   useEffect(() => {
+    mountedTextPublications.add(textPublication);
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") textPublication.flush();
     };
@@ -237,6 +244,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (canListenForPageHide) {
         window.removeEventListener("pagehide", flush);
       }
+      mountedTextPublications.delete(textPublication);
       textPublication.flush();
     };
   }, [textPublication]);
