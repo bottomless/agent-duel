@@ -107,6 +107,10 @@ describe("summarizeShellCommand", () => {
       const tempDir = "/var/folders/xx/yy/T/opencode/arena/ses_abc123";
       expect(summarizeShellCommand(`head -50 ${tempDir}/sh_01.out`)).toBe("head -50 sh_01.out");
       expect(summarizeShellCommand(`cd ${tempDir} && wc -l sh_01.out`)).toBe("wc -l sh_01.out");
+      expect(summarizeShellCommand(`cd ${tempDir}/tmp && node smoke.js`)).toBe("node smoke.js");
+      expect(summarizeShellCommand(`cat ${tempDir}/tmp/a.log ${tempDir}/tmp.log`)).toBe(
+        "cat a.log tmp.log",
+      );
     });
 
     it("shortens a path in the temp folder the contestants share", () => {

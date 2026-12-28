@@ -1679,7 +1679,7 @@ side temp directory. File tools and literal shell targets follow the same rule. 
 checkout's `.agent-duel` and other sides' temp directories are closed to reads too. The shared temp directories
 (`/tmp`, `/var/tmp` and the system temp directory) stay readable but not writable. Children inherit
 the side's rules and share its temp directory, even if a child was created before the parent moved.
-Background shell output belongs in that side's `$TMPDIR`, and the tool result names that file.
+Background shell output belongs in that side's temp directory, and the tool result names that file.
 The shared shell-output folder is closed to contestants: it can contain the user's commands and
 older battles. Keep side output until the run's sessions are disposed; releasing the run removes
 its temp directory. Winner transcripts retarget those temporary references before release.
@@ -1726,14 +1726,17 @@ and code. Programs' internal file operations also escape the scan, and searches 
 can enumerate restricted descendants. Do not claim that it confines arbitrary code.
 
 Each side has a temp directory under the system temp directory, `opencode/arena/<root session id>`.
-Shells in the side and its children export it as `TMPDIR`, `TMP` and `TEMP`. It is removed when the
-run gives up its worktree: released for the
-next pair (`releaseRunSlot`) or removed by archive, eviction or an environment release
-(`removeStoppedRun`).
-Core's environment text advises the temp folder every session shares, where a contestant may not
-write, so `prepareContext` names the side's own there, also in the message that restates a changed
-environment. Keep that text the same on every step, or the side loses its prompt cache. It calls the
-folder pre-created, so a contestant's first tool call creates it.
+Shells in the side and its children export the `tmp` folder inside it as `TMPDIR`, `TMP` and `TEMP`.
+The engine saves command output and push receipts beside that folder, so a side that empties its
+`$TMPDIR` keeps them. Inside it, a command that emptied the folder read as having printed nothing, and
+the winner's push was never offered. A side that deletes the outer directory by its full path still
+loses them. The whole directory is removed when the run gives up its worktree: released for the next
+pair (`releaseRunSlot`) or removed by archive, eviction or an environment release (`removeStoppedRun`).
+Core's system text advises the temp folder every session shares, where a contestant may not write, so
+`prepareContext` names the side's own there. A chat from before OpenCode v2.6.7 also carries the
+advice in a message, which is rewritten the same way. Keep that text the same on every step, or the
+side loses its prompt cache. It calls the folder pre-created, so a contestant's first tool call
+creates it.
 File tools read a path that starts with `$TMPDIR`, `$TMP` or `$TEMP` as that directory as well
 (`battleToolInput`). The refusals below and a winner's history both name temp files as
 `$TMPDIR/…`, so models pass that to file tools too. Taken literally, it was a `$TMPDIR` folder in the

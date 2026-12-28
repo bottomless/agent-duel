@@ -21,7 +21,7 @@ import { reasoningContext } from "../reasoning"
 import { followUpTarget, type FollowUpTarget } from "../spending-limit"
 import { ArenaRuntime } from "../runtime"
 import { environment as previewForDirectory } from "../preview"
-import { tmpDirectory } from "../contestant"
+import { scratchDirectory, tmpDirectory } from "../contestant"
 import { contestantGitEnvironment } from "../winner-push"
 import { COMMAND_ID_ENV } from "../windows-processes"
 import { ArenaEngineAssignment, type ArenaAssignmentRegistry } from "./assignment"
@@ -234,8 +234,10 @@ const WORKTREE_ADVICE = new Set([
   "When you create a worktree outside the current working directory and intend to use it as your primary working directory, consider calling `opencode_session_move` to make the worktree the session's working directory.",
 ])
 
-// The folder in Core's advice on temporary files (`preferTemporary` in `core/src/instructions/builtins.ts`).
-const ADVISED_TMP = /(?<=Prefer ).+(?= over generic system temporary directories)/g
+// The folder in Core's advice on temporary files (`preferTemporary` in `core/src/instructions/builtins.ts`). Matches the
+// whole sentence, since a project's own instructions share the system text and may advise a folder in similar words.
+const ADVISED_TMP =
+  /(?<=Prefer ).+(?= over generic system temporary directories such as \/tmp; it is pre-created and approved for external access\.)/g
 
 // Keyed by the battle turn and the side's assignment ID, which its children share and which survive
 // a rebind on resume.
@@ -408,10 +410,10 @@ function install(context: Context, options: InstalledOptions) {
       }
       // Core advises the temp folder every session shares, where a contestant may not write. Advise the side's own, the
       // one its shells export as TMPDIR. It is the same on every step, so the cached prefix holds, and in subagents.
-      const own = tmpDirectory(assignment.rootSessionID)
+      const own = scratchDirectory(assignment.rootSessionID)
       const advise = (text: string) => text.replace(ADVISED_TMP, () => own)
       event.system = event.system.map((part) => ({ ...part, text: advise(part.text) }))
-      // Core restates a changed environment in a message, as in the first battle of a chat that ran with Battle off.
+      // A chat from before OpenCode v2.6.7, when the advice was part of the environment block, gets it in a message too.
       event.messages = event.messages.map((message) =>
         message.role === "system"
           ? {
@@ -745,7 +747,7 @@ function install(context: Context, options: InstalledOptions) {
         }
         // Ties what the command starts to it, so a side does not wait on a server it launched.
         event.env[COMMAND_ID_ENV] = randomUUID()
-        yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }))
+        yield* Effect.promise(() => mkdir(scratchDirectory(owner), { recursive: true }))
       }),
     )
 
@@ -872,8 +874,8 @@ function install(context: Context, options: InstalledOptions) {
               yield* Effect.promise(() => waitForToolExecution(SessionID.make(owner), stagedTool(info.name, input)))
               let params = input
               if (assignment.telemetry) {
-                // The system text calls this folder pre-created, and the shell hook below makes it only for a command.
-                yield* Effect.promise(() => mkdir(tmpDirectory(owner), { recursive: true }).catch(() => undefined))
+                // The system text calls this folder pre-created, and the shell hook makes it only for a command.
+                yield* Effect.promise(() => mkdir(scratchDirectory(owner), { recursive: true }).catch(() => undefined))
                 const session = yield* context.session
                   .get({ sessionID: call.sessionID })
                   .pipe(
@@ -895,8 +897,8 @@ function install(context: Context, options: InstalledOptions) {
                   args: input,
                   directory,
                   rules: root.permissions ?? [],
-                  // The shell hook below gives the same directory to the side's shells as TMPDIR.
-                  tmp: tmpDirectory(owner),
+                  // The shell hook gives the same directory to the side's shells as TMPDIR.
+                  tmp: scratchDirectory(owner),
                 })
               }
               const provide = toolExecutionProvider(SessionID.make(owner))

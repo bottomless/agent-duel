@@ -213,7 +213,7 @@ describe("Arena v2 engine runtime", () => {
       { action: "read", resource: `${sandbox.tmp}/*`, effect: "allow" },
       { action: "edit", resource: `${sandbox.tmp}/*`, effect: "allow" },
     ])
-    expect(previewEnvironment("child").TMPDIR).toBe(sandbox.tmp)
+    expect(previewEnvironment("child").TMPDIR).toBe(`${sandbox.tmp}/tmp`)
   })
 
   it("routes the current Core AI SDK path through the Arena fetch and keeps the request opaque", async () => {

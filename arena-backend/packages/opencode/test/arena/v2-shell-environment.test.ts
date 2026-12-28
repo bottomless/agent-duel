@@ -232,7 +232,7 @@ describe("Arena V2 shell environment", () => {
             .split("\n")
             .find((line) => line.startsWith("TMPDIR="))
             ?.slice(7)
-          expect(tempDirectory?.endsWith(path.join("arena", info.id))).toBe(true)
+          expect(tempDirectory?.endsWith(path.join("arena", info.id, "tmp"))).toBe(true)
           if (tempDirectory) tempDirectories.add(tempDirectory)
           const config = sideConfig[side]
           const expected = toolEnvironment(info.id, {
@@ -260,7 +260,7 @@ describe("Arena V2 shell environment", () => {
         for (const sessionID of sessionIDs) clearToolExecutionEnvironment(SessionID.make(sessionID))
         await Effect.runPromise(Scope.close(scope, Exit.void))
         for (const sessionID of sessionIDs)
-          await rm(toolEnvironment(sessionID).TMPDIR, { recursive: true, force: true })
+          await rm(path.dirname(toolEnvironment(sessionID).TMPDIR), { recursive: true, force: true })
       }
     } finally {
       server?.stop(true)

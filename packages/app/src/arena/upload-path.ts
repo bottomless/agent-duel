@@ -4,11 +4,12 @@
 const UPLOAD_FOLDER_SOURCE =
   "[\\\\/]uploads[\\\\/]upload_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
-// Each Arena contestant gets `<Global.Path.tmp>/arena/ses_<id>` for saved tool output and scratch
-// files; `<Global.Path.tmp>` itself is `<system temp>/opencode`, and a contestant sometimes aims
-// at that shared folder. Their shells also export their own directory as `$TMPDIR`, and commands
-// quote the variable as often as the path.
-const CONTESTANT_TEMP_FOLDER_SOURCE = "[\\\\/]opencode[\\\\/]arena[\\\\/]ses_[A-Za-z0-9]+";
+// Each Arena contestant gets `<Global.Path.tmp>/arena/ses_<id>` for saved tool output, with a `tmp`
+// folder inside for scratch files; `<Global.Path.tmp>` itself is `<system temp>/opencode`, and a
+// contestant sometimes aims at that shared folder. Their shells also export the `tmp` folder as
+// `$TMPDIR`, and commands quote the variable as often as the path.
+const CONTESTANT_TEMP_FOLDER_SOURCE =
+  "[\\\\/]opencode[\\\\/]arena[\\\\/]ses_[A-Za-z0-9]+(?:[\\\\/]tmp)?";
 const ENGINE_TEMP_FOLDER_SOURCE = `(?:${CONTESTANT_TEMP_FOLDER_SOURCE}|[\\\\/]T[\\\\/]opencode|[\\\\/]tmp[\\\\/]opencode)(?![\\w.-])`;
 const CONTESTANT_TEMP_VARIABLE_SOURCE = "\\$\\{?(?:TMPDIR|TMP|TEMP)\\}?";
 

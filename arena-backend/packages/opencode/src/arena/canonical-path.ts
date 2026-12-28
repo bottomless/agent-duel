@@ -2,6 +2,7 @@ import { rewritePathCommand } from "./path-command"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { tmpdir } from "node:os"
 import { isolatedRoot, LOCAL_STATE_DIRNAME } from "@/worktree/layout"
+import { SCRATCH } from "./contestant"
 import { SLOT_PATH_PATTERN } from "./domain"
 
 type CanonicalPaths = { readonly worktrees: readonly string[]; readonly canonical: string }
@@ -226,6 +227,7 @@ async function transcript<T>(
  * (`<checkout>/.agent-duel/worktrees/<chat>/<slot>`, any turn, either side, spare) becomes the
  * checkout, its host repository (`<slot>.git`) the checkout's `.git`, and a contestant temp
  * directory `$TMPDIR`, since the next side has its own and the old one is deleted with its run.
+ * That covers both the side's `$TMPDIR` and the folder around it, which holds its command output.
  * Matched wherever they appear: after `file://`, under `/private`, behind `../`, or spelled from
  * `~` or `$HOME`. The pool's own directory, which names no slot, is left as it is.
  */
@@ -254,7 +256,7 @@ function arenaReferences(input: ArenaRoots): (text: string) => string {
   })
   // A refusal names the directory as `$TMPDIR (<directory>)`; that becomes one `$TMPDIR`, not two.
   const temps = [input.temp, ...bashSpellings(input.temp)].map((temp) => {
-    const directory = `${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])`
+    const directory = `${privateOptional(temp)}${SLASH}ses_[0-9A-Za-z]+(?![0-9A-Za-z])(?:${SLASH}${SCRATCH}(?![\\w-]|\\.\\w))?`
     return new RegExp(`\\$TMPDIR \\(${directory}\\)|${directory}`, flags)
   })
   return (text) =>

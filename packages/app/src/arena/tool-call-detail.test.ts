@@ -219,6 +219,9 @@ describe("arenaToolCallDisplayCwd", () => {
     expect(
       arenaToolCallDisplayCwd({ type: "read", filePath: `${tempDir}/sh_01.out` }, worktree),
     ).toBe(tempDir);
+    expect(
+      arenaToolCallDisplayCwd({ type: "read", filePath: `${tempDir}/tmp/notes.md` }, worktree),
+    ).toBe(`${tempDir}/tmp`);
   });
 
   it("shows a scratch file in the temp folder the contestants share by its short name", () => {
