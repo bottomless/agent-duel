@@ -56,7 +56,7 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
                     text: rewoundText,
                     images: input.images ?? [],
                     attachments: input.attachments ?? [],
-                    imageError: t("rewind.errors.failed"),
+                    imageError: t("rewind.errors.imageUnreadable"),
                   }),
                 restore: (rewound) => composerRestore.restore(rewound.message),
               }

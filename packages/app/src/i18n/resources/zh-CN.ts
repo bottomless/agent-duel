@@ -2498,6 +2498,7 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       failed: "回退 agent 失败",
+      imageUnreadable: "无法读取此消息中的图片，因此未进行回退。",
       composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
       noAnswer:
         "回退没有收到响应，因此已将消息放入输入框。重新连接后，请先查看聊天，再发送或清除它。",

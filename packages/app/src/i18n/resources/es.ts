@@ -2618,6 +2618,7 @@ export const es: TranslationResources = {
     },
     errors: {
       failed: "No se pudo rebobinar el agente",
+      imageUnreadable: "No se pudo leer una imagen de este mensaje, así que no se rebobinó nada.",
       composerHasDraft: "Envía o borra primero el mensaje del compositor y luego rebobina.",
       noAnswer:
         "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Cuando vuelva la conexión, revisa el chat antes de enviarlo o borrarlo.",

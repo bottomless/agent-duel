@@ -2564,6 +2564,7 @@ export const ko: TranslationResources = {
     },
     errors: {
       failed: "에이전트를 되감지 못했습니다",
+      imageUnreadable: "이 메시지의 이미지를 읽지 못해 되감지 않았습니다.",
       composerHasDraft: "먼저 작성창의 메시지를 보내거나 지운 다음 되감으세요.",
       noAnswer:
         "되감기에 대한 응답이 없어 메시지를 작성창에 넣었습니다. 다시 연결되면 보내거나 지우기 전에 채팅을 확인하세요.",
