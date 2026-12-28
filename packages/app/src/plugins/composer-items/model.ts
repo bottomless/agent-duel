@@ -1,5 +1,6 @@
 import type { JsonValue } from "@getpaseo/protocol/agent-types";
 import type { PluginComposer } from "@getpaseo/plugin/client";
+import { isSentText } from "@/attachments/sent-attachment";
 import type { UserComposerAttachment } from "@/attachments/types";
 import type { ComposerModel, ComposerState } from "@/composer/model";
 import type { InstalledPlugin } from "../types";
@@ -70,7 +71,8 @@ export function toPluginComposer(input: {
       model.changeAttachments((current) =>
         current.some((candidate) => isPluginAttachment(candidate, plugin.id, sourceId, item.id))
           ? current
-          : [...current, attachment],
+          : // The plugin does not see an item a rewind gave back as its text, so its own replaces it.
+            [...current.filter((candidate) => !isSentText(candidate, item.text)), attachment],
       );
     },
     removeAttachment({ sourceId, itemId }) {

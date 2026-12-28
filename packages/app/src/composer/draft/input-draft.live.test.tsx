@@ -518,6 +518,44 @@ describe("useAgentInputDraft live contract", () => {
     expect(getLatest().textSource.getSnapshot()).toBe("from away");
   });
 
+  it("shows text a closed input put back once the chat is open again", async () => {
+    const shown: Array<ReturnType<typeof useAgentInputDraft>> = [];
+    function Probe() {
+      shown.push(useAgentInputDraft({ draftKey: "draft:reopened" }));
+      return null;
+    }
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const root = createTestRoot(container);
+    const open = (key: string) =>
+      act(async () => {
+        root.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <Probe key={key} />
+          </QueryClientProvider>,
+        );
+      });
+    await open("first");
+    const closed = shown.at(-1);
+    await open("second");
+
+    await act(async () => closed?.replaceText("rewound words"));
+
+    expect(shown.at(-1)).not.toBe(closed);
+    expect(shown.at(-1)?.textReplacement).toMatchObject({
+      kind: "replace",
+      text: "rewound words",
+    });
+
+    // A rewind saves held-back text before it looks for a draft. The input typed in since is the one
+    // that holds it.
+    act(() => {
+      shown.at(-1)?.editText("typed since");
+      closed?.flushText();
+    });
+    expect(closed?.textSource.getSnapshot()).toBe("typed since");
+  });
+
   it("clear resets text and attachments", async () => {
     let latest: ReturnType<typeof useAgentInputDraft> | null = null;
     const image: AttachmentMetadata = {

@@ -1,3 +1,4 @@
+import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import { describe, expect, it } from "vitest";
 import {
   createPluginResourceAttachment,
@@ -40,6 +41,17 @@ describe("plugin resource attachments", () => {
 
     expect(togglePluginResourceAttachment([], attachment)).toEqual([attachment]);
     expect(togglePluginResourceAttachment([attachment], attachment)).toEqual([]);
+  });
+
+  it("takes off a resource a rewind gave back as its text", () => {
+    const attachment = createPluginResourceAttachment(source, item);
+    const { externalResource: _, ...replayed } = pluginResourceAttachmentToAgentAttachment(
+      attachment,
+    ) as Extract<AgentAttachment, { type: "text" }>;
+
+    expect(
+      togglePluginResourceAttachment([{ kind: "sent", attachment: replayed }], attachment),
+    ).toEqual([]);
   });
 
   it("submits through the backward-compatible text attachment", () => {

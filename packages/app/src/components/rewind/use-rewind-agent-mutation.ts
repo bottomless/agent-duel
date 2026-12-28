@@ -8,6 +8,7 @@ import type { RewindMode } from "./use-rewind-capabilities";
 import {
   readRewoundMessage,
   rewindKeepingMessage,
+  rewindNotices,
   useRewindComposerRestore,
 } from "./composer-restore";
 import { useSessionStore } from "@/stores/session-store";
@@ -55,7 +56,9 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
                     text: rewoundText,
                     images: input.images ?? [],
                     attachments: input.attachments ?? [],
+                    imageError: t("rewind.errors.imageUnreadable"),
                   }),
+                restore: (rewound) => composerRestore.restore(rewound.message),
               }
             : null,
         draftError: t("rewind.errors.composerHasDraft"),
@@ -74,15 +77,11 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
             : null,
       });
     },
-    onSuccess: (rewound) => {
+    onSuccess: ({ rewound, answered }) => {
       if (!rewound) return;
-      try {
-        const restored = composerRestore?.completeRewind(rewound.message) ?? false;
-        if (!restored) toast.error(t("rewind.errors.composerTookDraft"));
-        else if (rewound.unreadImages > 0) toast.error(t("arena.imageReadFailed"));
-      } finally {
-        rewound.release();
-      }
+      composerRestore?.onRewindComplete();
+      const notices = rewindNotices({ answered, leftOut: rewound.leftOut });
+      if (notices.length > 0) toast.error(notices.map((notice) => t(notice)).join(" "));
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));

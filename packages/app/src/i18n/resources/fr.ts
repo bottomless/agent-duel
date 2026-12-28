@@ -2631,10 +2631,14 @@ export const fr: TranslationResources = {
     },
     errors: {
       failed: "Impossible de faire revenir l’agent en arrière",
+      imageUnreadable:
+        "Impossible de lire une image de ce message, le retour en arrière n’a donc pas eu lieu. Réessayez ou rechargez d’abord l’application.",
       composerHasDraft:
         "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
-      composerTookDraft:
-        "Retour en arrière effectué, mais la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
+      noAnswer:
+        "Le retour en arrière est resté sans réponse, le message a donc été remis dans la zone de saisie. Une fois la connexion rétablie, vérifiez la conversation avant de l’envoyer ou de l’effacer.",
+      attachmentsLeftOut:
+        "Certaines pièces jointes n’ont pas pu être remises. Joignez-les à nouveau.",
     },
   },
   diffViewer: {

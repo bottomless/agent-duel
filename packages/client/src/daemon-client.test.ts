@@ -9002,6 +9002,30 @@ test("sends worktree target and autoArchive in create_agent_request", async () =
   await expect(createPromise).rejects.toThrow("worktree auto archive sentinel");
 });
 
+test("closing a client leaves the outcome of a sent request unknown, not of one never sent", async () => {
+  const { transport, sent, triggerOpen } = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://transport",
+    clientId: "closed-client",
+    reconnect: { enabled: false },
+    transportFactory: () => transport,
+  });
+  clients.push(client);
+  const connecting = client.connect();
+  triggerOpen();
+  await connecting;
+  const submitted = client.rewindAgent("agent", "message", "both").catch((error: unknown) => error);
+  expect(sent).toHaveLength(1);
+  await client.close();
+  expect(await submitted).toBeInstanceOf(DaemonConnectionError);
+  expect(await submitted).toMatchObject({ outcome: "unknown", message: "Daemon client closed" });
+
+  const late = await client
+    .rewindAgent("agent", "message", "both")
+    .catch((error: unknown) => error);
+  expect(late).not.toHaveProperty("outcome", "unknown");
+});
+
 test("ordinary lifecycle queues new calls, distinguishes submitted outcomes, and never resends lost requests", async () => {
   const transports = [createMockTransport(), createMockTransport(), createMockTransport()];
   let attempt = 0;

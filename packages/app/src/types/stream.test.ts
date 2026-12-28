@@ -17,7 +17,10 @@ import {
   upsertUserMessageAcrossStream,
 } from "./stream";
 import type { AgentProvider, ToolCallDetail } from "@getpaseo/protocol/agent-types";
-import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import {
+  AgentTimelineItemPayloadSchema,
+  type AgentStreamEventPayload,
+} from "@getpaseo/protocol/messages";
 import { buildToolCallDisplayModel } from "@getpaseo/protocol/tool-call-display";
 import { timelineItemIdentity } from "@getpaseo/protocol/timeline-identity";
 
@@ -2364,15 +2367,32 @@ describe("replayed user message attachments", () => {
         messageId: "msg_user",
         images: [{ mimeType: "image/png", data: "iVBORw0KGgo=" }],
         labeledAttachments: [
-          { label: "Review comment", kind: "text" },
-          { label: "secret.txt", kind: "file" },
+          { label: "Review comment", kind: "text", text: "Rename this" },
+          { label: "Too long to keep", kind: "text" },
+          {
+            label: "Chat history",
+            kind: "text",
+            text: "<chat-history-summary>\nEarlier\n</chat-history-summary>",
+          },
+          {
+            label: "secret.txt",
+            kind: "file",
+            upload: {
+              id: "upload_1",
+              path: "/uploads/upload_1/secret.txt",
+              mimeType: "text/plain",
+              size: 5,
+            },
+          },
           { label: "Makefile", kind: "file" },
           { label: "notes.md" },
         ],
       },
     };
 
-    const state = reduceStreamUpdate([], event, new Date("2026-09-30T10:00:00Z"));
+    // As the app receives it: the protocol drops any field it does not know.
+    const received = { ...event, item: AgentTimelineItemPayloadSchema.parse(event.item) };
+    const state = reduceStreamUpdate([], received, new Date("2026-09-30T10:00:00Z"));
     const message = state.find((item) => item.kind === "user_message");
 
     expect(message).toMatchObject({
@@ -2386,9 +2406,20 @@ describe("replayed user message attachments", () => {
         },
       ],
       attachments: [
-        { type: "text", title: "Review comment", text: "" },
-        { type: "uploaded_file", fileName: "secret.txt" },
-        { type: "uploaded_file", fileName: "Makefile" },
+        { type: "text", title: "Review comment", text: "Rename this" },
+        { type: "text", title: "Too long to keep", text: "" },
+        // Marked again, since the daemon sends a forked chat's history before the words.
+        { type: "text", title: "Chat history", contextKind: "chat_history" },
+        // The same attachment the first send carried, so a rewind can send it again.
+        {
+          type: "uploaded_file",
+          id: "upload_1",
+          fileName: "secret.txt",
+          mimeType: "text/plain",
+          size: 5,
+          path: "/uploads/upload_1/secret.txt",
+        },
+        { type: "uploaded_file", fileName: "Makefile", path: "" },
         // Recorded without its kind: taken as a file by its extension.
         { type: "uploaded_file", fileName: "notes.md" },
       ],

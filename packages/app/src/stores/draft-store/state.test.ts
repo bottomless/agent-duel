@@ -4,10 +4,26 @@ import {
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   editDraftRecordText,
+  isUserComposerAttachment,
   type DraftRecord,
 } from "./state";
 
 describe("draft-store lifecycle", () => {
+  it("keeps an attachment a rewind gave back when the draft is loaded again", () => {
+    const review = {
+      type: "review",
+      mimeType: "application/paseo-review",
+      cwd: "/repo",
+      mode: "base",
+      baseRef: "main",
+      comments: [],
+    };
+    const text = { type: "text", mimeType: "text/plain", title: "main.ts", text: "File: main.ts" };
+    expect(isUserComposerAttachment({ kind: "sent", attachment: review })).toBe(true);
+    expect(isUserComposerAttachment({ kind: "sent", attachment: text })).toBe(true);
+    expect(isUserComposerAttachment({ kind: "sent", attachment: { type: "text" } })).toBe(false);
+  });
+
   it("edits text without invalidating attachment subscribers", () => {
     const draft: DraftRecord = {
       input: {

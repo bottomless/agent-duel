@@ -105,7 +105,11 @@ import {
   type ForegroundTurnWaiter,
   type PendingForegroundRun,
 } from "./agent-run-state.js";
-import { labeledPromptAttachment, type LabeledPromptAttachment } from "./prompt-attachments.js";
+import {
+  labeledPromptAttachment,
+  renderPromptAttachmentAsText,
+  type LabeledPromptAttachment,
+} from "./prompt-attachments.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
 import { parseAgentMessage, projectAgentMessages } from "./agent-messages/index.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -174,11 +178,15 @@ function submittedPromptAttachments(prompt: AgentPromptInput): LabeledPromptAtta
   if (typeof prompt === "string") {
     return [];
   }
-  return prompt.flatMap((block) =>
-    block.type === "image" || (block.type === "text" && !("mimeType" in block))
-      ? []
-      : [labeledPromptAttachment(block)],
-  );
+  return prompt.flatMap((block): LabeledPromptAttachment[] => {
+    if (block.type === "image" || (block.type === "text" && !("mimeType" in block))) return [];
+    const attachment = labeledPromptAttachment(block);
+    if (block.type !== "uploaded_file") {
+      return [{ ...attachment, text: renderPromptAttachmentAsText(block) }];
+    }
+    const { id, path, mimeType, size } = block;
+    return [{ ...attachment, upload: { id, path, mimeType, size } }];
+  });
 }
 
 export class AgentManagerShuttingDownError extends Error {

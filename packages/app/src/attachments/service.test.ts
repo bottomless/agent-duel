@@ -90,7 +90,7 @@ describe("attachment service", () => {
     ]);
   });
 
-  it("saves an image held in a message into the store, and returns a stored one as it is", async () => {
+  it("saves a copy of an image in the store, one already there too", async () => {
     const store = createRecordingStore();
     __setAttachmentStoreForTests(store);
     const inline = createAttachment({
@@ -105,14 +105,26 @@ describe("attachment service", () => {
       storageType: "web-indexeddb",
       fileName: "shot.png",
     });
-    await expect(storeAttachmentLocally(stored)).resolves.toBe(stored);
-    expect(store.savedSources).toEqual([
+    // Removing the composer's copy deletes its file, which the message may still show.
+    expect((await storeAttachmentLocally(stored)).id).not.toBe(stored.id);
+    expect(store.savedSources).toMatchObject([
       {
         mimeType: "image/png",
         fileName: "shot.png",
         source: { kind: "data_url", dataUrl: "data:image/png;base64,AAAA" },
       },
+      { source: { kind: "data_url" } },
     ]);
+  });
+
+  it("does not take a stored image whose file is gone", async () => {
+    const store = createRecordingStore();
+    store.encodeBase64 = async () => {
+      throw new Error("no such file");
+    };
+    __setAttachmentStoreForTests(store);
+
+    await expect(storeAttachmentLocally(createAttachment())).rejects.toThrow("no such file");
   });
 
   it("keeps provider send output byte-compatible", async () => {

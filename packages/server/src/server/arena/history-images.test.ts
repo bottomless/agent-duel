@@ -38,6 +38,8 @@ describe("history images", () => {
     });
     expect(findHistoryImage(timeline, "msg", 2)).toBeNull();
     expect(findHistoryImage(timeline, "other", 0)).toBeNull();
+    const omitted = { ...replayed, images: [{ mimeType: "image/png", data: "" }] };
+    expect(findHistoryImage([omitted], "msg", 0)).toBeNull();
   });
 
   it("names the images of a streamed user message as a page does, and leaves other events alone", () => {

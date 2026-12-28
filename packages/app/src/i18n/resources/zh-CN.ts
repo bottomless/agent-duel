@@ -2498,8 +2498,11 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       failed: "回退 agent 失败",
+      imageUnreadable: "无法读取此消息中的图片，因此未进行回退。请重试，或先重新加载应用。",
       composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
-      composerTookDraft: "已回退，但输入框中已有草稿，因此未放回该消息。",
+      noAnswer:
+        "回退没有收到响应，因此已将消息放入输入框。重新连接后，请先查看聊天，再发送或清除它。",
+      attachmentsLeftOut: "部分附件无法放回。请重新附加。",
     },
   },
   diffViewer: {
