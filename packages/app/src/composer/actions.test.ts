@@ -24,6 +24,7 @@ import {
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   findForgeItemByOption,
+  attachedForgeItem,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
   queueComposerMessage,
@@ -1007,26 +1008,30 @@ describe("an issue or PR a rewind gave back", () => {
     expect(isAttachmentSelectedForForgeItem(sent, { ...issueItem, number: 999 })).toBe(false);
   });
 
+  it("is not the one with its number in another repository", () => {
+    const forkPr = { ...prItem, url: prItem.url.replace("acme", "fork") };
+    expect(isAttachmentSelectedForForgeItem(sent, forkPr)).toBe(false);
+    expect(toggleForgeAttachment(sent, forkPr)).toEqual([
+      ...sent,
+      { kind: "forge_change_request", item: forkPr },
+    ]);
+  });
+
   it("is not a text that only looks like one", () => {
-    const build: UserComposerAttachment = {
+    const text = (sentText: string): UserComposerAttachment => ({
       kind: "sent",
-      attachment: {
-        type: "text",
-        mimeType: "text/plain",
-        title: "Build",
-        text: `Build #${prItem.number}: Failed\n${prItem.url}`,
-      },
+      attachment: { type: "text", mimeType: "text/plain", title: "Text", text: sentText },
+    });
+    const { number, url } = prItem;
+    expect(attachedForgeItem(text(`Build #${number}: Failed\n${url}`))).toBeNull();
+    const comment = `Comment on PR #${number}: Nit\n${url}#discussion_r1`;
+    expect(attachedForgeItem(text(comment))).toBeNull();
+    const mr = {
+      kind: "change_request",
+      number: 73,
+      url: "https://gitlab.com/acme/app/-/merge_requests/73",
     };
-    expect(isAttachmentSelectedForForgeItem([build], prItem)).toBe(false);
-    const mergeRequest: UserComposerAttachment = {
-      kind: "sent",
-      attachment: {
-        ...build.attachment,
-        text: "GitLab MR !73: Attach\nhttps://gitlab.com/acme/app/-/merge_requests/73",
-      } as typeof build.attachment,
-    };
-    const mr = { ...prItem, forge: "gitlab", number: 73 };
-    expect(isAttachmentSelectedForForgeItem([mergeRequest], mr)).toBe(true);
+    expect(attachedForgeItem(text(`GitLab MR !73: Attach\n${mr.url}`))).toEqual(mr);
   });
 
   it("opens its page, and nothing for a text that names none", () => {

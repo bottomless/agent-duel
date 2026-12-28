@@ -365,7 +365,7 @@ function isForgeAttachment(
 }
 
 // How the daemon writes an issue or PR to the agent, "GitHub PR #12: Title" with its page below.
-const SENT_FORGE_TEXT = /^.+ (Issue|PR|MR) [#!](\d+): .*\n(https?:\/\/\S+\/\2\b\S*)(?:\n|$)/;
+const SENT_FORGE_TEXT = /^.+ (Issue|PR|MR) [#!](\d+): .*\n(https?:\/\/\S+\/\2)(?:\n|$)/;
 
 /** The issue or PR an attachment is. History keeps only the text the agent was sent for one. */
 export function attachedForgeItem(
@@ -390,7 +390,10 @@ export function attachedForgeItem(
 
 function isForgeItemAttachment(attachment: ComposerAttachment, item: ForgeSearchItem): boolean {
   const attached = attachedForgeItem(attachment);
-  return attached?.kind === item.kind && attached.number === item.number;
+  // A fork has its own numbers, so the page tells whose item it is.
+  return (
+    attached?.kind === item.kind && attached.number === item.number && attached.url === item.url
+  );
 }
 
 export function toggleForgeAttachment(
