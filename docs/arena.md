@@ -240,7 +240,9 @@ Read a `battleMetrics` side's `retries` and `ttftMs` only where they are present
 mean unknown, and engine recovery rebuilds old rows only on desktops that upgrade, for turns still
 stored locally (`BattleSideMetrics` in `arena/records.ts`). The same holds for `durationMs` from
 `schemaVersion` 11: before, it counted the side's waits for an answer or a permission as worked, and
-a rebuilt row leaves it out for a run recorded before the engine timed those waits.
+a rebuilt row leaves it out for a run recorded before the engine timed those waits. A run whose
+`telemetryVersion` is below 3 also counted the machine's sleeps, which few runs had, so its row keeps
+the duration.
 
 Keep inline images in separate content-addressed artifacts and refer to them from archived
 transcripts as `arena-image:sha256:<hash>` (`arena/transcript-artifact.ts`). This avoids duplicating
@@ -813,13 +815,20 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
-  The live clock also leaves out a sleep of the machine; the settled duration does not, so the number
-  can rise when the run ends. The desktop's main process records each suspend and resume from
-  Electron's `powerMonitor` for as long as the app runs, so a reload or a sleep with no battle open
-  keeps them (`packages/desktop/src/system/sleeps.ts`). The renderer also checks whether the wall
-  clock moved further than the monotonic one, while a running battle's heading is mounted. That check
-  is the only one in the browser harness, and it misses every sleep on Windows, where Chromium's
-  monotonic clock counts the sleep too. A sleep both see counts once, as `powerMonitor` reported it.
+  A sleep of the machine is left out too, in the live clock and the settled duration. The engine
+  notices one by the gap it leaves between two reads of the wall clock and records it on every
+  pending run (`sleeps`, `arena/sleep-watch.ts`). It cannot compare that clock with the monotonic one,
+  which counts the sleep on Windows. With the lid closed macOS wakes every few minutes for up to 46
+  seconds; a wake under a minute between two sleeps of a run counts as part of the sleep. A sleep while the
+  engine is not running is not recorded, and a battle resumed after a restart counts the whole time the
+  engine was gone.
+  The app leaves a sleep out of the live clock before the engine's record arrives, about a second
+  after waking, and that record then replaces its own timing (`arenaRunSleptMs`). The desktop's main
+  process records each suspend and resume from Electron's `powerMonitor` for as long as the app runs,
+  so a reload or a sleep with no battle open keeps them (`packages/desktop/src/system/sleeps.ts`). The
+  renderer also checks whether the wall clock moved further than the monotonic one, while a running
+  battle's heading is mounted. That check is the only one in the browser harness, and it misses every
+  sleep on Windows. A sleep both see counts once, as `powerMonitor` reported it.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that

@@ -30,7 +30,7 @@ import {
   runPaymentMessage,
 } from "@agent-duel/arena-service/request-error"
 import { arenaCredentials } from "./credentials"
-import { waitSpans } from "./user-wait"
+import { pauseSpans } from "./user-wait"
 
 export type PublicIdentity = {
   readonly name: string
@@ -103,7 +103,7 @@ export type PublicRun = {
   readonly completedAt?: Date
   readonly durationMs: number | null
   readonly priorDurationMs?: number
-  /** When the run waited for the user, oldest first; see `waitSpans`. */
+  /** When the run waited for the user or the machine slept, oldest first; see `pauseSpans`. */
   readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
@@ -126,7 +126,7 @@ export type PublicRun = {
 
 /** A settled run waits on nothing: a request Core withdrew without an event ends with the run. */
 function userWaits(run: RunDocument): PublicUserWait[] {
-  const spans = waitSpans(run.userWaits, run.runState === "pending" ? undefined : run.completedAt)
+  const spans = pauseSpans(run, run.runState === "pending" ? undefined : run.completedAt)
   return spans.map((span) => ({
     startedAt: new Date(span.start),
     ...(span.end === null ? {} : { endedAt: new Date(span.end) }),
@@ -576,7 +576,7 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.completedAt ? { completedAt: run.completedAt } : {}),
         durationMs: run.durationMs ?? null,
         ...(run.priorDurationMs ? { priorDurationMs: run.priorDurationMs } : {}),
-        ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
+        ...(run.userWaits || run.sleeps ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
