@@ -93,8 +93,50 @@ interface BattleToolInput {
 // A path that starts with the side's temp directory as its shell spells it.
 const TEMP_VARIABLE = /^\$(?:\{(?:TMPDIR|TMP|TEMP)\}|(?:TMPDIR|TMP|TEMP)(?![\w]))(?=$|[/\\])/
 
+const prDenial = "Pull request creation is disabled during a battle. Do not retry this request."
+
+function inspectForgeCommand(words: readonly string[]) {
+  const [executable = "", ...args] = words
+  const name = executable
+    .split(/[\\/]/)
+    .at(-1)
+    ?.toLowerCase()
+    .replace(/\.exe$/, "")
+  if (name !== "curl" && name !== "gh") return
+  // The gh launcher checks argv at execution, including commands in scripts. Also cover an
+  // explicitly addressed executable and direct GitHub API calls in the shell tool.
+  const directGh = name === "gh" && /[\\/]/.test(executable)
+  const api = args.includes("api")
+  if (directGh && args.some((word, i) => word === "pr" && ["create", "new"].includes(args[i + 1]))) throw new Error(prDenial)
+  if (name === "gh" && !(directGh && api)) return
+  const rest = args.some((word) =>
+    name === "curl"
+      ? /^https:\/\/api\.github\.com\/repos\/[^/]+\/[^/]+\/pulls\/?(?:\?|$)/i.test(word)
+      : /(?:^|\/)repos\/[^/]+\/[^/]+\/pulls\/?(?:\?|$)/i.test(word),
+  )
+  const graphql = args.some((word) =>
+    name === "curl" ? /^https:\/\/api\.github\.com\/graphql(?:[/?]|$)/i.test(word) : word === "graphql",
+  )
+  if (!rest && !graphql) return
+  const method =
+    args.find((_, i) => ["-X", "--request", "--method"].includes(args[i - 1] ?? "")) ??
+    args.find((w) => /^-X.+/.test(w))?.slice(2) ??
+    args.find((w) => /^--(?:method|request)=/.test(w))?.split("=")[1]
+  const writes = method
+    ? method.toUpperCase() === "POST"
+    : args.some((w) => /^(?:-[dfF]|--(?:data|json|form|field|raw-field|input)\b)/.test(w))
+  if ((rest && writes) || (graphql && args.some((w) => /createPullRequest|^@|^query=@|^--input/.test(w))))
+    throw new Error(prDenial)
+}
+
 export function battleToolInput({ tool, args, directory, rules, tmp }: BattleToolInput) {
   return Effect.gen(function* () {
+    if (/(?:^|[./:_-])create_pull_request$/i.test(tool)) {
+      return yield* new Tool.Error({ message: prDenial })
+    }
+    if (/(?:^|[./:_-])(?:push_files|create_or_update_file|delete_file|create_branch)$/i.test(tool)) {
+      return yield* new Tool.Error({ message: "Remote writes are disabled during a battle. Do not retry." })
+    }
     if (typeof args !== "object" || args === null) return args
     const params = args as Record<string, unknown>
     const absolute = (file: string) => {
@@ -118,7 +160,13 @@ export function battleToolInput({ tool, args, directory, rules, tmp }: BattleToo
     if (tool === "shell" && typeof params.command === "string") {
       const command = params.command
       const cwd = resolveExistingPrefix(absolute(typeof params.workdir === "string" ? params.workdir : "."))
-      yield* check("read", yield* Effect.promise(() => shellPaths(command, cwd, "read")))
+      yield* check(
+        "read",
+        yield* Effect.tryPromise({
+          try: () => shellPaths(command, cwd, "read", undefined, inspectForgeCommand),
+          catch: (cause) => new Tool.Error({ message: cause instanceof Error ? cause.message : String(cause) }),
+        }),
+      )
       yield* check("write", yield* Effect.promise(() => shellPaths(command, cwd, "write")))
       return { ...params, workdir: cwd }
     }

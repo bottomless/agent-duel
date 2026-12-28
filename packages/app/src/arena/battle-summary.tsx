@@ -1,3 +1,5 @@
+import { BlockedPublishingNote } from "./blocked-publishing-note";
+import { openExternalUrl } from "@/utils/open-external-url";
 import { i18n } from "@/i18n/i18next";
 import { useTranslation } from "react-i18next";
 import { arenaSubscription, showRetriedSummary } from "./stream-subscription";
@@ -8,13 +10,15 @@ import { useCallback, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { GitBranch, GitCompareArrows, Info } from "lucide-react-native";
+import { GitPullRequest, GitBranch, GitCompareArrows, Info } from "lucide-react-native";
 import type {
   ArenaComparisonDiff,
   ArenaHistoryItem,
   ArenaRun,
   ArenaSnapshot,
 } from "@getpaseo/protocol/arena/rpc-schemas";
+import { ExpandableBadge } from "@/components/message";
+import { PressHighlight } from "@/components/ui/press-highlight";
 import { Button } from "@/components/ui/button";
 import { Alert } from "@/components/ui/alert";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -65,6 +69,7 @@ import { ArenaShownBattleResult, shownBattleResult } from "./shown-battle-result
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedGitCompareArrows = withUnistyles(GitCompareArrows);
+const ThemedGitPullRequest = withUnistyles(GitPullRequest);
 const ThemedGitBranch = withUnistyles(GitBranch);
 const ThemedInfo = withUnistyles(Info);
 const mutedColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -224,6 +229,65 @@ function RevealedIdentity({
   );
 }
 
+function CreatedPullRequest({ url }: { url: string }) {
+  const { t } = useTranslation();
+  const [hovered, setHovered] = useState(false);
+  const enterLink = useCallback(() => setHovered(true), []);
+  const leaveLink = useCallback(() => setHovered(false), []);
+  const openLink = useCallback(() => void openExternalUrl(url), [url]);
+  return (
+    <View style={styles.createdPrRow}>
+      <View style={styles.createdPrIcon} aria-hidden>
+        <ThemedGitPullRequest size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
+      </View>
+      <Text style={styles.createdPrText}>{t("arena.winnerPrCreated")}</Text>
+      <View style={styles.createdPrLink} onPointerEnter={enterLink} onPointerLeave={leaveLink}>
+        <PressHighlight accessibilityRole="link" onPress={openLink}>
+          <Text numberOfLines={1} style={[styles.createdPrText, hovered && styles.linkUnderline]}>
+            {url}
+          </Text>
+        </PressHighlight>
+      </View>
+    </View>
+  );
+}
+
+export function WinnerPushResult({ item }: { item: ArenaHistoryItem }) {
+  const { t } = useTranslation();
+  const push = item.gitApplication?.push;
+  const prUrl = push?.pullRequestUrl;
+  if (!push) return null;
+  const failed = push.state !== "published";
+  const labels = {
+    unknown: "arena.pushUnconfirmed",
+    failed: "arena.pushFailedAction",
+    published: "arena.pushedCommitAction",
+  } as const;
+  return (
+    <View accessibilityLiveRegion="polite" testID={`arena-push-result-${item.id}`}>
+      {(push.branches ?? [push.branch]).map((branch) => (
+        <ExpandableBadge
+          key={branch}
+          label={t(labels[push.state])}
+          secondaryLabel={`origin/${branch}`}
+          icon={GitBranch}
+          isError={failed}
+          isExpanded={false}
+          disableOuterSpacing
+          compactLabel
+          flushRow
+        />
+      ))}
+      {push.reason && (
+        <Text selectable style={styles.pushReason}>
+          {push.reason}
+        </Text>
+      )}
+      {prUrl && <CreatedPullRequest url={prUrl} />}
+    </View>
+  );
+}
+
 function BattleOutcome({ item }: { item: ArenaHistoryItem }) {
   const { t } = useTranslation();
   // A failed side kept after Stop has no vote, but it is named the way an accepted one is.
@@ -260,6 +324,7 @@ function BattleOutcome({ item }: { item: ArenaHistoryItem }) {
       {gitNotice && gitNotice.tone !== "info" ? (
         <Text style={styles.conflictBadge}>{gitNotice.title}</Text>
       ) : null}
+      <WinnerPushResult item={item} />
       {item.selectedEarly ? (
         <Text style={styles.mutedBadge}>{t("arena.earlyDecision")}</Text>
       ) : null}
@@ -649,6 +714,7 @@ function ExpandedBattleSummary({
           <ShownBattleReview serverId={serverId} agentId={agentId} item={item} />
         </SummaryStackedBreakpoint.Provider>
       </View>
+      <WinnerPushResult item={item} />
       <ShownBattleEnd agentId={agentId} item={item} />
     </View>
   );
@@ -897,6 +963,10 @@ function DecidedBattleSummary({
     <View style={styles.keptNotice} testID={`arena-summary-${item.id}`}>
       {keptModel(item) ? null : <ArenaUnkeptLine agentId={agentId} item={item} />}
       {keptModel(item) && !answered ? <ArenaEmptyKeptLine agentId={agentId} item={item} /> : null}
+      {!answered && (
+        <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} afterVote />
+      )}
+      {!answered && <WinnerPushResult item={item} />}
       <CollapsedGitConflicts serverId={serverId} workspaceId={workspaceId} item={item} />
     </View>
   );
@@ -1166,6 +1236,27 @@ const styles = StyleSheet.create((theme) => ({
   },
   warning: {
     color: theme.colors.destructive,
+    fontSize: theme.fontSize.base,
+  },
+  createdPrRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 22,
+    gap: theme.spacing[1],
+  },
+  createdPrIcon: { marginEnd: theme.spacing[1] },
+  createdPrText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    lineHeight: Math.round(theme.fontSize.base * 1.4),
+  },
+  createdPrLink: {
+    flexShrink: 1,
+    minWidth: 0,
+  },
+  linkUnderline: { textDecorationLine: "underline" },
+  pushReason: {
+    color: theme.colors.statusDanger,
     fontSize: theme.fontSize.base,
   },
 }));

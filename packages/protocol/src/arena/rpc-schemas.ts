@@ -267,8 +267,37 @@ export const ArenaReviewAnswerSchema = z.object({
 });
 export type ArenaReviewAnswer = z.infer<typeof ArenaReviewAnswerSchema>;
 
+const ArenaBlockedPublishingSchema = z.enum(["push", "pull_request", "both"]);
+
 const ArenaGitApplicationSchema = z
   .object({
+    blockedPublishing: ArenaBlockedPublishingSchema.optional(),
+    publishOffer: z
+      .object({
+        id: z.string(),
+        commit: z.string(),
+        branch: z.string(),
+        branches: z.array(z.string()).optional(),
+        pullRequest: z
+          .object({
+            head: z.string(),
+            base: z.string().optional(),
+            draft: z.boolean().optional(),
+            title: z.string().optional(),
+            body: z.string().optional(),
+          })
+          .optional(),
+      })
+      .optional(),
+    push: z
+      .object({
+        branch: z.string(),
+        branches: z.array(z.string()).optional(),
+        state: z.enum(["published", "failed", "unknown"]),
+        reason: z.string().optional(),
+        pullRequestUrl: z.string().optional(),
+      })
+      .optional(),
     // `review` alone describes work not yet done: the promotion stopped before writing anything,
     // and `review.items` are the questions it needs answered first.
     state: z.enum([
@@ -402,6 +431,20 @@ export const ArenaRunSchema = z
       .passthrough()
       .optional(),
     finalCommit: z.string().optional(),
+    blockedPublishing: ArenaBlockedPublishingSchema.optional(),
+    pushChoice: z
+      .object({
+        actions: z
+          .array(z.object({ args: z.array(z.string()), branches: z.array(z.string()) }))
+          .optional(),
+        branch: z.string(),
+        branches: z.array(z.string()).optional(),
+        id: z.string(),
+        pullRequest: z
+          .object({ head: z.string(), base: z.string().optional(), draft: z.boolean().optional() })
+          .optional(),
+      })
+      .optional(),
     finalTree: z.string().optional(),
     permanentRef: z.string().optional(),
     selectable: z.boolean(),
@@ -933,6 +976,8 @@ export const ArenaTurnVoteRequestSchema = z.object({
   vote: ArenaVoteSchema,
   context: z.object({ revision: z.number().int().nonnegative(), early: z.boolean() }).optional(),
   acceptFailed: z.boolean().optional(),
+  pushChoiceId: z.string().optional(),
+  dismissPush: z.boolean().optional(),
   token: ArenaVoteTokenSchema.optional(),
 });
 export const ArenaTurnVoteResponseSchema = z.object({
