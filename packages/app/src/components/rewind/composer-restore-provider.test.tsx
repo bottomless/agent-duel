@@ -77,58 +77,41 @@ describe("RewindComposerRestoreProvider", () => {
 
   const rewound = { text: "message before rewind", attachments: [uploadedFile("rewound")] };
 
-  test("puts the message back in an empty composer", () => {
+  test("puts the message in an empty composer, and takes it out again", () => {
     text = " \n";
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
-    let restored: boolean | undefined;
+    let takeBack = () => {};
     act(() => {
-      restored = result.current?.completeRewind(rewound);
+      takeBack = result.current!.restore(rewound);
     });
-    expect({ restored, text, attachments }).toEqual({ restored: true, ...rewound });
+    expect({ text, attachments }).toEqual(rewound);
+    act(() => takeBack());
+    expect({ text, attachments }).toEqual({ text: "", attachments: [] });
   });
 
-  test("puts the message back beside what the composer finished adding during the rewind", () => {
+  test("leaves what the composer finished adding meanwhile alone", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
-    act(() => addFile("first"));
-    let restored: boolean | undefined;
+    let takeBack = () => {};
     act(() => {
-      result.current?.showWorkspaceAttachments([pullRequestComment]);
       // Added since the last render.
+      addFile("first");
+      takeBack = result.current!.restore(rewound);
       addFile("second");
-      restored = result.current?.completeRewind(rewound);
     });
-    expect({ restored, text, attachments }).toEqual({
-      restored: true,
-      text: rewound.text,
-      attachments: [uploadedFile("rewound"), uploadedFile("first"), uploadedFile("second")],
-    });
+    const added = [uploadedFile("first"), uploadedFile("second")];
+    expect(attachments).toEqual([...rewound.attachments, ...added]);
+    act(() => takeBack());
+    expect({ text, attachments }).toEqual({ text: "", attachments: added });
   });
 
-  test("leaves text typed during the rewind alone", () => {
-    text = "keep this draft";
+  test("leaves the message in once words were typed after it", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
-    let restored: boolean | undefined;
+    let takeBack = () => {};
     act(() => {
-      restored = result.current?.completeRewind(rewound);
+      takeBack = result.current!.restore(rewound);
     });
-    expect({ restored, text, attachments }).toEqual({
-      restored: false,
-      text: "keep this draft",
-      attachments: [],
-    });
-  });
-
-  test("puts a message without words back beside text typed during the rewind", () => {
-    text = "keep this draft";
-    const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
-    let restored: boolean | undefined;
-    act(() => {
-      restored = result.current?.completeRewind({ ...rewound, text: " " });
-    });
-    expect({ restored, text, attachments }).toEqual({
-      restored: true,
-      text: "keep this draft",
-      attachments: rewound.attachments,
-    });
+    text += " and more";
+    act(() => takeBack());
+    expect({ text, attachments }).toEqual({ ...rewound, text: `${rewound.text} and more` });
   });
 });

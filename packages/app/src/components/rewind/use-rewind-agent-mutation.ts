@@ -58,6 +58,7 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
                     attachments: input.attachments ?? [],
                     imageError: t("rewind.errors.failed"),
                   }),
+                restore: (rewound) => composerRestore.restore(rewound.message),
               }
             : null,
         draftError: t("rewind.errors.composerHasDraft"),
@@ -78,13 +79,9 @@ export function useRewindAgentMutation(input: UseRewindAgentMutationInput): {
     },
     onSuccess: ({ rewound, answered }) => {
       if (!rewound) return;
-      try {
-        const restored = composerRestore?.completeRewind(rewound.message) ?? false;
-        const notices = rewindNotices({ answered, restored, leftOut: rewound.leftOut });
-        if (notices.length > 0) toast.error(notices.map((notice) => t(notice)).join(" "));
-      } finally {
-        rewound.release();
-      }
+      composerRestore?.onRewindComplete();
+      const notices = rewindNotices({ answered, leftOut: rewound.leftOut });
+      if (notices.length > 0) toast.error(notices.map((notice) => t(notice)).join(" "));
     },
     onError: (error) => {
       toast.error(error instanceof Error ? error.message : t("rewind.errors.failed"));

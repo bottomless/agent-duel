@@ -2633,12 +2633,8 @@ export const fr: TranslationResources = {
       failed: "Impossible de faire revenir l’agent en arrière",
       composerHasDraft:
         "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
-      composerTookDraft:
-        "Retour en arrière effectué, mais la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
       noAnswer:
         "Le retour en arrière est resté sans réponse, le message a donc été remis dans la zone de saisie. Une fois la connexion rétablie, vérifiez la conversation avant de l’envoyer ou de l’effacer.",
-      noAnswerTookDraft:
-        "Le retour en arrière est resté sans réponse et la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
       attachmentsLeftOut:
         "Certaines pièces jointes n’ont pas pu être remises. Joignez-les à nouveau.",
     },

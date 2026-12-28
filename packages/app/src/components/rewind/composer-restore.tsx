@@ -9,6 +9,7 @@ import type { ComposerTextSource } from "@/composer/text-source";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import equal from "fast-deep-equal";
 import { createContext, useCallback, useContext, useMemo, useRef, type ReactNode } from "react";
 
 interface RewoundMessage {
@@ -31,8 +32,9 @@ interface RewindComposerRestoreContextValue {
    * review) that stays in the store; null once it is gone, and then none count.
    */
   showWorkspaceAttachments: (shown: readonly WorkspaceComposerAttachment[] | null) => void;
-  /** Puts the message back in the composer unless both hold text; says whether it did. */
-  completeRewind: (message: RewoundMessage) => boolean;
+  /** Puts the message in the composer. Returns how to take it out again. */
+  restore: (message: RewoundMessage) => () => void;
+  onRewindComplete: () => void;
 }
 
 interface RewindComposerRestoreProviderProps {
@@ -142,18 +144,20 @@ function isUnanswered(error: unknown): boolean {
 }
 
 /**
- * Rewinds without losing the message. A composer holding a draft stops it, before the message is
- * read and again before the rewind, since the rewind cannot be undone and typed text can keep the
- * message out. Only a rewind the daemon refused releases the message. One that got no answer may
- * have gone through, so the composer takes the message then too: a copy of one still in the chat
- * can be cleared, a lost one cannot be written again. Once the rewind is done the message is gone
- * from the chat, so a refresh that fails or hangs after it still leaves the message for the
- * composer.
+ * Rewinds without losing the message. The composer takes it before the rewind removes it from the
+ * chat, so a reload, a lost connection or a closed chat meanwhile leaves it there. A composer
+ * holding a draft stops the rewind, before the message is read and again once it is. Only a rewind
+ * the daemon refused takes the message out again. One that got no answer may have gone through: a
+ * copy of a message still in the chat can be cleared, a lost one cannot be written again.
  */
 export async function rewindKeepingMessage<Rewound extends { release: () => void }>(
   steps: {
-    /** Null when this rewind leaves the composer alone. */
-    composer: { hasDraft: () => boolean; read: () => Promise<Rewound> } | null;
+    /** Null when this rewind leaves the composer alone. `restore` returns how to undo it. */
+    composer: {
+      hasDraft: () => boolean;
+      read: () => Promise<Rewound>;
+      restore: (rewound: Rewound) => () => void;
+    } | null;
     /** Thrown instead of rewinding while the composer holds a draft. */
     draftError: string;
     rewind: () => Promise<unknown>;
@@ -171,11 +175,13 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
     rewound?.release();
     throw new Error(steps.draftError);
   }
+  const takeBack = rewound && composer?.restore(rewound);
+  rewound?.release();
   try {
     await steps.rewind();
   } catch (error) {
     if (rewound && isUnanswered(error)) return { rewound, answered: false };
-    rewound?.release();
+    takeBack?.();
     throw error;
   }
   try {
@@ -187,23 +193,10 @@ export async function rewindKeepingMessage<Rewound extends { release: () => void
   return { rewound, answered: true };
 }
 
-type RewindNotice = `rewind.errors.${
-  | "composerTookDraft"
-  | "noAnswerTookDraft"
-  | "noAnswer"
-  | "attachmentsLeftOut"}`;
+type RewindNotice = `rewind.errors.${"noAnswer" | "attachmentsLeftOut"}`;
 
-/** What to tell the user once the composer was offered the message. */
-export function rewindNotices(result: {
-  answered: boolean;
-  restored: boolean;
-  leftOut: number;
-}): RewindNotice[] {
-  if (!result.restored) {
-    return [
-      result.answered ? "rewind.errors.composerTookDraft" : "rewind.errors.noAnswerTookDraft",
-    ];
-  }
+/** What to tell the user about the message now in the composer. */
+export function rewindNotices(result: { answered: boolean; leftOut: number }): RewindNotice[] {
   const notices: RewindNotice[] = [];
   if (!result.answered) notices.push("rewind.errors.noAnswer");
   if (result.leftOut > 0) notices.push("rewind.errors.attachmentsLeftOut");
@@ -236,25 +229,23 @@ export function RewindComposerRestoreProvider({
   };
   // Stable, so a change to the draft's attachments does not render every message again.
   const hasDraft = useStableEvent(() => holdsDraft(readDraft()));
-  const completeRewind = useStableEvent((rewound: RewoundMessage) => {
-    // The message is gone from the chat by now, so only typed text keeps its words out, and a
-    // message without words always goes back. An attachment the composer finished adding during the
-    // rewind stays beside it.
-    const hasWords = rewound.text.trim().length > 0;
-    const restored = !hasWords || readDraft().text.trim().length === 0;
-    if (restored) {
-      if (rewound.attachments.length > 0) {
-        setAttachments((added) => [...rewound.attachments, ...added]);
-      }
-      if (hasWords) setText(rewound.text);
-    }
-    onRewindComplete();
-    return restored;
+  const takeBack = useStableEvent((message: RewoundMessage) => {
+    // Words typed since are the user's draft now, and the message stays with them.
+    if (readDraft().text !== message.text) return;
+    const isAdded = (attachment: UserComposerAttachment) =>
+      !message.attachments.some((its) => equal(its, attachment));
+    setText("");
+    setAttachments((current) => current.filter(isAdded));
+  });
+  const restore = useStableEvent((message: RewoundMessage) => {
+    setText(message.text);
+    setAttachments((added) => [...message.attachments, ...added]);
+    return () => takeBack(message);
   });
 
   const value = useMemo(
-    () => ({ hasDraft, completeRewind, showWorkspaceAttachments }),
-    [hasDraft, completeRewind, showWorkspaceAttachments],
+    () => ({ hasDraft, restore, onRewindComplete, showWorkspaceAttachments }),
+    [hasDraft, restore, onRewindComplete, showWorkspaceAttachments],
   );
 
   return (

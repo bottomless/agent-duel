@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
@@ -36,12 +36,31 @@ describe("rewindKeepingMessage", () => {
     return { message: { text: "resend me", attachments: [] }, release: vi.fn() };
   }
 
+  const takeBack = vi.fn();
+  const restore = vi.fn(() => takeBack);
+  beforeEach(() => vi.clearAllMocks());
+
+  test("puts the message in the composer before the rewind removes it", async () => {
+    const read = readMessage();
+    const rewind = vi.fn(async () => undefined);
+    await rewindKeepingMessage({
+      composer: { hasDraft: () => false, read: async () => read, restore },
+      draftError: "Clear the composer first",
+      rewind,
+      refresh: null,
+    });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(read);
+    expect(restore).toHaveBeenCalledBefore(rewind);
+    expect(takeBack).not.toHaveBeenCalled();
+    expect(read.release).toHaveBeenCalledTimes(1);
+  });
+
   test("keeps the message for the composer when the refresh fails after the rewind", async () => {
     const read = readMessage();
     const warning = vi.spyOn(console, "warn").mockImplementation(() => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { hasDraft: () => false, read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read, restore },
         draftError: "Clear the composer first",
         rewind: async () => undefined,
         refresh: async () => {
@@ -49,7 +68,7 @@ describe("rewindKeepingMessage", () => {
         },
       }),
     ).resolves.toEqual({ rewound: read, answered: true });
-    expect(read.release).not.toHaveBeenCalled();
+    expect(takeBack).not.toHaveBeenCalled();
     warning.mockRestore();
   });
 
@@ -59,7 +78,7 @@ describe("rewindKeepingMessage", () => {
     await expect(
       rewindKeepingMessage(
         {
-          composer: { hasDraft: () => false, read: async () => read },
+          composer: { hasDraft: () => false, read: async () => read, restore },
           draftError: "Clear the composer first",
           rewind: async () => undefined,
           refresh: () => new Promise(() => undefined),
@@ -67,16 +86,16 @@ describe("rewindKeepingMessage", () => {
         10,
       ),
     ).resolves.toEqual({ rewound: read, answered: true });
-    expect(read.release).not.toHaveBeenCalled();
+    expect(takeBack).not.toHaveBeenCalled();
     warning.mockRestore();
   });
 
-  test("releases the message when the rewind itself fails", async () => {
+  test("takes the message out of the composer when the rewind itself fails", async () => {
     const read = readMessage();
     const refresh = vi.fn(async () => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { hasDraft: () => false, read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read, restore },
         draftError: "Clear the composer first",
         rewind: async () => {
           throw new Error("Agent rewind failed");
@@ -84,7 +103,7 @@ describe("rewindKeepingMessage", () => {
         refresh,
       }),
     ).rejects.toThrow("Agent rewind failed");
-    expect(read.release).toHaveBeenCalledTimes(1);
+    expect(takeBack).toHaveBeenCalledTimes(1);
     expect(refresh).not.toHaveBeenCalled();
   });
 
@@ -99,7 +118,7 @@ describe("rewindKeepingMessage", () => {
     const refresh = vi.fn(async () => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { hasDraft: () => false, read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read, restore },
         draftError: "Clear the composer first",
         rewind: async () => {
           throw error;
@@ -107,15 +126,15 @@ describe("rewindKeepingMessage", () => {
         refresh,
       }),
     ).resolves.toEqual({ rewound: read, answered: false });
-    expect(read.release).not.toHaveBeenCalled();
+    expect(takeBack).not.toHaveBeenCalled();
     expect(refresh).not.toHaveBeenCalled();
   });
 
-  test("releases the message when the rewind was never sent", async () => {
+  test("takes the message out of the composer when the rewind was never sent", async () => {
     const read = readMessage();
     await expect(
       rewindKeepingMessage({
-        composer: { hasDraft: () => false, read: async () => read },
+        composer: { hasDraft: () => false, read: async () => read, restore },
         draftError: "Clear the composer first",
         rewind: async () => {
           throw new DaemonConnectionError("Not connected");
@@ -123,7 +142,7 @@ describe("rewindKeepingMessage", () => {
         refresh: null,
       }),
     ).rejects.toThrow("Not connected");
-    expect(read.release).toHaveBeenCalledTimes(1);
+    expect(takeBack).toHaveBeenCalledTimes(1);
   });
 
   test("does not rewind when the composer holds a draft", async () => {
@@ -131,7 +150,7 @@ describe("rewindKeepingMessage", () => {
     const rewind = vi.fn(async () => undefined);
     await expect(
       rewindKeepingMessage({
-        composer: { hasDraft: () => true, read },
+        composer: { hasDraft: () => true, read, restore },
         draftError: "Clear the composer first",
         rewind,
         refresh: null,
@@ -153,6 +172,7 @@ describe("rewindKeepingMessage", () => {
             typed = true;
             return read;
           },
+          restore,
         },
         draftError: "Clear the composer first",
         rewind,
@@ -160,6 +180,7 @@ describe("rewindKeepingMessage", () => {
       }),
     ).rejects.toThrow("Clear the composer first");
     expect(rewind).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
     expect(read.release).toHaveBeenCalledTimes(1);
   });
 });
@@ -301,26 +322,17 @@ describe("readRewoundMessage time limit", () => {
 });
 
 describe("rewindNotices", () => {
-  test("never says the rewind happened when no answer came back", () => {
-    const unanswered = { answered: false, restored: true, leftOut: 0 };
-    expect(rewindNotices(unanswered)).toEqual(["rewind.errors.noAnswer"]);
-    expect(rewindNotices({ ...unanswered, leftOut: 1 })).toEqual([
-      "rewind.errors.noAnswer",
+  test("says what an answered rewind left out, and nothing when all of it is back", () => {
+    expect(rewindNotices({ answered: true, leftOut: 0 })).toEqual([]);
+    expect(rewindNotices({ answered: true, leftOut: 1 })).toEqual([
       "rewind.errors.attachmentsLeftOut",
-    ]);
-    expect(rewindNotices({ ...unanswered, restored: false })).toEqual([
-      "rewind.errors.noAnswerTookDraft",
     ]);
   });
 
-  test("says what an answered rewind left out, and nothing when all of it is back", () => {
-    const answered = { answered: true, restored: true, leftOut: 0 };
-    expect(rewindNotices(answered)).toEqual([]);
-    expect(rewindNotices({ ...answered, leftOut: 1 })).toEqual([
+  test("says when no answer came back", () => {
+    expect(rewindNotices({ answered: false, leftOut: 1 })).toEqual([
+      "rewind.errors.noAnswer",
       "rewind.errors.attachmentsLeftOut",
-    ]);
-    expect(rewindNotices({ ...answered, restored: false })).toEqual([
-      "rewind.errors.composerTookDraft",
     ]);
   });
 });
