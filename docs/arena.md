@@ -240,7 +240,9 @@ Read a `battleMetrics` side's `retries` and `ttftMs` only where they are present
 mean unknown, and engine recovery rebuilds old rows only on desktops that upgrade, for turns still
 stored locally (`BattleSideMetrics` in `arena/records.ts`). The same holds for `durationMs` from
 `schemaVersion` 11: before, it counted the side's waits for an answer or a permission as worked, and
-a rebuilt row leaves it out for a run recorded before the engine timed those waits.
+a rebuilt row leaves it out for a run recorded before the engine timed those waits. A run whose
+`telemetryVersion` is below 3 also counted the machine's sleeps, which few runs had, so its row keeps
+the duration.
 
 Keep inline images in separate content-addressed artifacts and refer to them from archived
 transcripts as `arena-image:sha256:<hash>` (`arena/transcript-artifact.ts`). This avoids duplicating
@@ -813,13 +815,20 @@ Product decisions that are settled, so they do not get relitigated per feature:
   question or permission, so the engine records when each is asked and settled (`userWaits` on the
   run). Core withdraws an interrupted permission without an event, so Send now and the end of the run
   settle whatever is still open.
-  The live clock also leaves out a sleep of the machine; the settled duration does not, so the number
-  can rise when the run ends. The desktop's main process records each suspend and resume from
-  Electron's `powerMonitor` for as long as the app runs, so a reload or a sleep with no battle open
-  keeps them (`packages/desktop/src/system/sleeps.ts`). The renderer also checks whether the wall
-  clock moved further than the monotonic one, while a running battle's heading is mounted. That check
-  is the only one in the browser harness, and it misses every sleep on Windows, where Chromium's
-  monotonic clock counts the sleep too. A sleep both see counts once, as `powerMonitor` reported it.
+  A sleep of the machine is left out too, in the live clock and the settled duration. The engine
+  notices one by the gap it leaves between two reads of the wall clock and records it on every
+  pending run (`sleeps`, `arena/sleep-watch.ts`). It cannot compare that clock with the monotonic one,
+  which counts the sleep on Windows. With the lid closed macOS wakes every few minutes for up to 46
+  seconds; a wake under a minute between two sleeps of a run counts as part of the sleep. A sleep while the
+  engine is not running is not recorded, and a battle resumed after a restart counts the whole time the
+  engine was gone.
+  The app leaves a sleep out of the live clock before the engine's record arrives, about a second
+  after waking, and that record then replaces its own timing (`arenaRunSleptMs`). The desktop's main
+  process records each suspend and resume from Electron's `powerMonitor` for as long as the app runs,
+  so a reload or a sleep with no battle open keeps them (`packages/desktop/src/system/sleeps.ts`). The
+  renderer also checks whether the wall clock moved further than the monotonic one, while a running
+  battle's heading is mounted. That check is the only one in the browser harness, and it misses every
+  sleep on Windows. A sleep both see counts once, as `powerMonitor` reported it.
 - A battle chat reads the way its panes do, so a winner's transcript keeps its shape after the
   vote, and so does every later turn of that chat, single-agent ones included. Work before a
   turn's first text sits beneath it (`orderArenaChat`, `projectArenaActivitySegments`), unless that
@@ -985,7 +994,24 @@ git directory without Arena's private refs (`refs/battles/`, `refs/heads/agent-d
 `refs/agent-duel/`), with the slot's index moved in. The host uses the developer's exact branch name,
 or a detached `HEAD` when the developer is detached. The fresh host is what keeps config, hooks,
 refs, reflogs and stash equal to the checkout's, whatever a previous contestant did to its
-repository. Adopt never follows the slot's `.git` link to find the old host, since a contestant can
+repository. During a battle, `origin` keeps its fetch URL but gets a disabled push URL in each
+contestant host. Fetch still works. Both vote buttons stay neutral. Once the vote is recorded
+and the winner is applied locally, a dialog appears if that contestant tried to push its
+committed tip to one or more named branches. A tie applies Agent A’s work and offers Agent A’s
+requested actions under the same conditions. The dialog shows the commit, the push destinations,
+and the head and base branches of any requested PR. It survives a reload. If applying the winner changes its commit, there is no publish offer.
+Run the listed actions together or cancel. Cancel dismisses the dialog and preserves the vote. A multi-branch push is atomic so a rejection
+on one branch leaves the others untouched. A supported `gh pr create` attempt appears after the pushes when its head is one of the requested destinations.
+Only publication from the developer checkout can push the verified winning SHA. A failed push
+leaves the commit local. A PR failure after a successful push can be retried without pushing again.
+
+Arena shows a separate note below each contestant’s answer when it blocks a push or PR.
+The winner keeps its full answer in chat. The note lives outside the conversation transcript.
+A contestant that only attempted a push proposes only that push. A PR attempt alone, a dry run,
+a losing contestant’s push, or an early pick does not open the dialog. The origin and CLI
+guards cover normal Git workflows; contestant processes still have network access.
+
+Adopt never follows the slot's `.git` link to find the old host, since a contestant can
 rewrite it. The copy still holds every object the checkout has, including earlier turns' losing
 results and other chats' results: dropping the refs hides them from `git log --all`, not from `git
 cat-file --batch-all-objects`. None of them is the other side of the battle the host serves, which
@@ -1298,7 +1324,7 @@ resume first writes the side again from its recorded result and the checkout's i
 (`restoreReleasedRun`), and restores the result refs its next finalize advances. Ignored files the
 contestant wrote, such as installed packages or a build, and its running servers are gone. After a
 vote, the released slots are adopted for the next pair like any free slot. A side that did not
-record its whole result keeps its files.
+record its whole result keeps its files, and so does one whose reply or Retry was not saved.
 
 Servers the agents left running stop sooner, since each can hold hundreds of megabytes. Once a chat
 has gone unwatched for an hour (`unwatchedServersMs` in `arena/service.ts`), the engine stops both
@@ -1543,7 +1569,10 @@ reply takes the same attachments as a chat message, and both contestants get ide
   the `arenaAttachment` metadata key, the one text metadata `ArenaPrivacy` keeps, so the history
   shows a chip instead of gluing that text onto the prompt. OpenCode stores a message as one text,
   so the `arenaAttachments` message metadata holds where each attachment lies in it. The engine and
-  the daemon each write and read that shape, so change both together. A history page names each image
+  the daemon each write and read that shape, so change both together. A rewind gives an uploaded file
+  back from the path, type and size in its text (`withContent`), so change that text and its reader
+  together. Any other attachment comes back as that text, which is what the agent was sent. A history
+  page names each image
   (`imageRefs`) instead of carrying it, and the app fetches one when it shows it
   (`agent.timeline.get_image`): pages count messages, not bytes, and a long chat's screenshots made
   one tens of megabytes. Replayed images stay out of the replica cache.
@@ -1835,7 +1864,10 @@ until the vote. Unloading an idle chat skips such a folder too.
 Terminal state and the actual Git state are recorded under the generation's private battle refs, and
 numstat is stored. Every saved result is `applicable`, since where a winner's history went is the
 vote's [review](#the-review): `baseIsAncestor` only records whether the contestant's `HEAD`
-descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A
+descends from the frozen head, and only a failed setup or an unsaved result is `blocked`. A reply
+or Retry keeps the earlier attempt's result, marked `unknown` from when its contestant starts until
+its own is saved: that save moves the same refs on, and the app shows the result meanwhile. Check
+`hasCurrentResult` before applying a result or treating a worktree as saved. A
 companion private ref transports the final index tree. Recording must preserve empty and multiple
 commits, commit-plus-residual state, and the index and dirty working tree; Arena does not add a
 wrapper commit to the developer-visible history. A dev server or build watcher the contestant left
@@ -2107,23 +2139,14 @@ actually verified. Use one utility request; increase evidence quality before add
   settled ten seconds after the cancel is cut off: Stop runs the watchdog's recovery at once
   (`OPENCODE_ARENA_STOP_SIDE_GRACE_MS`), which keeps a side that had finished. A command the cancel
   cannot end, such as an ssh that outlived its kill on Windows, otherwise held the stop for the
-  watchdog's two minutes while the app offered only Discard. Bound Git only where the
-  developer is leaving a battle: the save of a side the Stop cut off, restart recovery, the
-  watchdog’s recovery, and Discard (`limitGit`). Git the battle is already running when Stop lands
-  picks up the limit mid-step (`TurnWork.stopped`). A side that ended on its own before the Stop,
-  finished or failed, is the exception: its save waits for Git however long it takes
-  (`SavesOwnResult`), and the watchdog waits for that save before it judges the stop. On a large or
-  synced repository the save can take minutes, and the limit threw finished results away. Discard
-  stays open while it waits. When the engine restarts during that save, recovery saves the side
-  again after everything else, in the turn's own work: every Arena request waits for recovery, and
-  a hung step there would block them all before they reach the stopped battle. The battle stays in
-  `interrupted_recovery`, which reads as stopping with Discard open, until the save ends. A running
-  battle waits for Git however long it takes; a limit there failed sides whose `git add` was slow.
-  Work that recovery starts and leaves
-  running, such as a resumed battle or a spare pair, waits too (`unlimitGit`). Opening a folder
-  reads its Git layout, so bound that under the same rule and leave the load running. Do not answer
-  for Git on a timeout: a folder recorded as not a repository stays that way until the engine
-  restarts. If Git times out saving one side, keep the other side’s result available. Keeping a side
+  watchdog's two minutes while the app offered only Discard. Stop bounds cancellation and lets
+  each side's result save run to completion. Saving can take minutes on a slow drive. Once the
+  watchdog is due and both prompts have stopped, it offers the existing Choose action for a saved
+  side while the other side keeps saving. Choosing or discarding interrupts the outstanding save.
+  Startup resumes unfinished saves in the background so another chat can open while Git waits.
+  Keep the existing bounds on recovery probes and worktree cleanup. If opening a folder times out,
+  leave its Git discovery running. A timed-out read that records the folder as outside a repository
+  would leave it in that state until the engine restarts. Keeping a side
   when the other had already failed, rather than merely stopped, carries the same
   `voteDiscardedReason`, so metrics do not file it as a win.
 
@@ -2304,7 +2327,8 @@ that assignment kind's decisions, and the first is immutable: a retry returns th
 decision, which the desktop must honor. Write the resolution and revealed names together so no
 unresolved record contains identities. The server retains assignments permanently, so an old
 unresolved battle remains resolvable. Mask failed run text as "Contestant run failed", except for
-approved neutral recovery messages. Rejected user keys have a BYOK-only message; see
+approved neutral recovery messages. If the side's changes could not be saved, the pane says so
+instead, or after that text when the run failed too. Rejected user keys have a BYOK-only message; see
 [Bring your own key](accounts.md#bring-your-own-key).
 
 Serialize decisions, Stop, Retry and replies per turn from admission through the local write or
@@ -2317,7 +2341,8 @@ read again without the vote token. An invalidated request cannot decide the next
 Save the new epoch with the local unlock so recovery can repeat a lost invalidation safely.
 
 On startup, check even ballots with no pending choice. An older engine could exit between the
-remote decision and the first local write. Reopen voting only when the control plane confirms
+remote decision and the first local write. Skip a battle another account started: only that account
+can check it ([Accounts](accounts.md)). Reopen voting only when the control plane confirms
 the pair is undecided. A recorded Discard can resume cleanup without contacting it. Offer
 Retry resolution until the chat releases the turn, including when the turn already reads
 `discarded`. Another turn can own the checkout after release.
@@ -2327,8 +2352,9 @@ sides are already saving their results, keep the reveal in memory so finalizatio
 the choice even if the connection drops.
 Never reopen the ballot because a Git operation outlasted the client. Offer only Retry
 resolution when saving a decision needs another attempt. After a crash, Discard and archive
-can still meet an earlier choice. Finish it and tell the voter which side was kept. Archive
-waits for the result before closing the chat.
+can still meet an earlier choice. Finish it and tell the voter which side was kept. If that side's
+latest result was not saved, nothing is applied (`gitApplication.state` is `blocked`) and the voter
+can discard the winner. Archive waits for the result before closing the chat.
 
 A committed `discard` has no side to honour. Every request that meets it must finish that discard
 (`discardCommitted`), including after another window's Retry or reply claimed the turn back to
@@ -2416,6 +2442,22 @@ that the turn already ran sends no switch.
 
 `arena/domain.ts` holds the legal-transition table and `requireTransition` for compare-and-set
 call sites. Read it before adding a state.
+
+A damaged Git object can belong to a contestant’s private copy. Before drawing another pair, Arena
+checks the project’s shared object store. Linked worktrees share the result. A readable object can
+hold the wrong data, so Arena verifies its contents against its ID. A missing object can be private,
+pruned or still needed. Git’s connectivity check distinguishes those cases without fetching objects.
+
+Pack checksum failures and reports without an ID need a full, read-only `git fsck`. A failed transfer
+alone does not establish corruption. Two inconclusive scans can release an unconfirmed report, so a
+slow repository stays usable. Confirmed damage requires a successful recheck for the rest of the engine
+session. A new report during a check needs a fresh check.
+
+Damage to the current commit or its tree can surface even earlier, when Arena checks the checkout.
+The chat stays blocked until a successful inspection. Moving a folder back only helps when the
+checkout really is missing. A failed inspection must still let a discard finish, including on restart.
+Discard leaves the checkout untouched, so the chat can keep its last known state until Git can read
+it again. Arena never repairs the user’s repository.
 
 Failure has first-class states — `creation_failed`, `finalization_failed`, `application_failed`,
 `canonicalization_failed`. The last two come after the decision and transition back into the step
@@ -2543,6 +2585,10 @@ preserving completed work (`core/src/session/runner/llm.ts`). It counts recent d
 assistant rows: a user message or a non-`length` assistant response breaks the streak; compaction
 rows do not. Failed tool results are not a separate reset condition. This budget is independent
 of transport retries.
+
+A `stop` reply with no text and no tool call continues the same way, with a hidden note asking for
+visible output. The third empty reply in a row fails the side with the neutral failure text, and Retry
+counts it as the model's own failure. Before v2.6.7 the side ended with no answer.
 
 OpenRouter can report a truncated tool call as `tool_calls`, even in its native finish reason.
 Check incomplete arguments against the actual outgoing limit in the service, including usage arriving
@@ -2760,7 +2806,10 @@ A request OpenRouter refuses reaches the contestant as the same neutral error, a
 sees why. It logs `[arena-service] OpenRouter refused a contestant request` with the battle ID
 (`scopeID`), assignment, generation, model, status and OpenRouter's answer. For a hosted build that
 line is in the control plane's Vercel runtime logs, which keep about a day:
-`vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the engine log.
+`vercel logs --query '"<battleID>"' --since 1d`. A BYOK build writes it to the daemon log.
+An assignment request that answers 400 or 500 logs `[arena-service] Arena assignment request failed` in
+the same place, with the battle ID, action, kind, status and error. A 400 is a request the caller got
+wrong, a 500 is the service's own failure. The 404, 409 and 503 answers don't write this line.
 
 `No recent activity` means the run has had no event and no part of its model stream for 90 seconds;
 it is not proof of a stalled process. Count every stream part, as the engine's idle deadline does

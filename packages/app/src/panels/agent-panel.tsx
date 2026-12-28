@@ -1,3 +1,4 @@
+import { BlockedPublishingNote } from "@/arena/blocked-publishing-note";
 import type { ArenaSnapshot } from "@getpaseo/protocol/arena/rpc-schemas";
 import {
   SINGLE_AGENT_MODELS,
@@ -181,7 +182,9 @@ import { arenaSetupStatus } from "@/arena/transition-progress";
 import { ArenaDecisionPill } from "@/arena/decision-pill";
 import { useArenaBattleActions } from "@/arena/use-battle-actions";
 import { showsArenaDecisionBar } from "@/arena/decision-state";
-import { ArenaBattleSummary } from "@/arena/battle-summary";
+import { ArenaRow } from "@/agent-stream/arena-row-layout";
+import { ArenaContentColumn } from "@/arena/content-column";
+import { ArenaBattleSummary, WinnerPushResult } from "@/arena/battle-summary";
 import { ArenaBattleResult, ArenaTurnHead } from "@/arena/turn-head";
 import { arenaTurnHeads } from "@/arena/turn-heads";
 import { useArenaShownBattle } from "@/arena/shown-battle";
@@ -1334,12 +1337,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const parentAgentId = useParentAgentId(serverId, agentId);
   // With a composer the parent is a pill above it; without one, the box takes the composer's place.
   const parentPillAgentId = showsComposer ? parentAgentId : null;
-  const rawAgentInputDraft = useAgentInputDraft({
-    draftKey: buildDraftStoreKey({
-      serverId,
-      agentId,
-    }),
-  });
+  const draftKey = buildDraftStoreKey({ serverId, agentId });
+  const rawAgentInputDraft = useAgentInputDraft({ draftKey });
+  const isSendingDraft = useCallback(
+    () => Boolean(useDraftStore.getState().submittingDrafts[draftKey]),
+    [draftKey],
+  );
   // Stabilize the agentInputDraft object identity so that memo(AgentComposerSection) can bail out
   // when only toast state changes (which does not affect any draft field).
   const {
@@ -1505,6 +1508,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       textSource={agentInputDraft.textSource}
       setText={agentInputDraft.replaceText}
       flushText={agentInputDraft.flushText}
+      isSending={isSendingDraft}
       attachments={agentInputDraft.attachments}
       setAttachments={agentInputDraft.setAttachments}
       onRewindComplete={handleRewindComplete}
@@ -2064,7 +2068,7 @@ function ArenaAgentStream({
     return index >= 0 && !rows.slice(index + 1).some((row) => row.kind === "user_message");
   }, [forkBoundaryAfterItemId, shownStream]);
   const ruledRowIds = useRuledRows(battleHistory, presentedStream, shownStream);
-  const { turnHeads, turnFooterEnds, answeredTurnIds, userRowIds } = useTurnHeads(
+  const { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows, userRowIds } = useTurnHeads(
     agent.id,
     battleHistory,
     arenaSession.data?.singleAgentTurns,
@@ -2086,19 +2090,28 @@ function ArenaAgentStream({
   const arenaAfterItems = useMemo(() => {
     const anchors: (string | null)[] = JSON.parse(summaryAnchorKey);
     const groups = new Map<string, React.ReactNode[]>();
+    for (const [anchor, item] of publishedRows) {
+      groups.set(anchor, [
+        <ArenaRow answer key={item.id + "-publication"}>
+          <BlockedPublishingNote actions={item.gitApplication?.blockedPublishing} afterVote />
+          <WinnerPushResult item={item} />
+        </ArenaRow>,
+      ]);
+    }
     for (const [index, historyItem] of summaryPlacement.inline.entries()) {
       const anchor = anchors[index];
       if (!anchor) continue;
       const nodes = groups.get(anchor) ?? [];
       nodes.push(
-        <ArenaBattleSummary
-          key={historyItem.id}
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agent.id}
-          item={historyItem}
-          answered={answeredTurnIds.has(historyItem.id)}
-        />,
+        <ArenaContentColumn fullBleed key={historyItem.id}>
+          <ArenaBattleSummary
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agent.id}
+            item={historyItem}
+            answered={answeredTurnIds.has(historyItem.id)}
+          />
+        </ArenaContentColumn>,
       );
       groups.set(anchor, nodes);
     }
@@ -2108,7 +2121,15 @@ function ArenaAgentStream({
         <View key={`arena-summaries-${anchor}`}>{nodes}</View>,
       ]),
     );
-  }, [agent.id, answeredTurnIds, serverId, summaryAnchorKey, summaryPlacement.inline, workspaceId]);
+  }, [
+    agent.id,
+    answeredTurnIds,
+    publishedRows,
+    serverId,
+    summaryAnchorKey,
+    summaryPlacement.inline,
+    workspaceId,
+  ]);
 
   // The active battle owns setup progress and the contestant panes in the stream. It reads the
   // transcripts itself, so this element, and the stream holding it, stay the same while the
@@ -2509,6 +2530,7 @@ interface TurnHeads {
   turnFooterEnds: ReadonlyMap<string, React.ReactNode>;
   /** The battles whose result ends a footer in the chat; any other kept battle shows it alone. */
   answeredTurnIds: ReadonlySet<string>;
+  publishedRows: ReadonlyMap<string, ArenaSnapshot["history"][number]>;
   userRowIds: ReadonlySet<string>;
 }
 
@@ -2545,7 +2567,7 @@ function useTurnHeads(
         .join("\n"),
     [stream],
   );
-  const { turnHeads, turnFooterEnds, answeredTurnIds } = useMemo(() => {
+  const { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows } = useMemo(() => {
     const pairs: {
       heads: [string, { turn: string } | { prompt: string } | null][];
       ends: [string, string][];
@@ -2563,18 +2585,22 @@ function useTurnHeads(
       );
     }
     const ends = new Map<string, React.ReactNode>();
+    const publications = new Map<string, ArenaSnapshot["history"][number]>();
     for (const [row, turnId] of pairs.ends) {
       const item = byTurn.get(turnId);
+      if (item?.gitApplication?.push || item?.gitApplication?.blockedPublishing)
+        publications.set(row, item);
       if (item) ends.set(row, <ArenaBattleResult agentId={agentId} item={item} />);
     }
     return {
       turnHeads: heads,
       turnFooterEnds: ends,
+      publishedRows: publications,
       answeredTurnIds: new Set(pairs.ends.map(([, turnId]) => turnId)),
     };
   }, [agentId, layoutKey, history, singleAgentTurns]);
   const userRowIds = useMemo(() => new Set(userKey ? userKey.split("\n") : []), [userKey]);
-  return { turnHeads, turnFooterEnds, answeredTurnIds, userRowIds };
+  return { turnHeads, turnFooterEnds, answeredTurnIds, publishedRows, userRowIds };
 }
 
 function useSingleAgentRatingDialog({
@@ -2854,6 +2880,7 @@ function ActiveAgentComposer({
     () => composerTextSource.getSnapshot().trim().length === 0,
     () => composerTextSource.getSnapshot().trim().length === 0,
   );
+  const composerHasAttachments = agentInputDraft.attachments.length > 0;
   const draftHydrated = agentInputDraft.isHydrated;
   const setComposerText = agentInputDraft.replaceText;
   const setComposerAttachments = agentInputDraft.setAttachments;
@@ -2864,7 +2891,7 @@ function ActiveAgentComposer({
   useEffect(() => {
     if (!pendingBattlePrompt || !arenaSnapshotLoaded || trunkConflicts !== null) return;
     // Waiting for hydration keeps this from overwriting a persisted draft that has not loaded yet.
-    if (!draftHydrated || !composerIsEmpty) return;
+    if (!draftHydrated || !composerIsEmpty || composerHasAttachments) return;
     const heldAttachments = readPendingBattleAttachments({ serverId, agentId });
     setComposerText(pendingBattlePrompt);
     if (heldAttachments.length > 0) setComposerAttachments(heldAttachments);
@@ -2872,6 +2899,7 @@ function ActiveAgentComposer({
   }, [
     agentId,
     arenaSnapshotLoaded,
+    composerHasAttachments,
     composerIsEmpty,
     draftHydrated,
     pendingBattlePrompt,

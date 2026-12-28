@@ -7,7 +7,7 @@ import { Recorder } from "@/arena/events"
 import { connectLocalStore } from "@/arena/local-store"
 import type { Store } from "@/arena/mongo"
 import type { RunDocument } from "@/arena/records"
-import { waitSpans, workedMs } from "@/arena/user-wait"
+import { pauseSpans, workedMs } from "@/arena/user-wait"
 
 // The run's request starts at 10:00; `at(minutes)` is a moment after that.
 const startedAt = new Date("2026-09-03T10:00:00.000Z")
@@ -105,12 +105,12 @@ describe("a run's time waiting for the user", () => {
       await run.event(25, "permission.replied", { requestID: "per_2", reply: "once" })
       // A question still open holds the clock.
       await run.event(30, "form.created", question("frm_2"))
-      expect(waitSpans(await run.waits())).toEqual([
+      expect(pauseSpans({ userWaits: await run.waits() })).toEqual([
         { start: at(3).getTime(), end: at(12).getTime() },
         { start: at(20).getTime(), end: at(25).getTime() },
         { start: at(30).getTime(), end: null },
       ])
-      expect(workedMs(await run.waits(), startedAt, at(35))).toBe(minutes(35 - 9 - 5 - 5))
+      expect(workedMs({ userWaits: await run.waits() }, startedAt, at(35))).toBe(minutes(35 - 9 - 5 - 5))
 
       // Send now withdraws it at 10:40. Core's later cancellation does not move that end, and an end
       // for a request the run never recorded adds nothing.
@@ -142,7 +142,7 @@ describe("a run's time waiting for the user", () => {
 
       expect(retry.priorDurationMs).toBe(minutes(3))
       expect(retry.userWaits).toEqual({ per_1: { askedAt: at(3), endedAt: at(10) } })
-      expect(waitSpans(retry.userWaits).at(-1)?.end).toBe(at(10).getTime())
+      expect(pauseSpans(retry).at(-1)?.end).toBe(at(10).getTime())
       await run.close()
     })
   })

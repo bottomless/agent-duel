@@ -120,6 +120,11 @@ export const es: TranslationResources = {
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo. Enviaremos tu mensaje en cuanto los aceptes.",
     termsManualSend:
       "Primero debes aceptar nuestros términos actualizados, pero no se han podido cargar. Vuelve a intentarlo, acéptalos y luego envía tu mensaje.",
+    gitCorruption: "Repositorio de Git dañado",
+    gitTransferFailed:
+      "Git no pudo verificar los datos transferidos. Vuelve a intentarlo. Si el problema persiste, ejecuta git fsck en el proyecto.",
+    gitCorruptionDuringSetup:
+      "Git detectó datos dañados al preparar la batalla. Haz una copia de seguridad de tus cambios y revisa el repositorio con git fsck antes de volver a intentarlo.",
     diskFullDuringSetup:
       "El disco se llenó al preparar la batalla. Libera espacio y vuelve a intentarlo.",
     neitherRan: "No se ejecutó ningún agente, así que ambos siguen ocultos. Tu proyecto no cambió.",
@@ -146,6 +151,8 @@ export const es: TranslationResources = {
     requestFailed: "Agent Duel no pudo completar esta solicitud. Inténtalo de nuevo.",
     serverUnreachable:
       "No se puede acceder al servidor de Agent Duel desde esta red. Comprueba tu conexión a internet o la VPN e inténtalo de nuevo.",
+    battleOtherAccount:
+      "Esta batalla se empezó desde otra cuenta. Inicia sesión con esa cuenta para continuarla.",
     trunkUnavailable: "Trunk no disponible",
     fewerFiles: "Mostrar menos archivos",
     working: "trabajando",
@@ -517,6 +524,20 @@ export const es: TranslationResources = {
     discardBattle: "Descartar batalla",
     acceptSide: "Aceptar {{side}}",
     acceptedFailedNote: "(falló, aceptado)",
+    pushCommitAction: "Enviar el commit {{commit}}",
+    defaultPrBase: "rama predeterminada",
+    pushUnconfirmed: "Envío sin confirmar",
+    pushedCommitAction: "Commit enviado",
+    pushFailedAction: "Error al enviar",
+    blockedPushNote: "Arena bloqueó git push durante esta batalla.",
+    blockedPrNote: "Arena bloqueó la creación de una pull request durante esta batalla.",
+    blockedPushAndPrNote:
+      "Arena bloqueó tanto git push como la creación de una pull request durante esta batalla.",
+    requestedActions: "Acciones solicitadas por el agente {{side}}",
+    runActions: "Ejecutar acciones",
+    createDraftWinnerPr: "Crear pull request de borrador",
+    createWinnerPr: "Crear solicitud de cambios",
+    winnerPrCreated: "Solicitud de cambios creada:",
     acceptFailedTitle: "¿Aceptar el trabajo fallido del agente {{side}}?",
     acceptFailedHelp:
       "El agente {{side}} falló antes de terminar, por lo que su trabajo puede estar incompleto. Sus archivos y su conversación pasan al historial de este chat, y el trabajo del otro agente se descarta. Esto no cuenta como voto.",
@@ -2614,9 +2635,12 @@ export const es: TranslationResources = {
     },
     errors: {
       failed: "No se pudo rebobinar el agente",
+      imageUnreadable:
+        "No se pudo leer una imagen de este mensaje, así que no se rebobinó nada. Inténtalo de nuevo o recarga antes la aplicación.",
       composerHasDraft: "Envía o borra primero el mensaje del compositor y luego rebobina.",
-      composerTookDraft:
-        "Se rebobinó, pero el compositor ya tiene un borrador, así que el mensaje no se devolvió.",
+      noAnswer:
+        "No llegó respuesta al rebobinado, así que el mensaje se puso en el compositor. Cuando vuelva la conexión, revisa el chat antes de enviarlo o borrarlo.",
+      attachmentsLeftOut: "Algunos adjuntos no se pudieron devolver. Adjúntalos de nuevo.",
     },
   },
   diffViewer: {

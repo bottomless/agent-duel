@@ -15,6 +15,8 @@ import {
   type Resolution,
   type Side,
 } from "./domain"
+import { ArenaDiskSpace } from "./disk-space"
+import { ArenaGitCorruption } from "./git-corruption"
 import { ArenaActiveOperation } from "./operation-tracker"
 import type { BattleSnapshot, HiddenAssignment, RunDocument, SingleAgentRatingDocument } from "./records"
 import { ArenaSchema } from "./schema"
@@ -28,7 +30,7 @@ import {
   runPaymentMessage,
 } from "@agent-duel/arena-service/request-error"
 import { arenaCredentials } from "./credentials"
-import { waitSpans } from "./user-wait"
+import { pauseSpans } from "./user-wait"
 
 export type PublicIdentity = {
   readonly name: string
@@ -102,11 +104,13 @@ export type PublicRun = {
   readonly completedAt?: Date
   readonly durationMs: number | null
   readonly priorDurationMs?: number
-  /** When the run waited for the user, oldest first; see `waitSpans`. */
+  /** When the run waited for the user or the machine slept, oldest first; see `pauseSpans`. */
   readonly userWaits?: readonly PublicUserWait[]
   readonly promptMessageID?: string
   readonly diff?: RunDocument["diff"]
   readonly finalCommit?: string
+  readonly blockedPublishing?: NonNullable<RunDocument["blockedPublishing"]>
+  readonly pushChoice?: { actions?: { args: string[]; branches: string[] }[]; branch: string; branches?: string[]; id: string; pullRequest?: { head: string; base?: string; draft?: boolean } }
   readonly finalTree?: string
   readonly permanentRef?: string
   readonly selectable: boolean
@@ -123,7 +127,7 @@ export type PublicRun = {
 
 /** A settled run waits on nothing: a request Core withdrew without an event ends with the run. */
 function userWaits(run: RunDocument): PublicUserWait[] {
-  const spans = waitSpans(run.userWaits, run.runState === "pending" ? undefined : run.completedAt)
+  const spans = pauseSpans(run, run.runState === "pending" ? undefined : run.completedAt)
   return spans.map((span) => ({
     startedAt: new Date(span.start),
     ...(span.end === null ? {} : { endedAt: new Date(span.end) }),
@@ -289,15 +293,45 @@ const ACTIVE_TURN_STATES = new Set([
   "cleanup_pending",
 ])
 
+/** Why a save failed, where the voter can act on it. Its other diagnostics stay out of the panes. */
+function saveErrorMessage(detail: string) {
+  if (ArenaDiskSpace.isDiskFull(detail)) {
+    return "The disk filled up while saving this side’s changes. Free some space and try again."
+  }
+  if (ArenaGitCorruption.isCorruption(detail)) {
+    return "Git found damaged data while saving this side’s changes. Back up your changes and run git fsck. If this keeps happening, check your disk and memory."
+  }
+  if (detail.includes("Git timed out while ")) return "Git timed out before this side’s changes could be saved."
+  if (ArenaGitCorruption.isTransferFailure(detail)) return ArenaGitCorruption.transferMessage
+  return undefined
+}
+
+const changesNotSavedMessage = "This side’s changes could not be saved."
+
 function runErrorMessage(run: RunDocument, revealed: boolean, byok: boolean) {
   const message = run.error
   // Older runs persisted Effect's stack with the timeout. Never echo arbitrary diagnostic text
   // from it into the blind view (or the revealed history).
-  if (message?.startsWith(RESULT_NOT_SAVED_MESSAGE) && message.includes("Git timed out while ")) {
-    return "Git timed out before this side’s changes could be saved."
-  }
+  const saveFailed = message?.startsWith(RESULT_NOT_SAVED_MESSAGE)
+  const saveError = saveFailed ? saveErrorMessage(message!) : undefined
+  const own = saveFailed ? run.errorBeforeSave : undefined
+  if (saveError && own === undefined) return saveError
   if (run.runState === "interrupted") return INTERRUPTED_RUN_MESSAGE
   if (!message) return undefined
+  // Written with the saved result. This error outlives a later save, by a restart, and a failure
+  // after the save, of the transcripts. A date from before this attempt is an earlier result's.
+  const saved = (run.refVerifiedAt ?? 0) > (run.startedAt ?? 0)
+  // Only the save failed (as in `retryAction`), so the blind view does not say the contestant did.
+  if (saveFailed && own === undefined && run.failure === undefined && !revealed) {
+    return saved ? "Something went wrong while saving this side’s result." : changesNotSavedMessage
+  }
+  const runError = ownErrorMessage(own ?? message, revealed, byok)
+  if (own === undefined || saved) return runError
+  const ended = runError.replace(" Completed work has been preserved.", "")
+  return `${ended}${/[.!?]$/.test(ended) ? "" : "."} ${saveError ?? changesNotSavedMessage}`
+}
+
+function ownErrorMessage(message: string, revealed: boolean, byok: boolean) {
   // This refusal can distinguish providers while the vote is still blind.
   if (message.includes(conversationBlockedMessage))
     return revealed ? conversationBlockedMessage : "Contestant run failed"
@@ -544,14 +578,28 @@ export function project(snapshot: BattleSnapshot, decision?: "submitting" | "ret
         ...(run.completedAt ? { completedAt: run.completedAt } : {}),
         durationMs: run.durationMs ?? null,
         ...(run.priorDurationMs ? { priorDurationMs: run.priorDurationMs } : {}),
-        ...(run.userWaits ? { userWaits: userWaits(run) } : {}),
+        ...(run.userWaits || run.sleeps ? { userWaits: userWaits(run) } : {}),
         ...(run.promptMessageID ? { promptMessageID: run.promptMessageID } : {}),
         ...(run.diff ? { diff: run.diff } : {}),
         ...(run.finalCommit ? { finalCommit: run.finalCommit } : {}),
+        ...(run.blockedPublishing && run.runState !== "pending" ? { blockedPublishing: run.blockedPublishing } : {}),
+        ...(run.pushProposal && run.runState === "complete" && (!turn?.resolution || (turn.appliedSide === run.side && turn.gitApplication?.publishOffer?.id === run.pushProposal.id))
+          ? {
+              pushChoice: {
+                branch: run.pushProposal.branch,
+                branches: run.pushProposal.branches,
+                actions: run.pushProposal.actions,
+                id: run.pushProposal.id,
+                pullRequest: run.pushProposal.pullRequest && { head: run.pushProposal.pullRequest.head, base: run.pushProposal.pullRequest.base, draft: run.pushProposal.pullRequest.draft },
+              },
+            }
+          : {}),
         ...(run.finalTree ? { finalTree: run.finalTree } : {}),
         ...(run.permanentRef ? { permanentRef: run.permanentRef } : {}),
         selectable: run.selectable === true,
-        applicable: run.applicability === "applicable",
+        applicable:
+          run.applicability === "applicable" &&
+          (turn?.state !== "awaiting_stop_resolution" || !turn.transitionTimestamps.stopping || !!run.finalizedAt),
         canAcceptFailed: turn !== undefined && canAcceptFailed(turn, snapshot.runs, run.side),
         ...(revealed && turn ? { identity: identity(turn.placement[run.side]) } : {}),
       }),

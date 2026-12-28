@@ -1,3 +1,4 @@
+import { originTarget } from "./winner-push"
 import type { ComparisonFileFact } from "./comparison-evidence"
 import { Effect, Exit, Semaphore, Stream } from "effect"
 import { randomUUID } from "crypto"
@@ -18,12 +19,14 @@ import {
   writeFile,
 } from "fs/promises"
 import { tmpdir } from "os"
+import { pathToFileURL } from "node:url"
 import { basename, dirname, join, resolve } from "path"
 import { Git } from "@/git"
 import { safeDirectory } from "@opencode/core/util/git-safe-directory"
 import { FSUtil } from "@opencode/util/fs-util"
 import { ensureLocalStateExcluded } from "@/worktree/local-state-exclude"
 import { LOCAL_STATE_DIRNAME, PRIVATE_REF_PREFIXES } from "@/worktree/layout"
+import { ArenaGitCorruption } from "./git-corruption"
 import { identicalNumberedCopies } from "./sync-conflict-copy"
 import { chatSlug } from "./domain"
 import type { TurnDocument } from "./records"
@@ -417,6 +420,9 @@ export class OperationError extends Error {
   }
 }
 
+/** Git failed without naming a reason, as when something ends it. It refused nothing, so another try can work. */
+class UnexplainedGitError extends OperationError {}
+
 /**
  * The promotion stopped before it touched the checkout because a developer edit would not have
  * survived the merge. `paths` names the files; the message tells the developer what to do.
@@ -526,6 +532,18 @@ function output(result: Git.Result) {
   return result.text().trim()
 }
 
+// The line Git names its reason on. Git ended by another program leaves none, only what it had printed so far.
+const GIT_REASON = /^(?:error|fatal): /m
+
+function gitFailure(operation: string, args: readonly string[], result: Git.Result) {
+  const printed = result.stderr.toString("utf8").trim() || output(result)
+  if (GIT_REASON.test(printed)) return new OperationError(operation, printed)
+  // Options such as `--literal-pathspecs` can come before the command.
+  const command = args.find((arg) => /^[a-z][a-z-]*$/.test(arg))
+  const end = result.unfinished ? "did not finish" : `failed with exit code ${result.exitCode}`
+  return new UnexplainedGitError(operation, `${printed}\ngit ${command} ${end} (${operation})`.trim())
+}
+
 const run = Effect.fn("ArenaGit.run")(function* (
   git: Git.Interface,
   cwd: string,
@@ -535,8 +553,7 @@ const run = Effect.fn("ArenaGit.run")(function* (
 ) {
   const result = yield* git.run(args, { cwd, ...options })
   if (result.exitCode === 0) return result
-  const detail = result.stderr.toString("utf8").trim() || output(result) || `git ${args[0]} failed`
-  return yield* Effect.fail(new OperationError(operation, detail))
+  return yield* Effect.fail(gitFailure(operation, args, result))
 })
 
 const read = Effect.fn("ArenaGit.read")(function* (
@@ -1163,6 +1180,8 @@ export type MirrorRefsInput = {
   readonly canonical: string
   /** Bare host repository of one contestant. */
   readonly host: string
+  /** Linked checkout whose effective remote configuration the contestant sees. */
+  readonly worktree?: string
   /** Private refs whose objects this turn needs without exposing the refs to the contestant. */
   readonly requiredRefs?: readonly string[]
   /**
@@ -1381,7 +1400,7 @@ function parseSymbolicRefs(text: string) {
 
 /**
  * Refresh the canonical ref names and `origin` in a contestant host. A fresh host is a copy
- * of the canonical git directory, so this is a no-op there apart from the prune; a warm host
+ * of the canonical git directory and needs its push destination replaced; a warm host
  * was copied at the end of the previous turn, so the canonical refs may have moved since.
  * Branches checked out in a host worktree are the contestant's own and are never touched.
  * Every other host ref in a mirrored namespace that the canonical does not have is removed,
@@ -1405,6 +1424,25 @@ const vanishedRef = (error: unknown) =>
 
 const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsInput) {
   const git = yield* Git.Service
+  if (input.worktree) {
+    const common = yield* read(git, input.worktree, "verify_contestant_host", [
+      "rev-parse",
+      "--path-format=absolute",
+      "--git-common-dir",
+    ])
+    const [actual, expected] = yield* Effect.tryPromise(() =>
+      Promise.all([realpath(common), realpath(input.host)]),
+    ).pipe(
+      Effect.mapError(
+        () => new OperationError("verify_contestant_host", "Could not resolve the contestant's Git host."),
+      ),
+    )
+    if (FSUtil.normalizePath(actual) !== FSUtil.normalizePath(expected)) {
+      return yield* Effect.fail(
+        new OperationError("verify_contestant_host", "The checkout no longer belongs to its contestant host."),
+      )
+    }
+  }
   const listArgs = ["for-each-ref", REF_LIST_FORMAT, ...MIRRORED_NAMESPACES]
   // Every read goes out at once: each git process costs tens of milliseconds to start on Windows
   // whatever it does, and none of these depends on another.
@@ -1414,7 +1452,7 @@ const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsIn
       read(git, input.canonical, "read_canonical_refs", listArgs),
       read(git, input.host, "read_host_refs", [...listArgs, ...MIRROR_EXCLUDED_PREFIXES]),
       readOriginConfig(git, input.canonical),
-      readOriginConfig(git, input.host),
+      readOriginConfig(git, input.worktree ?? input.host),
     ],
     { concurrency: "unbounded" },
   )
@@ -1487,7 +1525,7 @@ const mirrorCanonicalRefsOnce = Effect.fnUntraced(function* (input: MirrorRefsIn
   yield* updateRefs(git, input.host, "mirror_canonical_ref_updates", updates)
   // After the fetch, not beside it: every git process reads the host's config, and on Windows a
   // config write cannot rename its lock over a file another process holds open.
-  const origin = yield* mirrorOrigin(git, input.host, sourceOrigin, hostOrigin)
+  const origin = yield* mirrorOrigin(git, input, sourceOrigin, hostOrigin)
   return { updated: updates.length, deleted: deletes.length, origin } satisfies MirrorRefsResult
 })
 
@@ -1525,40 +1563,63 @@ function holdsOnly(values: readonly string[], value: string) {
 }
 
 /**
- * Give the host the canonical `origin`, writing only what differs: a fresh host is a copy of the
- * canonical git directory and already has it. The url and push url are the canonical's last
- * value, as `git config --get` takes it, and a host holding more than one value is written, which
- * git refuses as it always did. A canonical with no `origin` url leaves the host's remote config
- * alone. Returns whether the canonical has one.
+ * Keep origin fetchable, including on a warm host. Only the developer's checkout should
+ * publish a result. Returns whether the canonical has an origin URL.
  */
 const mirrorOrigin = Effect.fn("ArenaGit.mirrorOrigin")(function* (
   git: Git.Interface,
-  host: string,
+  input: MirrorRefsInput,
   source: OriginConfig,
   existing: OriginConfig,
 ) {
+  // Pin all writes to the host, even if the worktree link changes during setup.
+  const cwd = input.host
   const url = source.url.at(-1)
-  if (url === undefined) return false
-  if (!holdsOnly(existing.url, url)) {
-    yield* run(git, host, "mirror_origin_url", ["config", "remote.origin.url", url])
-  }
-  const wanted = source.fetch.length > 0 ? source.fetch.filter(Boolean) : [DEFAULT_ORIGIN_FETCH]
-  if (existing.fetch.length !== wanted.length || existing.fetch.some((spec, index) => spec !== wanted[index])) {
-    // `--unset-all` exits 5 when the key is absent; a fresh host has no fetch spec yet.
-    yield* git.run(["config", "--unset-all", "remote.origin.fetch"], { cwd: host })
-    for (const spec of wanted) {
-      yield* run(git, host, "mirror_origin_fetch", ["config", "--add", "remote.origin.fetch", spec])
+  if (url !== undefined) {
+    if (!holdsOnly(existing.url, url)) {
+      yield* run(git, cwd, "mirror_origin_url", ["config", "remote.origin.url", url])
+    }
+    const wanted = source.fetch.length > 0 ? source.fetch.filter(Boolean) : [DEFAULT_ORIGIN_FETCH]
+    if (existing.fetch.length !== wanted.length || existing.fetch.some((spec, index) => spec !== wanted[index])) {
+      // `--unset-all` exits 5 when the key is absent; a fresh host has no fetch spec yet.
+      yield* git.run(["config", "--unset-all", "remote.origin.fetch"], { cwd })
+      for (const spec of wanted) {
+        yield* run(git, cwd, "mirror_origin_fetch", ["config", "--add", "remote.origin.fetch", spec])
+      }
     }
   }
-  const pushUrl = source.pushurl.at(-1)
-  if (pushUrl !== undefined) {
-    if (!holdsOnly(existing.pushurl, pushUrl)) {
-      yield* run(git, host, "mirror_origin_pushurl", ["config", "remote.origin.pushurl", pushUrl])
+  if (url !== undefined || existing.url.length > 0 || existing.pushurl.length > 0) {
+    const target = yield* originTarget(input.canonical)
+    const fingerprint = target?.fingerprint ?? ""
+    const previous = yield* git.run(["config", "--get", "arena.originPushFingerprint"], { cwd })
+    if (previous.text().trim() !== fingerprint) {
+      yield* run(git, cwd, "remember_origin_push_target", [
+        "config",
+        "--replace-all",
+        "arena.originPushFingerprint",
+        fingerprint,
+      ])
     }
-  } else if (existing.pushurl.length > 0) {
-    yield* git.run(["config", "--unset", "remote.origin.pushurl"], { cwd: host })
+    // HEAD is a file in this bare repository. No repository can exist below it.
+    const disabled = pathToFileURL(join(input.host, "HEAD", "push-disabled-during-battle")).href
+    if (!holdsOnly(existing.pushurl, disabled)) {
+      yield* run(git, cwd, "disable_origin_push", ["config", "--replace-all", "remote.origin.pushurl", disabled])
+    }
+    // Git pushes to every effective URL, including values inherited from other config files.
+    const effective = yield* read(git, input.worktree ?? cwd, "verify_origin_push", [
+      "remote",
+      "get-url",
+      "--push",
+      "--all",
+      "origin",
+    ])
+    if (effective !== disabled) {
+      return yield* Effect.fail(
+        new OperationError("verify_origin_push", "Could not disable pushes to the contestant's origin."),
+      )
+    }
   }
-  return true
+  return url !== undefined
 })
 
 const listHostRefs = Effect.fn("ArenaGit.listHostRefs")(function* (git: Git.Interface, host: string) {
@@ -3230,6 +3291,9 @@ const excludeSyncConflictCopies = Effect.fnUntraced(function* (
     env,
     stdin: Stream.make(new TextEncoder().encode(`${originals.join("\0")}\0`)),
   })
+  if (checked.unfinished) {
+    return yield* Effect.fail(gitFailure("check_sync_conflict_copies", ["check-ignore"], checked))
+  }
   // 1 is "none of them is ignored"; anything else is an error, and nothing is excluded.
   if (checked.exitCode !== 0) return
   const ignored = new Set(checked.text().split("\0").filter(Boolean))
@@ -3287,9 +3351,9 @@ const stageNewlyIgnoredFiles = Effect.fnUntraced(function* (
     stdin: Stream.make(new TextEncoder().encode(`${onDisk.join("\0")}\0`)),
   })
   // 1 is "none of them is ignored": what `add -A` left out is a nested repository, not an ignored file.
-  if (checked.exitCode === 1) return
+  if (checked.exitCode === 1 && !checked.unfinished) return
   if (checked.exitCode !== 0) {
-    yield* Effect.fail(new OperationError("check_snapshot_ignored_files", checked.stderr.toString("utf8").trim()))
+    yield* Effect.fail(gitFailure("check_snapshot_ignored_files", ["check-ignore"], checked))
   }
   const ignored = checked.text().split("\0").filter(Boolean)
   yield* run(
@@ -3410,10 +3474,8 @@ const stageEmbeddedRepositories = Effect.fnUntraced(function* (
       cwd: root,
       stdin: Stream.make(new TextEncoder().encode(`${checkable.join("\0")}\0`)),
     })
-    if (checked.exitCode !== 0 && checked.exitCode !== 1) {
-      return yield* Effect.fail(
-        new OperationError("check_embedded_ignored_files", checked.stderr.toString("utf8").trim()),
-      )
+    if (checked.unfinished || (checked.exitCode !== 0 && checked.exitCode !== 1)) {
+      return yield* Effect.fail(gitFailure("check_embedded_ignored_files", ["check-ignore"], checked))
     }
     for (const path of checked.text().split("\0")) if (path) ignored.add(path)
   }
@@ -3477,11 +3539,23 @@ const SNAPSHOT_ATTEMPTS = 3
 
 // An embedded repo can become ignored between ls-files and add. Git rejects even an exclusion
 // pathspec naming it. Rebuild the scratch index with the current ignore rules before saving.
-const retrySnapshot = (error: unknown) =>
-  error instanceof OperationError &&
-  (VANISHED_FILE.test(error.message) ||
-    (error.operation === "stage_snapshot" &&
-      error.message.includes("The following paths are ignored by one of your .gitignore files:")))
+const canRetrySnapshot = (error: unknown) =>
+  error instanceof UnexplainedGitError ||
+  (error instanceof OperationError &&
+    (VANISHED_FILE.test(error.message) ||
+      (error.operation === "stage_snapshot" &&
+        error.message.includes("The following paths are ignored by one of your .gitignore files:"))))
+
+const retrySnapshot = <A, E, R>(attempt: Effect.Effect<A, E, R>) =>
+  attempt.pipe(
+    // A later attempt that works would leave no trace of what ended this one.
+    Effect.tapError((error) =>
+      error instanceof UnexplainedGitError
+        ? Effect.logWarning("Git gave no reason for a failed Arena snapshot", { error: error.message })
+        : Effect.void,
+    ),
+    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: canRetrySnapshot }),
+  )
 
 /**
  * The working tree as a tree object, and the untracked nested repositories in it. An embedded
@@ -3536,7 +3610,7 @@ const readWorkingTreeState = Effect.fn("ArenaGit.readWorkingTreeState")(function
         Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
       ),
     ),
-    Effect.retry({ times: SNAPSHOT_ATTEMPTS - 1, while: retrySnapshot }),
+    retrySnapshot,
   )
 })
 
@@ -3700,19 +3774,12 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
   const rawHead = yield* read(git, root, "read_raw_head", ["rev-parse", "--verify", "HEAD"])
   const branchResult = yield* git.run(["symbolic-ref", "--quiet", "--short", "HEAD"], { cwd: root })
   const branch = branchResult.exitCode === 0 ? output(branchResult) || undefined : undefined
-  const statusBefore = yield* read(git, root, "read_status_before", [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=all",
-    "--no-renames",
-    "--",
-    ".",
-  ])
+  const statusArgs = ["status", "--porcelain=v1", "--untracked-files=all", "--no-renames", "--", "."]
+  const statusOptions = { env: { GIT_OPTIONAL_LOCKS: "0" } }
+  const statusBefore = yield* read(git, root, "read_status_before", statusArgs, statusOptions)
 
-  // Capture the contestant's real index before reading the complete working tree. The
-  // latter uses a temporary index and therefore does not disturb the staged/unstaged
-  // presentation that remains visible in the retained contestant worktree.
-  const finalIndexTree = yield* read(git, root, "read_final_index", ["write-tree"])
+  // Keep staged and unstaged changes separately without taking the contestant's index lock.
+  const finalIndexTree = yield* readIndexTree(git, root, "read_final_index").pipe(retrySnapshot)
   const finalTree = yield* readWorkingTree(git, root, { keepFilesOf: input.baseSHA })
   const rawTree = yield* read(git, root, "read_raw_tree", ["rev-parse", `${rawHead}^{tree}`])
   const rawHeadDescendsFromBase = yield* isAncestor(git, root, frozenHead, rawHead)
@@ -3783,14 +3850,7 @@ export const finalize = Effect.fn("ArenaGit.finalize")(function* (input: Finaliz
     "--",
     ".",
   ])
-  const statusAfter = yield* read(git, root, "read_status_after", [
-    "status",
-    "--porcelain=v1",
-    "--untracked-files=all",
-    "--no-renames",
-    "--",
-    ".",
-  ])
+  const statusAfter = yield* read(git, root, "read_status_after", statusArgs, statusOptions)
   const fullyCommitted = statusBefore.length === 0
   const agentCommit = agentCommits.at(-1)
 
@@ -3988,6 +4048,12 @@ export const containsCommit = Effect.fn("ArenaGit.containsCommit")(function* (in
 }) {
   const git = yield* Git.Service
   const result = yield* git.run(["cat-file", "-e", `${input.commit}^{commit}`], { cwd: input.repository })
+  if (result.exitCode !== 0) {
+    const detail = result.stderr.toString("utf8")
+    if (ArenaGitCorruption.isCorruption(detail) || ArenaGitCorruption.accessFailed(detail)) {
+      return yield* Effect.fail(new OperationError("check_commit", detail))
+    }
+  }
   return result.exitCode === 0
 })
 
@@ -4927,10 +4993,8 @@ export const promoteWinnerState = Effect.fn("ArenaGit.promoteWinnerState")(funct
   yield* git.run(["update-index", "-q", "--refresh"], { cwd: root })
 
   const verifiedHead = yield* read(git, root, "verify_winner_promotion_head", ["rev-parse", "HEAD"])
-  // The winner's .gitignore may hide public files that the merged tree still preserves.
-  // Track that tree in the scratch index so verification reads those bytes as well.
-  const verifiedTree = yield* readWorkingTree(git, root, { trackedTree: worktreeTree })
-  if (verifiedHead !== resultingHead || verifiedTree !== worktreeTree) {
+  const holds = yield* holdsApplied(git, root, publicWorkingTree, worktreeTree)
+  if (verifiedHead !== resultingHead || !holds) {
     return yield* Effect.fail(new OperationError("verify_winner_promotion", "Promoted winner state could not be verified"))
   }
   if (!input.retainSafetyRef) {
@@ -5583,6 +5647,62 @@ const writeTreeToWorktree = Effect.fn("ArenaGit.writeTreeToWorktree")(function* 
   )
 })
 
+/**
+ * Whether the checkout holds `to` now that it was written over `from`: every file of `to` as written, and
+ * none of `from` that should be gone and Git still lists. Other files are not the apply's. Git may list the
+ * developer's ignored ones as new, since the winner can drop the rule that hid them, as when a folder moves
+ * with its .gitignore. Files left in the folder of a submodule the winner removed or turned into files stay
+ * too.
+ */
+const holdsApplied = Effect.fn("ArenaGit.holdsApplied")(function* (
+  git: Git.Interface,
+  root: string,
+  from: string,
+  to: string,
+) {
+  const index = join(tmpdir(), `opencode-arena-index-${randomUUID()}`)
+  return yield* Effect.gen(function* () {
+    const env = { GIT_INDEX_FILE: index }
+    const before = yield* seedSnapshotIndex({ git, root, index, trackedTree: from })
+    const after = yield* seedSnapshotIndex({ git, root, index, trackedTree: to })
+    // Without a pathspec, which Git refuses when it matches no file, as after the winner deleted them all.
+    yield* run(git, root, "stage_applied_files", ["add", "-u"], { env: { ...env, ...MESSAGES_UNTRANSLATED } })
+    if ((yield* read(git, root, "write_applied_tree", ["write-tree"], { env })) !== to) return false
+    const listed = yield* run(git, root, "list_extra_files", ["ls-files", "-z", "--others", "--exclude-standard"], {
+      env,
+    })
+    const extra = new Set(listed.text().split("\0").filter(Boolean))
+    const removed = [...before.paths].filter((path) => !after.paths.has(path))
+    // By name first: the `lstat` below can't find a file whose name isn't UTF-8, since the name was decoded.
+    if (removed.some((path) => extra.has(path))) return false
+    // Git names an extra file as the disk spells it, and a repository by its folder alone.
+    const spelled = new Set([...extra].map(foldName))
+    const repositories = [...spelled].filter((name) => name.endsWith("/"))
+    const suspects = removed.filter((path) => {
+      const name = foldName(path)
+      return spelled.has(name) || repositories.some((folder) => name.startsWith(folder))
+    })
+    const left = yield* Effect.promise(() =>
+      Promise.all(
+        suspects.map((path) =>
+          lstat(join(root, path)).then(
+            (entry) => !entry.isDirectory(),
+            (cause) => !isMissingPath(cause),
+          ),
+        ),
+      ),
+    )
+    return !left.includes(true)
+  }).pipe(
+    Effect.ensuring(
+      Effect.promise(() =>
+        Promise.all([unlink(index).catch(() => undefined), unlink(`${index}.lock`).catch(() => undefined)]),
+      ),
+    ),
+    retrySnapshot,
+  )
+})
+
 /** Complete a successful promotion after its result has been durably persisted by the service. */
 export const finishWinnerPromotion = Effect.fn("ArenaGit.finishWinnerPromotion")(function* (input: {
   readonly canonical: string
@@ -5898,8 +6018,8 @@ const undoApply = Effect.fn("ArenaGit.undoApply")(function* (
     )
   }
 
-  // The paths the apply wrote, read as the apply verifies its own write: a path the winner's
-  // half-written rules ignore is still read, and so is a snapshot file they now ignore.
+  // The paths the apply wrote, read with both trees: a path the winner's half-written rules
+  // ignore is still read, and so is a snapshot file they now ignore.
   const current = yield* readWorkingTree(git, root, { trackedTree: appliedTree, keepFilesOf: snapshotTree })
   const currentIndex = yield* readIndexTree(git, root, "read_restore_index")
   // The paths two trees differ on, each with the second tree's entry; undefined where it has none.

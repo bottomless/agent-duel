@@ -111,6 +111,11 @@ export const zhCN: TranslationResources = {
     termsAutoSend:
       "你需要先同意我们更新后的条款，但条款加载失败。请重试。同意条款后，系统会自动发送你的消息。",
     termsManualSend: "你需要先同意我们更新后的条款，但条款加载失败。请重试，同意条款后再发送消息。",
+    gitCorruption: "Git 仓库损坏",
+    gitTransferFailed:
+      "Git 无法验证传输的数据。请重试。如果问题仍然存在，请在项目中运行 git fsck。",
+    gitCorruptionDuringSetup:
+      "准备对战时，Git 检测到数据损坏。请备份更改并使用 git fsck 检查仓库，然后重试。",
     diskFullDuringSetup: "准备对战时磁盘空间已满。请释放一些空间后重试。",
     neitherRan: "两个智能体均未运行，因此身份保持隐藏。你的项目未更改。",
     tryAgain: "重试",
@@ -133,6 +138,7 @@ export const zhCN: TranslationResources = {
     actionFailed: "对战操作失败",
     requestFailed: "Agent Duel 无法完成此请求。请重试。",
     serverUnreachable: "无法从当前网络连接 Agent Duel 服务器。请检查网络连接或 VPN，然后重试。",
+    battleOtherAccount: "这场对战是用其他账户开始的。请登录该账户后继续。",
     trunkUnavailable: "主干不可用",
     fewerFiles: "显示更少文件",
     working: "工作中",
@@ -482,6 +488,19 @@ export const zhCN: TranslationResources = {
     discardBattle: "放弃对战",
     acceptSide: "接受 {{side}}",
     acceptedFailedNote: "（失败，已接受）",
+    pushCommitAction: "推送提交 {{commit}}",
+    defaultPrBase: "默认分支",
+    pushUnconfirmed: "推送尚未确认",
+    pushedCommitAction: "已推送提交",
+    pushFailedAction: "推送失败",
+    blockedPushNote: "Arena 在本次对战中阻止了 git push。",
+    blockedPrNote: "Arena 在本次对战中阻止了创建拉取请求。",
+    blockedPushAndPrNote: "Arena 在本次对战中阻止了 git push 和创建拉取请求。",
+    requestedActions: "代理 {{side}} 请求执行的操作",
+    runActions: "执行操作",
+    createDraftWinnerPr: "创建草稿拉取请求",
+    createWinnerPr: "创建拉取请求",
+    winnerPrCreated: "已创建拉取请求：",
     acceptFailedTitle: "接受智能体 {{side}} 失败的工作？",
     acceptFailedHelp:
       "智能体 {{side}} 在完成前失败，其工作可能不完整。它的文件和对话将成为此聊天的历史，另一个智能体的工作将被丢弃。这不计为投票。",
@@ -2495,8 +2514,11 @@ export const zhCN: TranslationResources = {
     },
     errors: {
       failed: "回退 agent 失败",
+      imageUnreadable: "无法读取此消息中的图片，因此未进行回退。请重试，或先重新加载应用。",
       composerHasDraft: "请先发送或清空输入框中的消息，再进行回退。",
-      composerTookDraft: "已回退，但输入框中已有草稿，因此未放回该消息。",
+      noAnswer:
+        "回退没有收到响应，因此已将消息放入输入框。重新连接后，请先查看聊天，再发送或清除它。",
+      attachmentsLeftOut: "部分附件无法放回。请重新附加。",
     },
   },
   diffViewer: {

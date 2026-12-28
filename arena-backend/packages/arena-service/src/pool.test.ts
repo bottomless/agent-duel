@@ -139,16 +139,11 @@ describe("Arena model pool", () => {
 
   test("the service retries a failed catalog validation and keeps a successful one", async () => {
     let calls = 0
-    const existingSet = {
-      _id: "set-1",
-      userId: "user-1",
-      kind: "battle",
-      scopeID: "turn-1",
-      assignments: [{ assignmentID: "assignment-a" }, { assignmentID: "assignment-b" }],
-    }
     const arena = createArenaService({
       resolveCaller: async () => ({ id: "user-1" }),
-      db: async () => ({ collection: () => ({ findOne: async () => existingSet }) }) as unknown as ArenaDb,
+      // No saved pair, which would be answered without reading the catalog.
+      db: async () =>
+        ({ collection: () => ({ findOne: async () => null, insertOne: async () => {} }) }) as unknown as ArenaDb,
       pool,
       openRouterApiKey: "server-secret",
       fetch: async (input, init) => {
@@ -169,7 +164,7 @@ describe("Arena model pool", () => {
       )
 
     const failed = await create()
-    expect(failed.status).toBe(400)
+    expect(failed.status).toBe(500)
     expect(await failed.json()).toEqual({ error: "Arena contestant is unavailable: Grok 4.6" })
     expect((await create()).status).toBe(200)
     expect((await create()).status).toBe(200)

@@ -115,6 +115,11 @@ export const ko: TranslationResources = {
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도해 주세요. 약관에 동의하면 메시지가 자동으로 전송됩니다.",
     termsManualSend:
       "먼저 업데이트된 약관에 동의해야 하지만 약관을 불러오지 못했습니다. 다시 시도하고 약관에 동의한 후 메시지를 보내 주세요.",
+    gitCorruption: "손상된 Git 저장소",
+    gitTransferFailed:
+      "Git이 전송된 데이터를 확인하지 못했습니다. 다시 시도하세요. 문제가 계속되면 프로젝트에서 git fsck를 실행하세요.",
+    gitCorruptionDuringSetup:
+      "배틀을 준비하는 동안 Git이 손상된 데이터를 발견했습니다. 변경 사항을 백업하고 git fsck로 저장소를 확인한 후 다시 시도하세요.",
     diskFullDuringSetup:
       "배틀을 준비하는 동안 디스크 공간이 부족해졌습니다. 공간을 확보한 후 다시 시도하세요.",
     neitherRan:
@@ -142,6 +147,8 @@ export const ko: TranslationResources = {
     requestFailed: "Agent Duel이 이 요청을 완료하지 못했습니다. 다시 시도하세요.",
     serverUnreachable:
       "이 네트워크에서 Agent Duel 서버에 연결할 수 없습니다. 인터넷 연결이나 VPN을 확인한 후 다시 시도하세요.",
+    battleOtherAccount:
+      "이 배틀은 다른 계정에서 시작되었습니다. 계속하려면 그 계정으로 로그인하세요.",
     trunkUnavailable: "트렁크 사용 불가",
     fewerFiles: "파일 적게 보기",
     working: "작업 중",
@@ -506,6 +513,19 @@ export const ko: TranslationResources = {
     discardBattle: "배틀 삭제",
     acceptSide: "{{side}} 수락",
     acceptedFailedNote: "(실패, 수락됨)",
+    pushCommitAction: "커밋 {{commit}} 푸시",
+    defaultPrBase: "기본 브랜치",
+    pushUnconfirmed: "푸시 확인 안 됨",
+    pushedCommitAction: "커밋 푸시됨",
+    pushFailedAction: "푸시 실패",
+    blockedPushNote: "이 배틀에서 Arena가 git push를 차단했습니다.",
+    blockedPrNote: "이 배틀에서 Arena가 풀 리퀘스트 생성을 차단했습니다.",
+    blockedPushAndPrNote: "이 배틀에서 Arena가 git push와 풀 리퀘스트 생성을 모두 차단했습니다.",
+    requestedActions: "에이전트 {{side}}가 요청한 작업",
+    runActions: "작업 실행",
+    createDraftWinnerPr: "초안 풀 리퀘스트 만들기",
+    createWinnerPr: "풀 리퀘스트 만들기",
+    winnerPrCreated: "풀 리퀘스트 생성됨:",
     acceptFailedTitle: "에이전트 {{side}}의 실패한 작업을 수락할까요?",
     acceptFailedHelp:
       "에이전트 {{side}}가 완료 전에 실패하여 작업이 불완전할 수 있습니다. 해당 파일과 대화가 이 채팅의 기록이 되고 다른 에이전트의 작업은 버려집니다. 투표로 집계되지 않습니다.",
@@ -2560,8 +2580,12 @@ export const ko: TranslationResources = {
     },
     errors: {
       failed: "에이전트를 되감지 못했습니다",
+      imageUnreadable:
+        "이 메시지의 이미지를 읽지 못해 되감지 않았습니다. 다시 시도하거나 먼저 앱을 새로고침하세요.",
       composerHasDraft: "먼저 작성창의 메시지를 보내거나 지운 다음 되감으세요.",
-      composerTookDraft: "되감았지만 작성창에 초안이 생겨 메시지를 되돌려 놓지 않았습니다.",
+      noAnswer:
+        "되감기에 대한 응답이 없어 메시지를 작성창에 넣었습니다. 다시 연결되면 보내거나 지우기 전에 채팅을 확인하세요.",
+      attachmentsLeftOut: "일부 첨부를 되돌려 놓지 못했습니다. 다시 첨부하세요.",
     },
   },
   diffViewer: {

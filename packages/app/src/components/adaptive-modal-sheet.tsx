@@ -62,6 +62,7 @@ export interface SheetHeaderBack {
 }
 
 export interface SheetHeader {
+  hideCloseButton?: boolean;
   title: string;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
@@ -429,7 +430,7 @@ export function SheetHeaderView({
           {header.subtitle}
         </View>
         {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
-        {showCloseButton ? (
+        {showCloseButton && !header.hideCloseButton ? (
           <SheetHeaderIconButton
             icon={X}
             accessibilityLabel={t("common.actions.close")}

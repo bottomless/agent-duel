@@ -428,7 +428,14 @@ export type AgentTimelineItem =
         mimeType: string;
         byteSize: number;
       }>;
-      labeledAttachments?: Array<{ label: string; kind?: "file" | "text" }>;
+      labeledAttachments?: Array<{
+        label: string;
+        kind?: "file" | "text";
+        /** Where an uploaded file is, so a rewound message can send it again. */
+        upload?: { id: string; path: string; mimeType: string; size: number };
+        /** The text any other attachment sent the agent, for the same reason. */
+        text?: string;
+      }>;
     }
   | { type: "assistant_message"; text: string; messageId?: string }
   | { type: "reasoning"; text: string }
@@ -872,6 +879,8 @@ export interface AgentSession {
       acceptFailed?: boolean,
       token?: string,
       context?: ArenaVoteContext,
+      pushChoiceId?: string,
+      dismissPush?: boolean,
     ): Promise<ArenaSnapshot>;
     /**
      * Append what a voter did while reviewing. Idempotent on event id, so the

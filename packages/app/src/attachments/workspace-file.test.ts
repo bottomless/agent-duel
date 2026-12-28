@@ -51,6 +51,20 @@ describe("workspace file attachments", () => {
     expect(appendWorkspaceFileAttachment(current, range)).toEqual([image, wholeFile, range]);
   });
 
+  it("counts a file a rewind gave back as attached", () => {
+    const wholeFile = createWorkspaceFileAttachment({ path: "src/app.ts" });
+    const range = createWorkspaceFileAttachment({
+      path: "src/app.ts",
+      selection: { kind: "line_range", startLine: 1, endLine: 5 },
+    });
+    const current: UserComposerAttachment[] = [
+      { kind: "sent", attachment: workspaceFileAttachmentToAgentAttachment(wholeFile) },
+    ];
+
+    expect(appendWorkspaceFileAttachment(current, wholeFile)).toBe(current);
+    expect(appendWorkspaceFileAttachment(current, range)).toEqual([...current, range]);
+  });
+
   it("submits a path reference without uploading or inserting prompt text", () => {
     const attachment = createWorkspaceFileAttachment({
       path: "src/app.ts",

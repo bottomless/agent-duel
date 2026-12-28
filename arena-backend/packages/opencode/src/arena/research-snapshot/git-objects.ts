@@ -159,6 +159,12 @@ export function parseTree(body: Buffer, format: ObjectFormat): RawTreeEntry[] {
   return entries
 }
 
+export class ObjectMismatchError extends Error {
+  constructor(oid: string) {
+    super(`Git object ${oid} does not match its ID`)
+  }
+}
+
 export class MissingObjectError extends Error {
   constructor(readonly oid: string) {
     super(`Git object ${oid} is missing`)
@@ -171,7 +177,7 @@ export class MissingObjectError extends Error {
  * a blob streams through without being held in memory.
  */
 export class ObjectReader {
-  private readonly child: Bun.Subprocess<"pipe", "pipe", "pipe">
+  private readonly child: Bun.Subprocess<"pipe", "pipe", "ignore">
   private readonly reader: ReadableStreamDefaultReader<Uint8Array>
   private bufferedChunks: Buffer[] = []
   private buffered = 0
@@ -182,7 +188,8 @@ export class ObjectReader {
       env,
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe",
+      // The reader consumes only the batch protocol. A full unread diagnostics pipe can stall it.
+      stderr: "ignore",
     })
     this.reader = this.child.stdout.getReader()
   }
@@ -264,7 +271,7 @@ export class ObjectReader {
     }
     while (this.buffered < 1) await this.more()
     this.take(1)
-    if (hash.digest("hex") !== oid) throw new Error(`Git object ${oid} does not match its ID`)
+    if (hash.digest("hex") !== oid) throw new ObjectMismatchError(oid)
   }
 
   /** Streams an object's bytes to `sink` and verifies them against the object ID. */

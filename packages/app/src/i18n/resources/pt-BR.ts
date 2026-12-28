@@ -119,6 +119,11 @@ export const ptBR: TranslationResources = {
       "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente. Enviaremos sua mensagem assim que você os aceitar.",
     termsManualSend:
       "Você precisa aceitar nossos termos atualizados primeiro, mas não foi possível carregá-los. Tente novamente, aceite os termos e envie sua mensagem.",
+    gitCorruption: "Repositório Git corrompido",
+    gitTransferFailed:
+      "O Git não conseguiu verificar os dados transferidos. Tente novamente. Se o problema persistir, execute git fsck no projeto.",
+    gitCorruptionDuringSetup:
+      "O Git encontrou dados corrompidos ao preparar a batalha. Faça um backup das alterações e verifique o repositório com git fsck antes de tentar novamente.",
     diskFullDuringSetup:
       "O disco ficou cheio durante a preparação da batalha. Libere espaço e tente novamente.",
     neitherRan:
@@ -146,6 +151,8 @@ export const ptBR: TranslationResources = {
     requestFailed: "O Agent Duel não conseguiu concluir esta solicitação. Tente novamente.",
     serverUnreachable:
       "Não é possível acessar o servidor do Agent Duel nesta rede. Verifique sua conexão com a internet ou a VPN e tente novamente.",
+    battleOtherAccount:
+      "Esta batalha foi iniciada em outra conta. Entre com essa conta para continuá-la.",
     trunkUnavailable: "Trunk indisponível",
     fewerFiles: "Mostrar menos arquivos",
     working: "trabalhando",
@@ -517,6 +524,20 @@ export const ptBR: TranslationResources = {
     discardBattle: "Descartar batalha",
     acceptSide: "Aceitar {{side}}",
     acceptedFailedNote: "(falhou, aceito)",
+    pushCommitAction: "Enviar o commit {{commit}}",
+    defaultPrBase: "branch padrão",
+    pushUnconfirmed: "Envio não confirmado",
+    pushedCommitAction: "Commit enviado",
+    pushFailedAction: "Falha no envio",
+    blockedPushNote: "A Arena bloqueou o git push durante esta batalha.",
+    blockedPrNote: "A Arena bloqueou a criação de um pull request durante esta batalha.",
+    blockedPushAndPrNote:
+      "A Arena bloqueou o git push e a criação de um pull request durante esta batalha.",
+    requestedActions: "Ações solicitadas pelo agente {{side}}",
+    runActions: "Executar ações",
+    createDraftWinnerPr: "Criar pull request em rascunho",
+    createWinnerPr: "Criar pull request",
+    winnerPrCreated: "Pull request criado:",
     acceptFailedTitle: "Aceitar o trabalho com falha do agente {{side}}?",
     acceptFailedHelp:
       "O agente {{side}} falhou antes de terminar, então o trabalho pode estar incompleto. Os arquivos e a conversa dele passam para o histórico deste chat, e o trabalho do outro agente é descartado. Isso não conta como voto.",
@@ -2599,9 +2620,12 @@ export const ptBR: TranslationResources = {
     },
     errors: {
       failed: "Falha ao reverter agente",
+      imageUnreadable:
+        "Não foi possível ler uma imagem desta mensagem, então nada foi revertido. Tente novamente ou recarregue o aplicativo antes.",
       composerHasDraft: "Envie ou apague primeiro a mensagem no compositor e depois reverta.",
-      composerTookDraft:
-        "Revertido, mas o compositor agora tem um rascunho, então a mensagem não foi devolvida.",
+      noAnswer:
+        "A reversão ficou sem resposta, então a mensagem foi colocada no compositor. Quando a conexão voltar, confira o chat antes de enviá-la ou apagá-la.",
+      attachmentsLeftOut: "Alguns anexos não puderam ser devolvidos. Anexe-os novamente.",
     },
   },
   diffViewer: {

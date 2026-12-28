@@ -144,6 +144,42 @@ describe("feedback context", () => {
     ]);
   });
 
+  it("leaves out what only a rewind needs of an attachment", async () => {
+    const upload = {
+      id: "upload_1",
+      path: "/home/user/uploads/upload_1/notes.txt",
+      mimeType: "text/plain",
+      size: 5,
+    };
+    const issue = { label: "#12 Crash", kind: "text" as const };
+    // The image fits the row only once the files' places and the text are out of it.
+    const images = [{ mimeType: "image/png", data: "A".repeat(260_000) }];
+    const file = { label: "notes.txt", kind: "file" as const };
+    const item = {
+      ...userMessage.item,
+      images,
+      labeledAttachments: [
+        ...Array.from({ length: 20 }, () => ({ ...file, upload })),
+        { ...issue, text: "It crashes" },
+      ],
+    };
+    const context = await createFeedbackContextCapture({
+      agents: {
+        getAgent: () => agent("workspace-1"),
+        getTimelineRows: async () => [{ ...userMessage, item }],
+      },
+      storage: { get: async () => null },
+      loadAgent: async () => agent("workspace-1"),
+      git: notGit,
+    }).capture(feedback);
+
+    expect(context.timeline[0]?.item).toEqual({
+      ...userMessage.item,
+      images,
+      labeledAttachments: [...Array.from({ length: 20 }, () => file), issue],
+    });
+  });
+
   it("captures the canonical timeline and a fresh git status", async () => {
     const capture = createFeedbackContextCapture({
       agents: {

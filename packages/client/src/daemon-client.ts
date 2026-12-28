@@ -1800,7 +1800,13 @@ export class DaemonClient {
     this.resetConnectTimeout();
     this.disposeTransport(1000, "Client closed");
     this.providerSnapshotUpdates.clear();
-    this.clearWaiters(new Error("Daemon client closed"));
+    // The app also closes a client to put another in its place, while the daemon works on.
+    this.clearWaiters(
+      new DaemonConnectionError("Daemon client closed", "DAEMON_CONNECTION_LOST", {
+        serverId: this.destinationServerId,
+      }),
+      true,
+    );
     await this.diffStreams.close();
     await this.owned.close();
     this.creations.close();
@@ -3034,6 +3040,8 @@ export class DaemonClient {
     acceptFailed?: boolean,
     token?: string,
     context?: ArenaVoteContext,
+    pushChoiceId?: string,
+    dismissPush?: boolean,
   ): Promise<ArenaSnapshot> {
     const payload = await this.sendNamespacedCorrelatedSessionRequest<"arena.turn.vote.response">({
       message: {
@@ -3043,6 +3051,8 @@ export class DaemonClient {
         vote,
         context,
         ...(acceptFailed ? { acceptFailed } : {}),
+        ...(pushChoiceId ? { pushChoiceId } : {}),
+        ...(dismissPush ? { dismissPush } : {}),
         ...(token ? { token } : {}),
       },
       timeout: 120_000,

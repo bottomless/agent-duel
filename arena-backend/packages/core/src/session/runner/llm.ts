@@ -55,6 +55,12 @@ const CONTINUE_AFTER_OUTPUT_LIMIT =
 const START_AFTER_REASONING_LIMIT =
   "The last attempt reached its output limit before producing an answer or tool call. Take one small step on the user's task now: give a short answer or make one necessary tool call."
 
+const CONTINUE_AFTER_EMPTY_RESPONSE =
+  "Your previous response had no visible output. Continue and produce a visible response."
+
+const hasVisibleAssistantOutput = (message: SessionMessage.Assistant) =>
+  message.content.some((part) => part.type === "tool" || (part.type === "text" && part.text.trim() !== ""))
+
 type DrainInput = Parameters<Interface["drain"]>[0]
 
 const layer = Layer.effect(
@@ -231,15 +237,6 @@ const layer = Layer.effect(
               const ready = yield* restore(
                 Effect.gen(function* () {
                   const selected = yield* prepareContext(sessionID)
-                  // Keep new input (especially attachments) out of the checkpoint's text-only recent history.
-                  if (
-                    pending._tag === "Promote" &&
-                    at._tag !== "Continue" &&
-                    (yield* compaction.resume(sessionID, context.load(selected)))
-                  ) {
-                    mediaLimits.clearSession(sessionID)
-                    return undefined
-                  }
                   // Before the prompt this step delivers, so taking back an interrupted prompt still finds it unanswered.
                   yield* recordStep(
                     sessionID,
@@ -359,7 +356,7 @@ const layer = Layer.effect(
             : checked
         compactedSinceStep = false
         const estimate = loaded === checked ? checkedEstimate : SessionCompaction.estimatePrompt(loaded)
-        yield* compaction.precompute(Effect.succeed(loaded), { estimate })
+        yield* compaction.precompute(Effect.succeed(loaded), estimate)
         const stepLimitReached = loaded.agent.info.steps !== undefined && step >= loaded.agent.info.steps
         const endsTurnTool =
           (yield* flags.enabled("codemode_agents")) &&
@@ -505,7 +502,6 @@ const layer = Layer.effect(
             if (!outcome.needsContinuation)
               yield* compaction.precompute(
                 store.context(sessionID).pipe(Effect.map((messages) => ({ ...loaded, messages }))),
-                { idle: outcome.cache },
               )
             return outcome.needsContinuation
           }),
@@ -588,6 +584,27 @@ const layer = Layer.effect(
               sessionID,
               text: onlyReasoning ? START_AFTER_REASONING_LIMIT : CONTINUE_AFTER_OUTPUT_LIMIT,
             })
+            assistantMessageID = SessionMessage.ID.create()
+          }),
+          EmptyResponse: Effect.fn("SessionRunner.continueEmptyResponse")(function* () {
+            // The current response is included. User input or any step with visible output breaks the streak.
+            const recent = (yield* store.context(sessionID))
+              .filter((message) => message.type === "user" || message.type === "assistant")
+              .slice(-3)
+            const exhausted =
+              recent.length === 3 &&
+              recent.every(
+                (message) =>
+                  message.type === "assistant" && message.finish === "stop" && !hasVisibleAssistantOutput(message),
+              )
+            if (exhausted)
+              return yield* new StepFailedError({
+                error: {
+                  type: "empty-response",
+                  message: "Response remained empty after two continuations",
+                },
+              })
+            yield* bus.publish(SessionEvent.Synthetic, { sessionID, text: CONTINUE_AFTER_EMPTY_RESPONSE })
             assistantMessageID = SessionMessage.ID.create()
           }),
           Compacted: Effect.fnUntraced(function* () {

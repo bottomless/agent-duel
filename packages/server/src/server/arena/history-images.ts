@@ -46,7 +46,9 @@ export function findHistoryImage(
 ): { mimeType: string; data: string } | null {
   for (const item of items) {
     if (item.type === "user_message" && item.messageId === messageId) {
-      return item.images?.[index] ?? null;
+      // One too large to keep has its place, but no bytes.
+      const image = item.images?.[index];
+      return image?.data ? image : null;
     }
   }
   return null;

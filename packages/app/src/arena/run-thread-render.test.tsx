@@ -320,6 +320,7 @@ const OUTPUT_LIMIT_RUN: ArenaRun = {
 };
 
 const TRIMMED_RUN: ArenaRun = { ...OUTPUT_LIMIT_RUN, activityOmitted: 12 };
+const BLOCKED_RUN: ArenaRun = { ...TRIMMED_RUN, blockedPublishing: "both" };
 
 const FINISHED_RUN = { ...PENDING_REASONING_RUN, runState: "complete" } as const;
 const LIMITED_RUN = { ...FINISHED_RUN, backgroundStopped: true } as const;
@@ -342,6 +343,20 @@ describe("a side the background wait limit stopped", () => {
 });
 
 describe("ArenaRunThread", () => {
+  it("renders the Arena publishing notice separately from the agent's answer", () => {
+    const view = render(<ArenaRunThread run={BLOCKED_RUN} />);
+    expect(view.getByText("Saved progress before the limit.").textContent).toBe(
+      "Saved progress before the limit.",
+    );
+    expect(
+      view.getAllByText(
+        "Arena blocked both git push and opening a new pull request during this battle.",
+      ),
+    ).toHaveLength(1);
+    view.rerender(<ArenaRunThread run={TRIMMED_RUN} />);
+    expect(view.queryByText(/Arena blocked/)).toBeNull();
+  });
+
   it("says so when the engine left out the oldest activity of a very large run", () => {
     const trimmed = render(<ArenaRunThread run={TRIMMED_RUN} />);
     expect(trimmed.getByTestId("arena-run-activity-omitted").textContent).toBe(

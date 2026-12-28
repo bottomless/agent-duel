@@ -115,6 +115,11 @@ export const ja: TranslationResources = {
       "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。同意するとメッセージが自動的に送信されます。",
     termsManualSend:
       "先に更新後の利用規約に同意する必要がありますが、規約を読み込めませんでした。もう一度お試しください。規約に同意してからメッセージを送信してください。",
+    gitCorruption: "Git リポジトリの破損",
+    gitTransferFailed:
+      "Git が転送されたデータを検証できませんでした。もう一度お試しください。問題が続く場合は、プロジェクトで git fsck を実行してください。",
+    gitCorruptionDuringSetup:
+      "バトルの準備中に Git がデータの破損を検出しました。変更をバックアップし、git fsck でリポジトリを確認してから再試行してください。",
     diskFullDuringSetup:
       "バトルの準備中にディスクの空き容量がなくなりました。空き容量を増やしてから、もう一度お試しください。",
     neitherRan:
@@ -142,6 +147,8 @@ export const ja: TranslationResources = {
     requestFailed: "Agent Duel はこのリクエストを完了できませんでした。もう一度お試しください。",
     serverUnreachable:
       "このネットワークから Agent Duel のサーバーに接続できません。インターネット接続または VPN を確認してから、もう一度お試しください。",
+    battleOtherAccount:
+      "このバトルは別のアカウントで開始されました。続けるには、そのアカウントでサインインしてください。",
     trunkUnavailable: "トランクを利用できません",
     fewerFiles: "表示ファイルを減らす",
     working: "作業中",
@@ -509,6 +516,20 @@ export const ja: TranslationResources = {
     discardBattle: "バトルを破棄",
     acceptSide: "{{side}} を受け入れる",
     acceptedFailedNote: "（失敗、受け入れ済み）",
+    pushCommitAction: "コミット {{commit}} をプッシュ",
+    defaultPrBase: "デフォルトブランチ",
+    pushUnconfirmed: "プッシュ未確認",
+    pushedCommitAction: "コミットをプッシュしました",
+    pushFailedAction: "プッシュに失敗しました",
+    blockedPushNote: "このバトルでは Arena が git push をブロックしました。",
+    blockedPrNote: "このバトルでは Arena がプルリクエストの作成をブロックしました。",
+    blockedPushAndPrNote:
+      "このバトルでは Arena が git push とプルリクエストの作成をブロックしました。",
+    requestedActions: "エージェント {{side}} が要求した操作",
+    runActions: "操作を実行",
+    createDraftWinnerPr: "ドラフトのプルリクエストを作成",
+    createWinnerPr: "プルリクエストを作成",
+    winnerPrCreated: "プルリクエストを作成しました：",
     acceptFailedTitle: "エージェント {{side}} の失敗した作業を受け入れますか？",
     acceptFailedHelp:
       "エージェント {{side}} は完了前に失敗したため、作業が不完全な可能性があります。そのファイルと会話がこのチャットの履歴になり、もう一方のエージェントの作業は破棄されます。これは投票として数えられません。",
@@ -2579,9 +2600,12 @@ export const ja: TranslationResources = {
     },
     errors: {
       failed: "エージェントの巻き戻しに失敗しました",
+      imageUnreadable:
+        "このメッセージの画像を読み込めなかったため、巻き戻しは行われませんでした。もう一度試すか、先にアプリを再読み込みしてください。",
       composerHasDraft: "先に入力欄のメッセージを送信するか消去してから、巻き戻してください。",
-      composerTookDraft:
-        "巻き戻しましたが、入力欄に下書きが入ったため、メッセージは戻されませんでした。",
+      noAnswer:
+        "巻き戻しの応答がなかったため、メッセージを入力欄に入れました。再接続後、送信または消去する前にチャットを確認してください。",
+      attachmentsLeftOut: "一部の添付を戻せませんでした。再添付してください。",
     },
   },
   diffViewer: {

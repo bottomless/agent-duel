@@ -4,6 +4,14 @@ import {
   type UserComposerAttachment,
 } from "@/attachments/types";
 import { PluginResourceComposerAttachmentSchema } from "@/plugins/attachments";
+import {
+  ForgeChangeRequestAttachmentSchema,
+  ForgeIssueAttachmentSchema,
+  GitHubIssueAttachmentSchema,
+  GitHubPrAttachmentSchema,
+  ReviewAttachmentSchema,
+  TextAttachmentSchema,
+} from "@getpaseo/protocol/messages";
 import { z } from "zod";
 
 export const DRAFT_STORE_VERSION = 5;
@@ -74,6 +82,14 @@ const UploadedFileSchema = z.strictObject({
   size: z.number().int().nonnegative(),
   path: z.string(),
 });
+const SentAttachmentSchema = z.discriminatedUnion("type", [
+  ForgeChangeRequestAttachmentSchema,
+  ForgeIssueAttachmentSchema,
+  GitHubPrAttachmentSchema,
+  GitHubIssueAttachmentSchema,
+  TextAttachmentSchema,
+  ReviewAttachmentSchema,
+]);
 const ForgeItemFields = {
   forge: z.string().optional(),
   number: z.number(),
@@ -97,6 +113,7 @@ export const UserComposerAttachmentSchema: z.ZodType<UserComposerAttachment> = z
   [
     z.strictObject({ kind: z.literal("image"), metadata: AttachmentMetadataSchema }),
     z.strictObject({ kind: z.literal("file"), attachment: UploadedFileSchema }),
+    z.strictObject({ kind: z.literal("sent"), attachment: SentAttachmentSchema }),
     z.strictObject({
       kind: z.literal("workspace_file"),
       path: z.string(),

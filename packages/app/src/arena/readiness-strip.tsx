@@ -28,7 +28,7 @@ import {
   activeTrunkConflicts,
   arenaParkedPromotion,
   type ArenaParkedPromotion,
-  CONFLICT_CALLOUT_DETAIL,
+  conflictCalloutDetail,
   conflictRepairDetail,
 } from "./conflict-guard";
 import { divergenceFilesLabel } from "./battle-result";
@@ -301,7 +301,7 @@ export function ArenaChatCallouts({
         <ArenaCallout
           title={t("arena.battlesPaused")}
           tone="warning"
-          detail={CONFLICT_CALLOUT_DETAIL}
+          detail={conflictCalloutDetail()}
           paths={trunkConflicts}
           pathsLabel={divergenceFilesLabel(trunkConflicts)}
           testID="arena-trunk-conflicts"

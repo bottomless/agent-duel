@@ -1,10 +1,11 @@
 import { $ } from "bun"
 import { afterEach, expect, test } from "bun:test"
 import { resolveAssignments } from "@/arena/assignment-client"
+import { arenaCredentials, setArenaCredentials } from "@/arena/credentials"
 import { connectLocalStore } from "@/arena/local-store"
 import { registry, setStoreForTest } from "@/arena/runtime"
 import { tmpdir } from "../fixture/fixture"
-import { arenaRequest, installOpenRouterStub, json, type PublicSnapshot, waitForTurn } from "./harness"
+import { arenaRequest, installOpenRouterStub, json, type PublicSnapshot, signInAs, waitForTurn } from "./harness"
 
 afterEach(() => {
   delete process.env.OPENCODE_ARENA
@@ -1030,4 +1031,149 @@ test("restart after invalidation but before saving its epoch resumes the same ba
   )
   expect((await b.send("vote", { vote: "b" })).ok).toBe(true)
   expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("b")
+}, 45_000)
+
+// The owner's summary starts when the vote opens; a switch without a restart would let it land after.
+const summarized = (turn: { comparisonState?: string }) =>
+  turn.comparisonState !== "pending" && turn.comparisonState !== "running"
+
+for (const inFlight of [false, true]) {
+  test(`another account leaves a battle untouched for the account that started it (${inFlight ? "vote in flight" : "open ballot"})`, async () => {
+    await using b = await battle()
+    await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+    if (inFlight) {
+      await b.store.updateTurn(b.id, { pendingChoice: { vote: "a", verify: true } })
+      await resolveAssignments("battle", b.id, "select:a")
+    }
+    const decision = (turn: Awaited<ReturnType<typeof b.store.turn>>) => ({
+      state: turn?.state,
+      pendingChoice: turn?.pendingChoice,
+      decisionEpoch: turn?.decisionEpoch,
+      resolution: turn?.resolution,
+    })
+    const before = decision(await b.store.turn(b.id))
+    {
+      using other = signInAs("other-account")
+      await b.reopen()
+      // A transcript archive written now would be uploaded under this account.
+      const [run] = await b.store.runsForTurn(b.id)
+      await b.store.sessionArchives.deleteOne({ runID: run._id })
+      // An open ballot has no saved choice to retry, so only a pending one offers that.
+      const actions: ReadonlyArray<readonly [string, object]> = [
+        ["vote", { vote: "b" }],
+        ["reply", { prompt: "Keep going", target: "a" }],
+        ["retry", {}],
+        ["stop-resolution", { resolution: "discard", revision: 0 }],
+        ...(inFlight ? ([["retry-resolution", {}]] as const) : []),
+      ]
+      const refusal = async (response: Response) => ({
+        status: response.status,
+        code: ((await response.json()) as { data?: { code?: string } }).data?.code,
+      })
+      const refused = { status: 400, code: "arena_battle_other_account" }
+      for (const [action, body] of actions) {
+        expect({ action, ...(await refusal(await b.send(action, body))) }).toEqual({ action, ...refused })
+      }
+      expect(await refusal(await b.archive())).toEqual(refused)
+      expect(other.requests).toEqual([])
+      expect(await b.store.sessionArchive(run._id)).toBeNull()
+      expect(decision(await b.store.turn(b.id))).toEqual(before)
+    }
+    await b.reopen()
+    if (!inFlight) expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+    expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+  }, 45_000)
+}
+
+test("another account can still finish a discard the first account saved", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  const transition = b.store.transitionTurn.bind(b.store)
+  b.store.transitionTurn = async (...args) => {
+    if (args[1] === "discarding") throw new Error("Cannot start cleanup")
+    return transition(...args)
+  }
+  try {
+    expect((await b.send("stop-resolution", { resolution: "discard", revision: 0 })).ok).toBe(false)
+  } finally {
+    b.store.transitionTurn = transition
+  }
+  // Startup after a switch finishes this cleanup too; Retry covers a cleanup that fails there again.
+  using other = signInAs("other-account")
+  const done = await json<PublicSnapshot>(await b.send("retry-resolution", {}))
+  expect(done.turn?.state).toBe("discarded")
+  expect(done.chat.status).toBe("ready")
+  expect(other.requests).toEqual([])
+}, 45_000)
+
+test("a bring-your-own-key engine leaves a signed-in account's battle alone", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  const hosted = arenaCredentials()
+  if (hosted?.mode !== "hosted") throw new Error("Hosted test credentials are missing")
+  setArenaCredentials({ mode: "byok", openRouterApiKey: "test-key", controlTokenHash: hosted.controlTokenHash })
+  try {
+    await b.reopen()
+    const voted = await b.send("vote", { vote: "a" })
+    expect(voted.status).toBe(400)
+    expect(((await voted.json()) as { data?: { code?: string } }).data?.code).toBe("arena_battle_other_account")
+    expect((await b.store.turn(b.id))?.pendingChoice).toBeUndefined()
+  } finally {
+    setArenaCredentials(hosted)
+  }
+  await b.reopen()
+  expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+  expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+}, 45_000)
+
+test("startup asks nothing for another account's battle it opens to the vote", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  // The engine stopped after both sides finished and before the vote opened, as a switch can stop it,
+  // so the summary was never written.
+  await b.store.comparisons.deleteOne({ turnID: b.id })
+  await b.store.updateTurn(b.id, { state: "finalizing", comparisonState: "pending" })
+  {
+    using other = signInAs("other-account")
+    expect((await b.reopen()).turn?.state).toBe("awaiting_vote")
+    // The allowance check and the summary would start in the background once the vote opens. Work
+    // that never starts has no signal to wait for; a slow host can only miss a regression here.
+    await Bun.sleep(1_000)
+    expect(other.requests).toEqual([])
+    const summary = await b.send("retry-comparison")
+    expect({ status: summary.status, code: ((await summary.json()) as { data?: { code?: string } }).data?.code }).toEqual({
+      status: 400,
+      code: "arena_battle_other_account",
+    })
+    expect(other.requests).toEqual([])
+  }
+  await b.reopen()
+  expect((await b.send("retry-comparison")).status).toBe(200)
+  await waitForTurn(b.store, b.id, "awaiting_vote", (turn) => turn.comparisonState === "complete")
+  expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+  expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+}, 45_000)
+
+test("the account that started a battle recorded before the owner was can still vote on it", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  expect((await b.store.turn(b.id))?.userId).toBeDefined()
+  await b.store.turns.updateOne({ _id: b.id }, { $unset: { userId: "" } })
+  await b.reopen()
+  expect((await b.store.turn(b.id))?.userId).toBeUndefined()
+  expect((await b.send("vote", { vote: "a" })).status).toBe(200)
+  expect((await waitForTurn(b.store, b.id, "complete")).appliedSide).toBe("a")
+}, 45_000)
+
+test("another account ends a battle that never started without asking about it", async () => {
+  await using b = await battle()
+  await waitForTurn(b.store, b.id, "awaiting_vote", summarized)
+  await b.store.updateTurn(b.id, { state: "creation_failed" })
+  using other = signInAs("other-account")
+  await b.reopen()
+  // The control plane's close is forked before the cleanup, so it has gone out by the time the turn ends.
+  const ended = await waitForTurn(b.store, b.id, "discarded")
+  expect(ended.resolution?.kind).toBe("aborted")
+  expect((await b.store.chat(ended.chatID))?.status).toBe("ready")
+  expect(other.requests).toEqual([])
 }, 45_000)

@@ -121,6 +121,11 @@ export const fr: TranslationResources = {
       "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez. Nous enverrons votre message dès que vous les aurez acceptées.",
     termsManualSend:
       "Vous devez d’abord accepter nos conditions mises à jour, mais leur chargement a échoué. Réessayez, acceptez-les, puis envoyez votre message.",
+    gitCorruption: "Dépôt Git endommagé",
+    gitTransferFailed:
+      "Git n’a pas pu vérifier les données transférées. Réessayez. Si le problème persiste, exécutez git fsck dans le projet.",
+    gitCorruptionDuringSetup:
+      "Git a détecté des données endommagées pendant la préparation de la bataille. Sauvegardez vos modifications et vérifiez le dépôt avec git fsck avant de réessayer.",
     diskFullDuringSetup: "Le disque est plein. Libérez de l’espace disque, puis réessayez.",
     neitherRan: "Aucun agent n’a été exécuté, ils restent donc masqués. Votre projet est inchangé.",
     tryAgain: "Réessayer",
@@ -147,6 +152,8 @@ export const fr: TranslationResources = {
     requestFailed: "Agent Duel n'a pas pu traiter cette demande. Réessayez.",
     serverUnreachable:
       "Le serveur d'Agent Duel est injoignable depuis ce réseau. Vérifiez votre connexion internet ou votre VPN, puis réessayez.",
+    battleOtherAccount:
+      "Cette bataille a été lancée depuis un autre compte. Connectez-vous avec ce compte pour la poursuivre.",
     trunkUnavailable: "Tronc indisponible",
     fewerFiles: "Afficher moins de fichiers",
     working: "en cours",
@@ -525,6 +532,20 @@ export const fr: TranslationResources = {
     discardBattle: "Abandonner la bataille",
     acceptSide: "Accepter {{side}}",
     acceptedFailedNote: "(échoué, accepté)",
+    pushCommitAction: "Pousser le commit {{commit}}",
+    defaultPrBase: "branche par défaut",
+    pushUnconfirmed: "Push non confirmé",
+    pushedCommitAction: "Commit poussé",
+    pushFailedAction: "Échec du push",
+    blockedPushNote: "Arena a bloqué git push pendant ce duel.",
+    blockedPrNote: "Arena a bloqué la création d’une pull request pendant ce duel.",
+    blockedPushAndPrNote:
+      "Arena a bloqué git push et la création d’une pull request pendant ce duel.",
+    requestedActions: "Actions demandées par l’agent {{side}}",
+    runActions: "Exécuter les actions",
+    createDraftWinnerPr: "Créer une pull request en brouillon",
+    createWinnerPr: "Créer une pull request",
+    winnerPrCreated: "Pull request créée :",
     acceptFailedTitle: "Accepter le travail échoué de l'agent {{side}} ?",
     acceptFailedHelp:
       "L'agent {{side}} a échoué avant de terminer, son travail peut donc être partiel. Ses fichiers et sa conversation rejoignent l'historique de ce chat, et le travail de l'autre agent est abandonné. Cela ne compte pas comme un vote.",
@@ -2627,10 +2648,14 @@ export const fr: TranslationResources = {
     },
     errors: {
       failed: "Impossible de faire revenir l’agent en arrière",
+      imageUnreadable:
+        "Impossible de lire une image de ce message, le retour en arrière n’a donc pas eu lieu. Réessayez ou rechargez d’abord l’application.",
       composerHasDraft:
         "Envoyez ou effacez d’abord le message dans la zone de saisie, puis revenez en arrière.",
-      composerTookDraft:
-        "Retour en arrière effectué, mais la zone de saisie contient maintenant un brouillon, le message n’y a donc pas été remis.",
+      noAnswer:
+        "Le retour en arrière est resté sans réponse, le message a donc été remis dans la zone de saisie. Une fois la connexion rétablie, vérifiez la conversation avant de l’envoyer ou de l’effacer.",
+      attachmentsLeftOut:
+        "Certaines pièces jointes n’ont pas pu être remises. Joignez-les à nouveau.",
     },
   },
   diffViewer: {

@@ -110,6 +110,11 @@ export const en = {
       "You need to accept our updated terms first, but they didn’t load. Try again. We’ll send your message once you accept them.",
     termsManualSend:
       "You need to accept our updated terms first, but they didn’t load. Try again, accept them, then send your message.",
+    gitCorruption: "Damaged Git repository",
+    gitTransferFailed:
+      "Git could not verify the transferred data. Try again. If this keeps happening, run git fsck in the project.",
+    gitCorruptionDuringSetup:
+      "Git found damaged data while preparing the battle. Back up your changes and check the repository with git fsck before retrying.",
     diskFullDuringSetup:
       "The disk filled up while preparing the battle. Free some space and try again.",
     neitherRan: "Neither agent ran, so both stay hidden. Your project is unchanged.",
@@ -137,6 +142,8 @@ export const en = {
     requestFailed: "Agent Duel could not complete this request. Try again.",
     serverUnreachable:
       "Agent Duel's server can't be reached from this network. Check your internet connection or VPN, then try again.",
+    battleOtherAccount:
+      "This battle was started from another account. Sign in with that account to continue it.",
     trunkUnavailable: "Trunk unavailable",
     fewerFiles: "Show fewer files",
     working: "working",
@@ -505,6 +512,20 @@ export const en = {
     discardBattle: "Discard battle",
     acceptSide: "Accept {{side}}",
     acceptedFailedNote: "(failed, accepted)",
+    pushCommitAction: "Push commit {{commit}}",
+    defaultPrBase: "default branch",
+    pushUnconfirmed: "Push unconfirmed",
+    pushedCommitAction: "Pushed commit",
+    pushFailedAction: "Push failed",
+    blockedPushNote: "Arena blocked git push during this battle.",
+    blockedPrNote: "Arena blocked opening a new pull request during this battle.",
+    blockedPushAndPrNote:
+      "Arena blocked both git push and opening a new pull request during this battle.",
+    requestedActions: "Actions requested by Agent {{side}}",
+    runActions: "Run actions",
+    createDraftWinnerPr: "Create draft pull request",
+    createWinnerPr: "Create pull request",
+    winnerPrCreated: "Pull request created:",
     acceptFailedTitle: "Accept Agent {{side}}'s failed work?",
     acceptFailedHelp:
       "Agent {{side}} failed before it finished, so its work can be partial. Its files and conversation become this chat's history, and the other agent's work is discarded. This does not count as a vote.",
@@ -2577,9 +2598,12 @@ export const en = {
     },
     errors: {
       failed: "Failed to rewind agent",
+      imageUnreadable:
+        "An image in this message could not be read, so nothing was rewound. Try again, or reload the app first.",
       composerHasDraft: "Send or clear the message in the composer first, then rewind.",
-      composerTookDraft:
-        "Rewound, but the composer has a draft now, so the message was not put back.",
+      noAnswer:
+        "No answer came back from the rewind, so the message was put in the composer. Once connected again, check the chat before you send or clear it.",
+      attachmentsLeftOut: "Some attachments could not be put back. Attach them again.",
     },
   },
   diffViewer: {

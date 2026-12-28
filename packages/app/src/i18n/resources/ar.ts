@@ -113,6 +113,11 @@ export const ar: TranslationResources = {
       "عليك أولًا الموافقة على شروطنا المحدّثة، لكن تعذّر تحميلها. حاول مجددًا. سنرسل رسالتك فور موافقتك عليها.",
     termsManualSend:
       "عليك أولًا الموافقة على شروطنا المحدّثة، لكن تعذّر تحميلها. حاول مجددًا ووافق عليها، ثم أرسل رسالتك.",
+    gitCorruption: "مستودع Git تالف",
+    gitTransferFailed:
+      "تعذّر على Git التحقق من البيانات المنقولة. حاول مرة أخرى. إذا استمرت المشكلة، شغّل git fsck في المشروع.",
+    gitCorruptionDuringSetup:
+      "اكتشف Git بيانات تالفة أثناء تجهيز المواجهة. احتفظ بنسخة احتياطية من تغييراتك وافحص المستودع باستخدام git fsck قبل إعادة المحاولة.",
     diskFullDuringSetup: "امتلأ القرص أثناء تجهيز المواجهة. حرّر بعض المساحة وحاول مجددًا.",
     neitherRan: "لم يعمل أي من الوكيلين، لذا تظل هويتاهما مخفيتين. لم يتغير مشروعك.",
     tryAgain: "حاول مجدداً",
@@ -138,6 +143,7 @@ export const ar: TranslationResources = {
     requestFailed: "تعذّر على Agent Duel إكمال هذا الطلب. حاول مرة أخرى.",
     serverUnreachable:
       "يتعذّر الوصول إلى خادم Agent Duel من هذه الشبكة. تحقّق من اتصالك بالإنترنت أو من الشبكة الافتراضية الخاصة (VPN)، ثم حاول مرة أخرى.",
+    battleOtherAccount: "بدأت هذه المعركة من حساب آخر. سجّل الدخول بذلك الحساب لمتابعتها.",
     trunkUnavailable: "الجذع غير متاح",
     fewerFiles: "عرض ملفات أقل",
     working: "يعمل",
@@ -500,6 +506,19 @@ export const ar: TranslationResources = {
     discardBattle: "تجاهل المعركة",
     acceptSide: "قبول {{side}}",
     acceptedFailedNote: "(فشل، مقبول)",
+    pushCommitAction: "دفع الالتزام {{commit}}",
+    defaultPrBase: "الفرع الافتراضي",
+    pushUnconfirmed: "لم يتم تأكيد الدفع",
+    pushedCommitAction: "تم دفع التثبيت",
+    pushFailedAction: "فشل الدفع",
+    blockedPushNote: "منعت Arena تنفيذ git push خلال هذه المعركة.",
+    blockedPrNote: "منعت Arena فتح طلب سحب جديد خلال هذه المعركة.",
+    blockedPushAndPrNote: "منعت Arena تنفيذ git push وفتح طلب سحب جديد خلال هذه المعركة.",
+    requestedActions: "الإجراءات التي طلبها الوكيل {{side}}",
+    runActions: "تنفيذ الإجراءات",
+    createDraftWinnerPr: "إنشاء مسودة طلب سحب",
+    createWinnerPr: "إنشاء طلب سحب",
+    winnerPrCreated: "تم إنشاء طلب السحب:",
     acceptFailedTitle: "هل تقبل عمل الوكيل {{side}} الفاشل؟",
     acceptFailedHelp:
       "فشل الوكيل {{side}} قبل أن ينتهي، لذا قد يكون عمله جزئيًا. تصبح ملفاته ومحادثته سجل هذه الدردشة، ويُهمل عمل الوكيل الآخر. لا يُحتسب هذا تصويتًا.",
@@ -2537,8 +2556,12 @@ export const ar: TranslationResources = {
     },
     errors: {
       failed: "فشل في إرجاع الوكيل",
+      imageUnreadable:
+        "تعذرت قراءة صورة في هذه الرسالة، لذا لم يتم الترجيع. حاول مرة أخرى، أو أعد تحميل التطبيق أولاً.",
       composerHasDraft: "أرسل الرسالة الموجودة في محرر الرسالة أو امسحها أولاً، ثم أعد الترجيع.",
-      composerTookDraft: "تم الترجيع، لكن محرر الرسالة فيه مسودة الآن، لذا لم تُعَد الرسالة إليه.",
+      noAnswer:
+        "لم يصل رد على الترجيع، لذا وُضعت الرسالة في محرر الرسالة. بعد عودة الاتصال، تحقق من المحادثة قبل إرسالها أو مسحها.",
+      attachmentsLeftOut: "تعذرت إعادة بعض المرفقات. أرفقها مجدداً.",
     },
   },
   diffViewer: {

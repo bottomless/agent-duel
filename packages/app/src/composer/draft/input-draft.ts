@@ -30,6 +30,10 @@ import { isWeb } from "@/constants/platform";
 
 const NO_METADATA: Record<string, JsonValue> = {};
 
+// Mounted inputs hold typed text back until it has painted. A rewind can end after its chat was
+// closed and opened again, and the text typed since is then held by the new input, not by its own.
+const mountedTextPublications = new Set<AfterPaintPublication<string>>();
+
 type AttachmentUpdater =
   | UserComposerAttachment[]
   | ((prev: UserComposerAttachment[]) => UserComposerAttachment[]);
@@ -65,7 +69,7 @@ export interface AgentInputDraft {
   textSource: ComposerTextSource;
   editText: (text: string) => void;
   replaceText: (text: string) => void;
-  /** Saves text the input still holds back for paint, so the draft store has all that was typed. */
+  /** Saves text any input still holds back for paint, so the draft store has all that was typed. */
   flushText: () => void;
   textReplacement: TextReplacement;
   attachments: UserComposerAttachment[];
@@ -156,8 +160,8 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     [draftKey],
   );
 
-  // Text another module put in the draft (a plugin writing to a composer that is not on screen)
-  // reaches the input the way a rewind restore does.
+  // Text put in the draft from outside the input, by a rewind or a plugin, goes through the store: the
+  // chat may have been closed and opened again since, and the input it shows now must take it.
   const replacementRequest = useDraftStore(
     (state) => state.textReplacementRequestByDraftKey[draftKey] ?? 0,
   );
@@ -184,13 +188,14 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   const replaceText = useCallback(
     (nextText: string) => {
       textPublication.cancel();
-      useDraftStore.getState().editDraftText({ draftKey, text: nextText });
-      publishTextReplacement("replace", nextText);
+      useDraftStore.getState().replaceDraftText({ draftKey, text: nextText });
     },
-    [draftKey, publishTextReplacement, textPublication],
+    [draftKey, textPublication],
   );
 
-  const flushText = useCallback(() => textPublication.flush(), [textPublication]);
+  const flushText = useCallback(() => {
+    for (const publication of mountedTextPublications) publication.flush();
+  }, []);
 
   const setAttachments = useCallback(
     (updater: AttachmentUpdater) => {
@@ -219,6 +224,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
   );
 
   useEffect(() => {
+    mountedTextPublications.add(textPublication);
     const flushWhenHidden = () => {
       if (document.visibilityState === "hidden") textPublication.flush();
     };
@@ -238,6 +244,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
       if (canListenForPageHide) {
         window.removeEventListener("pagehide", flush);
       }
+      mountedTextPublications.delete(textPublication);
       textPublication.flush();
     };
   }, [textPublication]);

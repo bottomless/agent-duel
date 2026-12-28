@@ -258,6 +258,7 @@ test.each(["empty", "filtered"] as const)(
   "a follow-up at the hard edge compacts after an earlier %s reply the request leaves out",
   async (mode) => {
     const offers: (string | null)[] = []
+    const earlier = mode === "empty" ? 3 : 1
     let summaries = 0
     const { historyLoads } = await runner(
       async (request) => {
@@ -268,8 +269,9 @@ test.each(["empty", "filtered"] as const)(
           return reply(summary)
         }
         offers.push(request.headers.get("x-arena-compaction"))
-        // Core replays neither an empty reply nor a failed one with no local call that ran.
-        if (offers.length === 1)
+        // Core replays neither an empty reply nor a failed one with no local call that ran. It continues an empty
+        // reply twice before the turn fails.
+        if (offers.length <= earlier)
           return mode === "empty"
             ? reply("")
             : new Response(
@@ -284,7 +286,7 @@ test.each(["empty", "filtered"] as const)(
                 { headers: { "content-type": "text/event-stream" } },
               )
         // The follow-up crosses the endpoint's hard edge, which the control plane refuses marked or not.
-        if (offers.length === 2) return refusal(true)
+        if (offers.length === earlier + 1) return refusal(true)
         return reply("Finished")
       },
       async (sessions, id) => {
@@ -292,7 +294,7 @@ test.each(["empty", "filtered"] as const)(
         await prompt(sessions, id, "Follow-up past the hard edge")
         const messages = await Effect.runPromise(sessions.messages({ sessionID: id, order: "asc" }))
         expect(messages.filter((message) => message.type === "assistant").map((message) => message.finish)).toEqual([
-          mode === "empty" ? "stop" : "content-filter",
+          ...Array.from({ length: earlier }, () => (mode === "empty" ? "stop" : "content-filter")),
           "stop",
         ])
         expect(messages.filter((message) => message.type === "assistant").at(-1)).toMatchObject({
@@ -301,10 +303,11 @@ test.each(["empty", "filtered"] as const)(
       },
     )
     // The stored reply answered the earlier prompt, so that exchange can be summarized. The request after the
-    // summary has nothing older left to shrink. Neither request shows a reply, so each reads the stored history once.
-    expect(offers).toEqual([null, "auto", null])
+    // summary has nothing older left to shrink. No request after the first shows a reply, so each reads the stored
+    // history once, the ones that continue an empty reply included.
+    expect(offers).toEqual([null, ...Array.from({ length: earlier }, () => "auto"), null])
     expect(summaries).toBe(1)
-    expect(historyLoads).toBe(2)
+    expect(historyLoads).toBe(earlier + 1)
   },
 )
 

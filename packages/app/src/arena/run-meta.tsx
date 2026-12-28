@@ -79,7 +79,7 @@ export const ArenaRunMeta = memo(function ArenaRunMeta({
       userWaits: run.userWaits,
     });
   }, [isPending, run.startedAt, run.priorDurationMs, run.userWaits]);
-  // The clock leaves out the user's waits; a sleep inside one is already out.
+  // The clock leaves out what the engine recorded, so a sleep it recorded is already out.
   const sleptMs = clock
     ? arenaRunSleptMs(run, sleeps, clock.heldAt ?? Number.POSITIVE_INFINITY)
     : 0;

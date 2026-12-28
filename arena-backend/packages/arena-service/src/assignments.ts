@@ -52,21 +52,32 @@ function publicAssignments(document: AssignmentSetDocument): readonly PublicAssi
   return document.assignments.map(({ assignmentID }) => ({ assignmentID }))
 }
 
+/** A request the caller got wrong. Anything else thrown while answering one is the service's own failure. */
+class InvalidRequestError extends Error {}
+
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("Arena assignment request must be an object")
+    throw new InvalidRequestError("Arena assignment request must be an object")
   }
   return value as Record<string, unknown>
 }
 
+function parsed(body: string): unknown {
+  try {
+    return JSON.parse(body)
+  } catch {
+    throw new InvalidRequestError("Arena assignment request is not valid JSON")
+  }
+}
+
 function requiredString(value: unknown, name: string) {
-  if (typeof value !== "string" || !value.trim()) throw new Error(`Arena assignment ${name} is required`)
+  if (typeof value !== "string" || !value.trim()) throw new InvalidRequestError(`Arena assignment ${name} is required`)
   return value.trim()
 }
 
 function requireOnly(input: Record<string, unknown>, allowed: readonly string[]) {
   if (Object.keys(input).some((key) => !allowed.includes(key))) {
-    throw new Error("Arena assignment request contains an unsupported field")
+    throw new InvalidRequestError("Arena assignment request contains an unsupported field")
   }
 }
 
@@ -84,16 +95,16 @@ function createAnswer(document: AssignmentSetDocument) {
 async function createSet(db: ArenaDb, context: ArenaContext, userId: string, input: Record<string, unknown>) {
   requireOnly(input, ["action", "kind", "scopeID", "modelSize"])
   const kind = input.kind
-  if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
+  if (kind !== "battle" && kind !== "single") throw new InvalidRequestError("Arena assignment kind is invalid")
   const scopeID = requiredString(input.scopeID, "scopeID")
   // Desktop builds released before model sizes send none and route as `contestant`, so the
   // default keeps them on the frontier pool.
   const modelSize = (input.modelSize === undefined ? "frontier" : input.modelSize) as SingleAgentModelSize
   if (kind === "battle" && input.modelSize !== undefined) {
-    throw new Error("Arena battle assignments do not support modelSize")
+    throw new InvalidRequestError("Arena battle assignments do not support modelSize")
   }
   if (kind === "single" && modelSize !== "medium" && modelSize !== "frontier") {
-    throw new Error("Arena single-agent modelSize is invalid")
+    throw new InvalidRequestError("Arena single-agent modelSize is invalid")
   }
   const assignments = collection(db)
   const id = setID(userId, kind, scopeID)
@@ -167,7 +178,7 @@ async function resolveExtension(
 
 function epochFilter(value: unknown) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value >= Number.MAX_SAFE_INTEGER)
-    throw new Error("Arena decision epoch is invalid")
+    throw new InvalidRequestError("Arena decision epoch is invalid")
   return value === 0 ? { $exists: false } : value
 }
 
@@ -176,7 +187,7 @@ function epochFilter(value: unknown) {
 async function invalidateDecision(db: ArenaDb, userId: string, input: Record<string, unknown>) {
   requireOnly(input, ["action", "kind", "scopeID", "decisionEpoch", "pair"])
   if (input.kind !== "battle" || !Array.isArray(input.pair) || input.pair.length !== 2)
-    throw new Error("Arena battle pair is invalid")
+    throw new InvalidRequestError("Arena battle pair is invalid")
   const scopeID = requiredString(input.scopeID, "scopeID")
   const key = {
     _id: setID(userId, "battle", scopeID),
@@ -213,10 +224,10 @@ async function resolveSet(db: ArenaDb, context: ArenaContext, userId: string, in
     ...(input.kind === "battle" ? ["decisionEpoch"] : []),
   ])
   const kind = input.kind
-  if (kind !== "battle" && kind !== "single") throw new Error("Arena assignment kind is invalid")
+  if (kind !== "battle" && kind !== "single") throw new InvalidRequestError("Arena assignment kind is invalid")
   const scopeID = requiredString(input.scopeID, "scopeID")
   if (!isAssignmentDecision(kind, input.decision)) {
-    throw new Error("Arena assignment decision is invalid")
+    throw new InvalidRequestError("Arena assignment decision is invalid")
   }
   const decision = input.decision
   const epoch = epochFilter(input.decisionEpoch === undefined ? 0 : input.decisionEpoch)
@@ -296,19 +307,44 @@ export async function hasActiveComparisonScope(db: ArenaDb, userId: string, scop
   return document !== null
 }
 
+/** A caller's own field in a log line, cut at a length no battle ID reaches because the caller chose it. */
+function label(value: unknown) {
+  return typeof value === "string" ? value.slice(0, 200) : undefined
+}
+
 export async function handleAssignmentsRequest(request: Request, context: ArenaContext) {
   if (request.method !== "POST") return Response.json({ error: "Method not allowed" }, { status: 405 })
   const caller = await authorize(request, context, (message, status) => Response.json({ error: message }, { status }))
   if (caller instanceof Response) return caller
+  let input: Record<string, unknown> | undefined
   try {
+    // Read apart from parsing, so a body that never arrived isn't logged as bad JSON, and from a copy, as a
+    // deployment may read the request again in `db`.
+    input = record(parsed(await request.clone().text()))
     const db = await context.db()
-    const input = record(await request.json())
     if (input.action === "create") return await createSet(db, context, caller.id, input)
     if (input.action === "invalidate") return await invalidateDecision(db, caller.id, input)
     if (input.action === "resolve") return await resolveSet(db, context, caller.id, input)
-    return Response.json({ error: "Arena assignment action is invalid" }, { status: 400 })
+    throw new InvalidRequestError("Arena assignment action is invalid")
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Arena assignment request failed"
-    return Response.json({ error: message }, { status: 400 })
+    const status = error instanceof InvalidRequestError ? 400 : 500
+    // Node's fetch quotes a header it refuses, and one of them carries the OpenRouter key.
+    const key = context.openRouterApiKey
+    const withoutKey = (text: string) => (key ? text.replaceAll(key, "[OpenRouter key]") : text)
+    const message = withoutKey(error instanceof Error ? error.message : "Arena assignment request failed")
+    // Node's fetch says only "fetch failed" and keeps the reason in its cause.
+    const cause = error instanceof Error && error.cause ? withoutKey(String(error.cause)) : undefined
+    console.error(
+      "[arena-service] Arena assignment request failed",
+      JSON.stringify({
+        status,
+        action: label(input?.action),
+        kind: label(input?.kind),
+        scopeID: label(input?.scopeID),
+        error: message,
+        cause,
+      }),
+    )
+    return Response.json({ error: message }, { status })
   }
 }

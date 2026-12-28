@@ -1,4 +1,5 @@
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
+import { isSentText } from "./sent-attachment";
 import type {
   UserComposerAttachment,
   WorkspaceFileComposerAttachment,
@@ -72,10 +73,12 @@ export function appendWorkspaceFileAttachment(
   attachment: WorkspaceFileComposerAttachment,
 ): UserComposerAttachment[] {
   const attachmentKey = getWorkspaceFileAttachmentKey(attachment);
+  const { text } = workspaceFileAttachmentToAgentAttachment(attachment);
   const alreadyAttached = current.some(
     (candidate) =>
-      candidate.kind === "workspace_file" &&
-      getWorkspaceFileAttachmentKey(candidate) === attachmentKey,
+      isSentText(candidate, text) ||
+      (candidate.kind === "workspace_file" &&
+        getWorkspaceFileAttachmentKey(candidate) === attachmentKey),
   );
   return alreadyAttached ? current : [...current, attachment];
 }

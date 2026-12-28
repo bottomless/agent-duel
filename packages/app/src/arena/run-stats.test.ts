@@ -6,6 +6,7 @@ import {
   arenaRunElapsedMs,
   arenaRunFilesLabel,
   arenaRunStatusLabel,
+  arenaRunClock,
   arenaRunSleptMs,
   arenaSuspendGapMs,
   ARENA_SUSPEND_MIN_MS,
@@ -306,5 +307,29 @@ describe("arenaRunSleptMs", () => {
     expect(arenaRunSleptMs(covered, [sleep(2 * HOUR, 10 * HOUR)], T0 + 10 * HOUR)).toBe(HOUR);
     const open = { startedAt: at(0), userWaits: [{ startedAt: at(HOUR) }] };
     expect(arenaRunSleptMs(open, [sleep(2 * HOUR, 10 * HOUR)], T0 + 10 * HOUR)).toBe(0);
+  });
+
+  it("reads the same live as the settled duration once the engine recorded the sleep", () => {
+    // macOS announces the sleep 5 seconds before it begins, and the app hears of the wake a second
+    // after the engine. The engine's duration leaves out its own record of the sleep.
+    const now = T0 + 7 * HOUR;
+    const recorded = run({
+      startedAt: at(0),
+      userWaits: [{ startedAt: at(HOUR), endedAt: at(6 * HOUR) }],
+    });
+    const announced = [sleep(HOUR - 5_000, 6 * HOUR + 1_000)];
+    const clock = arenaRunClock(recorded);
+    const live = now - clock!.startedAt - arenaRunSleptMs(recorded, announced, now);
+    expect(live).toBe(2 * HOUR);
+    expect(live).toBe(arenaRunElapsedMs(recorded, now));
+  });
+
+  it("leaves out a second sleep the engine has not recorded yet", () => {
+    const recorded = {
+      startedAt: at(0),
+      userWaits: [{ startedAt: at(HOUR), endedAt: at(6 * HOUR) }],
+    };
+    const sleeps = [sleep(HOUR - 5_000, 6 * HOUR), sleep(7 * HOUR, 8 * HOUR)];
+    expect(arenaRunSleptMs(recorded, sleeps, T0 + 9 * HOUR)).toBe(HOUR);
   });
 });

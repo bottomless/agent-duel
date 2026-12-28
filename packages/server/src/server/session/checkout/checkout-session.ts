@@ -1064,7 +1064,8 @@ export class CheckoutSession {
     const { cwd, requestId } = msg;
 
     try {
-      await pushCurrentBranch(cwd);
+      const forgeService = (await this.resolveForgeService(cwd))?.service;
+      await pushCurrentBranch(cwd, forgeService);
       await this.gitMutation.notifyGitMutation(cwd, "push", { invalidateForge: true });
       this.host.emit({
         type: "checkout_push_response",
