@@ -5,6 +5,7 @@ import type {
   UserComposerAttachment,
   WorkspaceComposerAttachment,
 } from "@/attachments/types";
+import { attachedForgeItem } from "@/composer/actions";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { useStableEvent } from "@/hooks/use-stable-event";
 import { DaemonConnectionError } from "@getpaseo/client/internal/daemon-client";
@@ -234,12 +235,13 @@ export function RewindComposerRestoreProvider({
   // Stable, so a change to the draft's attachments does not render every message again.
   const hasDraft = useStableEvent(() => isSending() || holdsDraft(readDraft()));
   const takeBack = useStableEvent((message: RewoundMessage) => {
-    // Changed since, it is the user's draft now, and the message stays with what they added.
-    const draft = readDraft();
-    if (draft.text !== message.text || !equal(draft.attachments, message.attachments)) return;
+    // Words typed since are the user's draft now, and the message stays with them.
+    if (readDraft().text !== message.text) return;
+    // The rewind menu covers the page, so an issue or PR added since is one the message's words name.
+    const isTheirs = (attachment: UserComposerAttachment) =>
+      !attachedForgeItem(attachment) && !message.attachments.some((its) => equal(its, attachment));
     setText("");
-    // What was added since the last render comes after the message's own.
-    setAttachments((current) => current.slice(message.attachments.length));
+    setAttachments((current) => current.filter(isTheirs));
   });
   const restore = useStableEvent((message: RewoundMessage) => {
     setText(message.text);

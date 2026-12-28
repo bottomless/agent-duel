@@ -320,7 +320,7 @@ describe("toPluginComposer", () => {
     expect(kept.metadata).toEqual({ linked: { id: "ISS-1" } });
   });
 
-  it("does not add an item a rewind gave back as its text", () => {
+  it("replaces an item a rewind gave back as its text", () => {
     const { agent } = fakeAgent("agent");
     const { input, state } = fakeInput([
       {
@@ -331,7 +331,9 @@ describe("toPluginComposer", () => {
 
     compose(agent, input).addAttachment({ sourceId: "issues", item: issue });
 
-    expect(state.attachments).toHaveLength(1);
+    expect(state.attachments).toEqual([
+      expect.objectContaining({ kind: "plugin_resource", item: issue }),
+    ]);
   });
 
   it("adds and removes the plugin's own attachments only", () => {

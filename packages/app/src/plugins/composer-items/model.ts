@@ -69,13 +69,10 @@ export function toPluginComposer(input: {
         ownCopy(item),
       );
       model.changeAttachments((current) =>
-        current.some(
-          (candidate) =>
-            isSentText(candidate, item.text) ||
-            isPluginAttachment(candidate, plugin.id, sourceId, item.id),
-        )
+        current.some((candidate) => isPluginAttachment(candidate, plugin.id, sourceId, item.id))
           ? current
-          : [...current, attachment],
+          : // The plugin does not see an item a rewind gave back as its text, so its own replaces it.
+            [...current.filter((candidate) => !isSentText(candidate, item.text)), attachment],
       );
     },
     removeAttachment({ sourceId, itemId }) {

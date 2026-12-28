@@ -14,6 +14,22 @@ const pullRequestComment: WorkspaceComposerAttachment = {
   text: "Please check this.",
 };
 
+const linkedPullRequest: UserComposerAttachment = {
+  kind: "forge_change_request",
+  item: {
+    kind: "change_request",
+    forge: "github",
+    number: 7,
+    title: "Fix",
+    url: "https://github.com/acme/app/pull/7",
+    state: "OPEN",
+    body: null,
+    labels: [],
+    baseRefName: null,
+    headRefName: null,
+  },
+};
+
 function uploadedFile(id: string): UserComposerAttachment {
   return {
     kind: "file",
@@ -38,7 +54,9 @@ const setText = (next: string) => {
 const noop = () => undefined;
 let sending = false;
 const isSending = () => sending;
-const addFile = (id: string) => setAttachments((current) => [...current, uploadedFile(id)]);
+const add = (attachment: UserComposerAttachment) =>
+  setAttachments((current) => [...current, attachment]);
+const addFile = (id: string) => add(uploadedFile(id));
 
 function Wrapper({ children }: { children: ReactNode }) {
   [attachments, setAttachments] = useState<UserComposerAttachment[]>([]);
@@ -101,7 +119,7 @@ describe("RewindComposerRestoreProvider", () => {
     expect({ text, attachments }).toEqual({ text: "", attachments: [] });
   });
 
-  test("leaves the message in with what the composer added meanwhile", () => {
+  test("takes the message out, not what the composer added meanwhile", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
     let takeBack = () => {};
     act(() => {
@@ -110,26 +128,24 @@ describe("RewindComposerRestoreProvider", () => {
       takeBack = result.current!.restore(rewound);
       addFile("second");
     });
-    const draft = {
+    const added = [uploadedFile("first"), uploadedFile("second")];
+    expect({ text, attachments }).toEqual({
       text: rewound.text,
-      attachments: [...rewound.attachments, uploadedFile("first"), uploadedFile("second")],
-    };
-    expect({ text, attachments }).toEqual(draft);
+      attachments: [...rewound.attachments, ...added],
+    });
     act(() => takeBack());
-    expect({ text, attachments }).toEqual(draft);
+    expect({ text, attachments }).toEqual({ text: "", attachments: added });
   });
 
-  test("takes the message out, not a file added since the last render", () => {
+  test("takes out the pull request a link in the message added", () => {
     const { result } = renderHook(() => useRewindComposerRestore(), { wrapper: Wrapper });
     let takeBack = () => {};
     act(() => {
       takeBack = result.current!.restore(rewound);
     });
-    act(() => {
-      addFile("late");
-      takeBack();
-    });
-    expect({ text, attachments }).toEqual({ text: "", attachments: [uploadedFile("late")] });
+    act(() => add(linkedPullRequest));
+    act(() => takeBack());
+    expect({ text, attachments }).toEqual({ text: "", attachments: [] });
   });
 
   test("leaves the message in once words were typed after it", () => {
