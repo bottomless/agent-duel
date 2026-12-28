@@ -183,6 +183,7 @@ import { ArenaDecisionPill } from "@/arena/decision-pill";
 import { useArenaBattleActions } from "@/arena/use-battle-actions";
 import { showsArenaDecisionBar } from "@/arena/decision-state";
 import { ArenaRow } from "@/agent-stream/arena-row-layout";
+import { ArenaContentColumn } from "@/arena/content-column";
 import { ArenaBattleSummary, WinnerPushResult } from "@/arena/battle-summary";
 import { ArenaBattleResult, ArenaTurnHead } from "@/arena/turn-head";
 import { arenaTurnHeads } from "@/arena/turn-heads";
@@ -2101,14 +2102,15 @@ function ArenaAgentStream({
       if (!anchor) continue;
       const nodes = groups.get(anchor) ?? [];
       nodes.push(
-        <ArenaBattleSummary
-          key={historyItem.id}
-          serverId={serverId}
-          workspaceId={workspaceId}
-          agentId={agent.id}
-          item={historyItem}
-          answered={answeredTurnIds.has(historyItem.id)}
-        />,
+        <ArenaContentColumn fullBleed key={historyItem.id}>
+          <ArenaBattleSummary
+            serverId={serverId}
+            workspaceId={workspaceId}
+            agentId={agent.id}
+            item={historyItem}
+            answered={answeredTurnIds.has(historyItem.id)}
+          />
+        </ArenaContentColumn>,
       );
       groups.set(anchor, nodes);
     }
